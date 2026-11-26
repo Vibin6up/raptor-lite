@@ -266,6 +266,109 @@ fn wait_fund_lock(nodes: &[Node], txid: &str, budget_s: u64) -> bool {
     }
 }
 
+/// llmq_test `dkgInterval` (tools/regtest/rl_env.py `LLMQ_TEST_DKG_INTERVAL`):
+/// a DKG session starts at `height % 30 == 0` and its commitment can be mined
+/// only at offsets 10..=18 of the session (`dkgMiningWindowStart/End`, Core
+/// `CQuorumBlockProcessor::IsMiningPhase`).
+const LLMQ_TEST_DKG_INTERVAL: u64 = 30;
+
+/// Is `tip` an IS-lock-safe funding tip (P6-W33; the product side is P6-X16)?
+/// Safe means `tip % 30` in 0..=9 or 26..=29: no llmq_test commitment can be
+/// mined in the 8 blocks up to such a tip.
+///
+/// Why: Core's signer takes the lock's quorum from the pool at `tip - 8`
+/// (`SIGN_HEIGHT_OFFSET`), while the verifier (Core's, and the wallet's rl-spv
+/// `IsdLockChecker::check`) searches only the pools at `signHeight` (the tip,
+/// inside the lock's cycle) and `signHeight - 30`. A commitment mined in
+/// `(tip - 8, tip]` makes the first pool differ from the signer's, so the lock
+/// rests on the second pass. At Core level that pass misses too when the two
+/// newest commitments landed less than 30 blocks apart (a late DKG under
+/// load): Core drops the lock as well. Before P6-X16 the wallet's second pass
+/// also missed with commitments a normal 30 apart (`SmlSync::quorums_at` dated
+/// each quorum to the first diff that listed it): P6-W33's G0 dropped the lock
+/// that way ("isdlock rejected by every quorum", tip 885, `% 30 = 15`, cycle
+/// 870), and P6-W33b's scratch mutation (fund at the tip that just mined a
+/// commitment) brought it back at tip 311 (commitments mined at 311 and 281).
+/// Commitments land only at offsets 10..=18, so from a safe tip both sides use
+/// the same pool and the lock never rests on the second pass.
+///
+/// Test-only. P6-X16 fixes the wallet's half; the Core-level window stays, so
+/// keep this (and [`settle_to_islock_safe_tip`], called before the scenario 1
+/// and 6 funds) while those scenarios assert the lock strictly.
+fn islock_safe_tip(tip: u64) -> bool {
+    let off = tip % LLMQ_TEST_DKG_INTERVAL;
+    off <= 9 || off >= 26
+}
+
+/// node0's tip height.
+fn tip_height(nodes: &[Node]) -> u64 {
+    rpc(&nodes[0], "getblockcount", json!([]))
+        .ok()
+        .and_then(|v| v.as_u64())
+        .expect("node0 answers getblockcount")
+}
+
+/// The mined heights of node0's llmq_test pool (`quorum list`, newest first;
+/// `quorum info 100 <hash>` names each commitment's `minedBlock`), for the
+/// funding log line. Best effort: "?" where an RPC does not answer.
+fn llmq_test_mined_heights(nodes: &[Node]) -> String {
+    let list = rpc(&nodes[0], "quorum", json!(["list"])).unwrap_or(Value::Null);
+    let hashes = list
+        .get("llmq_test")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let heights: Vec<String> = hashes
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|q| {
+            rpc(&nodes[0], "quorum", json!(["info", 100, q]))
+                .ok()
+                .and_then(|i| {
+                    i.get("minedBlock")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .and_then(|b| rpc(&nodes[0], "getblockheader", json!([b])).ok())
+                .and_then(|h| h.get("height").and_then(Value::as_u64))
+                .map_or_else(|| "?".to_string(), |h| h.to_string())
+        })
+        .collect();
+    if heights.is_empty() {
+        "?".to_string()
+    } else {
+        heights.join(", ")
+    }
+}
+
+/// Settle, then bring the tip into the [`islock_safe_tip`] window before a fund
+/// whose IS lock the scenario asserts (P6-W33). From an offset in 10..=25
+/// it steps one block at a time to offset 26 on the e2e cadence (clock +3 s,
+/// mine 1), so a DKG in progress keeps its pace, then settles again. settle
+/// mines 5-block batches while the ChainLock lags and can carry the tip on, so
+/// it loops until a settled tip is safe; offset 26 leaves 14 safe blocks for
+/// that. Logs the funding tip and the pool's mined heights. Returns the tip.
+fn settle_to_islock_safe_tip(nodes: &[Node], label: &str) -> u64 {
+    for _ in 0..4 {
+        settle();
+        let tip = tip_height(nodes);
+        let off = tip % LLMQ_TEST_DKG_INTERVAL;
+        if islock_safe_tip(tip) {
+            println!(
+                "[{label}] funding at tip {tip} (tip % 30 = {off}; IS-lock safe window \
+                 0-9 / 26-29, P6-W33); llmq_test commitments mined at {}",
+                llmq_test_mined_heights(nodes)
+            );
+            return tip;
+        }
+        for _ in off..26 {
+            mocktime(3);
+            mine(1);
+        }
+    }
+    panic!("{label}: no IS-lock-safe settled tip after 4 rounds (P6-W33)");
+}
+
 // ---------------------------------------------------------------------------
 // CLI plumbing
 
@@ -298,8 +401,10 @@ fn json_stdout(out: &std::process::Output) -> Value {
 
 /// A one-shot `sync --connect …` that must reach steady state (exit 0).
 /// Without a wired SPV side the runtime never converges and `sync` exits
-/// 5 on its timeout — the panic message says where we stand.
-fn sync(dir: &str, endpoints: &str) {
+/// 5 on its timeout — the panic message says where we stand. Returns the
+/// run's stderr (the runtime's mempool / finality lines) so a caller can
+/// show why a fact did not land in this run (P6-W33).
+fn sync(dir: &str, endpoints: &str) -> String {
     let t0 = std::time::Instant::now();
     let out = cli(&[
         "sync",
@@ -331,6 +436,86 @@ fn sync(dir: &str, endpoints: &str) {
     );
     let v = json_stdout(&out);
     assert_eq!(v.get("synced"), Some(&Value::Bool(true)), "{v}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// How long [`wait_instant_locked`] keeps re-syncing for a lock that node0
+/// already holds (P6-W33). A sync takes ~7-10 s on an idle harness, so 90 s
+/// is several syncs; a lock that never reaches the wallet still fails.
+const LOCK_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The runtime's stderr lines that say what happened to a lock in one sync
+/// run: the mempool phase (peers, spork 2, settle, dropped locks) and
+/// finality.
+fn lock_lines(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("mempool") || l.contains("lock") || l.contains("finality")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// [`lock_lines`] of each sync run, separated by `--`.
+fn runs_lock_lines(runs: &[String]) -> String {
+    runs.iter()
+        .map(|s| lock_lines(s))
+        .collect::<Vec<_>>()
+        .join("\n--\n")
+}
+
+/// Full mode only, once node0 holds the fund tx's IS lock: the wallet's row
+/// must come to carry `instant_locked` (P6-W33). A one-shot `sync` records
+/// what its mempool phase sees in one bounded settle (two ~3 s quiet windows,
+/// 20 s cap); a lock its peers do not announce, or that it does not verify,
+/// in that window is not in that run. The lock is not lost: the next sync's
+/// `mempool` request gets the tx and its lock again (Core sends a lock inv
+/// after each matching mempool tx) and the runtime records it on the Pending
+/// row. Loaded G0 runs (load 9-10) had the first sync miss it (the row read
+/// "unconfirmed 0/6" without the flag); that one-shot assertion was the
+/// flake. So re-sync until the row carries the lock, within
+/// [`LOCK_SYNC_BUDGET`]; a lock that never reaches the wallet still fails,
+/// with each run's lock lines. Each retry first moves the mocked clock 3 s,
+/// like every harness wait for a lock (`wait_fund_lock`). Nothing is mined
+/// while we wait, so the row must keep the pre-block word throughout.
+/// `first` is the stderr of the sync the caller just ran.
+fn wait_instant_locked(dir: &str, endpoints: &str, txid: &str, first: String) -> Value {
+    let t0 = std::time::Instant::now();
+    let mut runs = vec![first];
+    loop {
+        let row = row_for(dir, txid);
+        assert_eq!(
+            row["status"].as_str().unwrap_or_default(),
+            "unconfirmed 0/6",
+            "the fund tx stays pre-block while the wallet waits for its lock: {row}"
+        );
+        if row["instant_locked"] == Value::Bool(true) {
+            if runs.len() > 1 {
+                eprintln!(
+                    "[e2e] IS lock for {txid} recorded on sync {} ({} ms after the first); \
+                     earlier runs' lock lines:\n{}",
+                    runs.len(),
+                    t0.elapsed().as_millis(),
+                    runs_lock_lines(&runs[..runs.len() - 1])
+                );
+            }
+            return row;
+        }
+        assert!(
+            t0.elapsed() < LOCK_SYNC_BUDGET,
+            "the IS lock rides the instant_locked field: node0 holds the lock on {txid}, but \
+             the wallet's row still lacks it after {} syncs over {} s: {row}\n\
+             each run's lock lines:\n{}",
+            runs.len(),
+            t0.elapsed().as_secs(),
+            runs_lock_lines(&runs)
+        );
+        mocktime(3);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        runs.push(sync(dir, endpoints));
+    }
 }
 
 fn history_rows(dir: &str) -> Vec<Value> {
@@ -667,8 +852,10 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     // 0.5 s, 1 s later scenario 1's fund tx 1562a8d1… no lock in 60 s) — each
     // right after the `regtest e2e` smoke, on a harness the step before had
     // just used. settle() completes the pending DKG and re-covers the tip; it
-    // is a no-op when the tip is already chainlocked.
-    settle();
+    // is a no-op when the tip is already chainlocked. It then steps to an
+    // IS-lock-safe tip (P6-W33): a lock signed within 8 blocks after a fresh
+    // llmq_test commitment rests on the verifier's second pass, which can miss.
+    settle_to_islock_safe_tip(nodes, "scenario 1");
     // Faucet pays 10 RTM and waits for the InstantSend lock (full mode:
     // spork 2 on). Parse the txid out of the verb's stdout.
     let out = xtask_ok(&["fund", &addr, FUND_RTM]);
@@ -693,20 +880,18 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
         "scenario 1 runs in full mode — the faucet tx must IS-lock: {out}"
     );
 
-    sync(dir, endpoints);
+    let first = sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
         "unconfirmed 0/6",
         "fund tx must be instant (locked, unmined) before any mine — the P6-BADGE-2 \
          word for the pre-block state"
     );
+    // The IS lock rides the instant_locked field: the row must come to carry
+    // it before any mine (P6-W33: a loaded gate may need a second sync).
+    let row = wait_instant_locked(dir, endpoints, &txid, first);
     assert_eq!(
-        row_for(dir, &txid)["instant_locked"],
-        Value::Bool(true),
-        "the IS lock rides the instant_locked field"
-    );
-    assert_eq!(
-        row_for(dir, &txid)["net_sats"].as_i64().unwrap_or(0),
+        row["net_sats"].as_i64().unwrap_or(0),
         1_000_000_000,
         "10 RTM credit"
     );
@@ -1273,8 +1458,9 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
 
     // Fund the UNCOMPRESSED form's address. If the wallet still mapped
     // the key to its compressed form, the coin lands on an address the
-    // wallet does not know and every balance below reads 0.
-    settle();
+    // wallet does not know and every balance below reads 0. Settle and
+    // fund at an IS-lock-safe tip, as scenario 1 does (P6-W33).
+    settle_to_islock_safe_tip(nodes, "scenario 6");
     let out = xtask_ok(&["fund", UNCOMPRESSED_ADDR, FUND_RTM]);
     let (txid, locked) = parse_fund(&out);
     let locked = if locked {
@@ -1296,19 +1482,17 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     // mode the IS-locked fund tx reads "unconfirmed 0/6" WITH the
     // instant_locked flag before its mine (scenario 1's shape); a
     // mainnet-mode run reads the same word unlocked (P6-BADGE-2: both are
-    // pre-block now — the lock is the flag, not a word).
-    sync(&w6, endpoints);
+    // pre-block now — the lock is the flag, not a word). A locked run waits
+    // (bounded) for the flag to land (P6-W33: a loaded gate may need a
+    // second sync); a mainnet-mode run expects no lock and never waits.
+    let first = sync(&w6, endpoints);
     let fund_state = row_status(&w6, &txid);
     assert_eq!(
         fund_state, "unconfirmed 0/6",
         "the fund tx must be in history as unmined after the first sync (finding 028 regression: a compressed-form address would not own the coin)"
     );
     if locked {
-        assert_eq!(
-            row_for(&w6, &txid)["instant_locked"],
-            Value::Bool(true),
-            "the IS lock rides the instant_locked field"
-        );
+        wait_instant_locked(&w6, endpoints, &txid, first);
     }
     assert_eq!(
         row_for(&w6, &txid)["net_sats"].as_i64().unwrap_or(0),

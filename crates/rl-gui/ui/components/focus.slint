@@ -26,6 +26,10 @@ export component KitFocusRing inherits Rectangle {
     in property<length> gap: Theme.s1;
     // A bar under the box instead of an outline (text buttons).
     in property<bool> underline: false;
+    // P6-W31 (finding 309 item 2): the ring's colour — the theme's ring token, except
+    // where the control's own fill is that colour (the selected rail row draws it in
+    // `on-accent`, inside its accent fill).
+    in property<color> ring-color: Theme.focus-ring-color;
 
     visible: root.shown;
     x: root.underline ? 0px : -root.gap;
@@ -33,9 +37,9 @@ export component KitFocusRing inherits Rectangle {
     width: root.underline ? root.target-width : root.target-width + 2 * root.gap;
     height: root.underline ? Theme.focus-ring-width : root.target-height + 2 * root.gap;
     border-radius: root.underline ? 0px : root.target-radius + root.gap;
-    border-color: root.underline ? transparent : Theme.focus-ring-color;
+    border-color: root.underline ? transparent : root.ring-color;
     border-width: root.underline ? 0px : Theme.focus-ring-width;
-    background: root.underline ? Theme.focus-ring-color : transparent;
+    background: root.underline ? root.ring-color : transparent;
 }
 
 export component KitRowNav inherits FocusScope {

@@ -54,7 +54,8 @@ export global Home {
     in property<bool> syncing: true;
     // P6-V15 (finding 024): the optional peers pill under the sync pill —
     // shown only while Network's "Show peers on Home" is on (gui.toml
-    // `show_peers_on_home`, default off). The VM formats the text
+    // `show_peers_on_home`, default on since P6-W27; the VM sets this from
+    // it, so the `false` below is only the value before that). The VM formats the text
     // ("8 peers · 5 groups", "No peers", "Connecting…"), the tone and the
     // accessible sentence (format::peers_pill).
     in property<bool> peers-visible: false;
@@ -237,6 +238,38 @@ component AvailableCard inherits Rectangle {
 
 export component HomeScreen inherits Rectangle {
     background: Theme.bg;
+
+    // P6-W31 (finding 309 item 3): bring recent row `i` into view — the rows' own
+    // Flickable first (it scrolls when the rows do not fit their slot), then the page:
+    // at the minimum window Home scrolls as ONE page (the rows sit at their full
+    // height, so the inner list never moves) and a row the keyboard moved to could be
+    // below the fold.
+    function reveal-row(i: int) {
+        if (i * (Theme.s8 + Theme.s3) < -rows-flick.content-y) {
+            rows-flick.content-y = -i * (Theme.s8 + Theme.s3);
+        } else if (i * (Theme.s8 + Theme.s3) + Theme.s8 > -rows-flick.content-y + rows-flick.height) {
+            rows-flick.content-y = rows-flick.height - i * (Theme.s8 + Theme.s3) - Theme.s8;
+        }
+        // The row's top and bottom in window coordinates, against the page viewport.
+        let top = rows-flick.absolute-position.y + rows-flick.content-y + i * (Theme.s8 + Theme.s3);
+        let bottom = top + Theme.s8;
+        let view-top = page-flick.absolute-position.y;
+        let view-bottom = view-top + page-flick.height;
+        if (top < view-top) {
+            page-flick.content-y = Math.min(0px, page-flick.content-y + (view-top - top));
+        } else if (bottom > view-bottom) {
+            page-flick.content-y = Math.max(page-flick.height - page-flick.content-height,
+                page-flick.content-y - (bottom - view-bottom));
+        }
+    }
+    // A Tab into the rows: once the focus has settled (the runtime scrolls the focused
+    // list into view after its focus-gained), the current row is revealed too.
+    property<bool> rows-ring-seen: rows-nav.ring-shown;
+    changed rows-ring-seen => {
+        if (self.rows-ring-seen) {
+            root.reveal-row(rows-nav.current);
+        }
+    }
 
     // P6-MT1b (M1): the PAGE scrolls when it is taller than the window. At
     // the 480x360 minimum the fixed section (header, balance card, actions,
@@ -501,11 +534,7 @@ export component HomeScreen inherits Rectangle {
                         Home.row-clicked(Home.rows[i].txid);
                     }
                     moved(i) => {
-                        if (i * (Theme.s8 + Theme.s3) < -rows-flick.content-y) {
-                            rows-flick.content-y = -i * (Theme.s8 + Theme.s3);
-                        } else if (i * (Theme.s8 + Theme.s3) + Theme.s8 > -rows-flick.content-y + rows-flick.height) {
-                            rows-flick.content-y = rows-flick.height - i * (Theme.s8 + Theme.s3) - Theme.s8;
-                        }
+                        root.reveal-row(i);
                     }
 
                 rows-flick := Flickable {

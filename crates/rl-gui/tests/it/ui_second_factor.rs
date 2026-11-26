@@ -1124,3 +1124,25 @@ fn the_setup_page_and_the_section_fit_1024x700_and_480x360() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-W31 (the focus join): the setup page (P6-V21, route 23) never joined
+/// `focus-current()`. "Turn on two-step unlock" (a real click) opens it, and
+/// once Core's setup lands the first box, "Code from your app", holds the
+/// focus.
+#[test]
+fn the_setup_page_focuses_the_code_box_on_arrival() {
+    let (handle, _stop, dir) = new_wallet("setup-focus", None);
+    let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_security(&app, &vm);
+    open_setup(&app, &vm);
+    pump();
+    let ring = crate::ui_focus::one_ring(&app, "the setup page");
+    assert!(
+        ring.marks(&crate::ui_focus::Bx::of(&input(&app, "Code from your app"))),
+        "the code box holds the focus (ring {ring:?})"
+    );
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

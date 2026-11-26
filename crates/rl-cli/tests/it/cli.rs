@@ -2037,3 +2037,376 @@ fn v04f1_read_commands_answer_under_a_held_lock() {
     assert!(DataDirLock::acquire(dir.path(), Chain::Regtest).is_err());
     drop(held);
 }
+
+// ---------------------------------------------------------------------------
+// P6-X09 (finding 209): `backup` / `restore-backup`, and the exit code of a
+// new password the rule refuses.
+
+/// A test password the P6-V09 rule accepts.
+const X09_PW: &str = "Kp4!zW9#mQ2x";
+
+/// A regtest wallet in a fresh data dir: the dir, its password file and the
+/// xpub `create` reported. (`create --json` prints the one-time mnemonic:
+/// stdout is never echoed.)
+fn x09_wallet(tag: &str) -> (TmpDir, PathBuf, String) {
+    let dir = TmpDir::new(tag);
+    let pw = pw_file(dir.path(), tag, &format!("{X09_PW}\n"));
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--password-file",
+        pw.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let xpub = json_stdout(&out)["xpub"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!xpub.is_empty(), "create reports the xpub");
+    (dir, pw, xpub)
+}
+
+fn x09_backup(dir: &Path, pw: &Path, out: &Path, extra: &[&str]) -> std::process::Output {
+    let mut args = vec![
+        "backup",
+        "--data-dir",
+        dir.to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--out",
+        out.to_str().unwrap(),
+        "--password-file",
+        pw.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+fn x09_restore(
+    dir: &Path,
+    pw: &Path,
+    file: &Path,
+    name: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    let mut args = vec![
+        "restore-backup",
+        "--data-dir",
+        dir.to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--file",
+        file.to_str().unwrap(),
+        "--name",
+        name,
+        "--password-file",
+        pw.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+/// stdout and stderr as text.
+fn x09_text(out: &std::process::Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The wallet files under `dir` for regtest (none = nothing was left
+/// behind by a refused restore).
+fn x09_wallet_files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir.join("regtest").join("wallets"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".sqlite"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// A restore-backup refusal in `--json`: the exit code, strict JSON, no
+/// path in the output (finding 065) and no wallet left behind. Returns the
+/// error text.
+fn x09_assert_refused(out: &std::process::Output, dst: &Path, file: &Path, code: i32) -> String {
+    let (o, e) = x09_text(out);
+    assert_eq!(out.status.code(), Some(code), "stdout: {o}\nstderr: {e}");
+    let v = json_stdout(out);
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["code"], code, "{v}");
+    let file_s = file.to_str().unwrap();
+    let parent_s = file.parent().unwrap().to_str().unwrap();
+    for text in [&o, &e] {
+        assert!(!text.contains(file_s), "the backup path leaked: {text}");
+        assert!(!text.contains(parent_s), "the backup folder leaked: {text}");
+    }
+    assert!(
+        x09_wallet_files(dst).is_empty(),
+        "a refused restore leaves no wallet"
+    );
+    v["error"].as_str().unwrap().to_string()
+}
+
+/// Finding 209: `backup --out` with `--password-file`, then
+/// `restore-backup` into a fresh data dir under another name: the same
+/// account comes back and unlocks with the backup's password. An existing
+/// file is never overwritten (exit 3), and no path shows in the output.
+#[test]
+fn x09_backup_then_restore_backup_round_trip() {
+    let (src, pw, xpub) = x09_wallet("x09-src");
+    let files = TmpDir::new("x09-files");
+    let file = files.path().join("wallet.rlbackup");
+    let file_s = file.to_str().unwrap().to_string();
+
+    let out = x09_backup(src.path(), &pw, &file, &["--json"]);
+    let (o, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(0), "stderr: {e}");
+    let v = json_stdout(&out);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["wallet"], "main", "{v}");
+    let bytes = v["bytes"].as_u64().unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), bytes);
+    assert!(
+        !o.contains(&file_s) && !e.contains(&file_s),
+        "no path: {o}{e}"
+    );
+    assert!(
+        std::fs::read(&file).unwrap().starts_with(b"RTMVLT01"),
+        "the store's backup envelope"
+    );
+
+    // Human mode, a second file.
+    let file2 = files.path().join("wallet2.rlbackup");
+    let out = x09_backup(src.path(), &pw, &file2, &[]);
+    let (o, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(0), "stderr: {e}");
+    assert!(o.contains("backup written: wallet main"), "stdout: {o}");
+    assert!(file2.is_file());
+
+    // Never over an existing file: exit 3, the file untouched, no path.
+    let before = std::fs::read(&file).unwrap();
+    let out = x09_backup(src.path(), &pw, &file, &["--json"]);
+    let (o, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(3), "stdout: {o}\nstderr: {e}");
+    let v = json_stdout(&out);
+    assert!(
+        v["error"].as_str().unwrap().contains("already there"),
+        "{v}"
+    );
+    assert!(
+        !o.contains(&file_s) && !e.contains(&file_s),
+        "no path: {o}{e}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before, "file untouched");
+
+    // Restore into a fresh data dir under another name.
+    let dst = TmpDir::new("x09-dst");
+    let out = x09_restore(dst.path(), &pw, &file, "beta", &["--json"]);
+    let (o, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(0), "stderr: {e}");
+    let v = json_stdout(&out);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["name"], "beta", "{v}");
+    assert_eq!(v["xpub"], xpub.as_str(), "the same account comes back");
+    assert!(v["mnemonic"].is_null(), "a restore shows no words");
+    assert!(
+        !o.contains(&file_s) && !e.contains(&file_s),
+        "no path: {o}{e}"
+    );
+    assert_eq!(
+        x09_wallet_files(dst.path()),
+        vec!["beta.sqlite".to_string()]
+    );
+
+    // The restored wallet unlocks with the backup's password.
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        dst.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--password-file",
+        pw.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(json_stdout(&out)["address"].is_string());
+
+    // A second restore into the same dir: a wallet is already there.
+    let out = x09_restore(dst.path(), &pw, &file2, "gamma", &[]);
+    let (_, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(3), "stderr: {e}");
+    assert!(e.contains("a wallet already exists"), "stderr: {e}");
+    assert_eq!(
+        x09_wallet_files(dst.path()),
+        vec!["beta.sqlite".to_string()]
+    );
+}
+
+/// Finding 209: a wrong password at `restore-backup` exits 2 in plain
+/// words; nothing is restored.
+#[test]
+fn x09_restore_backup_wrong_password_exit_2() {
+    let (src, pw, _) = x09_wallet("x09-wpw");
+    let files = TmpDir::new("x09-wpw-files");
+    let file = files.path().join("wallet.rlbackup");
+    let out = x09_backup(src.path(), &pw, &file, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", x09_text(&out).1);
+
+    let dst = TmpDir::new("x09-wpw-dst");
+    let other = pw_file(dst.path(), "other", "Zx8@cVb6!nMq\n");
+    let out = x09_restore(dst.path(), &other, &file, "beta", &["--json"]);
+    let err = x09_assert_refused(&out, dst.path(), &file, 2);
+    assert!(err.contains("wrong password"), "{err}");
+    assert!(err.contains("the backup was made with"), "{err}");
+}
+
+/// Finding 209 (and P6-X02): a backup file changed after it was made is
+/// refused (exit 4, the damaged-file text); nothing is restored.
+#[test]
+fn x09_restore_backup_tampered_file_exit_4() {
+    let (src, pw, _) = x09_wallet("x09-tamper");
+    let files = TmpDir::new("x09-tamper-files");
+    let file = files.path().join("wallet.rlbackup");
+    let out = x09_backup(src.path(), &pw, &file, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", x09_text(&out).1);
+
+    // One bit in the middle of the database image (after the 72-byte
+    // header, before the 32-byte MAC).
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.len() > 1024, "a whole wallet database");
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0x01;
+    let bad = files.path().join("tampered.rlbackup");
+    std::fs::write(&bad, &bytes).unwrap();
+
+    let dst = TmpDir::new("x09-tamper-dst");
+    let out = x09_restore(dst.path(), &pw, &bad, "beta", &["--json"]);
+    let err = x09_assert_refused(&out, dst.path(), &bad, 4);
+    assert_eq!(
+        err, "This file is not a Raptor Lite backup, or it is damaged.",
+        "{err}"
+    );
+    // Human mode: the same words on stderr.
+    let out = x09_restore(dst.path(), &pw, &bad, "beta", &[]);
+    let (_, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(4), "stderr: {e}");
+    assert!(e.contains("is damaged"), "stderr: {e}");
+    assert!(x09_wallet_files(dst.path()).is_empty());
+}
+
+/// Finding 209 (and P6-X02): a backup in the early, unauthenticated
+/// format (version 1, test builds only) is refused with the "make a new
+/// backup" text (exit 4); nothing is restored.
+#[test]
+fn x09_restore_backup_early_format_exit_4() {
+    let files = TmpDir::new("x09-v1-files");
+    let mut v1 = b"RTMVLT01".to_vec();
+    v1.extend_from_slice(&1_u32.to_le_bytes());
+    let payload = b"an early test build's backup";
+    v1.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    v1.extend_from_slice(payload);
+    v1.extend_from_slice(&[0_u8; 32]);
+    let file = files.path().join("early.rlbackup");
+    std::fs::write(&file, &v1).unwrap();
+
+    let dst = TmpDir::new("x09-v1-dst");
+    let pw = pw_file(dst.path(), "v1", &format!("{X09_PW}\n"));
+    let out = x09_restore(dst.path(), &pw, &file, "beta", &["--json"]);
+    let err = x09_assert_refused(&out, dst.path(), &file, 4);
+    assert!(err.contains("early test version"), "{err}");
+    assert!(err.contains("make a new backup"), "{err}");
+}
+
+/// Finding 209: a new password the rule refuses (`password`) exits 1, the
+/// usage code, with the rule's sentence — from create, restore and import
+/// — never 3 (a store error: a script that retries on 3 would loop).
+#[test]
+fn x09_weak_password_exits_1_with_the_rules_sentence() {
+    const RULE: &str = "The password needs at least 12 characters.";
+    let dir = TmpDir::new("x09-weak");
+    let ds = dir.path().to_str().unwrap().to_string();
+    let pw = pw_file(dir.path(), "weak", "password\n");
+    let pw_s = pw.to_str().unwrap().to_string();
+
+    let out = run(&[
+        "create",
+        "--data-dir",
+        &ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        &pw_s,
+    ]);
+    let (o, e) = x09_text(&out);
+    assert_eq!(out.status.code(), Some(1), "stdout: {o}\nstderr: {e}");
+    assert!(e.contains(&format!("error: {RULE}")), "stderr: {e}");
+
+    let out = run(&[
+        "create",
+        "--data-dir",
+        &ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        &pw_s,
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_stdout(&out);
+    assert_eq!(v["code"], 1, "{v}");
+    assert_eq!(v["error"], RULE, "{v}");
+
+    let words = pw_file(dir.path(), "words", &format!("{M12_WORDS}\n"));
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        &ds,
+        "--network",
+        "regtest",
+        "--words-file",
+        words.to_str().unwrap(),
+        "--password-file",
+        &pw_s,
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", x09_text(&out).1);
+    assert_eq!(json_stdout(&out)["error"], RULE);
+
+    let wif = pw_file(dir.path(), "wif", &format!("{VECTOR_WIF}\n"));
+    let out = run(&[
+        "import",
+        wif.to_str().unwrap(),
+        "--data-dir",
+        &ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        &pw_s,
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", x09_text(&out).1);
+    assert_eq!(json_stdout(&out)["error"], RULE);
+
+    assert!(
+        x09_wallet_files(dir.path()).is_empty(),
+        "no wallet was made"
+    );
+}

@@ -36,7 +36,8 @@ export global SettingsNetwork {
     // The Electrum validation error ("" = valid).
     in-out property<string> electrum-error: "";
     // P6-V15 (finding 024): "Show peers on Home" (gui.toml
-    // `show_peers_on_home`, default off; applies at once).
+    // `show_peers_on_home`, default on since P6-W27, an absent key too; the VM
+    // sets this from it; applies at once).
     in-out property<bool> show-peers-on-home: false;
     // "Reconnecting…" is up while a restart runs (decision 1).
     in-out property<bool> restarting: false;

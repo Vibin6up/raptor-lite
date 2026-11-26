@@ -436,3 +436,62 @@ fn wallet_without_2fa_ignores_a_code() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out).1);
     assert_code_hidden(&out, "123456");
 }
+
+/// P6-X09 (finding 209): `backup` asks the code when two-step unlock is
+/// on. No code and no terminal is refused (exit 2) before any file is
+/// written; a right code writes the backup; a wrong code is refused and
+/// writes nothing. The code never shows in the output.
+#[test]
+fn backup_asks_the_code_with_two_step_unlock_on() {
+    let dir = TmpDir::new("backup");
+    let secret = wallet_with_2fa(dir.path());
+    let files = TmpDir::new("backup-files");
+    let backup = |file: &Path, extra: &[&str]| {
+        bin()
+            .args([
+                "backup",
+                "--data-dir",
+                dir.s(),
+                "--network",
+                "regtest",
+                "--out",
+                file.to_str().unwrap(),
+                "--password",
+                PASSWORD,
+                "--json",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let file = files.path().join("wallet.rlbackup");
+    let out = backup(&file, &[]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", text(&out).1);
+    let v = json_stdout(&out);
+    let err = v["error"].as_str().unwrap();
+    assert!(err.contains("--code"), "names the flag: {err}");
+    assert!(err.contains("RL_2FA_CODE"), "names the variable: {err}");
+    assert!(!file.exists(), "nothing is written without the code");
+
+    let code = next_code(&secret);
+    let out = backup(&file, &["--code", &code]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out).1);
+    assert_eq!(json_stdout(&out)["ok"], Value::Bool(true));
+    assert!(file.is_file(), "the backup is written");
+    assert_code_hidden(&out, &code);
+
+    let file2 = files.path().join("wallet2.rlbackup");
+    let wrong = wrong_code(&secret);
+    let out = backup(&file2, &["--code", &wrong]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", text(&out).1);
+    assert!(
+        json_stdout(&out)["error"]
+            .as_str()
+            .unwrap()
+            .contains("That code is not right"),
+        "plain words"
+    );
+    assert!(!file2.exists(), "a wrong code writes nothing");
+    assert_code_hidden(&out, &wrong);
+}

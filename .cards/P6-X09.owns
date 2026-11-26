@@ -1,0 +1,6 @@
+# P6-X09 (closing review 209: CLI backup + restore-backup; a refused new password exits 1, not 3)
+.cards/P6-X09.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/src/lib.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-cli/tests/it/twofa.rs

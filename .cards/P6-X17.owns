@@ -1,0 +1,8 @@
+# P6-X17 (P6-X05 review notes: one xpub-row read, the real tamper message, one account-key derivation per list)
+.cards/P6-X17.owns
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/it/xpub_binding.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/tests/it/ui_receive.rs
+crates/rl-gui/tests/it/ui_tools.rs

@@ -56,6 +56,11 @@ export component KitScrollbar inherits Rectangle {
     // Drag state (the TouchArea's local pointer position drives both).
     property<bool> grabbing: false;
     property<length> grab-offset: 0px;
+    // P6-W31 (finding 301): the thumb's position at the press. Each move places the
+    // thumb at this base plus the pointer's distance from the press point; the old
+    // drag added that whole distance to the CURRENT position, which the previous
+    // move had already shifted, so the thumb ran away from the pointer.
+    property<length> grab-thumb-pos: 0px;
 
     // Clamp a candidate thumb position to the track.
     function clamp-thumb-pos(pos: length) -> length {
@@ -99,6 +104,7 @@ export component KitScrollbar inherits Rectangle {
                 AutoLock.activity(); // P6-V34: a press on the scrollbar is input
                 root.grabbing = true;
                 root.grab-offset = self.mouse-y;
+                root.grab-thumb-pos = root.thumb-pos;
             } else if (event.kind == PointerEventKind.up
                        || event.kind == PointerEventKind.cancel) {
                 root.grabbing = false;
@@ -107,7 +113,7 @@ export component KitScrollbar inherits Rectangle {
         moved => {
             if (root.grabbing && root.maximum > 0px) {
                 root.viewport-y = -root.scroll-for(
-                    root.clamp-thumb-pos(root.thumb-pos + (self.mouse-y - root.grab-offset)));
+                    root.clamp-thumb-pos(root.grab-thumb-pos + (self.mouse-y - root.grab-offset)));
             }
         }
     }

@@ -277,6 +277,56 @@ fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
     );
 }
 
+/// P6-X17 round 2: when Core refuses the current address (or "New address")
+/// because the wallet file changed, the toast is Core's own sentence and it
+/// stays until dismissed, as on the address list. Any other failure keeps
+/// the short "Failed to get a receive address" toast. The address and QR
+/// from before stay either way. Red before: the short generic toast.
+#[test]
+fn a_changed_wallet_file_on_the_current_address_toasts_and_stays() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+    enter_receive(&app, &vm);
+    let expected = sample_address(0).display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    let wait = |secs: u32| {
+        for _ in 0..secs * 5 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+    };
+
+    // Another failure: the short toast, as before.
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(CoreError::Other("database is locked".into())));
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to get a receive address"
+    );
+    assert_eq!(app.get_toast_ticks(), 20, "it goes after 4 s");
+    wait(5);
+    assert!(!app.get_toast_visible(), "the short toast went");
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(CoreError::WalletFileChanged));
+    assert!(app.get_toast_visible(), "a toast");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        CoreError::WalletFileChanged.to_string(),
+        "Core's own sentence"
+    );
+    assert_eq!(app.get_toast_ticks(), i32::MAX, "sticky");
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        expected.as_str(),
+        "the address stays"
+    );
+    assert!(receive().get_qr().to_rgba8().is_some(), "the QR stays");
+    wait(6);
+    assert!(app.get_toast_visible(), "it stays past 4 s");
+}
+
 #[test]
 fn too_many_unused_explains_the_limit_in_the_error_line() {
     let (app, vm) = setup();
@@ -799,6 +849,69 @@ fn the_address_list_renders_copies_and_a_row_click_swaps_the_qr() {
         r.get_qr().to_rgba8().map(|b| b.as_slice().to_vec())
     );
     assert_eq!(r.get_label_value().as_str(), "", "the row's (empty) label");
+}
+
+/// P6-X17: when Core refuses the address list because the wallet file
+/// changed (P6-X05), the toast is Core's own sentence and it stays until
+/// dismissed, like the lock screen's line for the same refusal. Any other
+/// failure keeps the short toast that goes after 4 s. The rows from before
+/// stay either way. Red before the card: "Failed to load your addresses",
+/// gone after 4 s.
+#[test]
+fn a_changed_wallet_file_on_the_address_list_toasts_and_stays() {
+    let (app, vm) = setup_at(1024.0, 700.0);
+    enter_receive(&app, &vm);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    vm.lock().expect("vm lock").apply_receive_list(
+        Ok(vec![
+            list_row(1, None, false, 0),
+            list_row(0, Some("Rent"), true, 3),
+        ]),
+        100,
+        false,
+    );
+    let shown = || -> Vec<String> {
+        rows(&app)
+            .iter()
+            .map(|r| r.address_full.to_string())
+            .collect()
+    };
+    let before = shown();
+    assert_eq!(before.len(), 2);
+
+    // Another failure: today's short toast.
+    vm.lock().expect("vm lock").apply_receive_list(
+        Err(CoreError::Other("database is locked".into())),
+        100,
+        false,
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to load your addresses"
+    );
+    assert_eq!(app.get_toast_ticks(), 20, "it goes after 4 s");
+    assert_eq!(shown(), before, "the rows stay");
+    let wait = |secs: u32| {
+        for _ in 0..secs * 5 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+    };
+    wait(5);
+    assert!(!app.get_toast_visible(), "the short toast went");
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive_list(Err(CoreError::WalletFileChanged), 100, false);
+    assert!(app.get_toast_visible(), "a toast");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        CoreError::WalletFileChanged.to_string(),
+        "Core's own sentence"
+    );
+    assert_eq!(app.get_toast_ticks(), i32::MAX, "sticky");
+    assert_eq!(shown(), before, "the rows stay");
+    wait(6);
+    assert!(app.get_toast_visible(), "it stays past 4 s");
 }
 
 /// Stops the shared Core slot even when the test fails, so the next test in

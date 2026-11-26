@@ -421,6 +421,39 @@ fn window_closed_at_confirm_brings_the_box_back_and_keeps_the_draft() {
     );
 }
 
+/// P6-W31 (the focus join): Core's spend status lands after the sheet
+/// opened, so its box changes after the arrival ask. Here the window is open:
+/// the password box the sheet opened with gives way to the row and the root
+/// takes the focus, so Escape works (before, the focus went with the box).
+/// Then a fresh status says the window shut: the password box that appears
+/// takes the focus (it got none before).
+#[test]
+fn a_box_that_appears_after_arrival_takes_the_focus() {
+    let s = setup(status(false, true, Some(60)));
+    open_sheet(&s);
+    assert!(shown(&s.app, "Lock now"), "the window was open: the row");
+    assert!(
+        s.app.get_root_focused(),
+        "no box on arrival: the root holds the focus"
+    );
+    s.door.set_status(status(false, true, None));
+    let _ = s
+        .tx()
+        .send(VmResult::SpendStatus(Ok(status(false, true, None))));
+    s.pump();
+    flush();
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, false, true),
+        "the password box"
+    );
+    let ring = crate::ui_focus::one_ring(&s.app, "the box that appeared");
+    assert!(
+        ring.marks(&crate::ui_focus::Bx::of(&find(&s.app, "Password"))),
+        "the password box takes the focus (ring {ring:?})"
+    );
+}
+
 /// The switch off ("Ask again before sending"): the row shows the idle
 /// time left and Confirm sends with nothing typed.
 #[test]

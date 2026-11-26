@@ -1,0 +1,7 @@
+# P6-W35 (P6-V46b review follow-up: the export zone note and the Activity legend give the focus back only after a keyboard close; a pointer close leaves the focus and draws no ring; the export note's focus return waits for an open sheet) — on main b52e222a.
+.cards/P6-W35.*
+.cards/P6-W35.owns
+crates/rl-gui/ui/screens/tools-export.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/ui_activity.rs

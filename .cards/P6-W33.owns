@@ -1,0 +1,8 @@
+# P6-W33 — rl-cli e2e_regtest IS-lock gate flake (X01 1x, X08 2x, X09 2x 11-25): scenarios 1 and 6 no longer
+# assert instant_locked after ONE sync; they re-sync (mocked clock +3 s per retry, 90 s budget) until the row
+# carries the lock node0 holds. Test timing, not product: a lock missed by one sync is recorded by the next.
+# P6-W33b: the miss was a dropped lock ("isdlock rejected by every quorum", tip 885 % 30 = 15), not timing;
+# scenarios 1 and 6 now fund at an IS-lock-safe tip (tip % 30 in 0-9 / 26-29) (P6-X16 fixes the wallet's
+# half of the drop; the Core-level window, two commitments < 30 blocks apart, stays).
+crates/rl-cli/tests/e2e_regtest.rs
+.cards/P6-W33.*

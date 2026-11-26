@@ -10,6 +10,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "auto-lock.slint";
 import { KitFocusRing } from "focus.slint";
+import { KitTextButton } from "text-button.slint"; // P6-W31: the Show/Hide toggle
 
 export component KitField inherits FocusScope {
     in property<string> label: "";
@@ -185,30 +186,42 @@ export component KitField inherits FocusScope {
     }
 
     // P6-V20: the Show/Hide toggle (password fields with `reveal-toggle` only).
+    // P6-W31 (finding 309 item 1): the words are a KitTextButton — a tab stop after the
+    // box (Space / Return press it, the kit's focus underline shows), hidden with the
+    // toggle so other fields keep their tab order — and every press goes through ONE
+    // path, `toggle-reveal()`, which a disabled field refuses (the old accessible
+    // action flipped it past `disabled`). A pointer press keeps the focus in the box.
+    function toggle-reveal() {
+        if (!root.disabled) {
+            root.revealed = !root.revealed;
+        }
+    }
     eye := Rectangle {
         visible: root.password && root.reveal-toggle;
-        width: eye-t.preferred-width + Theme.s3 * 2;
+        width: eye-btn.width + Theme.s3 * 2;
         height: input-box.height;
         x: input-box.x + input-box.width - self.width;
         y: input-box.y;
-        accessible-role: AccessibleRole.button;
-        accessible-label: root.revealed ? "Hide password" : "Show password";
-        accessible-action-default => {
-            root.revealed = !root.revealed;
-        }
-        eye-t := Text {
-            accessible-role: none;
-            text: root.revealed ? "Hide" : "Show";
-            color: Theme.accent-text;
-            font-size: Theme.t-caption;
-            font-weight: 500;
-            vertical-alignment: center;
-        }
+        // The padding around the words presses it too (the old toggle's whole box).
         TouchArea {
+            accessible-role: none;
             enabled: !root.disabled;
             mouse-cursor: pointer;
             clicked => {
-                root.revealed = !root.revealed;
+                root.toggle-reveal();
+            }
+        }
+        eye-btn := KitTextButton {
+            x: Theme.s3;
+            // The words centred in the box, as before (the underline sits below them).
+            y: (parent.height - (self.height - Theme.focus-ring-width - Theme.s1 / 2)) / 2;
+            text: root.revealed ? "Hide" : "Show";
+            accessible-text: root.revealed ? "Hide password" : "Show password";
+            font-size: Theme.t-caption;
+            disabled: root.disabled;
+            focus-on-click: false;
+            clicked => {
+                root.toggle-reveal();
             }
         }
     }

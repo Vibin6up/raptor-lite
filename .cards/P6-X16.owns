@@ -1,0 +1,6 @@
+# P6-X16 (islock quorum pool = Core's pool at each pass height: quorums_at caps the recorded mined height)
+.cards/P6-X16.owns
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/src/mempool/islock.rs
+crates/rl-spv/tests/it/isdlock_pool.rs
+crates/rl-spv/tests/it/main.rs
