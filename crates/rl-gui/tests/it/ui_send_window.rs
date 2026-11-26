@@ -754,34 +754,507 @@ fn build_stays_off_while_the_send_broadcasts() {
     );
 }
 
+// ── P6-X31 (fix-check a2): late future builds, invalid terms, the lock ──────
+
+/// "Make this a Future", 100 blocks, then Build: the rebuild is out (the
+/// fake door keeps it). Returns the press's ticket, which the production
+/// closure hands back with the result.
+fn start_build(s: &Setup) -> u64 {
+    let drafts = s.door.calls().drafts;
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "100");
+    click(&s.app, "Build future send");
+    assert_eq!(s.door.calls().drafts, drafts + 1, "the rebuild went out");
+    let r = s.review.lock().unwrap();
+    assert!(r.building(), "the sheet waits for the rebuild");
+    r.build_ticket()
+}
+
+/// Deliver a rebuild's result the way the event loop would (the body of the
+/// Build closure's hop), then pump. Returns whether it was applied.
+fn land_build(s: &Setup, ticket: u64, res: Result<Draft, CoreError>) -> bool {
+    let tx = s.tx();
+    let applied = send::land_future_build(&s.app, &s.review, Some(&tx), ticket, res);
+    s.pump();
+    flush();
+    applied
+}
+
+/// Fix-check a2 Fable F1: a rebuild still out when the sheet is left by
+/// Cancel or Escape lands stale. It opens nothing (no sheet with a Confirm
+/// for a draft the user cancelled), and a failure shows no line. Red before
+/// P6-X31: the closure posted `SendSheetOpen { future: true }` and applied
+/// the draft whatever the sheet had done, so route 11 came back with
+/// Confirm on.
+#[test]
+fn a_future_build_that_lands_after_cancel_or_escape_opens_nothing() {
+    for leave in ["Cancel", "Escape"] {
+        let s = setup(status(false, true, Some(190)));
+        filled_form_sheet(&s);
+        let ticket = start_build(&s);
+        if leave == "Cancel" {
+            click(&s.app, "Cancel");
+        } else {
+            input::press_key(s.app.as_ref(), Key::Escape);
+            flush();
+        }
+        s.pump();
+        assert_eq!(s.route(), 9, "{leave}: back on the Send form");
+
+        assert!(
+            !land_build(&s, ticket, Ok(draft())),
+            "{leave}: the late rebuild is dropped"
+        );
+        assert_eq!(s.route(), 9, "{leave}: no sheet reopens");
+        assert!(
+            !s.review.lock().unwrap().has_draft(),
+            "{leave}: no draft waits"
+        );
+        assert!(next_enabled(&s), "{leave}: the form is free");
+
+        assert!(!land_build(
+            &s,
+            ticket,
+            Err(CoreError::Other("late".into()))
+        ));
+        assert_eq!(s.route(), 9, "{leave}: a late failure opens nothing");
+        assert!(
+            s.review.lock().unwrap().future_error().is_empty(),
+            "{leave}: and shows no line"
+        );
+    }
+}
+
+/// Fix-check a2 Fable F1, the money case: a rebuild left by Cancel lands
+/// while the next sheet's Confirm is out. The send stays busy (Confirm off,
+/// the sheet up) until its own result lands. Red before P6-X31: the stale
+/// draft replaced the sheet's draft and cleared `confirming`, so Confirm
+/// was back on beside the send Core still held.
+#[test]
+fn a_future_build_that_lands_during_a_later_confirm_keeps_it_busy() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let ticket = start_build(&s);
+    click(&s.app, "Cancel");
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the Send form");
+
+    click(&s.app, "Next");
+    open_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)], "the send went out");
+
+    assert!(
+        !land_build(&s, ticket, Ok(draft())),
+        "the stale rebuild is dropped"
+    );
+    assert_eq!(s.route(), 10, "the sending sheet stays");
+    assert!(
+        s.review.lock().unwrap().confirming(),
+        "the send is still busy"
+    );
+    assert!(
+        s.app.global::<SendReview>().get_confirming(),
+        "Confirm still shows Sending…"
+    );
+
+    let txid = Txid::of(&[4]);
+    land(&s, Ok(txid));
+    assert_eq!(s.route(), 5, "the send lands on Home");
+    assert_eq!(s.door.calls().unlocked.len(), 1, "one payment");
+}
+
+/// The belt for the pump: a rebuild that landed on its sheet, then the top
+/// strip's Home before the pump ran (a sheet click cannot get in between
+/// here: the testing backend runs the app's pump timer before it delivers
+/// the click). The queued `SendSheetOpen { future: true }` finds no future
+/// draft and opens nothing. Red without the check in the pump: route 11
+/// opened over Home on an empty sheet.
+#[test]
+fn a_cancel_between_a_landed_build_and_the_pump_opens_nothing() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let ticket = start_build(&s);
+    let tx = s.tx();
+    assert!(
+        send::land_future_build(&s.app, &s.review, Some(&tx), ticket, Ok(draft())),
+        "the rebuild lands on the sheet that asked"
+    );
+    s.vm.lock().unwrap().home_pressed();
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 5, "the queued open finds the sheet gone");
+    assert_eq!(s.vm.lock().unwrap().route(), Screen::Home);
+    assert!(!s.review.lock().unwrap().has_draft(), "no draft waits");
+    assert!(
+        !s.send.lock().unwrap().draft_in_flight(),
+        "the form is free"
+    );
+}
+
+/// P6-X31-R (C4): the pump's second half. `SendSheetOpen { future: true }`
+/// reaches the pump while a sheet route is on top, but the sheet holds no
+/// future draft (the rebuilt draft is gone again by then). The future route
+/// stays closed: route 11 would show a plain draft as a future send with no
+/// lock line. The state is made directly on the result channel; no click
+/// can get between a landed build and the pump on the testing backend. Red
+/// without `review_holds_future_draft()` in the pump (the `sheet_on_top`
+/// half alone passes it): route 11 opened.
+#[test]
+fn a_future_open_over_a_plain_draft_opens_nothing() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    assert!(!s.review.lock().unwrap().is_future(), "a plain draft");
+    let depth = s.vm.lock().unwrap().route_depth();
+    let _ = s.tx().send(VmResult::SendSheetOpen { future: true });
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the plain sheet stays");
+    assert_eq!(s.vm.lock().unwrap().route(), Screen::SendReview);
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth);
+}
+
+/// P6-X31-R (C3): "0" in the blocks box, the switch off, the switch on
+/// again. The line that says why Confirm and Build are off is back. Red
+/// without the fix: closing cleared the line and reopening did not judge
+/// the text again, so both buttons were off with no reason shown.
+#[test]
+fn reopening_the_future_switch_shows_the_error_line_again() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let line = "Blocks: Must be more than zero";
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "0");
+    assert!(shown(&s.app, line), "the line shows");
+    click(&s.app, "Make this a Future");
+    assert!(!shown(&s.app, line), "switched off: no line");
+    click(&s.app, "Make this a Future");
+    assert!(shown(&s.app, line), "switched on again: the line is back");
+    assert_eq!(
+        find(&s.app, "Confirm and send").accessible_enabled(),
+        Some(false),
+        "Confirm is off"
+    );
+    assert_eq!(
+        find(&s.app, "Build future send").accessible_enabled(),
+        Some(false),
+        "Build is off"
+    );
+}
+
+/// P6-X31-R (C1, belt): a confirm result for a draft the sheet does not
+/// hold never touches the sheet. The sheet keeps its draft and its busy
+/// state, shows no error line, and the refusal becomes a toast. Red without
+/// the check in `land_confirm`: "Wrong password" showed on this sheet and
+/// Confirm came back on, so the retyped password would sign this draft.
+#[test]
+fn a_confirm_result_for_another_draft_never_touches_the_sheet() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+    let tx = s.tx();
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(99),
+        Err(CoreError::WrongPassword),
+    );
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the sheet stays");
+    {
+        let r = s.review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "its own draft");
+        assert!(r.confirming(), "its own send is still busy");
+        assert_eq!(r.confirm_error(), "", "no line for another draft");
+    }
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::confirm_error_message(&CoreError::WrongPassword),
+        "the other send's refusal is a toast"
+    );
+}
+
+/// P6-X31-d1 (C4): the belt's success path. A "sent" result for a draft
+/// the sheet does not hold is a toast only: the sheet on screen keeps its
+/// route, its draft and its running Confirm, and the form's guard stays
+/// with that sheet's own send. Red without the fix: the result posted
+/// `SendConfirmed`, so the router went to Home under the busy sheet, and
+/// the form's guard ended while the sheet's send was still out.
+#[test]
+fn a_sent_result_for_another_draft_is_a_toast_and_the_sheet_stays() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+    let depth = s.vm.lock().unwrap().route_depth();
+    let tx = s.tx();
+    let txid = Txid::of(&[9]);
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(99),
+        Ok(txid),
+    );
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the sheet stays");
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth, "the stack stays");
+    {
+        let r = s.review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "its own draft");
+        assert!(r.confirming(), "its own send is still busy");
+    }
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the form's guard stays with the sheet's own send"
+    );
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::sent_toast_message(txid),
+        "the other send's success is a toast"
+    );
+}
+
+/// P6-X31 (found while testing fix-check a2): a rebuilt future sheet
+/// replaces the plain sheet on the router, so one Cancel or Escape goes
+/// back to the form. Red before P6-X31: the future route was stacked on
+/// the plain one, and the first press showed route 10, an empty plain
+/// sheet whose draft the press had just cancelled.
+#[test]
+fn a_rebuilt_future_sheet_leaves_in_one_step() {
+    for leave in ["Cancel", "Escape"] {
+        let s = setup(status(false, true, Some(190)));
+        filled_form_sheet(&s);
+        let ticket = start_build(&s);
+        assert!(
+            land_build(&s, ticket, Ok(draft())),
+            "{leave}: the rebuild lands"
+        );
+        assert_eq!(s.route(), 11, "{leave}: the future sheet");
+        if leave == "Cancel" {
+            click(&s.app, "Cancel");
+        } else {
+            input::press_key(s.app.as_ref(), Key::Escape);
+            flush();
+        }
+        s.pump();
+        assert_eq!(s.route(), 9, "{leave}: back on the Send form");
+        assert!(next_enabled(&s), "{leave}: the form is free");
+        assert_eq!(s.vm.lock().unwrap().route_depth(), 2, "{leave}: Home, Send");
+    }
+}
+
+/// Fix-check a2 GPT F2, the first sequence, through the future sheet: its
+/// Confirm is out, Escape leaves it. The form stays frozen until the send
+/// lands (no second Confirm on other coins). Red before P6-X31: Escape
+/// showed the empty plain sheet under the future one; its Cancel (a second
+/// sheet cleanup, `confirming` already cleared by the first) ended the
+/// form's guard and Next came back on while Core still sent.
+#[test]
+fn escape_from_a_sending_future_sheet_keeps_the_form_frozen() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let ticket = start_build(&s);
+    assert!(land_build(&s, ticket, Ok(draft())), "the rebuild lands");
+    assert_eq!(s.route(), 11, "the future sheet");
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked.len(), 1, "the send went out");
+
+    input::press_key(s.app.as_ref(), Key::Escape);
+    flush();
+    s.pump();
+    assert_eq!(s.route(), 9, "Escape goes back to the form");
+    assert!(!next_enabled(&s), "the form stays frozen while Core sends");
+    assert!(s.send.lock().unwrap().draft_in_flight());
+    let drafts = s.door.calls().drafts;
+    input::click_disabled(s.app.as_ref(), &find(&s.app, "Next"));
+    flush();
+    assert_eq!(s.door.calls().drafts, drafts, "no new draft");
+
+    land(&s, Ok(Txid::of(&[6])));
+    s.pump();
+    assert_eq!(s.door.calls().unlocked.len(), 1, "one payment");
+    assert!(
+        !s.send.lock().unwrap().draft_in_flight(),
+        "the landed send frees the form"
+    );
+}
+
+/// Fix-check a2 GPT F5: once the send succeeded, Build is off on the sheet
+/// still showing (the route move waits for the pump), and Enter in the
+/// terms starts no rebuild. Red before P6-X31: the button followed
+/// `future_ready` alone and looked enabled (the VM refused the press).
+#[test]
+fn build_is_off_once_the_send_landed_before_the_pump() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let drafts = s.door.calls().drafts;
+    click(&s.app, "Confirm and send");
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "100");
+
+    let tx = s.tx();
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[5])),
+    );
+    flush();
+    assert_eq!(s.route(), 10, "the sheet still shows");
+    let build = find(&s.app, "Build future send");
+    assert_eq!(
+        build.accessible_enabled(),
+        Some(false),
+        "Build is off once the payment is sent"
+    );
+    input::click_disabled(s.app.as_ref(), &build);
+    // Enter in the blocks box (the expander's shortcut; the focus is
+    // still there).
+    input::press_key(s.app.as_ref(), Key::Return);
+    flush();
+    assert_eq!(
+        s.door.calls().drafts,
+        drafts,
+        "no rebuild of a sent payment"
+    );
+    s.pump();
+    assert_eq!(s.route(), 5, "Home");
+}
+
+/// Fix-check a2 GPT F1: open terms that hold no valid value keep Confirm
+/// off with a line saying why; neither the button nor Enter sends. Cleared,
+/// the held draft confirms again. Red before P6-X31: "0" showed its line
+/// but Confirm stayed on, and days past the limit showed nothing, so the
+/// click sent a plain payment.
+#[test]
+fn invalid_future_terms_keep_confirm_off_until_cleared() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let drafts = s.door.calls().drafts;
+    click(&s.app, "Make this a Future");
+    assert!(
+        find(&s.app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "open and empty: the held draft confirms"
+    );
+    for (field, text, line) in [
+        (
+            "Unlock after (blocks)",
+            "0",
+            "Blocks: Must be more than zero",
+        ),
+        ("Days", "30000", "Duration is too large"),
+    ] {
+        type_in(&s.app, field, text);
+        assert!(shown(&s.app, line), "{text:?}: the line says {line:?}");
+        let confirm = find(&s.app, "Confirm and send");
+        assert_eq!(
+            confirm.accessible_enabled(),
+            Some(false),
+            "{text:?}: Confirm is off"
+        );
+        input::click_disabled(s.app.as_ref(), &confirm);
+        input::press_key(s.app.as_ref(), Key::Return);
+        flush();
+        assert_eq!(
+            find(&s.app, "Build future send").accessible_enabled(),
+            Some(false),
+            "{text:?}: Build is off"
+        );
+        assert!(
+            s.door.calls().unlocked.is_empty(),
+            "{text:?}: nothing was sent"
+        );
+        assert_eq!(s.door.calls().drafts, drafts, "{text:?}: no rebuild");
+        type_in(&s.app, field, "");
+    }
+    click(&s.app, "Confirm and send");
+    assert_eq!(
+        s.door.calls().unlocked,
+        [DraftId(7)],
+        "cleared: the held plain draft confirms"
+    );
+}
+
+/// Fix-check a2 Fable F2: Confirm with a mistyped password, then the lock.
+/// The refusal lands behind the lock screen: no red "Wrong password" over
+/// it (it read as a failed unlock); the toast shows after the unlock, and
+/// the form is free. Red before P6-X31: the toast showed on the lock screen.
+#[test]
+fn a_wrong_password_that_lands_behind_the_lock_screen_waits_for_the_unlock() {
+    let s = setup(status(false, true, None));
+    filled_form_sheet(&s);
+    type_in(&s.app, "Password", PW);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().confirm, [(DraftId(7), true)]);
+    s.vm.lock().unwrap().lock_pressed();
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+
+    land(&s, Err(CoreError::WrongPassword));
+    assert_eq!(s.route(), 0, "still the lock screen");
+    let refusal = send::confirm_error_message(&CoreError::WrongPassword);
+    assert!(
+        !(s.app.get_toast_visible() && s.app.get_toast_message().as_str() == refusal),
+        "no {refusal:?} toast over the lock screen"
+    );
+
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the Send form");
+    assert!(s.app.get_toast_visible(), "a toast shows after the unlock");
+    assert_eq!(
+        s.app.get_toast_message().as_str(),
+        refusal,
+        "the refusal waited for the unlock"
+    );
+    assert!(next_enabled(&s), "the form is free");
+}
+
 /// P6-W36: on the open sheet, "Make this a Future", 100 blocks, "Build
 /// future send" (real controls): the rebuild is in flight at the door.
-fn start_future_rebuild(s: &Setup) -> DraftDone {
+/// P6-X31: also the press's ticket (what the production hop carries).
+fn start_future_rebuild(s: &Setup) -> (DraftDone, u64) {
     click(&s.app, "Make this a Future");
     type_in(&s.app, "Unlock after (blocks)", "100");
     click(&s.app, "Build future send");
     assert!(s.review.lock().unwrap().building(), "the rebuild runs");
-    s.door
+    let ticket = s.review.lock().unwrap().build_ticket();
+    let done = s
+        .door
         .draft_done
         .lock()
         .unwrap()
         .take()
-        .expect("the door got the rebuild")
+        .expect("the door got the rebuild");
+    (done, ticket)
 }
 
-/// P6-W36: the rebuild's draft lands the way the production callback
-/// delivers it: the door's callback posts `SendSheetOpen { future: true }`,
-/// and the event-loop body (which the testing backend never runs) applies
-/// the draft.
-fn land_rebuild(s: &Setup, done: DraftDone) {
+/// P6-W36: the rebuild's draft lands the way production delivers it: the
+/// door's callback runs, then the body of its event-loop hop (which the
+/// testing backend never runs). Since P6-X31 that body is
+/// `send::land_future_build`: it applies a result the sheet still waits for
+/// (the press's ticket) and only then posts `SendSheetOpen { future: true }`.
+fn land_rebuild(s: &Setup, (done, ticket): (DraftDone, u64)) {
     let mut built = draft();
     built.id = DraftId(8);
     built.special_fee_sats = Some(100_000_000);
     done(Ok(built.clone()));
-    {
-        let mut rg = s.review.lock().unwrap();
-        send::apply_draft_result(&s.app, &mut rg, Ok(built), true);
-    }
+    let tx = s.tx();
+    let _ = send::land_future_build(&s.app, &s.review, Some(&tx), ticket, Ok(built));
     s.pump();
     flush();
 }
