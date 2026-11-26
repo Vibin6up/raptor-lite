@@ -37,8 +37,13 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   start on a throw-away data dir, stay up 10 s and write its chain folder, with no error on stderr
   or in its log. A release build re-launches itself with stderr on `<data>/logs/rl-gui.log`, and
   the smoke fails when that log has no start line (`--- raptor-lite <version> start (unix time
-  N)`) or a log part can't be read. With no `DISPLAY` the GUI check is skipped; run dist under
-  `xvfb-run` so no window opens on a desktop.
+  N)`) or a log part can't be read. The GUI check is mandatory for a release build (Michael
+  11-25): with no `DISPLAY`, a release run fails before the build. Run `dist linux` under
+  `xvfb-run`, which also keeps the window off a desktop:
+  `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux`. The smoke runs the GUI on X
+  (it drops `WAYLAND_DISPLAY`), so a Wayland-only session counts as no display. Only an
+  `--allow-dirty` test build with no `DISPLAY` skips the GUI check, with
+  `dist: smoke skip — no DISPLAY …`.
 - **Licences.** dist regenerates `THIRD_PARTY_LICENSES.html` with `cargo about` and fails if it
   changed without being committed; every artifact carries a `LICENSES/` folder (the `.deb` under
   `/usr/share/doc/raptor-lite/`).
@@ -61,6 +66,7 @@ card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `
   (`docs_labels::readme_and_security_name_the_build_version` checks the last two against the
   build), and `docs/PLAN.md`. Anything listed under `[Unreleased]` since the RC moves into the release section, and
   the `[1.0.0-rc.1]` heading becomes `## [1.0.0] - <date>`. Tag `v1.0.0`.
-- [ ] The tree is clean and HEAD carries the tag; then `cargo xtask dist linux` and
-  `cargo xtask dist windows`, signing on the key's box, and `tools/verify-release.sh <dir>`
-  passes on the signed result.
+- [ ] The tree is clean and HEAD carries the tag; then
+  `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux` (the GUI smoke needs the
+  display) and `cargo xtask dist windows`, signing on the key's box, and
+  `tools/verify-release.sh <dir>` passes on the signed result.
