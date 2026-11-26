@@ -34,7 +34,15 @@ export component KitButton inherits FocusScope {
     // narrower than `control-min-w`; `control-h` high.
     width: max(label.width + Theme.s6, Theme.control-min-w);
     height: Theme.control-h;
-    enabled: !root.disabled;
+    // P6-X24-R: Slint 1.18.1's FocusScope drops its FocusOut while it is
+    // disabled (i-slint-core items/input_items.rs), so a button disabled
+    // while it held the focus kept `has-focus`, and its ring, after the
+    // focus moved on: the Tools sheet's box takes the focus back from a
+    // disabled "Confirm and send" (P6-X24), and two rings showed. Enabled
+    // while it holds the focus, the scope hears the FocusOut; a disabled
+    // button still takes no key (`key-pressed`), no click (the TouchArea)
+    // and no new focus.
+    enabled: !root.disabled || root.has-focus;
 
     // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
     property<bool> keyboard-focus: false;
