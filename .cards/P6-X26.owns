@@ -1,0 +1,6 @@
+# P6-X26 (own-send registry follows the ledger on undo: queued undo settled at put-back, rebroadcast/record/tick belts, in-flight skip, db-only BalanceChanged, failed undo retried)
+.cards/P6-X26.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/it/driver.rs
+crates/rl-core/tests/it/runtime.rs
