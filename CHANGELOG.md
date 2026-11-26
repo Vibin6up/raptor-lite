@@ -50,7 +50,8 @@ needed — the wallet keeps working if the Electrum servers disappear.
   transaction detail with the fee of your own sends, and explorer links (mainnet only, on by
   default) with a one-time notice.
 - **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
-  Save dialog and restored with **Restore from a backup file** on the welcome screen;
+  Save dialog and restored with **Restore from a backup file** on the welcome screen (also
+  `rl-cli backup` and `rl-cli restore-backup`);
   **Export transactions** (a CSV file of a date range, its dates in the time zone the app
   shows); and **Input consolidation**, which combines many small coins into a few large ones
   (also `rl-cli consolidate`).
@@ -100,8 +101,9 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - Release verification: an unsigned release does not pass `tools/verify-release.sh` — it exits
   3 ("checksums ok, NOT signed"); `--allow-unsigned` accepts checksum-only verification. The
   minisign public key comes from the argument or `packaging/minisign.pub`, never from inside the
-  release directory (a planted key is ignored). Only the Raptor Lite release key id is accepted:
-  another key exits 1 unless `--allow-other-key` (test builds only).
+  release directory (a key file passed from inside it exits 2). Only the Raptor Lite release key
+  itself is accepted, the whole key and not just its id: another key exits 1 unless
+  `--allow-other-key` (test builds only).
 
 ### Known limitations
 
