@@ -76,8 +76,9 @@ const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
   1  usage error (bad arguments, missing input, a new password the rule refuses)
-  2  vault / wrong password / Two-Factor Authentication (2FA) code (at restore-backup,
-     a wrong password and a backup damaged in its header look the same)
+  2  vault / wrong password / Two-Factor Authentication (2FA) code
+     (at restore-backup, a wrong password and a backup damaged in its
+     header look the same)
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
      damaged, or from an early test build or a newer version)
@@ -349,8 +350,9 @@ pub struct ImportArgs {
 pub struct BackupArgs {
     /// The new backup file. It must not exist yet: an existing file is
     /// never overwritten (exit 3). It must be outside the data directory,
-    /// where the wallet itself lives: a path inside it is refused first
-    /// (exit 1), whether or not a file is there. Keep the file private: its
+    /// where the wallet itself lives (also where a link puts the wallet's
+    /// folder): a path inside it is refused first (exit 1), whether or not
+    /// a file is there. Keep the file private: its
     /// vault is locked with the wallet password, but its addresses, labels
     /// and history are readable.
     #[arg(long, value_name = "FILE")]
@@ -1799,7 +1801,9 @@ const BACKUP_IN_DATA_DIR: &str =
 /// ([`second_factor_code`]: `--code`, `$RL_2FA_CODE`, a prompt at a
 /// terminal, else an error, never a wait) and goes only to Core. No path
 /// appears in any output or error (finding 065). P6-X29: an `--out` inside
-/// the data directory is refused (1) before the password is read.
+/// the data directory is refused (1) before the password is read; P6-X51:
+/// also one in the wallets or chain folder when that is a link to another
+/// place (Core's one rule, `rl_core::in_data_folder`).
 fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
     // Before any secret is read or any core starts: an `--out` without a
     // file name, inside the data directory, or one that is already there,
@@ -1812,7 +1816,7 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    if rl_core::in_data_folder(&a.out, &data_dir) {
+    if rl_core::in_data_folder(&a.out, &data_dir, cli.network.chain()) {
         return report_error(BACKUP_IN_DATA_DIR, a.json, EXIT_USAGE);
     }
     if fs::symlink_metadata(&a.out).is_ok() {
@@ -6109,6 +6113,28 @@ mod tests {
         assert!(
             EXIT_CODES_EPILOGUE.contains("exits 3 with \"broadcast rejected\"")
                 && EXIT_CODES_EPILOGUE.contains("never retry it blindly"),
+            "{EXIT_CODES_EPILOGUE}"
+        );
+    }
+
+    /// P6-X51 (X38-R C3): the `--help` exit-codes list fits an 80-column
+    /// terminal, so no line wraps and breaks the list's indent. Red: the
+    /// 86-character exit-2 line.
+    #[test]
+    fn the_exit_codes_list_fits_80_columns() {
+        for line in EXIT_CODES_EPILOGUE.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "{} columns: {line}",
+                line.chars().count()
+            );
+        }
+        assert!(
+            EXIT_CODES_EPILOGUE.contains(
+                "  2  vault / wrong password / Two-Factor Authentication (2FA) code\n     \
+                 (at restore-backup, a wrong password and a backup damaged in its\n     \
+                 header look the same)\n"
+            ),
             "{EXIT_CODES_EPILOGUE}"
         );
     }
