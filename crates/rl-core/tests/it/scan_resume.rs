@@ -1338,3 +1338,317 @@ fn run_grow_startup_db(tag: &str, start: &str) -> (PathBuf, PathBuf) {
     drop(db);
     (dir, db_path)
 }
+
+// ---------------------------------------------------------------------------
+// P6-X19 (X19-R finding 2): a withheld payment the startup's resolve books
+// may grow the window. Mid-pass, a pause or a scan error before the next
+// batch would end the pass before any batch saw the growth; at the pass end
+// no rescan pass follows. Either way the resolve stores the pass's growth
+// floor (`start - 1`) at once, and the next re-check (the next start, or
+// the first pump round) covers the stored range with the grown window.
+// Before round 2 neither left a floor: an older payment to an address
+// only the growth covers was never found.
+// ---------------------------------------------------------------------------
+
+/// A chain-backed batch side for the finding-2 tests: `GROW_BATCH`-block
+/// batches over the real header store, the queued payments delivered when
+/// their payee is in the batch's watch (`BatchSide`'s shape: a delivered
+/// payment is not redelivered), the withheld list reported per batch
+/// (`Side`'s shape), and a scan error when a batch past `dies_after` is
+/// asked for.
+#[derive(Clone)]
+struct FloorSide {
+    tip: u64,
+    hashes: Arc<Vec<Hash256>>,
+    queued: Arc<Mutex<Vec<(u64, Hash160, RawTx)>>>,
+    withheld: Vec<(Hash256, u64)>,
+    dies_after: Option<u64>,
+}
+
+impl SpvSide for FloorSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: self.tip,
+            hash: self.hashes[(self.tip - 1) as usize],
+            pow_verified_through: self.tip,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(2),
+            live: true,
+        })
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        let sc = self.scan_batch(watch, start)?;
+        Ok(ScanPhase {
+            scanned: sc.scanned,
+            events: sc.events,
+            withheld: sc.withheld,
+        })
+    }
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        if let Some(d) = self.dies_after
+            && start > d
+        {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "the scan failed before the next batch".into(),
+            });
+        }
+        if start > self.tip {
+            return Ok(ScanBatch {
+                scanned: self.tip,
+                events: Vec::new(),
+                withheld: Vec::new(),
+                done: true,
+            });
+        }
+        let end = (start + GROW_BATCH - 1).min(self.tip);
+        let mut events = Vec::new();
+        let mut kept = Vec::new();
+        for (h, payee, tx) in self.queued.lock().unwrap().drain(..) {
+            if h >= start && h <= end && watch.hash160s.contains(&payee) {
+                events.push(SpvEvent::ScanTx {
+                    tx,
+                    height: h,
+                    block_hash: self.hashes[(h - 1) as usize],
+                });
+            } else {
+                kept.push((h, payee, tx));
+            }
+        }
+        self.queued.lock().unwrap().extend(kept);
+        Ok(ScanBatch {
+            scanned: end,
+            events,
+            withheld: self
+                .withheld
+                .iter()
+                .filter(|(_, h)| *h >= start && *h <= end)
+                .cloned()
+                .collect(),
+            done: end >= self.tip,
+        })
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// One finding-2 runtime on `db_path` (wallet db and ledger in one file,
+/// the growth tests' shape) over the header store at `chain_dir`, the
+/// fetcher serving `served`. Returns the runtime (for a pump round) and
+/// its event receiver.
+fn floor_runtime(
+    side: FloorSide,
+    chain_dir: &Path,
+    db_path: &Path,
+    served: &[(&Block, &Hash256)],
+) -> (SpvRuntime, broadcast::Receiver<Event>) {
+    let ledger = Ledger::open(db_path, Params::REGTEST).unwrap();
+    let fetcher: Arc<dyn HiddenBlockFetcher> = Arc::new(FakeFetcher::new(served));
+    let (tx, rx) = broadcast::channel::<Event>(1024);
+    let rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.to_path_buf()))
+    .with_chain_dir(chain_dir.to_path_buf())
+    .with_hidden_fetcher(Some(fetcher));
+    (rt, rx)
+}
+
+/// The stored growth floor (`scan_growth_floor`; empty is unset).
+fn growth_floor(db_path: &Path) -> Option<u64> {
+    WalletDb::open(db_path)
+        .unwrap()
+        .settings_get("scan_growth_floor")
+        .unwrap()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+}
+
+fn booked(db_path: &Path, txid: &Txid) -> bool {
+    let ledger = Ledger::open(db_path, Params::REGTEST).unwrap();
+    matches!(
+        ledger.status_of(txid).unwrap(),
+        Some(TxStatus::Confirmed | TxStatus::Final)
+    )
+}
+
+/// Finding 2, the pass end: the withheld payment to index 45 (block 60)
+/// is booked by the pass-end resolve, after the pass loop — the window
+/// grows to cover index 60, whose payment (block 30) the pass already
+/// scanned past. The startup stores floor 0 and keeps the cap (marker 59);
+/// the first pump round re-checks `1..=59` with the grown window and books
+/// the block-30 payment, then clears the floor. The marker stays.
+#[test]
+fn x19r_pass_end_resolve_growth_floors_and_the_first_round_rechecks() {
+    let addr45 = GrowWallet::address_at(45);
+    let addr60 = GrowWallet::address_at(60);
+    let pay45 = grow_pay_tx(&addr45, 0x4501);
+    let pay60 = grow_pay_tx(&addr60, 0x6001);
+    let (chain_dir, hashes, blocks) = make_chain(
+        "x19r-passend-chain",
+        100,
+        &HashMap::from([(30u64, pay60.clone()), (60u64, pay45.clone())]),
+    );
+    let (_dir, db_path) = run_grow_startup_db("x19r-passend", "1");
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    note_address(&ledger, &addr45, 45);
+    note_address(&ledger, &addr60, 60);
+    drop(ledger);
+    let side = FloorSide {
+        tip: 100,
+        hashes: Arc::new(hashes.clone()),
+        queued: Arc::new(Mutex::new(vec![(30, addr60, pay60.clone())])),
+        withheld: vec![(pay45.txid(), 60)],
+        dies_after: None,
+    };
+    let wallet = GrowWallet::new(50);
+    let served = [(&blocks[59], &hashes[59])];
+    let (mut rt, _rx) = floor_runtime(side, &chain_dir, &db_path, &served);
+    rt.startup(&wallet).expect("the startup completes");
+    eprintln!(
+        "X19R pass end: marker {} floor {:?} pay45 {} pay60 {}",
+        scanned_height(&db_path),
+        growth_floor(&db_path),
+        booked(&db_path, &pay45.txid()),
+        booked(&db_path, &pay60.txid())
+    );
+    assert!(
+        booked(&db_path, &pay45.txid()),
+        "the resolve books the withheld payment"
+    );
+    assert_eq!(scanned_height(&db_path), 59, "the cap stands (F20)");
+    assert_eq!(
+        growth_floor(&db_path),
+        Some(0),
+        "the pass-end growth stores the pass's floor"
+    );
+    assert!(
+        !booked(&db_path, &pay60.txid()),
+        "no rescan pass follows the pass end"
+    );
+
+    rt.pump(&wallet).expect("the first round");
+    eprintln!(
+        "X19R after round: marker {} floor {:?} pay60 {}",
+        scanned_height(&db_path),
+        growth_floor(&db_path),
+        booked(&db_path, &pay60.txid())
+    );
+    assert!(
+        booked(&db_path, &pay60.txid()),
+        "the first round's re-check books the payment the growth covers"
+    );
+    assert_eq!(
+        growth_floor(&db_path),
+        None,
+        "a clean re-check clears the floor"
+    );
+    assert_eq!(
+        scanned_height(&db_path),
+        59,
+        "a re-check never moves the marker"
+    );
+}
+
+/// Finding 2, mid-pass: the withheld payment to index 45 (block 100) is
+/// booked by the MID-PASS resolve after the batch ending at 4,500 — and
+/// the scan fails before the next batch, so no batch ever saw the growth.
+/// The resolve stored floor 0 (marker 99, the cap); the next start
+/// re-checks `1..=99` with the stored window and books the block-50
+/// payment to index 60, then clears the floor.
+#[test]
+fn x19r_mid_pass_resolve_growth_floors_before_a_scan_error() {
+    const TIP: u64 = 4_600;
+    let addr45 = GrowWallet::address_at(45);
+    let addr60 = GrowWallet::address_at(60);
+    let pay45 = grow_pay_tx(&addr45, 0x4502);
+    let pay60 = grow_pay_tx(&addr60, 0x6002);
+    let (chain_dir, hashes, blocks) = make_chain(
+        "x19r-midpass-chain",
+        TIP,
+        &HashMap::from([(50u64, pay60.clone()), (100u64, pay45.clone())]),
+    );
+    let (_dir, db_path) = run_grow_startup_db("x19r-midpass", "1");
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    note_address(&ledger, &addr45, 45);
+    note_address(&ledger, &addr60, 60);
+    drop(ledger);
+    let queued = Arc::new(Mutex::new(vec![(50, addr60, pay60.clone())]));
+    let side = |dies_after| FloorSide {
+        tip: TIP,
+        hashes: Arc::new(hashes.clone()),
+        queued: Arc::clone(&queued),
+        withheld: vec![(pay45.txid(), 100)],
+        dies_after,
+    };
+    // The wallet outlives the runtimes: its used index 45 is the row a
+    // real wallet stores with the mark.
+    let wallet = GrowWallet::new(50);
+    let served = [(&blocks[99], &hashes[99])];
+    {
+        let (mut rt, _rx) = floor_runtime(side(Some(4_500)), &chain_dir, &db_path, &served);
+        let r = rt.startup(&wallet);
+        eprintln!(
+            "X19R mid-pass cut: {r:?} marker {} floor {:?} pay45 {} pay60 {}",
+            scanned_height(&db_path),
+            growth_floor(&db_path),
+            booked(&db_path, &pay45.txid()),
+            booked(&db_path, &pay60.txid())
+        );
+        assert!(r.is_err(), "the scan fails before the next batch");
+    }
+    assert!(
+        booked(&db_path, &pay45.txid()),
+        "the mid-pass resolve booked it"
+    );
+    assert_eq!(scanned_height(&db_path), 99, "the cap stands (F20)");
+    assert_eq!(
+        growth_floor(&db_path),
+        Some(0),
+        "the mid-pass growth stored the pass's floor before the cut"
+    );
+    assert!(!booked(&db_path, &pay60.txid()));
+
+    let (mut rt, _rx) = floor_runtime(side(None), &chain_dir, &db_path, &served);
+    rt.startup(&wallet).expect("the next start completes");
+    eprintln!(
+        "X19R next start: marker {} floor {:?} pay60 {}",
+        scanned_height(&db_path),
+        growth_floor(&db_path),
+        booked(&db_path, &pay60.txid())
+    );
+    assert!(
+        booked(&db_path, &pay60.txid()),
+        "the next start's re-check books the payment the growth covers"
+    );
+    assert_eq!(
+        growth_floor(&db_path),
+        None,
+        "a clean re-check clears the floor"
+    );
+    assert_eq!(scanned_height(&db_path), 99, "the cap still stands");
+}

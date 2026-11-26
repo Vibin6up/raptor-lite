@@ -6,3 +6,4 @@ crates/rl-core/src/spv.rs
 crates/rl-core/tests/growth_pause.rs
 crates/rl-core/tests/it/mainnet_shape.rs
 crates/rl-core/tests/it/scan_cancel.rs
+crates/rl-core/tests/it/scan_resume.rs
