@@ -34,7 +34,9 @@ export global Theme {
 
     // ── Colour schemes (P6-THEMES, Michael 11-19) ────────────────────────────────────────────
     // The user picks one in Settings (`gui.toml` `scheme`): 0 = Raptoreum Classic (the
-    // raptoreum.com palette, Michael 11-07; the default), 1 = Blue, 2 = Ink (both from Fable's
+    // raptoreum.com palette, Michael 11-07; this global's own default and fallback: the app sets
+    // the scheme from gui.toml before its window shows, and a new install is Blue since P6-X40,
+    // Michael 11-26), 1 = Blue, 2 = Ink (both from Fable's
     // P6 review, palette-a-blue.md / palette-b-ink.md). Each scheme is a light and a dark
     // `Palette`; the tokens below read the active one, so screens never see a scheme. A new
     // scheme is two literals here, one branch in `p`, its rows in tests/ui_theme.rs and its
