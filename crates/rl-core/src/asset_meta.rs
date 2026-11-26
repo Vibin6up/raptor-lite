@@ -24,9 +24,13 @@
 //! in. A caller may supply it (`height`); without one, rung 2 derives
 //! it from the fetched tx itself — `blockchain.scripthash.get_history`
 //! on the scripthash of the tx's first output carries `(tx_hash,
-//! height)` (finding 004 step 2). That value is untrusted input: the
-//! merkle proof binds it to a held header. A tx with no outputs has no
-//! height to derive, and rung 2 is skipped for it. Any rung that fails
+//! height)` (finding 004 step 2). When that history is refused — the
+//! creating address lists more than the client's history cap (P6-V40a),
+//! or the server refuses it — the height comes from the verbose
+//! `blockchain.transaction.get(asset_id, true)` reply instead (P6-X41).
+//! Either value is untrusted input: the merkle proof binds it to a held
+//! header. A tx with no outputs has no height to derive, and rung 2 is
+//! skipped for it. Any rung that fails
 //! or yields nothing falls through to the next; only a bad asset id or
 //! a cache failure is an error.
 //!
@@ -36,7 +40,9 @@
 
 use std::str::FromStr;
 
-use rl_electrum::{CheckpointAnchor, ElectrumClient, HeldHeaders, HistoryEntry, VerifiedEntry};
+use rl_electrum::{
+    CheckpointAnchor, ElectrumClient, ElectrumError, HeldHeaders, HistoryEntry, VerifiedEntry,
+};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::tx::{AssetMeta, RawTx};
@@ -582,14 +588,45 @@ async fn proven_meta(
 /// tx_hash is the claimed id carries the height. Untrusted input — the
 /// merkle proof binds it. `None` when the tx has no outputs (nothing to
 /// look up) or the history has no mined entry for the id.
+///
+/// P6-X41: a history the client refuses as too large (over
+/// [`rl_electrum::MAX_HISTORY_PER_ADDRESS`], P6-V40a) or the server
+/// refuses with an RPC error falls back to [`verbose_height`]. A NewAsset
+/// tx's first output is often the creator's change, and a busy creator's
+/// history is long: RAPTOR_LITE's lists 65,293 entries (mainnet, 11-26),
+/// so before X41 every resolve of it ended here as `raw` (no name, no
+/// decimals). Any other error (timeout, disconnect) ends the rung as
+/// before.
 async fn derive_height(client: &mut ElectrumClient, tx: &RawTx, txid: &Hash256) -> Option<u64> {
     let script = tx.outputs.first()?.script.clone();
     let scripthash = rl_electrum::scripthash_of_script(&script).to_display_hex();
-    let history = client.scripthash_get_history(&scripthash).await.ok()?;
+    let history = match client.scripthash_get_history(&scripthash).await {
+        Ok(history) => history,
+        Err(ElectrumError::HistoryTooLarge { .. } | ElectrumError::Rpc { .. }) => {
+            return verbose_height(client, txid).await;
+        }
+        Err(_) => return None,
+    };
     history
         .iter()
         .find(|e| e.tx_hash == *txid && e.height >= 0)
         .map(|e| e.height as u64)
+}
+
+/// P6-X41: the block height the server reports for `txid` — the `height`
+/// member of the verbose `blockchain.transaction.get(txid, true)` reply
+/// (Raptoreum Core's getrawtransaction JSON, which ElectrumX passes
+/// through; x1/x2.raptoreum.com both answer it, 11-26). One small reply
+/// instead of a busy address's whole history. Untrusted like the history
+/// height: the merkle proof binds it to a held header. `None` when the
+/// server refuses the call or reports no mined height (a mempool tx).
+async fn verbose_height(client: &mut ElectrumClient, txid: &Hash256) -> Option<u64> {
+    let req = [(
+        "blockchain.transaction.get",
+        serde_json::json!([txid.to_display_hex(), true]),
+    )];
+    let reply = client.request_many(&req).await.ok()?;
+    reply.first()?.get("height")?.as_u64().filter(|&h| h > 0)
 }
 
 /// The CNewAssetTx tail after the AssetMeta head + referenceHash (Core
