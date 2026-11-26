@@ -1,0 +1,9 @@
+# P6-X14e — test builds write to their own folder (fix-check a6 Fable F2 = GPT F4; Michael 11-26 option a).
+# A test build (--allow-dirty on a dirty or untagged tree) writes to <target>/dist/test/ with the release file
+# names; a release build keeps <target>/dist/. Both take one lock, <target>/dist.lock, beside the output
+# folders (fold-in: a lock file inside one is unlisted to verify-release.sh). The summary prints the folder
+# used. docs/RELEASE.md follows.
+xtask/src/dist.rs
+docs/RELEASE.md
+.cards/P6-X14e.*
+P6-X14e.owns

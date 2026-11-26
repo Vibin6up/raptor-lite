@@ -46,7 +46,7 @@ use rl_primitives::hash::Hash256;
 use rl_primitives::network::Params;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
-use rl_wallet::ledger::{Ledger, LedgerEvent};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 
 /// A scripted side: `headers` fails its first `fail_headers` calls
 /// (sleeping `headers_sleep` per call, so a stop lands mid-phase), then
@@ -1922,5 +1922,382 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
         "no re-send before 10 minutes"
     );
 
+    guard.stop();
+}
+
+// ---------------------------------------------------------------------------
+// P6-X26: the own-send rebroadcast registry follows the ledger (an undo while
+// the runtime is checked out, a send in flight, a row-less entry, a failed
+// undo write).
+
+/// P6-X26: an inner broadcaster whose FIRST call (the foreground send) parks
+/// until `open`, then returns `Ok` when `first_ok` (else `Err`); every later
+/// call (a rebroadcast, a retry) returns at once, `Ok` when `later_ok`. It
+/// records the txid of every call.
+#[derive(Clone, Default)]
+struct GatedBroadcaster {
+    sent: Arc<Mutex<Vec<Txid>>>,
+    entered: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+    first_ok: Arc<AtomicBool>,
+    later_ok: Arc<AtomicBool>,
+}
+
+impl GatedBroadcaster {
+    /// How many calls carried `id`.
+    fn count(&self, id: Txid) -> usize {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == id)
+            .count()
+    }
+}
+
+impl Broadcaster for GatedBroadcaster {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        let id = tx.txid();
+        let first = {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(id);
+            sent.len() == 1
+        };
+        Box::pin(async move {
+            let ok = if first {
+                self.entered.store(true, Ordering::SeqCst);
+                while !self.open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                self.first_ok.load(Ordering::SeqCst)
+            } else {
+                self.later_ok.load(Ordering::SeqCst)
+            };
+            if ok {
+                Ok(id)
+            } else {
+                Err(CoreError::Other("no sender accepted the tx".into()))
+            }
+        })
+    }
+}
+
+/// P6-X26: a foreground send through the production recorder (what
+/// `Core::confirm` hands the tx to), on its own thread and runtime.
+fn x26_send(b: &GatedBroadcaster, tx: &RawTx) -> std::thread::JoinHandle<Result<Txid, CoreError>> {
+    let rec = rl_core::RecordingBroadcaster::new(Arc::new(b.clone()));
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(rec.broadcast(&tx))
+    })
+}
+
+/// P6-X26: wait (bounded) for a condition another thread sets.
+fn x26_wait(what: &str, done: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !done() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// P6-X26: the row's status, read through a second connection.
+fn x26_row(path: &std::path::Path, txid: Txid) -> Option<TxStatus> {
+    Ledger::open(path, Params::REGTEST)
+        .expect("the ledger opens")
+        .status_of(&txid)
+        .expect("status_of")
+}
+
+/// P6-X26: a steady core with a wallet db (the ledger the record writes to),
+/// the hangable fake side, and `b` as the inner broadcaster. Returns the
+/// wallet db path.
+fn x26_core(tag: &str, b: Arc<dyn Broadcaster>) -> (CoreStop, FakeSide, PathBuf) {
+    let dir = data_dir().join(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    let wallets = dir.join("regtest").join("wallets");
+    std::fs::create_dir_all(&wallets).unwrap();
+    let path = wallets.join("w.sqlite");
+    drop(Ledger::create(&path, Params::REGTEST).expect("the ledger creates"));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = Arc::new(ScriptedClock::new(0, None));
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    let guard = CoreStop::new(core, driver);
+    let side = FakeSide::new(0, Duration::ZERO);
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    set_broadcaster(b).expect("the broadcaster wires");
+    assert!(
+        guard.core().wallet_status().exists,
+        "the core opened the wallet db"
+    );
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(30), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+    (guard, side, path)
+}
+
+/// P6-X26 (a1F F1 = a4F F1 = a4N F1): a send recorded with the runtime in the
+/// slot fails while a pump round has the runtime checked out (`spv_out`).
+/// The undo removed the row on disk only; the stored runtime's registry kept
+/// the tx, and the next rebroadcast re-sent a send the user was told failed
+/// (every 10 minutes for 48 h, with no row and no hold on its inputs). Now
+/// the put-back settles the queued undo before the round's rebroadcast, and
+/// a retry of the same txid is recorded again. Red on 467e7d1b: the stored
+/// runtime still tracks the tx (and the rebroadcast sends it).
+#[test]
+fn x26_an_undo_while_the_runtime_is_checked_out_leaves_the_registry() {
+    let gated = GatedBroadcaster::default();
+    let (guard, side, path) = x26_core("x26-undo-out", Arc::new(gated.clone()));
+    let tx = own_tx(61);
+    let txid = tx.txid();
+
+    // The send is recorded with the runtime in the slot, then parks in its
+    // broadcast.
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "recorded in the slot's runtime"
+    );
+
+    // A pump round takes the runtime out and parks in the side.
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    // The broadcast fails while the runtime is out: the undo lands, and its
+    // freed coins reach the GUI at once (a `BalanceChanged`, a1F F1 part 4).
+    let mut rx = guard.core().subscribe();
+    gated.open.store(true, Ordering::SeqCst);
+    assert!(
+        send.join().expect("the send joins").is_err(),
+        "the send failed"
+    );
+    assert_eq!(x26_row(&path, txid), None, "the record is undone");
+    let mut balance_events = 0;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, Event::BalanceChanged(_)) {
+            balance_events += 1;
+        }
+    }
+    assert!(
+        balance_events > 0,
+        "the db-only undo announces the freed coins"
+    );
+
+    // The round puts the runtime back.
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert!(
+        !rl_core::spv::spv_own_tracked(txid),
+        "the stored runtime's registry follows the ledger"
+    );
+
+    // The next round's rebroadcast (due: another own send is unmined) hands
+    // the broadcaster the other send only.
+    let other = own_tx(62);
+    spv_register_own(&other);
+    guard.drv().steady_round(None);
+    assert_eq!(gated.count(other.txid()), 1, "the rebroadcast ran");
+    assert_eq!(gated.count(txid), 1, "the failed send never went out again");
+
+    // A retry over the same coins builds the same txid: it is recorded again.
+    gated.later_ok.store(true, Ordering::SeqCst);
+    let retry = x26_send(&gated, &tx).join().expect("the retry joins");
+    assert_eq!(retry.expect("the retry is sent"), txid);
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "the retry has its row"
+    );
+    assert!(rl_core::spv::spv_own_tracked(txid));
+    guard.stop();
+}
+
+/// P6-X26-R: a send recorded db-only (the runtime checked out) whose broadcast
+/// fails after a peer relayed it keeps its row and the hold on its inputs
+/// (the ledger's rule). It was in no registry until a restart's reload: no
+/// rebroadcast and no 48 h drop meanwhile. The put-back's settle now brings
+/// the kept row into the stored runtime's registry. Red without the reload in
+/// `undo_own`: the stored runtime does not track the tx.
+#[test]
+fn x26_a_relayed_send_recorded_while_out_joins_the_registry_at_the_put_back() {
+    let gated = GatedBroadcaster::default();
+    let (guard, side, path) = x26_core("x26-relayed-out", Arc::new(gated.clone()));
+    let tx = own_tx(66);
+    let txid = tx.txid();
+
+    // A pump round takes the runtime out and parks in the side.
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    // The send is recorded on the db only, then parks in its broadcast.
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+
+    // A peer relays the tx back (what `on_seen` writes for a wallet tx; this
+    // fake tx pays no wallet address, so the count is set directly), then the
+    // broadcast reports a failure.
+    let relayed = rusqlite::Connection::open(&path)
+        .expect("a second connection")
+        .execute(
+            "UPDATE transactions SET relay_peer_count = 1 WHERE txid = ?1",
+            [txid.as_bytes().to_vec()],
+        )
+        .expect("the relay count is written");
+    assert_eq!(relayed, 1, "the recorded row");
+    gated.open.store(true, Ordering::SeqCst);
+    assert!(
+        send.join().expect("the send joins").is_err(),
+        "the send failed"
+    );
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "a row a peer relayed stays"
+    );
+
+    // The round puts the runtime back: the kept row joins its registry.
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "the kept send is in the registry (rebroadcast, 48 h rule)"
+    );
+    guard.stop();
+}
+
+/// P6-X26 (a4G F3 = a1G F3): the steady rebroadcast must not send a tx whose
+/// first broadcast is still in flight, so that attempt alone decides whether
+/// the record stands (a rebroadcast that reached a peer while the first
+/// attempt then failed and undid the record would pay after "not sent").
+/// Red on 467e7d1b: the timer is unset in a fresh session, so the first
+/// steady round re-sends the in-flight tx.
+#[test]
+fn x26_a_send_in_flight_is_not_rebroadcast() {
+    let gated = GatedBroadcaster::default();
+    gated.first_ok.store(true, Ordering::SeqCst);
+    let (guard, _side, path) = x26_core("x26-in-flight", Arc::new(gated.clone()));
+    let tx = own_tx(63);
+    let txid = tx.txid();
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+
+    guard.drv().steady_round(None);
+    assert_eq!(
+        gated.count(txid),
+        1,
+        "no rebroadcast while the first broadcast is in flight"
+    );
+
+    gated.open.store(true, Ordering::SeqCst);
+    assert_eq!(send.join().expect("the send joins").expect("sent"), txid);
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+
+    // The attempt returned: the timer re-sends it as before.
+    guard.drv().steady_round(None);
+    assert_eq!(
+        gated.count(txid),
+        2,
+        "rebroadcast once the attempt returned"
+    );
+    guard.stop();
+}
+
+/// P6-X26 belt: a registry entry whose ledger row is gone (an undone send) is
+/// dropped by the rebroadcast step and never re-sent, however it got there.
+/// Red on 467e7d1b: the rebroadcast sends it.
+#[test]
+fn x26_the_rebroadcast_drops_an_entry_with_no_row() {
+    let b = FakeBroadcaster::default();
+    let (guard, _side, path) = x26_core("x26-rowless", Arc::new(b.clone()));
+    let tx = own_tx(64);
+    spv_register_own(&tx);
+    assert!(rl_core::spv::spv_own_tracked(tx.txid()));
+    // The row goes behind the registry's back (the checked-out undo's write).
+    Ledger::open(&path, Params::REGTEST)
+        .expect("the ledger opens")
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: tx.txid() })
+        .expect("the undo applies");
+    assert_eq!(x26_row(&path, tx.txid()), None);
+
+    guard.drv().steady_round(None);
+    assert_eq!(
+        b.broadcasts.load(Ordering::SeqCst),
+        0,
+        "a row-less entry is never re-sent"
+    );
+    assert!(
+        !rl_core::spv::spv_own_tracked(tx.txid()),
+        "it left the registry"
+    );
+    guard.stop();
+}
+
+/// P6-X26 (a4G F4): the undo's write fails while the runtime is checked out
+/// (another connection holds the wallet db's write lock). It was only logged,
+/// and the hold on the inputs stayed until a restart. The put-back now tries
+/// it again. Red on 467e7d1b: the row is still there after the put-back.
+#[test]
+fn x26_a_failed_undo_write_is_retried_on_the_put_back() {
+    let gated = GatedBroadcaster::default();
+    let (guard, side, path) = x26_core("x26-undo-retry", Arc::new(gated.clone()));
+    let tx = own_tx(65);
+    let txid = tx.txid();
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    // Another connection holds the write lock: the undo's write fails (busy).
+    let lock = rusqlite::Connection::open(&path).expect("a second connection");
+    lock.execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock");
+    gated.open.store(true, Ordering::SeqCst);
+    assert!(
+        send.join().expect("the send joins").is_err(),
+        "the send failed"
+    );
+    lock.execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    drop(lock);
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "the undo's write failed: the record and its hold are still there"
+    );
+
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert_eq!(x26_row(&path, txid), None, "the put-back undid it");
+    assert!(!rl_core::spv::spv_own_tracked(txid));
     guard.stop();
 }
