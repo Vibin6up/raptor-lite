@@ -1,0 +1,6 @@
+# P6-X12c3b (closing-review docs, part 3b: X12c3a-d1 C5/C6, X38 2FA rename in CHANGELOG/SECURITY, X50/X19 PLAN + CHANGELOG, X43 linked folders, X36 C3, CHANGELOG for X31 X36 X38 X46; stacked on P6-X12c3a)
+.cards/P6-X12c3b.owns
+docs/USER-GUIDE.md
+docs/PLAN.md
+CHANGELOG.md
+SECURITY.md

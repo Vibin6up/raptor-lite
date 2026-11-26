@@ -1788,7 +1788,13 @@ fn a_send_confirmed_after_a_lock_keeps_the_lock_screen() {
         "no Sent toast over the lock screen"
     );
     // Any later result still writes the lock screen.
-    deliver(&vm, vm::VmResult::FiatPrice(None));
+    deliver(
+        &vm,
+        vm::VmResult::FiatPrice {
+            epoch: 0,
+            reply: rl_gui::vm::price::PriceReply::off(),
+        },
+    );
     assert_lock_screen(&app, &vm, "a later pump keeps the lock screen");
 
     // The unlock finishes the send's flow.

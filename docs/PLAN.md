@@ -896,6 +896,14 @@ mode back automatically.
   with the full grown window (option B: no coverage change versus a whole-pass rescan, a much
   smaller filter) — not a full pass per 50 addresses. At the 8-pass cap the scan warns ("still
   growing") and keeps its progress instead of failing.
+- Re-cover after a stop (P6-X19, P6-X50): a pass that grew the watch set and was then cut (a kill, a
+  pause) leaves a growth floor (`scan_growth_floor` in the settings table, committed in the same
+  transaction as the mark that grew the window). At startup and at each pump round, the blocks
+  `floor+1..=marker` are re-scanned with the current watch set without moving the marker,
+  then the floor is cleared. Growth is a membership test (an address or outpoint the older set
+  lacks), never a length test: the set also shrinks as spent coins leave it. A re-check scan that
+  fails (too few scan peers) keeps the floor and no longer skips the round's header pass; a floor
+  that can't be read stops the round before the marker moves (fails closed).
 - Missing-tx defence: after a full scan, a second peer re-scans the last 2,000 blocks with a different
   filter partition; disagreement → warning + re-scan on a third peer. Outside that window, a random 10 % of
   each scan's batches is re-requested from a different peer under a re-salted split; a missing match bans
@@ -1036,7 +1044,8 @@ Residual leaks the observer model accepts (documented, not mitigated):
   an announced number: the download target is the highest tip announced by ≥ 2 peers on distinct /16s
   (else the median); a lone higher announcement is ignored and its peer demoted for the run, and a full
   round of empty replies at our tip means we are at the tip (P4F-10).
-- Coinbase/smartnode rewards still need 100 confirmations (maturity) before they can be spent.
+- Coinbase/smartnode rewards can be spent at 101 confirmations, as Core's wallet spends them
+  (consensus maturity is 100; P6-X36). Until then Home shows them as Maturing.
 - Constants live in `rl-spv::params`, one table per network (`FINALITY_DEPTH = 6`, `CL_LIVE_WINDOW = 24`,
   `MIN_TIP_PEERS = 3`). Regtest tests both modes: sporks 2 and 19 on (Instant/ChainLock paths) and off
   (mainnet behaviour).
@@ -1145,7 +1154,9 @@ Conflicted and Dropped keep their words.
 - **Available** = Confirmed + Final + Instant (incoming) + own unconfirmed change. With InstantSend off
   (mainnet today), incoming funds become Available at 1 confirmation (~2 min) and Final at 6.
 - **Pending** = Unverified + Pending incoming.
-- **Locked** = FutureLocked + Immature, each with the next unlock time.
+- **Locked (futures)** = FutureLocked, with the next unlock time.
+- **Maturing** = Immature: rewards under 101 confirmations, kept apart from Locked (P6-X36;
+  `Balances.maturing_sats`, the CLI's `maturing:` line).
 - Assets are listed separately per asset ID (name, decimals, NFT IDs).
 
 ### 6.5 Coin selection and fees
@@ -1283,7 +1294,7 @@ book, Tools and Settings. Tools sits above Settings (P6-V26, finding 039).
 | Screen | Contents |
 |---|---|
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Restore from a backup file (P6-V26b) · Services toggles |
-| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8 peers · 5 groups", a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", on by default since P6-W27, P6-V15), Send / Receive buttons, recent activity; after onboarding, once, the two-step unlock card ("Set up now" / "Later"), and after "Later" one dismissible line (P6-V21) |
+| Home | Balance (Available large; Locked (futures) / Maturing / Pending small, P6-X36; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8/8 Peers - 5 Subnets", P6-X38; a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", on by default since P6-W27, P6-V15), Send / Receive buttons, recent activity; after onboarding, once, the two-step unlock card ("Set up now" / "Later"), and after "Later" one dismissible line (P6-V21) |
 | Lock | The padlock in the top strip on every wallet route (click = lock now; hover or keyboard focus shows "Locks in 12:40 · Sending open for 3:10"); the lock screen: password, plus a code box with two-step unlock on, and "Lost your authenticator?" (reset with the words, or with the reset code for an imported-keys wallet; P6-V10, V19a, V21) |
 | Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
 | Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |

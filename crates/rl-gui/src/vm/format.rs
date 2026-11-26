@@ -497,6 +497,17 @@ pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     )
 }
 
+/// P6-X39: the fiat line's placeholder while no price is available (the
+/// lookup failed, the server is unreachable, or a lookup is still on its way
+/// after a currency change): the line keeps its place under Available.
+pub const FIAT_PLACEHOLDER: &str = "≈ —";
+
+/// P6-X39: the placeholder's hover tip (and its accessible description). One
+/// short line: the tooltip does not wrap, and it must fit the 480 px window.
+/// The app looks again on its own (`vm::PRICE_RETRY`).
+pub const FIAT_UNAVAILABLE_TIP: &str =
+    "Price not available right now. Trying again in a few minutes.";
+
 /// The peers line Home's pill and Settings → Network show (P6-X38, Michael
 /// 11-26): `"8/8 Peers - 8 Subnets"`. "Peers" stays plural ("1/8 Peers");
 /// one subnet is "1 Subnet". A subnet is a /16 address range (§5.3 diversity).

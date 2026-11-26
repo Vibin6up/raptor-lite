@@ -491,10 +491,14 @@ impl SettingsVm {
     #[must_use]
     pub fn settle_currency(&mut self, res: &Result<(), CoreError>) -> Option<String> {
         let failed = res.is_err();
-        if let Some((_, prev)) = self.currency_pending.take()
-            && failed
-        {
-            self.currency = prev;
+        if let Some((new, prev)) = self.currency_pending.take() {
+            if failed {
+                self.currency = prev;
+            } else {
+                // P6-X39 (review C3): "Save services" must not write the
+                // currency this visit loaded before the pick.
+                self.services.note_currency_saved(&new);
+            }
         }
         if failed {
             Some("could not save the currency — kept the previous value".to_owned())
@@ -1376,6 +1380,44 @@ mod tests {
     // ── services section (P5-B3-1b: onboarding's shared VM) ────────────
 
     use rl_core::api::{IpfsPreviews, ServicesSettings};
+
+    /// P6-X39 (review C3): a currency chip saved during the visit reaches
+    /// the "Save services" payload — whether the section's load landed
+    /// before the pick or after it. A failed pick changes nothing.
+    #[test]
+    fn save_services_keeps_a_currency_picked_in_the_same_visit() {
+        // Loaded (eur), then the chip saves jpy.
+        let mut vm = SettingsVm::default();
+        assert!(vm.begin_services_load());
+        vm.apply_services_load(Ok(sample_settings()));
+        let prev = vm.propose_currency("jpy").expect("accepted");
+        vm.mark_currency_pending(prev);
+        assert!(vm.settle_currency(&Ok(())).is_none());
+        vm.set_services_update_check(false);
+        let p = vm.begin_services_save().expect("a save is due");
+        assert_eq!(p.services.fiat_currency, "jpy", "the picked currency");
+        assert!(!p.services.update_check);
+
+        // The chip's save lands while the section's load is on its way.
+        let mut vm = SettingsVm::default();
+        assert!(vm.begin_services_load());
+        let prev = vm.propose_currency("jpy").expect("accepted");
+        vm.mark_currency_pending(prev);
+        assert!(vm.settle_currency(&Ok(())).is_none());
+        vm.apply_services_load(Ok(sample_settings())); // read "eur" earlier
+        let p = vm.begin_services_save().expect("a save is due");
+        assert_eq!(p.services.fiat_currency, "jpy", "the pick wins the race");
+
+        // A pick that failed to save leaves the loaded currency.
+        let mut vm = SettingsVm::default();
+        assert!(vm.begin_services_load());
+        vm.apply_services_load(Ok(sample_settings()));
+        let prev = vm.propose_currency("jpy").expect("accepted");
+        vm.mark_currency_pending(prev);
+        assert!(vm.settle_currency(&Err(CoreError::NotStarted)).is_some());
+        let p = vm.begin_services_save().expect("a save is due");
+        assert_eq!(p.services.fiat_currency, "eur", "nothing was picked");
+    }
 
     /// A wallet settings snapshot for the section's round trips: non-default
     /// values in every passthrough field so a save that dropped them fails.
