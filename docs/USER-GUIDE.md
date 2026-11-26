@@ -128,7 +128,8 @@ The wallet stores everything under one data directory:
 Both the GUI and `rl-cli` use the same directory, so a wallet you create in one is visible in
 the other. To use a different one, set the environment variable `RL_DATA_DIR` to its path before
 you start either program, on Windows too (PowerShell: `$env:RL_DATA_DIR = 'D:\folder'`, then
-start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`). The variable lasts only for
+start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`, or `rl-gui.exe`
+in the folder you installed to). The variable lasts only for
 that window: started from the Start menu, the app uses the default folder again. `rl-cli` also takes `--data-dir <PATH>`, which wins over the
 variable; the app has no such option.
 
@@ -606,8 +607,9 @@ private. The button is off while the wallet is locked, and a lock closes the she
 
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
 date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open, the
-page under it is out of the Tab order (Tab still reaches the top bar and the side menu); closing
-it puts the focus back on **Export transactions…**. A screen reader
+page under it is out of the Tab order except its Back arrow, which the sheet covers: Tab still reaches
+it, the top bar and the side menu, and pressing it works like Escape. Closing the sheet from the
+keyboard puts the focus back on **Export transactions…**. A screen reader
 reads the From and To days as buttons ("From: …", "To: …") and can press them.
 
 ### Input consolidation
