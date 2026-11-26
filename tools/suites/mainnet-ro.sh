@@ -958,6 +958,18 @@ env_val() {
         | tr -d '"' | tr -d "'"
 }
 
+# Throwaway vault password for a throwaway temp-dir wallet (P6-X32): rl-core
+# enforces the new-password rule on create and restore (P6-V09: 12+
+# characters with upper case, lower case, a digit and a special character),
+# so a bare lower-case hex string is refused. The fixed "Rl-9" prefix
+# carries the four classes; the 32 random hex digits carry the entropy.
+# Never printed (AGENTS rule 8); prints nothing when /dev/urandom fails, so
+# the create/restore then fails closed on an empty password.
+throwaway_pw() {
+    _TP_HEX=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    [ -n "$_TP_HEX" ] && printf 'Rl-9%s' "$_TP_HEX"
+}
+
 # First block height whose timestamp is >= $1 (unix secs): binary search
 # over the local node (getblockhash + getblockheader .time — Core has no
 # getblocktime; the block header's .time is the block timestamp). Prints
@@ -1392,7 +1404,7 @@ section_fast_restore() {
     # Throwaway vault password for the throwaway temp-dir wallet (random;
     # never printed — AGENTS rule 8). The real wallet's password is never
     # read or reused here.
-    FR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    FR_PW=$(throwaway_pw)
 
     printf '%s: fast_restore: rl-cli restore --fast --xpub <test wallet xpub> (full history, fresh temp dir, hang guard %s s)\n' \
         "$SUITE" "$FR_TIMEOUT_S"
@@ -1594,7 +1606,7 @@ section_asset_resolve() {
     mkdir -p "$ASR_DIR"
     # Throwaway vault password for the throwaway temp-dir wallet (random;
     # never printed — AGENTS rule 8).
-    ASR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    ASR_PW=$(throwaway_pw)
 
     ASR_CREATE=$(RL_VAULT_PASSWORD="$ASR_PW" timeout 120 "$BIN_RLCLI" create \
         --data-dir "$ASR_DIR" --json 2> "$ASR_DIR/create.err")
@@ -1689,7 +1701,7 @@ section_new_wallet() {
     NW_DIR=$(mktemp -d "$WORK/new-wallet.XXXXXX") || fail_top "mktemp for the new-wallet dir failed"
     # Throwaway vault password for the throwaway temp-dir wallet (random;
     # never printed — AGENTS rule 8).
-    NW_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    NW_PW=$(throwaway_pw)
 
     printf '%s: new_wallet: rl-cli create (fresh dir, hang guard 120 s)\n' "$SUITE"
     NW_T0=$(date +%s%N)
@@ -1908,7 +1920,7 @@ section_p2p_restore() {
     # Throwaway vault password for the throwaway temp-dir wallet (random;
     # never printed — AGENTS rule 8). The real wallet's password is never
     # read or reused here.
-    PR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    PR_PW=$(throwaway_pw)
 
     printf '%s: p2p_restore: rl-cli restore --xpub <test wallet xpub> --birthday %s (no --fast; fresh data dir, hang guard %s s)\n' \
         "$SUITE" "$PR_BDAY" "$PR_RESTORE_TIMEOUT_S"
@@ -2119,6 +2131,22 @@ import sys
 import time
 
 a = sys.argv[1:]
+# P6-X32: the real rl-cli (rl-core, P6-V09) refuses a create or restore
+# whose RL_VAULT_PASSWORD breaks the new-password rule (12+ characters with
+# upper case, lower case, a digit and a special character). The stub
+# enforces the same checklist, so a non-compliant throwaway_pw goes red in
+# this selftest instead of at the live gate (the P6-G preflight, 11-26,
+# found the old lower-case hex passwords refused).
+if "create" in a or "restore" in a:
+    pw = os.environ.get("RL_VAULT_PASSWORD", "")
+    if not (len(pw) >= 12
+            and any(c.isupper() for c in pw)
+            and any(c.islower() for c in pw)
+            and any(c.isdigit() for c in pw)
+            and any(not (c.isalnum() or c.isspace()) for c in pw)):
+        print("stub rl-cli: weak password (the P6-V09 new-password rule)",
+              file=sys.stderr)
+        sys.exit(1)
 if "restore" in a:
     time.sleep(int(os.environ.get("STUB_RESTORE_MS", "0")) / 1000.0)
     if os.environ.get("STUB_RESTORE_EXIT", "0") != "0":
