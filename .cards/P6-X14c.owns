@@ -1,0 +1,6 @@
+# P6-X14c — GUI smoke mandatory for a release build (Michael 11-25, delta a6 X14 item 1 YES).
+# A release `dist linux` with no DISPLAY fails before the build and names the xvfb-run command line;
+# an --allow-dirty test build keeps its skip line. docs/RELEASE.md gives the xvfb-run step.
+xtask/src/dist.rs
+docs/RELEASE.md
+.cards/P6-X14c.*
