@@ -87,9 +87,10 @@
 //! finding 321, delta a6 GPT F5) and must boot: it runs
 //! on a fresh throw-away `RL_DATA_DIR` (never the builder's wallet dir;
 //! removed afterwards) and must write its chain folder there — a 124 kill
-//! alone is no pass (P6-G15). Run dist under `xvfb-run`, or with no
-//! `DISPLAY` (the GUI check is then skipped), so no window opens on a
-//! desktop. `dpkg-deb --info` and `--contents` look right: both binaries
+//! alone is no pass (P6-G15). Run dist under `xvfb-run` so no window opens
+//! on a desktop. A release build with no `DISPLAY` fails before the build
+//! (Michael 11-25, P6-X14c); only an `--allow-dirty` test build skips the GUI
+//! check. `dpkg-deb --info` and `--contents` look right: both binaries
 //! (executable by all), the licences, the desktop entry and the icon. The deb's control
 //! `Version:` is the Debian form (`1.0.0-rc.1` → `1.0.0~rc1`, so an rc
 //! sorts below the final); the .deb file name keeps the workspace version.
@@ -150,6 +151,9 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
     let (commit, build) = release_commit(&root, &version, false, opts)?;
+    // A release build must run the GUI smoke (P6-X14c): no display fails
+    // here, before the build, not after it.
+    let display = gui_smoke_display(build, std::env::var("DISPLAY").ok().as_deref())?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build, if
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
@@ -229,9 +233,10 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     println!("dist: smoke ok — AppImage rl-cli --version: {version_out}");
 
     // 6. Smoke: the GUI stays up 10 s on a display with no error on stderr.
-    match std::env::var("DISPLAY") {
-        Ok(d) if !d.is_empty() => smoke_gui(&appimage, &d)?,
-        _ => println!("dist: smoke skip — no DISPLAY (GUI 10 s check needs a display)"),
+    //    Only a test build gets here with no display (`gui_smoke_display`).
+    match &display {
+        Some(d) => smoke_gui(&appimage, d)?,
+        None => println!("dist: smoke skip — no DISPLAY (GUI 10 s check needs a display)"),
     }
 
     // 7. Smoke: dpkg-deb --info and --contents look right.
@@ -466,6 +471,29 @@ fn release_commit(
 /// A test build's verdict, printed when the gate passes it and again as the
 /// run's last line.
 const NOT_A_RELEASE: &str = "NOT a release build: do not sign or publish these files";
+
+/// The command line that gives `dist linux` a display with no window on a
+/// desktop: `-a` takes a free server number and the 24-bit screen is the one
+/// the P6-G15 GUI smoke ran on (xvfb-run's default screen is 8-bit).
+const XVFB_DIST_LINUX: &str = r#"xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux"#;
+
+/// The X display the GUI smoke runs on, read before the build (Michael 11-25,
+/// P6-X14c: the GUI smoke is mandatory for a release build). A release build
+/// with no `DISPLAY` fails and names the `xvfb-run` command line. Only a test
+/// build (`--allow-dirty`) may skip the check (`None`); it prints its skip
+/// line at the smoke step. The smoke drops `WAYLAND_DISPLAY` and runs the GUI
+/// on X, so a Wayland-only session counts as no display.
+fn gui_smoke_display(build: Build, display: Option<&str>) -> Result<Option<String>, String> {
+    match (display.filter(|d| !d.is_empty()), build) {
+        (Some(d), _) => Ok(Some(d.to_string())),
+        (None, Build::Test) => Ok(None),
+        (None, Build::Release) => Err(format!(
+            "dist: a release build must pass the GUI smoke, and there is no DISPLAY (the smoke \
+             runs the GUI on X; WAYLAND_DISPLAY alone does not count). Run dist under xvfb-run: \
+             {XVFB_DIST_LINUX}"
+        )),
+    }
+}
 
 /// The tree must still be the one the gate passed (delta a6, GPT F2): an
 /// edit, commit or checkout during the build would ship source that the
@@ -3451,6 +3479,36 @@ mod tests {
                 && text.contains("ED7C043C2A7A9F70"),
             "{text}"
         );
+    }
+
+    /// P6-X14c (Michael 11-25): a release build with no display fails and
+    /// names the xvfb-run command line; a test build skips the GUI check;
+    /// with a display both run it.
+    #[test]
+    fn a_release_build_needs_a_display_for_the_gui_smoke() {
+        for none in [None, Some("")] {
+            let e = gui_smoke_display(Build::Release, none).unwrap_err();
+            assert!(
+                e.contains("no DISPLAY") && e.contains(XVFB_DIST_LINUX),
+                "{e}"
+            );
+            assert_eq!(gui_smoke_display(Build::Test, none), Ok(None));
+        }
+        assert!(
+            XVFB_DIST_LINUX.starts_with("xvfb-run -a ") && XVFB_DIST_LINUX.ends_with(" dist linux")
+        );
+        // The release notes give the same command line.
+        let notes = include_str!("../../docs/RELEASE.md");
+        assert!(
+            notes.contains(&format!("`{XVFB_DIST_LINUX}`")),
+            "docs/RELEASE.md"
+        );
+        for build in [Build::Release, Build::Test] {
+            assert_eq!(
+                gui_smoke_display(build, Some(":99")),
+                Ok(Some(":99".into()))
+            );
+        }
     }
 
     #[test]
