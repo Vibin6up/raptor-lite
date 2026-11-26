@@ -46,7 +46,7 @@ pub mod verifier;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
@@ -334,6 +334,19 @@ pub struct LiveTip {
     /// agreement, and a wallet must not advance Final by depth on such a
     /// tip (rl-core keeps the ledger's existing `pow_verified_through`).
     pub agreed: bool,
+    /// P6-X52b (X34 review C4): the configured cover-from height still
+    /// resolves below the store's base as this pass returns — a downward
+    /// extension was owed and is not done (it failed, ran out of time, or
+    /// did not run). `false` without a cover and once the store reaches
+    /// down to it. A failed extension is only logged inside the pass (the
+    /// pass itself returns `Ok`), so this is how the caller learns of it.
+    pub extension_pending: bool,
+    /// P6-X52b: this pass stored at least one more header batch of the
+    /// downward extension in its temp file (the next pass resumes behind
+    /// it). With [`Self::extension_pending`]: `true` is an extension that
+    /// is under way and needs more passes; `false` is one that got
+    /// nowhere, and the caller should wait longer before the next pass.
+    pub extension_progressed: bool,
 }
 
 /// Which exit left the header pass loop (P3-H4, Fable F16).
@@ -1199,6 +1212,10 @@ pub struct LiveNet {
     /// the value is set after construction, not only via
     /// [`LiveNet::with_cover_from`] (`u64::MAX` = unset).
     cover_from: AtomicU64,
+    /// P6-X52b (X34 review C4): the current header pass stored at least
+    /// one batch of a downward extension ([`LiveTip::extension_progressed`]).
+    /// Cleared when a pass starts; set by `extend_down`'s persist step.
+    extension_progressed: AtomicBool,
     /// P4F-15 (finding 031): the cached smartnode endpoints —
     /// `(SML snapshot height, row merkle root, list)`. The list is
     /// rebuilt only when the stored SML snapshot changes (a cheap row
@@ -2324,6 +2341,7 @@ impl LiveNet {
             last_probe: Mutex::new(None),
             proxy: socks5.map(Proxy::Socks5).unwrap_or(Proxy::None),
             cover_from: AtomicU64::new(u64::MAX),
+            extension_progressed: AtomicBool::new(false),
             smartnodes: Mutex::new(None),
             mempool_index: Mutex::new(None),
             mempool_sessions: Mutex::new(None),
@@ -2484,7 +2502,7 @@ impl LiveNet {
         let rows = Self::mainnet_rows().ok()?;
         match self.chain {
             Chain::Regtest => Some(0),
-            Chain::Mainnet => Some(Self::base_at(&rows, cover)),
+            Chain::Mainnet => Some(Self::base_at(rows, cover)),
         }
     }
 
@@ -2492,15 +2510,21 @@ impl LiveNet {
     /// committed `checkpoints_mainnet.json` — provenance in
     /// [`gen_checkpoints`]). Shared by [`Self::resolve_base`] and
     /// [`Self::cold_base_for`].
-    fn mainnet_rows() -> Result<Vec<Checkpoint>, LiveError> {
-        let table: MainnetTable = serde_json::from_str(TABLE_JSON)
-            .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
-        table
-            .validate()
-            .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
-        table
-            .to_checkpoints()
-            .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))
+    ///
+    /// P6-X52b (X34 review C4): parsed and validated once per process.
+    /// The table is a compile-time constant (56 KB of JSON), and
+    /// [`Self::extension_pending`] asks on every quiet round, for every
+    /// wallet; a table that fails to load fails the same way every time.
+    fn mainnet_rows() -> Result<&'static [Checkpoint], LiveError> {
+        static ROWS: OnceLock<Result<Vec<Checkpoint>, String>> = OnceLock::new();
+        ROWS.get_or_init(|| {
+            let table: MainnetTable =
+                serde_json::from_str(TABLE_JSON).map_err(|e| e.to_string())?;
+            table.validate().map_err(|e| e.to_string())?;
+            table.to_checkpoints().map_err(|e| e.to_string())
+        })
+        .as_deref()
+        .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))
     }
 
     /// The base height for `cover` over a validated checkpoint list
@@ -2805,8 +2829,14 @@ impl LiveNet {
             .collect();
         let rec = Arc::clone(&self.ban_hook);
         let dir = store.dir.clone();
+        let progressed = &self.extension_progressed;
         let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
-            headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())
+            headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())?;
+            // P6-X52b: the pass got somewhere (`LiveTip::extension_progressed`).
+            if !batch.is_empty() {
+                progressed.store(true, Ordering::Release);
+            }
+            Ok(())
         };
         let policy = self.policy()?;
         let local = extend_headers(
@@ -5160,6 +5190,8 @@ impl LiveNet {
     /// — loopback clusters (one /16) never reach the §5.13 synced
     /// verdict, so that condition is what makes repeated calls cheap.
     async fn headers_async(&self) -> Result<LiveTip, LiveError> {
+        // P6-X52b: this pass's own extension progress.
+        self.extension_progressed.store(false, Ordering::Release);
         // Address book over the `peers` table (created alongside
         // chain.sqlite by SqliteAddressStore::open).
         let addr_store = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite"))
@@ -5653,6 +5685,12 @@ impl LiveNet {
         if pow_verified_through < height {
             eprintln!("live: pow verified through {pow_verified_through} of tip {height}");
         }
+        // P6-X52b (X34 review C4): the test of `extension_pending`, on
+        // the store this pass leaves behind.
+        let extension_pending = self
+            .cover_from()
+            .and_then(|cover| self.cold_base_for(Some(cover)))
+            .is_some_and(|cold_base| store.dat.base_height() > cold_base);
         Ok(LiveTip {
             height,
             hash,
@@ -5660,6 +5698,8 @@ impl LiveNet {
             forked_at,
             peers,
             agreed,
+            extension_pending,
+            extension_progressed: self.extension_progressed.load(Ordering::Acquire),
         })
     }
 }
@@ -6296,6 +6336,54 @@ mod tests {
             !cold.extension_pending(),
             "no store yet: the cold pass handles it"
         );
+    }
+
+    /// P6-X52b (X34 review C4): the embedded checkpoint table is parsed
+    /// and validated once per process: every call hands out the same
+    /// rows. Before this, `extension_pending` (asked on every quiet round,
+    /// for every wallet) parsed the 56 KB of JSON each time.
+    #[test]
+    fn x52b_mainnet_rows_are_parsed_once() {
+        let a = LiveNet::mainnet_rows().expect("embedded mainnet table");
+        let b = LiveNet::mainnet_rows().expect("embedded mainnet table");
+        assert!(!a.is_empty());
+        assert!(std::ptr::eq(a, b), "the cached rows, not a second parse");
+        assert!(
+            a.iter()
+                .any(|c| c.height == MAINNET.newest_checkpoint_height),
+            "the table the params were generated from"
+        );
+    }
+
+    /// P6-X52b (X34 review C4): the tip a header pass returns says whether
+    /// a downward extension is still owed (the test of
+    /// `extension_pending`, on the store the pass leaves) and whether this
+    /// pass stored part of it. A failed extension is only logged inside
+    /// the pass, so these two facts are how the steady round learns of it.
+    #[test]
+    fn x52b_tip_reports_a_pending_extension_and_its_progress() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("x52b-tip");
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
+        let tip = || net.tip_from(base + 2, None, 3, true).unwrap();
+        let t = tip();
+        assert!(!t.extension_pending, "no cover asked: nothing owed");
+        assert!(!t.extension_progressed);
+        net.set_cover_from(base + 1);
+        assert!(!tip().extension_pending, "a cover at the base is held");
+        net.set_cover_from(1);
+        let t = tip();
+        assert!(net.extension_pending());
+        assert!(
+            t.extension_pending,
+            "full history resolves below base {base}: still owed"
+        );
+        assert!(!t.extension_progressed, "and this pass stored none of it");
+        // What `extend_down`'s persist step records for a stored batch.
+        net.extension_progressed.store(true, Ordering::Release);
+        let t = tip();
+        assert!(t.extension_pending && t.extension_progressed, "under way");
     }
 
     /// P3-H4 (Fable F16): the `agreed` flag each header-phase exit
@@ -7554,7 +7642,9 @@ mod tests {
     // newest 1_460_000; 1_430_000 is a checkpoint), no network.
 
     fn mainnet_rows() -> Vec<Checkpoint> {
-        LiveNet::mainnet_rows().expect("embedded mainnet table")
+        LiveNet::mainnet_rows()
+            .expect("embedded mainnet table")
+            .to_vec()
     }
 
     #[test]

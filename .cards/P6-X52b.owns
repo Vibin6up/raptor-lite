@@ -1,0 +1,5 @@
+# P6-X52b (X50 review notes, extension pacing on a soft failure, header prune after a pump-path extension)
+.cards/P6-X52b.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
