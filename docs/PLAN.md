@@ -1128,7 +1128,8 @@ Unverified ─(2nd peer / own broadcast)→ Pending ─────────�
      └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted / Dropped                       └─(reorg)→ Pending
 ```
 
-Coin flags, independent of tx state: `Immature` (coinbase < 100 conf), `FutureLocked { until_height,
+Coin flags, independent of tx state: `Immature` (coinbase < 101 conf: spendable at 101 confirmations as
+Core's wallet spends it, consensus maturity being 100; P6-X36, Michael 11-26), `FutureLocked { until_height,
 until_time }` (spendable when either passes), `Asset { id, amount, unique_range }` (0 RTM; never used as
 an RTM input), `Frozen` (user coin control).
 

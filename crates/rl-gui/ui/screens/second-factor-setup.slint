@@ -84,7 +84,7 @@ export component SecondFactorSetupScreen inherits Rectangle {
         // Back = Escape (Nav.back → AppVm::escape): leaving cancels the
         // setup and empties the page.
         header := KitPageHeader {
-            title: "Two-step unlock";
+            title: "Two-Factor Authentication (2FA)";
         }
 
         form-flick := Flickable {
@@ -176,12 +176,12 @@ export component SecondFactorSetupScreen inherits Rectangle {
                 }
 
                 if SecondFactor.ready && SecondFactor.has-reset-code: reset-line := Text {
-                    text: "Without it you will need your original key or file to turn two-step unlock off if you lose your authenticator.";
+                    text: "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Without it you will need your original key or file to turn two-step unlock off if you lose your authenticator.";
+                    accessible-label: "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
                 }
 
                 if SecondFactor.ready && SecondFactor.has-reset-code: saved-row := HorizontalLayout {
@@ -326,12 +326,12 @@ export component TwoStepHomeLine inherits HorizontalLayout {
     alignment: start;
 
     line-t := Text {
-        text: "Two-step unlock is off.";
+        text: "Two-Factor Authentication (2FA) is off.";
         color: Theme.muted;
         font-size: Theme.t-body;
         vertical-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Two-step unlock is off.";
+        accessible-label: "Two-Factor Authentication (2FA) is off.";
     }
 
     set-up := KitButton {
@@ -344,7 +344,7 @@ export component TwoStepHomeLine inherits HorizontalLayout {
 
     dismiss := KitIconButton {
         icon: "✕";
-        accessible-text: "Dismiss the two-step unlock line";
+        accessible-text: "Dismiss the 2FA line";
         tooltip: "Dismiss";
         clicked => {
             SecondFactor.line-dismissed();

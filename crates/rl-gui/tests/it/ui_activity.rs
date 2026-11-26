@@ -1819,3 +1819,194 @@ fn a_click_on_close_after_tab_keeps_the_focus() {
 fn a_click_on_the_backdrop_after_tab_keeps_the_focus() {
     tab_to_close_then_pointer_close(true);
 }
+
+// ── P6-X46: the list keeps asking for pages until the history ends ─────────
+
+/// The screen's load-more wiring swapped for a counter (node-less: the VM
+/// has no Core to ask), so the test plays Core: every request the list makes
+/// is answered with the VM's own next page after the input returned, as the
+/// command thread's answer lands.
+fn count_load_more(app: &rl_gui::App) -> Rc<std::cell::Cell<u32>> {
+    let asked = Rc::new(std::cell::Cell::new(0u32));
+    let a = asked.clone();
+    activity(app).on_load_more_requested(move || a.set(a.get() + 1));
+    asked
+}
+
+/// Answer the VM's next-page plan from `wallet` (the base view, `keep` = the
+/// chip's rule); false when the VM plans nothing.
+fn answer_next(
+    vm: &Rc<Mutex<AppVm>>,
+    wallet: &[TxSummary],
+    keep: impl Fn(&TxSummary) -> bool,
+) -> bool {
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+    let Some((_, before)) = plan.first().cloned() else {
+        return false;
+    };
+    let page = core_page(wallet, keep, before);
+    vm.lock().expect("vm lock").apply_activity_page(None, &page);
+    settle();
+    true
+}
+
+/// One fast spin of the wheel, far past the end of the list, then the
+/// wheel's smooth-scroll animation (180 ms in slint 1.18) runs out. Slint
+/// reports the scroll when the spin STARTS, with the list still at its old
+/// place; the list reaches the end afterwards, with no further event.
+fn fling_to_the_end(app: &rl_gui::App) {
+    let s = app.window().size().to_logical(app.window().scale_factor());
+    app.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(s.width / 2.0, s.height * 0.6),
+        delta_x: 0.0,
+        delta_y: -1_000_000.0,
+    });
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(50));
+        settle();
+    }
+}
+
+/// Fling to the end until the list stops asking; every request is answered
+/// with Core's next page. `between` runs after each answered page.
+fn fling_through(
+    app: &rl_gui::App,
+    vm: &Rc<Mutex<AppVm>>,
+    wallet: &[TxSummary],
+    keep: impl Fn(&TxSummary) -> bool + Copy,
+    mut between: impl FnMut(u32),
+) -> u32 {
+    let asked = count_load_more(app);
+    let mut answered = 0u32;
+    let mut pages = 0u32;
+    for _ in 0..12 {
+        fling_to_the_end(app);
+        if asked.get() == answered {
+            break;
+        }
+        answered = asked.get();
+        if answer_next(vm, wallet, keep) {
+            pages += 1;
+            between(pages);
+        }
+        answered = asked.get().max(answered);
+    }
+    pages
+}
+
+/// P6-X46: a 650-row wallet (three full pages and a partial one). The user
+/// spins the wheel to the end of the list, again after each page lands. The
+/// list must reach the last row. Before the fix the list checked "near the
+/// end" only at the moment of a scroll event: a fast spin was reported while
+/// the list was still far from the end, the animation then carried it to the
+/// end with no further event, and a wheel turn at the very end moves
+/// nothing, so no page was ever asked for and Activity "ended" there.
+#[test]
+fn wheel_scrolls_to_the_end_load_every_page_of_650_rows() {
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(650);
+    let first = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
+    settle();
+
+    let pages = fling_through(&app, &vm, &wallet, |_| true, |_| {});
+    assert_eq!(pages, 3, "three more pages after the first");
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        650,
+        "the list reaches the history's last row"
+    );
+}
+
+/// P6-X46, a chip and a live row: Received over a 1,300-row wallet (650
+/// received rows = three full pages and a partial one), with a new payment
+/// arriving at the top after the second page. Paging goes on to the end and
+/// the new row is shown once.
+#[test]
+fn wheel_scrolls_page_received_to_the_end_with_a_new_row_between_pages() {
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(1_300);
+    let received = |t: &TxSummary| t.net_sats > 0;
+    click(&app, "Received filter");
+    let first = core_page(&wallet, received, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
+    settle();
+
+    let live = tx(900_000, 200_000, TxStatus::Unconfirmed, 5_000);
+    let pages = fling_through(&app, &vm, &wallet, received, |page| {
+        if page == 1 {
+            let flush = UiFlush {
+                txs: vec![live.clone()],
+                ..Default::default()
+            };
+            vm.lock().expect("vm lock").handle_flush(&flush);
+            settle();
+        }
+    });
+    assert_eq!(pages, 3, "three more pages after the first");
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 651, "650 received rows and the new one");
+    let live_id = live.txid.to_display_hex();
+    assert_eq!(
+        rows.iter().filter(|r| r.txid.as_str() == live_id).count(),
+        1,
+        "the new row is shown once"
+    );
+}
+
+/// P6-X46, the trigger itself: the list comes to rest near its end with no
+/// scroll event there, and must still ask for the next page. Headless, a
+/// wheel event moves the list at once (the real wheel's animation needs the
+/// winit phase), so the test gets the list there the other way a user can:
+/// scrolled to just short of the end zone, then the window made taller.
+/// Before the fix "near the end" was read only inside a scroll event, so the
+/// list sat at its end and never asked.
+#[test]
+fn the_list_asks_for_more_when_it_rests_near_the_end_without_a_scroll() {
+    let (app, vm) = app_on_activity();
+    app.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1024.0, 400.0),
+    });
+    settle();
+    let wallet = wallet_rows(650);
+    let first = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
+    settle();
+    let asked = count_load_more(&app);
+
+    // 200 rows of 48 px = 9,600 px. Scroll 8,640 px down: at a 400 px window
+    // the end zone (half the list's height) is still more than 300 px away.
+    let at = slint::LogicalPosition::new(512.0, 300.0);
+    for _ in 0..18 {
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: -480.0,
+        });
+        settle();
+    }
+    assert_eq!(asked.get(), 0, "not near the end yet: nothing asked");
+
+    // The window grows by 600 px: the list now shows through to its end.
+    app.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1024.0, 1000.0),
+    });
+    settle();
+    assert!(
+        asked.get() >= 1,
+        "the list rests near its end and asks for the next page"
+    );
+
+    // Core's page lands; the list is far from the end again and stays quiet.
+    let before = asked.get();
+    assert!(answer_next(&vm, &wallet, |_| true));
+    settle();
+    assert_eq!(activity(&app).get_rows().row_count(), 400);
+    assert_eq!(asked.get(), before, "one page per arrival at the end");
+}

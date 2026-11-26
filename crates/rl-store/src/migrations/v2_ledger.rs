@@ -14,9 +14,10 @@
 //!   when the spending tx is mined (a conflicting unconfirmed spend does
 //!   NOT mark the coin spent).
 //! - `utxos.is_coinbase`: `1` when the coin came from a coinbase output.
-//!   Coinbase/smartnode rewards need 100 confirmations (maturity, PLAN
-//!   §5.13) before they may be spent, so the ledger keeps them out of
-//!   Available until mature (the Locked balance arrives in P3-B1-2).
+//!   Coinbase/smartnode rewards need 101 confirmations (consensus maturity
+//!   100, PLAN §5.13, plus Core's wallet rule; P6-X36) before they may be
+//!   spent, so the ledger keeps them out of Available until mature (the
+//!   Locked balance arrives in P3-B1-2; its Maturing part in P6-X36).
 
 use super::Migration;
 use rusqlite::Connection;

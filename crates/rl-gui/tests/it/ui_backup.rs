@@ -266,7 +266,7 @@ fn back_up(
 ) {
     type_into(app.as_ref(), &field(app, "Wallet password"), password);
     if let Some(c) = code {
-        type_into(app.as_ref(), &field(app, "Two-step code"), c);
+        type_into(app.as_ref(), &field(app, "2FA code"), c);
     }
     dialog.answer(Some(dest.to_path_buf()));
     press(app, SAVE);
@@ -790,7 +790,7 @@ fn a_two_step_wallet_needs_the_code() {
     open_tools(&app, &vm);
     pump_until(&vm, "the code box", |v| v.backup().code_shown());
     tick(2);
-    assert!(shown(&app, "Two-step code", AccessibleRole::TextInput).is_some());
+    assert!(shown(&app, "2FA code", AccessibleRole::TextInput).is_some());
 
     back_up(&app, &vm, &dialog, &file, PW, None);
     let code_error = app.global::<ToolsBackup>().get_code_error().to_string();
@@ -940,7 +940,7 @@ fn fill_tools_boxes(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     pump_until(vm, "the code box", |v| v.backup().code_shown());
     tick(2);
     type_into(app.as_ref(), &field(app, "Wallet password"), PW);
-    type_into(app.as_ref(), &field(app, "Two-step code"), "123456");
+    type_into(app.as_ref(), &field(app, "2FA code"), "123456");
     assert!(
         !app.global::<ToolsBackup>().get_password().is_empty(),
         "typed"
@@ -1156,8 +1156,11 @@ fn toast_shows(app: &App, text: &str) -> bool {
 /// anything is written — Core's live wallet file is never replaced (same
 /// file, still a database); a new name there, one in a subfolder and one
 /// reached through a symlink (Linux) are never created — and the file line
-/// says why. A normal folder still saves. Red (guard off: `in_data_folder`
-/// answering `false`): the backup replaces the wallet file.
+/// says why. A normal folder still saves. Red (`rl_core::in_data_folder`
+/// answering `false`, which turns off the app's early check and Core's
+/// own): the backup replaces the wallet file. With only the app's early
+/// check gone the test stays green: since P6-X29 Core refuses the same
+/// target with the same line (P6-X43, fix-check a3 F5c).
 #[test]
 fn a_save_into_the_data_folder_is_refused() {
     let out = scratch("dg-out");

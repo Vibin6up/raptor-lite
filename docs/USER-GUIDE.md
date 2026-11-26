@@ -181,10 +181,10 @@ Before the words are shown, Back leaves without creating anything. After that, l
 first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already exists, and its
 words can be shown again in Settings → Security.
 
-When you finish creating, restoring or importing a wallet, Home offers two-step unlock once:
+When you finish creating, restoring or importing a wallet, Home offers Two-Factor Authentication (2FA) once:
 "Add a second step to unlock?" with **Set up now** and **Later**. **Later** leaves one line on
-Home ("Two-step unlock is off.") with **Set it up** and a ✕ (**Dismiss**); after that the app does not
-ask again, and the setting stays in **Settings → Security** (see [Two-step unlock](#two-step-unlock-2fa)).
+Home ("Two-Factor Authentication (2FA) is off.") with **Set it up** and a ✕ (**Dismiss**); after that the app does not
+ask again, and the setting stays in **Settings → Security** (see [Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)).
 
 From the command line the same thing is `rl-cli create`:
 ```
@@ -372,13 +372,13 @@ are typing in another field at that moment (a future's unlock fields), the focus
 **The sending window.** An unlocked wallet does not send on its own say-so: sending needs an
 open *sending window* of 5 minutes.
 
-- With two-step unlock on, the code from your authenticator app opens it (no password). With
+- With Two-Factor Authentication (2FA) on, the code from your authenticator app opens it (no password). With
   it off, your password opens it. Unlocking the app opens it too, so you can unlock and send
   straight away.
 - While the window is open, the review sheet shows **Unlocked** with the time left (for example
   "Unlocked 3:10") and **Lock now** instead of a box: press **Confirm and send** and it goes.
   Every send inside the window needs nothing more.
-- When the window is closed, the sheet shows a **Code** box (two-step unlock on) or a
+- When the window is closed, the sheet shows a **Code** box (2FA on) or a
   **Password** box (off). Type it and press **Confirm and send**: this opens a new window and
   sends.
 - The window closes after 5 minutes, whatever you do: sending, clicking around and moving
@@ -454,7 +454,7 @@ rl-cli send <ADDRESS> <AMOUNT_SATS> --password-file pw.txt --yes
 `<AMOUNT_SATS>` is in satoshi (0.5 RTM = `50000000`). The default fee is the Minimum preset,
 1 sat/vB (or the rate stored in your settings); `--fee-rate <SATS_PER_VB>` overrides it (1–1000;
 2 is the Priority preset). Without `--yes` the CLI prompts you to confirm. Each command unlocks
-the wallet (with the code too, if two-step unlock is on: `--code`, see the
+the wallet (with the code too, if 2FA is on: `--code`, see the
 [CLI reference](#cli-reference)), and that unlock opens the 5-minute sending window. If the
 `confirm send?` prompt waits longer than that, nothing is sent and the CLI says to run the
 command again.
@@ -514,6 +514,13 @@ Each row carries a status word:
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
+
+Under Available, Home's balance card shows three smaller amounts, left to right:
+**Locked (futures)**, coins held in a future until its block or time trigger passes;
+**Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
+they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
+payments that are not in a block yet. Each shows 0 RTM when it is empty, and in a narrow window
+the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
 
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
 lock icon beside the badge; the network produces no such locks on mainnet today, so you will
@@ -630,9 +637,10 @@ coins into a few large ones, paid to one of this wallet's own addresses. Only th
 the wallet.
 
 - **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
-  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future, not
-  yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
-  and the summary counts them.
+  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future,
+  mining and smartnode rewards younger than 101 blocks (Home's **Maturing** amount), coins still
+  unconfirmed, and coins worth less than the fee to move them are left as they are, and the
+  summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
   wallet's used or labelled addresses. **Unused address** fills in the address the Receive
   screen shows, and the same one again on a second press until it is paid. If the wallet file
@@ -648,7 +656,7 @@ the destination with its label, and the total leaving your wallet, which is the 
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
-(two-step unlock on) or a **Password** box (off), and the code or password opens a new 5-minute
+(2FA on) or a **Password** box (off), and the code or password opens a new 5-minute
 window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
 transaction of every round is signed now. **Cancel** goes back, and nothing is signed or sent. A
 wrong password or code keeps the sheet and the plan;
@@ -725,9 +733,10 @@ example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offs
 
 ![Network](../reports/p5-shots/settings-network-light-1024x700.png)
 
-The page (titled **Network**) starts with the live peer line: how many peers are connected out
-of the limit, and in how many network groups. **Show peers on Home** (on by default) shows the
-peer count on Home under the sync line; the switch applies at once. Under the **Connections**
+The page (titled **Network**) starts with the live peer line, for example "8/8 Peers - 8 Subnets":
+how many peers are connected out of the limit, and in how many different subnets (/16 address
+ranges) they sit. **Show peers on Home** (on by default) shows the same line on Home under the
+sync line; the switch applies at once. Under the **Connections**
 heading:
 
 - **Use a SOCKS5 proxy** — off by default. Turn it on (and press **Save**) to send *every*
@@ -770,7 +779,7 @@ servers whose certificates it ships with; move the file aside to start over.
 - **Change password** — set a new vault password (**Current password**, **New password**,
   **Repeat the new password**), with the same checklist as Create: the button turns on only
   when the new password meets the rule (see *The password rule* under
-  [First run](#first-run--create-a-wallet)). With two-step unlock on, it also asks for an
+  [First run](#first-run--create-a-wallet)). With Two-Factor Authentication (2FA) on, it also asks for an
   **Authenticator code**. If your current password was made before the rule and does not meet
   it, a line here says so until you change it.
 - **Sending** — the switch **Ask again before sending**, on to start. On, sending needs the
@@ -778,22 +787,22 @@ servers whose certificates it ships with; move the file aside to start over.
   this off, anyone at this computer can send while the wallet is unlocked.* Off, there is no
   window, and the line says: *Anyone at this computer can send while the wallet is unlocked.*
   Either way the switch moves only after a small prompt:
-  turning it off asks for your **Password**, and also a **Code** when two-step unlock is on
+  turning it off asks for your **Password**, and also a **Code** when 2FA is on
   (**Turn off**); turning it back on asks for your password (**Turn on**). **Cancel** leaves it
   as it was.
 - **Show words (the backup)** — with your password (**Your password**, plus **Your code** when
-  two-step unlock is on), re-display the 24 words. *Shown here only, for 5 minutes. Keep them
+  2FA is on), re-display the 24 words. *Shown here only, for 5 minutes. Keep them
   private: they ARE the backup. Tools also saves an encrypted wallet file.* That is **Tools →
   Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)). The
   words hide on their own after 5 minutes (a countdown beside them shows the time left, and
   activity does not extend it), when you leave the page, when another window comes in front of
   the app or it is minimized, and when the wallet locks; **Hide words** (or Escape) hides them
   at once.
-- **Two-step unlock (2FA)** — see below.
+- **Two-Factor Authentication (2FA)** — see below.
 
-#### Two-step unlock (2FA)
+#### Two-Factor Authentication (2FA)
 
-Two-step unlock asks for a 6-digit code from an authenticator app on your phone (Google
+2FA asks for a 6-digit code from an authenticator app on your phone (Google
 Authenticator, Aegis, Authy, Microsoft Authenticator, 1Password and others) as well as your
 password. The page says what it does, always:
 
@@ -806,7 +815,7 @@ With it on, the app asks for a code:
 - at every unlock (start, after auto-lock, after **Lock now**);
 - to open each 5-minute sending window (the code alone, no password);
 - always, even inside an open window: to show the words, change the password, make a backup
-  file, turn **Ask again before sending** off and turn two-step unlock off.
+  file, turn **Ask again before sending** off and turn 2FA off.
 
 A code works once. If you just used one, wait for the next code your app shows. Five wrong
 codes in a row make you wait 30 seconds, then longer each time, up to 15 minutes; restarting
@@ -814,25 +823,25 @@ the app does not end the wait. Codes depend on the time: if a code fails and thi
 clock looks wrong next to the latest block, the app says "Check this computer's date and time."
 instead of "That code is not right. Try again."
 
-*Turn it on.* Press **Turn on two-step unlock**. One page, **Two-step unlock**, shows a QR code
+*Turn it on.* Press **Turn 2FA ON**. One page, **Two-Factor Authentication (2FA)**, shows a QR code
 and the setup key: "Open your authenticator app and scan this, or type the key." Then type
 the code your app shows in **Code from your app** (the keyboard focus starts there), your
 **Wallet password**, and press
 **Turn on**. **Cancel** leaves without turning anything on. While **Turn on** is working, **Cancel** is off; if you
-leave the page then, two-step unlock may still turn on, and a message says so.
+leave the page then, 2FA may still turn on, and a message says so.
 
 - A wallet made from recovery words: the page reminds you that *your recovery words still open
   this wallet without a code.* Keep them safe.
 - A wallet made only from imported keys (no words): the page also shows one **Reset code**.
   Write it down and switch on **I have saved this**: **Turn on** stays off until you do. Without
-  the reset code you will need your original key or file to turn two-step unlock off if you
+  the reset code you will need your original key or file to turn 2FA off if you
   lose your phone. Each new setup makes a new reset code.
 - The page closes after 5 minutes, when you leave it, and when the wallet locks; start again
   from Settings. While it shows, Windows and macOS keep the window out of screenshots and screen
   recordings. Linux does not, so make sure nothing is recording your screen.
 
-*Turn it off.* Press **Turn off two-step unlock**, enter your **Wallet password** and the
-**Code from your app**, and press **Turn off two-step unlock** again (**Keep it on** cancels).
+*Turn it off.* Press **Turn 2FA OFF**, enter your **Wallet password** and the
+**Code from your app**, and press **Turn 2FA OFF** again (**Keep it on** cancels).
 
 *Lost your phone?* On the lock screen, press **Lost your authenticator?**. The page opens with
 the keyboard focus in its first box. After 5 minutes without input the page closes itself, its
@@ -843,14 +852,14 @@ boxes empty, and the lock screen is back: press **Lost your authenticator?** to 
 - A wallet made only from imported keys asks for the **Reset code** you saved and your
   **Wallet password**.
 
-Press **Turn off two-step unlock**. If everything matches, two-step unlock is off; the wallet
-stays locked, so unlock it with your password and set two-step unlock up again with the new
+Press **Turn 2FA OFF**. If everything matches, 2FA is off; the wallet
+stays locked, so unlock it with your password and set 2FA up again with the new
 phone. Your labels, history and settings stay as they are: nothing is restored or rescanned. A
 wrong entry says only "That did not match this wallet." and counts like a wrong code. Until
-two-step unlock is on again, the Security page says "Two-step unlock was turned off with the
+2FA is on again, the Security page says "2FA was turned off with the
 recovery words on …" (or "with the reset code"), so you notice if someone else did it.
 
-Two-step unlock protects Raptor Lite on this computer. It does not protect a copy of the wallet
+2FA protects Raptor Lite on this computer. It does not protect a copy of the wallet
 file or a backup file: anyone who has one needs only your password. It does not change the
 password rule, and your recovery words still restore the wallet anywhere without a code.
 
@@ -883,7 +892,7 @@ passphrase) can restore your wallet. You can re-show the words at any time under
 ### The encrypted backup file
 
 **Tools → Back up the wallet file (encrypted)** saves a copy of the whole wallet file. Enter
-the **Wallet password** (and the **Two-step code**, if two-step unlock is on) and press **Save
+the **Wallet password** (and the **2FA code**, if 2FA is on) and press **Save
 wallet file…**. The password is asked every time, also while the wallet is unlocked and inside
 an open sending window. The system's Save dialog opens on a suggested name with today's date
 (the day in the time zone the app shows, see *Time* under [Settings](#settings)) and the
@@ -914,7 +923,7 @@ only when you press **Save wallet file…** and pick a file: nothing is saved, s
 its own. The file is sealed with your wallet password (format version 2, ADR-0005), so a backup
 that was changed after it was made is refused.
 
-*Two-step unlock does not protect the backup file.* Anyone who has the file needs only your
+*2FA does not protect the backup file.* Anyone who has the file needs only your
 wallet password to open its vault with their own tool. The code is asked when you make the
 backup and when the restored wallet unlocks in Raptor Lite, but that protects the app, not the
 file.
@@ -925,7 +934,7 @@ dialog lists backup files (**Raptor Lite backup**, the `.rlbackup` ending). If y
 another name, switch the dialog's file type to **All files**. Then enter a
 **Wallet name** and the **Backup password** (the wallet password the backup was made with) and
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
-two-step unlock was on). It then catches up from where the backup was made. A wrong password
+2FA was on). It then catches up from where the backup was made. A wrong password
 and a backup that is damaged at its start look the same to the app, so both say "Wrong password,
 or the backup file is damaged." A file that is not
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
@@ -955,7 +964,7 @@ keys come back only from their WIF or dump file, or from an encrypted backup fil
 Click it (or press Space or Return on it) to lock at once; there is no confirm, since locking is
 always safe. Rest the mouse on it, or move the keyboard focus to it, and a tooltip shows the
 time left, for example "Locks in 12:40 · Sending open for 3:10". When the sending window is
-closed it says "Sending needs your code" (two-step unlock on) or "Sending needs your password";
+closed it says "Sending needs your code" (2FA on) or "Sending needs your password";
 with **Ask again before sending** off it shows only "Locks in 12:40". Hovering does not count
 as activity, so the countdown keeps running while you watch it.
 
@@ -972,11 +981,11 @@ Every lock forgets the keys, closes the sending window, cancels an open review s
 empties every password and code box.
 
 *The lock screen.* While locked, the app shows only the **Wallet locked** screen: enter your
-**Password** (and, with two-step unlock on, the **Code** from your authenticator app) and press
+**Password** (and, with Two-Factor Authentication (2FA) on, the **Code** from your authenticator app) and press
 **Unlock**. Enter works too, Escape does nothing. After five wrong passwords in a row, each
 further try waits a little ("Wrong password. Try again in 2 seconds."), up to 30 seconds. With
-two-step unlock on, the code box comes with **Lost your authenticator?**, which opens the reset (see
-[Two-step unlock](#two-step-unlock-2fa)). If the wallet file was changed outside Raptor Lite so
+2FA on, the code box comes with **Lost your authenticator?**, which opens the reset (see
+[Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)). If the wallet file was changed outside Raptor Lite so
 that it no longer matches its keys, the screen says so and does not unlock: restore the wallet
 from its words or a backup file.
 
@@ -1096,7 +1105,7 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
-| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send`, `backup` and `address` / `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`two-step unlock code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset two-step unlock: use the app. |
+| `--code <CODE>` | Two-Factor Authentication (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send`, `backup` and `address` / `receive --password-file` on a wallet with 2FA on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`2FA code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset 2FA: use the app. |
 | `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
@@ -1113,13 +1122,13 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
-| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the two-step code when two-step unlock is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives: one inside it exits `1` with `the backup can't go in the data directory: choose a folder outside it`, before the password is read. Keep the file private. `--json`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives: one inside it exits `1` with `the backup can't go in the data directory: choose a folder outside it`, before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
 | `sync` | Run until the wallet is synced, printing progress. `--timeout`, `--follow`, `--follow-secs`, `--electrum`, `--electrum-server`. |
-| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked). |
+| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked / maturing rewards). |
 | `assets` | List per-asset holdings (id, name, decimals, amount, unique ranges). |
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
@@ -1139,7 +1148,7 @@ Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, a `backup --out` inside
 the data directory, or a new password the password rule refuses: the message is the rule's
-sentence) · `2` vault / wrong password, two-step unlock code or a closed sending window (at
+sentence) · `2` vault / wrong password, 2FA code or a closed sending window (at
 `restore-backup`, a wrong password and a backup damaged in its header look the same) · `3` store
 error (I/O, no wallet, wallet or
 backup file already exists, runtime) · `4` import parse error (the restore/import source or

@@ -68,22 +68,22 @@ pub const RESET_IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 pub const RESET_FAILED: &str = "That did not match this wallet.";
 
 /// The lock screen's line after a reset (D5: it asks only the password).
-pub const LOCK_LINE: &str = "Two-step unlock is off. Unlock with your password.";
+pub const LOCK_LINE: &str = "Two-Factor Authentication (2FA) is off. Unlock with your password.";
 
 /// The toast after Turn on succeeds.
-pub const TURNED_ON: &str = "Two-step unlock is on. Every unlock now asks for a code.";
+pub const TURNED_ON: &str =
+    "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code.";
 
 /// The toast after the setup page timed out.
-pub const TIMED_OUT: &str =
-    "The two-step setup closed after 5 minutes. Start it again in Settings, Security.";
+pub const TIMED_OUT: &str = "The Two-Factor Authentication (2FA) setup closed after 5 minutes. \
+     Start it again in Settings, Security.";
 
 /// The setup page's line when Core could not start the setup.
 pub const BEGIN_FAILED: &str = "The setup could not start. Go back and try again.";
 
 /// The setup page's line for a refusal that belongs to neither box (the
 /// pending setup expired or is gone).
-pub const NOT_TURNED_ON: &str =
-    "Two-step unlock was not turned on. Go back and start the setup again.";
+pub const NOT_TURNED_ON: &str = "2FA was not turned on. Go back and start the setup again.";
 
 /// An empty password box.
 const PASSWORD_EMPTY: &str = "Enter your password first";
@@ -786,8 +786,16 @@ impl AppVm {
 
     /// The clock seam (the app's 200 ms tick; tests pass their own `now`):
     /// the setup page closes at its deadline, and the setup page's and the
-    /// reset form's waits count down.
+    /// reset form's waits count down. The wall clock is read here; tests that
+    /// need a suspend pass both readings to [`Self::on_second_factor_tick_at`].
     pub fn on_second_factor_tick(&mut self, now: Instant) {
+        self.on_second_factor_tick_at(now, SystemTime::now());
+    }
+
+    /// [`Self::on_second_factor_tick`] with the wall clock passed in
+    /// (P6-X31, fix-check a2 Fable F3: the reset form's idle close reads
+    /// both clocks from the caller, as the auto-lock tick does).
+    pub fn on_second_factor_tick_at(&mut self, now: Instant, now_wall: SystemTime) {
         if self.second_factor.setup.due(now) {
             self.leave_setup_page();
             self.push_toast(Toast {
@@ -807,7 +815,7 @@ impl AppVm {
         // readings decide (a suspend counts).
         if self.router.current() == Screen::LockReset {
             let mono = now.saturating_duration_since(self.last_activity);
-            let wall = SystemTime::now()
+            let wall = now_wall
                 .duration_since(self.last_activity_wall)
                 .unwrap_or(Duration::ZERO);
             if Self::auto_lock_due(mono, wall, RESET_IDLE_LIMIT) && self.close_lock_reset_form() {
@@ -892,6 +900,12 @@ impl AppVm {
                 let ok = self.second_factor.reset.apply_at(&res, now);
                 if ok {
                     self.lock_reset_done();
+                } else if self.second_factor.reset.waiting() {
+                    // P6-X31 (fix-check a2 GPT F3): a wait began. The words,
+                    // code and password typed go now (no retry can use them
+                    // before the wait ends); the wait line stays. Any other
+                    // refusal keeps them for an at-once retry.
+                    self.clear_lock_reset();
                 } else {
                     self.sync_lock_reset();
                 }
@@ -1110,6 +1124,9 @@ impl AppVm {
         self.second_factor.lock_line = true;
         // A Turn on toast still waiting would contradict the reset.
         self.second_factor.turned_on_while_locked = false;
+        // P6-X31 (fix-check a2 Fable F2): a send's refusal kept for the
+        // unlock goes too (the reset starts the lock screen over).
+        self.refusal_while_locked = None;
         self.clear_lock_reset();
         if self.router.current() == Screen::LockReset {
             let _ = self.router.go_back();
@@ -1461,11 +1478,15 @@ mod tests {
     }
 
     /// P6-X22 (a5 GPT-1 F8): the typed words become Core's form (one space,
-    /// lower case) in one zeroizing buffer of the exact size: nothing was
-    /// reallocated (an old buffer would be freed unwiped), and the result
-    /// is the only copy.
+    /// lower case), and the result's buffer has exactly its length.
+    ///
+    /// P6-X31 (fix-check a2 GPT F6): that is all this proves. It checks the
+    /// output and the final capacity only; it cannot see temporary copies
+    /// made on the way (the old per-word `join` also ends at an exact
+    /// capacity). That `normalize_reset_words` makes none is read from its
+    /// code, not measured here.
     #[test]
-    fn reset_words_normalize_into_one_exact_buffer() {
+    fn reset_words_normalize_to_the_exact_output_and_capacity() {
         for (typed, want) in [
             ("  Abandon\tABILITY \n able  ", "abandon ability able"),
             ("zoo", "zoo"),

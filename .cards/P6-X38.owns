@@ -1,0 +1,24 @@
+# P6-X38 (2FA name + peers line, Michael's live-test wording 11-26; Claude Opus build)
+.cards/P6-X38.owns
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/second_factor.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/ui/components/status-pill.slint
+crates/rl-gui/ui/screens/lock-reset.slint
+crates/rl-gui/ui/screens/second-factor-setup.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/tools-backup.slint
+crates/rl-gui/tests/it/docs_labels.rs
+crates/rl-gui/tests/it/format.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_second_factor.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_security_window.rs
+crates/rl-gui/tests/ui_settings.rs
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md

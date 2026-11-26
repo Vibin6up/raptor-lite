@@ -317,13 +317,13 @@ pub fn routine_round(
 /// - `None` (no peer report yet, the wallet is starting): `"Connecting…"` in
 ///   the `off` tone — never a red "0 peers" before the first pass.
 /// - 0 connected: `"No peers"`, `off` (the pill greys its text too).
-/// - Otherwise `"8 peers · 5 groups"` (singulars for 1). The tone comes from
+/// - Otherwise [`peers_text`], `"8/8 Peers - 5 Subnets"`. The tone comes from
 ///   the share of the limit, so a different `peer_limit` still colours
 ///   sensibly: ≥ 75 % `good`, ≥ 37 % `warn`, more than 0 `bad` — with the
 ///   limit 8 that is 6-8 / 3-5 / 1-2 (Michael's bands).
 ///
 /// Not colour alone: the words carry the count, and `label` is the
-/// accessible sentence ("8 of 8 peers connected, 5 network groups").
+/// accessible sentence ("8 of 8 peers connected, 5 subnets"; "1 subnet").
 #[must_use]
 pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     let Some(p) = peers else {
@@ -348,27 +348,34 @@ pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     } else {
         StatusTone::Bad
     };
-    let peer_word = if p.connected == 1 { "peer" } else { "peers" };
-    let group_word = if p.distinct_subnets == 1 {
-        "group"
+    let subnet_word = if p.distinct_subnets == 1 {
+        "subnet"
     } else {
-        "groups"
-    };
-    let net_word = if p.distinct_subnets == 1 {
-        "network group"
-    } else {
-        "network groups"
+        "subnets"
     };
     (
-        format!(
-            "{} {peer_word} · {} {group_word}",
-            p.connected, p.distinct_subnets
-        ),
+        peers_text(p),
         tone,
         format!(
-            "{} of {} peers connected, {} {net_word}",
+            "{} of {} peers connected, {} {subnet_word}",
             p.connected, p.limit, p.distinct_subnets
         ),
+    )
+}
+
+/// The peers line Home's pill and Settings → Network show (P6-X38, Michael
+/// 11-26): `"8/8 Peers - 8 Subnets"`. "Peers" stays plural ("1/8 Peers");
+/// one subnet is "1 Subnet". A subnet is a /16 address range (§5.3 diversity).
+#[must_use]
+pub fn peers_text(p: PeerSummary) -> String {
+    let subnet_word = if p.distinct_subnets == 1 {
+        "Subnet"
+    } else {
+        "Subnets"
+    };
+    format!(
+        "{}/{} Peers - {} {subnet_word}",
+        p.connected, p.limit, p.distinct_subnets
     )
 }
 
