@@ -693,8 +693,9 @@ The **Settings** screen leads to three pages, **Network and peers**, **Security*
 (**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
 section.
 
-**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette — the default),
-**Blue**, and **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`.
+**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** (the
+default on a new install) and **Ink**. Picking one applies at once and is saved in `gui.toml`
+as `scheme`.
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.

@@ -173,7 +173,7 @@ pub mod sync;
 
 pub use fetch::{MnListFetcher, TcpMnListFetcher};
 pub use store::{LATEST_SNAPSHOT_HEIGHT, SNAPSHOT_PERIOD, SmlStore};
-pub use sync::{FINALITY_DELAY, SliceHeaders, SmlHeaderSource, SmlSync};
+pub use sync::{FINALITY_DELAY, SliceHeaders, SmlHeaderSource, SmlSync, latest_row_header};
 
 /// One stored quorum commitment plus the fields [`SmlState::quorums`] needs
 /// without re-parsing `raw` on every call.

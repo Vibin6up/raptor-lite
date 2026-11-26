@@ -316,3 +316,47 @@ impl std::fmt::Display for Hex32 {
         write!(f, "{}", Hash256::from_stored(self.0).to_display_hex())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_primitives::special;
+
+    /// P6-X32: the committed mainnet SML fixture (`test-vectors/sml/`, the
+    /// input of `mainnet-ro`'s `sml` section, `sml_probe --from-snapshot`)
+    /// must decode in the current state format. A `STATE_VERSION` or layout
+    /// change without a re-encoded fixture goes red here, in G0, instead of
+    /// at the phase gate (the v0 fixture failed every `sml` run after
+    /// P6-F007 until P6-X32 re-encoded it).
+    #[test]
+    fn committed_mainnet_fixture_decodes_in_the_current_format() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-vectors/sml/snapshot-1460256.bin");
+        let blob = std::fs::read(&path).expect("read the committed SML fixture");
+        let state = SmlState::deserialize(&blob).expect("fixture decodes in the current format");
+
+        assert_eq!(state.height(), 1_460_256);
+        assert_eq!(
+            state.block_hash().to_display_hex(),
+            "15d85b9fc49246a6bb80f11194776cdf88856b73f09d43aa2ac69e4ece5ed71a"
+        );
+        assert_eq!(state.entries().len(), 1023);
+        assert_eq!(state.llmq_types().len(), 4);
+        assert_eq!(state.quorum_commitments().len(), 56);
+        // Canonical: the current encoder writes the committed bytes back.
+        assert_eq!(state.serialize(), blob);
+
+        // Both coinbase roots of block 1460256 (smartnode list + quorum
+        // commitment set), as verified at the fixture's creation (P6-W5a)
+        // and unchanged by the v0 -> v1 re-encode (P6-X32).
+        let entries: Vec<SmlEntry> = state.entries().values().cloned().collect();
+        assert_eq!(
+            special::sml_merkle_root(&entries).to_display_hex(),
+            "636092741a604dfb9d7b56081f55f21097e1268d715394a8f96807e8d0046ff0"
+        );
+        assert_eq!(
+            special::quorum_merkle_root(&state.quorum_commitments()).to_display_hex(),
+            "e9c97acab09a8bbed6613385575377ed1df2f724c38b95e0969020b1a7def0c6"
+        );
+    }
+}

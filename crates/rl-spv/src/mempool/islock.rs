@@ -27,7 +27,11 @@
 //! quorums_signing.cpp:892); the verifier has NO `− 8` pass
 //! (quorums_instantsend.cpp:866 passes offset 0, :879 `dkgInterval`). In the
 //! 8 blocks after a new commitment is mined, a lock whose signing quorum is
-//! selected by neither pass is dropped by every plain Core node — and here.
+//! selected by neither pass is dropped by a plain Core node that verifies at
+//! the same two heights on the same chain — and here. The agreement holds
+//! only at the same verification heights: a node at another tip (or on
+//! another branch) derives its own sign height and pools, and may decide
+//! differently around a commitment boundary (P6-X25, a4G F7).
 //! Do not add a third pass: an accepted lock shows the payment as confirmed,
 //! so the wallet is never wider than Core (P6-X16).
 
