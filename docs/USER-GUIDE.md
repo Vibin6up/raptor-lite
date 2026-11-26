@@ -799,7 +799,12 @@ services. They are optional and fail-closed — turning one off never blocks the
 **Save services** to keep your changes.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
-  to them).
+  to them). Home then shows what your balance is worth under **Available** (for example
+  `≈ $12.00`), in the currency picked under **Currency**; a new pick shows on Home as soon as its
+  price arrives. While no price can be had (offline, or the price server is busy or out of
+  reach), Home shows `≈ —` in its place; point at it to see why. Raptor Lite tries again every
+  two minutes, and the figure comes back by itself. With the switch off, Home shows no price
+  line at all (nothing is fetched).
 - **Check for updates** — asks GitHub once a day whether a newer Raptor Lite exists; nothing is
   downloaded automatically.
 - **IPFS asset previews** — downloads a preview image from the IPFS gateway only when you open

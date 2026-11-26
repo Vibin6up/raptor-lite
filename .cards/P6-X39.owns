@@ -1,0 +1,16 @@
+# P6-X39 (Home fiat line: a currency change looks the price up again, `≈ —` placeholder + tip while no price, retry on schedule)
+.cards/P6-X39.owns
+crates/rl-gui/src/shots/home_price_unavailable.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/price.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_home_price.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/ui/screens/home.slint
+docs/USER-GUIDE.md

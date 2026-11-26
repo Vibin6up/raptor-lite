@@ -372,6 +372,17 @@ pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     )
 }
 
+/// P6-X39: the fiat line's placeholder while no price is available (the
+/// lookup failed, the server is unreachable, or a lookup is still on its way
+/// after a currency change): the line keeps its place under Available.
+pub const FIAT_PLACEHOLDER: &str = "≈ —";
+
+/// P6-X39: the placeholder's hover tip (and its accessible description). One
+/// short line: the tooltip does not wrap, and it must fit the 480 px window.
+/// The app looks again on its own (`vm::PRICE_RETRY`).
+pub const FIAT_UNAVAILABLE_TIP: &str =
+    "Price not available right now. Trying again in a few minutes.";
+
 /// The fiat line under Available (decision 1): `"≈ $12.34"` for the whole
 /// balance at the given price. The currency symbol is looked up from the ISO
 /// code; an unknown code falls back to the upper-cased code prefix

@@ -43,6 +43,7 @@ mod ui_export;
 mod ui_focus;
 mod ui_futures;
 mod ui_home;
+mod ui_home_price;
 mod ui_lock;
 mod ui_messages;
 mod ui_nav;
