@@ -37,7 +37,7 @@ use rl_core::{Address, Chain, Params};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
-use rl_wallet::ledger::{Ledger, TxStatus};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use tokio::sync::broadcast;
 
 use crate::core_guard::CoreOnly;
@@ -599,6 +599,122 @@ fn p6_x01_record_announce_and_undo_on_the_runtime() {
     rt.undo_own(t3).unwrap();
     assert_eq!(status_on_disk(&path, &t3), Some(TxStatus::Pending));
     assert!(rt.own().is_tracked(t3), "it stays in the rebroadcast set");
+}
+
+// ---------------------------------------------------------------------------
+// (d3) P6-X26: the rebroadcast registry follows the ledger.
+
+/// The undo of a checked-out runtime's send lands on the db alone: the row
+/// goes, the runtime's registry entry stays behind (what `spv_undo_own` did
+/// before P6-X26).
+fn undo_behind_the_registry(path: &Path, txid: Txid) {
+    Ledger::open(path, Params::REGTEST)
+        .expect("ledger open")
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid })
+        .expect("undo applies");
+    assert_eq!(status_on_disk(path, &txid), None, "the row is gone");
+}
+
+/// P6-X26 (a1F F1): a retry of an undone send builds the SAME txid (nlocktime
+/// 0, the reused change address). With a registry entry left behind,
+/// `record_own` read the tx as known and wrote nothing: the retry went out
+/// with no row and no hold on its inputs. The row decides now. Red on
+/// 467e7d1b: the second record returns `false` and writes no row.
+#[test]
+fn p6_x26_record_writes_a_missing_row_even_when_the_registry_holds_the_tx() {
+    let h = Hash160::of(&[11u8; 20]);
+    let (dir, ledger) = make_ledger("x26-record", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        clock_fixed(1_000_000),
+        Some(ledger),
+    );
+    let tx1 = fund_tx(&h, 1_000, 1);
+    let t1 = tx1.txid();
+    assert!(rt.record_own(&tx1).unwrap(), "a new record");
+    undo_behind_the_registry(&path, t1);
+    assert!(rt.own().is_tracked(t1), "the leftover registry entry");
+
+    assert!(
+        rt.record_own(&tx1).unwrap(),
+        "a missing row makes it a new record (a failed broadcast undoes it)"
+    );
+    assert_eq!(status_on_disk(&path, &t1), Some(TxStatus::Pending));
+    assert!(rt.own().is_tracked(t1));
+    assert!(!rt.record_own(&tx1).unwrap(), "known once its row is there");
+}
+
+/// P6-X26 (a1F F1): the 48 h sweep meets an entry whose row is gone. `on_drop`
+/// answered `UnknownTx` and the `?` left before `own.drop`: every later tick
+/// failed at that id, and the ids after it were never dropped. Now the entry
+/// just leaves the registry, and one bad id never stops the rest of the due
+/// list. Red on 467e7d1b: the first `tick` errs.
+#[test]
+fn p6_x26_tick_skips_a_rowless_entry_and_drops_the_rest() {
+    const T0: u64 = 1_000_000;
+    let h = Hash160::of(&[12u8; 20]);
+    let (dir, ledger) = make_ledger("x26-tick", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let clock = Arc::new(AtomicU64::new(T0));
+    let clock_for_rt = clock.clone();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        Box::new(move || clock_for_rt.load(Ordering::SeqCst)),
+        Some(ledger),
+    );
+
+    // One undone send left in the registry among three live ones.
+    let gone = fund_tx(&h, 1_000, 1);
+    let live = [
+        fund_tx(&h, 2_000, 2),
+        fund_tx(&h, 3_000, 3),
+        fund_tx(&h, 4_000, 4),
+    ];
+    rt.register_own(&gone).unwrap();
+    for t in &live {
+        rt.register_own(t).unwrap();
+    }
+    undo_behind_the_registry(&path, gone.txid());
+    clock.store(T0 + OWN_DROP_SECS + 1, Ordering::SeqCst);
+    let mut dropped = rt.tick().expect("a row-less entry is no error");
+    dropped.sort_by_key(|id| *id.as_bytes());
+    let mut want: Vec<Txid> = live.iter().map(RawTx::txid).collect();
+    want.sort_by_key(|id| *id.as_bytes());
+    assert_eq!(dropped, want, "every live send is dropped");
+    for t in &live {
+        status_is(&path, &t.txid(), TxStatus::Dropped);
+    }
+    assert!(rt.own().is_empty(), "the row-less entry left the registry");
+
+    // A row the ledger refuses to drop (already Dropped on disk) is reported,
+    // but only after the rest of the due list ran.
+    let t1 = T0 + OWN_DROP_SECS + 1;
+    let bad = fund_tx(&h, 5_000, 5);
+    let next = fund_tx(&h, 6_000, 6);
+    rt.register_own(&bad).unwrap();
+    rt.register_own(&next).unwrap();
+    Ledger::open(&path, Params::REGTEST)
+        .expect("ledger open")
+        .apply(&LedgerEvent::Dropped { txid: bad.txid() })
+        .expect("drop applies");
+    clock.store(t1 + OWN_DROP_SECS + 1, Ordering::SeqCst);
+    assert!(rt.tick().is_err(), "the refused id is reported");
+    status_is(&path, &next.txid(), TxStatus::Dropped);
+    assert!(
+        !rt.own().is_tracked(next.txid()),
+        "the next id was still dropped"
+    );
 }
 
 // ---------------------------------------------------------------------------
