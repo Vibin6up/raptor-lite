@@ -979,6 +979,50 @@ fn a_confirm_result_for_another_draft_never_touches_the_sheet() {
     );
 }
 
+/// P6-X31-d1 (C4): the belt's success path. A "sent" result for a draft
+/// the sheet does not hold is a toast only: the sheet on screen keeps its
+/// route, its draft and its running Confirm, and the form's guard stays
+/// with that sheet's own send. Red without the fix: the result posted
+/// `SendConfirmed`, so the router went to Home under the busy sheet, and
+/// the form's guard ended while the sheet's send was still out.
+#[test]
+fn a_sent_result_for_another_draft_is_a_toast_and_the_sheet_stays() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+    let depth = s.vm.lock().unwrap().route_depth();
+    let tx = s.tx();
+    let txid = Txid::of(&[9]);
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(99),
+        Ok(txid),
+    );
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the sheet stays");
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth, "the stack stays");
+    {
+        let r = s.review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "its own draft");
+        assert!(r.confirming(), "its own send is still busy");
+    }
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the form's guard stays with the sheet's own send"
+    );
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::sent_toast_message(txid),
+        "the other send's success is a toast"
+    );
+}
+
 /// P6-X31 (found while testing fix-check a2): a rebuilt future sheet
 /// replaces the plain sheet on the router, so one Cancel or Escape goes
 /// back to the form. Red before P6-X31: the future route was stacked on

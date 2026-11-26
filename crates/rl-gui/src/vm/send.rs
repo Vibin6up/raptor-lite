@@ -862,9 +862,15 @@ impl SendVm {
     /// A send was confirmed: Fee included is off for the next one
     /// (P6-M4c — off for every new send), and an old "Send again at
     /// Priority" offer goes (P6-V06).
+    ///
+    /// P6-X31-d1 (C5): the send count moves on too, so a Priority re-draft
+    /// asked for an older refused payment lands stale
+    /// ([`Self::land_priority_redraft_at`]). An asset send that completes
+    /// comes through here as well (`land_confirm`).
     pub fn send_confirmed(&mut self) {
         self.fee_included = false;
         self.priority_offer = None;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
     }
 
     // ------------------------------------------------------------------
@@ -930,8 +936,17 @@ impl SendVm {
 
     /// P6-V06-F1: the wallet locked — the offer goes (Core forgets its
     /// drafts and the refused send on lock, so the button could only fail).
+    ///
+    /// P6-X31-d1 (C5): the send count moves on, so a re-draft Core finished
+    /// just before the lock lands stale and leaves no offer for a draft
+    /// Core has dropped. A Next draft still out is stale the same way
+    /// ([`land_plain_draft`] drops it by its count and frees nothing), so
+    /// its guard ends here; a send left on its sheet keeps the form
+    /// (`show_lock` cancels an open sheet before this runs).
     pub fn on_lock(&mut self) {
         self.priority_offer = None;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
+        self.end_late_draft();
     }
 
     /// P6-V06-F1: a confirm came back `UnknownDraft` — Core no longer knows
@@ -3642,20 +3657,30 @@ pub fn land_confirm(
     // left (`apply_plain_draft`, `AppVm::apply_asset_draft`), so this is not
     // reachable today. If it ever is, the result must not touch that sheet:
     // a "Wrong password" shown on it would have the retyped password sign
-    // the other draft. The result becomes a toast and the forms' guards
-    // end as usual; the other sheet keeps its state.
+    // the other draft. The result becomes a toast and the other sheet keeps
+    // its state.
+    //
+    // P6-X31-d1 (C4): a success is a toast too (`SendSentToast`; the
+    // `SendConfirmed` it used to post reset the router to Home under that
+    // sheet). While that sheet's own Confirm is out the forms' guards are
+    // its send's, so they stay: its own result ends them. Otherwise they
+    // end as usual.
     let other_sheet = guard.draft_id().is_some_and(|held| held != id);
     if other_sheet {
+        let other_confirming = guard.confirming();
         drop(guard);
         if let Some(tx) = sheet_tx {
             match &res {
                 Ok(txid) => {
-                    let _ = tx.send(super::VmResult::SendConfirmed { txid: *txid });
+                    let _ = tx.send(super::VmResult::SendSentToast { txid: *txid });
                 }
                 Err(e) => {
                     let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
                 }
             }
+        }
+        if other_confirming {
+            return;
         }
         let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
         sg.end_draft();
@@ -4318,7 +4343,7 @@ pub fn start_review(
     door: &Arc<dyn ReviewDoor>,
     sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
-    let req = {
+    let (req, epoch) = {
         let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
         if guard.preset() == FeePreset::Custom {
             guard.set_custom_rate(app.global::<SendForm>().get_custom_rate().as_str());
@@ -4338,7 +4363,9 @@ pub fn start_review(
                 // P6-V06: a new send replaces an old "Send again at
                 // Priority" offer.
                 guard.take_priority_offer();
-                r
+                // P6-X31-d1 (C1): this Next's send count; its draft lands
+                // only while the form has started no other send since.
+                (r, guard.send_epoch())
             }
             None => {
                 // The form is incomplete (or the custom rate invalid) —
@@ -4384,7 +4411,7 @@ pub fn start_review(
                 let Some(a) = weak.upgrade() else {
                     return;
                 };
-                land_plain_draft(&a, &s, &v, stx.as_ref(), res);
+                land_plain_draft(&a, &s, &v, stx.as_ref(), epoch, res);
             });
         }),
     );
@@ -4486,12 +4513,22 @@ pub fn start_priority_review(
         sync(app, &mut sg);
         return false;
     }
+    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
+    // P6-X31-d1 (C6): a sheet whose Confirm is out would refuse the
+    // re-draft below (`apply_plain_draft`), after the offer was spent and
+    // the sheet's request replaced. Not reachable today (the guard above
+    // holds while a send is out); checked first so the offer is kept.
+    if rg.confirming() {
+        drop(rg);
+        sync(app, &mut sg);
+        return false;
+    }
     let Some((draft, request)) = sg.take_priority_offer() else {
+        drop(rg);
         sync(app, &mut sg);
         return false;
     };
     sg.begin_draft();
-    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
     rg.set_request(request);
     // P6-V06-F1: the sheet keeps the same coins — no "Make this a Future".
     rg.set_same_coins_redraft();
@@ -4512,14 +4549,27 @@ pub fn start_priority_review(
 /// then is `SendSheetOpen` posted, so the pump never opens the sheet over a
 /// draft that was dropped (as [`land_future_build`] does for a rebuild).
 /// Returns whether the draft is on the sheet.
+///
+/// P6-X31-d1 (C1): `epoch` is the form's send count when this Next was
+/// pressed ([`SendVm::send_epoch`], read with its `begin_draft`). If the
+/// form started another send since (a second Next after a sheet cleanup or
+/// a confirm result freed the form, a Priority review, a sheet left while
+/// sending) or the wallet locked, this is not the draft the user asked for
+/// last: it is dropped (Core's draft expires unused) and nothing else
+/// changes. The guard belongs to the later send, which ends it; a lock and
+/// a completed send have already ended it.
 pub fn land_plain_draft(
     app: &App,
     send_vm: &Mutex<SendVm>,
     review: &Mutex<ReviewVm>,
     sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
+    epoch: u64,
     res: Result<Draft, CoreError>,
 ) -> bool {
     let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    if sg.send_epoch() != epoch {
+        return false;
+    }
     let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
     let was_ok = res.is_ok();
     let applied = apply_plain_draft(app, &mut sg, &mut rg, res, sheet_tx.is_some());
@@ -5844,6 +5894,51 @@ mod tests {
         let asked = form.send_epoch();
         assert!(form.land_priority_redraft_at(asked, req, Ok(draft)));
         assert!(form.priority_offer_shown(), "a current re-draft is offered");
+    }
+
+    /// P6-X31-d1 (C5): a lock and a completed send move the send count on,
+    /// so a Priority re-draft asked before either lands stale and leaves no
+    /// offer. Red without the two bumps: the old re-draft set the offer
+    /// again (after a lock, for a draft Core has dropped).
+    #[test]
+    fn a_lock_or_a_completed_send_drops_an_older_priority_redraft() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        let req = form.build_request().expect("request");
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new());
+        let asked = form.send_epoch();
+        form.on_lock();
+        assert!(
+            !form.land_priority_redraft_at(asked, req.clone(), Ok(draft.clone())),
+            "a re-draft asked before the lock is dropped"
+        );
+        assert!(!form.priority_offer_shown(), "no offer after the lock");
+        let asked = form.send_epoch();
+        form.send_confirmed();
+        assert!(
+            !form.land_priority_redraft_at(asked, req, Ok(draft)),
+            "a re-draft asked before a completed send is dropped"
+        );
+        assert!(!form.priority_offer_shown(), "no offer for the older send");
+    }
+
+    /// P6-X31-d1 (C5 with C1): a lock ends the guard of a Next draft that
+    /// is still out (the draft is stale by its send count and would free
+    /// nothing when it lands), but never the hold of a send left on its
+    /// sheet. Red without `end_late_draft` in `on_lock`: Next stayed off
+    /// for good after the unlock.
+    #[test]
+    fn a_lock_frees_a_draft_guard_but_not_a_left_send() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.begin_draft();
+        let asked = form.send_epoch();
+        form.on_lock();
+        assert_ne!(form.send_epoch(), asked, "the draft out is stale");
+        assert!(!form.draft_in_flight(), "Next works after the unlock");
+        form.hold_for_left_send();
+        form.on_lock();
+        assert!(form.draft_in_flight(), "held by the left send");
     }
 
     /// P6-X31-R (C2): a late draft's end frees the form, except while a

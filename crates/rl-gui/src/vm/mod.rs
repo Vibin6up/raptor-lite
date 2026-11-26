@@ -497,6 +497,10 @@ pub enum VmResult {
     /// the send closures post (the queue shows it — a direct write could
     /// be hidden early by a later `sync_toast`).
     SendErrorToast(String),
+    /// P6-X31-d1 (C4): a send landed whose sheet is no longer the one on
+    /// screen (`send::land_confirm`'s belt). Only its "Sent …" toast shows;
+    /// the route and the sheet on screen stay as they are.
+    SendSentToast { txid: Txid },
     /// P6-X21 (delta review a2 F1): a confirm's result landed, whatever it
     /// was (`send::land_confirm` posts it last). A sheet left while the
     /// confirm ran unfreezes the send forms here.
@@ -646,6 +650,7 @@ impl fmt::Debug for VmResult {
             }
             Self::SendConfirmed { txid } => write!(f, "SendConfirmed {{ txid: {txid} }}"),
             Self::SendErrorToast(m) => write!(f, "SendErrorToast({m})"),
+            Self::SendSentToast { txid } => write!(f, "SendSentToast {{ txid: {txid} }}"),
             Self::ConfirmLanded { refusal } => {
                 write!(f, "ConfirmLanded {{ refusal: {refusal:?} }}")
             }
@@ -827,6 +832,12 @@ pub struct AppVm {
     /// frozen until [`VmResult::ConfirmLanded`]; an unlock meanwhile says
     /// the payment is still being sent.
     left_while_sending: bool,
+    /// P6-X31-d1 (C2): the asset form's own draft was still out when a
+    /// sheet was left while sending. That draft's result frees the asset
+    /// form, not the left send's ([`Self::confirm_landed`]): freed early, a
+    /// second asset Send would record a new context and the old draft
+    /// would land on its sheet under the wrong asset name and decimals.
+    asset_draft_out: bool,
     /// P6-X31 (fix-check a2 Fable F2): the refusal of a send left by a lock
     /// (a wrong password or code, the window shut) that landed while the
     /// lock screen was up. Its toast shows after the next unlock; a lock
@@ -1126,6 +1137,7 @@ impl AppVm {
             unlock_weak: false,
             sent_while_locked: None,
             left_while_sending: false,
+            asset_draft_out: false,
             refusal_while_locked: None,
             stale_words_results: 0,
             save_lost_to_lock: false,
@@ -3097,6 +3109,14 @@ impl AppVm {
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
                         message: m,
+                        sticky: false,
+                    });
+                }
+                VmResult::SendSentToast { txid } => {
+                    // P6-X31-d1 (C4): the toast only; no route change.
+                    self.push_toast(Toast {
+                        kind: ToastKind::Info,
+                        message: send::sent_toast_message(txid),
                         sticky: false,
                     });
                 }
@@ -5702,6 +5722,8 @@ impl AppVm {
     /// detail (13) straight over the sheet. The sheet's close paths keep
     /// the stack in line (`review_sheet_cancelled` / `review_sheet_closed`).
     pub fn apply_asset_draft(&mut self, res: Result<Draft, CoreError>) {
+        // P6-X31-d1 (C2): the asset form's draft is no longer out.
+        self.asset_draft_out = false;
         let Some(r) = &self.asset_review else {
             // No review VM bound (bootstrap order): unfreeze the form and
             // surface the result as a toast.
@@ -5863,6 +5885,9 @@ impl AppVm {
         }
         if sending {
             self.left_while_sending = true;
+            // P6-X31-d1 (C2): read before `begin_send` (the form unfreezes
+            // when its draft lands, so "in flight" here is a draft out).
+            self.asset_draft_out = self.assets.in_flight();
             self.assets.begin_send();
             self.sections.assets.dirty = true;
         }
@@ -5903,7 +5928,12 @@ impl AppVm {
         if !std::mem::take(&mut self.left_while_sending) {
             return;
         }
-        self.assets.end_send();
+        // P6-X31-d1 (C2): the asset form's own draft is still out; its
+        // result frees the form (`apply_asset_draft`, or
+        // `drop_late_asset_draft` behind the lock screen).
+        if !self.asset_draft_out {
+            self.assets.end_send();
+        }
         self.sections.assets.dirty = true;
         if let Some(message) = refusal {
             if self.lock_screen_up() {
@@ -5946,6 +5976,7 @@ impl AppVm {
     /// out (`left_while_sending`), the asset form stays frozen: that send's
     /// [`VmResult::ConfirmLanded`] unfreezes it, not this late draft.
     fn drop_late_asset_draft(&mut self) {
+        self.asset_draft_out = false; // P6-X31-d1 (C2)
         if let Some(r) = &self.asset_review {
             r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
         }
@@ -5982,6 +6013,14 @@ impl AppVm {
     pub fn send_confirmed(&mut self) {
         self.router.reset_root(Screen::Home);
         self.enter_home();
+    }
+
+    /// P6-X31-d1 (tests): the asset form's Send guard (its draft is out,
+    /// or a send left on its sheet holds it). The detail's `send-busy` is
+    /// written only while the detail is shown; this reads the guard itself.
+    #[must_use]
+    pub fn asset_send_in_flight(&self) -> bool {
+        self.assets.in_flight()
     }
 
     /// The back-stack depth (P5-FX-010 tests): how many screens sit under
