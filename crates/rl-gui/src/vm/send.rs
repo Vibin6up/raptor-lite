@@ -864,8 +864,7 @@ impl SendVm {
     /// `request` (the refused send's) at the Priority rate as the review's
     /// base request; a refusal (the coins are not all available any more,
     /// a send in flight holds one, it was already at Priority, or it was
-    /// not a plain send) leaves no offer — the "may still go through" text
-    /// stands alone.
+    /// not a plain send) leaves no offer — the refusal text stands alone.
     pub fn land_priority_redraft(&mut self, request: SendRequest, res: Result<Draft, CoreError>) {
         self.priority_offer = res.ok().map(|draft| PriorityOffer {
             draft,
@@ -1943,18 +1942,23 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             rtm_display(*required_sats),
             rtm_display(*available_sats)
         ),
-        // P6-V06 (finding 004): a refusal for the fee says so in plain
-        // words; V40b's "may still go through" line still follows it.
+        // P6-X28 (Michael 21:1x Q1 = A): `BroadcastRejected` means two
+        // network peers on different subnets refused the send (rl-spv's
+        // vote rule) and Core undid it, so the text says so and that
+        // nothing was recorded — no "may still go through" (that line
+        // belongs to the Unconfirmed warning). P6-V06 (finding 004): a
+        // refusal for the fee says so in plain words; rl-spv reports a fee
+        // reason only when both refusals were for the fee (the Priority
+        // offer rides on it).
         CoreError::BroadcastRejected(d) if rl_core::broadcast::is_fee_too_low(d) => format!(
             "{}. {}",
             rl_core::broadcast::FEE_TOO_LOW,
-            rl_core::broadcast::MAY_STILL_GO_THROUGH
+            rl_core::broadcast::NOTHING_RECORDED
         ),
-        // P6-V40b (finding 040): a reject does not prove the tx is dead —
-        // another peer may have relayed it — so say so before a retry.
         CoreError::BroadcastRejected(d) => format!(
-            "The network rejected the send: {d}. {}",
-            rl_core::broadcast::MAY_STILL_GO_THROUGH
+            "{} ({d}). {}",
+            rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+            rl_core::broadcast::NOTHING_RECORDED
         ),
         CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
