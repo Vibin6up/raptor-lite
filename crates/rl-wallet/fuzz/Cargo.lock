@@ -66,6 +66,7 @@ dependencies = [
  "bitcoin_hashes",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -465,14 +466,14 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rl-primitives"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "secp256k1",
 ]
 
 [[package]]
 name = "rl-store"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "argon2",
  "bitcoin",
@@ -480,12 +481,13 @@ dependencies = [
  "rand",
  "rusqlite",
  "thiserror",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "rl-wallet"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bip39",
  "bitcoin",
@@ -495,6 +497,7 @@ dependencies = [
  "rusqlite",
  "secp256k1",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -576,7 +579,7 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -599,6 +602,17 @@ checksum = "36bd8e29bf08189a005b2df1df99823aa0861cabe9044e5f31ed54ca292ee618"
 dependencies = [
  "cc",
  "rsqlite-vfs",
+]
+
+[[package]]
+name = "syn"
+version = "2.0.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -629,7 +643,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -680,3 +694,17 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
