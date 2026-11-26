@@ -86,6 +86,10 @@ struct Fake {
     /// P6-V47: each confirm's proof kind ("Unlocked", "Code", "Password").
     kinds: Mutex<Vec<String>>,
     confirm_answers: Mutex<VecDeque<Result<RunId, CoreError>>>,
+    /// P6-X24: while set, `confirm` keeps its `done` in `held` (the sheet
+    /// stays "confirming") until the test answers it.
+    hold_confirm: AtomicBool,
+    held: Mutex<Option<ToolsDone<RunId>>>,
     status: Mutex<Option<ConsolidationStatus>>,
     status_calls: AtomicU32,
     stops: AtomicU32,
@@ -119,6 +123,8 @@ impl Fake {
             confirms: Mutex::new(Vec::new()),
             kinds: Mutex::new(Vec::new()),
             confirm_answers: Mutex::new(VecDeque::new()),
+            hold_confirm: AtomicBool::new(false),
+            held: Mutex::new(None),
             status: Mutex::new(None),
             status_calls: AtomicU32::new(0),
             stops: AtomicU32::new(0),
@@ -218,6 +224,10 @@ impl ToolsDoor for Fake {
             ConsolidationProof::Code(s) | ConsolidationProof::Password(s) => s.as_str().to_owned(),
         };
         self.confirms.lock().unwrap().push((plan, typed));
+        if self.hold_confirm.load(Ordering::SeqCst) {
+            *self.held.lock().unwrap() = Some(done);
+            return;
+        }
         let answer = self
             .confirm_answers
             .lock()
@@ -1523,6 +1533,115 @@ mod two_step_sheet {
         assert_eq!(kinds(&fake), ["Password"; 2]);
         assert_eq!(fake.confirms.lock().unwrap()[1].1, PW);
         assert!(!says(&app, SHEET), "the right password confirmed");
+    }
+
+    /// P6-X24 (delta a1G F7): while the confirm runs, the sheet's box is
+    /// shut (a key typed then goes nowhere); a refusal that keeps the sheet
+    /// gives the box back, empty, with the focus in it for the retry (the
+    /// way the sheet opened, P6-W31). Both ways in: Return in the box and
+    /// the button. Red: the boxes had no `disabled` (the keys landed in the
+    /// box) and the focus stayed on the pressed button.
+    fn the_box_is_shut_while_confirming(
+        st: LockStatus,
+        label: &str,
+        refusal: fn() -> CoreError,
+        said: &str,
+        wrong: &str,
+        right: &str,
+    ) {
+        let (app, _vm, fake, _door, _w) = window_setup(st);
+        fake.hold_confirm.store(true, Ordering::SeqCst);
+        open_sheet(&app);
+        let typed = |app: &App| {
+            let g = app.global::<Tools>();
+            if label == "Code" {
+                g.get_code()
+            } else {
+                g.get_password()
+            }
+        };
+        for by_button in [false, true] {
+            let how = format!(
+                "{label}, {}",
+                if by_button { "the button" } else { "Return" }
+            );
+            type_into(
+                app.as_ref(),
+                &get(&app, label, AccessibleRole::TextInput),
+                wrong,
+            );
+            if by_button {
+                press(&app, "Confirm and send");
+            } else {
+                press_key(app.as_ref(), Key::Return);
+            }
+            tick(1);
+            assert!(fake.held.lock().unwrap().is_some(), "{how}: confirming");
+            let input = get(&app, label, AccessibleRole::TextInput);
+            assert_eq!(
+                input.accessible_enabled(),
+                Some(false),
+                "{how}: the box is shut while confirming"
+            );
+            crate::support::input::type_keys_focused(app.as_ref(), "99");
+            assert!(typed(&app).is_empty(), "{how}: the keys went nowhere");
+
+            let done = fake.held.lock().unwrap().take().expect("held");
+            done(Err(refusal()));
+            tick(3);
+            assert!(says(&app, SHEET), "{how}: the sheet stays");
+            assert!(says(&app, said), "{how}: the message {said:?}");
+            assert_eq!(fake.plans().len(), 1, "{how}: no re-plan");
+            let input = get(&app, label, AccessibleRole::TextInput);
+            assert_ne!(
+                input.accessible_enabled(),
+                Some(false),
+                "{how}: the box is back"
+            );
+            assert!(typed(&app).is_empty(), "{how}: the box is empty");
+            let ring = crate::ui_focus::one_ring(&app, &how);
+            assert!(
+                ring.marks(&crate::ui_focus::Bx::of(&input)),
+                "{how}: the box holds the focus again (ring {ring:?})"
+            );
+        }
+        fake.hold_confirm.store(false, Ordering::SeqCst);
+        crate::support::input::type_keys_focused(app.as_ref(), right);
+        assert_eq!(typed(&app), right, "the retry types straight into the box");
+        press(&app, "Confirm and send");
+        tick(3);
+        assert!(!says(&app, SHEET), "the retry confirmed");
+        let confirms = fake.confirms.lock().unwrap().clone();
+        assert_eq!(confirms.len(), 3);
+        assert!(
+            confirms.iter().all(|c| c.0 == confirms[0].0),
+            "the same plan every time"
+        );
+        assert_eq!(confirms[2].1, right);
+    }
+
+    #[test]
+    fn the_code_box_is_shut_while_confirming_and_takes_the_focus_back() {
+        the_box_is_shut_while_confirming(
+            lock_st(true, true, None),
+            "Code",
+            || CoreError::SecondFactorWrong,
+            "That code is not right. Try again.",
+            "654321",
+            CODE,
+        );
+    }
+
+    #[test]
+    fn the_password_box_is_shut_while_confirming_and_takes_the_focus_back() {
+        the_box_is_shut_while_confirming(
+            lock_st(false, true, None),
+            "Password",
+            || CoreError::WrongPassword,
+            "Wrong password",
+            WRONG_PW,
+            PW,
+        );
     }
 
     /// The window open: no box — the row "Unlocked m:ss · Lock now", and

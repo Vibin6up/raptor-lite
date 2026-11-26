@@ -213,7 +213,8 @@ pub struct GuiConfig {
     pub time_zone_manual: bool,
     /// The manual zone's IANA name (P6-V44): used only while
     /// [`Self::time_zone_manual`] is on, kept while it is off. Always one
-    /// the tzdb knows (`load` refuses any other).
+    /// the tzdb knows: `load` refuses a non-string and drops an unknown name
+    /// (back to the detected zone, P6-X24).
     pub time_zone: Option<String>,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
@@ -326,7 +327,9 @@ impl GuiConfig {
     /// of the wrong type is a [`ConfigError::InvalidValue`] (finding 046: a
     /// wrong-typed proxy must not silently mean "no proxy"), and a present
     /// integer `auto_lock_minutes` clamps to 1–60 (P6-V19a: 0 loads as 1,
-    /// above 60 as 60).
+    /// above 60 as 60). A `time_zone` string the tzdb does not know loads
+    /// as the detected zone (`time_zone` `None`, manual off) with one stderr
+    /// line, keeping every other setting (P6-X24).
     ///
     /// An empty `gui.toml` with a non-empty `gui.toml.bak` (the backup the
     /// atomic `save` keeps, P6-G05) loads the backup with one stderr line; a
@@ -499,8 +502,19 @@ impl GuiConfig {
         cfg.time_zone = match value.get("time_zone") {
             // The tzdb's spelling (the lookup ignores ASCII case), so the
             // drop-down marks the saved row.
-            Some(v) => match v.as_str().and_then(crate::vm::format::canonical_zone_id) {
-                Some(id) => Some(id),
+            Some(v) => match v.as_str() {
+                Some(name) => match crate::vm::format::canonical_zone_id(name) {
+                    Some(id) => Some(id),
+                    // P6-X24 (delta a5F F2): a zone this build's tzdb does
+                    // not know (renamed, or from a newer build) falls back
+                    // to the detected zone for this one key, with one log
+                    // line; every other setting still loads.
+                    None => {
+                        eprintln!("gui.toml: unknown time_zone; using the detected time zone");
+                        cfg.time_zone_manual = false;
+                        None
+                    }
+                },
                 None => {
                     return Err(ConfigError::InvalidValue(format!(
                         "time_zone must be an IANA time zone name such as \

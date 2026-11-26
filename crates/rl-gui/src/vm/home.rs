@@ -50,7 +50,6 @@ pub struct Row {
 /// The home view model: the latest balances + sync progress, the last known
 /// fiat price and the recent rows (upserted per `TxChanged`, sorted
 /// (timestamp desc, txid), capped at [`RECENT_LIMIT`] — decision 3).
-#[derive(Default)]
 pub struct HomeVm {
     /// The latest `Balances` (zero until the first event / snapshot).
     balances: Balances,
@@ -95,6 +94,13 @@ pub struct HomeVm {
     show_peers: bool,
 }
 
+impl Default for HomeVm {
+    /// [`HomeVm::new`]: the peers pill on (P6-X24).
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HomeVm {
     /// The route this screen occupies.
     pub const SCREEN: Screen = Screen::Home;
@@ -107,11 +113,21 @@ impl HomeVm {
 
     /// A fresh model (zero balances, no sync, no fiat, no rows). The peers
     /// pill starts on, like gui.toml's `show_peers_on_home` default (P6-W27).
+    /// The same as [`Default`] (P6-X24: the derived `Default` had the pill
+    /// off).
     #[must_use]
     pub fn new() -> Self {
         Self {
+            balances: Balances::default(),
+            sync: None,
+            fiat: None,
+            tip: None,
+            txs: Vec::new(),
+            time_minute: 0,
+            paused_scan: false,
+            steady_seen: Cell::new(false),
+            peers: None,
             show_peers: true,
-            ..Self::default()
         }
     }
 
@@ -385,6 +401,15 @@ mod tests {
     use crate::events::UiFlush;
     use rl_core::Txid;
     use rl_core::api::{SyncPhase, TxStatus, TxSummary};
+
+    /// P6-X24 (delta a5N2 F2): `Default` and `new` agree — the peers pill
+    /// on, gui.toml's default since P6-W27 (gui_bench builds its VM with
+    /// `default()`). Red before: the derived `Default` had it off.
+    #[test]
+    fn default_and_new_both_show_the_peers_pill() {
+        assert!(HomeVm::new().show_peers());
+        assert!(HomeVm::default().show_peers());
+    }
 
     fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         TxSummary {

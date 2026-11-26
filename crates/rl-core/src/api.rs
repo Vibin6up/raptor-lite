@@ -1575,12 +1575,16 @@ impl Core {
     ///
     /// Row 531 (P3-B4-1): fee math from known inputs — `miner_fee_sats` is
     /// `sum(inputs) − sum(outputs)` when every input value is ledger-known.
-    /// No wallet reads as "unknown" (`None`); corrupt data fails loudly.
-    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail> {
+    /// No wallet reads as "unknown" (`Ok(None)`).
+    ///
+    /// # Errors
+    /// The ledger's typed error (a stored row that no longer reads, such as
+    /// an undecodable tx body): P6-X24 (X23 review, AGENTS rule 5) made it
+    /// an error, not a panic.
+    pub async fn tx_detail(&self, txid: Txid) -> Result<Option<TxDetail>, CoreError> {
         match crate::core::with_runtime(|rt| crate::queries::tx_detail(rt, txid)) {
-            Ok(d) => d,
-            Err(CoreError::NoWallet) => None,
-            Err(e) => panic!("tx_detail failed (ledger data): {e}"),
+            Err(CoreError::NoWallet) => Ok(None),
+            other => other,
         }
     }
 
@@ -2329,14 +2333,22 @@ impl Core {
     ///
     /// In order: the file is read bounded (a regular file under the
     /// store's size cap) and its envelope is authenticated with the
-    /// password (magic, version, length, then the HMAC over the whole
-    /// file) before any byte is written and before the database image is
-    /// opened — a file that is no backup, or was changed or damaged, is
-    /// `BackupDamaged`; a newer file format `BackupTooNew`; format version
-    /// 1 (test builds only, not authenticated) `BackupOldFormat`; a wrong
-    /// password `WrongPassword` (a change inside the first 72 header bytes
-    /// reads as a wrong password too); `name` must be
-    /// a valid wallet name; a wallet schema newer than this build is
+    /// password (magic, version, length, the KDF cost's bounds, then the
+    /// password check, then the HMAC over the whole file) before any byte
+    /// is written and before the database image is opened — a file that is
+    /// no backup, or was changed or damaged, is `BackupDamaged`; a newer
+    /// file format `BackupTooNew`; format version 1 (test builds only, not
+    /// authenticated) `BackupOldFormat`; a wrong password `WrongPassword`.
+    /// The structural checks come first, so for an edited header (rl-store
+    /// `backup` v2 layout): a changed magic (bytes 0..8), a version of 0, a
+    /// payload length (bytes 72..80) that no longer matches the file, or a
+    /// KDF cost moved outside its bounds is `BackupDamaged`; a version of 1
+    /// is `BackupOldFormat` and above 2 `BackupTooNew`; any other change to
+    /// the fields the password check covers or holds (the KDF cost, the
+    /// salt and the check itself, bytes 12..72) reads as `WrongPassword`,
+    /// since neither tag can tell it from a wrong password; a change after
+    /// the header (the payload or the file MAC) is `BackupDamaged`. `name`
+    /// must be a valid wallet name; a wallet schema newer than this build is
     /// `BackupTooNew`; the password must also open the backup's vault
     /// (`WrongPassword` otherwise; the code is not asked here); a wallet
     /// this data folder already has is `WalletAlreadyHere`; a taken name,

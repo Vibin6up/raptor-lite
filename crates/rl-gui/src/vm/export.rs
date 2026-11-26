@@ -749,10 +749,11 @@ fn collect(
     let txs = summaries
         .into_iter()
         .map(|s| {
-            let d = rt.block_on(core.tx_detail(s.txid));
-            detail_row(s, d.as_ref(), network, &names)
+            // P6-X24: a ledger error fails the export (typed), never a panic.
+            let d = rt.block_on(core.tx_detail(s.txid))?;
+            Ok(detail_row(s, d.as_ref(), network, &names))
         })
-        .collect();
+        .collect::<Result<Vec<_>, CoreError>>()?;
     Ok(ExportData { txs, tip })
 }
 

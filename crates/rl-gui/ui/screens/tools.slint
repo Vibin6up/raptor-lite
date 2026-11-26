@@ -688,6 +688,15 @@ export component ToolsScreen inherits Rectangle {
                     label: "Password";
                     password: true;
                     value <=> Tools.password;
+                    // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
+                    // refusal that keeps the sheet (a wrong code or password) the box
+                    // takes the focus back for the retry.
+                    disabled: Tools.confirming;
+                    changed disabled => {
+                        if (!self.disabled && root.visible) {
+                            self.focus();
+                        }
+                    }
                     error: Tools.confirm-error;
                     show-error-line: false;
                     submitted => {
@@ -709,6 +718,15 @@ export component ToolsScreen inherits Rectangle {
                     }
                     label: "Code";
                     value <=> Tools.code;
+                    // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
+                    // refusal that keeps the sheet (a wrong code or password) the box
+                    // takes the focus back for the retry.
+                    disabled: Tools.confirming;
+                    changed disabled => {
+                        if (!self.disabled && root.visible) {
+                            self.focus();
+                        }
+                    }
                     error: Tools.confirm-error;
                     placeholder: "6-digit code";
                     show-error-line: false;
