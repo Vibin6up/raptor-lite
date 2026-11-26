@@ -12113,6 +12113,9 @@ mod v41a_tests {
     /// the rewind drops the floor, so only the fork rescan from 91 is left
     /// to find the payment at 130 — with the narrow watch it never did.
     /// The re-check adopts the stored window first, also while it waits.
+    /// P6-X34: the fork rescan from 91 is below the stored headers (base
+    /// 121) too, so it is held in the fork round (the marker stays at the
+    /// fork) and runs, with the stored window, once the headers are there.
     #[test]
     fn x19r_fork_below_the_floor_after_a_cut_scans_with_the_stored_window() {
         let fx = Fixture::new("x19r-fork-below");
@@ -12152,11 +12155,26 @@ mod v41a_tests {
         spv.pump(&watch).expect("the fork round completes");
         assert_eq!(growth_floor_key(&fx), None, "the rewind to 90 dropped it");
         assert_eq!(
+            fx.scanned_height(),
+            Some(90),
+            "the rescan from 91 waits for the headers: the marker stays at the fork"
+        );
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            0,
+            "nothing is scanned below the base"
+        );
+        assert!(spv.uncovered_below.is_some(), "the gap is reported");
+
+        side.store_base.store(0, Ordering::SeqCst);
+        spv.pump(&watch).expect("the covered round completes");
+        assert_eq!(
             fx.count(UNSPENT_SUM),
             200_000,
-            "the fork rescan from 91 ran with the stored window and booked 130"
+            "the scan from 91 ran with the stored window and booked 130"
         );
         assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(spv.uncovered_below, None);
     }
 
     // ---- P6-X19: a pass cut after a batch grew the window ----
@@ -12427,7 +12445,9 @@ mod v41a_tests {
     /// the payment at 105 is still owed and the re-check books it once the
     /// headers are there. Fork at 90, at or below the floor: the rescan
     /// from 91 covers everything the floor stood for, so the floor is
-    /// dropped with the rewind.
+    /// dropped with the rewind. P6-X34: that rescan from 91 is itself below
+    /// the stored headers (base 121), so it waits with the marker at the
+    /// fork and runs in the round after the headers arrive.
     #[test]
     fn p6_x19_fork_while_the_floor_is_set() {
         for (fork, floor_kept) in [(110u64, true), (90, false)] {
@@ -12457,7 +12477,8 @@ mod v41a_tests {
             side.store_base.store(121, Ordering::SeqCst);
             *side.reorg.lock().expect("reorg lock") = Some(fork);
             spv.pump(&watch).expect("the fork round completes");
-            assert_eq!(fx.scanned_height(), Some(160), "fork {fork}");
+            let marker = if floor_kept { 160 } else { fork };
+            assert_eq!(fx.scanned_height(), Some(marker), "fork {fork}");
             if floor_kept {
                 assert_eq!(
                     growth_floor_key(&fx),
