@@ -287,6 +287,24 @@ export component ActivityScreen inherits Rectangle {
                     Activity.load-more-requested();
                 }
             }
+
+            // P6-X46: ask for the next page whenever the list IS near its end
+            // with no page in flight, not only when a scroll event says so.
+            // A real mouse wheel (winit: phase Moved) scrolls through a 180 ms
+            // animation and `scrolled()` fires when it STARTS, with content-y
+            // still at the old place; a fast spin then carries the list to the
+            // end with no further event, and a wheel turn at the very end
+            // moves nothing, so no page was asked for and the history seemed
+            // to end there. This also covers a page that lands while the list
+            // rests at the end, and a window made taller. Once every page is
+            // loaded the VM plans nothing, the value stays true and the
+            // handler does not fire again.
+            property<bool> wants-more: self.near-end && !Activity.loading-more;
+            changed wants-more => {
+                if self.wants-more {
+                    Activity.load-more-requested();
+                }
+            }
         }
             }
         }
