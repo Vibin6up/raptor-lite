@@ -1034,17 +1034,26 @@ pub struct ConsolidationPlan {
     pub coins: u32,
     /// Their total value in satoshi.
     pub total_in_sats: u64,
-    /// The miner fees of every round in satoshi: all that leaves the wallet.
+    /// The miner fees of every round of the plan in satoshi. P6-X44: a run
+    /// sends round 1 only, so THIS run's fee (all that leaves the wallet
+    /// now) is `rounds[0].fee_sats`; the later rounds' fees are paid by
+    /// later runs, estimated at today's rate.
     pub total_fee_sats: u64,
     /// The rounds in sending order; empty when there is nothing to do.
+    /// P6-X44: a confirm signs and sends `rounds[0]` only; the later rounds
+    /// say what later runs will do.
     pub rounds: Vec<ConsolidationRound>,
     /// Outputs no later round spends: the coins the wallet holds from the
-    /// plan once every round is in.
+    /// plan once every round is in, after the later runs (P6-X44). THIS run
+    /// makes `rounds[0].txs` outputs, one per transaction.
     pub result_coins: u32,
     /// Coins under the threshold left out because they cost at least their
     /// own value to spend at this rate.
     pub skipped_uneconomic: u32,
-    /// Spendable coins under the threshold that are not confirmed yet.
+    /// Coins under the threshold that are not confirmed yet: spendable ones
+    /// (`Pending` own change, `Instant`), and P6-X44 C3 every other unspent
+    /// `Pending` coin of the wallet — a run's own new outputs among them —
+    /// which joins a plan once it is in a block.
     pub skipped_unconfirmed: u32,
     /// Coins under the threshold past this run's cap (100 transactions in
     /// round 1): the smallest ones, for a later run.
@@ -2013,8 +2022,11 @@ impl Core {
     }
 
     /// Confirm the pending plan with the password: sign and check every
-    /// transaction of every round now, inside one spending window, then
-    /// hand them to the run. The password rule is [`Self::confirm`]'s (a
+    /// transaction of ROUND 1 now, inside one spending window, then hand
+    /// them to the run. A run is one round (P6-X44, Michael 11-26): a later
+    /// round of the plan is information only and is never signed or sent;
+    /// when `rounds.len() > 1` the caller tells the user to run again once
+    /// a block has confirmed. The password rule is [`Self::confirm`]'s (a
     /// wrong password, a missing code or a closed window keeps the plan);
     /// a wallet with two-step unlock confirms through
     /// [`Self::confirm_consolidation_unlocked`].
@@ -2318,8 +2330,10 @@ impl Core {
     /// time — also while the wallet is unlocked and inside an open
     /// spending window — in the order and with the errors of
     /// [`Self::export_words_with_code`]. Before that, a `dest` inside the
-    /// data folder is `BackupInDataFolder` (fail closed: a folder that
-    /// can't be resolved counts as inside; P6-X29) and a `dest` that
+    /// data folder, or the wallets / chain folder, also when linked
+    /// elsewhere, is `BackupInDataFolder` (fail closed: a folder that
+    /// can't be resolved counts as inside; P6-X29, P6-X43; the rule is
+    /// [`crate::in_data_folder`]) and a `dest` that
     /// already exists is `BackupFileExists` (no password is judged and no
     /// code is used up for a file that cannot be written).
     ///

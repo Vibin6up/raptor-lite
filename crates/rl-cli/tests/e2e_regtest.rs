@@ -501,7 +501,7 @@ fn lock_lines_keep_the_lock_lines_and_drop_block_lines() {
         "scan-resolve: height 306: block failed verification (BadMerkle); the cap stands",
         "live: pruned 40 headers below 270 (base is now 270)",
         "raptor-lite: pending WAL checkpoint still busy on lock: database is locked",
-        "raptor-lite: could not save the two-step unlock hint: denied",
+        "raptor-lite: could not save the 2FA hint: denied",
     ];
     let stderr = [&kept[..2], &dropped[..], &kept[2..]].concat().join("\n");
     assert_eq!(lock_lines(&stderr), kept.join("\n"));

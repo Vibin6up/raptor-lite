@@ -52,8 +52,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, HistoryQuery, RestoreSource, RestoreWallet, SecretString,
-    SyncPhase,
+    Core, CoreConfig, CreateWallet, Event, HistoryQuery, RestoreSource, RestoreWallet,
+    SecretString, SyncPhase, TxStatus,
 };
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanPhase, SpvError, SpvEvent,
@@ -1703,7 +1703,11 @@ fn running_app(
         coin,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
-        tip_hash: hashes[(TIP - COVER) as usize],
+        // The tip's own hash: `chain_hashes` keeps each header's PARENT
+        // at `height - COVER`, so the tip's hash is one further on. With
+        // it the runtime's tip-header time check matches the stored
+        // header (P6-X45 review: the hand-over's time note is exercised).
+        tip_hash: hashes[(TIP - COVER + 1) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
     spv_startup().expect("the wallet-less startup reaches its steady state");
@@ -1982,10 +1986,12 @@ fn a_restore_while_the_app_runs_with_the_oldest_month_extends_to_genesis() {
 /// file meets a store that starts later (this machine's store was rebuilt
 /// at the newest checkpoint) while its `scanned_height` sits below that
 /// base. The round holds it: "incomplete", no scan, the marker does not
-/// move, and the side is asked for the resume point's cover. Once the
-/// headers are in, the next round's scan step resumes from the marker and
-/// that round clears the incomplete state in the snapshot at once (before
-/// the fix it stayed until the next block's tip event).
+/// move, and the side is asked for the resume point's cover. The round
+/// whose header pass brings the headers scans from the marker, books what
+/// it scanned and clears the incomplete state in the snapshot at once
+/// (before the X34 fix it stayed until the next block's tip event; P6-X52a,
+/// X34 review A-C2: before, that round's batches were dropped and the next
+/// round scanned the range a second time).
 #[test]
 fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
     let payee = mnemonic_first_address("resume-probe");
@@ -2041,24 +2047,36 @@ fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
         );
     }
 
-    // The headers arrive: this round's header pass extends the store.
-    // The round was held before the pass ran, so nothing the side scanned
-    // in it is booked and the marker stays.
+    // The headers arrive: this round's header pass extends the store
+    // BEFORE its scan step, so the side scans from the marker in this very
+    // round. P6-X52a (X34 review A-C2): the hold is re-read after the
+    // side's round, the batch is booked and the marker moves now; the
+    // snapshot is clean without waiting for a block.
     side.extend_ok.store(true, Ordering::SeqCst);
     spv_pump().expect("the extension round");
     assert_eq!(side.store_base(), COVER);
     assert_eq!(
-        wallet_setting(&dir, "resume-1", "scanned_height"),
-        Some(marker.to_string()),
-        "a held round moves no marker"
-    );
-    // The next round finds its start covered: the scan step resumes from
-    // the marker, and the snapshot is clean without waiting for a block.
-    spv_pump().expect("the scan round");
-    assert_eq!(
         side.scan_starts.lock().unwrap().last(),
         Some(&(marker + 1)),
         "the scan resumes from the marker, not from the base"
+    );
+    let scans_after = side.scan_starts.lock().unwrap().len();
+    assert_eq!(scans_after, scans_before + 1, "one scan");
+    assert_eq!(
+        wallet_setting(&dir, "resume-1", "scanned_height"),
+        Some(TIP.to_string()),
+        "the extension round books what it scanned"
+    );
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
+    // The next round has nothing left to scan: no second pass over the
+    // range.
+    spv_pump().expect("a quiet round");
+    assert_eq!(
+        side.scan_starts.lock().unwrap().len(),
+        scans_after,
+        "the range is not scanned a second time"
     );
     assert_eq!(
         wallet_setting(&dir, "resume-1", "scanned_height"),
@@ -2131,4 +2149,455 @@ fn a_wallet_arriving_with_a_marker_below_the_base_is_held_and_extended() {
     );
 
     core.stop();
+}
+
+// ---------------------------------------------------------------------------
+// P6-X45: a wallet that appears while the app runs books its coinbase coins
+// against the header tip, not against "no tip".
+// ---------------------------------------------------------------------------
+
+/// The password of every wallet this section makes.
+const X45_PASSWORD: &str = "Kp4!zW9#mQ2x";
+
+/// [`pay_tx`] as a coinbase transaction (type 5): the ledger books its
+/// output as a coinbase coin, under the maturity rule.
+fn reward_tx(payee: &Hash160, tag: u8) -> RawTx {
+    let mut tx = pay_tx(payee, tag);
+    tx.tx_type = 5;
+    tx
+}
+
+/// What a wallet's ledger stored for the tip header's time, as the
+/// `ledger.header_times` setting holds it (`None`: no time was noted).
+fn stored_header_times(dir: &Path, name: &str) -> Option<String> {
+    wallet_setting(dir, name, "ledger.header_times")
+}
+
+/// The hand-over as the wallet file shows it: the tip height the send and
+/// consolidation paths load (`ledger.tip_height`), and the tip header's
+/// verified time (noted only when the tip hash matches the stored header).
+fn assert_tip_handed_over(dir: &Path, name: &str) {
+    assert_eq!(
+        wallet_setting(dir, name, "ledger.tip_height"),
+        Some(TIP.to_string()),
+        "the wallet file holds the header tip"
+    );
+    let times = stored_header_times(dir, name).unwrap_or_default();
+    assert!(
+        times.contains(&TIP.to_string()) && times.contains(&time_at(TIP).to_string()),
+        "the tip header's time is noted, got {times:?}"
+    );
+}
+
+/// Restore [`MNEMONIC`] as `{tag}-1` into the running, wallet-less app and
+/// pump until the scan has booked the scripted reward; returns the data
+/// dir and the balances the snapshot then shows.
+fn restore_reward_while_running(tag: &str, coin_height: u64) -> (PathBuf, rl_core::api::Balances) {
+    let payee = mnemonic_first_address(&format!("{tag}-probe"));
+    let tx = reward_tx(&payee, 9);
+    let txid = tx.txid();
+    let (dir, core, _side) = running_app_without_a_wallet(tag, Some((tx, coin_height)), true);
+    let rt = restore_while_running(&core, &format!("{tag}-1"), BIRTHDAY);
+    for round in 1..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the reward is booked");
+    assert_eq!(row.height, Some(coin_height as u32));
+    let balances = core.snapshot().balances;
+    core.stop();
+    (dir, balances)
+}
+
+/// Scenario 13 (P6-X45, red on 21490235): **a reward far past maturity is
+/// spendable as soon as the restore has booked it.** The wallet appears
+/// while the app runs, so its ledger is opened after the header pass set
+/// the tip; the scripted side sends no later tip. On 21490235 the ledger
+/// then has no tip, the coin at 1,400,000 (60,100 blocks deep) is booked
+/// as immature, and the snapshot reads confirmed 0 with the whole coin as
+/// not spendable (Michael's stage 1 shot 34: Available 0 RTM). The wallet
+/// file holds the tip too: send and consolidation open their own ledger
+/// from it.
+#[test]
+fn a_restore_while_the_app_runs_books_an_old_reward_as_spendable() {
+    let (dir, b) = restore_reward_while_running("reward-old", COIN_HEIGHT);
+    assert_eq!(
+        (b.confirmed_sats, b.maturing_sats, b.future_locked_sats),
+        (COIN_SATS, 0, 0),
+        "an old reward is spendable once booked: {b:?}"
+    );
+    assert_tip_handed_over(&dir, "reward-old-1");
+}
+
+/// Scenario 14 (P6-X45): **maturity is not loosened.** The same restore
+/// with the reward 10 blocks below the tip: it has 11 of its 101
+/// confirmations at the real tip, so it stays out of the spendable balance
+/// and reads as a maturing reward (P6-X36), not as a future.
+#[test]
+fn a_restore_while_the_app_runs_keeps_a_young_reward_immature() {
+    let (_dir, b) = restore_reward_while_running("reward-young", TIP - 10);
+    assert_eq!(
+        (
+            b.confirmed_sats,
+            b.unconfirmed_sats,
+            b.maturing_sats,
+            b.future_locked_sats
+        ),
+        (0, 0, COIN_SATS, 0),
+        "a reward short of its confirmations stays immature: {b:?}"
+    );
+}
+
+/// Scenario 15 (review C1): **a hand-over that fails is made again.** The
+/// wallet db is write-locked by another connection while the first round
+/// attaches the wallet: the ledger opens (reads pass a writer in WAL mode)
+/// but the hand-over's write times out and the round fails. Before the fix
+/// the tip-less ledger was kept, later rounds skipped the hand-over, and
+/// the old reward was booked as immature after all. With the lock gone the
+/// next round must hand the tip over and book the reward as spendable.
+#[test]
+fn a_failed_hand_over_is_made_again_on_the_next_round() {
+    let payee = mnemonic_first_address("reward-retry-probe");
+    let tx = reward_tx(&payee, 15);
+    let txid = tx.txid();
+    let (dir, core, _side) =
+        running_app_without_a_wallet("reward-retry", Some((tx, COIN_HEIGHT)), true);
+    let rt = restore_while_running(&core, "retry-1", BIRTHDAY);
+
+    let db = dir.join("main").join("wallets").join("retry-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    let err = spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    assert_eq!(
+        wallet_setting(&dir, "retry-1", "ledger.tip_height"),
+        None,
+        "the failed round stored no tip ({err})"
+    );
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+
+    for round in 2..=5 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == txid),
+        "the reward is booked once the db can be written"
+    );
+    let b = core.snapshot().balances;
+    assert_eq!(
+        (b.confirmed_sats, b.maturing_sats),
+        (COIN_SATS, 0),
+        "the old reward is spendable after the retried hand-over: {b:?}"
+    );
+    assert_tip_handed_over(&dir, "retry-1");
+
+    core.stop();
+}
+
+/// [`RestoreSide`] with three scripted extras for the hand-over tests: the
+/// tip its header pass reports, a hook that runs once between the header
+/// phase and the scan phase (in `sml`), and events for the next steady
+/// round's step 1.
+struct HandOverSide {
+    inner: Arc<RestoreSide>,
+    /// The tip the header pass reports (the store may hold more).
+    tip: u64,
+    tip_hash: BlockHash,
+    after_headers: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    head: Mutex<Vec<SpvEvent>>,
+}
+
+impl SpvSide for HandOverSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        let mut h = self.inner.headers()?;
+        h.tip = self.tip;
+        h.hash = self.tip_hash;
+        h.pow_verified_through = self.tip;
+        Ok(h)
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        let hook = self.after_headers.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.inner.sml(tip)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        self.inner.sporks()
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        // No ChainLock: Final comes from depth and the PoW frontier only,
+        // as on mainnet.
+        Ok(ClPhase {
+            chainlocked_height: None,
+            live: false,
+        })
+    }
+
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        let mut ph = self.inner.scan(watch, start)?;
+        ph.scanned = ph.scanned.min(self.tip);
+        Ok(ph)
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        self.inner.mempool()
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        let mut events = self.inner.pump();
+        events.append(&mut self.head.lock().unwrap());
+        events
+    }
+
+    fn pump_round(&self) -> PumpRound {
+        let mut round = self.inner.pump_round();
+        round.head.append(&mut self.head.lock().unwrap());
+        round
+    }
+
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        self.inner.extend_watch(watch)
+    }
+
+    fn cover_from(&self, height: u64) {
+        self.inner.cover_from(height);
+    }
+
+    fn covers(&self, height: u64) -> bool {
+        self.inner.covers(height)
+    }
+}
+
+/// A started core on a fresh data dir whose store covers
+/// [`COVER`]`..=`[`TIP`] (no extension is ever needed), with a
+/// [`HandOverSide`] wired that reports `tip`. The startup sequence has NOT
+/// run: the caller decides when the wallet arrives.
+fn hand_over_app(
+    tag: &str,
+    coin: Option<(RawTx, u64)>,
+    tip: u64,
+) -> (PathBuf, CoreOnly, Arc<HandOverSide>) {
+    let dir = data_dir(tag);
+    let chain_dir = dir.join("main");
+    let hashes = chain_hashes();
+    build_store(&chain_dir, COVER, &hashes);
+    let core = mainnet_core(&dir);
+    let inner = Arc::new(RestoreSide {
+        chain_dir,
+        extended: None,
+        extend_ok: Arc::new(AtomicBool::new(true)),
+        pending_cover: Mutex::new(None),
+        cover_requests: Mutex::new(Vec::new()),
+        scan_starts: Mutex::new(Vec::new()),
+        warnings: Mutex::new(Vec::new()),
+        coin,
+        coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
+        tip_hash: hashes[(TIP - COVER + 1) as usize],
+    });
+    let side = Arc::new(HandOverSide {
+        inner,
+        tip,
+        tip_hash: hashes[(tip - COVER + 1) as usize],
+        after_headers: Mutex::new(None),
+        head: Mutex::new(Vec::new()),
+    });
+    set_spv_side(side.clone()).expect("spv side wires");
+    (dir, core, side)
+}
+
+/// Scenario 16 (review, the startup attach site): **a wallet made while
+/// the startup sequence runs gets the tip before the startup scan books
+/// anything.** The restore lands after the header phase (the runtime was
+/// built wallet-less, and the header phase's tip met no ledger); the scan
+/// phase attaches the wallet and must hand it that tip first, so the old
+/// reward the scan delivers is booked as spendable.
+#[test]
+fn a_wallet_made_during_startup_books_an_old_reward_as_spendable() {
+    let payee = mnemonic_first_address("midseq-probe");
+    let tx = reward_tx(&payee, 16);
+    let txid = tx.txid();
+    let (dir, core, side) = hand_over_app("midseq", Some((tx, COIN_HEIGHT)), TIP);
+
+    let (at_hook, hook_reached) = std::sync::mpsc::channel::<()>();
+    let (go, may_go_on) = std::sync::mpsc::channel::<()>();
+    *side.after_headers.lock().unwrap() = Some(Box::new(move || {
+        at_hook.send(()).expect("the test waits for the hook");
+        may_go_on
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the wallet is restored in time");
+    }));
+    let startup = thread::spawn(spv_startup);
+    hook_reached
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the startup sequence passes its header phase");
+    let rt = restore_while_running(&core, "midseq-1", BIRTHDAY);
+    go.send(()).expect("the startup thread waits in the hook");
+    startup
+        .join()
+        .expect("the startup thread ends")
+        .expect("the startup sequence reaches its steady state");
+
+    assert!(
+        !side.inner.scan_starts.lock().unwrap().is_empty(),
+        "the startup scan ran for the wallet made mid-sequence"
+    );
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == txid),
+        "the startup scan booked the reward"
+    );
+    let b = core.snapshot().balances;
+    assert_eq!(
+        (b.confirmed_sats, b.maturing_sats),
+        (COIN_SATS, 0),
+        "the old reward is spendable after the startup scan: {b:?}"
+    );
+    assert_tip_handed_over(&dir, "midseq-1");
+
+    core.stop();
+}
+
+/// Scenario 17 (review C2): **a reorg that arrived while no wallet was
+/// open does not leave the new ledger a PoW frontier above the fork.** The
+/// wallet-less round's `Reorg` lowers the runtime's tip height only (no
+/// ledger ran its own clamp). The wallet attached afterwards must get a
+/// frontier no higher than that tip; before the fix it got the old one
+/// (the abandoned tip), which could later show new-branch rows as Final
+/// by depth too early.
+#[test]
+fn a_wallet_attached_after_a_walletless_reorg_gets_a_frontier_at_the_fork() {
+    const FORK: u64 = TIP - 5;
+    let (dir, core, side) = hand_over_app("reorg", None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    side.head
+        .lock()
+        .unwrap()
+        .push(SpvEvent::Reorg { fork_height: FORK });
+    spv_pump().expect("the wallet-less round takes the reorg");
+
+    let _rt = restore_while_running(&core, "reorg-1", BIRTHDAY);
+    spv_pump().expect("the round that attaches the wallet");
+    assert_eq!(
+        wallet_setting(&dir, "reorg-1", "ledger.tip_height"),
+        Some(FORK.to_string()),
+        "the wallet gets the tip the reorg left"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "reorg-1", "ledger.pow_verified_through"),
+        Some(FORK.to_string()),
+        "the PoW frontier handed over stops at that tip"
+    );
+
+    core.stop();
+}
+
+/// Every status `TxChanged` reported for `txid` since `rx` was taken.
+fn status_changes(rx: &mut tokio::sync::broadcast::Receiver<Event>, txid: Txid) -> Vec<TxStatus> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut seen = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(Event::TxChanged(t)) if t.txid == txid => seen.push(t.status),
+            Ok(_) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return seen,
+            Err(TryRecvError::Lagged(n)) => panic!("the event stream dropped {n} events"),
+        }
+    }
+}
+
+/// Scenario 18 (review): **an existing wallet file (a backup restored
+/// while the app runs) gets the tip at attach, and its rows flip to Final
+/// exactly as a normal startup flips them.** The backup is made where the
+/// tip is 3 blocks lower: its payment has 3 confirmations (Confirmed) and
+/// the file holds that old tip. Restored where the tip is [`TIP`] (6
+/// confirmations, covered by the PoW frontier), the row must read Final:
+/// once the wallet is there at startup, and once it arrives mid-run. The
+/// scripted side sends no later tip, so before the fix the mid-run wallet
+/// kept the backup's tip and the row stayed Confirmed.
+#[test]
+fn a_backup_restored_while_the_app_runs_flips_its_rows_like_a_startup() {
+    const BACKUP_TIP: u64 = TIP - 3;
+    const PAID_AT: u64 = TIP - 5;
+    let payee = mnemonic_first_address("backup-probe");
+    let tx = pay_tx(&payee, 18);
+    let txid = tx.txid();
+    let password = || SecretString::new(X45_PASSWORD.to_string());
+
+    // The backup: made at the lower tip, with the payment Confirmed.
+    let (src_dir, core, _side) = hand_over_app("backup-src", Some((tx, PAID_AT)), BACKUP_TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = restore_while_running(&core, "src-1", BIRTHDAY);
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("backup round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the payment is booked before the backup");
+    assert_eq!(row.status, TxStatus::Confirmed, "3 confirmations: {row:?}");
+    assert_eq!(
+        wallet_setting(&src_dir, "src-1", "ledger.tip_height"),
+        Some(BACKUP_TIP.to_string())
+    );
+    // A backup file may not sit inside the data folder.
+    let backup = data_dir("backup-file").join("wallet.backup");
+    rt.block_on(core.backup_wallet(backup.clone(), password(), None))
+        .expect("the backup is written");
+    core.stop();
+
+    // A normal startup: the wallet file is there before the sequence runs.
+    let (dir, core, _side) = hand_over_app("backup-startup", None, TIP);
+    let mut events = core.subscribe();
+    rt.block_on(core.restore_backup(backup.clone(), "bk-1".into(), password()))
+        .expect("the backup restores before startup");
+    spv_startup().expect("the startup sequence reaches its steady state");
+    spv_pump().expect("the first steady round");
+    let at_startup = status_changes(&mut events, txid);
+    assert_eq!(
+        wallet_setting(&dir, "bk-1", "ledger.tip_height"),
+        Some(TIP.to_string())
+    );
+    core.stop();
+    assert_eq!(
+        at_startup,
+        vec![TxStatus::Final],
+        "a normal startup flips the row to Final once"
+    );
+
+    // The same file arriving while the app runs.
+    let (dir, core, _side) = hand_over_app("backup-running", None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let mut events = core.subscribe();
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), password()))
+        .expect("the backup restores while the app runs");
+    for round in 1..=2 {
+        spv_pump().unwrap_or_else(|e| panic!("attach round {round}: {e}"));
+    }
+    let while_running = status_changes(&mut events, txid);
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the backup's payment is in the history");
+    assert_eq!(row.status, TxStatus::Final, "6 confirmations: {row:?}");
+    assert_tip_handed_over(&dir, "bk-1");
+    core.stop();
+    assert_eq!(
+        while_running, at_startup,
+        "the mid-run attach reports the same Final flips as a startup"
+    );
 }

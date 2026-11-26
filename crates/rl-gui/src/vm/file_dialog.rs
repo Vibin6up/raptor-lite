@@ -26,11 +26,13 @@
 //!
 //! The guards every Save through this seam keeps (P6-X13, V48-R notes):
 //! - [`in_data_folder`]: a Save target inside the app's data folder (Core's
-//!   live wallet file, its -wal/-shm, gui.toml, logs) is refused before
-//!   anything is written — [`IN_DATA_FOLDER`]. Fail closed: a data folder
-//!   (or target) that can't be resolved refuses too. The rule itself is
-//!   Core's (`rl_core::in_data_folder`, P6-X29), and Core's
-//!   `backup_wallet` refuses such a target again (`BackupInDataFolder`).
+//!   live wallet file, its -wal/-shm, gui.toml, logs), or the wallets /
+//!   chain folder, also when linked elsewhere, is refused before anything
+//!   is written — [`IN_DATA_FOLDER`]. Fail closed: a data folder (or
+//!   target) that can't be resolved refuses too. The rule itself is Core's
+//!   (`rl_core::in_data_folder`, P6-X29; P6-X51 for the linked folders),
+//!   and Core's `backup_wallet` refuses such a target again
+//!   (`BackupInDataFolder`).
 //! - [`FileDialog::available`]: an ask that answered `None` because no
 //!   dialog could open (Linux with neither the desktop portal nor zenity)
 //!   says [`NO_DIALOG`] instead of nothing.
@@ -41,6 +43,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+use rl_core::Chain;
 
 /// P6-X13 item 1: a Save target inside the app's data folder.
 pub const IN_DATA_FOLDER: &str = "Choose a folder outside Raptor Lite's data folder.";
@@ -101,15 +105,17 @@ pub trait FileDialog {
 }
 
 /// P6-X13 item 1: whether a Save to `target` (it may not exist yet) would
-/// write inside the app's data folder `data_dir` — Core's live
+/// write inside the app's data folder `data_dir`, or `network`'s wallets /
+/// chain folder, also when linked elsewhere — Core's live
 /// `<wallet>.sqlite` and its -wal/-shm, gui.toml, the logs. Core's rule
-/// (`rl_core::in_data_folder`, one definition since P6-X29): both sides
-/// compared canonical (symlinks resolved; on Windows case-insensitive and
+/// (`rl_core::in_data_folder`, one definition since P6-X29, the same
+/// helper as the backup's own check since P6-X51): all sides compared
+/// canonical (symlinks resolved; on Windows case-insensitive and
 /// `\\?\`-tolerant). Fail closed: no data folder, or a side that can't be
 /// resolved, counts as inside.
 #[must_use]
-pub fn in_data_folder(target: &Path, data_dir: Option<&Path>) -> bool {
-    data_dir.is_none_or(|d| rl_core::in_data_folder(target, d))
+pub fn in_data_folder(target: &Path, data_dir: Option<&Path>, network: Chain) -> bool {
+    data_dir.is_none_or(|d| rl_core::in_data_folder(target, d, network))
 }
 
 /// P6-X13 item 3: whether rfd can show a dialog on this Linux desktop. rfd
@@ -446,6 +452,8 @@ mod tests {
         let out = root.join("raptor-lite-backups");
         std::fs::create_dir_all(&out).expect("out dir");
         let d = Some(data.as_path());
+        let in_data_folder =
+            |t: &Path, d: Option<&Path>| super::in_data_folder(t, d, Chain::Regtest);
 
         assert!(in_data_folder(&wallet, d), "the wallet file itself");
         assert!(in_data_folder(&wallets.join("alpha.sqlite-wal"), d));
@@ -465,6 +473,19 @@ mod tests {
             assert!(in_data_folder(&dangling, d), "a dangling symlink into it");
             // The data folder named through a symlink resolves the same.
             assert!(in_data_folder(&wallet, Some(&link)));
+            // P6-X51: the wallets folder moved to another disk and linked
+            // back. Its real place counts as well; a folder beside it not.
+            let disk = root.join("disk");
+            std::fs::create_dir_all(&disk).expect("disk");
+            std::fs::rename(&wallets, disk.join("wallets")).expect("move");
+            std::os::unix::fs::symlink(disk.join("wallets"), &wallets).expect("link");
+            let real = disk.join("wallets");
+            assert!(
+                in_data_folder(&real.join("alpha.sqlite"), d),
+                "linked wallets"
+            );
+            assert!(in_data_folder(&real.join("x.csv"), d), "a new name there");
+            assert!(!in_data_folder(&disk.join("x.csv"), d), "beside it");
         }
         assert!(in_data_folder(&out.join("x.rlbackup"), None), "fail closed");
         let _ = std::fs::remove_dir_all(&root);

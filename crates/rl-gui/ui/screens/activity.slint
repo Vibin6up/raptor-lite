@@ -275,10 +275,18 @@ export component ActivityScreen inherits Rectangle {
                 }
             }
 
+            // P6-X48 (X46 review C3): the rows' height read from the model as
+            // well. The ListView's content-height follows a page that just
+            // landed only on its next layout pass, so the trigger below could
+            // still read the old height, see the list "near the end" and ask
+            // for one more page at once. Every row is Theme.s8 tall (as
+            // `moved()` above assumes).
+            property<length> rows-height: max(self.content-height, Activity.rows.length * Theme.s8);
+
             // Within half a viewport of the content's end (the scrolled()
             // handler below reads this).
-            out property<bool> near-end: self.content-height > self.visible-height &&
-                (-self.content-y + self.visible-height) >= self.content-height - self.visible-height / 2;
+            out property<bool> near-end: self.rows-height > self.visible-height &&
+                (-self.content-y + self.visible-height) >= self.rows-height - self.visible-height / 2;
 
             scrolled() => {
                 // P6-V34 (finding 063): the user's wheel or drag scroll is input.
@@ -299,7 +307,11 @@ export component ActivityScreen inherits Rectangle {
             // rests at the end, and a window made taller. Once every page is
             // loaded the VM plans nothing, the value stays true and the
             // handler does not fire again.
-            property<bool> wants-more: self.near-end && !Activity.loading-more;
+            // P6-X48: only while the screen is shown. The screen stays alive
+            // while hidden (app.slint toggles `visible`), so a resize or a
+            // landing row could otherwise ask from another screen; coming
+            // back makes the value true and asks then.
+            property<bool> wants-more: self.near-end && !Activity.loading-more && root.visible;
             changed wants-more => {
                 if self.wants-more {
                     Activity.load-more-requested();

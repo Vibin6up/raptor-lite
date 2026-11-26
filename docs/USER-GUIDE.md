@@ -637,50 +637,80 @@ reads the From and To days as buttons ("From: …", "To: …") and can press the
 
 ### Input consolidation
 
-A wallet that receives mining payouts or many small payments fills up with small coins. One
+A wallet that receives mining payouts or many small payments fills up with small inputs (each
+payment it received is one input of a later transaction). One
 transaction can only hold so many of them (the network refuses a transaction above a size
-limit), so a wallet with thousands of small coins cannot send a large amount
+limit), so a wallet with thousands of small inputs cannot send a large amount
 or use **Send all**: Send says "This wallet has too many small coins to send in one
 transaction." and offers **Open Input Consolidation**. Input consolidation combines the small
-coins into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
+inputs into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
 the wallet.
 
-- **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
+- **Combine inputs smaller than** — the threshold in RTM, 200 RTM to start. Every input under it
   that is in a block (one confirmation or more) and that a normal send could spend is combined.
-  Coins that are locked in a future, and mining and smartnode rewards younger than 101 blocks
-  (Home's **Maturing** amount), are left as they are. Coins still unconfirmed and coins worth
+  Inputs that are locked in a future, and mining and smartnode rewards younger than 101 blocks
+  (Home's **Maturing** amount), are left as they are. Inputs still unconfirmed and inputs worth
   less than the fee to move them are left too, and the summary counts them.
-- **Send the combined coins to** — **Your first address** to start, or another of this
-  wallet's used or labelled addresses. **Unused address** fills in the address the Receive
-  screen shows, and the same one again on a second press until it is paid. If the wallet file
-  was changed outside Raptor Lite, the address list and **Unused address** show the same message as
-  Receive (see [Receive](#receive)).
+- **Send the combined inputs to** — **Your first address** to start (the wallet's first
+  receiving address; in a wallet imported from a private key, the imported address), or another
+  of this wallet's used or labelled addresses. The box says which address it is: its label, or
+  **Your first address** or **Unused address**, over the address cut to its first and last six
+  characters, for example `REJf93…3anB3e`; the review sheet shows it in full.
+  **Unused address** fills in the address the Receive screen shows, and the same one again on a
+  second press until it is paid. If the wallet file was changed outside Raptor Lite, the address
+  list and **Unused address** show the same message as Receive (see [Receive](#receive)).
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
-- Under the form, a summary from the wallet's own plan: how many coins, how many
-  transactions, about how many coins you end up with, the fee, and the coins too small to move.
+- Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
+  example, "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee
+  Estimate: 0.00074046 RTM." A plan of several reads "Combines 1,500 inputs (each under 200 RTM) into 1
+  output, repeatedly in 3 transactions. Fee Estimate: 0.00214046 RTM." *Each under* is the
+  threshold from the box above, and it follows the box as you change it. Each transaction
+  makes one output. The line describes this run only (the inputs, transactions and fee of one
+  round; see *One run, one round* below). The inputs left as they are come
+  after it: "12 inputs are worth less than the fee to move them, so they stay.", "3 inputs are
+  not confirmed yet.", "2 inputs are left for the next run." When nothing can be combined the line reads "Nothing to
+  consolidate under 200 RTM.", with the same notes after it: if it says inputs are not
+  confirmed yet, wait for the next block.
 
 Press **Input Consolidation** to review the plan. The review sheet,
-**Review input consolidation**, shows the coins, the transactions of each round, the total fee,
-the destination with its label, and the total leaving your wallet, which is the fees only. It
+**Review input consolidation**, shows this run's inputs, transactions and fee,
+the destination (under **To**: its label, or **Your first address** or **Unused address**,
+then the full address), and the total leaving your wallet, which is the fees only. It
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
 (2FA on) or a **Password** box (off), and the code or password opens a new 5-minute
 window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
-transaction of every round is signed now. **Cancel** goes back, and nothing is signed or sent. A
+transaction of the run is signed now. **Cancel** goes back, and nothing is signed or sent. A
 wrong password or code keeps the sheet and the plan;
-**Lock now** locks the wallet and closes the sheet.
+**Lock now** locks the wallet and closes the sheet. When one run cannot finish the job (see
+*One run, one round* below), the sheet says so: "One run will not finish consolidation: some of
+the new outputs will still be under the threshold. After this run, wait for its transactions to
+confirm (usually 1 block), then run the consolidation tool again."
 
-*Rounds.* One transaction combines at most 600 coins, so many coins need several
-transactions; round 1 sends them all right away. When round 1 leaves more than one combined
-coin, round 2 combines those, and so on. The network takes a transaction only once the coins
-it spends are in a block, so each later round goes out after the next block, usually about 2
-minutes; the page counts down to it. The review sheet says how many rounds the plan needs.
-*Keep Raptor Lite open until it finishes*: the app sends the later rounds itself. The wallet
-may lock meanwhile; the run goes on, since every transaction was signed at confirm.
+*One run, one round.* One transaction combines at most 600 inputs, so many inputs need several
+transactions; a run sends them all right away, one after the other, and then it is finished.
+It waits for no block. Each transaction makes one output, and when there is more than one,
+some of them may still be under your threshold. The network takes a transaction only once the
+inputs it spends are in a block, so a run never combines its own new outputs. When some are
+left under the threshold, the run ends with this message, and **OK** (or Enter or Escape)
+closes it:
+
+> Warning: Some outputs were below your chosen consolidation threshold. If you want to complete
+> consolidation, you must wait for these transactions to confirm (usually 1 block) and then run
+> the consolidation process again.
+
+A block usually takes about 2 minutes; a very large run may need more than one block before all
+of its transactions are in. Running again before then is harmless: the new outputs are not
+confirmed yet, so the plan leaves them out, and the summary counts them ("5 inputs are not
+confirmed yet."). A run that was stopped, or that the network partly refused, shows the same
+message when it sent at least one transaction; a plan of one transaction, or a run that sent
+nothing, shows none. The wallet may lock while a run is sending; the run goes on, since its
+transactions were signed at confirm. If the run ends while the wallet is locked, the message
+waits behind the lock screen and shows once you unlock.
 
 *Stop.* **Stop** stops before the next transaction. The one being sent finishes, the ones
-already sent stay sent (each stands on its own), and nothing after it is sent; the coins of
+already sent stay sent (each stands on its own), and nothing after it is sent; the inputs of
 the transactions not sent are unchanged.
 
 *Fee refused.* If the network refuses a transaction because its fee is too low, the run goes on
@@ -688,22 +718,24 @@ with the others and the page shows the network's reason. When the run ends it of
 again at Priority**: the fee switches to Priority (2 sat/vB) and the wallet plans again, and
 you review and confirm the new plan as before. Nothing is signed again until you confirm.
 
-*Closing the app.* While a round is still waiting, closing the window asks first:
-**Keep open**, or **Close anyway**. Closing (or a crash) loses the rounds not sent yet, because
-nothing of a run is kept on disk. The transactions already sent are ordinary transactions and
-confirm as usual; once they are confirmed, plan again and the combined coins are picked up.
+*Closing the app.* While transactions of a run are still waiting to be sent, closing the window
+asks first: **Keep open**, or **Close anyway**. Closing (or a crash) loses the transactions not
+sent yet, because nothing of a run is kept on disk. The transactions already sent are ordinary
+transactions and confirm as usual; once they are confirmed, plan again and their outputs are
+picked up.
 
 *Afterwards.* Each transaction appears in **Activity** as one row for its fee only (for
 example −0.0015 RTM), titled **Input consolidation**, so a list of small minus amounts is not
-a mystery. The title comes from the transaction itself (two or more of your coins combined
-into one coin of yours), so it stays after a restart or a restore, and it also names a sweep
-or a combine you made by hand. A send to yourself from a single coin keeps its usual title.
+a mystery. The title comes from the transaction itself (two or more of your inputs combined
+into one output of yours), so it stays after a restart or a restore, and it also names a sweep
+or a combine you made by hand. A send to yourself from a single input keeps its usual title.
 
-*Privacy.* Combining coins links their addresses together on the blockchain: anyone who reads
-the chain can see they have one owner. An unused address keeps the combined coin apart from
+*Privacy.* Combining inputs links their addresses together on the blockchain: anyone who reads
+the chain can see they have one owner. An unused address keeps the combined output apart from
 the addresses you have already shared.
 
-From the command line, `rl-cli consolidate --below <SATS>` does the same (see the
+From the command line, `rl-cli consolidate --below <SATS>` does the same, one round per run,
+and prints the same warning when a second run is needed (see the
 [CLI reference](#cli-reference)).
 
 ---
@@ -1166,7 +1198,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
