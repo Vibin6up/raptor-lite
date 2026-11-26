@@ -1075,6 +1075,20 @@ pub struct SpvRuntime {
     /// and nothing reports synced: `SyncProgress.uncovered_below`
     /// carries it to the CLI line and the GUI pill.
     uncovered_below: Option<u64>,
+    /// P6-X34: `uncovered_below` was set by the steady round's coverage
+    /// gate ([`Self::hold_uncovered`]) — a later round clears it again
+    /// once the store covers every scan start it asks about.
+    pump_uncovered: bool,
+    /// P6-X34: the highest chain top a held scan was measured against,
+    /// while the hold lasts (0 otherwise). A `Reorg` lowers `tip` to the
+    /// fork, and no `Tip` may follow for a while; the round's gate keeps
+    /// measuring against this top, so a start it held does not slip
+    /// through as "past the tip" in the next round.
+    uncovered_top: u64,
+    /// P6-X34: the cover this pump round already asked the side for
+    /// (the refresh before the header pass), so a hold in the same
+    /// round does not ask it twice.
+    round_cover: Option<u64>,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -1238,6 +1252,9 @@ impl SpvRuntime {
             growth_floor: None,
             pending_growth_floor: None,
             uncovered_below: None,
+            pump_uncovered: false,
+            uncovered_top: 0,
+            round_cover: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
@@ -2517,7 +2534,8 @@ impl SpvRuntime {
     ///    where we resume needs covering;
     /// 2. a restore's `birthday` — the newest embedded checkpoint at or
     ///    below `B − 1 day` (one day of headroom before the earliest
-    ///    possible spend);
+    ///    possible spend), or genesis when the birthday predates the
+    ///    table's first row;
     /// 3. `scan_from` — a created wallet's own table base (itself), or
     ///    genesis for a full-history restore (`scan_from = 1`);
     /// 4. no wallet db → `None` (nothing to cover; the scan is skipped
@@ -2550,8 +2568,15 @@ impl SpvRuntime {
             return Some(from + 1);
         }
         // 2. Birthday restore: the checkpoint at or below B − 1 day.
+        //    P6-X34 (review C1): a birthday before the table's first row
+        //    (the genesis time: the restore screen's oldest month, or a
+        //    Core dump key stamped `nCreateTime = 1`) has no row at or
+        //    below it. Its scan starts at 1, so it needs genesis: without
+        //    a cover the store is never extended and the scan is held
+        //    for good.
         if let Some(b) = num(birthday) {
-            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400));
+            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400))
+                .or(Some(0));
         }
         // 3. `scan_from`: a created wallet covers its own base; a
         //    full-history restore (`1`) covers genesis.
@@ -2995,30 +3020,6 @@ impl SpvRuntime {
         })
     }
 
-    /// P6-X27 (a4F F4): the startup's coverage gate (Fable 016) for a
-    /// steady round's appeared-wallet or growth rescan. A start below the
-    /// stored headers is not scanned (the live side would clamp it up to
-    /// its base, and the marker would pass the blocks below): the side is
-    /// asked to extend down and `uncovered_below` is reported. An appeared
-    /// wallet is found again next round; a growth keeps its stored floor
-    /// (P6-X19), whose re-check has its own gate.
-    fn rescan_covered(&mut self, start: u64) -> bool {
-        if start > self.tip.height || self.side.covers(start) {
-            self.uncovered_below = None;
-            return true;
-        }
-        let cover = self.cover_height().map_or(start, |c| c.min(start));
-        self.side.cover_from(cover);
-        self.uncovered_below = Some(self.store_base().unwrap_or(0));
-        self.emit_sync(
-            SyncPhase::Scanning,
-            start.saturating_sub(1),
-            self.tip.height,
-            None,
-        );
-        false
-    }
-
     /// P6-X19: clear the stored growth floor (an empty value, like
     /// `catchup_unchecked_from`). A no-op when none is set.
     fn clear_growth_floor(&mut self) -> Result<(), CoreError> {
@@ -3117,6 +3118,50 @@ impl SpvRuntime {
         set_sync_step(None);
         nudge_sync_progress();
         done
+    }
+
+    /// P6-X34: the steady round's coverage gate (the startup scan's gate,
+    /// Fable 016 D3, for [`Self::pump`]). `true` when a scan from `start`
+    /// would read chain the header store does not hold: the side is asked
+    /// for the wallet's cover (its next header pass extends the store
+    /// down), `uncovered_below` carries the store's base to the pill and
+    /// the CLI line ("incomplete: history below N not scanned yet" —
+    /// nothing reports synced), and the caller must not scan. A start
+    /// past the tip reads no chain, so it is never held.
+    fn hold_uncovered(&mut self, start: u64) -> bool {
+        self.hold_uncovered_under(start, self.tip.height.max(self.uncovered_top))
+    }
+
+    /// [`Self::hold_uncovered`] against an explicit chain top. The fork
+    /// rescan passes the round's tip from before its `Reorg`: that event
+    /// lowers `self.tip` to the fork (down to 0 for a followed-fork note
+    /// that does not parse), and a start measured against the lowered tip
+    /// would read as "past the tip, nothing to scan" and never be held.
+    fn hold_uncovered_under(&mut self, start: u64, top: u64) -> bool {
+        if start > top || self.side.covers(start) {
+            return false;
+        }
+        // The round's refresh above the header pass (P6-F012) asks the
+        // cover when the wallet was already attached; a wallet that
+        // appeared in this round is asked for here — once per round.
+        if let Some(cover) = self.cover_height()
+            && self.round_cover != Some(cover)
+        {
+            self.side.cover_from(cover);
+            self.round_cover = Some(cover);
+        }
+        let base = self.store_base().unwrap_or(0);
+        if self.uncovered_below != Some(base) {
+            eprintln!(
+                "spv: scan start {start} is below the stored headers (base {base}): the \
+                 store is being extended down first — history below {base} is not scanned yet"
+            );
+        }
+        self.uncovered_below = Some(base);
+        self.pump_uncovered = true;
+        self.uncovered_top = self.uncovered_top.max(top);
+        self.emit_sync(SyncPhase::Scanning, start.saturating_sub(1), top, None);
+        true
     }
 
     /// The passes of [`Self::recheck_grown_range`].
@@ -4438,7 +4483,8 @@ impl SpvRuntime {
         // checkpoint (the pass extends down to it) — so the cover
         // follows the wallet instead of freezing at whatever it was
         // last asked for.
-        if let Some(cover) = self.cover_height() {
+        self.round_cover = self.cover_height();
+        if let Some(cover) = self.round_cover {
             self.side.cover_from(cover);
         }
         // P6-X03 (finding 213): a fork rewind the last round could not
@@ -4466,7 +4512,14 @@ impl SpvRuntime {
         // pass, the head events and the scan step — a floor no longer
         // freezes the tip and the mempool while the scan peers are away.
         // Every other re-check error still stops the round here.
-        let recheck_failed = match self.recheck_grown_range(wallet)? {
+        let recheck = self.recheck_grown_range(wallet)?;
+        // P6-X34: a re-check held below the stored headers names its start
+        // for the round's coverage gate below.
+        let recheck_from = match &recheck {
+            Recheck::Uncovered(from) => Some(*from),
+            _ => None,
+        };
+        let recheck_failed = match recheck {
             Recheck::ScanFailed(e) => Some(e),
             _ => None,
         };
@@ -4477,6 +4530,13 @@ impl SpvRuntime {
         // scanned. An empty watch never pays an own address, so a wallet
         // with none skips the db read entirely.
         let round_start = (!self.watch().is_empty()).then(|| self.scan_start());
+        // P6-X34: the steady round's coverage gate. A resume point (or a
+        // growth re-check floor) below the header store's base — a wallet
+        // file on a machine whose store starts later — is not scanned:
+        // the side refuses such a start. Say so, and ask for the headers.
+        let mut round_uncovered = recheck_from.is_some_and(|from| self.hold_uncovered(from));
+        let start_held = round_start.is_some_and(|start| self.hold_uncovered(start));
+        round_uncovered |= start_held;
         let mut paid: Vec<Hash160> = Vec::new();
         let round = self.side.pump_round();
         // P6-X27 (a4F F5, a4G F2): a fork the side noted (this round's, or
@@ -4528,6 +4588,15 @@ impl SpvRuntime {
         // and the next round's scan starts there and re-delivers the batch
         // (the ledger upserts by txid — no double-apply).
         for batch in round.scan {
+            // P6-X34: the round's own start was held, so a batch the side
+            // scanned anyway is not booked and moves no marker. The live
+            // side scans nothing from a start below its base; a side that
+            // raised the start instead would hand back the tip as scanned
+            // over blocks it never read. (A store extended in this very
+            // round is scanned by the next one.)
+            if start_held {
+                continue;
+            }
             // P6-X27 (a4F F6): a quiet round's empty batch at the stored
             // marker has nothing to write.
             if batch.events.is_empty() && round_start == Some(batch.resume.saturating_add(1)) {
@@ -4593,6 +4662,50 @@ impl SpvRuntime {
             self.attach_appeared_wallet()?;
         }
         let appear_start = appeared.then(|| self.scan_start());
+        // P6-X34: the coverage gate of the startup scan (Fable 016, D3),
+        // for a wallet that appeared mid-run. A restore or import made
+        // while the app runs (the GUI's normal order: the header store is
+        // warm before the wallet exists) lands HERE, not in the startup
+        // scan, and its start — the birthday, or 1 for a full-history
+        // import — may sit far below the store's base. The scan must not
+        // run until the store covers it: ask the side for the wallet's
+        // cover (its next header pass extends the store down), report
+        // `uncovered_below` (the pill and the CLI line then say
+        // "incomplete: history below N not scanned yet"; nothing reports
+        // synced) and leave the wallet un-adopted — no watch on the side,
+        // no resume marker — so the next round comes back here. Before
+        // this gate the side clamped the start up to its base and every
+        // payment below it was lost without a word.
+        let appear_start = match appear_start {
+            Some(start) if self.hold_uncovered(start) => {
+                round_uncovered = true;
+                None
+            }
+            other => other,
+        };
+        if self.pump_uncovered && !round_uncovered {
+            // The store covers every start this round asked about (or the
+            // wallet is gone): the incomplete state the gate set is over.
+            self.pump_uncovered = false;
+            self.uncovered_below = None;
+            self.uncovered_top = 0;
+            // Review C2: say so now. A wallet held for its resume point or
+            // its re-check floor gets no other `Sync` until the next block
+            // (the side's scan batches emit none), and the cached snapshot
+            // and Home's pill would read "incomplete" until then.
+            let tip = self.tip.height;
+            let next = match appear_start {
+                Some(start) => Some(start),
+                None if !self.watch().is_empty() => Some(self.scan_start()),
+                None => None,
+            };
+            match next {
+                Some(start) if start <= tip => {
+                    self.emit_sync(SyncPhase::Scanning, start.saturating_sub(1), tip, None);
+                }
+                _ => self.emit_sync(SyncPhase::SteadyState, tip, tip, None),
+            }
+        }
         let rescan_start = match (rescan_start, appear_start) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (x, y) => x.or(y),
@@ -4605,11 +4718,19 @@ impl SpvRuntime {
             // above). An empty watch set means step 2 itself ran no scan —
             // nothing to rescan.
             let watch = self.watch().clone();
-            if !watch.is_empty() {
-                // P6-X27 (a4F F3): from the marker read after the rewind —
-                // below the fork when it lagged (a withheld payment, a step
-                // 2 that stopped early) — never above the fork.
-                let from = self.scan_start().min(f.saturating_add(1));
+            // P6-X27 (a4F F3): from the marker read after the rewind —
+            // below the fork when it lagged (a withheld payment, a step
+            // 2 that stopped early) — never above the fork.
+            // P6-X34: and never from below the stored headers. Such a
+            // rescan is held like every other scan of the round (the
+            // rewound marker stays, so the next round comes back to it):
+            // a side that raised the start to its base would report the
+            // tip as scanned and the marker would pass the blocks between.
+            // The gate measures against the tip from before this round's
+            // `Reorg` (see `hold_uncovered_under`).
+            let from = (!watch.is_empty()).then(|| self.scan_start().min(f.saturating_add(1)));
+            let top = prev_tip.max(self.tip.height);
+            if let Some(from) = from.filter(|&s| !self.hold_uncovered_under(s, top)) {
                 match self.side.scan(&watch, from) {
                     Ok(ph) => {
                         // The same resume persistence as the side's scan
@@ -4660,9 +4781,13 @@ impl SpvRuntime {
         // it (the startup loop's pass shape, one-shot per pass). The
         // appear case (P5-A0-F2) re-enters the same block with an empty
         // `paid`: the appeared set is itself the growth (0 → N).
-        // P6-X27 (a4F F4): behind the startup's coverage gate.
+        // P6-X27 (a4F F4): behind the coverage gate. P6-X34: the round's
+        // one gate, `hold_uncovered` (X27's own `rescan_covered` did the
+        // same job and is gone: two gates fought over `uncovered_below`).
+        // An appeared wallet is found again next round; a growth keeps its
+        // stored floor (P6-X19), whose re-check is gated at the round's top.
         let rescan_start = rescan_start.filter(|_| !paid.is_empty() || appear_start.is_some());
-        if let Some(start) = rescan_start.filter(|&s| self.rescan_covered(s)) {
+        if let Some(start) = rescan_start.filter(|&s| !self.hold_uncovered(s)) {
             self.mark_payees(wallet, &paid, Some(start.saturating_sub(1)))?;
             let grown = wallet.watch().map_err(Self::map_side)?;
             if watch_gained(self.watch(), &grown) {
@@ -12050,6 +12175,9 @@ mod v41a_tests {
     /// the rewind drops the floor, so only the fork rescan from 91 is left
     /// to find the payment at 130 — with the narrow watch it never did.
     /// The re-check adopts the stored window first, also while it waits.
+    /// P6-X34: the fork rescan from 91 is below the stored headers (base
+    /// 121) too, so it is held in the fork round (the marker stays at the
+    /// fork) and runs, with the stored window, once the headers are there.
     #[test]
     fn x19r_fork_below_the_floor_after_a_cut_scans_with_the_stored_window() {
         let fx = Fixture::new("x19r-fork-below");
@@ -12089,11 +12217,26 @@ mod v41a_tests {
         spv.pump(&watch).expect("the fork round completes");
         assert_eq!(growth_floor_key(&fx), None, "the rewind to 90 dropped it");
         assert_eq!(
+            fx.scanned_height(),
+            Some(90),
+            "the rescan from 91 waits for the headers: the marker stays at the fork"
+        );
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            0,
+            "nothing is scanned below the base"
+        );
+        assert!(spv.uncovered_below.is_some(), "the gap is reported");
+
+        side.store_base.store(0, Ordering::SeqCst);
+        spv.pump(&watch).expect("the covered round completes");
+        assert_eq!(
             fx.count(UNSPENT_SUM),
             200_000,
-            "the fork rescan from 91 ran with the stored window and booked 130"
+            "the scan from 91 ran with the stored window and booked 130"
         );
         assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(spv.uncovered_below, None);
     }
 
     // ---- P6-X19: a pass cut after a batch grew the window ----
@@ -12364,7 +12507,9 @@ mod v41a_tests {
     /// the payment at 105 is still owed and the re-check books it once the
     /// headers are there. Fork at 90, at or below the floor: the rescan
     /// from 91 covers everything the floor stood for, so the floor is
-    /// dropped with the rewind.
+    /// dropped with the rewind. P6-X34: that rescan from 91 is itself below
+    /// the stored headers (base 121), so it waits with the marker at the
+    /// fork and runs in the round after the headers arrive.
     #[test]
     fn p6_x19_fork_while_the_floor_is_set() {
         for (fork, floor_kept) in [(110u64, true), (90, false)] {
@@ -12394,7 +12539,8 @@ mod v41a_tests {
             side.store_base.store(121, Ordering::SeqCst);
             *side.reorg.lock().expect("reorg lock") = Some(fork);
             spv.pump(&watch).expect("the fork round completes");
-            assert_eq!(fx.scanned_height(), Some(160), "fork {fork}");
+            let marker = if floor_kept { 160 } else { fork };
+            assert_eq!(fx.scanned_height(), Some(marker), "fork {fork}");
             if floor_kept {
                 assert_eq!(
                     growth_floor_key(&fx),
@@ -12949,6 +13095,107 @@ mod v41a_tests {
             "the payment below the fork is booked"
         );
         assert_eq!(fx.scanned_height(), Some(160));
+    }
+
+    /// P6-X34 (X27-R note 2): a fork at 150 while the marker lags at 100,
+    /// so the fork rescan starts at 101, and the stored headers start
+    /// above it (110). The rescan is held: nothing is scanned and the
+    /// marker stays. Once the store covers 101 the next round scans from
+    /// there and books the payment at 120. Without the gate the rescan ran
+    /// from the uncovered start at once (a live side would raise it to its
+    /// base and the marker would pass the blocks between).
+    #[test]
+    fn x34_fork_rescan_below_the_stored_headers_waits_for_coverage() {
+        let fx = Fixture::new("x34-fork-gate");
+        let pay = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        side.txs.lock().expect("txs lock").insert(120, vec![pay]);
+        side.tip.store(160, Ordering::SeqCst);
+        side.no_scan.store(true, Ordering::SeqCst);
+        *side.reorg.lock().expect("reorg lock") = Some(150);
+        // The round's new tip (a live round reports it with the fork).
+        side.tail.lock().expect("tail lock").push(SpvEvent::Tip {
+            height: 160,
+            hash: Hash256::of(&[0x34; 32]),
+            pow_verified_through: 160,
+            chainlocked_height: None,
+            agreed: true,
+        });
+        side.store_base.store(110, Ordering::SeqCst);
+        spv.pump(&watch).expect("the held fork round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            0,
+            "no rescan from a start below the stored headers"
+        );
+        assert_eq!(fx.scanned_height(), Some(100), "the marker does not move");
+        assert!(spv.uncovered_below.is_some(), "the round reports the gap");
+
+        side.store_base.store(0, Ordering::SeqCst);
+        side.no_scan.store(false, Ordering::SeqCst);
+        spv.pump(&watch).expect("the covered round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            1,
+            "the payment is booked once the headers cover the marker"
+        );
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(spv.uncovered_below, None);
+    }
+
+    /// P6-X34 (a4 Gemini p1 F3): a followed-fork note that does not parse
+    /// reads as 0, a full rollback: the marker is rewound to 0 and the
+    /// fork rescan would start at 1, below the stored headers (base 50).
+    /// The rescan is held: nothing is scanned from 1, the marker stays at
+    /// 0 (never at the tip over `[1..50)`), and the round reports the gap
+    /// until the store covers the start. Then the next round scans from 1.
+    #[test]
+    fn x34_corrupt_fork_note_rescan_waits_for_coverage() {
+        let fx = Fixture::new("x34-corrupt-note");
+        let pay = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        side.txs.lock().expect("txs lock").insert(70, vec![pay]);
+        side.store_base.store(50, Ordering::SeqCst);
+        fx.db()
+            .settings_set(rl_spv::live::FORK_FOLLOWED_SETTING, "corrupt")
+            .expect("the damaged note");
+        for round in 1..=2 {
+            spv.pump(&watch).expect("a held round completes");
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                0,
+                "round {round}: no scan from 1 below the stored headers"
+            );
+            assert_eq!(
+                fx.scanned_height(),
+                Some(0),
+                "round {round}: the marker stays at the rollback point"
+            );
+            assert!(
+                spv.uncovered_below.is_some(),
+                "round {round}: the gap is reported"
+            );
+        }
+
+        side.store_base.store(0, Ordering::SeqCst);
+        spv.pump(&watch).expect("the covered round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            1,
+            "the payment is booked by the scan from 1"
+        );
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert_eq!(spv.uncovered_below, None);
     }
 
     /// a4G F2 / design T2: the side noted and reported a fork at 90, the
