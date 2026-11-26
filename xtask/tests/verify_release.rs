@@ -120,6 +120,36 @@ impl Fixture {
         c.args(args);
         ok(c.output(), "run bash")
     }
+
+    /// Runs the script with a stub `minisign` first on PATH: it accepts every
+    /// signature and logs its arguments, one call per line. Returns the
+    /// output and that log (empty when minisign never ran).
+    fn run_stubbed(&self, args: &[&str]) -> (Output, String) {
+        let stub = self.base.join("stub");
+        ok(fs::create_dir_all(&stub), "mkdir stub");
+        let log = stub.join("calls.log");
+        let _ = fs::remove_file(&log);
+        let bin = stub.join("minisign");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+            log.display()
+        );
+        ok(fs::write(&bin, body), "write minisign stub");
+        let st = ok(
+            Command::new("chmod").arg("+x").arg(&bin).status(),
+            "chmod stub",
+        );
+        assert!(st.success(), "chmod +x minisign stub failed");
+        let path = format!(
+            "{}:{}",
+            stub.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut c = Command::new("bash");
+        c.arg(script()).arg(self.rel()).args(args).env("PATH", path);
+        let o = ok(c.output(), "run bash");
+        (o, fs::read_to_string(&log).unwrap_or_default())
+    }
 }
 
 impl Drop for Fixture {
@@ -459,10 +489,17 @@ fn committed_release_key_is_real_and_its_id_is_the_documented_one() {
         read("xtask/src/dist.rs").contains(&format!("key id {id}")),
         "xtask dist's off-box verify step must name the release key id {id}"
     );
-    // verify-release.sh refuses any other key id (delta a6 F3, P6-X14).
+    // verify-release.sh names the release key by its id (delta a6 F3,
+    // P6-X14) and pins the whole key (fix-check a6 F1, P6-X14d): the id
+    // alone is a label any key can carry.
+    let script_text = read("tools/verify-release.sh");
     assert!(
-        read("tools/verify-release.sh").contains(&format!("\nRELEASE_KEY_ID={id}\n")),
-        "tools/verify-release.sh must pin RELEASE_KEY_ID={id}"
+        script_text.contains(&format!("\nRELEASE_KEY_ID={id}\n")),
+        "tools/verify-release.sh must name RELEASE_KEY_ID={id}"
+    );
+    assert!(
+        script_text.contains(&format!("\nRELEASE_KEY={key_line}\n")),
+        "tools/verify-release.sh must pin the whole release key RELEASE_KEY={key_line}"
     );
     // verify-release.sh, with no key passed, falls back to the committed key
     // and prints its id exactly as the docs write it (minisign's upper hex).
@@ -474,4 +511,259 @@ fn committed_release_key_is_real_and_its_id_is_the_documented_one() {
         "verify-release.sh must print the committed key id {id}\n{}",
         show(&o)
     );
+}
+
+// Fix-check a6 (P6-X14d): the whole release key is pinned, not its id.
+
+fn repo_root() -> PathBuf {
+    match Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        Some(root) => root.to_path_buf(),
+        None => panic!("test fixture setup failed: xtask has no parent dir"),
+    }
+}
+
+/// The committed release key line (line 2 of `packaging/minisign.pub`).
+fn release_key_line() -> String {
+    let text = ok(
+        fs::read_to_string(repo_root().join("packaging/minisign.pub")),
+        "read packaging/minisign.pub",
+    );
+    match text.lines().nth(1) {
+        Some(l) => l.to_string(),
+        None => panic!("test fixture setup failed: packaging/minisign.pub has no key line"),
+    }
+}
+
+/// Standard base64 with `=` padding, as minisign writes it.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                let six = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or(0);
+                s.push(char::from(ABC[six]));
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
+/// Rewrites bytes 2..10 (the key id) of the base64 blob on line 2 of a
+/// minisign public key or signature file. Neither of minisign's signatures
+/// covers these bytes: it only checks that the key and the signature carry
+/// the same id.
+fn set_key_id(p: &Path, id: &[u8]) {
+    let text = ok(fs::read_to_string(p), "read minisign file");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    assert!(lines.len() >= 2, "minisign file too short: {}", p.display());
+    let Some(mut blob) = base64_decode(&lines[1]) else {
+        panic!(
+            "test fixture setup failed: line 2 of {} is not base64",
+            p.display()
+        );
+    };
+    assert!(blob.len() > 10, "minisign blob too short: {}", p.display());
+    blob[2..10].copy_from_slice(id);
+    lines[1] = base64_encode(&blob);
+    ok(fs::write(p, lines.join("\n") + "\n"), "write minisign file");
+}
+
+/// Fix-check a6 F1 (Fable F1 + GPT F1): the key id is a free label. A key
+/// that carries the release key id with other key bytes is not the release
+/// key: exit 1 before any signature is checked; with `--allow-other-key` it
+/// verifies, and the last line says it is NOT the release key.
+/// (a) The reviewers' repro: a hand-made key file (the release key's first
+/// 10 bytes, then 32 other bytes) and a stub minisign that accepts anything.
+/// (b) A throw-away key whose id bytes, in the key and in every signature,
+/// are rewritten to the release id: the real minisign verifies it.
+#[test]
+fn a_forged_key_with_the_release_key_id_is_refused() {
+    let Some(release) = base64_decode(&release_key_line()) else {
+        panic!("test fixture setup failed: the release key line is not base64");
+    };
+    let release_id = &release[2..10];
+
+    // (a)
+    let f = Fixture::new("forged-stub");
+    f.write("a.bin", b"a");
+    f.sums("SHA256SUMS", &["a.bin"]);
+    for n in ["a.bin.minisig", "SHA256SUMS.minisig"] {
+        f.write(n, b"stub signature\n");
+    }
+    let mut blob = release[..10].to_vec();
+    blob.extend(0u8..32);
+    let forged = f.base.join("keys").join("forged.pub");
+    ok(
+        fs::write(
+            &forged,
+            format!(
+                "untrusted comment: minisign public key ED7C043C2A7A9F70\n{}\n",
+                base64_encode(&blob)
+            ),
+        ),
+        "write forged key",
+    );
+    let (o, calls) = f.run_stubbed(&[&path_str(&forged)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains(
+            "key id ED7C043C2A7A9F70 is the release key id, but this key is NOT the Raptor Lite \
+             release key"
+        ),
+        "{}",
+        show(&o)
+    );
+    assert!(calls.is_empty(), "minisign ran for a refused key: {calls}");
+
+    // (b)
+    let f = Fixture::new("forged-real");
+    let a = signed_release(&f, "SHA256SUMS-linux", "a");
+    set_key_id(&a, release_id);
+    for n in [
+        "raptor-lite-linux-x86_64.tar.gz",
+        "raptor-lite-x86_64.AppImage",
+        "SHA256SUMS-linux",
+    ] {
+        set_key_id(&f.rel().join(format!("{n}.minisig")), release_id);
+    }
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o)
+            .contains("is the release key id, but this key is NOT the Raptor Lite release key"),
+        "{}",
+        show(&o)
+    );
+    assert!(!stdout(&o).contains("signature ok"), "{}", show(&o));
+    // The forged signatures are valid for the forged key (the real
+    // minisign passes them), so only the whole-key pin tells it apart.
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+    assert!(stdout(&o).contains("WARNING: key id"), "{}", show(&o));
+    assert_eq!(
+        stdout(&o).lines().last(),
+        Some(
+            "verify-release: all signatures ok — key id ED7C043C2A7A9F70, NOT the release key \
+             (--allow-other-key)"
+        ),
+        "{}",
+        show(&o)
+    );
+}
+
+/// Fix-check a6 F1: the release key verifies by the pinned key string
+/// (`minisign -P`), never through a key file's layout. With no key passed
+/// (the committed `packaging/minisign.pub`) and with a copy of it passed,
+/// every minisign call gets `-P <release key>`, and the run ends "the
+/// Raptor Lite release key". minisign is a stub (no release signature
+/// exists outside the key's box).
+#[test]
+fn the_release_key_verifies_by_the_pinned_key_string() {
+    let key_line = release_key_line();
+    let f = Fixture::new("relpath");
+    f.write("a.bin", b"a");
+    f.sums("SHA256SUMS-linux", &["a.bin"]);
+    for n in ["a.bin.minisig", "SHA256SUMS-linux.minisig"] {
+        f.write(n, b"stub signature\n");
+    }
+    let copy = f.base.join("keys").join("minisign.pub");
+    ok(
+        fs::copy(repo_root().join("packaging/minisign.pub"), &copy),
+        "copy the release public key",
+    );
+    let copy = path_str(&copy);
+    for args in [&[][..], &[copy.as_str()][..]] {
+        let (o, calls) = f.run_stubbed(args);
+        assert_eq!(code(&o), 0, "{args:?}: {}", show(&o));
+        assert_eq!(
+            stdout(&o).lines().last(),
+            Some(
+                "verify-release: all signatures ok — key id ED7C043C2A7A9F70, the Raptor Lite \
+                 release key"
+            ),
+            "{args:?}: {}",
+            show(&o)
+        );
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 2, "{args:?}: {calls:?}");
+        for c in &calls {
+            assert!(
+                c.starts_with(&format!("-V -P {key_line} -x ")),
+                "{args:?}: {c}"
+            );
+        }
+    }
+}
+
+/// Fix-check a6, GPT F9: the key check runs on the signed path only. An
+/// unsigned folder with a test key passed still exits 3, or 0 with
+/// `--allow-unsigned`; one signature puts the folder back on the signed
+/// path, where the test key is refused even with `--allow-unsigned`.
+#[test]
+fn an_unsigned_folder_keeps_its_exit_codes_with_another_key() {
+    let f = Fixture::new("unsigned-key");
+    let a = f.keygen("a");
+    unsigned_release(&f);
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 3, "{}", show(&o));
+    let o = f.run(&[&path_str(&a), "--allow-unsigned"]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+    f.sign("a", &["raptor-lite-setup.exe"]);
+    let o = f.run(&[&path_str(&a), "--allow-unsigned"]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains("is NOT the Raptor Lite release key"),
+        "{}",
+        show(&o)
+    );
+}
+
+/// Fix-check a6 F1 (Fable): a key inside the download folder is never used,
+/// also when the checksum list names it (so the unlisted-file rule does not
+/// catch it), when it sits in a sub-folder, or when its path reaches the
+/// folder through `..`: exit 2 before any signature is checked, even with
+/// `--allow-other-key`.
+#[test]
+fn a_key_inside_the_download_folder_is_never_used() {
+    let f = Fixture::new("key-in-dir");
+    let a = f.keygen("a");
+    let key_bytes = ok(fs::read(&a), "read test key");
+    f.write("raptor-lite-x86_64.AppImage", b"appimage bytes");
+    f.write("minisign.pub", &key_bytes);
+    f.write("keys/minisign.pub", &key_bytes);
+    let listed = ["raptor-lite-x86_64.AppImage", "minisign.pub"];
+    f.sums("SHA256SUMS-linux", &listed);
+    f.sign("a", &listed);
+    f.sign("a", &["SHA256SUMS-linux"]);
+    // The same key from outside the folder verifies (a test key: the flag).
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+    let dotdot = f
+        .base
+        .join("keys")
+        .join("..")
+        .join("rel")
+        .join("minisign.pub");
+    for inside in [
+        f.rel().join("minisign.pub"),
+        f.rel().join("keys").join("minisign.pub"),
+        dotdot,
+    ] {
+        let o = f.run(&[&path_str(&inside), "--allow-other-key"]);
+        assert_eq!(code(&o), 2, "{}: {}", inside.display(), show(&o));
+        assert!(
+            stderr(&o).contains("is inside the download folder"),
+            "{}: {}",
+            inside.display(),
+            show(&o)
+        );
+        assert!(!stdout(&o).contains("signature ok"), "{}", show(&o));
+    }
 }
