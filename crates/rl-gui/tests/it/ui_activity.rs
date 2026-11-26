@@ -745,7 +745,7 @@ fn activity_paging_450_rows_no_dupe() {
     let (app, vm) = app_on_activity();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
     // Timestamps about a day back on the wall clock: the subtitles read a
-    // day and a local time, "Yesterday - 3:42 pm" or "Nov 24 - 3:42 pm"
+    // day and a local time, "Yesterday - 3:42 PM" or "Nov 24 - 3:42 PM"
     // (P6-X37: no relative "… ago" times on the rows).
     let base = rl_gui::vm::home::unix_now() - 100_000;
     // Page 1 (200 rows): ts 450…254 (197) + THREE rows sharing ts 251.
@@ -797,7 +797,7 @@ fn activity_paging_450_rows_no_dupe() {
         let (day, clock) = line.split_once(" - ").expect("a day - time line");
         assert!(!day.is_empty() && !day.contains("ago"), "row {i}: {line}");
         assert!(
-            clock.ends_with(" am") || clock.ends_with(" pm"),
+            clock.ends_with(" AM") || clock.ends_with(" PM"),
             "row {i}: a 12-hour local time: {line}"
         );
     }

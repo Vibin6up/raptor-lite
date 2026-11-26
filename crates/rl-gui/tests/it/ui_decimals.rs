@@ -258,7 +258,7 @@ fn the_chip_changes_home_and_activity_at_once() {
     );
     assert_eq!(
         example(&app),
-        "Amounts round down: 1,234.56789012 RTM shows as 1,234.56 RTM."
+        "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.56 RTM."
     );
 
     pick(&app, 4);
@@ -268,7 +268,7 @@ fn the_chip_changes_home_and_activity_at_once() {
     );
     assert_eq!(
         example(&app),
-        "Amounts round down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
+        "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
     );
     assert_eq!(
         GuiConfig::load(&dir).expect("reload").rtm_decimals,
@@ -326,7 +326,7 @@ fn the_chip_changes_home_and_activity_at_once() {
     pick(&app, 0);
     assert_eq!(
         example(&app),
-        "Amounts round down: 1,234.56789012 RTM shows as 1,234 RTM."
+        "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234 RTM."
     );
     rail(&app, "Home", Screen::Home);
     assert_eq!(

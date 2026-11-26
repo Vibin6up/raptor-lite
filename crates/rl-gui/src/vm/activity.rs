@@ -908,7 +908,7 @@ impl ActivityVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title,
-                    // P6-X37 item 7: "Today - 3:42 pm" (an unconfirmed
+                    // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(s.timestamp, now),
                     countdown,

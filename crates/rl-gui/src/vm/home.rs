@@ -289,7 +289,7 @@ impl HomeVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title: format::row_title(t, None),
-                    // P6-X37 item 7: "Today - 3:42 pm" (an unconfirmed
+                    // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(t.timestamp, now),
                     // P6-X37: the browsed amount, at the decimals in force.

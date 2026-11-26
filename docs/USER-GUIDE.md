@@ -497,9 +497,9 @@ Home lists the newest transactions under **Recent activity** (**See all** opens 
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
 
-Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 pm",
-"Yesterday - 3:42 pm", "Nov 10 - 3:42 pm" for an earlier day this year, and
-"Nov 10, 2025 - 3:42 pm" for an earlier year. With 24-hour time the shape stays the same:
+Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 PM",
+"Yesterday - 3:42 PM", "Nov 10 - 3:42 PM" for an earlier day this year, and
+"Nov 10, 2025 - 3:42 PM" for an earlier year. With 24-hour time the shape stays the same:
 "Today - 15:42". Today and Yesterday are calendar days in the time zone **Settings** uses
 (see [Settings](#settings)), and the rows turn over at local midnight. An unconfirmed payment
 shows the time the wallet first saw it. A transaction's detail keeps the full date and time.
@@ -730,7 +730,7 @@ example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offs
 
 **Decimal places** sets how many decimals RTM amounts show while you browse: from 0 (whole
 RTM) to 8 (the exact amount), 2 by default. A pick applies at once and is saved in `gui.toml`
-as `rtm_decimals`. Amounts round down, never up, so the app never shows more than is there:
+as `rtm_decimals`. Amounts are always rounded down, never up, so the app never shows more than is there:
 at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is cut the same
 way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
 "< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It

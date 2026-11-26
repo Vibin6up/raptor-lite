@@ -267,7 +267,7 @@ pub fn browse_net(net_sats: i64) -> String {
 /// 1,234.56789012 RTM.
 pub const DECIMALS_EXAMPLE_SATS: u64 = 123_456_789_012;
 
-/// The live example under the Decimal places chips: `"Amounts round down:
+/// The live example under the Decimal places chips: `"Amounts always rounded down:
 /// 1,234.56789012 RTM shows as 1,234.56 RTM."`; at 8 the amount in full.
 #[must_use]
 pub fn decimals_example(places: u8) -> String {
@@ -276,7 +276,7 @@ pub fn decimals_example(places: u8) -> String {
         format!("Amounts show in full: {exact}.")
     } else {
         format!(
-            "Amounts round down: {exact} shows as {}.",
+            "Amounts always rounded down: {exact} shows as {}.",
             browse_amount_with(DECIMALS_EXAMPLE_SATS, places)
         )
     }
@@ -588,8 +588,8 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
 /// A history row's time on Home's Recent activity and in Activity (P6-X37
 /// item 7, Michael 11-26: clear local times instead of "34 min ago"): the
 /// local day, `" - "`, then the clock in the hour format —
-/// `"Today - 3:42 pm"`, `"Yesterday - 3:42 pm"`, `"Nov 10 - 3:42 pm"` (this
-/// year), `"Nov 10, 2025 - 3:42 pm"` (an earlier year, so the year is never
+/// `"Today - 3:42 PM"`, `"Yesterday - 3:42 PM"`, `"Nov 10 - 3:42 PM"` (this
+/// year), `"Nov 10, 2025 - 3:42 PM"` (an earlier year, so the year is never
 /// ambiguous); with 24-hour times `"Today - 15:42"`. "Today" and
 /// "Yesterday" are `now`'s local calendar day in `zone` and the one before
 /// (a day ahead of today, from a clock ahead of ours, shows its date).
@@ -608,7 +608,7 @@ pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) ->
     let clock = if hour24 {
         format!("{h:02}:{min:02}")
     } else {
-        let half = if h < 12 { "am" } else { "pm" };
+        let half = if h < 12 { "AM" } else { "PM" };
         format!("{}:{min:02} {half}", (h + 11) % 12 + 1)
     };
     let date = if day == today {
@@ -879,7 +879,7 @@ impl TimeSettings {
     }
 
     /// A history row's time in this zone and hour format ([`row_time_with`],
-    /// P6-X37 item 7): `"Today - 3:42 pm"`.
+    /// P6-X37 item 7): `"Today - 3:42 PM"`.
     #[must_use]
     pub fn row_time(&self, timestamp: i64, now: i64) -> String {
         row_time_with(timestamp, now, &self.zone, self.hour24)
@@ -2265,15 +2265,15 @@ mod x37_tests {
     fn the_settings_example_follows_the_pick() {
         assert_eq!(
             decimals_example(2),
-            "Amounts round down: 1,234.56789012 RTM shows as 1,234.56 RTM."
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.56 RTM."
         );
         assert_eq!(
             decimals_example(0),
-            "Amounts round down: 1,234.56789012 RTM shows as 1,234 RTM."
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234 RTM."
         );
         assert_eq!(
             decimals_example(4),
-            "Amounts round down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
         );
         assert_eq!(
             decimals_example(8),
@@ -2289,29 +2289,29 @@ mod x37_tests {
     const NOV26: i64 = 1_795_651_200;
 
     /// Today / Yesterday flip at local midnight; older days show the date;
-    /// 12-hour times are lower-case am/pm (Michael's strings), and 24-hour
-    /// times keep the shape.
+    /// 12-hour times are upper-case AM/PM, as in the tx detail (Michael
+    /// 11-26), and 24-hour times keep the shape.
     #[test]
     fn row_time_rolls_over_at_local_midnight() {
         let utc = TimeZone::UTC;
         let t = |ts, now, h24| row_time_with(ts, now, &utc, h24);
         let late = NOV26 - 1; // Nov 25, 23:59:59
-        assert_eq!(t(late, late, false), "Today - 11:59 pm");
-        assert_eq!(t(late, NOV26, false), "Yesterday - 11:59 pm");
+        assert_eq!(t(late, late, false), "Today - 11:59 PM");
+        assert_eq!(t(late, NOV26, false), "Yesterday - 11:59 PM");
         assert_eq!(t(late, NOV26, true), "Yesterday - 23:59");
-        assert_eq!(t(NOV26, NOV26 + 30, false), "Today - 12:00 am");
+        assert_eq!(t(NOV26, NOV26 + 30, false), "Today - 12:00 AM");
         assert_eq!(t(NOV26, NOV26 + 30, true), "Today - 00:00");
-        assert_eq!(t(NOV26 + 43_500, NOV26 + 50_000, false), "Today - 12:05 pm");
+        assert_eq!(t(NOV26 + 43_500, NOV26 + 50_000, false), "Today - 12:05 PM");
         assert_eq!(t(NOV26 + 33_900, NOV26 + 50_000, true), "Today - 09:25");
         // Two days back: the date (this year).
         let nov24 = NOV26 - 2 * 86_400 + 15 * 3600 + 42 * 60;
-        assert_eq!(t(nov24, NOV26, false), "Nov 24 - 3:42 pm");
+        assert_eq!(t(nov24, NOV26, false), "Nov 24 - 3:42 PM");
         assert_eq!(t(nov24, NOV26, true), "Nov 24 - 15:42");
         // Yesterday becomes a date at the next midnight.
-        assert_eq!(t(late, NOV26 + 86_400, false), "Nov 25 - 11:59 pm");
+        assert_eq!(t(late, NOV26 + 86_400, false), "Nov 25 - 11:59 PM");
         // No time; and a clock ahead of ours (tomorrow) shows its date.
         assert_eq!(t(0, NOV26, false), "—");
-        assert_eq!(t(NOV26 + 86_400 + 60, NOV26, false), "Nov 27 - 12:01 am");
+        assert_eq!(t(NOV26 + 86_400 + 60, NOV26, false), "Nov 27 - 12:01 AM");
     }
 
     /// The year shows only for an earlier year, so it is never ambiguous;
@@ -2324,11 +2324,11 @@ mod x37_tests {
         let dec30 = jan1 - 2 * 86_400 + 56_520; // Dec 30, 2026, 15:42 UTC
         assert_eq!(
             row_time_with(jan1 - 600, now, &utc, false),
-            "Yesterday - 11:50 pm"
+            "Yesterday - 11:50 PM"
         );
         assert_eq!(
             row_time_with(dec30, now, &utc, false),
-            "Dec 30, 2026 - 3:42 pm"
+            "Dec 30, 2026 - 3:42 PM"
         );
         assert_eq!(
             row_time_with(dec30, now, &utc, true),
@@ -2336,11 +2336,11 @@ mod x37_tests {
         );
         // From Nov 26, 2026: Nov 10 this year, and Nov 10 last year.
         let nov10 = 1_794_268_800 + 56_520; // Nov 10, 2026, 15:42 UTC
-        assert_eq!(row_time_with(nov10, NOV26, &utc, false), "Nov 10 - 3:42 pm");
+        assert_eq!(row_time_with(nov10, NOV26, &utc, false), "Nov 10 - 3:42 PM");
         let nov10_2025 = nov10 - 365 * 86_400;
         assert_eq!(
             row_time_with(nov10_2025, NOV26, &utc, false),
-            "Nov 10, 2025 - 3:42 pm"
+            "Nov 10, 2025 - 3:42 PM"
         );
     }
 
@@ -2351,16 +2351,16 @@ mod x37_tests {
         let ny = zone("America/New_York");
         let noon = 1_793_552_400; // Nov 1, 2026, 12:00 EST (17:00 UTC)
         let t = |ts, h24| row_time_with(ts, noon, &ny, h24);
-        assert_eq!(t(1_793_509_200, false), "Today - 1:00 am"); // 05:00 UTC, EDT
-        assert_eq!(t(1_793_512_800, false), "Today - 1:00 am"); // 06:00 UTC, EST
-        assert_eq!(t(1_793_516_400, false), "Today - 2:00 am"); // 07:00 UTC, EST
+        assert_eq!(t(1_793_509_200, false), "Today - 1:00 AM"); // 05:00 UTC, EDT
+        assert_eq!(t(1_793_512_800, false), "Today - 1:00 AM"); // 06:00 UTC, EST
+        assert_eq!(t(1_793_516_400, false), "Today - 2:00 AM"); // 07:00 UTC, EST
         assert_eq!(t(1_793_516_400, true), "Today - 02:00");
         // Oct 31, 23:30 EDT (Nov 1, 03:30 UTC): yesterday in New York,
         // though it is Nov 1 in UTC.
-        assert_eq!(t(1_793_503_800, false), "Yesterday - 11:30 pm");
+        assert_eq!(t(1_793_503_800, false), "Yesterday - 11:30 PM");
         assert_eq!(
             row_time_with(1_793_503_800, noon, &TimeZone::UTC, false),
-            "Today - 3:30 am"
+            "Today - 3:30 AM"
         );
     }
 
@@ -2371,12 +2371,12 @@ mod x37_tests {
         let ts = 1_794_346_200; // Nov 10, 2026, 21:30 UTC
         let (tokyo, ny) = (zone("Asia/Tokyo"), zone("America/New_York"));
         let early = 1_794_366_000; // Nov 11, 03:00 UTC: Tokyo noon, NY 22:00 on the 10th
-        assert_eq!(row_time_with(ts, early, &tokyo, false), "Today - 6:30 am");
-        assert_eq!(row_time_with(ts, early, &ny, false), "Today - 4:30 pm");
+        assert_eq!(row_time_with(ts, early, &tokyo, false), "Today - 6:30 AM");
+        assert_eq!(row_time_with(ts, early, &ny, false), "Today - 4:30 PM");
         let later = early + 17 * 3600; // Nov 11, 20:00 UTC: Tokyo the 12th, NY the 11th
         assert_eq!(
             row_time_with(ts, later, &tokyo, false),
-            "Yesterday - 6:30 am"
+            "Yesterday - 6:30 AM"
         );
         assert_eq!(row_time_with(ts, later, &ny, true), "Yesterday - 16:30");
         // The settings' own form reads the same function.
@@ -2384,6 +2384,6 @@ mod x37_tests {
             hour24: false,
             zone: tokyo,
         };
-        assert_eq!(s.row_time(ts, early), "Today - 6:30 am");
+        assert_eq!(s.row_time(ts, early), "Today - 6:30 AM");
     }
 }

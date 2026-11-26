@@ -3363,7 +3363,7 @@ impl AppVm {
         // five times a second — `tick_times` fires once per minute. Before
         // the auto-lock guard on purpose: the times refresh even with
         // auto-lock disabled.
-        // P6-X37 item 7: the rows read "Today - 3:42 pm", so the minute
+        // P6-X37 item 7: the rows read "Today - 3:42 PM", so the minute
         // check also rolls "Today" into "Yesterday" at local midnight — on
         // Home and, while it is shown, on Activity (its one model is
         // mutated in place; a hidden Activity is rewritten when entered).
