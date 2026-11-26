@@ -76,7 +76,7 @@ const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
   1  usage error (bad arguments, missing input, a new password the rule refuses)
-  2  vault / wrong password / two-step unlock (2FA) code (at restore-backup,
+  2  vault / wrong password / Two-Factor Authentication (2FA) code (at restore-backup,
      a wrong password and a backup damaged in its header look the same)
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
@@ -163,7 +163,7 @@ pub enum Cmd {
     /// Import a WIF key file (first non-comment line) into the wallet.
     Import(ImportArgs),
     /// Back up the wallet to a new encrypted backup file (asks the
-    /// password, and the code when two-step unlock is on; never
+    /// password, and the code when Two-Factor Authentication (2FA) is on; never
     /// overwrites a file).
     Backup(BackupArgs),
     /// Restore a backup file made by `backup` (or the app) as a new wallet.
@@ -362,8 +362,8 @@ pub struct BackupArgs {
     /// Vault password (or `$RL_VAULT_PASSWORD`).
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -413,8 +413,8 @@ pub struct AddressArgs {
     /// imported-key wallets; a wrong password exits 2).
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -530,8 +530,8 @@ pub struct ReceiveArgs {
     /// imported-key wallets; a wrong password exits 2).
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -578,8 +578,8 @@ pub struct SendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -652,8 +652,8 @@ pub struct AssetSendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -706,8 +706,8 @@ pub struct SweepArgs {
     /// draft and confirming both need the unlocked keys.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -754,8 +754,8 @@ pub struct ConsolidateArgs {
     /// the signing both need the unlocked keys.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -846,8 +846,8 @@ pub struct FutureSendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// Two-step unlock (2FA) code from your authenticator app, for a
-    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// Two-Factor Authentication (2FA) code from your authenticator app, for a
+    /// wallet with 2FA on (else `$RL_2FA_CODE`, else asked
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
@@ -2365,8 +2365,9 @@ const LOCKED_RECEIVE_NOTE: &str = "this address is not checked against the walle
      (pass --password-file to check it)";
 
 /// P6-V18: the refusal when two-step unlock is on and no code came in.
-const CODE_NEEDED: &str = "this wallet has two-step unlock (2FA) on: pass the code from your \
-     authenticator app with --code or $RL_2FA_CODE, or run the command in a terminal to be asked";
+const CODE_NEEDED: &str = "this wallet has Two-Factor Authentication (2FA) on: pass the code \
+     from your authenticator app with --code or $RL_2FA_CODE, or run the command in a \
+     terminal to be asked";
 
 /// P6-V18 (findings 011 + 066, the CLI part): unlock for a command that
 /// spends or derives. Core's `LockStatus` hint says whether two-step
@@ -2434,12 +2435,12 @@ fn second_factor_code(flag: Option<&str>) -> Result<SecretString, String> {
     if !std::io::stdin().is_terminal() {
         return Err(CODE_NEEDED.into());
     }
-    eprint!("two-step unlock code: ");
+    eprint!("2FA code: ");
     let _ = std::io::stderr().flush();
     let mut line = Zeroizing::new(String::new());
     match std::io::stdin().read_line(&mut line) {
         Ok(n) if n > 0 && !line.trim().is_empty() => Ok(Zeroizing::new(line.trim().to_string())),
-        _ => Err("no two-step unlock (2FA) code entered".into()),
+        _ => Err("no 2FA code entered".into()),
     }
 }
 

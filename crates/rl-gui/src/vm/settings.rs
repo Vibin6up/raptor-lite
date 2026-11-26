@@ -124,14 +124,11 @@ pub fn auto_lock_range_error(m: u32) -> Option<&'static str> {
     }
 }
 
-/// The read-only peers line (decision 1: count + /16 groups):
-/// `"{connected}/{limit} peers · {distinct_subnets} network groups"`.
+/// The read-only peers line (decision 1: count + /16 subnets), the same
+/// words as Home's pill (P6-X38): `"{connected}/{limit} Peers - {n} Subnets"`.
 #[must_use]
 pub fn peers_line(p: PeerSummary) -> String {
-    format!(
-        "{}/{} peers · {} network groups",
-        p.connected, p.limit, p.distinct_subnets
-    )
+    crate::vm::format::peers_text(p)
 }
 
 /// A failed settings save (the error path the screen surfaces).
@@ -1028,7 +1025,16 @@ mod tests {
                 limit: 8,
                 distinct_subnets: 2,
             }),
-            "3/8 peers · 2 network groups"
+            "3/8 Peers - 2 Subnets"
+        );
+        // P6-X38: "Peers" stays plural, one subnet is singular.
+        assert_eq!(
+            peers_line(PeerSummary {
+                connected: 1,
+                limit: 8,
+                distinct_subnets: 1,
+            }),
+            "1/8 Peers - 1 Subnet"
         );
     }
 
@@ -1305,7 +1311,7 @@ mod tests {
         });
         assert_eq!(
             peers_line(vm.peers().expect("peers")),
-            "5/8 peers · 4 network groups"
+            "5/8 Peers - 4 Subnets"
         );
     }
 
