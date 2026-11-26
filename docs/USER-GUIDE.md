@@ -430,7 +430,7 @@ Lite asks one more peer, in a part of the network none of its other peers are in
 rejects it too, the send fails as above. If no such peer can be reached, the payment shows as
 Unconfirmed with the reject reason, and with "Sent to one peer only" when only one peer took it.
 If that peer takes it but gives no answer within the 30 s, the payment shows as Unconfirmed with
-the first peer's reason, without "Sent to one peer only" (two peers took it); it may still go
+the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still go
 through, so check Activity before sending again.
 
 If every peer that refused the send gave its low fee as the reason, the app says so ("Two
@@ -701,9 +701,9 @@ The **Settings** screen leads to three pages, **Network and peers**, **Security*
 section.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
-**Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. The app starts
-with **Light** and **Blue** until you pick something else: on a new install, and also after an
-upgrade if `gui.toml` holds no `scheme` yet.
+**Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
+starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
+`scheme` yet, the scheme is **Blue**.
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.

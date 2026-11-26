@@ -36,7 +36,7 @@ needed — the wallet keeps working if the Electrum servers disappear.
   takes rejects from two peers in different parts of the network, and when the peers that
   rejected it share one part, one more peer from another part is asked. A refused send is taken
   back out of the wallet, so you can send again; an unconfirmed one keeps its coins reserved
-  until it confirms (up to 48 h).
+  until it confirms, or until it is dropped after 48 h without a sign of it on the network.
 - The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
   password opens; with **Ask again before sending** off (Settings → Security) there is no window.
 - Two-step unlock (2FA): a code from an authenticator app at every unlock and for the
