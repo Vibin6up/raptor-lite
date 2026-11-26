@@ -78,9 +78,11 @@ fn map_status(s: LedgerStatus) -> TxStatus {
 }
 
 /// The PLAN §6.4 → frozen `Balances` mapping (card P3-B4-1): Available →
-/// `confirmed_sats`, Pending → `unconfirmed_sats`, Locked →
-/// `future_locked_sats`. The ledger's `instant` subtotal rides inside
-/// Available — the api struct has no field for it.
+/// `confirmed_sats`, Pending → `unconfirmed_sats`, Locked minus its
+/// Maturing subtotal → `future_locked_sats`, Maturing → `maturing_sats`
+/// (P6-X36: Home shows maturing rewards apart from futures). The ledger's
+/// `instant` subtotal rides inside Available — the api struct has no field
+/// for it.
 /// Consumed by P3-B4-2's SPV runtime (`spv::SpvRuntime` emits
 /// `BalanceChanged` after every applied ledger event) and by the unit
 /// test below.
@@ -88,7 +90,10 @@ pub(crate) fn map_balances(b: rl_wallet::ledger::Balances) -> crate::api::Balanc
     crate::api::Balances {
         confirmed_sats: b.available,
         unconfirmed_sats: b.pending,
-        future_locked_sats: b.locked,
+        // `maturing` is a subtotal of `locked`; saturating keeps a broken
+        // invariant from wrapping into a huge number.
+        future_locked_sats: b.locked.saturating_sub(b.maturing),
+        maturing_sats: b.maturing,
     }
 }
 
@@ -1763,11 +1768,13 @@ mod tests {
             pending: 30,
             instant: 10, // rides inside available; no api field for it
             locked: 50,
+            maturing: 20, // P6-X36: the immature-reward part of locked
         };
         let m = map_balances(b);
         assert_eq!(m.confirmed_sats, 100);
         assert_eq!(m.unconfirmed_sats, 30);
-        assert_eq!(m.future_locked_sats, 50);
+        assert_eq!(m.future_locked_sats, 30, "futures only");
+        assert_eq!(m.maturing_sats, 20);
     }
 
     #[test]

@@ -508,6 +508,13 @@ Each row carries a status word:
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
 
+Under Available, Home's balance card shows three smaller amounts, left to right:
+**Locked (futures)**, coins held in a future until its block or time trigger passes;
+**Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
+they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
+payments that are not in a block yet. Each shows 0 RTM when it is empty, and in a narrow window
+the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
+
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
 lock icon beside the badge; the network produces no such locks on mainnet today, so you will
 not see the icon there. "Final" is not a word you will read — it is the wallet's internal name
@@ -623,9 +630,10 @@ coins into a few large ones, paid to one of this wallet's own addresses. Only th
 the wallet.
 
 - **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
-  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future, not
-  yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
-  and the summary counts them.
+  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future,
+  mining and smartnode rewards younger than 101 blocks (Home's **Maturing** amount), coins still
+  unconfirmed, and coins worth less than the fee to move them are left as they are, and the
+  summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
   wallet's used or labelled addresses. **Unused address** fills in the address the Receive
   screen shows, and the same one again on a second press until it is paid. If the wallet file
@@ -1109,7 +1117,7 @@ Commands:
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
 | `sync` | Run until the wallet is synced, printing progress. `--timeout`, `--follow`, `--follow-secs`, `--electrum`, `--electrum-server`. |
-| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked). |
+| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked / maturing rewards). |
 | `assets` | List per-asset holdings (id, name, decimals, amount, unique ranges). |
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |

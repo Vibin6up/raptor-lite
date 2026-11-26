@@ -170,7 +170,8 @@ fn fund(ledger: &mut Ledger) -> RawTx {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
     a
@@ -220,7 +221,8 @@ fn foreign_pending_coin_is_not_selectable() {
             available: 0,
             pending: 5000,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -246,7 +248,8 @@ fn unverified_coin_counts_nowhere() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -274,7 +277,8 @@ fn unverified_forged_own_change_counts_nowhere() {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
     assert_eq!(
@@ -301,7 +305,8 @@ fn own_change_pending_is_selectable() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         },
         "own change stays in available"
     );
