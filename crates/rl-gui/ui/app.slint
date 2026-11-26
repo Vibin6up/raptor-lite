@@ -284,10 +284,17 @@ export component App inherits Window {
     }
     // P6-X44: the "run again" notice closed: its OK button went with it, so the
     // focus is asked again (else Escape and Tab had nowhere to start from).
+    // C2: a lock hides the notice (it waits for the unlock); on the lock screen
+    // (route 0, which focus-current skips) the focus goes to its password field,
+    // never staying on the hidden OK button.
     property<bool> tools-notice-seen: run-notice.shown;
     changed tools-notice-seen => {
         if (!root.tools-notice-seen) {
-            root.focus-current();
+            if (Router.route == 0) {
+                lock-screen.focus-field();
+            } else {
+                root.focus-current();
+            }
         }
     }
     // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
@@ -446,8 +453,8 @@ export component App inherits Window {
     }
 
     // P6-X44: the "run again" notice after a one-round run of a plan that had
-    // more rounds — over every route, below the title bar. Its OK button takes
-    // the focus while it shows.
+    // more rounds — over every route but the lock screen (C2: it waits for the
+    // unlock), below the title bar. Its OK button takes the focus while it shows.
     run-notice := ToolsRunNotice {
         y: root.chrome-h;
         width: parent.width;

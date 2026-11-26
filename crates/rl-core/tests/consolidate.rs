@@ -152,6 +152,52 @@ impl Broadcaster for Recorded {
     }
 }
 
+/// P6-X44: a [`Held`] whose `nth` broadcast (from 1) every peer refuses
+/// (`BroadcastRejected`); the others go through the `Held`.
+struct RefuseNth {
+    held: Arc<Held>,
+    nth: usize,
+    calls: std::sync::Mutex<usize>,
+    /// The refused transaction.
+    refused: std::sync::Mutex<Option<RawTx>>,
+}
+
+impl RefuseNth {
+    /// Wire a refuser of the `nth` broadcast around `held`, wrapped in the
+    /// production recorder, as the running Core's broadcaster.
+    fn wire(held: &Arc<Held>, nth: usize) -> Arc<RefuseNth> {
+        let r = Arc::new(RefuseNth {
+            held: held.clone(),
+            nth,
+            calls: std::sync::Mutex::default(),
+            refused: std::sync::Mutex::default(),
+        });
+        let recorder = rl_core::RecordingBroadcaster::new(r.clone());
+        rl_core::set_broadcaster(Arc::new(recorder)).unwrap();
+        r
+    }
+}
+
+impl Broadcaster for RefuseNth {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let n = {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                *calls
+            };
+            if n == self.nth {
+                *self.refused.lock().unwrap() = Some(tx.clone());
+                return Err(CoreError::BroadcastRejected("bad-txns-test".into()));
+            }
+            self.held.broadcast(tx).await
+        })
+    }
+}
+
 /// Poll `done` every 20 ms, for up to 30 s.
 async fn wait_for(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -799,7 +845,12 @@ async fn coins_a_send_could_not_spend_or_over_the_threshold_stay_out() {
     let plan = fx.plan(THRESHOLD, None).await;
     assert_eq!(plan.coins, 3);
     assert_eq!(plan.total_in_sats, 6 * RTM);
-    assert_eq!(plan.skipped_unconfirmed, 1, "the instant-locked coin");
+    // P6-X44 C3: the pending coin on a receive address (not selectable)
+    // counts as not confirmed yet too, beside the instant-locked one.
+    assert_eq!(
+        plan.skipped_unconfirmed, 2,
+        "the instant-locked coin and the pending one"
+    );
     fx.confirm(plan.id.unwrap()).await.unwrap();
     let used = inputs_of(&fx.core().consolidation_signed_txs().await);
     assert_eq!(used, eligible.iter().copied().collect::<HashSet<_>>());
@@ -1269,6 +1320,10 @@ async fn a_two_round_plan_sends_exactly_round_one_and_ends() {
     let early = fx.plan(THRESHOLD, None).await;
     assert_eq!((early.id, early.coins), (None, 0));
     assert!(early.rounds.is_empty());
+    // C3: the summary counts round 1's three new outputs as not confirmed
+    // yet (they are unspent `Pending` coins of the wallet under the
+    // threshold), so the user sees why nothing is planned.
+    assert_eq!(early.skipped_unconfirmed, 3, "round 1's outputs");
 
     // Round 1 in a block: still nothing more is sent by the ended run.
     for tx in &signed {
@@ -1283,6 +1338,7 @@ async fn a_two_round_plan_sends_exactly_round_one_and_ends() {
     // The second run: one transaction over round 1's three outputs.
     let again = fx.plan(THRESHOLD, None).await;
     assert_eq!(again.coins, 3);
+    assert_eq!(again.skipped_unconfirmed, 0, "all three are in a block");
     assert_eq!(again.rounds.len(), 1);
     assert_eq!((again.rounds[0].txs, again.rounds[0].inputs), (1, 3));
     fx.confirm(again.id.unwrap()).await.unwrap();
@@ -1301,6 +1357,56 @@ async fn a_two_round_plan_sends_exactly_round_one_and_ends() {
         .collect();
     assert_eq!(inputs_of(&second), parents);
     assert_eq!(fx.bc.sent().len(), 4);
+}
+
+/// P6-X44 (closing review): a two-round plan's run that the network partly
+/// refuses ends `Partial` after round 1, and running again early plans only
+/// the refused transaction's coins. The recorder freed them; the sent
+/// transactions' inputs stay held by their own-broadcast rows, and their
+/// two outputs are not confirmed yet, so the summary counts them (C3).
+/// The second run sends one transaction over exactly the refused coins.
+/// Red with C3's count left out of the plan (0 not confirmed yet).
+#[tokio::test]
+async fn a_partly_refused_run_then_an_early_plan_takes_only_the_refused_coins() {
+    let mut fx = Fx::hd("partial").await;
+    let refuse = RefuseNth::wire(&fx.bc, 2);
+    let a = fx.addr().await;
+    fx.fund(&a, &vec![RTM / 100; 650]);
+    fx.fund(&a, &vec![RTM / 100; 650]);
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!((plan.rounds[0].txs, plan.rounds[1].txs), (3, 1));
+    fx.bc.permits.add_permits(10);
+    fx.confirm(plan.id.unwrap()).await.unwrap();
+    let s = fx.until("the end", |s| s.progress.end.is_some()).await;
+    assert_eq!(s.progress.end, Some(ConsolidationEnd::Partial));
+    use ConsolidationTxState::{NotAccepted, Sent};
+    let states: Vec<ConsolidationTxState> = s.txs.iter().map(|t| t.state).collect();
+    assert_eq!(states, [Sent, NotAccepted, Sent]);
+    assert_eq!((s.progress.sent, s.progress.total), (2, 3));
+    let signed = fx.core().consolidation_signed_txs().await;
+    let refused = refuse.refused.lock().unwrap().clone();
+    assert_eq!(refused.as_ref(), Some(&signed[1]), "the second was refused");
+    assert_eq!(fx.bc.sent(), [signed[0].clone(), signed[2].clone()]);
+    let refused_coins = inputs_of(&signed[1..2]);
+
+    // Early, before any block: the refused transaction's coins only.
+    let early = fx.plan(THRESHOLD, None).await;
+    assert_eq!(early.coins as usize, refused_coins.len());
+    assert_eq!(
+        early.skipped_unconfirmed, 2,
+        "the two sent transactions' outputs"
+    );
+    assert_eq!(early.rounds.len(), 1);
+    assert_eq!(early.rounds[0].txs, 1);
+    fx.confirm(early.id.unwrap()).await.unwrap();
+    let s = fx
+        .until("the second end", |s| s.progress.end.is_some())
+        .await;
+    assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
+    let second = fx.core().consolidation_signed_txs().await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(inputs_of(&second), refused_coins, "exactly the refused coins");
+    assert_eq!(fx.bc.sent().len(), 3);
 }
 
 /// A coin held by an in-flight confirm (P6-V33) cannot enter a plan.

@@ -549,26 +549,20 @@ mod tests {
         }
     }
 
-    /// P6-V24a-R: V32's check runs on EVERY signed transaction, against
-    /// what the plan showed for it, and a refusal frees everything. The
-    /// reviewed fee of one transaction is moved 1 sat off what the path
-    /// builds — the first round-1 transaction, then the second: the
-    /// confirm is refused as a draft mismatch, no run exists, nothing stays
-    /// reserved, and a new plan takes every coin again. Red with the check
-    /// skipped for the second transaction (the second pass confirms), and
-    /// with the signing hold kept on a failed confirm (the first pass
-    /// leaves the slot "in progress"). P6-X44: the stored plan holds round
-    /// 1 only (two transactions), though the plan shows two rounds.
-    #[tokio::test]
-    async fn a_transaction_off_its_plan_is_refused_and_frees_the_coins() {
-        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
+    const PW: &str = "Kp4!zW9#mQ2x";
+    const COINS: usize = 601;
+    /// Of the 601 coins: two round-1 transactions, then one of round 2.
+    const THRESHOLD: u64 = 200 * 100_000_000;
+
+    /// A started regtest Core with wallet "w" unlocked, the `NoSend`
+    /// broadcaster wired, and 601 confirmed coins of 0.01 RTM on its first
+    /// address. The caller holds the test guard (P6-G07).
+    async fn wallet_of_601_coins() -> crate::api::Core {
         use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
         use rl_primitives::hash::Hash256;
         use rl_primitives::tx::TxIn;
         use rl_wallet::ledger::{Ledger, LedgerEvent};
 
-        const PW: &str = "Kp4!zW9#mQ2x";
-        const COINS: usize = 601;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -652,12 +646,27 @@ mod tests {
             })
             .unwrap();
         drop(ledger);
+        core
+    }
 
-        let threshold = 200 * 100_000_000;
+    /// P6-V24a-R: V32's check runs on EVERY signed transaction, against
+    /// what the plan showed for it, and a refusal frees everything. The
+    /// reviewed fee of one transaction is moved 1 sat off what the path
+    /// builds — the first round-1 transaction, then the second: the
+    /// confirm is refused as a draft mismatch, no run exists, nothing stays
+    /// reserved, and a new plan takes every coin again. Red with the check
+    /// skipped for the second transaction (the second pass confirms), and
+    /// with the signing hold kept on a failed confirm (the first pass
+    /// leaves the slot "in progress"). P6-X44: the stored plan holds round
+    /// 1 only (two transactions), though the plan shows two rounds.
+    #[tokio::test]
+    async fn a_transaction_off_its_plan_is_refused_and_frees_the_coins() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
+        let core = wallet_of_601_coins().await;
         // `round` is the index of the round-1 transaction that is changed.
         for round in [0usize, 1] {
             let plan = core
-                .plan_consolidation(threshold, None, Some(1))
+                .plan_consolidation(THRESHOLD, None, Some(1))
                 .await
                 .unwrap_or_else(|e| panic!("round {}: plan: {e}", round + 1));
             assert_eq!(plan.coins, n32(COINS), "round {}", round + 1);
@@ -695,6 +704,117 @@ mod tests {
             })
             .unwrap();
         }
+        core.shutdown().await;
+    }
+
+    /// No run, no signing hold, no coin held, no pending plan.
+    fn nothing_held(what: &str) {
+        crate::core::with_runtime(|rt| {
+            let slot = &rt.consolidation;
+            assert!(slot.plan.is_none(), "{what}: the plan is gone");
+            assert!(slot.run.is_none(), "{what}: no run");
+            assert!(!slot.in_progress(), "{what}: nothing signs");
+            assert!(slot.reserved().is_empty(), "{what}: no coin held");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// P6-X44 (closing review): a stored plan whose input names another
+    /// transaction of the plan (`InputSource::Output`) is never signed, and
+    /// a run in which one transaction spends another's output is never
+    /// installed. The confirm's re-check refuses such an input with "the
+    /// coins changed"; the signer refuses one on its own line; install
+    /// refuses a dependant run. Each time nothing is sent, no run exists
+    /// and no coin stays held: a new plan takes every coin again.
+    /// Red with the re-check skipping such an input (the signer refuses it
+    /// instead), with the signer skipping it (the size check refuses it
+    /// instead), and with install's check removed (the run is installed).
+    #[tokio::test]
+    async fn an_input_off_the_wallet_or_a_dependant_run_is_refused() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
+        let core = wallet_of_601_coins().await;
+        let output = InputSource::Output { round: 0, tx: 0 };
+        let mismatch = |e: CoreError, what: &str| {
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(send::DRAFT_MISMATCH) && m.contains(what)),
+                "{what}: {e:?}"
+            );
+        };
+
+        // 1. The re-check, through the confirm: the second transaction's
+        //    first input names round 1's first transaction.
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("plan: {e}"));
+        crate::core::with_runtime(|rt| {
+            let p = rt.consolidation.plan.as_mut().expect("the pending plan");
+            p.txs[1].tx.inputs[0].source = output;
+            Ok(())
+        })
+        .unwrap();
+        let e = core
+            .confirm_consolidation_unlocked(plan.id.expect("a stored plan"))
+            .await
+            .expect_err("an input that is not a wallet coin must not be signed");
+        assert!(
+            matches!(e, CoreError::Other(ref m) if m == COINS_CHANGED),
+            "the re-check: {e:?}"
+        );
+        assert!(core.consolidation_status().await.is_none(), "no run");
+        nothing_held("the re-check");
+
+        // 2. The signer: a plan that passed the re-check, then the same
+        //    input changed before its transaction is signed.
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("plan: {e}"));
+        let id = plan.id.expect("a stored plan");
+        let e = crate::core::with_runtime(|rt| {
+            let mut sig = confirm_begin(rt, id)?;
+            sig.plan.txs[1].tx.inputs[0].source = output;
+            sign_one(rt, &mut sig, 0)?;
+            let res = sign_one(rt, &mut sig, 1);
+            release_hold(rt, sig.run);
+            Ok(res)
+        })
+        .unwrap()
+        .expect_err("the signer refuses an input that is not a wallet coin");
+        mismatch(e, "an input that is not a wallet coin");
+        nothing_held("the signer");
+
+        // 3. Install: both transactions signed, then the second made to
+        //    spend the first one's output.
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("plan: {e}"));
+        let id = plan.id.expect("a stored plan");
+        let e = crate::core::with_runtime(|rt| {
+            let mut sig = confirm_begin(rt, id)?;
+            sign_one(rt, &mut sig, 0)?;
+            sign_one(rt, &mut sig, 1)?;
+            let parent = OutPoint {
+                txid: sig.signed[0].txid,
+                vout: 0,
+            };
+            sig.signed[1].inputs.push(parent);
+            Ok(install(rt, sig))
+        })
+        .unwrap()
+        .expect_err("a run in which one transaction spends another is refused");
+        mismatch(e, "a transaction spends another one of the same run");
+        assert!(core.consolidation_status().await.is_none(), "no run");
+        nothing_held("install");
+
+        // The coins are free: a new plan takes every one of them.
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("plan: {e}"));
+        assert_eq!(plan.coins, n32(COINS));
         core.shutdown().await;
     }
 

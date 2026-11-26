@@ -202,8 +202,9 @@ pub enum Cmd {
     /// addresses. Prints the plan and sends nothing; with `--yes` it signs
     /// and sends one round: the coins it can combine now. When some of the
     /// new outputs are still under `--below` it says so at the end: wait
-    /// for 1 block to confirm, then run it again. Ctrl-C stops it. Exit 0
-    /// when every transaction was sent, else 3.
+    /// for its transactions to confirm (usually 1 block), then run it
+    /// again. Ctrl-C stops it. Exit 0 when every transaction was sent,
+    /// else 3.
     Consolidate(ConsolidateArgs),
     /// Future (type-7) operations (P4-B1-2): `future send` drafts a future
     /// (spork-22 special fee, unlock rule) exactly like `send`; `future
@@ -3859,8 +3860,14 @@ const CONSOLIDATION_POLL: Duration = Duration::from_millis(250);
 /// transaction of round 1 while its plan had more rounds. The GUI's popup
 /// says the same words.
 const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation \
-     threshold. If you want to complete consolidation, you must wait for 1 block to confirm and \
-     then run the consolidation process again.";
+     threshold. If you want to complete consolidation, you must wait for these transactions to \
+     confirm (usually 1 block) and then run the consolidation process again.";
+
+/// P6-X44 (Michael 11-26, his words): the plan's note when it has more than
+/// one round. The GUI's review sheet says the same.
+const ONE_RUN_NOTE: &str = "One run will not finish consolidation: some of the new outputs will \
+     still be under the threshold. After this run, wait for its transactions to confirm (usually \
+     1 block), then run the consolidation tool again.";
 
 /// A `--below` of zero: Core's own text for a zero threshold (spec §2.4),
 /// refused before Core starts.
@@ -4146,7 +4153,7 @@ fn consolidate_flow(
 /// Follow a confirmed run to its end: one line per progress change, Stop
 /// on the first Ctrl-C, the end line, then [`consolidation_exit_code`].
 /// `more_rounds`: the plan had more than one round (P6-X44: a run that sent
-/// everything then ends with [`RUN_AGAIN_WARNING`]).
+/// anything then ends with [`RUN_AGAIN_WARNING`]).
 fn follow_run(
     calls: &dyn ConsolidationCalls,
     json: bool,
@@ -4380,19 +4387,16 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
         }
     }
     if more_rounds {
-        line_out(
-            out,
-            "One run will not finish this: some of the new outputs will still be under the \
-             amount. After this run, wait for 1 block to confirm, then run the command again.",
-        );
+        line_out(out, ONE_RUN_NOTE);
     }
 }
 
 /// The end in both modes: the counts, the last refusal, and the fee hint
 /// when a refusal looked like "fee too low" (the GUI's "Plan again at
 /// Priority"). P6-X44: [`RUN_AGAIN_WARNING`] last, when the plan had more
-/// rounds and every transaction of this run was sent (`--json`: the end
-/// object's `warning`, else `null`).
+/// rounds and this run sent at least one transaction, whatever its end
+/// (P6-X44 C4: a stopped or partly refused run leaves outputs under the
+/// threshold too) (`--json`: the end object's `warning`, else `null`).
 fn print_end(
     out: &mut dyn Write,
     s: &ConsolidationStatus,
@@ -4401,7 +4405,7 @@ fn print_end(
     json: bool,
 ) {
     let p = &s.progress;
-    let warning = (more_rounds && end == ConsolidationEnd::Completed).then_some(RUN_AGAIN_WARNING);
+    let warning = (more_rounds && p.sent > 0).then_some(RUN_AGAIN_WARNING);
     if json {
         let txs: Vec<Value> = s
             .txs
@@ -6553,8 +6557,9 @@ mod tests {
             "result:       3 coin(s), 149.99778000 RTM",
             &format!("destination:  {DEST} (mining)"),
             "left out:     4 coin(s) cost more to spend than they hold",
-            "One run will not finish this: some of the new outputs will still be under the \
-             amount. After this run, wait for 1 block to confirm, then run the command again.",
+            "One run will not finish consolidation: some of the new outputs will still be under \
+             the threshold. After this run, wait for its transactions to confirm (usually 1 \
+             block), then run the consolidation tool again.",
             "not started: nothing was signed or sent (pass --yes to sign and send)",
         ] {
             assert!(out.contains(want), "missing {want:?} in:\n{out}");
@@ -6618,9 +6623,11 @@ mod tests {
 
     /// Exit 0 on Completed, else 3; one line per progress change (a repeated
     /// status prints nothing). P6-X44: after a run of a two-round plan that
-    /// sent everything, the last line is Michael's warning, word for word;
-    /// not after a stopped, partial or failed run, and not after a
-    /// one-round plan.
+    /// sent anything, the last line is Michael's warning, word for word —
+    /// also after a stopped or partly refused run (C4: 2 of 3 sent leaves
+    /// outputs under the threshold too); not after a failed run (nothing
+    /// sent), and not after a one-round plan. Red (C4): the base warned
+    /// after Completed only.
     #[test]
     fn consolidate_exit_codes_follow_the_runs_end() {
         let ends = [
@@ -6628,16 +6635,12 @@ mod tests {
                 ConsolidationEnd::Completed,
                 EXIT_OK,
                 "done: every transaction was sent",
+                3,
             ),
-            (ConsolidationEnd::Stopped, EXIT_STORE, "stopped:"),
-            (ConsolidationEnd::Partial, EXIT_STORE, "partly done:"),
-            (
-                ConsolidationEnd::Failed,
-                EXIT_STORE,
-                "not done: nothing was sent",
-            ),
+            (ConsolidationEnd::Stopped, EXIT_STORE, "stopped:", 2),
+            (ConsolidationEnd::Partial, EXIT_STORE, "partly done:", 2),
         ];
-        for (end, want, words) in ends {
+        for (end, want, words, sent) in ends {
             let s = Scripted::new(
                 two_rounds(),
                 vec![
@@ -6645,7 +6648,7 @@ mod tests {
                     st(1, None),
                     st(2, None),
                     st(2, None),
-                    st(3, Some(end)),
+                    st(sent, Some(end)),
                 ],
             );
             let (code, out) = flow(&s, &req(true, false, false));
@@ -6668,19 +6671,24 @@ mod tests {
                 "no block is waited for:\n{out}"
             );
             assert!(out.contains(words), "{end:?}:\n{out}");
-            let warned = out.lines().last() == Some(WARNING);
             assert_eq!(
-                warned,
-                end == ConsolidationEnd::Completed,
+                out.lines().last(),
+                Some(WARNING),
                 "{end:?}: the warning is the last line exactly after a run that sent \
-                 everything:\n{out}"
+                 something:\n{out}"
             );
-            assert_eq!(
-                out.matches("Warning:").count(),
-                usize::from(warned),
-                "{out}"
-            );
+            assert_eq!(out.matches("Warning:").count(), 1, "{out}");
         }
+
+        // Failed: nothing went out, so nothing is under the threshold yet.
+        let s = Scripted::new(
+            two_rounds(),
+            vec![st(0, None), st(0, Some(ConsolidationEnd::Failed))],
+        );
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_STORE, "{out}");
+        assert!(out.contains("not done: nothing was sent"), "{out}");
+        assert!(!out.contains("Warning:"), "Failed: no warning:\n{out}");
 
         // One round: nothing is left under the threshold, so no warning.
         let s = Scripted::new(
@@ -6694,8 +6702,9 @@ mod tests {
 
     /// Michael's words (11-26), as the GUI's popup says them.
     const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. \
-                           If you want to complete consolidation, you must wait for 1 block to \
-                           confirm and then run the consolidation process again.";
+                           If you want to complete consolidation, you must wait for these \
+                           transactions to confirm (usually 1 block) and then run the \
+                           consolidation process again.";
 
     /// P6-X06 (finding 207): a run that ended with `fee_too_low` prints the
     /// hint with Core's Priority preset (2 sat/vB), not the stale 5; the
@@ -6771,7 +6780,7 @@ mod tests {
     /// `--json` with `--yes`: one strict object per line — the plan (after
     /// the confirm), each progress change, the end with its code. P6-X44:
     /// the end carries `warning` (the words after a two-round plan's run
-    /// that sent everything, else `null`).
+    /// that sent anything, else `null`).
     #[test]
     fn consolidate_json_lines_are_strict_objects() {
         let mut done = st(3, Some(ConsolidationEnd::Completed));

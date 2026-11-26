@@ -667,7 +667,10 @@ and **Lock now**, and needs nothing more; when the window is closed it shows a *
 window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
 transaction of the run is signed now. **Cancel** goes back, and nothing is signed or sent. A
 wrong password or code keeps the sheet and the plan;
-**Lock now** locks the wallet and closes the sheet.
+**Lock now** locks the wallet and closes the sheet. When one run cannot finish the job (see
+*One run, one round* below), the sheet says so: "One run will not finish consolidation: some of
+the new outputs will still be under the threshold. After this run, wait for its transactions to
+confirm (usually 1 block), then run the consolidation tool again."
 
 *One run, one round.* One transaction combines at most 600 inputs, so many inputs need several
 transactions; a run sends them all right away, one after the other, and then it is finished.
@@ -678,13 +681,17 @@ left under the threshold, the run ends with this message, and **OK** (or Enter o
 closes it:
 
 > Warning: Some outputs were below your chosen consolidation threshold. If you want to complete
-> consolidation, you must wait for 1 block to confirm and then run the consolidation process
-> again.
+> consolidation, you must wait for these transactions to confirm (usually 1 block) and then run
+> the consolidation process again.
 
-A block usually takes about 2 minutes. Running again before it is harmless: the new outputs
-are not confirmed yet, so the plan leaves them out. A plan of one transaction, or a run that
-was stopped or did not send everything, shows no such message. The wallet may lock while a run
-is sending; the run goes on, since its transactions were signed at confirm.
+A block usually takes about 2 minutes; a very large run may need more than one block before all
+of its transactions are in. Running again before then is harmless: the new outputs are not
+confirmed yet, so the plan leaves them out, and the summary counts them ("5 inputs are not
+confirmed yet."). A run that was stopped, or that the network partly refused, shows the same
+message when it sent at least one transaction; a plan of one transaction, or a run that sent
+nothing, shows none. The wallet may lock while a run is sending; the run goes on, since its
+transactions were signed at confirm. If the run ends while the wallet is locked, the message
+waits behind the lock screen and shows once you unlock.
 
 *Stop.* **Stop** stops before the next transaction. The one being sent finishes, the ones
 already sent stay sent (each stands on its own), and nothing after it is sent; the inputs of
@@ -1149,7 +1156,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent everything ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for 1 block to confirm and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for a block, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |

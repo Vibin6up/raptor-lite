@@ -587,8 +587,9 @@ fn one_output_tx(nodes: &[Node], txid: &str) -> (usize, String, u64) {
 
 /// Michael's words (11-26), as the CLI prints them and the GUI shows them.
 const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If \
-                       you want to complete consolidation, you must wait for 1 block to confirm \
-                       and then run the consolidation process again.";
+                       you want to complete consolidation, you must wait for these transactions \
+                       to confirm (usually 1 block) and then run the consolidation process \
+                       again.";
 
 fn txids_of_round(end: &Value, round: u64) -> BTreeSet<String> {
     end["txs"]
@@ -810,6 +811,12 @@ fn e2e_consolidate_rounds() {
     let early = plan_only(&dir, &endpoints);
     assert_eq!(early["id"], Value::Null, "nothing to confirm yet: {early}");
     assert_eq!(early["coins"], json!(0), "{early}");
+    // C3: the summary counts the 3 new coins as not confirmed yet.
+    assert_eq!(
+        early["skipped_unconfirmed"],
+        json!(3),
+        "round 1's outputs: {early}"
+    );
     assert_eq!(mempool(&nodes), pool, "an early plan sends nothing");
     lap("an early second plan: nothing to combine");
 

@@ -1014,7 +1014,7 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
         "Total fee 0.003 RTM",
         FIRST,
         PRIVACY,
-        "One run will not finish this: some of the new outputs will still be under the threshold. After this run, wait for 1 block to confirm, then run it again.",
+        "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again.",
         "Total leaving your wallet: 0.003 RTM (fees only)",
     ] {
         assert!(says(&app, line), "the sheet shows {line:?}");
@@ -1319,7 +1319,7 @@ fn the_last_reason_is_one_line_and_one_peer_warnings_fold() {
 }
 
 /// Michael's words (11-26), as the CLI prints them.
-const RUN_AGAIN: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for 1 block to confirm and then run the consolidation process again.";
+const RUN_AGAIN: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.";
 
 /// P6-X44 (one round per run): the plan had two rounds and the run sent
 /// every transaction of round 1, so a notice says, in Michael's words, that
@@ -1380,10 +1380,13 @@ fn a_two_round_plans_run_ends_with_the_run_again_notice() {
 }
 
 /// P6-X44: no notice when the plan had one round, and none when a two-round
-/// plan's run did not send everything (its end text says what happened).
-/// Red: a notice that ignores the plan's rounds, or the run's end.
+/// plan's run sent nothing (Failed: no output is waiting for a block); a
+/// two-round plan's run that was stopped or partly refused after sending
+/// some shows it (C4). Red: a notice that ignores the plan's rounds or what
+/// the run sent; red on the base for the Stopped and Partial ends (the base
+/// showed it after Completed only).
 #[test]
-fn no_run_again_notice_after_one_round_or_an_unfinished_run() {
+fn the_run_again_notice_follows_the_rounds_and_what_the_run_sent() {
     let (app, _vm, fake) = setup();
     use ConsolidationTxState as S;
     open_tools(&app);
@@ -1405,7 +1408,8 @@ fn no_run_again_notice_after_one_round_or_an_unfinished_run() {
     press(&app, "Done");
     tick(3);
 
-    // Two rounds, but the run was stopped, partly refused, or failed.
+    // Two rounds: a stopped run and a partly refused one that sent some
+    // show the notice (C4); a failed run (nothing sent) does not.
     fake.two_rounds.store(true, Ordering::SeqCst);
     let field = get(
         &app,
@@ -1414,18 +1418,21 @@ fn no_run_again_notice_after_one_round_or_an_unfinished_run() {
     );
     type_into(app.as_ref(), &field, "200");
     tick(6);
-    for (states, end) in [
+    for (states, end, notice) in [
         (
             [S::Sent, S::Sent, S::NotSent, S::NotSent, S::NotSent],
             ConsolidationEnd::Stopped,
+            true,
         ),
         (
             [S::Sent, S::Sent, S::Sent, S::Sent, S::NotAccepted],
             ConsolidationEnd::Partial,
+            true,
         ),
         (
             [S::NotSent, S::NotSent, S::NotSent, S::NotSent, S::NotSent],
             ConsolidationEnd::Failed,
+            false,
         ),
     ] {
         let txs: Vec<(u32, S)> = states.iter().map(|s| (1, *s)).collect();
@@ -1433,10 +1440,109 @@ fn no_run_again_notice_after_one_round_or_an_unfinished_run() {
         confirm_with(&app, "pw-test");
         tick(1);
         assert!(says(&app, "Done"), "{end:?}: the run ended");
-        assert!(!says(&app, RUN_AGAIN), "{end:?}: no notice");
+        assert_eq!(
+            shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+            notice,
+            "{end:?}: the notice shows exactly when the run sent some"
+        );
+        if notice {
+            assert!(app.get_run_notice_ok_focused(), "{end:?}: OK has the focus");
+            press_key(app.as_ref(), Key::Return);
+            tick(1);
+            assert!(!says(&app, RUN_AGAIN), "{end:?}: Enter closes it");
+        }
         press(&app, "Done");
         tick(3);
     }
+}
+
+/// P6-X44 C2: a run that ends while the wallet is locked keeps its notice
+/// behind the lock screen — it neither shows there nor takes the focus from
+/// the password field, and Escape does not close it — and shows it after
+/// the unlock, with the focus on its OK button. Red on the base: the notice
+/// covered the lock screen and held the focus.
+#[test]
+fn the_run_again_notice_waits_for_the_unlock() {
+    let (app, vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    open_tools(&app);
+    fake.set_status(status(1, &[(1, S::Sent), (1, S::Queued)], None, None));
+    confirm_with(&app, "pw-test");
+    assert!(says(&app, "Sending 2 of 2…"), "{}", title(&app));
+    lock_and_unlock(&app, &vm, || {
+        // The user's focus is in the password field (Tab, as a user does:
+        // the testing backend drops the VM's nested focus call, see
+        // ui_lock.rs `tab_to_lock_field`).
+        for _ in 0..4 {
+            if app.get_lock_field_focused() {
+                break;
+            }
+            press_key(app.as_ref(), Key::Tab);
+        }
+        assert!(app.get_lock_field_focused(), "the password field has the focus");
+        // The run ends behind the lock screen.
+        fake.set_status(status(1, &[(1, S::Sent); 5], Some(ConsolidationEnd::Completed), None));
+        tick(12);
+        assert!(
+            app.global::<Tools>().get_done_shown(),
+            "the end landed while locked"
+        );
+        assert!(!says(&app, RUN_AGAIN), "no notice over the lock screen");
+        assert!(!app.get_run_notice_ok_focused(), "OK has no focus");
+        assert!(
+            app.get_lock_field_focused(),
+            "the focus stays in the password field"
+        );
+        press_key(app.as_ref(), Key::Escape);
+        tick(1);
+        assert_eq!(vm.lock().unwrap().route(), Screen::Lock);
+    });
+    tick(1);
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "the notice shows after the unlock"
+    );
+    assert!(app.get_run_notice_ok_focused(), "OK takes the focus");
+    press_key(app.as_ref(), Key::Return);
+    tick(1);
+    assert!(!says(&app, RUN_AGAIN), "Enter closes it");
+}
+
+/// P6-X44 C5: a lock that lands while the confirm is in flight clears the
+/// card's plan, yet the run's shape was taken at "Confirm and send", so the
+/// notice still comes (after the unlock, C2). Red on the base: the confirm's
+/// answer read the plan's rounds after the lock had dropped the plan, and
+/// no notice ever showed.
+#[test]
+fn a_lock_during_the_confirm_keeps_the_run_again_notice() {
+    let (app, vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    fake.set_status(status(1, &[(1, S::Sent); 5], Some(ConsolidationEnd::Completed), None));
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    type_into(
+        app.as_ref(),
+        &get(&app, "Password", AccessibleRole::TextInput),
+        "pw-test",
+    );
+    // The answer is queued, not applied yet: the lock lands first.
+    press(&app, "Confirm and send");
+    lock_and_unlock(&app, &vm, || {
+        tick(6);
+        assert!(
+            app.global::<Tools>().get_done_shown(),
+            "the run started and ended while locked"
+        );
+    });
+    tick(1);
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "the notice still comes (title {:?})",
+        title(&app)
+    );
 }
 
 /// Closing the window while a transaction is still Queued warns first:

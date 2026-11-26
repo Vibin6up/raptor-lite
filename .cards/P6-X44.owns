@@ -1,5 +1,6 @@
 # P6-X44 (input consolidation: one round per run)
 .cards/P6-X44.owns
+CHANGELOG.md
 crates/rl-cli/src/cli.rs
 crates/rl-cli/tests/e2e_consolidate.rs
 crates/rl-core/src/api.rs
@@ -9,6 +10,7 @@ crates/rl-core/src/consolidate/run.rs
 crates/rl-core/tests/consolidate.rs
 crates/rl-gui/src/shots/mod.rs
 crates/rl-gui/src/shots/tools.rs
+crates/rl-gui/src/vm/mod.rs
 crates/rl-gui/src/vm/tools.rs
 crates/rl-gui/tests/it/ui_tools.rs
 crates/rl-gui/ui/app.slint

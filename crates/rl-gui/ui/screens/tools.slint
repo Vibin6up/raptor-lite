@@ -904,8 +904,10 @@ export component ToolsCloseWarning inherits Rectangle {
 
 /// The "run again" notice (P6-X44, Michael 11-26): a run sends one round. When
 /// the plan had more (some of the new outputs are still under the threshold),
-/// this says so once the run has sent everything. app.slint lays it over every
-/// route (the user may have left the Tools page while the run went on). The OK
+/// this says so once the run has ended having sent something (C4: a stopped or
+/// partly refused run too). app.slint lays it over every route (the user may
+/// have left the Tools page while the run went on) but the lock screen: while
+/// the wallet is locked the VM holds it back until the unlock (C2). The OK
 /// button takes the keyboard focus when the notice shows, so Enter or Space
 /// closes it; Escape closes it through the router; a screen reader reads the
 /// text and the button.

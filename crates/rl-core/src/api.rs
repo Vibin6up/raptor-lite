@@ -1034,17 +1034,26 @@ pub struct ConsolidationPlan {
     pub coins: u32,
     /// Their total value in satoshi.
     pub total_in_sats: u64,
-    /// The miner fees of every round in satoshi: all that leaves the wallet.
+    /// The miner fees of every round of the plan in satoshi. P6-X44: a run
+    /// sends round 1 only, so THIS run's fee (all that leaves the wallet
+    /// now) is `rounds[0].fee_sats`; the later rounds' fees are paid by
+    /// later runs, estimated at today's rate.
     pub total_fee_sats: u64,
     /// The rounds in sending order; empty when there is nothing to do.
+    /// P6-X44: a confirm signs and sends `rounds[0]` only; the later rounds
+    /// say what later runs will do.
     pub rounds: Vec<ConsolidationRound>,
     /// Outputs no later round spends: the coins the wallet holds from the
-    /// plan once every round is in.
+    /// plan once every round is in, after the later runs (P6-X44). THIS run
+    /// makes `rounds[0].txs` outputs, one per transaction.
     pub result_coins: u32,
     /// Coins under the threshold left out because they cost at least their
     /// own value to spend at this rate.
     pub skipped_uneconomic: u32,
-    /// Spendable coins under the threshold that are not confirmed yet.
+    /// Coins under the threshold that are not confirmed yet: spendable ones
+    /// (`Pending` own change, `Instant`), and P6-X44 C3 every other unspent
+    /// `Pending` coin of the wallet — a run's own new outputs among them —
+    /// which joins a plan once it is in a block.
     pub skipped_unconfirmed: u32,
     /// Coins under the threshold past this run's cap (100 transactions in
     /// round 1): the smallest ones, for a later run.
