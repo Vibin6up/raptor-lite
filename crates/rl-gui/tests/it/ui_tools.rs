@@ -1538,9 +1538,12 @@ mod two_step_sheet {
     /// P6-X24 (delta a1G F7): while the confirm runs, the sheet's box is
     /// shut (a key typed then goes nowhere); a refusal that keeps the sheet
     /// gives the box back, empty, with the focus in it for the retry (the
-    /// way the sheet opened, P6-W31). Both ways in: Return in the box and
-    /// the button. Red: the boxes had no `disabled` (the keys landed in the
-    /// box) and the focus stayed on the pressed button.
+    /// way the sheet opened, P6-W31). Three ways in: Return in the box, a
+    /// click on the button, and Tab to the button + Space. Red: the boxes
+    /// had no `disabled` (the keys landed in the box). P6-X24-R: a pointer
+    /// click on a KitButton leaves the focus in the box, so only the
+    /// keyboard way shows the focus coming back: without the
+    /// `changed disabled` hand-back it stays on the (now disabled) button.
     fn the_box_is_shut_while_confirming(
         st: LockStatus,
         label: &str,
@@ -1560,20 +1563,37 @@ mod two_step_sheet {
                 g.get_password()
             }
         };
-        for by_button in [false, true] {
-            let how = format!(
-                "{label}, {}",
-                if by_button { "the button" } else { "Return" }
-            );
+        for way in ["Return", "the button", "Tab to the button + Space"] {
+            let how = format!("{label}, {way}");
             type_into(
                 app.as_ref(),
                 &get(&app, label, AccessibleRole::TextInput),
                 wrong,
             );
-            if by_button {
-                press(&app, "Confirm and send");
-            } else {
-                press_key(app.as_ref(), Key::Return);
+            match way {
+                "Return" => press_key(app.as_ref(), Key::Return),
+                "the button" => press(&app, "Confirm and send"),
+                _ => {
+                    // The keyboard's way: the focus leaves the box.
+                    let button = crate::ui_focus::Bx::of(&get(
+                        &app,
+                        "Confirm and send",
+                        AccessibleRole::Button,
+                    ));
+                    let mut on_button = false;
+                    for _ in 0..8 {
+                        press_key(app.as_ref(), Key::Tab);
+                        if crate::ui_focus::rings(app.as_ref())
+                            .iter()
+                            .any(|r| r.marks(&button))
+                        {
+                            on_button = true;
+                            break;
+                        }
+                    }
+                    assert!(on_button, "{how}: Tab reaches the button");
+                    press_key(app.as_ref(), Key::Space);
+                }
             }
             tick(1);
             assert!(fake.held.lock().unwrap().is_some(), "{how}: confirming");
@@ -1612,12 +1632,12 @@ mod two_step_sheet {
         tick(3);
         assert!(!says(&app, SHEET), "the retry confirmed");
         let confirms = fake.confirms.lock().unwrap().clone();
-        assert_eq!(confirms.len(), 3);
+        assert_eq!(confirms.len(), 4);
         assert!(
             confirms.iter().all(|c| c.0 == confirms[0].0),
             "the same plan every time"
         );
-        assert_eq!(confirms[2].1, right);
+        assert_eq!(confirms[3].1, right);
     }
 
     #[test]

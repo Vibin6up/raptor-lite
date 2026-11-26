@@ -16,3 +16,4 @@ crates/rl-core/src/api.rs
 crates/rl-core/tests/it/xpub_binding.rs
 crates/rl-gui/src/vm/export.rs
 crates/rl-core/tests/it/queries.rs
+crates/rl-gui/ui/components/button.slint
