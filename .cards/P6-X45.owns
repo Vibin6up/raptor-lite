@@ -1,0 +1,4 @@
+# P6-X45 (a wallet that appears mid-run gets the header tip before its scan is booked)
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/restore_coverage.rs
+.cards/P6-X45.owns
