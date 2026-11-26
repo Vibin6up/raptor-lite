@@ -417,13 +417,9 @@ mod test_seam {
     }
 
     pub(super) fn after_path_check(path: &Path) {
-        if SWAP.with(Cell::take) {
-            std::fs::remove_file(path).expect("the checked file goes");
-            let made = std::process::Command::new("mkfifo")
-                .arg(path)
-                .status()
-                .expect("mkfifo runs");
-            assert!(made.success(), "mkfifo");
+        // Best-effort: the test itself asserts that a pipe is there.
+        if SWAP.with(Cell::take) && std::fs::remove_file(path).is_ok() {
+            let _ = std::process::Command::new("mkfifo").arg(path).status();
         }
     }
 }
