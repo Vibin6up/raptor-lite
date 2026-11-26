@@ -46,8 +46,12 @@
 //!   unconfirmed change (internal-chain outputs of txs that spend one of our
 //!   coins);
 //! - Pending = Unverified + Pending incoming (not our own change);
-//! - Locked = Immature coinbase (fewer than 100 confirmations) +
-//!   FutureLocked coins whose triggers have not fired yet.
+//! - Locked = Maturing + FutureLocked coins whose triggers have not fired
+//!   yet;
+//! - Maturing = immature coinbase (mining and smartnode rewards, operator
+//!   fees: fewer than 101 confirmations), a subtotal of Locked as Instant is
+//!   of Available. Home shows it on its own line (P6-X36), and Locked
+//!   (futures) shows Locked − Maturing.
 //!
 //! Assets are 0 RTM by consensus and are listed per asset id (see
 //! [`UtxoView::asset_id`]), never in these RTM balances.
@@ -73,8 +77,32 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Confirmations required for the Final rule (PLAN §5.13, FINALITY_DEPTH).
 pub const FINALITY_DEPTH: u64 = 6;
 
-/// Coinbase/smartnode reward maturity in confirmations (PLAN §5.13).
+/// Coinbase/smartnode reward maturity by consensus (PLAN §5.13): Core's
+/// `COINBASE_MATURITY`, checked as `nSpendHeight - coin.nHeight <
+/// COINBASE_MATURITY` with `nSpendHeight = tip + 1` (Raptoreum Core
+/// `src/consensus/tx_verify.cpp:354`), so a block may spend a coinbase at
+/// 100 confirmations. The wallet waits one block more:
+/// [`COINBASE_SPENDABLE_CONFIRMATIONS`].
 pub const COINBASE_MATURITY: u64 = 100;
+
+/// Confirmations this wallet waits before it counts or spends a coinbase
+/// coin (mining reward, smartnode reward, operator fee): 101, Core's wallet
+/// rule (`src/wallet/wallet.cpp:6411` `GetBlocksToMaturity = max(0,
+/// (COINBASE_MATURITY + 1) - chain_depth)`). At exactly 100 a peer one
+/// block behind, or a one-block reorg, refuses the spend as premature
+/// (P6-X36, Michael 11-26). Every maturity decision in this crate — the
+/// [`FLAG_IMMATURE`] bit that Send, Send all, the sweep and Input
+/// consolidation read, and the Locked/Maturing balances — goes through
+/// [`coinbase_spendable`].
+pub const COINBASE_SPENDABLE_CONFIRMATIONS: u64 = COINBASE_MATURITY + 1;
+
+/// May a coinbase coin mined at `height` be counted and spent at `tip`?
+/// Its confirmations (`tip - height + 1`; a height above the tip has one)
+/// must reach [`COINBASE_SPENDABLE_CONFIRMATIONS`].
+#[must_use]
+pub fn coinbase_spendable(height: u64, tip: u64) -> bool {
+    tip.saturating_sub(height) + 1 >= COINBASE_SPENDABLE_CONFIRMATIONS
+}
 
 /// Tx type of a coinbase transaction (`TxType::Coinbase` on the wire).
 const TX_TYPE_COINBASE: u16 = 5;
@@ -249,11 +277,18 @@ pub struct Balances {
     /// Instant incoming, a subtotal of `available` (PLAN §6.4 lists it
     /// inside Available so the UI can show it separately).
     pub instant: u64,
-    /// Locked: Immature coinbase (fewer than [`COINBASE_MATURITY`]
-    /// confirmations) plus FutureLocked coins whose triggers have not fired
-    /// yet. The next unlock time per coin comes from [`Ledger::utxos`]
+    /// Locked: immature coinbase (fewer than
+    /// [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations, the `maturing`
+    /// subtotal) plus FutureLocked coins whose triggers have not fired yet.
+    /// The next unlock time per coin comes from [`Ledger::utxos`]
     /// (height/time + the type-7 payload).
     pub locked: u64,
+    /// Maturing (P6-X36): the immature coinbase part of `locked` — mining
+    /// and smartnode rewards and operator fees with fewer than
+    /// [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations. A subtotal of
+    /// `locked`, as `instant` is of `available`: `locked - maturing` is the
+    /// future-locked part.
+    pub maturing: u64,
 }
 
 /// One row of the `utxos` table — a coin the ledger tracks (ours or not).
@@ -266,7 +301,8 @@ pub struct UtxoView {
     pub status: TxStatus,
     /// Height of the creating tx, once mined.
     pub height: Option<u64>,
-    /// The coin came from a coinbase output (100-block maturity).
+    /// The coin came from a coinbase output (spendable at
+    /// [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations).
     pub is_coinbase: bool,
     /// Set once a spending tx holds the coin (our own broadcast marks it at
     /// broadcast, Fable F7; peer-seen spends at mining) — who spent it.
@@ -287,8 +323,9 @@ pub struct UtxoView {
 }
 
 impl UtxoView {
-    /// Coinbase/smartnode coin with fewer than [`COINBASE_MATURITY`]
-    /// confirmations at `tip` (PLAN §5.13). Mirrors the maintained
+    /// Coinbase/smartnode coin with fewer than
+    /// [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations at `tip` (PLAN
+    /// §5.13, [`coinbase_spendable`]). Mirrors the maintained
     /// [`FLAG_IMMATURE`] bit, computed live so close/reopen never shows a
     /// stale value.
     pub fn is_immature(&self, tip: Option<u64>) -> bool {
@@ -857,6 +894,7 @@ impl Ledger {
         let mut pending = 0u64;
         let mut instant = 0u64;
         let mut locked = 0u64;
+        let mut maturing = 0u64;
         for (txid_bytes, vout, address, amount, status, height, coinbase, flags) in rows {
             let row = UtxoView {
                 txid: hash_from_bytes(txid_bytes, "utxos.txid")?,
@@ -904,8 +942,10 @@ impl Ledger {
                 continue;
             }
             if !is_mature(&row, tip) {
-                // Immature coinbase/smartnode reward (PLAN §5.13).
+                // Immature coinbase/smartnode reward (PLAN §5.13): Locked,
+                // and its Maturing subtotal (P6-X36).
                 locked = locked.saturating_add(row.amount_sat);
+                maturing = maturing.saturating_add(row.amount_sat);
                 continue;
             }
             if row.is_future_locked() && !self.future_unlocked_inmem(&row, headers, tx_meta, now)? {
@@ -940,6 +980,7 @@ impl Ledger {
             pending,
             instant,
             locked,
+            maturing,
         })
     }
 
@@ -955,6 +996,7 @@ impl Ledger {
         let mut pending = 0u64;
         let mut instant = 0u64;
         let mut locked = 0u64;
+        let mut maturing = 0u64;
         let mut stmt = conn.prepare(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags
              FROM utxos WHERE spent_by_txid IS NULL",
@@ -1012,6 +1054,7 @@ impl Ledger {
             }
             if !is_mature(&row, tip) {
                 locked = locked.saturating_add(row.amount_sat);
+                maturing = maturing.saturating_add(row.amount_sat);
                 continue;
             }
             if row.is_future_locked() && !self.future_unlocked(&row)? {
@@ -1041,6 +1084,7 @@ impl Ledger {
             pending,
             instant,
             locked,
+            maturing,
         })
     }
 
@@ -1261,6 +1305,14 @@ impl Ledger {
     /// rule the balances use (`Self::future_unlocked` / [`future_mature`],
     /// spec 05 §3.5) — checked at the moment of listing, and the returned
     /// view carries the flag cleared while the stored row is untouched.
+    ///
+    /// The `immature` flag on the returned view is the live rule too
+    /// (P6-X36-R C1): a reward that [`is_mature`] calls immature at the
+    /// current tip is listed with the flag SET, whatever the stored bit
+    /// says. A wallet last run under the old 100-confirmation rule opens
+    /// with the bit clear at exactly 100 confirmations, and no event runs
+    /// at open; the spend paths must not take that coin before the first
+    /// tip event rewrites the stored bit.
     pub fn selectable_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
         let mut rows = Vec::new();
@@ -1280,16 +1332,19 @@ impl Ledger {
             if row.is_future_locked() && !self.future_unlocked(&row)? {
                 continue;
             }
-            if row.is_future_locked() {
+            let mut view = row;
+            if view.is_future_locked() {
                 // Matured lock output: hand down a view with the flag
                 // cleared (storage keeps it — maturity is recomputed live,
                 // PLAN §3.5).
-                let mut view = row;
                 view.flags &= !FLAG_FUTURE_LOCKED;
-                rows.push(view);
-            } else {
-                rows.push(row);
             }
+            if !is_mature(&view, self.chain.tip_height) {
+                // A reward under 101 confirmations: never spendable, even
+                // where the stored bit is stale (P6-X36-R C1).
+                view.flags |= FLAG_IMMATURE;
+            }
+            rows.push(view);
         }
         Ok(rows)
     }
@@ -1885,7 +1940,7 @@ impl Ledger {
         save_chain(conn, &new)?;
 
         // 6. Maturity recomputes from the new heights (§5.10): the tip may
-        //    now sit below a coinbase coin's 100th confirmation.
+        //    now sit below a coinbase coin's 101st confirmation.
         refresh_coinbase_flags(conn, new.tip_height)?;
         Ok(new)
     }
@@ -2059,8 +2114,9 @@ impl Ledger {
 }
 
 /// May this coin count toward Available? Non-coinbase coins always can;
-/// coinbase/smartnode rewards only after [`COINBASE_MATURITY`] confirmations
-/// (PLAN §5.13). An unmined coinbase row (a fake) never matures.
+/// coinbase/smartnode rewards only at [`COINBASE_SPENDABLE_CONFIRMATIONS`]
+/// confirmations (PLAN §5.13, [`coinbase_spendable`]). An unmined coinbase
+/// row (a fake) never matures.
 pub fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
     if !row.is_coinbase {
         return true;
@@ -2071,7 +2127,7 @@ pub fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
     let Some(t) = tip else {
         return false;
     };
-    t.saturating_sub(h) + 1 >= COINBASE_MATURITY
+    coinbase_spendable(h, t)
 }
 
 /// The display state of one type-7 lock output (P4-B1-F3): the outcome of
@@ -2549,9 +2605,14 @@ fn set_instant_locked(conn: &Connection, txid: &Txid) -> Result<(), LedgerError>
 }
 
 /// Recompute the [`FLAG_IMMATURE`] bit on every mined coinbase coin against
-/// `tip`: fewer than [`COINBASE_MATURITY`] confirmations → bit set. Called
-/// from `on_mined`, `on_tip` and `on_reorg`, so stored flags never drift
-/// from the persisted chain context (close/reopen safe).
+/// `tip`: fewer than [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations →
+/// bit set ([`coinbase_spendable`]). Called
+/// from `on_mined`, `on_tip` and `on_reorg`, so the stored flags follow the
+/// persisted chain context under ONE rule. They are not recomputed at open:
+/// a wallet written under an older rule (100 confirmations before P6-X36)
+/// can hold a stale clear bit until the first of those events, which is
+/// why [`Ledger::selectable_utxos`] sets the bit on its view from the live
+/// rule and the balances use [`is_mature`].
 /// A flagged row: txid, vout, height, flags, is_coinbase.
 type FlaggedRow = (Vec<u8>, i64, Option<i64>, i64, i64);
 
@@ -2560,13 +2621,17 @@ fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), Led
     // instead of every mined coinbase row. A row outside both reads is a
     // mature coinbase coin with its Immature flag already clear, so the
     // rule below leaves it as it is. `young`: the coinbase rows the rule
-    // calls immature (height above `tip - 99`, every row before the first
-    // tip, a negative height as the rule's `as u64` reads it), served by
-    // `idx_utxos_coinbase_height`. `flagged`: the rows whose flag is set,
-    // served by `idx_utxos_immature`; the non-coinbase and unmined ones are
-    // filtered here, exactly as the old full read's `WHERE` did.
+    // calls immature (height above `tip - 100`, i.e. fewer than
+    // `COINBASE_SPENDABLE_CONFIRMATIONS` = 101 confirmations; every row
+    // before the first tip; a negative height as the rule's `as u64` reads
+    // it), served by `idx_utxos_coinbase_height`. `flagged`: the rows whose
+    // flag is set, served by `idx_utxos_immature`; the non-coinbase and
+    // unmined ones are filtered here, exactly as the old full read's
+    // `WHERE` did.
     let floor = match tip {
-        Some(t) => i64::try_from(t).unwrap_or(i64::MAX) - (COINBASE_MATURITY as i64 - 1),
+        Some(t) => {
+            i64::try_from(t).unwrap_or(i64::MAX) - (COINBASE_SPENDABLE_CONFIRMATIONS as i64 - 1)
+        }
         None => i64::MIN,
     };
     let mut rows: Vec<(Vec<u8>, i64, i64, i64)> = conn
@@ -2591,7 +2656,7 @@ fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), Led
     // A row in both reads is young and flagged: the rule keeps it as is.
     for (txid, vout, height, flags) in rows {
         let mature = match tip {
-            Some(t) => t.saturating_sub(height as u64) + 1 >= COINBASE_MATURITY,
+            Some(t) => coinbase_spendable(height as u64, t),
             None => false,
         };
         let new_flags = (flags as u32 & !FLAG_IMMATURE) | u32::from(!mature);
