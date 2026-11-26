@@ -481,13 +481,22 @@ impl ActivityVm {
     /// P6-X48: a view whose page request failed pages on from its cursor
     /// again (one more ask; another failure pauses it again).
     pub fn enter(&mut self) {
+        // P6-X48-d1 review C1: a base view whose FIRST page failed has loaded
+        // nothing of its own, even if a TxChanged raced a row in while it was in
+        // flight; ask page 1 again. Base view only: on the Assets chip a fresh
+        // page 1 for every held asset would stop the healthy ones paging.
+        let base_unloaded = !self.per_asset()
+            && self
+                .pages
+                .get(&self.key(None))
+                .is_some_and(|s| s.failed && s.cursor.is_none());
         for s in self.pages.values_mut() {
             if s.failed {
                 s.failed = false;
                 s.more = true;
             }
         }
-        if self.rows.is_empty() && self.outstanding == 0 {
+        if (self.rows.is_empty() || base_unloaded) && self.outstanding == 0 {
             self.need_first = true;
         }
     }
@@ -2360,6 +2369,56 @@ mod tests {
             "the next visit asks page 1 again"
         );
         assert_eq!(shown(&vm).len(), 200, "page 1 landed");
+    }
+
+    /// P6-X48-d1 review C1: a `TxChanged` that races page 1 while it is in
+    /// flight, then page 1 fails: the next visit still asks page 1 again.
+    #[test]
+    fn a_transaction_racing_a_failed_first_page_does_not_block_the_retry() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the next visit asks page 1 again"
+        );
+        assert!(shown(&vm).len() >= 200, "page 1 landed");
+    }
+
+    /// P6-X48-d1 review C1, the retry order: the first page fails, the retry
+    /// is in flight when a `TxChanged` lands, then the retry fails too.
+    #[test]
+    fn a_transaction_racing_a_failed_retry_does_not_block_the_next_one() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None], "the retry asks page 1");
+        vm.note_outgoing();
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the visit after the second failure asks page 1 again"
+        );
+        assert!(shown(&vm).len() >= 200, "page 1 landed");
     }
 
     /// Fable 059 item 4: asset rows loaded unconfirmed take the `TxChanged`
