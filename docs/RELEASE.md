@@ -8,7 +8,7 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
 - **The release tree.** dist reads every tag on HEAD (`git tag --points-at HEAD`) and wants
   `v<workspace version>` among them. Other tags, such as the phase gate's `phase-N`, are
   ignored, so they no longer block dist. A version-shaped tag that is not `v<version>` fails the
-  run. A release builds only from a clean tree (no uncommitted or untracked changes) whose HEAD
+  run, also when `v<version>` sits beside it. A release builds only from a clean tree (no uncommitted or untracked changes) whose HEAD
   carries `v<version>`, whatever the signing setup, because the minisign key stays off the build
   box. Anything else stops before the build with "dist: not a release tree (…)".
 - **Signing.** minisign is required for a release, and its secret key stays off the build box.
@@ -19,12 +19,16 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   password is passed on a command line or printed.
 - **`--allow-dirty`** (never the default) makes a test build instead. About shows the commit with
   `-dirty` when the tree has changes. dist prints no signing commands, fails at once if
-  `RL_MINISIGN_KEY` or the Authenticode pair is set, and its last line is
+  `RL_MINISIGN_KEY` is set (`dist windows` also if the Authenticode pair is set; `dist linux`
+  never uses that pair), and its last line is
   `dist: NOT a release build: do not sign or publish these files`. Never sign or publish a test
   build.
-- **An unchanged tree.** dist checks the tree again right after the build. If HEAD or the tree
-  changed while it built, the run fails ("the tree changed during the build"): run it again on an
-  unchanged tree.
+- **An unchanged tree.** dist checks the tree again right after the build, and once more after
+  packaging, before it writes the checksum file (packaging reads `AppRun`, the desktop entry, the
+  deb control file, the installer script and the licences from the tree). If HEAD or the tree
+  changed, the run fails ("the tree changed during the run"); a release run also fails when HEAD
+  no longer carries `v<version>` ("HEAD no longer carries …"). Run it again on an unchanged tree.
+  dist builds in place, so an edit made and undone between two checks is not seen.
 - **One run at a time.** A run holds `dist/.dist.lock` in its build dir. A second run there fails
   at once with "another dist run is using … — wait for it to finish".
 - **Builder paths.** dist's own build maps the workspace root, the build dir, `$CARGO_HOME` and
@@ -43,11 +47,19 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux`. The smoke runs the GUI on X
   (it drops `WAYLAND_DISPLAY`), so a Wayland-only session counts as no display. Only an
   `--allow-dirty` test build with no `DISPLAY` skips the GUI check, with
-  `dist: smoke skip — no DISPLAY …`.
+  `dist: smoke skip — no DISPLAY …`. `dist windows` runs the zip's `rl-cli.exe --version`
+  through WSL interop from the Windows user temp; a release run with no Windows user temp (not in
+  WSL, or C: not mounted) fails before the build, and only an `--allow-dirty` test build skips it.
+  dist never starts the Windows GUI or runs the installer: check both by hand on Windows before
+  you publish.
 - **Licences.** dist regenerates `THIRD_PARTY_LICENSES.html` with `cargo about` and fails if it
   changed without being committed; every artifact carries a `LICENSES/` folder (the `.deb` under
   `/usr/share/doc/raptor-lite/`).
 - Check the result with `tools/verify-release.sh <dir>` (User Guide, *Verify your download*).
+  The script pins the whole release public key (`RELEASE_KEY`, the key line of
+  `packaging/minisign.pub`; a test checks they match), not only its id, and verifies release
+  signatures against that pinned line. It refuses a key file inside `<dir>`. A new release key
+  means changing both in one commit.
 
 ## Checklist for a tag
 

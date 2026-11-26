@@ -555,6 +555,125 @@ async fn history_base_view_lists_every_tx_that_moves_rtm() {
     core.stop();
 }
 
+/// P6-X23 (delta a5 Fable F1): an asset received with no RTM and later sent
+/// on in full. The asset is no longer held, so the base view plus one view
+/// per held asset (the export's old read) misses the receive; `history_all`
+/// has every wallet tx in the window. P6-X23-N1: the send's detail names
+/// the asset coin it spent on that input (the CSV's asset net needs it).
+/// Red: `history_all` keeping the base view's cut (2 rows), and an input
+/// `asset` of `None`.
+#[tokio::test]
+async fn history_all_keeps_an_asset_receive_after_the_asset_is_gone() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist-all").await;
+    let a = core.receive_address(None).await;
+    const ASSET: &str = "bb11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff0011";
+    let hash = |addr: &Address| match addr {
+        Address::P2pkh(h) => *h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+    let transfer = AssetTransfer {
+        asset_id: ASSET.into(),
+        is_unique: false,
+        unique_id: None,
+        amount: 100,
+    };
+    let asset_out = |to: Hash160| {
+        Script::p2pkh_asset_transfer(to, &transfer)
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    };
+    let input = |txid: Txid, vout: u32| TxIn {
+        prev_out: OutPoint { txid, vout },
+        script_sig: vec![],
+        sequence: 0xFFFFFFFF,
+    };
+    let tx = |inputs: Vec<TxIn>, outputs: Vec<TxOut>| RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs,
+        outputs,
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+
+    let funding = synthetic_funding(&a, 100_000);
+    feed_ledger(&dir, &funding, 10, Hash256::of(b"block-10"));
+    std::thread::sleep(Duration::from_millis(1_100));
+    // 100 of ASSET to `a`, 0 RTM: RTM-neutral.
+    let receipt = tx(
+        vec![input(Txid::ZERO, 2)],
+        vec![TxOut {
+            value: 0,
+            script: asset_out(hash(&a)),
+        }],
+    );
+    feed_ledger(&dir, &receipt, 20, Hash256::of(b"block-20"));
+    std::thread::sleep(Duration::from_millis(1_100));
+    // All 100 on to a stranger; the fee (100) from the RTM coin.
+    let spend = tx(
+        vec![input(receipt.txid(), 0), input(funding.txid(), 0)],
+        vec![
+            TxOut {
+                value: 0,
+                script: asset_out(hash(&stranger(9))),
+            },
+            TxOut {
+                value: 99_900,
+                script: p2pkh_script(&a),
+            },
+        ],
+    );
+    feed_ledger(&dir, &spend, 30, Hash256::of(b"block-30"));
+
+    // The old read: the base view plus one view per held asset.
+    let held = core.assets().await;
+    assert!(held.is_empty(), "the asset is gone: {held:?}");
+    let base: Vec<Txid> = core
+        .history(HistoryQuery::default())
+        .await
+        .iter()
+        .map(|r| r.txid)
+        .collect();
+    assert_eq!(base, vec![spend.txid(), funding.txid()], "no receipt");
+
+    let all = core.history_all(None, None).await.expect("history_all");
+    let ids: Vec<Txid> = all.iter().map(|r| r.txid).collect();
+    assert_eq!(
+        ids,
+        vec![spend.txid(), receipt.txid(), funding.txid()],
+        "every wallet tx, newest first"
+    );
+    assert_eq!(all[1].net_sats, 0, "the receipt moved no RTM");
+    assert_eq!(all[0].net_sats, -100, "the spend's RTM net is the fee");
+    // The window applies.
+    let times = stored_times(&dir);
+    let only = core
+        .history_all(Some(times[&receipt.txid()]), Some(times[&receipt.txid()]))
+        .await
+        .expect("a window");
+    assert_eq!(
+        only.iter().map(|r| r.txid).collect::<Vec<_>>(),
+        vec![receipt.txid()]
+    );
+
+    // P6-X23-N1: the spent asset coin's transfer rides its input.
+    let d = core.tx_detail(spend.txid()).await.expect("spend detail");
+    assert!(d.inputs[0].is_ours && d.inputs[1].is_ours);
+    assert_eq!(
+        d.inputs[0].asset.as_ref(),
+        Some(&transfer),
+        "the asset coin"
+    );
+    assert_eq!(d.inputs[1].asset, None, "the RTM coin");
+
+    core.stop();
+    let none = start_no_wallet("hist-all-none").await;
+    assert_eq!(none.history_all(None, None).await, Ok(vec![]), "no wallet");
+    none.stop();
+}
+
 /// Fable 020 item 1 (direction). The newest 200 rows are all receives; a few
 /// older sends live beyond them. A client-side filter over the first page sees
 /// no sends — the query-side filter reaches them.

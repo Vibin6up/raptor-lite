@@ -28,7 +28,8 @@ use rl_gui::config::GuiConfig;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::date_pick::Ymd;
 use rl_gui::vm::export::{
-    CSV_FILTER, CSV_HEADER, ExportTx, FixedSource, FixedZone, START_AFTER_END,
+    COUNTING, CSV_FILTER, CSV_HEADER, ExportDone, ExportSource, ExportTx, FixedSource, FixedZone,
+    START_AFTER_END, TsRange,
 };
 use rl_gui::vm::file_dialog::{
     DialogAsk, DialogDone, FileDialog, FileFilter, IN_DATA_FOLDER, LOCKED_WHILE_SAVING, NO_DIALOG,
@@ -339,10 +340,11 @@ fn toast_text(app: &App, vm: &Rc<Mutex<AppVm>>) -> String {
 }
 
 /// A Save dialog that stays open until the test answers it (the scripted
-/// one answers at once).
+/// one answers at once). It keeps the names it suggested.
 #[derive(Clone, Default)]
 struct HeldDialog {
     done: Rc<RefCell<Option<DialogDone>>>,
+    names: Rc<RefCell<Vec<String>>>,
 }
 
 impl HeldDialog {
@@ -354,13 +356,86 @@ impl HeldDialog {
 }
 
 impl FileDialog for HeldDialog {
-    fn save_file(&self, _: &slint::Window, _: &str, _: FileFilter, done: DialogDone) {
+    fn save_file(&self, _: &slint::Window, name: &str, _: FileFilter, done: DialogDone) {
+        self.names.borrow_mut().push(name.to_owned());
         *self.done.borrow_mut() = Some(done);
     }
 
     fn open_file(&self, _: &slint::Window, _: FileFilter, done: DialogDone) {
         done(None);
     }
+}
+
+/// A read the source holds until the test lets it go.
+type Held = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// P6-X23: a source that holds one kind of read — the file's (`full`) or
+/// the count line's — until the test lets it go; the other kind answers at
+/// once from `rows`.
+#[derive(Clone)]
+struct HeldSource {
+    rows: FixedSource,
+    hold_full: bool,
+    held: Held,
+}
+
+impl HeldSource {
+    fn new(rows: FixedSource, hold_full: bool) -> Self {
+        Self {
+            rows,
+            hold_full,
+            held: Arc::default(),
+        }
+    }
+
+    fn holding(&self) -> bool {
+        self.held.lock().expect("held").is_some()
+    }
+
+    /// The held read answers now.
+    fn release(&self) {
+        let go = self.held.lock().expect("held").take().expect("a held read");
+        go();
+    }
+}
+
+impl ExportSource for HeldSource {
+    fn fetch(
+        &self,
+        h: Option<&CoreHandle>,
+        range: TsRange,
+        network: rl_core::Chain,
+        full: bool,
+        done: ExportDone,
+    ) {
+        if full != self.hold_full {
+            self.rows.fetch(h, range, network, full, done);
+            return;
+        }
+        let rows = self.rows.clone();
+        *self.held.lock().expect("held") = Some(Box::new(move || {
+            rows.fetch(None, range, network, full, done);
+        }));
+    }
+}
+
+/// The rail's Home row, then its Tools row (the sheet closes on the way).
+fn away_and_back(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    click(app.as_ref(), &get(app, "Home", AccessibleRole::ListItem));
+    tick(2);
+    assert!(!vm.lock().expect("vm lock").export().is_open());
+    click(app.as_ref(), &get(app, "Tools", AccessibleRole::ListItem));
+    tick(2);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Tools);
+}
+
+/// Today's day in the tests' fixed EST (UTC-5).
+fn today_est() -> Ymd {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    Ymd::from_unix_secs(i64::try_from(now).expect("fits") - 5 * 3600)
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
@@ -600,6 +675,245 @@ fn a_dialog_answer_after_the_lock_writes_nothing() {
     assert!(
         !toast_shows(&app, LOCKED_WHILE_SAVING),
         "the note shows once"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X23 (delta a5 Fable F6 / GPT F1): the sheet closed (leaving Tools)
+/// and opened again while its file is still being written. The new sheet
+/// keeps Export off until the write lands, stays open after it, and the
+/// toast names the file. Red (base): the reopen cleared the write's state —
+/// Export on during the write, the landing closed the new sheet, and the
+/// toast said "to " with no name.
+#[test]
+fn a_sheet_reopened_during_a_write_waits_for_it_and_stays_open() {
+    let dir = scratch("reopen-write");
+    let out = scratch("reopen-write-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    let source = HeldSource::new(five(), true);
+    vm.lock()
+        .expect("vm lock")
+        .set_export_source(Box::new(source.clone()));
+    open_sheet(&app, &vm);
+    dialog.answer(Some(out.join("first.csv")));
+    press(&app, "Export");
+    pump_until(&vm, "the held read", |_| source.holding());
+
+    away_and_back(&app, &vm);
+    open_sheet(&app, &vm);
+    assert!(!enabled(&app, "Export"), "one save at a time");
+    assert!(
+        enabled(&app, "Cancel"),
+        "the new sheet's own controls are on"
+    );
+
+    source.release();
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert_eq!(
+        toast_text(&app, &vm),
+        "Exported 5 transactions to first.csv"
+    );
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "the new sheet stays open"
+    );
+    assert!(enabled(&app, "Export"), "Export is back");
+    assert_eq!(files_in(&out), vec!["first.csv".to_owned()]);
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X23-R (delta a5 Gemini NW F1): the wallet locks while the file is
+/// being written. The write finishes, but its toast (the row count and the
+/// file's name) does not show over the lock screen; it shows after the
+/// unlock. Red: "Exported 5 transactions to locked.csv" over the lock
+/// screen as the write landed.
+#[test]
+fn a_write_that_lands_behind_the_lock_screen_toasts_after_the_unlock() {
+    let dir = scratch("lock-write");
+    let out = scratch("lock-write-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    let source = HeldSource::new(five(), true);
+    vm.lock()
+        .expect("vm lock")
+        .set_export_source(Box::new(source.clone()));
+    open_sheet(&app, &vm);
+    dialog.answer(Some(out.join("locked.csv")));
+    press(&app, "Export");
+    pump_until(&vm, "the held read", |_| source.holding());
+
+    press(&app, "Lock wallet");
+    pump_until(&vm, "the lock", |v| {
+        v.route() == Screen::Lock && !v.is_unlocked()
+    });
+    source.release();
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert_eq!(
+        files_in(&out),
+        vec!["locked.csv".to_owned()],
+        "the write finishes"
+    );
+    let locked = toast_text(&app, &vm);
+    assert!(
+        !locked.starts_with("Exported"),
+        "nothing about the file over the lock screen: {locked:?}"
+    );
+
+    unlock(&app, &vm);
+    assert_eq!(
+        toast_text(&app, &vm),
+        "Exported 5 transactions to locked.csv",
+        "the toast after the unlock"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X23 (delta a5 GPT F1): the sheet closed (leaving Tools) and opened
+/// again while its Save dialog is still open: the dialog's late answer
+/// writes nothing (leaving dropped it) and the new sheet waits for it.
+/// Red (base): the reopen cleared the drop and the open dialog — Export on
+/// beside the open dialog, and the late answer wrote the file.
+#[test]
+fn a_save_dialog_from_before_a_reopen_writes_nothing() {
+    let dir = scratch("reopen-dialog");
+    let out = scratch("reopen-dialog-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _scripted) = unlocked_at_tools(&h);
+    let held = HeldDialog::default();
+    vm.lock()
+        .expect("vm lock")
+        .set_file_dialog(Box::new(held.clone()));
+    open_sheet(&app, &vm);
+    press(&app, "Export");
+    assert!(
+        vm.lock().expect("vm lock").export().busy(),
+        "the dialog is open"
+    );
+
+    away_and_back(&app, &vm);
+    open_sheet(&app, &vm);
+    assert!(!enabled(&app, "Export"), "the first dialog is still open");
+
+    held.answer(Some(out.join("late.csv")));
+    pump_until(&vm, "the answer", |v| !v.export().busy());
+    assert!(
+        files_in(&out).is_empty(),
+        "the dropped answer writes nothing"
+    );
+    assert!(!toast_text(&app, &vm).starts_with("Exported"));
+    assert!(vm.lock().expect("vm lock").export().is_open());
+    assert!(enabled(&app, "Export"), "the new sheet can save now");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X23 (delta a5 GPT F7): "Today" ends at today's last second in the
+/// sheet's zone — a row dated tomorrow (EST) is neither counted nor
+/// written, and the name ends on today's EST date — and Export waits for
+/// the count line (the name's default From is the first row it finds).
+/// Red (base): Export on while counting; an open end ("6 transactions",
+/// six rows in a file named as ending today).
+#[test]
+fn today_ends_the_range_and_export_waits_for_the_count() {
+    let dir = scratch("today");
+    let out = scratch("today-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    let today = today_est();
+    let tomorrow = Ymd::from_unix_secs(today.unix_start() + 86_400);
+    let mut rows = five();
+    rows.txs
+        .insert(0, tx(6, tomorrow, 5_000_000, TxStatus::Unconfirmed, None));
+    let counts = HeldSource::new(rows, false);
+    vm.lock()
+        .expect("vm lock")
+        .set_export_source(Box::new(counts.clone()));
+    press(&app, OPEN);
+    tick(2);
+    assert!(says(&app, COUNTING));
+    assert!(!enabled(&app, "Export"), "Export waits for the count");
+    counts.release();
+    pump_until(&vm, "the count", |v| {
+        matches!(v.export().count(), rl_gui::vm::export::Count::Done(_))
+    });
+    assert!(
+        says(&app, "5 transactions"),
+        "tomorrow's row is not in Today"
+    );
+    assert!(enabled(&app, "Export"));
+
+    let file = out.join("today.csv");
+    dialog.answer(Some(file.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert_eq!(dates_in(&file).len(), 5, "five rows, none from tomorrow");
+    let names: Vec<String> = dialog
+        .asked()
+        .iter()
+        .filter_map(|a| match a {
+            DialogAsk::Save { suggested_name, .. } => Some(suggested_name.clone()),
+            DialogAsk::Open { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [format!(
+            "raptor-lite-transactions-2026-01-05-to-{}.csv",
+            iso(today)
+        )]
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X23 (delta a5 GPT F7): the zone and range are captured at Export,
+/// once per save: a zone change while the Save dialog is open (the sheet
+/// counts again behind it) leaves the file in the zone its name was made
+/// in. Red (base): the zone read again at the answer — JST rows.
+#[test]
+fn a_save_keeps_the_zone_it_was_named_in() {
+    let dir = scratch("save-zone");
+    let out = scratch("save-zone-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _scripted) = unlocked_at_tools(&h);
+    let held = HeldDialog::default();
+    vm.lock()
+        .expect("vm lock")
+        .set_file_dialog(Box::new(held.clone()));
+    open_sheet(&app, &vm);
+    press(&app, "Export");
+    vm.lock()
+        .expect("vm lock")
+        .set_export_zone(Arc::new(FixedZone {
+            offset_secs: 9 * 3600,
+            abbrev: "JST",
+        }));
+    beat(2);
+    let file = out.join("est.csv");
+    held.answer(Some(file.clone()));
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    let dates = dates_in(&file);
+    assert!(dates.iter().all(|(l, _)| l.ends_with(" EST")), "{dates:?}");
+    assert_eq!(dates.len(), 5);
+    assert_eq!(held.names.borrow().len(), 1);
+    assert!(
+        held.names.borrow()[0].ends_with(&format!("-to-{}.csv", iso(today_est()))),
+        "{:?}",
+        held.names.borrow()
     );
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
