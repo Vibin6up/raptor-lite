@@ -1,0 +1,5 @@
+# P6-X06 (closing-v1 findings 101, 115, 207: consolidation fee refusal offers Priority, clean reject text, CLI priority hint)
+.cards/P6-X06.owns
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/consolidate/run.rs
+crates/rl-cli/src/cli.rs
