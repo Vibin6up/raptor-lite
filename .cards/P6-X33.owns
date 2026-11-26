@@ -1,0 +1,5 @@
+# P6-X33 (the lag walk covers the open heights, not the whole pass)
+.cards/P6-X33.owns
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/src/bin/scan_probe.rs

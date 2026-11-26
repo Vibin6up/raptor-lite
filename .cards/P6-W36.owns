@@ -1,0 +1,19 @@
+# P6-W36 (GUI follow-ups bundle: delta a5 F5/F8/F9/G1-F9, a1N F6, a3N F1, W31-R items, X06 test; X21-R R-N2 money UX).
+# R-N2: a future rebuild that lands after its sheet went opens nothing (vm/mod.rs pump arm, send.rs apply_draft_result).
+# Focus joins: Tools' sheets (route 21), the export sheet's views, KitSelect pointer ring, restore mode cards' radio.
+.cards/P6-W36.owns
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/date-picker.slint
+crates/rl-gui/ui/components/select.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/tools-export.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/tests/it/ui_time_settings.rs
+crates/rl-gui/tests/it/ui_tools.rs

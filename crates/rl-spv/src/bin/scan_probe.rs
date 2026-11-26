@@ -520,6 +520,36 @@ fn msg_bytes(msg: &ScanMessage) -> u64 {
     }
 }
 
+/// Count each scan payload into its peer's [`PeerStats`] on the way from
+/// the peers' shared inbox (`wire`) to the scanner's (`scan`), until `stop`
+/// is set (P6-X33). Since P6-F013 the payloads reach the scanner through
+/// the shared inbox, not [`LoggingPeer::next_message`], so the per-peer
+/// counters stayed at zero: the reporter printed "0 msgs / 0 B" for every
+/// peer, and its stall test (a frozen frontier AND near-silence) killed
+/// the full-history scan 600 s into the minted rescan, which moves no
+/// frontier. Both inboxes are bounded and one thread forwards, so a full
+/// scanner inbox still pushes back into TCP and each peer's order holds.
+fn count_and_forward(
+    wire: &rl_spv::scan::tcp::BoundedInbox,
+    scan: &rl_spv::scan::tcp::BoundedInbox,
+    stats: &[Arc<PeerStats>],
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    while !stop.load(Ordering::Acquire) {
+        let Some((i, msg)) = wire.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        if let Some(ps) = stats.get(i) {
+            ps.msgs.fetch_add(1, Ordering::Relaxed);
+            ps.bytes.fetch_add(msg_bytes(&msg), Ordering::Relaxed);
+            ps.last_msg_at.store(unix_secs() as u64, Ordering::Relaxed);
+        }
+        if !scan.send_unless((i, msg), stop) {
+            break;
+        }
+    }
+}
+
 /// Debug wrapper logging every request/response of the wrapped peer,
 /// time-stamped against the probe start. For diagnosing live-scan stalls
 /// (a silent mainnet peer looks identical to a slow one without this).
@@ -1279,7 +1309,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     // and the quiet branch BLOCKS on it for one beat (waking on a peer
     // message) instead of sleep-polling; a full channel pushes back into
     // TCP instead of a peer queueing without limit.
+    //
+    // P6-X33: the peers report into `wire`; `count_and_forward` (started
+    // below, once the peers are up) counts each payload into its peer's
+    // stats and passes it on to `inbound`, the inbox the scanner drains.
     let inbound = rl_spv::scan::tcp::session_inbound();
+    let wire = rl_spv::scan::tcp::session_inbound();
     // P4-G-F4 decision 3: the scan peers are the fastest `--peers` of the
     // handshake order (a failed handshake is still tried — a seed can fail
     // a probe and answer a real connect).
@@ -1292,7 +1327,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             s.ep.clone(),
             index.clone(),
             rl_p2p::peer::transport::Proxy::None,
-            inbound.clone(),
+            wire.clone(),
             peers.len(),
         ) {
             Ok(p) => {
@@ -1328,6 +1363,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         hash160s: watched.iter().map(|w| w.hash160).collect(),
         outpoints: Vec::new(),
     };
+    let forward_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (wire, scan) = (wire.clone(), inbound.clone());
+        let (stats, stop) = (peer_stats.clone(), forward_stop.clone());
+        std::thread::spawn(move || count_and_forward(&wire, &scan, &stats, &stop));
+    }
     let clock: Box<dyn Fn() -> u32> = Box::new(unix_secs);
     let mut scanner = Scanner::new(
         store,
@@ -1469,7 +1510,9 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         &height_by_hash,
         progress,
     );
-    scanner.run(&mut sink)?;
+    let ran = scanner.run(&mut sink);
+    forward_stop.store(true, Ordering::Release);
+    ran?;
     let ms = t0.elapsed().as_millis() as u64;
     let reloads = scanner.filter_loads().saturating_sub(1);
     eprintln!(
@@ -1720,6 +1763,44 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6-X33: payloads that cross the shared inbox are counted into
+    /// their peer's stats (the reporter's stall test reads them) and
+    /// reach the scanner's inbox in order.
+    #[test]
+    fn shared_inbox_payloads_are_counted_per_peer_and_forwarded_in_order() {
+        let wire = rl_spv::scan::tcp::session_inbound();
+        let scan = rl_spv::scan::tcp::session_inbound();
+        let stats = vec![PeerStats::new("a"), PeerStats::new("b")];
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let h = |n: u8| Hash256::from_stored([n; 32]);
+        wire.send((0, ScanMessage::NotFound(h(1))));
+        wire.send((1, ScanMessage::NotFound(h(2))));
+        wire.send((1, ScanMessage::NotFound(h(3))));
+        let t = {
+            let (wire, scan) = (wire.clone(), scan.clone());
+            let (stats, stop) = (stats.clone(), stop.clone());
+            std::thread::spawn(move || count_and_forward(&wire, &scan, &stats, &stop))
+        };
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let (i, msg) = scan
+                .recv_timeout(Duration::from_secs(30))
+                .expect("forwarded");
+            let ScanMessage::NotFound(x) = msg else {
+                panic!("the payload is passed on unchanged");
+            };
+            got.push((i, x));
+        }
+        stop.store(true, Ordering::Release);
+        t.join().unwrap();
+        assert_eq!(got, vec![(0, h(1)), (1, h(2)), (1, h(3))]);
+        assert_eq!(stats[0].msgs.load(Ordering::Relaxed), 1);
+        assert_eq!(stats[1].msgs.load(Ordering::Relaxed), 2);
+        assert_eq!(stats[0].bytes.load(Ordering::Relaxed), 32);
+        assert_eq!(stats[1].bytes.load(Ordering::Relaxed), 64);
+        assert!(stats[1].last_msg_at.load(Ordering::Relaxed) > 0);
+    }
 
     // The actual failing tx from A1-4's live run (S2 run 2's future: 1 RTM to
     // /0/8, change to /1/6) — a v3 type-7 (future) tx at h1466251.

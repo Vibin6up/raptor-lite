@@ -595,6 +595,18 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// at pass boundaries and after a peer-death re-partition (the only
     /// other paths that mutate those two structures).
     open_heights: u64,
+    /// The open heights themselves — in [`Self::mask`], not yet in
+    /// [`Self::pass_done`] — maintained at the same three places as the
+    /// [`Self::open_heights`] counter (P6-X33). The once-per-second lag
+    /// check ([`Self::retire_lagging`]) walks THIS set, which holds only
+    /// the batches in flight, instead of `mask`, which keeps every height
+    /// of the pass: on a full-history mainnet scan the `mask` walk (with a
+    /// `pass_done` probe per entry) grew to about a second by height
+    /// ~1.41 M, so every step paid one walk and the scan crawled at about
+    /// 1 block/s.
+    open: HashSet<u64>,
+    /// The most heights one lag walk visited (see [`Self::lag_walk_max`]).
+    lag_walk_max: u64,
     /// The session's shared bounded inbound channel (P6-F013, finding
     /// 013 item 2): built with [`super::tcp::session_inbound`] (a
     /// [`super::tcp::BoundedInbox`]), handed in via
@@ -819,6 +831,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // The first requests below run `request_batch`, which
             // brings the counter up with the mask (P6-F013).
             open_heights: 0,
+            open: HashSet::new(),
+            lag_walk_max: 0,
             inbound: None,
             inbound_stage: (0..n).map(|_| VecDeque::new()).collect(),
             base_start: start,
@@ -947,6 +961,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn lag_walks(&self) -> u64 {
         self.lag_walks
+    }
+
+    /// The most heights a single lag walk visited (P6-X33): the walk covers
+    /// the open heights only (the batches in flight), so this stays far
+    /// below the pass's height count however long the scan runs.
+    #[must_use]
+    pub fn lag_walk_max(&self) -> u64 {
+        self.lag_walk_max
     }
 
     /// How many heights the current pass still owes a confirmation for —
@@ -1921,6 +1943,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     // pass that `pass_done` covers owes nothing).
                     if !self.pass_done.contains(h) {
                         self.open_heights += 1;
+                        self.open.insert(*h);
                     }
                     0
                 }
@@ -2392,11 +2415,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // other confirming peer has already confirmed. The denominator
         // is the per-peer `owed` counter mirror (O(1)); debug builds
         // re-derive it in `owes_confirmation` against the same maps.
+        //
+        // P6-X33: the walk covers `open` (the heights in `mask` not yet in
+        // `pass_done` — the batches in flight), NOT `mask`: `mask` keeps
+        // every height of the pass, so that walk grew with the scan until
+        // it took about a second and every step paid one.
+        debug_assert_eq!(
+            self.open.len() as u64,
+            self.open_heights,
+            "open set diverged from the open-height counter"
+        );
+        self.lag_walk_max = self.lag_walk_max.max(self.open.len() as u64);
         let mut all_others_confirmed = vec![0u64; self.peers.len()];
-        for (h, mask) in self.mask.iter() {
-            if self.pass_done.contains(h) {
+        for h in &self.open {
+            let Some(mask) = self.mask.get(h) else {
                 continue;
-            }
+            };
             let conf = self.confirmed.get(h).copied().unwrap_or(0);
             for (p, _) in self.peers.iter().enumerate() {
                 let bit = 1u8 << p;
@@ -2998,6 +3032,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // `request_batch` or here.
         if self.mask.contains_key(&height) {
             self.open_heights -= 1;
+            self.open.remove(&height);
         }
         // `progress` is global across passes: a height already reported by
         // pass 1 is re-confirmed silently in pass 2 — no repeat event, no
@@ -3129,6 +3164,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // re-partition — the rare events where the O(heights) walk here
         // is already paid).
         self.open_heights = 0;
+        self.open.clear();
         // The debt structure just changed (a re-partition or a new
         // pass): a lag mark earned under the old debt is meaningless —
         // the laggard's open heights are no longer the same set — so
@@ -3142,6 +3178,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // not yet in `pass_done`.
             if !self.pass_done.contains(h) {
                 self.open_heights += 1;
+                self.open.insert(*h);
             }
             // `pass_done` heights are fully confirmed by definition
             // (entry requires every mask bit confirmed), so they add no

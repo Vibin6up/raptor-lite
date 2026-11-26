@@ -41,7 +41,20 @@ async fn guard() -> std::sync::MutexGuard<'static, ()> {
     test_clock::freeze();
     crate::second_factor::test_seam::set_clock_reference(None);
     test_seam::fail_midway(false);
+    test_seam::reset_scratch_copies();
     g
+}
+
+/// P6-X29 (delta review a3 GPT F9): the refused file never reached
+/// SQLite. The restore's scratch copy is the first file SQLite opens, so
+/// none may have been made — an ordering check, not only the end state (a
+/// scratch copy made and removed again leaves an empty folder too).
+fn assert_sqlite_never_saw_it(what: &str) {
+    assert_eq!(
+        test_seam::scratch_copies(),
+        0,
+        "{what}: a scratch copy was made before the file was authenticated"
+    );
 }
 
 fn fresh_dir(tag: &str) -> PathBuf {
@@ -473,6 +486,114 @@ async fn an_error_midway_leaves_no_file_behind() {
     done(core, &[&dir, &out]).await;
 }
 
+/// P6-X29 (delta review a3 F1): a target inside the data folder (a second
+/// `*.sqlite` beside the wallet, a new name at the folder's root, a folder
+/// not made yet, a dangling link into it) is `BackupInDataFolder` before
+/// the password is judged: a wrong password gets the same answer, so no
+/// KDF ran and no code was asked. Nothing is written, the text names no
+/// path, the folder still holds one wallet and starts again, and a target
+/// outside is written. Red: no data-folder check in `backup_wallet` (the
+/// copy lands in `wallets/` and the next start refuses the folder).
+#[tokio::test]
+async fn a_backup_into_the_data_folder_is_refused_before_the_password() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("datadir", "alpha", WORDS).await;
+    let out = fresh_dir("datadir-out");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut targets = vec![
+        wallets_dir(&dir).join("alpha-copy.sqlite"),
+        dir.join("alpha.rlbackup"),
+        dir.join("regtest").join("not-yet").join("alpha.rlbackup"),
+    ];
+    #[cfg(unix)]
+    {
+        let dangling = out.join("later.rlbackup");
+        std::os::unix::fs::symlink(wallets_dir(&dir).join("later.sqlite"), &dangling).unwrap();
+        targets.push(dangling);
+    }
+    let wallet_dir_entries = entries(&wallets_dir(&dir));
+    for t in &targets {
+        for (which, password) in [("right", pw()), ("wrong", wrong_pw())] {
+            let err = core
+                .backup_wallet(t.clone(), password, None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err,
+                CoreError::BackupInDataFolder,
+                "{which} password: {}",
+                t.display()
+            );
+            let text = err.to_string();
+            assert!(
+                !text.contains(&*dir.to_string_lossy()) && !text.contains(&*out.to_string_lossy()),
+                "the error names a path: {text}"
+            );
+        }
+    }
+    assert_eq!(
+        entries(&wallets_dir(&dir)),
+        wallet_dir_entries,
+        "nothing written"
+    );
+    assert_eq!(wallet_files(&dir), vec!["alpha.sqlite"]);
+    assert!(!dir.join("alpha.rlbackup").exists());
+    // Locking and the code are untouched: the wallet stays unlocked.
+    assert!(core.lock_status().unlocked);
+    core.shutdown().await;
+
+    let core = Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("the folder starts again: {e}"));
+    let dest = out.join("alpha.rlbackup");
+    core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
+    assert!(dest.is_file(), "a target outside is written");
+    done(core, &[&dir, &out]).await;
+}
+
+/// P6-X13 item 1 (moved from rl-gui with the guard, P6-X29): Windows
+/// paths, checked on any host: case-insensitive, either slash, with or
+/// without `\\?\` / `\\?\UNC\`. A data folder that can't be resolved (a
+/// link loop) counts as inside: fail closed.
+#[test]
+fn windows_paths_compare_without_case_or_verbatim_prefix() {
+    use super::within;
+    let data = Path::new(r"C:\Users\Me\AppData\Roaming\Raptor Lite");
+    let yes = [
+        r"\\?\C:\Users\Me\AppData\Roaming\Raptor Lite\wallets\a.sqlite",
+        r"c:\users\me\appdata\roaming\raptor lite\x.csv",
+        r"C:/Users/Me/AppData/Roaming/RAPTOR LITE",
+    ];
+    for p in yes {
+        assert!(within(Path::new(p), data, true), "{p}");
+    }
+    let no = [
+        r"C:\Users\Me\AppData\Roaming\Raptor Lite Backups\x.csv",
+        r"C:\Users\Me\Documents\x.csv",
+        r"D:\Users\Me\AppData\Roaming\Raptor Lite\x.csv",
+    ];
+    for p in no {
+        assert!(!within(Path::new(p), data, true), "{p}");
+    }
+    let unc = Path::new(r"\\srv\share\RL");
+    assert!(within(Path::new(r"\\?\UNC\srv\share\rl\x.csv"), unc, true));
+    assert!(!within(Path::new(r"\\?\UNC\srv\other\rl\x.csv"), unc, true));
+    assert!(
+        !within(Path::new(r"C:\x"), Path::new(""), true),
+        "no parent"
+    );
+    #[cfg(unix)]
+    {
+        let d = fresh_dir("loop");
+        let a = d.join("a");
+        std::os::unix::fs::symlink(d.join("b"), &a).unwrap();
+        std::os::unix::fs::symlink(&a, d.join("b")).unwrap();
+        assert!(
+            super::in_data_folder(&std::env::temp_dir().join("x.rlbackup"), &a),
+            "an unresolvable data folder refuses"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // restore_backup refusals
 
@@ -516,6 +637,7 @@ async fn a_damaged_backup_is_refused_before_any_write() {
             entries(&wallets_dir(&dir2)).is_empty(),
             "{what}: something was written"
         );
+        assert_sqlite_never_saw_it(what);
         assert!(!core.lock_status().exists, "{what}");
     }
     done(core, &[&dir2, &out]).await;
@@ -536,6 +658,7 @@ async fn a_wrong_password_leaves_no_wallet_behind() {
         CoreError::WrongPassword
     );
     assert!(entries(&wallets_dir(&dir2)).is_empty());
+    assert_sqlite_never_saw_it("a wrong password");
     assert!(!core.lock_status().exists);
 
     core.restore_backup(dest.clone(), "beta".into(), pw())
@@ -675,6 +798,7 @@ fn assert_nothing_restored(core: &Core, dir: &Path, what: &str) {
         entries(&wallets_dir(dir)).is_empty(),
         "{what}: something was written"
     );
+    assert_sqlite_never_saw_it(what);
     assert!(!core.lock_status().exists, "{what}");
 }
 
