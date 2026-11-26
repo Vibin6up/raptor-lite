@@ -80,7 +80,10 @@ EXIT CODES
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
      damaged, or from an early test build or a newer version)
-  5  sync timed out before reaching steady state";
+  5  sync timed out before reaching steady state
+
+A send that exits 3 with \"broadcast rejected\" was refused by two network
+peers and nothing was recorded: read the reason first; never retry it blindly.";
 
 /// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
 /// GUI form's limit. A `--fee-rate` above it is a usage error (exit 1)
@@ -2436,11 +2439,17 @@ fn unlock_error_message(e: &CoreError) -> String {
 /// P6-V18: a confirm refusal in plain words. `SpendingWindowClosed` here
 /// means the 5-minute sending window that the unlock opened ran out while
 /// the `confirm send?` prompt waited: nothing was signed or sent.
+/// P6-X28 (Michael 11-25, Q1 = A): `BroadcastRejected` means two network
+/// peers refused the send and Core undid it.
 fn confirm_error_message(e: &CoreError) -> String {
     match e {
         CoreError::SpendingWindowClosed => "the 5-minute sending window closed before the send \
              was confirmed, so nothing was sent: run the command again"
             .into(),
+        CoreError::BroadcastRejected(r) => format!(
+            "broadcast rejected: two network peers refused it ({r}). {}",
+            rl_core::broadcast::NOTHING_RECORDED
+        ),
         _ => e.to_string(),
     }
 }
@@ -6028,6 +6037,26 @@ mod tests {
         assert_eq!(
             confirm_error_message(&CoreError::WrongPassword),
             CoreError::WrongPassword.to_string()
+        );
+    }
+
+    /// P6-X28 (Michael 11-25, Q1 = A): a broadcast reject says two network
+    /// peers refused it, nothing was recorded and the user can send again —
+    /// never "may still go through" — and `--help` tells a script that a
+    /// send exiting 3 with "broadcast rejected" is not retried blindly.
+    #[test]
+    fn a_broadcast_reject_says_two_peers_refused_it_and_help_warns_scripts() {
+        let m = confirm_error_message(&CoreError::BroadcastRejected("tx: bad-txns".into()));
+        assert_eq!(
+            m,
+            "broadcast rejected: two network peers refused it (tx: bad-txns). Nothing was \
+             recorded; you can send again"
+        );
+        assert!(!m.contains("may still go through"), "{m}");
+        assert!(
+            EXIT_CODES_EPILOGUE.contains("exits 3 with \"broadcast rejected\"")
+                && EXIT_CODES_EPILOGUE.contains("never retry it blindly"),
+            "{EXIT_CODES_EPILOGUE}"
         );
     }
 
