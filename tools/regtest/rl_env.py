@@ -1047,7 +1047,7 @@ def cmd_settle(_args):
     log("settle: tip %s, best chainlock %s (gap %s) -- settling" % (tip, clh, gap))
     for i in range(SETTLE_MAX_CYCLES):
         mock_bump(envj, SETTLE_CLOCK_PER_CYCLE)
-        faucet_rpc(envj, "generatetoaddress", SETTLE_MINE_PER_CYCLE, addr)
+        faucet_rpc(envj, "generatetoaddress", SETTLE_MINE_PER_CYCLE, addr, timeout=mine_timeout(SETTLE_MINE_PER_CYCLE))
         all_nodes_agree(envj, "getbestblockhash", label="settle cycle %d" % i)
         tip, clh, gap = _tip_chainlocked(envj)
         if clh is not None and clh >= tip:
