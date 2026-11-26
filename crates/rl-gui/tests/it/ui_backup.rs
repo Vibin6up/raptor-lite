@@ -46,7 +46,9 @@ use crate::support::{regtest_cfg, temp_dir};
 const PW: &str = "Kp4!zW9#mQ2x";
 /// A wrong password of the same shape.
 const WRONG: &str = "Zz9!qW4#mK2p";
-/// The watch-only line (always shown: Core has no watch-only flag).
+/// The watch-only line P6-X35 took off the page (Michael, 11-26: it means
+/// nothing to most users, and with no watch-only flag in Core it showed for
+/// every wallet).
 const WATCH_LINE: &str = "A watch-only wallet backs up too. Its file holds no keys.";
 
 // ---- helpers --------------------------------------------------------------
@@ -836,8 +838,9 @@ fn restore_refusals_show_their_text_and_create_no_wallet() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
-/// A watch-only wallet (restored from an xpub) backs up, and the section
-/// says its file holds no keys. Red: the watch-only line removed.
+/// A watch-only wallet (restored from an xpub) backs up. P6-X35: the
+/// section no longer carries the watch-only line (Michael, 11-26). Red on
+/// base: the line was there.
 #[test]
 fn a_watch_only_wallet_backs_up() {
     let out = scratch("wo-out");
@@ -864,10 +867,7 @@ fn a_watch_only_wallet_backs_up() {
     let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
-    assert!(
-        says(&app, WATCH_LINE),
-        "the line says the file holds no keys"
-    );
+    assert!(!says(&app, WATCH_LINE), "the watch-only line is gone");
     back_up(&app, &vm, &dialog, &file, PW, None);
     let done = app.global::<ToolsBackup>().get_done_text().to_string();
     assert!(

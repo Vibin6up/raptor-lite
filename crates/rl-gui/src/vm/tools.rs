@@ -323,6 +323,10 @@ pub struct ToolsVm {
     /// The destination list: own receiving addresses that are used or
     /// labelled (039: "only used or labelled own receiving addresses").
     dest_rows: Vec<(Address, Option<String>)>,
+    /// The address "Your first address" stands for (P6-X35): the one Core's
+    /// plan paid while it was chosen (receive index 0, or a WIF-only
+    /// wallet's imported address); `None` until such a plan lands.
+    first_address: Option<Address>,
     dest_open: bool,
     preset: FeePreset,
     custom_rate: Option<u32>,
@@ -375,6 +379,7 @@ impl ToolsVm {
             threshold_error: String::new(),
             destination: Destination::First,
             dest_rows: Vec::new(),
+            first_address: None,
             dest_open: false,
             preset: FeePreset::default(),
             custom_rate: None,
@@ -615,6 +620,11 @@ impl ToolsVm {
         }
         match res {
             Ok(p) => {
+                // A plan landing now was asked for the current destination
+                // (an input since re-arms the debounce and drops it above).
+                if self.destination == Destination::First {
+                    self.first_address = Some(p.destination.clone());
+                }
                 self.plan = Some(p);
                 self.notice.clear();
             }
@@ -961,20 +971,47 @@ impl ToolsVm {
 
     // ---- texts ------------------------------------------------------------
 
-    fn destination_text(&self) -> String {
+    /// The destination box's two lines (P6-X35): what the address is ("Your
+    /// first address", its label, "Unused address"; an unlabelled one shows
+    /// itself) and the address shortened ("" while not known yet: the first
+    /// address is the one Core's first plan pays).
+    fn destination_lines(&self) -> (String, String) {
         match &self.destination {
-            Destination::First => FIRST_ADDRESS.to_owned(),
+            Destination::First => (
+                FIRST_ADDRESS.to_owned(),
+                self.first_short().unwrap_or_default(),
+            ),
             Destination::Own { address, label } => {
-                row_text(label.as_deref(), &self.show_address(address))
+                let short = short_address(&self.show_address(address));
+                match label.as_deref() {
+                    Some(l) if !l.is_empty() => (l.to_owned(), short),
+                    _ => (short, String::new()),
+                }
             }
-            Destination::Unused(a) => {
-                format!("{UNUSED_ADDRESS} · {}", elide_middle(&self.show_address(a)))
-            }
+            Destination::Unused(a) => (
+                UNUSED_ADDRESS.to_owned(),
+                short_address(&self.show_address(a)),
+            ),
         }
     }
 
+    /// The first address, shortened, once a plan named it.
+    fn first_short(&self) -> Option<String> {
+        self.first_address
+            .as_ref()
+            .map(|a| short_address(&self.show_address(a)))
+    }
+
+    fn destination_text(&self) -> String {
+        let (what, short) = self.destination_lines();
+        join_line(&what, &short)
+    }
+
     fn destination_rows(&self) -> Vec<String> {
-        let mut rows = vec![FIRST_ADDRESS.to_owned()];
+        let mut rows = vec![join_line(
+            FIRST_ADDRESS,
+            &self.first_short().unwrap_or_default(),
+        )];
         rows.extend(
             self.dest_rows
                 .iter()
@@ -1087,23 +1124,33 @@ impl ToolsVm {
     }
 }
 
-/// "label · R1234567…12345678", or the shortened address alone.
+/// "label · REJf93…3anB3e", or the short address alone.
 fn row_text(label: Option<&str>, address: &str) -> String {
     match label {
-        Some(l) if !l.is_empty() => format!("{l} · {}", elide_middle(address)),
-        _ => elide_middle(address),
+        Some(l) if !l.is_empty() => join_line(l, &short_address(address)),
+        _ => short_address(address),
     }
 }
 
-/// An address elided in the middle (the first and last eight characters —
-/// V11's list rows); a short string stays whole.
-fn elide_middle(s: &str) -> String {
+/// The box's two lines as one ("Your first address · REJf93…3anB3e": the
+/// box's accessible value and the list row), or the first alone.
+fn join_line(what: &str, short: &str) -> String {
+    if short.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{what} · {short}")
+    }
+}
+
+/// An address shortened to its first and last six characters (P6-X35,
+/// Michael: "the first 6 digits .... last 6"); a short string stays whole.
+fn short_address(s: &str) -> String {
     let n = s.chars().count();
-    if n <= 20 {
+    if n <= 16 {
         return s.to_owned();
     }
-    let head: String = s.chars().take(8).collect();
-    let tail: String = s.chars().skip(n - 8).collect();
+    let head: String = s.chars().take(6).collect();
+    let tail: String = s.chars().skip(n - 6).collect();
     format!("{head}…{tail}")
 }
 
@@ -1139,9 +1186,14 @@ pub fn wait_text(round: u32, rounds: u32, next: u32, eta: i64, now: i64) -> Stri
     }
 }
 
-/// The summary line from Core's plan (039): "2,431 coins · 1,234.5 RTM → 5
-/// transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to
-/// move"; an empty plan says "Nothing to consolidate under 200 RTM.".
+/// The summary line from Core's plan, in Michael's words (P6-X35, 11-26).
+/// One transaction: "Combines 500 inputs (456,400.00623425 RTM) into 1
+/// output, in 1 transaction. Fee: 0.00074046 RTM."; several: "Combines
+/// about 486 inputs into 1 output per transaction, in 6 transactions spread
+/// over 2 blocks. Fee: 0.0036 RTM." — "about" because round 1's
+/// transactions differ by up to one input (Core deals the coins evenly).
+/// Then the inputs left out: "12 inputs are too small to move.". An empty
+/// plan says "Nothing to consolidate under 200 RTM.".
 #[must_use]
 pub fn summary_line(p: &ConsolidationPlan) -> String {
     if p.id.is_none() || p.empty.is_some() {
@@ -1151,31 +1203,40 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
         );
     }
     let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
-    let mut s = format!(
-        "{} · {} → {} · about {} · fee {}",
-        count(p.coins, "coin", "coins"),
-        amount_string(p.total_in_sats),
-        count(txs, "transaction", "transactions"),
-        count(p.result_coins, "coin", "coins"),
-        amount_string(p.total_fee_sats),
-    );
-    if p.skipped_uneconomic > 0 {
-        s.push_str(&format!(
-            " · {} too small to move",
-            count(p.skipped_uneconomic, "coin", "coins")
-        ));
-    }
-    if p.skipped_unconfirmed > 0 {
-        s.push_str(&format!(
-            " · {} not confirmed yet",
-            count(p.skipped_unconfirmed, "coin", "coins")
-        ));
-    }
-    if p.left_for_next_run > 0 {
-        s.push_str(&format!(
-            " · {} left for the next run",
-            count(p.left_for_next_run, "coin", "coins")
-        ));
+    let fee = amount_string(p.total_fee_sats);
+    let mut s = if txs <= 1 {
+        format!(
+            "Combines {} ({}) into {}, in 1 transaction. Fee: {fee}.",
+            count(p.coins, "input", "inputs"),
+            amount_string(p.total_in_sats),
+            count(p.result_coins, "output", "outputs"),
+        )
+    } else {
+        // Round 1's inputs over its transactions, to the nearest one.
+        let (inputs, round1) = p
+            .rounds
+            .first()
+            .map_or((u64::from(p.coins), u64::from(txs)), |r| {
+                (u64::from(r.inputs), u64::from(r.txs.max(1)))
+            });
+        let per_tx = u32::try_from((inputs + round1 / 2) / round1).unwrap_or(u32::MAX);
+        let blocks = u32::try_from(p.rounds.len()).unwrap_or(u32::MAX);
+        format!(
+            "Combines about {} into 1 output per transaction, in {} spread over {}. Fee: {fee}.",
+            count(per_tx, "input", "inputs"),
+            count(txs, "transaction", "transactions"),
+            count(blocks, "block", "blocks"),
+        )
+    };
+    for (n, what) in [
+        (p.skipped_uneconomic, "too small to move"),
+        (p.skipped_unconfirmed, "not confirmed yet"),
+        (p.left_for_next_run, "left for the next run"),
+    ] {
+        if n > 0 {
+            let verb = if n == 1 { "is" } else { "are" };
+            s.push_str(&format!(" {} {verb} {what}.", count(n, "input", "inputs")));
+        }
     }
     s
 }
@@ -1326,6 +1387,9 @@ fn confirm_refusal_text(e: &CoreError) -> String {
 pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
     let g = app.global::<ToolsGlobal>();
     g.set_threshold_error(vm.threshold_error.as_str().into());
+    let (what, short) = vm.destination_lines();
+    g.set_destination_title(what.into());
+    g.set_destination_short(short.into());
     g.set_destination_text(vm.destination_text().into());
     g.set_destination_open(vm.dest_open);
     let rows = vm.destination_rows();
@@ -1360,9 +1424,12 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
         g.set_review_txs(group_digits(u64::from(txs)).into());
         g.set_review_fee(amount_string(p.total_fee_sats).into());
         g.set_review_address(vm.show_address(&p.destination).into());
+        // The line under "To": the label, else the destination's kind
+        // (P6-X35); an unlabelled own address has none (no empty line).
         let label = match (&vm.destination, &p.destination_label) {
-            (_, Some(l)) => l.clone(),
-            (Destination::Unused(_), None) => UNUSED_ADDRESS.to_owned(),
+            (_, Some(l)) if !l.is_empty() => l.clone(),
+            (Destination::Unused(_), _) => UNUSED_ADDRESS.to_owned(),
+            (Destination::First, _) => FIRST_ADDRESS.to_owned(),
             _ => String::new(),
         };
         g.set_review_label(label.into());
@@ -1909,12 +1976,17 @@ mod tests {
             coins: 2_431,
             total_in_sats: 123_450_000_000,
             total_fee_sats: 360_000,
+            // Round 1 spends the coins, a later round the outputs before it.
             rounds: rounds
                 .iter()
-                .map(|&(txs, fee_sats)| ConsolidationRound {
-                    txs,
-                    inputs: 600,
-                    fee_sats,
+                .scan(2_431, |inputs, &(txs, fee_sats)| {
+                    let r = ConsolidationRound {
+                        txs,
+                        inputs: *inputs,
+                        fee_sats,
+                    };
+                    *inputs = txs;
+                    Some(r)
                 })
                 .collect(),
             result_coins: 5,
@@ -1926,11 +1998,35 @@ mod tests {
         }
     }
 
+    /// P6-X35: Michael's words (11-26) on 039's numbers.
     #[test]
     fn the_summary_line_is_finding_039s_example() {
         assert_eq!(
             summary_line(&plan(&[(5, 360_000)])),
-            "2,431 coins · 1,234.5 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move"
+            "Combines about 486 inputs into 1 output per transaction, in 5 transactions spread over 1 block. Fee: 0.0036 RTM. 12 inputs are too small to move."
+        );
+        let mut more = plan(&[(5, 300_000), (1, 60_000)]);
+        more.skipped_uneconomic = 1;
+        more.skipped_unconfirmed = 3;
+        more.left_for_next_run = 2;
+        assert_eq!(
+            summary_line(&more),
+            "Combines about 486 inputs into 1 output per transaction, in 6 transactions spread over 2 blocks. Fee: 0.0036 RTM. 1 input is too small to move. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
+        );
+        let mut one = plan(&[(1, 74_046)]);
+        one.coins = 500;
+        one.rounds[0].inputs = 500;
+        one.total_in_sats = 45_640_000_623_425;
+        one.total_fee_sats = 74_046;
+        one.result_coins = 1;
+        one.skipped_uneconomic = 0;
+        assert_eq!(
+            summary_line(&one),
+            "Combines 500 inputs (456,400.00623425 RTM) into 1 output, in 1 transaction. Fee: 0.00074046 RTM."
+        );
+        assert_eq!(
+            short_address("REJf93ABCDEFGHJKLMNPQRSTUVW3anB3e"),
+            "REJf93…3anB3e"
         );
         let mut empty = plan(&[]);
         empty.id = None;

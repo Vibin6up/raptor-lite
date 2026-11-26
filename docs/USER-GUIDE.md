@@ -586,16 +586,26 @@ the wallet.
   that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future, not
   yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
   and the summary counts them.
-- **Send the combined coins to** — **Your first address** to start, or another of this
-  wallet's used or labelled addresses. **Unused address** fills in the address the Receive
-  screen shows, and the same one again on a second press until it is paid.
+- **Send the combined coins to** — **Your first address** to start (the wallet's first
+  receiving address; in a wallet imported from a private key, the imported address), or another
+  of this wallet's used or labelled addresses. The box says which address it is: its label, or
+  **Your first address** or **Unused address**, over the address cut to its first and last six
+  characters, for example `REJf93…3anB3e`; the review sheet shows it in full.
+  **Unused address** fills in the address the Receive screen shows, and the same one again on a
+  second press until it is paid.
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
-- Under the form, a summary from the wallet's own plan: how many coins, how many
-  transactions, about how many coins you end up with, the fee, and the coins too small to move.
+- Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
+  example, "Combines 500 inputs (456,400.00623425 RTM) into 1 output, in 1 transaction. Fee:
+  0.00074046 RTM." A plan of several reads "Combines about 486 inputs into 1 output per
+  transaction, in 6 transactions spread over 2 blocks. Fee: 0.0036 RTM." (*about*: the first
+  round shares its inputs evenly over its transactions, so their counts differ by one at
+  most). The inputs left as they are come after it: "12 inputs are too small to move.", "3
+  inputs are not confirmed yet.", "2 inputs are left for the next run."
 
 Press **Input Consolidation** to review the plan. The review sheet,
 **Review input consolidation**, shows the coins, the transactions of each round, the total fee,
-the destination with its label, and the total leaving your wallet, which is the fees only. It
+the destination (under **To**: its label, or **Your first address** or **Unused address**,
+then the full address), and the total leaving your wallet, which is the fees only. It
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box

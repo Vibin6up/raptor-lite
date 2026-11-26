@@ -69,17 +69,6 @@ export component ToolsBackupCard inherits VerticalLayout {
                 accessible-label: self.text;
             }
 
-            // Core has no watch-only flag in its API, so the line is always
-            // there (the brief's "its line says the file holds no keys").
-            watch-t := Text {
-                text: "A watch-only wallet backs up too. Its file holds no keys.";
-                color: Theme.muted;
-                font-size: Theme.t-caption;
-                wrap: word-wrap;
-                accessible-role: AccessibleRole.text;
-                accessible-label: self.text;
-            }
-
             password-field := KitField {
                 label: "Wallet password";
                 password: true;

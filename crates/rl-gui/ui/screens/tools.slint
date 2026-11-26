@@ -41,8 +41,13 @@ export global Tools {
     // The threshold box (RTM; two-way with the field, the VM validates).
     in-out property<string> threshold: "200";
     in property<string> threshold-error: "";
-    // What the destination box shows: "Your first address", "label · R…",
-    // "Unused address · R…".
+    // P6-X35: the destination box's two lines — what the address is ("Your
+    // first address", its label, "Unused address") and the address itself,
+    // shortened to its first and last six ("REJf93…3anB3e"; "" while not
+    // known yet) — and both as one line, the box's accessible value
+    // ("Your first address · REJf93…3anB3e").
+    in property<string> destination-title: "Your first address";
+    in property<string> destination-short: "";
     in property<string> destination-text: "Your first address";
     // The dropdown is open, its rows (row 0 is "Your first address"), and
     // the chosen row (-1 = none of them: an unused address).
@@ -250,67 +255,71 @@ export component ToolsScreen inherits Rectangle {
 
                             // The destination (039 "The destination"): a box
                             // that opens the list of own addresses, and
-                            // "Unused address" beside it. No free text.
+                            // "Unused address" under it. No free text.
+                            // P6-X35: the box spans the card and shows what
+                            // the address is over the short address, so
+                            // neither is cut off in a small window.
                             Text {
                                 text: "Send the combined coins to";
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
                             }
-                            HorizontalLayout {
-                                spacing: Theme.s2;
-                                dest-box := Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: Theme.control-h;
-                                    background: Theme.bg;
-                                    border-radius: Theme.r-md;
-                                    border-width: 1px;
-                                    border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
-                                    accessible-role: AccessibleRole.combobox;
-                                    accessible-label: "Send the combined coins to";
-                                    accessible-value: Tools.destination-text;
-                                    accessible-expandable: true;
-                                    accessible-expanded: Tools.destination-open;
-                                    accessible-action-default => {
-                                        Tools.destination-toggled();
-                                    }
+                            dest-box := Rectangle {
+                                height: Math.max(Theme.control-h, dest-lines.preferred-height);
+                                background: Theme.bg;
+                                border-radius: Theme.r-md;
+                                border-width: 1px;
+                                border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
+                                accessible-role: AccessibleRole.combobox;
+                                accessible-label: "Send the combined coins to";
+                                accessible-value: Tools.destination-text;
+                                accessible-expandable: true;
+                                accessible-expanded: Tools.destination-open;
+                                accessible-action-default => {
+                                    Tools.destination-toggled();
+                                }
+                                dest-lines := VerticalLayout {
+                                    x: Theme.s3;
+                                    width: parent.width - 2 * Theme.s3 - Theme.s4;
+                                    height: parent.height;
+                                    padding-top: Theme.s2;
+                                    padding-bottom: Theme.s2;
+                                    spacing: Theme.s1 / 2;
+                                    alignment: center;
                                     Text {
-                                        x: Theme.s3;
-                                        width: parent.width - 2 * Theme.s3 - Theme.s4;
-                                        height: parent.height;
-                                        vertical-alignment: center;
                                         overflow: elide;
-                                        text: Tools.destination-text;
+                                        text: Tools.destination-title;
                                         color: Theme.text;
                                         font-size: Theme.t-body;
                                         accessible-role: none;
                                     }
-                                    // The chevron: a vector shape, never a
-                                    // font character (cookbook pattern 31).
-                                    Path {
-                                        x: parent.width - Theme.s3 - self.width;
-                                        y: (parent.height - self.height) / 2;
-                                        width: Theme.s3;
-                                        height: Theme.s3;
-                                        viewbox-width: 12;
-                                        viewbox-height: 12;
-                                        commands: Tools.destination-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
-                                        stroke: Theme.muted;
-                                        stroke-width: 1.5px;
+                                    if Tools.destination-short != "": Text {
+                                        overflow: elide;
+                                        text: Tools.destination-short;
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
                                         accessible-role: none;
-                                    }
-                                    dest-touch := TouchArea {
-                                        accessible-role: none;
-                                        clicked => {
-                                            Tools.destination-toggled();
-                                        }
                                     }
                                 }
-                                unused-btn := KitButton {
-                                    text: "Unused address";
-                                    secondary: true;
+                                // The chevron: a vector shape, never a
+                                // font character (cookbook pattern 31).
+                                Path {
+                                    x: parent.width - Theme.s3 - self.width;
+                                    y: (parent.height - self.height) / 2;
+                                    width: Theme.s3;
+                                    height: Theme.s3;
+                                    viewbox-width: 12;
+                                    viewbox-height: 12;
+                                    commands: Tools.destination-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
+                                    stroke: Theme.muted;
+                                    stroke-width: 1.5px;
+                                    accessible-role: none;
+                                }
+                                dest-touch := TouchArea {
+                                    accessible-role: none;
                                     clicked => {
-                                        Tools.unused-pressed();
+                                        Tools.destination-toggled();
                                     }
                                 }
                             }
@@ -323,6 +332,16 @@ export component ToolsScreen inherits Rectangle {
                                     selected: i == Tools.destination-sel;
                                     clicked => {
                                         Tools.destination-picked(i);
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                unused-btn := KitButton {
+                                    text: "Unused address";
+                                    secondary: true;
+                                    clicked => {
+                                        Tools.unused-pressed();
                                     }
                                 }
                             }
@@ -532,6 +551,10 @@ export component ToolsScreen inherits Rectangle {
                     y: 0;
                     padding: Theme.s4;
                     spacing: Theme.s2;
+                    // P6-X35: a tall panel's spare height goes below the
+                    // content; stretched, it opened gaps between the texts
+                    // (the blank lines under "To").
+                    alignment: start;
                     cross-axis-alignment: stretch;
 
                     Text {
@@ -562,13 +585,17 @@ export component ToolsScreen inherits Rectangle {
                         font-size: Theme.t-body;
                         accessible-role: none;
                     }
+                    // The label, else the destination's kind ("Your first
+                    // address", "Unused address"); none for an unlabelled
+                    // own address.
                     if Tools.review-label != "": Text {
                         text: Tools.review-label;
+                        wrap: word-wrap;
                         color: Theme.text;
                         font-size: Theme.t-body;
                         font-weight: 500;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Label " + Tools.review-label;
+                        accessible-label: Tools.review-label;
                     }
                     // The full address: one unbreakable word (cookbook 26).
                     Text {

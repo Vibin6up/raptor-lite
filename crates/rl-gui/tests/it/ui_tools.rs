@@ -51,9 +51,15 @@ const COIN: u64 = 100_000_000;
 const SENTENCE: &str =
     "Combines many small coins into a few large ones, so large payments fit in one transaction.";
 const PRIVACY: &str = "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
-/// 039's summary example, word for word (the fake plan carries its numbers).
-const SUMMARY_200: &str = "2,431 coins · 1,234.5 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move";
-const SUMMARY_50: &str = "812 coins · 40.6 RTM → 3 transactions · about 3 coins · fee 0.0021 RTM · 4 coins too small to move";
+/// The summary in Michael's words (P6-X35, 11-26), from the fake plan's
+/// numbers (039's example): several transactions say about how many inputs
+/// each one takes (round 1's inputs over its transactions: 2,431 / 5).
+const SUMMARY_200: &str = "Combines about 486 inputs into 1 output per transaction, in 5 transactions spread over 1 block. Fee: 0.0036 RTM. 12 inputs are too small to move.";
+const SUMMARY_50: &str = "Combines about 271 inputs into 1 output per transaction, in 3 transactions spread over 1 block. Fee: 0.0021 RTM. 4 inputs are too small to move.";
+/// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
+const SUMMARY_1500: &str = "Combines 500 inputs (456,400.00623425 RTM) into 1 output, in 1 transaction. Fee: 0.00074046 RTM.";
+/// P6-X35: the two-round plan (round 2 waits for the next block).
+const SUMMARY_ROUNDS: &str = "Combines about 486 inputs into 1 output per transaction, in 6 transactions spread over 2 blocks. Fee: 0.0036 RTM. 12 inputs are too small to move.";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
@@ -67,10 +73,11 @@ fn addr(s: &str) -> Address {
     Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
 }
 
-/// The list rows' short form: the first and last eight characters.
+/// The picker's short form (P6-X35, Michael: "the first 6 digits ....
+/// last 6").
 fn short(s: &str) -> String {
-    let head: String = s.chars().take(8).collect();
-    let tail: String = s.chars().skip(s.chars().count() - 8).collect();
+    let head: String = s.chars().take(6).collect();
+    let tail: String = s.chars().skip(s.chars().count() - 6).collect();
     format!("{head}…{tail}")
 }
 
@@ -159,32 +166,70 @@ impl Fake {
                 .find(|r| &r.address == d)
                 .and_then(|r| r.label.clone())
         });
+        if threshold >= 1_000 * COIN {
+            // P6-X35: Michael's live plan (11-26): 500 coins, one
+            // transaction, nothing left out.
+            return ConsolidationPlan {
+                id: Some(PlanId(id)),
+                threshold_sats: threshold,
+                destination: dest.unwrap_or_else(|| addr(FIRST)),
+                destination_label: label,
+                fee_rate_sats_per_vb: rate.unwrap_or(1),
+                coins: 500,
+                total_in_sats: 45_640_000_623_425,
+                total_fee_sats: 74_046,
+                rounds: vec![ConsolidationRound {
+                    txs: 1,
+                    inputs: 500,
+                    fee_sats: 74_046,
+                }],
+                result_coins: 1,
+                skipped_uneconomic: 0,
+                skipped_unconfirmed: 0,
+                left_for_next_run: 0,
+                remaining_under_threshold: 0,
+                empty: None,
+            };
+        }
         let big = threshold >= 200 * COIN;
-        let rounds = if self.two_rounds.load(Ordering::SeqCst) {
+        let two = self.two_rounds.load(Ordering::SeqCst);
+        let rounds = if two {
             vec![(5, 300_000), (1, 60_000)]
         } else if big {
             vec![(5, 360_000)]
         } else {
             vec![(3, 210_000)]
         };
+        let coins = if big { 2_431 } else { 812 };
         ConsolidationPlan {
             id: Some(PlanId(id)),
             threshold_sats: threshold,
             destination: dest.unwrap_or_else(|| addr(FIRST)),
             destination_label: label,
             fee_rate_sats_per_vb: rate.unwrap_or(2),
-            coins: if big { 2_431 } else { 812 },
+            coins,
             total_in_sats: if big { 123_450_000_000 } else { 4_060_000_000 },
             total_fee_sats: if big { 360_000 } else { 210_000 },
+            // Round 1 spends the coins; a later round, the outputs of the
+            // round before it.
             rounds: rounds
                 .into_iter()
-                .map(|(txs, fee_sats)| ConsolidationRound {
-                    txs,
-                    inputs: txs * 600,
-                    fee_sats,
+                .scan(coins, |inputs, (txs, fee_sats)| {
+                    let r = ConsolidationRound {
+                        txs,
+                        inputs: *inputs,
+                        fee_sats,
+                    };
+                    *inputs = txs;
+                    Some(r)
                 })
                 .collect(),
-            result_coins: if big { 5 } else { 3 },
+            // Round 2 combines round 1's outputs into one.
+            result_coins: match (two, big) {
+                (true, _) => 1,
+                (false, true) => 5,
+                (false, false) => 3,
+            },
             skipped_uneconomic: if big { 12 } else { 4 },
             skipped_unconfirmed: 0,
             left_for_next_run: 0,
@@ -442,7 +487,8 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
     assert_eq!(
         dest.accessible_value().unwrap_or_default(),
-        "Your first address"
+        format!("Your first address · {}", short(FIRST)),
+        "P6-X35: the plan says which address it is"
     );
     // P6-V06a: the Send form's chips since P6-V06 — Minimum is the default.
     let minimum = get(&app, "Minimum", AccessibleRole::Button);
@@ -573,7 +619,7 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     tick(1);
     let savings = format!("Savings · {}", short(SAVINGS));
     for row in [
-        "Your first address".to_owned(),
+        format!("Your first address · {}", short(FIRST)),
         short(FIRST),
         savings.clone(),
         short(USED),
@@ -616,6 +662,108 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
         fake.plans().len(),
         plans,
         "the same destination does not re-plan"
+    );
+}
+
+/// P6-X35 (Michael, 11-26: "500 coins -> 456k doesn't make sense, maybe 500
+/// inputs -> X coins"): the summary is one plain statement of what the plan
+/// does, in his words, every number from Core's plan — one transaction (his
+/// live plan: the exact input count and total), several transactions over
+/// two blocks ("about" the inputs each one takes: the batches differ by
+/// one), and inputs too small to move. Red on base: "2,431 coins · 1,234.5
+/// RTM → 5 transactions · about 5 coins · …".
+#[test]
+fn the_summary_says_what_the_plan_does_in_plain_words() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let summary = || app.global::<Tools>().get_summary().to_string();
+    assert!(
+        says(&app, SUMMARY_200),
+        "too small to move: {:?}",
+        summary()
+    );
+
+    let field = get(
+        &app,
+        "Combine coins smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "1500");
+    tick(6);
+    assert_eq!(fake.plans().last().unwrap().0, 1_500 * COIN);
+    assert!(says(&app, SUMMARY_1500), "one transaction: {:?}", summary());
+
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    assert!(says(&app, SUMMARY_ROUNDS), "two rounds: {:?}", summary());
+}
+
+/// P6-X35 (Michael: "it was unclear what address it was going to output to
+/// ... it should show the first 6 digits .... last 6"): the destination box
+/// names the address and shows it short, for "Your first address" (the
+/// address Core's plan pays) and for an address-book entry; the list's rows
+/// read the same. Red on base: the box read "Your first address" alone, and
+/// rows kept eight and eight characters.
+#[test]
+fn the_destination_box_shows_which_address_it_is() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    assert_eq!(short(FIRST), "RM8DtK…Qg5UFh");
+    let first = format!("Your first address · {}", short(FIRST));
+    let value = || {
+        get(&app, "Send the combined coins to", AccessibleRole::Combobox)
+            .accessible_value()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(value(), first);
+
+    click(
+        app.as_ref(),
+        &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+    );
+    tick(1);
+    assert!(
+        shown(&app, &first, AccessibleRole::ListItem).is_some(),
+        "row 0 says it too"
+    );
+    let savings = format!("Savings · {}", short(SAVINGS));
+    assert_eq!(savings, "Savings · RASnNh…ZLSMW9");
+    click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
+    tick(5);
+    assert_eq!(value(), savings, "the address-book label and the address");
+}
+
+/// P6-X35: the review sheet's "To" block has no blank gap. With no label,
+/// the line under "To" names the destination's kind ("Your first
+/// address"), the full address follows straight under it, and a tall
+/// panel's spare height goes below the content, not between its lines. Red
+/// on base: the spare height spread over the sheet's texts (a tall gap
+/// under "To"), and no kind line.
+#[test]
+fn the_review_to_block_has_no_blank_gap() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    let gap = |upper: &ElementHandle, lower: &ElementHandle| {
+        lower.absolute_position().y - (upper.absolute_position().y + upper.size().height)
+    };
+    let fee = shown_any(&app, "Total fee 0.0036 RTM").expect("the fee row");
+    let address = get(&app, FIRST, AccessibleRole::Text);
+    // "To" and the kind line between them: two text lines, three spacings.
+    let span = gap(&fee, &address);
+    assert!(
+        span <= 72.0,
+        "a blank gap between the fee and the address: {span} px"
+    );
+    let kind = shown(&app, "Your first address", AccessibleRole::Text)
+        .expect("the line under \"To\" names the destination's kind");
+    let under = gap(&kind, &address);
+    assert!(
+        (0.0..=10.0).contains(&under),
+        "the address straight under it: {under} px"
     );
 }
 
