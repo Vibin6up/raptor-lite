@@ -2235,7 +2235,11 @@ impl SpvRuntime {
                         // pass loop, so a growth here gets no rescan pass:
                         // it stores the floor, and the first pump round's
                         // re-check covers the range with the grown window.
-                        self.resolve_withheld(wallet, &mut withheld, Some(start.saturating_sub(1)))?;
+                        self.resolve_withheld(
+                            wallet,
+                            &mut withheld,
+                            Some(start.saturating_sub(1)),
+                        )?;
                         // P3-H7 (Fable F20): a payment the peers withheld is
                         // not forgotten — one warning per txid, and the
                         // persisted resume point caps BELOW the lowest
@@ -2926,7 +2930,10 @@ impl SpvRuntime {
     /// round's scan start, widened down to a fork point (`fork + 1`).
     /// `None` without a round start (an empty watch pays nothing).
     fn round_floor(round_start: Option<u64>, fork: Option<u64>) -> Option<u64> {
-        round_start.map(|r| fork.map_or(r, |f| r.min(f.saturating_add(1))).saturating_sub(1))
+        round_start.map(|r| {
+            fork.map_or(r, |f| r.min(f.saturating_add(1)))
+                .saturating_sub(1)
+        })
     }
 
     /// P6-X19: clear the stored growth floor (an empty value, like
@@ -10589,16 +10596,28 @@ mod v41a_tests {
 
         // Another growing mark: the lower floor wins, a higher one does not
         // raise it.
-        assert!(watch.mark_paid_floored(&fx.hash(false, 46), 80).expect("mark"));
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 46), 80)
+                .expect("mark")
+        );
         assert_eq!(growth_floor_key(&fx), Some(80));
-        assert!(watch.mark_paid_floored(&fx.hash(false, 47), 120).expect("mark"));
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 47), 120)
+                .expect("mark")
+        );
         assert_eq!(growth_floor_key(&fx), Some(80));
 
         // Inside the window (below the last used index): no growth.
         fx.db()
             .settings_set("scan_growth_floor", "")
             .expect("floor clears");
-        assert!(!watch.mark_paid_floored(&fx.hash(false, 10), 5).expect("mark"));
+        assert!(
+            !watch
+                .mark_paid_floored(&fx.hash(false, 10), 5)
+                .expect("mark")
+        );
         assert_eq!(external_rows(&fx, 10), 1, "the row is stored");
         assert_eq!(growth_floor_key(&fx), None, "no floor without growth");
     }
@@ -10645,7 +10664,11 @@ mod v41a_tests {
             .conn()
             .execute_batch("DROP TRIGGER nofloor;")
             .expect("trigger drops");
-        assert!(watch.mark_paid_floored(&fx.hash(false, 45), 100).expect("retry"));
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 45), 100)
+                .expect("retry")
+        );
         assert_eq!(external_rows(&fx, 45), 1);
         assert_eq!(growth_floor_key(&fx), Some(100));
         assert!(watch.watch().expect("watch").hash160s.len() > narrow);
@@ -11523,7 +11546,6 @@ mod v41a_tests {
         assert_eq!(fx.scanned_height(), Some(100));
     }
 
-
     /// X19-R repro: the window grows through a TAIL (mempool) payee, the
     /// round is cut before the growth block's rollback.
     #[test]
@@ -11621,8 +11643,16 @@ mod v41a_tests {
         );
         let (marker, floor) = (fx.scanned_height(), growth_floor_key(&fx));
         eprintln!("X19R fork rescan cut: marker {marker:?} floor {floor:?}");
-        assert_eq!(marker, Some(160), "the fork rescan's persist moved the marker");
-        assert_eq!(floor, Some(140), "the growing mark stored the round's floor");
+        assert_eq!(
+            marker,
+            Some(160),
+            "the fork rescan's persist moved the marker"
+        );
+        assert_eq!(
+            floor,
+            Some(140),
+            "the growing mark stored the round's floor"
+        );
 
         // A fresh runtime, as after a kill.
         let mut spv = fx.spv(side.clone());
@@ -11671,10 +11701,7 @@ mod v41a_tests {
         let fx = Fixture::new("x19r-partial-mark");
         let both = tx(
             &[],
-            &[
-                (fx.hash(false, 45), 100_000),
-                (fx.hash(false, 10), 50_000),
-            ],
+            &[(fx.hash(false, 45), 100_000), (fx.hash(false, 10), 50_000)],
             1,
         );
         let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
@@ -11688,10 +11715,7 @@ mod v41a_tests {
         let mut spv = fx.spv(side.clone());
         spv.startup(&flaky).expect("the startup completes");
         side.tip.store(160, Ordering::SeqCst);
-        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
-            tx: both,
-            peers: 2,
-        }];
+        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen { tx: both, peers: 2 }];
         let r = spv.pump(&flaky);
         assert!(r.is_err(), "the failed mark fails the round");
         let (marker, floor) = (fx.scanned_height(), growth_floor_key(&fx));
