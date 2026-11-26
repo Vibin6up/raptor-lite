@@ -25,7 +25,8 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_core::api::{
-    AssetSendRequest, CoreError, Draft, DraftId, LockStatus, ScriptView, SecretString, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, IpfsPreviews, LockStatus, ScriptView,
+    SecretString, SendRequest, ServicesSettings, Settings,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
@@ -66,6 +67,7 @@ fn init_platform() {
 #[derive(Default)]
 struct Calls {
     status_reads: usize,
+    drafts: usize,
     confirm: Vec<(DraftId, bool)>,
     unlocked: Vec<DraftId>,
     with_code: Vec<(DraftId, bool)>,
@@ -92,6 +94,7 @@ impl ReviewDoor for FakeDoor {
         _req: SendRequest,
         _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     ) {
+        self.calls().drafts += 1;
     }
     fn draft_asset_send(
         &self,
@@ -644,6 +647,93 @@ fn home_while_the_send_broadcasts_keeps_next_off_until_it_fails() {
         send::confirm_error_message(&refused),
         "the failure's own message"
     );
+}
+
+/// P6-X21-R (money): while the send broadcasts, "Build future send" stays
+/// off. A rebuild would land as a fresh sheet with Confirm on beside the
+/// send Core still holds, and that Confirm pays twice. A refusal the sheet
+/// keeps gives Build back. Red without the review fix: Build is enabled
+/// with the terms typed.
+#[test]
+fn build_stays_off_while_the_send_broadcasts() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let drafts = s.door.calls().drafts;
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "100");
+    assert!(
+        s.review.lock().unwrap().future_ready(),
+        "the typed terms are valid"
+    );
+    assert!(
+        !find(&s.app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "Build stays off while the payment is being sent"
+    );
+    assert_eq!(s.door.calls().drafts, drafts, "no second draft");
+    assert!(s.review.lock().unwrap().confirming());
+
+    // A refusal the sheet keeps: Build works again.
+    land(&s, Err(CoreError::WrongPassword));
+    assert_eq!(s.route(), 10, "the sheet stays");
+    assert!(
+        find(&s.app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "Build is back after the refusal"
+    );
+}
+
+/// P6-X21-R (X21-N2): the onboarding services save lands after a lock. The
+/// lock screen stays (Home must not replace it over a locked wallet); the
+/// unlock returns to the services screen, whose button then goes Home. Red
+/// without the review fix: the late result resets the stack to Home.
+#[test]
+fn a_services_save_that_lands_after_a_lock_keeps_the_lock_screen() {
+    let s = setup(status(false, true, Some(190)));
+    {
+        let mut v = s.vm.lock().unwrap();
+        // Onboarding's end: the services screen over an unlocked wallet,
+        // its save on the way.
+        v.finish_restore();
+        let sv = v.onboarding_services_mut();
+        let _ = sv.begin_load();
+        sv.apply_load(Ok(Settings {
+            fee_rate_sats_per_vb: None,
+            paranoid: false,
+            services: ServicesSettings {
+                fiat_price: true,
+                fiat_currency: "usd".to_owned(),
+                update_check: true,
+                ipfs_previews: IpfsPreviews::Ask,
+                ipfs_gateway: "https://ipfs.io".to_owned(),
+            },
+        }));
+        sv.set_fiat_price(false);
+        sv.begin_save().expect("the save is armed");
+        v.lock_pressed();
+    }
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+    let depth = s.vm.lock().unwrap().route_depth();
+
+    let _ = s.tx().send(VmResult::SettingsSave(Ok(())));
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 0, "a late save keeps the lock screen");
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth);
+
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 4, "the unlock returns to the services screen");
+    click(&s.app, "Continue");
+    s.pump();
+    assert_eq!(s.route(), 5, "its button goes Home");
 }
 
 /// Hover the lock button until its tooltip shows (the 300 ms delay on the

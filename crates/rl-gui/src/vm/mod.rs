@@ -2724,7 +2724,11 @@ impl AppVm {
                 }
                 VmResult::SettingsSave(res) => {
                     self.sections.onboarding_services.dirty = true;
-                    if self.onboarding_services.apply_save(res) {
+                    // P6-X21-R (X21-N2): a save that lands behind the lock
+                    // screen moves no route (Home would replace the lock
+                    // screen over a locked wallet). The screen is marked
+                    // saved; after the unlock its button routes Home.
+                    if self.onboarding_services.apply_save(res) && !self.lock_screen_up() {
                         self.finish_services();
                     }
                 }
