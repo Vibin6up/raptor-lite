@@ -38,7 +38,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{CoreError, LockStatus, ResetKind, SecretString};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
@@ -56,6 +56,12 @@ use crate::{
 /// The setup page closes this long after it opened (Core holds the pending
 /// secret for the same five minutes).
 pub const SETUP_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// P6-X22 (a2 Fable F2): the reset form closes (every box empty, back to
+/// the lock screen) after this long without input. The idle timer does not
+/// run on a locked wallet, and the form holds the recovery words in a
+/// plain box.
+pub const RESET_IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// The reset form's one failure sentence (Core never says which input was
 /// wrong).
@@ -97,6 +103,30 @@ fn seconds_words(n: u64) -> String {
     } else {
         format!("{n} seconds")
     }
+}
+
+/// The typed recovery words as Core takes them: one space between words,
+/// lower case (BIP39 English). P6-X22 (a5 GPT-1 F8): built straight into
+/// one zeroizing buffer of the exact size — no plain per-word `String`s,
+/// no joined copy, and no reallocation that would leave an old buffer
+/// behind.
+fn normalize_reset_words(typed: &str) -> SecretString {
+    let lower = |w: &str| -> usize {
+        w.chars()
+            .flat_map(char::to_lowercase)
+            .map(char::len_utf8)
+            .sum()
+    };
+    let words = || typed.split_whitespace();
+    let len = words().map(lower).sum::<usize>() + words().count().saturating_sub(1);
+    let mut out: SecretString = Zeroizing::new(String::with_capacity(len));
+    for (i, w) in words().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.extend(w.chars().flat_map(char::to_lowercase));
+    }
+    out
 }
 
 /// Seconds left until `until` at `now`, rounded up.
@@ -498,6 +528,9 @@ pub struct SecondFactorVm {
     lock_line: bool,
     /// What the window was last asked: excluded from screen capture.
     content_protected: bool,
+    /// P6-X22 (a5 whole-Gemini F4): Turn on succeeded while the lock screen
+    /// was up; its toast waits for the unlock.
+    turned_on_while_locked: bool,
 }
 
 impl SecondFactorVm {
@@ -690,9 +723,17 @@ impl AppVm {
         self.sync_all();
     }
 
-    /// The setup page's Cancel.
+    /// The setup page's Cancel. P6-X22 (a5 GPT-1 F6): not while the Turn on
+    /// call runs — Core may still turn two-step on, which Cancel cannot
+    /// undo (the button is disabled then too). Back, Escape and the top
+    /// strip still leave; Core's answer then lands as usual (on: the toast
+    /// and the Security page say so).
     pub fn second_factor_cancel(&mut self) {
         self.note_activity();
+        if self.second_factor.setup.in_flight() {
+            self.sync_second_factor();
+            return;
+        }
         self.leave_setup_page();
     }
 
@@ -761,6 +802,22 @@ impl AppVm {
         if self.second_factor.reset.tick(now) {
             self.sync_lock_reset();
         }
+        // P6-X22 (a2 Fable F2): the reset form's idle close. The wallet is
+        // locked here, so the idle timer does not run; the same two clock
+        // readings decide (a suspend counts).
+        if self.router.current() == Screen::LockReset {
+            let mono = now.saturating_duration_since(self.last_activity);
+            let wall = SystemTime::now()
+                .duration_since(self.last_activity_wall)
+                .unwrap_or(Duration::ZERO);
+            if Self::auto_lock_due(mono, wall, RESET_IDLE_LIMIT) && self.close_lock_reset_form() {
+                self.sections.lock.dirty = true;
+                self.sync_all();
+                if self.router.current() == Screen::Lock {
+                    self.app.invoke_focus_lock_field();
+                }
+            }
+        }
     }
 
     /// A [`SfResult`] landed (the pump).
@@ -801,11 +858,21 @@ impl AppVm {
                         self.second_factor.note_status(&st);
                         self.security.apply_status(&st);
                         self.sync_security();
-                        self.push_toast(Toast {
-                            kind: ToastKind::Success,
-                            message: TURNED_ON.to_owned(),
-                            sticky: false,
-                        });
+                        if self.lock_screen_up() {
+                            // P6-X22 (a5 whole-Gemini F4): a lock came during
+                            // the call. The lock screen reads Core again (its
+                            // code box shows now, not after a refused try);
+                            // the toast waits for the unlock.
+                            self.second_factor.turned_on_while_locked = true;
+                            self.sections.lock.dirty = true;
+                            self.request_lock_status();
+                        } else {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Success,
+                                message: TURNED_ON.to_owned(),
+                                sticky: false,
+                            });
+                        }
                         self.leave_setup_page();
                     }
                     ConfirmOutcome::Refused | ConfirmOutcome::Stale => {
@@ -921,6 +988,12 @@ impl AppVm {
             s.set_off_password(SharedString::new());
             s.set_off_code(SharedString::new());
         }
+        // P6-X22: two-step turned off — the code boxes Core opened go.
+        if sec.take_clear_code_fields() {
+            s.set_words_code(SharedString::new());
+            s.set_change_code(SharedString::new());
+            s.set_ask_code(SharedString::new());
+        }
         s.set_two_step_on(sec.second_factor());
         s.set_two_step_known(sec.two_step_known());
         s.set_two_step_state(sec.two_step_state_text().into());
@@ -938,11 +1011,28 @@ impl AppVm {
     /// "Lost your authenticator?" on the lock screen: the reset form, its
     /// kind from Core's last hint (refreshed on entry).
     pub(super) fn open_lock_reset(&mut self) {
-        if self.router.current() != Screen::Lock {
+        // P6-X22 (a5 Fable F4): not while an unlock runs (the link is
+        // disabled then too) — its answer must find the lock screen.
+        if self.router.current() != Screen::Lock || self.lock.unlock_in_flight() {
             return;
         }
         self.clear_lock_reset();
         self.navigate(Screen::LockReset);
+    }
+
+    /// P6-X22: the reset form goes (its boxes empty) and the lock screen
+    /// under it is back on top — on an unlock that lands over the form (a5
+    /// Fable F4: the unlock then pops the lock screen too) and on the
+    /// form's idle close (a2 Fable F2). Returns whether the form was open.
+    pub(super) fn close_lock_reset_form(&mut self) -> bool {
+        if self.router.current() != Screen::LockReset {
+            return false;
+        }
+        self.clear_lock_reset();
+        if self.router.can_go_back() {
+            let _ = self.router.go_back();
+        }
+        true
     }
 
     /// Entering the reset form: Core's hint is read again.
@@ -962,13 +1052,7 @@ impl AppVm {
             let password: SecretString = Zeroizing::new(g.get_password().to_string());
             let secret: SecretString = match kind {
                 // One space between words, lower case (BIP39 English).
-                ResetKind::Words => Zeroizing::new(
-                    g.get_words()
-                        .split_whitespace()
-                        .map(str::to_lowercase)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
+                ResetKind::Words => normalize_reset_words(&g.get_words()),
                 ResetKind::Code => Zeroizing::new(g.get_reset_code().trim().to_owned()),
             };
             let passphrase: Option<SecretString> = match kind {
@@ -1024,6 +1108,8 @@ impl AppVm {
     fn lock_reset_done(&mut self) {
         self.second_factor.two_step_on = Some(false);
         self.second_factor.lock_line = true;
+        // A Turn on toast still waiting would contradict the reset.
+        self.second_factor.turned_on_while_locked = false;
         self.clear_lock_reset();
         if self.router.current() == Screen::LockReset {
             let _ = self.router.go_back();
@@ -1090,9 +1176,17 @@ impl AppVm {
         self.sync_lock_reset();
     }
 
-    /// A successful unlock: the reset line has done its job.
+    /// A successful unlock: the reset line has done its job, and a Turn on
+    /// that landed behind the lock screen says so now (P6-X22).
     pub(super) fn second_factor_on_unlock(&mut self) {
         self.second_factor.lock_line = false;
+        if std::mem::take(&mut self.second_factor.turned_on_while_locked) {
+            self.push_toast(Toast {
+                kind: ToastKind::Success,
+                message: TURNED_ON.to_owned(),
+                sticky: false,
+            });
+        }
     }
 
     // ── The nudge ────────────────────────────────────────────────────────
@@ -1364,5 +1458,28 @@ mod tests {
         };
         let s = format!("{r:?}");
         assert!(!s.contains("SECRETKEY") && !s.contains("RESETCODE"));
+    }
+
+    /// P6-X22 (a5 GPT-1 F8): the typed words become Core's form (one space,
+    /// lower case) in one zeroizing buffer of the exact size: nothing was
+    /// reallocated (an old buffer would be freed unwiped), and the result
+    /// is the only copy.
+    #[test]
+    fn reset_words_normalize_into_one_exact_buffer() {
+        for (typed, want) in [
+            ("  Abandon\tABILITY \n able  ", "abandon ability able"),
+            ("zoo", "zoo"),
+            ("", ""),
+            ("   ", ""),
+            ("ÉCOLE Wörd", "école wörd"),
+        ] {
+            let got = normalize_reset_words(typed);
+            assert_eq!(got.as_str(), want, "{typed:?}");
+            assert_eq!(
+                got.capacity(),
+                got.len(),
+                "{typed:?}: sized once, never grown"
+            );
+        }
     }
 }

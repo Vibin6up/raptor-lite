@@ -319,6 +319,9 @@ pub struct SettingsSecurityVm {
     /// as last counted by [`Self::tick`] (0 = none).
     code_wait_until: Option<Instant>,
     code_wait_secs: u64,
+    /// P6-X22: two-step turned off — the three forms' code boxes clear once
+    /// (the sync consumes the latch).
+    clear_code_fields: bool,
 
     // ── P6-V21: two-step unlock ──────────────────────────────────────────
     /// Core's reset record (unlocked `lock_status`): when and how two-step
@@ -481,6 +484,14 @@ impl SettingsSecurityVm {
                 if self.ask_target.is_some() && !self.ask_in_flight {
                     self.close_ask_prompt();
                     self.clear_ask_fields = true;
+                }
+                // P6-X22 (a2 GPT F3 = a2 Gemini F2): the two-step section
+                // folds away too — its Turn off prompt closes and its
+                // password and code empty (a running call keeps it until
+                // Core answers).
+                if self.off_open && !self.off_in_flight {
+                    self.close_off_prompt();
+                    self.clear_off_fields = true;
                 }
             }
             Err(e) => {
@@ -722,6 +733,15 @@ impl SettingsSecurityVm {
             return;
         }
         self.ask_again = Some(st.ask_again);
+        if self.second_factor && !st.second_factor {
+            // P6-X22 (a2 GPT F5 = a2 Gemini F3): two-step just turned off.
+            // No form takes a code now: every box Core opened goes with its
+            // line and wait, and what was typed in them empties.
+            self.words_code = CodeBox::default();
+            self.change_code = CodeBox::default();
+            self.ask_code = CodeBox::default();
+            self.clear_code_fields = true;
+        }
         self.second_factor = st.second_factor;
         // P6-V21: the reset record (kept by Core until two-step is on again).
         self.second_factor_reset = st.second_factor_reset;
@@ -1194,6 +1214,13 @@ impl SettingsSecurityVm {
         self.clear_off_fields = false;
         c
     }
+
+    /// P6-X22: the three code boxes' clear latch after two-step turned off
+    /// (the sync consumes it once).
+    #[must_use]
+    pub fn take_clear_code_fields(&mut self) -> bool {
+        std::mem::take(&mut self.clear_code_fields)
+    }
 }
 
 #[cfg(test)]
@@ -1658,6 +1685,78 @@ mod tests {
         assert!(!v.second_factor() && !v.off_prompt_open());
         assert!(v.take_clear_off_fields());
         assert_eq!(v.two_step_state_text(), "Two-step unlock is off.");
+    }
+
+    /// P6-X22 (a2 GPT F3 = a2 Gemini F2): words that show fold the Turn off
+    /// prompt away like the switch's prompt (closed, boxes empty); a Turn off
+    /// call already running is left to its own answer.
+    #[test]
+    fn shown_words_close_the_turn_off_prompt() {
+        let t0 = Instant::now();
+        let mut v = SettingsSecurityVm::new();
+        v.apply_status(&unlocked(true, true));
+        assert!(v.open_turn_off());
+        assert!(!v.begin_turn_off("pw", false), "a refusal: a line to clear");
+        let _ = v.take_clear_off_fields();
+        assert!(v.begin_show_words("pw-typed-here"));
+        v.apply_show_words_at(Ok(Zeroizing::new(vec!["abandon".to_owned()])), t0);
+        assert!(v.has_words());
+        assert!(!v.off_prompt_open(), "the prompt folds away");
+        assert_eq!(v.off_code_error(), "", "its line goes with it");
+        assert!(v.take_clear_off_fields(), "its boxes empty");
+
+        let mut v = SettingsSecurityVm::new();
+        v.apply_status(&unlocked(true, true));
+        assert!(v.open_turn_off());
+        assert!(v.begin_turn_off("pw", true));
+        assert!(v.begin_show_words("pw-typed-here"));
+        v.apply_show_words_at(Ok(Zeroizing::new(vec!["abandon".to_owned()])), t0);
+        assert!(
+            v.off_prompt_open() && v.off_in_flight(),
+            "a running Turn off keeps its prompt until Core answers"
+        );
+    }
+
+    /// P6-X22 (a2 GPT F5 = a2 Gemini F3): Core asked for a code on every
+    /// form (a line, a wait, the switch's box); once two-step turns off no
+    /// box, line or wait is left, and the buttons work again.
+    #[test]
+    fn turning_two_step_off_resets_every_code_box() {
+        let t0 = Instant::now();
+        let mut v = SettingsSecurityVm::new();
+        v.apply_status(&unlocked(true, true));
+        assert!(v.begin_show_words("pw-typed-here"));
+        v.apply_show_words_at(Err(CoreError::SecondFactorRequired), t0);
+        assert!(v.begin_change_password("old-pw", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
+        assert!(!v.apply_change_password_at(Err(CoreError::SecondFactorWait { seconds: 30 }), t0));
+        assert!(v.ask_again_toggled());
+        assert_eq!(v.begin_set_ask_again("pw"), Some(false));
+        v.apply_set_ask_again_at(Err(CoreError::SecondFactorWrong), t0);
+        assert!(v.words_code_shown() && v.change_waiting() && v.ask_code_shown());
+        assert_ne!(v.words_code_error(), "");
+        assert_ne!(v.ask_code_error(), "");
+
+        assert!(v.open_turn_off());
+        assert!(v.begin_turn_off("pw", true));
+        v.apply_turn_off_at(Ok(unlocked(true, false)), t0);
+        assert!(!v.second_factor());
+        assert!(
+            !v.words_code_shown() && !v.change_code_shown() && !v.ask_code_shown(),
+            "no code box is left"
+        );
+        assert_eq!(v.words_code_error(), "");
+        assert_eq!(v.change_code_error(), "");
+        assert_eq!(v.ask_code_error(), "");
+        assert!(
+            !v.words_waiting() && !v.change_waiting() && !v.ask_waiting(),
+            "no wait is left"
+        );
+        assert!(v.take_clear_code_fields(), "what was typed in them empties");
+        assert!(!v.take_clear_code_fields(), "once");
+        assert!(v.begin_change_password("old-pw", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
+        // A status that only repeats "off" clears nothing more.
+        v.apply_status(&unlocked(true, false));
+        assert!(!v.take_clear_code_fields());
     }
 
     #[test]

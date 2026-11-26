@@ -19,19 +19,19 @@
 
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use rl_core::api::ResetKind;
-use rl_gui::vm::AppVm;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::second_factor::{LOCK_LINE, RESET_FAILED};
+use rl_gui::vm::{AppVm, VmResult};
 use slint::ComponentHandle;
 
 use crate::support::input::{click, press_key, type_into};
 use crate::ui_second_factor::{
-    OTHER_WORDS, PW, WRONG_PW, app_locked, button, core_two_step, find, imported_wallet, input,
-    new_wallet, open_security, pump, pump_until, sec, shows, status, unlock, words_of,
+    OTHER_WORDS, PW, WRONG_PW, app_locked, button, code_at, core_two_step, find, imported_wallet,
+    input, new_wallet, open_security, pump, pump_until, sec, shows, status, unlock, words_of,
 };
 
 /// The passphrase of the passphrase test (a test value).
@@ -399,6 +399,142 @@ fn the_reset_form_focuses_its_first_box_on_arrival() {
         ring.marks(&crate::ui_focus::Bx::of(&input(&app, "Recovery words"))),
         "the words box holds the focus (ring {ring:?})"
     );
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After an unlock: two idle hours on the test clock ask Core to lock (the
+/// idle timer skips the lock screen, so this fails while Lock is shown).
+fn assert_idle_timer_runs(vm: &Rc<Mutex<AppVm>>, when: &str) {
+    let mut v = vm.lock().expect("vm lock");
+    let before = v.core_lock_requests();
+    let later = Duration::from_secs(2 * 3600);
+    v.on_auto_lock_tick_at(Instant::now() + later, SystemTime::now() + later);
+    assert_eq!(
+        v.core_lock_requests(),
+        before + 1,
+        "{when}: the idle timer locks the wallet again"
+    );
+}
+
+/// P6-X22 (a5 Fable F4): an unlock answer that lands while the reset form
+/// is open over the lock screen closes the form (every box empty) AND the
+/// lock screen: the app ends on the page under the lock, unlocked, and the
+/// idle timer runs. (Core's answer is delivered through the VM's own
+/// result channel — the path every `Core::unlock` answer takes — because
+/// the link now waits for a running unlock; see the next test.)
+#[test]
+fn an_unlock_that_lands_over_the_reset_form_ends_unlocked() {
+    let (handle, _stop, dir) = new_wallet("reset-unlock-race", None);
+    let _ = core_two_step(&handle);
+    let (app, vm) = app_locked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_reset(&app, &vm, ResetKind::Words);
+    type_into(&*app, &input(&app, "Recovery words"), OTHER_WORDS);
+    type_into(&*app, &input(&app, "Wallet password"), PW);
+    pump();
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(VmResult::Unlock(Ok(())))
+        .expect("the VM's result channel");
+    pump_until(&vm, |v| v.is_unlocked());
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "the page under the lock screen, not Lock or LockReset"
+    );
+    assert_form_empty(&app, "after the unlock");
+    assert_idle_timer_runs(&vm, "over the reset form");
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X22 (a5 Fable F4): while an unlock runs, "Lost your authenticator?"
+/// is disabled (so the form cannot open under the answer); the unlock then
+/// returns to the page under the lock screen and the idle timer runs.
+#[test]
+fn the_reset_link_waits_for_a_running_unlock() {
+    let (handle, _stop, dir) = new_wallet("reset-link-unlock", None);
+    let (key, step, _) = core_two_step(&handle);
+    let (app, vm) = app_locked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    pump_until(&vm, |_| app.global::<rl_gui::Lock>().get_code_shown());
+    assert_ne!(
+        button(&app, LOST).accessible_enabled(),
+        Some(false),
+        "the link works before the unlock"
+    );
+    type_into(&*app, &input(&app, "Password"), PW);
+    type_into(&*app, &input(&app, "Code"), &code_at(&key, step + 1));
+    pump();
+    click(&*app, &button(&app, "Unlock"));
+    pump();
+    assert!(
+        app.global::<rl_gui::Lock>().get_unlock_in_flight(),
+        "the unlock runs"
+    );
+    assert_eq!(
+        button(&app, LOST).accessible_enabled(),
+        Some(false),
+        "the link waits for the unlock's answer"
+    );
+    pump_until(&vm, |v| v.is_unlocked());
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "the unlock returns to the page under the lock screen"
+    );
+    assert_idle_timer_runs(&vm, "after the unlock");
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X22 (a2 Fable F2): the reset form holds the recovery words (a plain
+/// box) on a locked wallet, where the idle timer does not run. Five
+/// minutes without input close it: every box empties and the lock screen
+/// comes back, still asking for the code. Four minutes do not.
+#[test]
+fn the_reset_form_empties_after_five_idle_minutes() {
+    let (handle, _stop, dir) = new_wallet("reset-idle", None);
+    let _ = core_two_step(&handle);
+    let (app, vm) = app_locked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_reset(&app, &vm, ResetKind::Words);
+    type_into(&*app, &input(&app, "Recovery words"), OTHER_WORDS);
+    type_into(&*app, &input(&app, "Passphrase (optional)"), PASSPHRASE);
+    type_into(&*app, &input(&app, "Wallet password"), PW);
+    pump();
+    let typed = Instant::now();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_second_factor_tick(typed + Duration::from_secs(4 * 60));
+        assert_eq!(v.route(), Screen::LockReset, "four idle minutes: open");
+    }
+    pump();
+    assert!(
+        !lr(&app).get_words().is_empty() && !lr(&app).get_password().is_empty(),
+        "four idle minutes: the boxes keep the typing"
+    );
+    vm.lock()
+        .expect("vm lock")
+        .on_second_factor_tick(typed + Duration::from_secs(5 * 60 + 1));
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "five idle minutes: back on the lock screen"
+    );
+    assert_form_empty(&app, "after five idle minutes");
+    assert!(
+        app.global::<rl_gui::Lock>().get_code_shown(),
+        "the lock screen still asks for the code"
+    );
+    assert!(status(&handle).second_factor, "Core: still on");
+
     drop(vm);
     drop(app);
     handle.stop();

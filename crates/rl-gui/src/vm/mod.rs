@@ -2487,6 +2487,11 @@ impl AppVm {
                         // P6-V21: the lock line after a reset has done its
                         // job.
                         self.second_factor_on_unlock();
+                        // P6-X22 (a5 Fable F4): an unlock that lands over the
+                        // reset form closes it first (its boxes empty), so
+                        // the pop below takes the lock screen off too and
+                        // the idle timer runs again.
+                        self.close_lock_reset_form();
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the

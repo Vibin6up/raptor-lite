@@ -181,9 +181,12 @@ export component LockScreen inherits FocusScope {
 
             // P6-V21: opens the reset form `lock_status().reset_kind` picks
             // (ui/screens/lock-reset.slint).
+            // P6-X22 (a5 Fable F4): waits for a running unlock, so the
+            // unlock's answer always lands on the lock screen.
             if Lock.code-shown : lost := KitButton {
                 text: "Lost your authenticator?";
                 secondary: true;
+                disabled: Lock.unlock-in-flight;
                 clicked => {
                     Lock.lost-authenticator();
                 }

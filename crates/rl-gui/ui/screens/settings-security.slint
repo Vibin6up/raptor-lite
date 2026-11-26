@@ -479,14 +479,18 @@ export component SettingsSecurityScreen inherits Rectangle {
 
                     // The spec's one line (finding 011 DECIDED): what the
                     // switch turned off leaves open — shown before the
-                    // choice, so it is an informed one.
+                    // choice, so it is an informed one. P6-X22 (a2 GPT F6):
+                    // while the switch is on that is not true yet, so the
+                    // line says what turning it off would mean.
                     ask-note-t := Text {
-                        text: "Anyone at this computer can send while the wallet is unlocked.";
+                        text: Security.ask-again
+                            ? "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+                            : "Anyone at this computer can send while the wallet is unlocked.";
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: TextWrap.word-wrap;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Anyone at this computer can send while the wallet is unlocked.";
+                        accessible-label: self.text;
                     }
 
                     // The small prompt (either direction): the password, the
