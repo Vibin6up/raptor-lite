@@ -2673,6 +2673,13 @@ impl ReviewVm {
         if self.same_coins {
             return None;
         }
+        // P6-X21-R: no rebuild while a confirm is out, or after it sent. A
+        // rebuilt draft lands as a fresh sheet (`set_draft` clears
+        // `confirming`) beside the send Core still holds, and its Confirm
+        // would pay a second time from other coins.
+        if self.confirming || self.txid.is_some() {
+            return None;
+        }
         let p = self.build_future()?;
         self.building = true;
         self.pending_future = Some(p);
@@ -2687,6 +2694,16 @@ impl ReviewVm {
         let mut r = self.request.clone()?;
         r.future = Some(params);
         Some(r)
+    }
+
+    /// P6-X21-R (delta wave 4, a1 Gemini F5): start the future rebuild and
+    /// hand back its request. A sheet with no base request (an asset sheet;
+    /// the screen hides the expander there) starts nothing: `building`
+    /// would stick, with no result on its way to clear it.
+    pub fn begin_future_request(&mut self) -> Option<SendRequest> {
+        self.request.as_ref()?;
+        let p = self.begin_future_build()?;
+        self.request_with_future(p)
     }
 
     /// The future rebuild failed (the sheet stays open on the draft; the
@@ -3282,7 +3299,8 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     g.set_unlocked(unlocked);
     g.set_code_shown(code_shown);
     g.set_future_error(SharedString::from(vm.future_error()));
-    g.set_future_ready(vm.future_ready());
+    // P6-X21-R: Build is off while a confirm is out (`begin_future_build`).
+    g.set_future_ready(vm.future_ready() && !vm.confirming());
     g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
     g.set_need_ten_years(vm.required_tier() >= LongLockOverride::OverTenYears);
     g.set_ack_one_year(vm.ack_one_year());
@@ -3636,7 +3654,7 @@ pub fn wire_review(
     let d = Arc::clone(door);
     let stx = sheet_tx.clone(); // the build-future closure owns this clone
     app.global::<SendReview>().on_build_future_pressed(move || {
-        let params = {
+        let req = {
             let g = a.global::<SendReview>();
             // A belt (the fields report every edit — P6-V01 / Fable 006):
             // pull the field texts from the global into the VM so the
@@ -3649,21 +3667,14 @@ pub fn wire_review(
             );
             let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
             guard.sync_expander_texts(&b, &d_, &h, &m);
-            let p = guard.begin_future_build();
+            // P6-X21-R: `None` also when no base request is recorded
+            // (unreachable in the app flow): nothing starts then.
+            let r = guard.begin_future_request();
             sync_review(&a, &mut guard);
-            p
+            r
         };
-        let Some(p) = params else {
+        let Some(req) = req else {
             return; // not ready — the error line explains
-        };
-        let req_opt = {
-            let guard = v.lock().unwrap_or_else(|p| p.into_inner());
-            guard.request_with_future(p)
-        };
-        let Some(req) = req_opt else {
-            // No base request recorded (unreachable in the app flow — the
-            // sheet opens only after a Next draft).
-            return;
         };
         let weak2 = a.as_weak();
         let v2 = v.clone();
@@ -5355,6 +5366,75 @@ mod tests {
         ));
         assert_eq!(vm.days_text(), "2");
         assert!(vm.can_confirm(), "the rebuilt future: Confirm is back");
+    }
+
+    /// P6-X21-R (money): Build starts nothing while a confirm is out, or
+    /// after it sent. A rebuilt draft would land as a fresh sheet with
+    /// Confirm on beside the send Core still holds (paid twice). A refusal
+    /// the sheet keeps gives Build back. Red without the `confirming` check
+    /// in `begin_future_build`: the first `is_none` fails.
+    #[test]
+    fn build_waits_while_a_confirm_is_out() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.begin_confirm();
+        vm.set_future_open(true);
+        vm.set_blocks("100");
+        assert!(vm.future_ready(), "the terms themselves are fine");
+        assert!(
+            vm.begin_future_build().is_none(),
+            "no rebuild while sending"
+        );
+        assert!(!vm.building());
+        assert!(vm.confirming(), "the confirm is untouched");
+        vm.finish_confirm_err(&CoreError::WrongPassword);
+        assert!(
+            vm.begin_future_build().is_some(),
+            "a kept refusal: Build is back"
+        );
+
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.begin_confirm();
+        vm.finish_confirm_ok(Txid::of(&[7]));
+        vm.set_future_open(true);
+        vm.set_blocks("100");
+        assert!(
+            vm.begin_future_build().is_none(),
+            "sent: nothing to rebuild"
+        );
+    }
+
+    /// P6-X21-R (delta wave 4, a1 Gemini F5): a sheet with no base request
+    /// starts no future build, so `building` cannot stick (no result would
+    /// come to clear it, and Confirm waits on `building`). Red without the
+    /// request check in `begin_future_request`: `building` stays true.
+    #[test]
+    fn a_sheet_without_a_base_request_starts_no_future_build() {
+        let mut vm = review_vm();
+        let to = Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address");
+        vm.set_asset_request(
+            AssetSendRequest {
+                to,
+                asset_id: "f2a5d8".to_owned(),
+                amount: crate::vm::assets::ASSET_UNIT,
+                unique_ids: Vec::new(),
+                fee_rate_sats_per_vb: None,
+            },
+            "GAM".to_owned(),
+            0,
+        );
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        vm.set_blocks("100");
+        assert!(vm.begin_future_request().is_none(), "no base request");
+        assert!(!vm.building(), "nothing started, nothing stuck");
+
+        let mut vm = review_vm();
+        vm.set_blocks("100");
+        let req = vm.begin_future_request().expect("a base request");
+        assert_eq!(req.future.and_then(|f| f.maturity), Some(100));
+        assert!(vm.building());
     }
 
     /// P6-V06-F1: a same-coins Priority re-draft never rebuilds into a
