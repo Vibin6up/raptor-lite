@@ -21,6 +21,9 @@
 //!   answers at rung 1 — the next retry goes to the network rungs and
 //!   can upgrade the row; the sync-side failure warning is one plain
 //!   sentence per asset per session, never a `Debug` dump.
+//! - P6-X41: a creating address too busy for the history cap (P6-V40a)
+//!   no longer ends rung 2 — the height comes from the server's verbose
+//!   `transaction.get` instead, still bound by the merkle proof.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::BTreeMap;
@@ -38,7 +41,8 @@ use rl_core::spv::{
 };
 use rl_core::{Chain, MetaSource, Params};
 use rl_electrum::{
-    CheckpointAnchor, ElectrumClient, Endpoint, HeldHeaders, raw_tx_id, verify_raw_tx_id,
+    CheckpointAnchor, ElectrumClient, Endpoint, HeldHeaders, MAX_HISTORY_PER_ADDRESS, raw_tx_id,
+    verify_raw_tx_id,
 };
 use rl_primitives::address::Address;
 use rl_primitives::block::{BlockHash, BlockHeader};
@@ -1489,6 +1493,142 @@ async fn height_none_derived_from_first_output_history() {
     );
     let r4 = take_request(&mut rx).await;
     assert_eq!(r4["method"], "blockchain.transaction.get");
+}
+
+/// A `get_history` reply one entry over [`MAX_HISTORY_PER_ADDRESS`]: the
+/// client refuses the line before parsing it (P6-V40a) — what a busy
+/// creating address gets (RAPTOR_LITE's lists 65,293 entries on mainnet).
+fn over_cap_history_reply(id: u64, txid_hex: &str) -> String {
+    let entries = vec![json!({ "tx_hash": txid_hex, "height": 1 }); MAX_HISTORY_PER_ADDRESS + 1];
+    json!({ "id": id, "result": entries }).to_string()
+}
+
+/// A verbose `blockchain.transaction.get(txid, true)` reply: Raptoreum
+/// Core's getrawtransaction JSON (ElectrumX passes it through), which
+/// carries the mined `height`.
+fn verbose_reply(id: u64, f: &TailFixture, height: u64) -> String {
+    json!({
+        "id": id,
+        "result": {
+            "txid": f.id_hex,
+            "hex": hex(&f.raw),
+            "height": height,
+            "confirmations": 3,
+        },
+    })
+    .to_string()
+}
+
+/// P6-X41: rung 2 with the first output's history refused (`history`,
+/// id 2) — raw, history, verbose get, the proof at the verbose height,
+/// the raw re-fetch. Returns the row and every request sent.
+async fn resolve_with_refused_history(
+    history: String,
+    verbose_height: u64,
+    tag: &str,
+) -> (CachedMeta, Vec<Value>) {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let replies = vec![
+        raw_reply(1, &f.raw),
+        history,
+        verbose_reply(3, &f, verbose_height),
+        merkle_reply(4, verbose_height, 1, &f.branch),
+        raw_reply(5, &f.raw),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+    let (db, _dir) = fresh_db(tag);
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&f.store),
+        &f.anchor,
+        None,
+        None, // the CLI resolve and the sync step never know the height
+        &f.id_hex,
+    )
+    .await
+    .expect("resolves");
+    // Close the connection: the server sees EOF and forwards every
+    // request it read, then the channel ends.
+    drop(client);
+    let mut reqs = Vec::new();
+    while let Some(line) = rx.recv().await {
+        reqs.push(serde_json::from_str(&line).expect("request is valid JSON"));
+    }
+    (res.meta, reqs)
+}
+
+/// The first three requests of [`resolve_with_refused_history`]: raw, the
+/// first output's history, then the verbose get of the SAME id.
+fn assert_raw_history_verbose(reqs: &[Value], id_hex: &str) {
+    assert!(
+        reqs.len() >= 3,
+        "want raw, history, verbose get; got {reqs:?}"
+    );
+    assert_eq!(reqs[0]["method"], "blockchain.transaction.get");
+    assert_eq!(reqs[1]["method"], "blockchain.scripthash.get_history");
+    assert_eq!(reqs[2]["method"], "blockchain.transaction.get");
+    assert_eq!(
+        reqs[2]["params"],
+        json!([id_hex, true]),
+        "verbose get of the asset id"
+    );
+}
+
+/// P6-X41 (mainnet-ro asset_resolve, 11-26): the creating address's
+/// history is over the client's cap, so before X41 rung 2 ended there
+/// and the asset stayed `raw` — no name, no decimals, amounts in raw
+/// units, the asset send refused. Now the server's verbose height is
+/// tried and proven: `Verified` with the true decimals.
+#[tokio::test]
+async fn busy_creator_history_over_cap_takes_the_verbose_height() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let (meta, reqs) =
+        resolve_with_refused_history(over_cap_history_reply(2, &f.id_hex), f.height, "am-x41-cap")
+            .await;
+    assert_eq!(
+        meta.source,
+        MetaSource::Verified,
+        "proven at the verbose height"
+    );
+    assert_eq!(meta.name, "TESTCOIN");
+    assert_eq!(meta.decimals, Some(8));
+    assert_raw_history_verbose(&reqs, &f.id_hex);
+}
+
+/// P6-X41: a server that refuses the history itself (ElectrumX answers a
+/// too-large history with an RPC error) takes the same verbose path.
+#[tokio::test]
+async fn server_refused_history_takes_the_verbose_height() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let refused = json!({
+        "id": 2,
+        "error": { "code": -32600, "message": "history too large" },
+    })
+    .to_string();
+    let (meta, reqs) = resolve_with_refused_history(refused, f.height, "am-x41-rpc").await;
+    assert_eq!(meta.source, MetaSource::Verified);
+    assert_eq!(meta.decimals, Some(8));
+    assert_raw_history_verbose(&reqs, &f.id_hex);
+}
+
+/// P6-X41: the verbose height is untrusted — a height whose header we do
+/// not hold (the fixture holds only height 5) cannot be proven, so the
+/// row is `raw`, never `verified`.
+#[tokio::test]
+async fn verbose_height_is_bound_by_the_proof() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let wrong = f.height + 2;
+    let (meta, reqs) =
+        resolve_with_refused_history(over_cap_history_reply(2, &f.id_hex), wrong, "am-x41-lie")
+            .await;
+    assert_eq!(
+        meta.source,
+        MetaSource::Raw,
+        "an unproven height never verifies"
+    );
+    assert!(meta.decimals.is_none());
+    assert_raw_history_verbose(&reqs, &f.id_hex);
 }
 
 /// Finding 008: a sub-asset (tail `isRoot = 0` + `rootId`) stores as
