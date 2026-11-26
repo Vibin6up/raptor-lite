@@ -101,7 +101,7 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - Release verification: an unsigned release does not pass `tools/verify-release.sh` — it exits
   3 ("checksums ok, NOT signed"); `--allow-unsigned` accepts checksum-only verification. The
   minisign public key comes from the argument or `packaging/minisign.pub`, never from inside the
-  release directory (a key file passed from inside it exits 2). Only the Raptor Lite release key
+  release directory (a key file passed from inside it is refused). Only the Raptor Lite release key
   itself is accepted, the whole key and not just its id: another key exits 1 unless
   `--allow-other-key` (test builds only).
 

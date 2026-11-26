@@ -88,15 +88,16 @@ committed release key), and prints the key id. It accepts only the Raptor Lite r
 itself, the whole key line above, not just its id `ED7C043C2A7A9F70` (an id is a label any key
 can carry): any other key is refused with exit `1`, even if a download page offers it or it
 shows the same id. `--allow-other-key` is for test builds signed with a test key only, and it
-prints a WARNING. If the key file you pass is inside the download folder, it is refused with
+prints a WARNING. If the key file you pass is inside the download folder, it is refused: with
+exit `1` when no checksum file lists it (every file in the folder must be listed), else with
 exit `2`. A passing run ends with
 `verify-release: all signatures ok — key id ED7C043C2A7A9F70, the Raptor Lite release key`.
 Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
 signature failed, a file in the folder is not listed, signatures exist but no usable key
 verifies them, or the key of a signed release is not the Raptor Lite release key; `2` no
 `SHA256SUMS-*` file, a missing or invalid key file, or a key file inside the download folder;
-`3` checksums ok but *not signed* (whatever key you pass) — an unsigned release is refused
-unless you pass `--allow-unsigned`.
+`3` checksums ok but *not signed*, with any valid key or none — an unsigned release is
+refused unless you pass `--allow-unsigned`.
 
 *On Windows without bash* (PowerShell, plus the minisign Windows binary from the minisign
 project's releases), in the download folder:
@@ -1055,7 +1056,7 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
-| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send`, `backup` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`two-step unlock code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset two-step unlock: use the app. |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send`, `backup` and `address` / `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`two-step unlock code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset two-step unlock: use the app. |
 | `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
