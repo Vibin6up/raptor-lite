@@ -39,7 +39,9 @@
 //!   first asset's.
 //! - **Locked**: the card's button is off while the wallet is locked, a lock
 //!   closes the sheet, and a dialog answer that lands after the lock writes
-//!   nothing.
+//!   nothing. A write that lands behind the lock screen has finished, but
+//!   its toast (the row count and the file's name) waits for the unlock
+//!   (P6-X23-R, delta a5 Gemini NW F1).
 //!
 //! **The zone seam** ([`ExportZone`]): everything that depends on the time
 //! zone — a local day to Unix seconds, the `date_local` cell with its
@@ -1062,6 +1064,10 @@ pub struct ExportVm {
     /// The write in flight: its sheet and file name (kept when the sheet
     /// opens again).
     writing: Option<Writing>,
+    /// P6-X23-R (delta a5 Gemini NW F1): a save's toast that landed while
+    /// the lock screen was up — it names the file and the row count — held
+    /// for the unlock (as a send's "Sent …" is).
+    held_toast: Option<Toast>,
     /// The day `KitToday` holds (the tick rolls it at midnight).
     today: Option<Ymd>,
     network: Chain,
@@ -1086,6 +1092,7 @@ impl Default for ExportVm {
             dialog_dropped: false,
             pending: None,
             writing: None,
+            held_toast: None,
             today: None,
             network: Chain::Mainnet,
             zone_line: String::new(),
@@ -1349,6 +1356,13 @@ impl AppVm {
     /// midnight; the pickers' default upper bound) in the zone in force
     /// now, and so does an open sheet's zone line (P6-V46b).
     pub(super) fn export_tick(&mut self, now: SystemTime) {
+        // P6-X23-R: a save's toast held behind the lock screen shows once
+        // the unlock has taken it away.
+        if !self.lock_screen_up()
+            && let Some(t) = self.export.held_toast.take()
+        {
+            self.push_toast(t);
+        }
         let zone = self.export_zone();
         let unix = unix_of(now);
         let today = zone.local_day(unix);
@@ -1481,6 +1495,7 @@ impl AppVm {
             dialog_dropped: e.dialog_dropped,
             pending: e.pending,
             writing: e.writing,
+            held_toast: e.held_toast,
             ..ExportVm::default()
         };
         let _ = self.export_today();
@@ -1678,7 +1693,7 @@ impl AppVm {
                     .writing
                     .take()
                     .map_or((None, String::new()), |w| (Some(w.sheet), w.name));
-                match res {
+                let toast = match res {
                     Ok(n) => {
                         // P6-X23: only the sheet that started the write
                         // closes; one opened since stays as it is.
@@ -1693,21 +1708,29 @@ impl AppVm {
                                 format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
                             )
                         };
-                        self.push_toast(Toast {
+                        Toast {
                             kind: ToastKind::Success,
                             message: format!("Exported {rows} to {name}"),
                             sticky: false,
-                        });
+                        }
                     }
                     Err(e) => {
                         // No path in the log: the error kind only.
                         tracing::warn!("transaction export failed: {e:?}");
-                        self.push_toast(Toast {
+                        Toast {
                             kind: ToastKind::Error,
                             message: e.message().to_owned(),
                             sticky: false,
-                        });
+                        }
                     }
+                };
+                // P6-X23-R (delta a5 Gemini NW F1): the file is written, but
+                // a locked wallet shows nothing about it (the count, the
+                // name) until the unlock (`export_tick` shows it then).
+                if self.lock_screen_up() {
+                    self.export.held_toast = Some(toast);
+                } else {
+                    self.push_toast(toast);
                 }
                 self.sync_export();
             }

@@ -728,6 +728,55 @@ fn a_sheet_reopened_during_a_write_waits_for_it_and_stays_open() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// P6-X23-R (delta a5 Gemini NW F1): the wallet locks while the file is
+/// being written. The write finishes, but its toast (the row count and the
+/// file's name) does not show over the lock screen; it shows after the
+/// unlock. Red: "Exported 5 transactions to locked.csv" over the lock
+/// screen as the write landed.
+#[test]
+fn a_write_that_lands_behind_the_lock_screen_toasts_after_the_unlock() {
+    let dir = scratch("lock-write");
+    let out = scratch("lock-write-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    let source = HeldSource::new(five(), true);
+    vm.lock()
+        .expect("vm lock")
+        .set_export_source(Box::new(source.clone()));
+    open_sheet(&app, &vm);
+    dialog.answer(Some(out.join("locked.csv")));
+    press(&app, "Export");
+    pump_until(&vm, "the held read", |_| source.holding());
+
+    press(&app, "Lock wallet");
+    pump_until(&vm, "the lock", |v| {
+        v.route() == Screen::Lock && !v.is_unlocked()
+    });
+    source.release();
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert_eq!(
+        files_in(&out),
+        vec!["locked.csv".to_owned()],
+        "the write finishes"
+    );
+    let locked = toast_text(&app, &vm);
+    assert!(
+        !locked.starts_with("Exported"),
+        "nothing about the file over the lock screen: {locked:?}"
+    );
+
+    unlock(&app, &vm);
+    assert_eq!(
+        toast_text(&app, &vm),
+        "Exported 5 transactions to locked.csv",
+        "the toast after the unlock"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
 /// P6-X23 (delta a5 GPT F1): the sheet closed (leaving Tools) and opened
 /// again while its Save dialog is still open: the dialog's late answer
 /// writes nothing (leaving dropped it) and the new sheet waits for it.
