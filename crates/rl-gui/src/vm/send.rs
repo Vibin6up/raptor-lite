@@ -2764,10 +2764,35 @@ impl ReviewVm {
     /// the field's text lives in the `SendReview` global, not here).
     /// P6-X07 (finding 105): nothing while a future rebuild is pending —
     /// the held draft is the one shown before the edit; Confirm comes back
-    /// when the rebuilt draft lands (`set_draft`) or the build fails.
+    /// when the rebuilt draft lands (`set_draft`). P6-X21: nor while the
+    /// open expander shows terms the held draft does not carry
+    /// ([`Self::terms_unbuilt`] — a failed build leaves them there).
     #[must_use]
     pub fn can_confirm(&self) -> bool {
-        self.draft.is_some() && !self.confirming && !self.building && self.txid.is_none()
+        self.draft.is_some()
+            && !self.confirming
+            && !self.building
+            && self.txid.is_none()
+            && !self.terms_unbuilt()
+    }
+
+    /// P6-X21 (delta review a5 GPT-2 F1): the open "Make this a Future"
+    /// fields hold lock terms the held draft does not carry — typed and not
+    /// built yet, or left by a failed rebuild. Confirm signs the held draft
+    /// (plain, or the future as last built), so it waits until the shown
+    /// terms are the draft's again: Build, the switch off, or the terms put
+    /// back. Text that parses to no trigger shows no lock (the line is
+    /// empty, the error line names the field) and counts as no terms.
+    #[must_use]
+    pub fn terms_unbuilt(&self) -> bool {
+        if !self.future_open {
+            return false;
+        }
+        let v = self.parse_expander();
+        let shown = v
+            .has_trigger()
+            .then(|| future_params(v.blocks, v.seconds, v.tier));
+        shown != self.future
     }
 
     /// P6-V19b: what Confirm needs (the row, the code box or the password
@@ -3479,6 +3504,16 @@ pub fn land_confirm(
         sync(app, &mut sg);
     }
     drop(sg);
+    // P6-X21 (delta review a2 F1): the confirm is over, whatever its result
+    // — a sheet left while it ran (a lock, Home, Escape) unfreezes the send
+    // forms now, and a refusal the sheet would have shown becomes a toast.
+    if let Some(tx) = sheet_tx {
+        let refusal = failed
+            .as_ref()
+            .filter(|e| keeps_sheet_open(e))
+            .map(confirm_error_message);
+        let _ = tx.send(super::VmResult::ConfirmLanded { refusal });
+    }
     if let Some(request) = priority_retry {
         request_priority_redraft(app, send_vm, door, id, request);
     }
@@ -3752,6 +3787,12 @@ pub fn wire_review(
     let av = av.clone();
     app.global::<SendReview>().on_cancel_pressed(move || {
         let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        // P6-X21: Cancel is disabled while the confirm runs (a belt here: a
+        // cancel now would end the forms' guard while Core still sends).
+        if guard.confirming() {
+            sync_review(&a, &mut guard);
+            return;
+        }
         // The return target is the ASSET sheet's own: captured BEFORE
         // `cancel` clears the asset context.
         let back_to_assets = guard.is_asset();
@@ -5251,6 +5292,69 @@ mod tests {
             Some(future_params(Some(1000), None, LongLockOverride::None)),
             "the retry builds the same params"
         );
+    }
+
+    /// P6-X21 (delta review a5 GPT-2 F1): Confirm signs the HELD draft, so
+    /// it waits while the open expander shows terms that draft does not
+    /// carry — typed and not built yet, or left behind by a failed rebuild.
+    /// A plain draft under typed terms shows their lock line; the old future
+    /// under edited terms would go out with its old terms. Confirm comes back
+    /// when the shown terms are the draft's again (switch off, terms put
+    /// back) or a rebuilt draft lands. Red before P6-X21: `can_confirm` was
+    /// true at every "Confirm stays off" step.
+    #[test]
+    fn confirm_waits_while_the_shown_terms_are_not_the_drafts() {
+        // A plain draft; terms typed, a rebuild that fails.
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        assert!(vm.can_confirm());
+        vm.set_future_open(true);
+        assert!(vm.can_confirm(), "the switch alone shows no terms");
+        vm.set_blocks("1000");
+        assert!(!vm.lock_line_text().is_empty(), "the sheet shows a lock");
+        assert!(!vm.can_confirm(), "typed, not built: Confirm stays off");
+        assert!(vm.begin_future_build().is_some());
+        vm.future_build_error(&CoreError::WalletLocked);
+        assert!(!vm.building());
+        assert!(vm.has_draft(), "the sheet keeps the plain draft");
+        assert!(!vm.can_confirm(), "a failed rebuild: Confirm stays off");
+        // Switch off: no lock shown, the plain draft is what Confirm sends.
+        vm.set_future_open(false);
+        assert_eq!(vm.lock_line_text(), "");
+        assert!(vm.can_confirm(), "the switch off: the plain draft again");
+
+        // A future draft (100 blocks); its terms edited, a rebuild that
+        // fails.
+        let mut vm = review_vm();
+        vm.set_blocks("100");
+        assert!(vm.begin_future_build().is_some());
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(30_000),
+            Vec::new(),
+        ));
+        assert!(vm.is_future());
+        assert!(vm.can_confirm(), "the built future, its own terms shown");
+        vm.set_blocks("200");
+        assert!(!vm.can_confirm(), "edited, not built: Confirm stays off");
+        assert!(vm.begin_future_build().is_some());
+        vm.future_build_error(&CoreError::WalletLocked);
+        assert!(!vm.can_confirm(), "a failed rebuild: Confirm stays off");
+        vm.set_blocks("100");
+        assert!(vm.can_confirm(), "the draft's own terms again");
+        // A time trigger built from days round-trips too.
+        vm.set_blocks("");
+        vm.set_days("2");
+        assert!(vm.begin_future_build().is_some());
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(30_000),
+            Vec::new(),
+        ));
+        assert_eq!(vm.days_text(), "2");
+        assert!(vm.can_confirm(), "the rebuilt future: Confirm is back");
     }
 
     /// P6-V06-F1: a same-coins Priority re-draft never rebuilds into a
