@@ -177,7 +177,7 @@ fn home_pending_balance_name_carries_the_amount() {
 
     let pending = home(&app).get_pending_text();
     let amount = pending.as_str();
-    assert_eq!(amount, "0.5 RTM", "the screen shows 0.5 RTM pending");
+    assert_eq!(amount, "0.50 RTM", "the screen shows 0.50 RTM pending");
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), &format!("Pending balance {amount}"))
             .next()

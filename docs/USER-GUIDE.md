@@ -487,6 +487,14 @@ Home lists the newest transactions under **Recent activity** (**See all** opens 
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
 
+Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 pm",
+"Yesterday - 3:42 pm", "Nov 10 - 3:42 pm" for an earlier day this year, and
+"Nov 10, 2025 - 3:42 pm" for an earlier year. With 24-hour time the shape stays the same:
+"Today - 15:42". Today and Yesterday are calendar days in the time zone **Settings** uses
+(see [Settings](#settings)), and the rows turn over at local midnight. An unconfirmed payment
+shows the time the wallet first saw it. A transaction's detail keeps the full date and time.
+The amounts follow **Decimal places** in Settings.
+
 Each row carries a status word:
 
 - **Unconfirmed n/6** — the payment's confirmation count, growing toward six.
@@ -673,8 +681,8 @@ From the command line, `rl-cli consolidate --below <SATS>` does the same (see th
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
 **About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
-section.
+(**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal places**, and
+then the **Services** section.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette — the default),
 **Blue**, and **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`.
@@ -692,6 +700,18 @@ time but stops using it. Dates and times on Home, in Activity and in a transacti
 follow this zone, and the detail's time carries the zone's short name for that moment, for
 example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offset, such as
 "UTC+4"). The date in a backup file's suggested name follows it too.
+
+**Decimal places** sets how many decimals RTM amounts show while you browse: from 0 (whole
+RTM) to 8 (the exact amount), 2 by default. A pick applies at once and is saved in `gui.toml`
+as `rtm_decimals`. Amounts round down, never up, so the app never shows more than is there:
+at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is cut the same
+way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
+"< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It
+covers Home (the balances and **Recent activity**), Activity, Futures, the received totals in
+Receive's address list and the coin total in an input consolidation's summary; the fiat line
+under the balance is unchanged. Amounts stay exact wherever you act on them or check them: the
+send review and every other review or confirm sheet, fees, a transaction's detail, the amount
+box, the messages after a send, the CSV export and rl-cli.
 
 ### Network and peers
 

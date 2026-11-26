@@ -111,9 +111,9 @@ fn home_fake_snapshot_then_balance_changed() {
             future_locked_sats: 200_000_000,
         })));
     // Decision 1: Available/Pending/Locked = confirmed/unconfirmed/future_locked.
-    assert_eq!(home().get_available_text().as_str(), "12.5 RTM");
-    assert_eq!(home().get_pending_text().as_str(), "0.5 RTM");
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_available_text().as_str(), "12.50 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.50 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
     // Decision 2: "Synced · #h" only in SteadyState.
     assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
     assert!(!home().get_syncing(), "the dot turns success when synced");
@@ -130,11 +130,11 @@ fn home_fake_snapshot_then_balance_changed() {
         }),
         ..Default::default()
     });
-    assert_eq!(home().get_available_text().as_str(), "12 RTM");
-    assert_eq!(home().get_pending_text().as_str(), "0.3 RTM");
+    assert_eq!(home().get_available_text().as_str(), "12.00 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.30 RTM");
     // The flush didn't touch the locked balance — it stays where the
     // snapshot left it (latest value wins, per field).
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
 }
 
 #[test]
@@ -163,7 +163,10 @@ fn home_recent_rows_refresh_on_tx_changed() {
     assert_eq!(rows.row_count(), 5, "the six newest cap at five");
     // Newest first: t=600 leads with its badge + signed net. No tip yet in
     // this world, so the mined row cannot count — it reads "Unconfirmed".
-    assert_eq!(rows.row_data(0).expect("row 0").trailing.as_str(), "-5 RTM");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").trailing.as_str(),
+        "-5.00 RTM"
+    );
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
         rl_gui::BadgeStatus::Pending,
@@ -172,7 +175,8 @@ fn home_recent_rows_refresh_on_tx_changed() {
     // t=200, +1 sat: the oldest of the five survives.
     assert_eq!(
         rows.row_data(4).expect("row 4").trailing.as_str(),
-        "+0.00000001 RTM"
+        "+< 0.01 RTM",
+        "P6-X37: one sat at 2 places"
     );
 
     // A later TxChanged for an EXISTING tx upserts (no duplicate row).

@@ -744,8 +744,9 @@ fn activity_filters_switch() {
 fn activity_paging_450_rows_no_dupe() {
     let (app, vm) = app_on_activity();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
-    // Timestamps within the last day of the wall clock: the subtitles then
-    // read "… ago" (older rows would render a calendar date instead).
+    // Timestamps about a day back on the wall clock: the subtitles read a
+    // day and a local time, "Yesterday - 3:42 pm" or "Nov 24 - 3:42 pm"
+    // (P6-X37: no relative "… ago" times on the rows).
     let base = rl_gui::vm::home::unix_now() - 100_000;
     // Page 1 (200 rows): ts 450…254 (197) + THREE rows sharing ts 251.
     let mut p1 = Vec::with_capacity(200);
@@ -791,20 +792,15 @@ fn activity_paging_450_rows_no_dupe() {
     vm.lock().expect("vm lock").apply_activity_page(None, &p3);
     let rows = activity(&app).get_rows();
     assert_eq!(rows.row_count(), 450, "450 unique rows, none duplicated");
-    assert!(
-        rows.row_data(0)
-            .expect("row 0")
-            .subtitle
-            .as_str()
-            .contains("ago")
-    );
-    assert!(
-        rows.row_data(449)
-            .expect("row 449")
-            .subtitle
-            .as_str()
-            .contains("ago")
-    );
+    for i in [0, 449] {
+        let line = rows.row_data(i).expect("row").subtitle.to_string();
+        let (day, clock) = line.split_once(" - ").expect("a day - time line");
+        assert!(!day.is_empty() && !day.contains("ago"), "row {i}: {line}");
+        assert!(
+            clock.ends_with(" am") || clock.ends_with(" pm"),
+            "row {i}: a 12-hour local time: {line}"
+        );
+    }
 }
 
 // ── 5. 5,000 rows: the VM path stays fast (the render budget is P5-G) ──────
@@ -1091,6 +1087,7 @@ fn activity_filter_chips_match_the_kit_chip() {
 #[test]
 fn activity_long_label_elides_and_amounts_share_one_right_edge() {
     let (app, vm) = app_on_activity();
+    let _wide = EightPlaces::set();
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -1503,6 +1500,25 @@ fn a_label_save_relabels_a_row_past_page_one_and_keeps_the_pages() {
 // ── P6-V35 (Fable 036): amounts are never cut off ──────────────────────────
 
 /// The natural width of `text` at the row amount's font (body 600, Inter).
+/// P6-X37: the amount-layout tests pin the WIDEST browsed amounts, at 8
+/// places (the full amount; the default 2 is always shorter). The pick is
+/// process-wide (the binary runs serially); set after the app VM starts
+/// (`AppVm::new` resets it) and put back when the test ends.
+struct EightPlaces;
+
+impl EightPlaces {
+    fn set() -> Self {
+        rl_gui::vm::format::set_rtm_decimals(8);
+        Self
+    }
+}
+
+impl Drop for EightPlaces {
+    fn drop(&mut self) {
+        rl_gui::vm::format::reset_rtm_decimals();
+    }
+}
+
 fn amount_natural_width(text: &str) -> f32 {
     let probe = rl_gui::AmountProbeHost::new().expect("probe builds");
     probe.set_text(text.into());
@@ -1566,10 +1582,11 @@ fn the_longest_amount_shows_whole_on_home_and_activity() {
     );
     off.show_peers_on_home = false;
     vm.lock().expect("vm lock").apply_gui_config(off);
+    let _wide = EightPlaces::set();
     let long = "Transfer to the long-named cold-storage vault account";
     let big = tx_label(9, 5_000, TxStatus::Final, -i64::MAX, long);
     let small = tx(8, 4_000, TxStatus::Final, 1);
-    let amount = rl_gui::vm::format::net_amount(-i64::MAX);
+    let amount = rl_gui::vm::format::browse_net(-i64::MAX);
     assert_eq!(amount, "-92,233,720,368.54775807 RTM");
     vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
@@ -1600,10 +1617,11 @@ fn the_longest_amount_shows_whole_on_home_and_activity() {
 #[test]
 fn the_longest_amount_shows_whole_after_a_scroll_with_the_peers_pill() {
     let (app, vm) = app_on_activity();
+    let _wide = EightPlaces::set();
     let long = "Transfer to the long-named cold-storage vault account";
     let big = tx_label(9, 5_000, TxStatus::Final, -i64::MAX, long);
     let small = tx(8, 4_000, TxStatus::Final, 1);
-    let amount = rl_gui::vm::format::net_amount(-i64::MAX);
+    let amount = rl_gui::vm::format::browse_net(-i64::MAX);
     vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![big.clone(), small.clone()],
@@ -1645,6 +1663,7 @@ fn the_longest_amount_shows_whole_after_a_scroll_with_the_peers_pill() {
 #[test]
 fn random_amounts_never_clip_at_480() {
     let (app, vm) = app_on_activity();
+    let _wide = EightPlaces::set();
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
@@ -1671,7 +1690,7 @@ fn random_amounts_never_clip_at_480() {
         vm.lock().expect("vm lock").apply_activity_page(None, &rows);
         settle();
         for t in &rows {
-            let amount = rl_gui::vm::format::net_amount(t.net_sats);
+            let amount = rl_gui::vm::format::browse_net(t.net_sats);
             assert_amount_whole(&app, &amount, 480.0, &format!("round {round}"));
         }
     }

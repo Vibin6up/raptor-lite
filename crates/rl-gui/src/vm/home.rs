@@ -278,8 +278,8 @@ impl HomeVm {
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
         // P6-V30d: the zone once per refresh, not per row — the effective
-        // display zone (P6-V44).
-        let zone = format::display_zone();
+        // display zone and hour format (P6-V44).
+        let times = format::time_settings();
         self.txs
             .iter()
             .map(|t| {
@@ -289,8 +289,11 @@ impl HomeVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title: format::row_title(t, None),
-                    subtitle: format::relative_time_in(t.timestamp, now, &zone),
-                    trailing: format::net_amount(t.net_sats),
+                    // P6-X37 item 7: "Today - 3:42 pm" (an unconfirmed
+                    // row's timestamp is its first-seen time).
+                    subtitle: times.row_time(t.timestamp, now),
+                    // P6-X37: the browsed amount, at the decimals in force.
+                    trailing: format::browse_net(t.net_sats),
                     txid: t.txid.to_display_hex(),
                 }
             })
@@ -314,14 +317,15 @@ pub fn unix_now() -> i64 {
 pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     let g = app.global::<HomeGlobal>();
     // Decision 1: Available = confirmed, Pending = unconfirmed, Locked =
-    // future_locked — RTM with 8 decimals, trailing zeros trimmed, grouped.
-    g.set_available_text(SharedString::from(format::amount_string(
+    // future_locked — grouped RTM at the decimals Settings picks (P6-X37:
+    // default 2, cut toward zero, never overstated).
+    g.set_available_text(SharedString::from(format::browse_amount(
         vm.balances().confirmed_sats,
     )));
-    g.set_pending_text(SharedString::from(format::amount_string(
+    g.set_pending_text(SharedString::from(format::browse_amount(
         vm.balances().unconfirmed_sats,
     )));
-    g.set_locked_text(SharedString::from(format::amount_string(
+    g.set_locked_text(SharedString::from(format::browse_amount(
         vm.balances().future_locked_sats,
     )));
     // P6-V10 (finding 014): the Locked row shows only while a future holds
@@ -413,24 +417,28 @@ mod tests {
         assert_eq!(vm.rows(2000).len(), RECENT_LIMIT);
         // Newest first: id 6 (t=1600) leads, id 1 (t=1100) is dropped.
         let rows = vm.rows(2000);
+        // P6-X37 item 7: the rows show local times (format.rs tests the
+        // text in pinned zones); the order is the txids'.
+        let times = format::time_settings();
         assert_eq!(
-            rows.iter().map(|r| r.subtitle.as_str()).collect::<Vec<_>>(),
-            [
-                "6 min ago",
-                "8 min ago",
-                "10 min ago",
-                "11 min ago",
-                "13 min ago"
-            ]
+            rows.iter().map(|r| r.txid.as_str()).collect::<Vec<_>>(),
+            [6u8, 5, 4, 3, 2]
+                .map(|id| Txid::of(&[id]).to_display_hex())
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
         );
+        assert_eq!(rows[0].subtitle, times.row_time(1600, 2000));
         // Upsert: id 2's tx changes status + time; it moves to the top, no dup.
         let updated = tx(2, 1999, TxStatus::Unconfirmed, -100);
         vm.apply_tx(&updated);
         let rows = vm.rows(2000);
         assert_eq!(rows.len(), RECENT_LIMIT, "upsert must not grow the list");
-        assert_eq!(rows[0].subtitle, "just now");
+        assert_eq!(rows[0].txid, Txid::of(&[2]).to_display_hex());
+        assert_eq!(rows[0].subtitle, times.row_time(1999, 2000));
         assert_eq!(rows[0].badge, BadgeStatus::Pending);
-        assert_eq!(rows[0].trailing, "-0.000001 RTM");
+        // P6-X37: 100 sats at 2 decimals — never shown as 0.
+        assert_eq!(rows[0].trailing, "-< 0.01 RTM");
         // Tie on timestamp: txid breaks the order deterministically
         // (ascending over the hash256 bytes — `Txid::of` is a digest, so
         // compute which side is smaller rather than assuming the seed byte).
@@ -467,8 +475,11 @@ mod tests {
         assert_eq!(row.badge_label, "Confirmed", "the word, no count");
         assert!(!row.instant_locked);
         assert_eq!(row.title, "alice");
-        assert_eq!(row.subtitle, "5 min ago");
-        assert_eq!(row.trailing, "+1.5 RTM");
+        assert_eq!(
+            row.subtitle,
+            format::time_settings().row_time(1_700_000_000, 1_700_000_300)
+        );
+        assert_eq!(row.trailing, "+1.50 RTM", "P6-X37: 2 decimals");
         // No label, zero net → the network name (an empty state, never an
         // error).
         let unlabeled = tx(2, 1, TxStatus::Final, 0);
@@ -478,7 +489,7 @@ mod tests {
             v.rows(10).pop().expect("one row")
         };
         assert_eq!(vm2_row.title, "Raptoreum");
-        assert_eq!(vm2_row.trailing, "0 RTM");
+        assert_eq!(vm2_row.trailing, "0.00 RTM");
 
         // Fable 031 (B4): unlabelled rows are titled by direction — a net
         // gain "Received", a net loss "Sent" (before, both read "Raptoreum").
@@ -525,8 +536,8 @@ mod tests {
         // Both txs applied in arrival order, newest (t=200) first.
         let rows = vm.rows(300);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].trailing, "-0.00000005 RTM");
-        assert_eq!(rows[1].trailing, "+0.0000001 RTM");
+        assert_eq!(rows[0].trailing, "-< 0.01 RTM");
+        assert_eq!(rows[1].trailing, "+< 0.01 RTM");
     }
 
     #[test]

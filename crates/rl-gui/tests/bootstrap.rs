@@ -750,7 +750,7 @@ fn bootstrap_live_home_rows_and_price_off() {
             v.home()
                 .rows(rl_gui::vm::home::unix_now())
                 .iter()
-                .any(|r| r.trailing == format!("+{LIVE_FUND_RTM} RTM"))
+                .any(|r| r.trailing == format!("+{LIVE_FUND_RTM:.2} RTM"))
         },
     );
 
@@ -811,7 +811,7 @@ fn bootstrap_live_home_rows_and_price_off() {
         let vm = running.app_vm.lock().expect("vm lock");
         let rows = vm.home().rows(rl_gui::vm::home::unix_now());
         assert_eq!(rows.len(), 1, "exactly one ledger row");
-        assert_eq!(rows[0].trailing, "+105 RTM", "the funded coin's row");
+        assert_eq!(rows[0].trailing, "+105.00 RTM", "the funded coin's row");
         // Fable 031 (B4): an unlabelled row is titled by direction — the
         // funded coin is a net gain, so "Received" (before: "Raptoreum").
         assert_eq!(rows[0].title, "Received", "an unlabelled received row");
@@ -824,7 +824,7 @@ fn bootstrap_live_home_rows_and_price_off() {
             .global::<rl_gui::Home>()
             .get_available_text()
             .as_str(),
-        "105 RTM"
+        "105.00 RTM"
     );
 
     // The snapshot flush (item 3) fed the Send form's Available too: same

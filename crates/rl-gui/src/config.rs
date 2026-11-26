@@ -6,7 +6,9 @@
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
 //! (default false), `show_peers_on_home` (default on, P6-W27), `time_format`
 //! (`"12h"` | `"24h"`, default `"12h"`), `time_zone_manual` (default off),
-//! `time_zone` (an IANA name, unset by default — P6-V44), `connect`
+//! `time_zone` (an IANA name, unset by default — P6-V44), `rtm_decimals`
+//! (0..=8, default 2; a missing or out-of-range value means 2 — P6-X37),
+//! `connect`
 //! (default unset — the normal seeds + address book, as on mainnet;
 //! P5-A2-E) and `two_step_nudge` (P6-V21, default unasked; written only by
 //! its own save).
@@ -215,6 +217,10 @@ pub struct GuiConfig {
     /// [`Self::time_zone_manual`] is on, kept while it is off. Always one
     /// the tzdb knows (`load` refuses any other).
     pub time_zone: Option<String>,
+    /// The decimals a browsed RTM amount shows (P6-X37, Michael 11-26;
+    /// display only): 0..=8, default 2. `load` reads a missing, non-integer
+    /// or out-of-range value as 2 — a display choice never stops the app.
+    pub rtm_decimals: u8,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
@@ -316,6 +322,7 @@ impl GuiConfig {
             time_format: TimeFormat::H12,
             time_zone_manual: false,
             time_zone: None,
+            rtm_decimals: crate::vm::format::DEFAULT_RTM_DECIMALS,
             connect: Vec::new(),
             two_step_nudge: TwoStepNudge::Unasked,
         }
@@ -510,6 +517,14 @@ impl GuiConfig {
             },
             None => None,
         };
+        // P6-X37: lenient on purpose (Michael's spec: a missing or
+        // out-of-range value means 2).
+        cfg.rtm_decimals = crate::vm::format::valid_rtm_decimals(
+            value
+                .get("rtm_decimals")
+                .and_then(toml::Value::as_integer)
+                .unwrap_or(i64::from(crate::vm::format::DEFAULT_RTM_DECIMALS)),
+        );
         cfg.connect = parse_connect(&value)?;
         cfg.two_step_nudge = match value.get("two_step_nudge") {
             None => TwoStepNudge::Unasked,
@@ -658,6 +673,11 @@ impl GuiConfig {
                 table.remove("time_zone");
             }
         }
+        // P6-X37: the browsed amounts' decimals.
+        table.insert(
+            "rtm_decimals".into(),
+            toml::Value::Integer(self.rtm_decimals.into()),
+        );
         // P6-V21: `two_step_nudge` is not written here (the merge keeps the
         // file's value) — see `save_two_step_nudge`.
         self.write_table(existing.as_deref(), table)

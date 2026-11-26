@@ -1065,6 +1065,8 @@ impl AppVm {
         // them); a new app starts from the defaults until `gui.toml` seeds
         // them (so each UI test starts clean too).
         format::reset_time_settings();
+        // P6-X37: the decimals too (2 until `gui.toml` seeds them).
+        format::reset_rtm_decimals();
         let (results_tx, results_rx) = mpsc::channel();
         let tools_door = handle
             .clone()
@@ -3361,8 +3363,15 @@ impl AppVm {
         // five times a second — `tick_times` fires once per minute. Before
         // the auto-lock guard on purpose: the times refresh even with
         // auto-lock disabled.
+        // P6-X37 item 7: the rows read "Today - 3:42 pm", so the minute
+        // check also rolls "Today" into "Yesterday" at local midnight — on
+        // Home and, while it is shown, on Activity (its one model is
+        // mutated in place; a hidden Activity is rewritten when entered).
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
+            if self.route() == Screen::Activity {
+                self.sync_activity();
+            }
         }
         // P6-V14 (finding 020): the shown words — hidden when the window
         // is no longer in front, else the 5:00 clock runs. Before the
@@ -4594,6 +4603,39 @@ impl AppVm {
         };
         let res = self.settings.set_time_format(format);
         self.after_time_setting(res);
+    }
+
+    /// A Decimal places chip fired (P6-X37, Michael 11-26: persists at once;
+    /// every browsed amount follows without a restart). The row set
+    /// `rtm-decimals-choice` (0..=8) before firing; anything else is the
+    /// default 2. A failed write toasts and the chips revert on the sync.
+    pub fn on_rtm_decimals_selected(&mut self) {
+        self.note_activity();
+        let i = self
+            .app
+            .global::<SettingsGlobal>()
+            .get_rtm_decimals_choice();
+        if let Err(e) = self
+            .settings
+            .set_rtm_decimals(format::valid_rtm_decimals(i64::from(i)))
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        // Every screen with a browsed amount is rewritten: at once when
+        // shown, else by the pass that shows it (the P6-V41b sections).
+        self.sections.home.dirty = true;
+        self.sections.activity.dirty = true;
+        self.sync_home();
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+        self.sync_futures();
+        self.sync_receive();
+        self.sync_settings();
     }
 
     /// The "Manually adjust time zone" switch clicked (P6-V44): persists at
@@ -6869,6 +6911,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsGlobal>()
         .on_time_format_selected(move || {
             with_vm(&v, |vm| vm.on_time_format_selected());
+        });
+    // Settings > Decimal places (P6-X37).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_rtm_decimals_selected(move || {
+            with_vm(&v, |vm| vm.on_rtm_decimals_selected());
         });
     let v = vm.clone();
     app.global::<SettingsGlobal>()

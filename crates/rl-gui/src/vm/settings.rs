@@ -30,6 +30,7 @@ use slint::{ComponentHandle, SharedString};
 
 use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Scheme, Theme, TimeFormat};
 use crate::events::UiFlush;
+use crate::vm::format;
 use crate::vm::onboarding_services::OnboardingServicesVm;
 use crate::vm::router::Screen;
 use crate::vm::time_settings::TimeSettingsVm;
@@ -185,6 +186,9 @@ pub struct SettingsVm {
     /// Settings > Time (P6-V44): the hour format and the manual zone
     /// (persist at once, like the peers switch).
     time: TimeSettingsVm,
+    /// Settings > Decimal places (P6-X37): the decimals browsed RTM amounts
+    /// show, 0..=8 (default 2; persists at once, like the time format).
+    rtm_decimals: u8,
     /// The SOCKS5 validation error ("" = valid or empty).
     socks5_error: String,
     /// Electrum on/off (pending until saved).
@@ -236,6 +240,7 @@ impl Default for SettingsVm {
             socks5_enabled: false,
             show_peers_on_home: true,
             time: TimeSettingsVm::new(),
+            rtm_decimals: format::DEFAULT_RTM_DECIMALS,
             socks5_error: String::new(),
             electrum_enabled: false,
             electrum_servers_input: String::new(),
@@ -299,7 +304,34 @@ impl SettingsVm {
         // P6-V44: the time settings take effect for every time text now.
         self.time
             .apply_gui_config(&cfg, crate::vm::home::unix_now());
+        // P6-X37: every browsed amount follows the saved decimals now.
+        self.rtm_decimals = cfg.rtm_decimals;
+        format::set_rtm_decimals(cfg.rtm_decimals);
         self.gui = Some(cfg);
+    }
+
+    /// Settings > Decimal places (P6-X37): the decimals in force.
+    #[must_use]
+    pub fn rtm_decimals(&self) -> u8 {
+        self.rtm_decimals
+    }
+
+    /// A Decimal places chip: persists at once (no restart); the in-memory
+    /// value and every browsed amount move only on a successful write.
+    pub fn set_rtm_decimals(&mut self, places: u8) -> Result<(), SettingsSaveError> {
+        let places = format::valid_rtm_decimals(i64::from(places));
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        let prev = gui.rtm_decimals;
+        gui.rtm_decimals = places;
+        if let Err(e) = gui.save() {
+            gui.rtm_decimals = prev;
+            return Err(e.into());
+        }
+        self.rtm_decimals = places;
+        format::set_rtm_decimals(places);
+        Ok(())
     }
 
     /// Settings > Time (P6-V44).
@@ -917,6 +949,11 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
         g.set_time_zone_options(slint::ModelRc::new(slint::VecModel::from(rows)));
     }
     g.set_time_zone_current(t.current_index());
+    // P6-X37: Decimal places — the chip and its live example.
+    g.set_rtm_decimals_choice(i32::from(vm.rtm_decimals()));
+    g.set_rtm_decimals_example(SharedString::from(format::decimals_example(
+        vm.rtm_decimals(),
+    )));
     // Services section (P5-B3-1b).
     let s = vm.services();
     g.set_services_load_state(s.load_state().discriminant());

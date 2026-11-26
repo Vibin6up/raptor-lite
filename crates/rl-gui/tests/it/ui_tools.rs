@@ -52,8 +52,8 @@ const SENTENCE: &str =
     "Combines many small coins into a few large ones, so large payments fit in one transaction.";
 const PRIVACY: &str = "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
 /// 039's summary example, word for word (the fake plan carries its numbers).
-const SUMMARY_200: &str = "2,431 coins · 1,234.5 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move";
-const SUMMARY_50: &str = "812 coins · 40.6 RTM → 3 transactions · about 3 coins · fee 0.0021 RTM · 4 coins too small to move";
+const SUMMARY_200: &str = "2,431 coins · 1,234.50 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move";
+const SUMMARY_50: &str = "812 coins · 40.60 RTM → 3 transactions · about 3 coins · fee 0.0021 RTM · 4 coins too small to move";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
