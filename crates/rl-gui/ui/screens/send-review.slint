@@ -184,9 +184,23 @@ export component SendReviewSheet inherits Rectangle {
     property<int> focus-ask: 0;
     public function focus-box() {
         if (SendReview.sheet-open) {
+            if (SendReview.unlocked) {
+                // No box: the root keeps the focus (focus-current gave it), so no
+                // unlock control holds it now.
+                root.auth-focused = false;
+            }
             root.focus-ask += 1;
         }
     }
+    // P6-W36 (delta review a5 F9): when the sending window runs out (or opens) while
+    // the sheet shows, its box comes or goes. The new box takes the focus only from
+    // the app's root scope (`root-focused`, passed in) or from an unlock control that
+    // just went away (`auth-focused`: Lock now, the password box, the code box held
+    // the focus last), never from a control the user is in (the future's blocks field
+    // and the rest). At most one of those three exists at a time, so each sets the
+    // flag from its own focus.
+    in property<bool> root-focused: false;
+    out property<bool> auth-focused: false;
 
     // P6-V07 (Fable 034): when "Make this a Future" opens, scroll the body to
     // its end so the expander's Build button (the body's last control) is in
@@ -733,6 +747,9 @@ export component SendReviewSheet inherits Rectangle {
                     clicked => {
                         SendReview.lock-now-pressed();
                     }
+                    changed has-focus => {
+                        root.auth-focused = self.has-focus; // P6-W36
+                    }
                 }
             }
 
@@ -758,10 +775,16 @@ export component SendReviewSheet inherits Rectangle {
                         self.focus();
                     }
                 }
+                // P6-W36: a box made late takes the focus only from the root or a
+                // gone unlock control (a5 F9, `auth-focused` above).
                 init => {
-                    if root.shown && (self.error != "" || SendReview.sheet-open) {
+                    if root.shown && (self.error != ""
+                            || (SendReview.sheet-open && (root.root-focused || root.auth-focused))) {
                         self.focus();
                     }
+                }
+                changed focus-ring-shown => {
+                    root.auth-focused = self.focus-ring-shown; // P6-W36
                 }
                 changed error => {
                     if self.error != "" && root.shown {
@@ -786,9 +809,13 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
                 init => {
-                    if root.shown && (self.error != "" || SendReview.sheet-open) {
+                    if root.shown && (self.error != ""
+                            || (SendReview.sheet-open && (root.root-focused || root.auth-focused))) {
                         self.focus();
                     }
+                }
+                changed focus-ring-shown => {
+                    root.auth-focused = self.focus-ring-shown; // P6-W36
                 }
                 changed error => {
                     if self.error != "" && root.shown {
@@ -862,9 +889,13 @@ export component SendReviewScreen inherits Rectangle {
     public function focus-box() {
         sheet.focus-box();
     }
+    // P6-W36 (a5 F9): the sheet's box takes the focus only from these.
+    in property<bool> root-focused: false;
+    out property<bool> auth-focused: sheet.auth-focused;
 
     sheet := SendReviewSheet {
         shown: root.visible;
+        root-focused: root.root-focused;
         width: parent.width;
         height: parent.height;
     }

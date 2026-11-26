@@ -709,3 +709,47 @@ fn kit_select_opens_filters_and_picks_by_pointer_and_keyboard() {
     pump();
     assert!(!host.get_open(), "a disabled select does not open");
 }
+
+/// P6-W36 (delta review a5 F8): the ring follows KEYBOARD focus only. A
+/// pointer close (a second click on the button) or a pointer pick (a row
+/// click) gives the focus back to the button with no ring; a key pick
+/// (Return) or a key close (Escape) shows it. Red: `close-list` / `pick`
+/// called `button.focus()` after the click had cleared the flag, and the
+/// programmatic focus-gained set it again (a ring after every pointer close).
+#[test]
+fn kit_select_draws_no_ring_after_a_pointer_close_or_pick() {
+    init_no_event_loop();
+    let host = rl_gui::SelectHost::new().expect("host builds");
+    host.show().expect("host shows");
+    pump();
+    let button = || by_label(&host, "Fruit", AccessibleRole::Combobox);
+
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(host.get_open());
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(!host.get_open(), "a second click closes the list");
+    assert!(!host.get_ring(), "no ring after a pointer close");
+
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    click(&host, "Gamma", AccessibleRole::RadioButton);
+    assert_eq!(host.get_last_picked(), 2, "a row click picks");
+    assert!(!host.get_open());
+    assert!(!host.get_ring(), "no ring after a pointer pick");
+
+    // The keyboard: Return picks the highlighted row, Escape closes; the
+    // focus is back on the button with its ring each time.
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    key(&host, Key::Return);
+    assert!(!host.get_open());
+    assert!(host.get_ring(), "a key pick shows the ring");
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(host.get_open());
+    key(&host, Key::Escape);
+    assert!(!host.get_open());
+    assert!(host.get_ring(), "a key close shows the ring");
+}
