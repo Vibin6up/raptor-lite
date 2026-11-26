@@ -36,7 +36,7 @@ A useful report includes:
 
 ### Response target
 
-We aim to acknowledge receipt within **7 calendar days** and to keep you
+We aim to reply within **7 days** and to keep you
 updated as the investigation proceeds. We will work with you on a fix and
 on coordinated disclosure before publication.
 

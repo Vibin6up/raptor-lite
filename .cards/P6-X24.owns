@@ -1,0 +1,19 @@
+# P6-X24 (small robustness: tx_detail ledger error typed (X23 review fold-in); unknown saved zone falls back; sticky toasts wait; lone-peer caveat sticky; unparseable stored address = WalletFileChanged; restore doc; HomeVm default; consolidation box shut while confirming; 2026 sample bounds)
+.cards/P6-X24.owns
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/tests/it/ui_time_settings.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_router.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/it/xpub_binding.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-core/tests/it/queries.rs
+crates/rl-gui/ui/components/button.slint

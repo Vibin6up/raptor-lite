@@ -1,0 +1,7 @@
+# P6-X12c3a (closing-review docs, part 3a: X24, X27, X28, X40, X12c2-d2 notes, SECURITY reply line; stacked on P6-X12c2)
+.cards/P6-X12c3a.owns
+.cards/P6-X12c2.owns
+docs/USER-GUIDE.md
+docs/PLAN.md
+CHANGELOG.md
+SECURITY.md
