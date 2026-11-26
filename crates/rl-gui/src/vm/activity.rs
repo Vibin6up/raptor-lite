@@ -191,11 +191,13 @@ struct QuestionKey {
 /// One question's paging state (Fable 059): `cursor` = the `(time, txid)` of
 /// the last row of the last page Core returned for it (Core orders time
 /// DESC, txid DESC, so that row is the page's minimum), and `more` = that
-/// page was full and moved the cursor on.
+/// page was full and moved the cursor on. `failed` (P6-X48) = its last page
+/// request failed: `more` is held false until the screen is entered again.
 #[derive(Clone, Copy, Debug, Default)]
 struct PageState {
     cursor: Option<PageCursor>,
     more: bool,
+    failed: bool,
 }
 
 /// One loaded history row: the `TxSummary` plus, for asset-history rows, the
@@ -476,8 +478,25 @@ impl ActivityVm {
     /// first page(s) (a re-entry with a loaded view does nothing — the rows
     /// stay warm, `TxChanged` keeps them fresh; nor does one while a page is
     /// in flight — a second copy of page one would read as a stuck cursor).
+    /// P6-X48: a view whose page request failed pages on from its cursor
+    /// again (one more ask; another failure pauses it again).
     pub fn enter(&mut self) {
-        if self.rows.is_empty() && self.outstanding == 0 {
+        // P6-X48-d1 review C1: a base view whose FIRST page failed has loaded
+        // nothing of its own, even if a TxChanged raced a row in while it was in
+        // flight; ask page 1 again. Base view only: on the Assets chip a fresh
+        // page 1 for every held asset would stop the healthy ones paging.
+        let base_unloaded = !self.per_asset()
+            && self
+                .pages
+                .get(&self.key(None))
+                .is_some_and(|s| s.failed && s.cursor.is_none());
+        for s in self.pages.values_mut() {
+            if s.failed {
+                s.failed = false;
+                s.more = true;
+            }
+        }
+        if (self.rows.is_empty() || base_unloaded) && self.outstanding == 0 {
             self.need_first = true;
         }
     }
@@ -623,6 +642,27 @@ impl ActivityVm {
         true
     }
 
+    /// One history page request answered with an error under `generation`
+    /// (P6-X48). An older question's failure is dropped (`false`), like its
+    /// page would be. Otherwise the page is no longer in flight, so the
+    /// screen's load-more guard opens again, and the view (`asset_id`, `None`
+    /// = base) stops paging (`more = false`) until [`Self::enter`]: the list
+    /// asks whenever it rests near its end with nothing in flight (P6-X46),
+    /// so a view still marked "more" would be asked again at once, error
+    /// after error. Its cursor is kept, so the next ask resumes exactly
+    /// there.
+    pub fn page_failed_at(&mut self, generation: u64, asset_id: Option<&str>) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.outstanding = self.outstanding.saturating_sub(1);
+        let key = self.key(asset_id);
+        let state = self.pages.entry(key).or_default();
+        state.more = false;
+        state.failed = true;
+        true
+    }
+
     /// A held asset's display name resolved (short id → metadata name): every
     /// loaded row of that asset takes it (Fable 059 item 6 — rows are matched
     /// by asset id, never by name).
@@ -699,6 +739,10 @@ impl ActivityVm {
         }
         match self.pages.get(&self.key(None)) {
             None => true,
+            // P6-X48 review C1: a failed page holds `more` false, which is not
+            // "every page loaded": take only rows above its cursor (none on a
+            // failed first page), so the next visit still asks page 1.
+            Some(s) if s.failed => s.cursor.is_some_and(|c| (tx.timestamp, tx.txid) > c),
             Some(s) if !s.more => true,
             Some(s) => s.cursor.is_none_or(|c| (tx.timestamp, tx.txid) > c),
         }
@@ -882,8 +926,8 @@ impl ActivityVm {
         let futures_by_txid: HashMap<&Txid, &FutureLock> =
             self.futures.iter().map(|l| (&l.txid, l)).collect();
         // P6-V30d: the zone once per refresh, not per row — the effective
-        // display zone (P6-V44).
-        let zone = format::display_zone();
+        // display zone and hour format (P6-V44).
+        let times = format::time_settings();
         self.view_rows()
             .into_iter()
             .map(|r| {
@@ -908,9 +952,12 @@ impl ActivityVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title,
-                    subtitle: format::relative_time_in(s.timestamp, now, &zone),
+                    // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
+                    // row's timestamp is its first-seen time).
+                    subtitle: times.row_time(s.timestamp, now),
                     countdown,
-                    trailing: format::net_amount(s.net_sats),
+                    // P6-X37: the browsed amount, at the decimals in force.
+                    trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
                 }
             })
@@ -1177,7 +1224,10 @@ mod tests {
         run_first(&mut vm, &core);
         let v = vm.visible(500);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].trailing, "-0.0000001 RTM");
+        assert_eq!(
+            v[0].trailing, "-< 0.01 RTM",
+            "P6-X37: browsed at 2 decimals"
+        );
         // Label search: case-insensitive SUBSTRING (Core queries::history
         // semantics — Fable 020 item 2). The first commit is immediate.
         assert!(vm.set_label("alice"));
@@ -2235,6 +2285,146 @@ mod tests {
         assert_eq!(shown(&vm), rows, "All's rows are untouched");
         assert!(!applied, "an older generation's page is dropped");
         assert_eq!(vm.outstanding(), 0, "nothing of All's is in flight");
+    }
+
+    /// P6-X48: a history page that fails takes its in-flight count off, so
+    /// the screen's load-more guard opens again, but the view asks nothing
+    /// more by itself (the list asks whenever it rests near its end with
+    /// nothing in flight: error, ask, error, ...). Entering the screen again
+    /// resumes at the same cursor and the page lands. Before the fix the
+    /// count stayed up and Activity never paged again.
+    #[test]
+    fn a_failed_page_frees_the_guard_and_the_next_visit_resumes_there() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        run_first(&mut vm, &core);
+        let plan = vm.next_page_plan();
+        assert_eq!(plan.len(), 1, "page 1 was full");
+        let rows = shown(&vm);
+
+        // Page 2 goes out and fails.
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert_eq!(vm.outstanding(), 0, "the failed page is not in flight");
+        assert_eq!(shown(&vm), rows, "the loaded rows stay");
+        assert!(
+            vm.next_page_plan().is_empty(),
+            "no ask by itself after a failure"
+        );
+
+        // The next visit asks for the same page, and it lands.
+        vm.enter();
+        assert_eq!(vm.next_page_plan(), plan, "the same page again");
+        assert!(run_next(&mut vm, &core));
+        assert_eq!(vm.outstanding(), 0);
+        assert_eq!(shown(&vm).len(), 400, "page 2 landed");
+
+        // A failure of an older question touches nothing of the current one.
+        let old = vm.generation();
+        vm.set_filter(Filter::Received);
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(!vm.page_failed_at(old, None), "an older failure is dropped");
+        assert_eq!(vm.outstanding(), 1, "Received's page is still in flight");
+    }
+
+    /// P6-X48: a FIRST page that fails leaves no "Loading…" behind, and the
+    /// next visit asks for it again (before the fix the in-flight count kept
+    /// `enter` from planning it).
+    #[test]
+    fn a_failed_first_page_is_asked_again_on_the_next_visit() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert_eq!(vm.outstanding(), 0, "nothing in flight");
+        assert!(vm.next_page_plan().is_empty(), "no ask by itself");
+        vm.enter();
+        assert_eq!(run_first(&mut vm, &core), 1, "the next visit asks again");
+        assert_eq!(shown(&vm).len(), 200, "page 1 landed");
+    }
+
+    /// P6-X48 review C1: a `TxChanged` after a failed first page must not stand
+    /// in for the history. The view takes no new row, so the next visit still
+    /// asks page 1 again.
+    #[test]
+    fn a_new_transaction_after_a_failed_first_page_does_not_block_the_retry() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(
+            shown(&vm).is_empty(),
+            "a failed first page takes no new rows"
+        );
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the next visit asks page 1 again"
+        );
+        assert_eq!(shown(&vm).len(), 200, "page 1 landed");
+    }
+
+    /// P6-X48-d1 review C1: a `TxChanged` that races page 1 while it is in
+    /// flight, then page 1 fails: the next visit still asks page 1 again.
+    #[test]
+    fn a_transaction_racing_a_failed_first_page_does_not_block_the_retry() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the next visit asks page 1 again"
+        );
+        assert!(shown(&vm).len() >= 200, "page 1 landed");
+    }
+
+    /// P6-X48-d1 review C1, the retry order: the first page fails, the retry
+    /// is in flight when a `TxChanged` lands, then the retry fails too.
+    #[test]
+    fn a_transaction_racing_a_failed_retry_does_not_block_the_next_one() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None], "the retry asks page 1");
+        vm.note_outgoing();
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(vm.page_failed_at(vm.generation(), None));
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the visit after the second failure asks page 1 again"
+        );
+        assert!(shown(&vm).len() >= 200, "page 1 landed");
     }
 
     /// Fable 059 item 4: asset rows loaded unconfirmed take the `TxChanged`

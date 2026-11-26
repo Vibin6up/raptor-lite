@@ -430,8 +430,8 @@ Lite asks one more peer, in a part of the network none of its other peers are in
 rejects it too, the send fails as above. If no such peer can be reached, the payment shows as
 Unconfirmed with the reject reason, and with "Sent to one peer only" when only one peer took it.
 If that peer takes it but gives no answer within the 30 s, the payment shows as Unconfirmed with
-the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still go
-through, so check Activity before sending again.
+the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still
+go through, so check Activity before sending again.
 
 If every peer that refused the send gave its low fee as the reason, the app says so ("Two
 network peers refused the send: its fee was too low") and the Send form offers one button,
@@ -504,6 +504,14 @@ Home lists the newest transactions under **Recent activity** (**See all** opens 
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
 
+Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 PM",
+"Yesterday - 3:42 PM", "Nov 10 - 3:42 PM" for an earlier day this year, and
+"Nov 10, 2025 - 3:42 PM" for an earlier year. With 24-hour time the shape stays the same:
+"Today - 15:42". Today and Yesterday are calendar days in the time zone **Settings** uses
+(see [Settings](#settings)), and the rows turn over at local midnight. An unconfirmed payment
+shows the time the wallet first saw it. A transaction's detail keeps the full date and time.
+The amounts follow **Decimal places** in Settings.
+
 Each row carries a status word:
 
 - **Unconfirmed n/6** — the payment's confirmation count, growing toward six.
@@ -519,7 +527,8 @@ Under Available, Home's balance card shows three smaller amounts, left to right:
 **Locked (futures)**, coins held in a future until its block or time trigger passes;
 **Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
 they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
-payments that are not in a block yet. Each shows 0 RTM when it is empty, and in a narrow window
+payments that are not in a block yet. Each shows 0.00 RTM when it is empty (at the default two
+**Decimal places**), and in a narrow window
 the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
 
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
@@ -628,50 +637,80 @@ reads the From and To days as buttons ("From: …", "To: …") and can press the
 
 ### Input consolidation
 
-A wallet that receives mining payouts or many small payments fills up with small coins. One
+A wallet that receives mining payouts or many small payments fills up with small inputs (each
+payment it received is one input of a later transaction). One
 transaction can only hold so many of them (the network refuses a transaction above a size
-limit), so a wallet with thousands of small coins cannot send a large amount
+limit), so a wallet with thousands of small inputs cannot send a large amount
 or use **Send all**: Send says "This wallet has too many small coins to send in one
 transaction." and offers **Open Input Consolidation**. Input consolidation combines the small
-coins into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
+inputs into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
 the wallet.
 
-- **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
-  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future,
-  mining and smartnode rewards younger than 101 blocks (Home's **Maturing** amount), coins still
-  unconfirmed, and coins worth less than the fee to move them are left as they are, and the
-  summary counts them.
-- **Send the combined coins to** — **Your first address** to start, or another of this
-  wallet's used or labelled addresses. **Unused address** fills in the address the Receive
-  screen shows, and the same one again on a second press until it is paid. If the wallet file
-  was changed outside Raptor Lite, the address list and **Unused address** show the same message as
-  Receive (see [Receive](#receive)).
+- **Combine inputs smaller than** — the threshold in RTM, 200 RTM to start. Every input under it
+  that is in a block (one confirmation or more) and that a normal send could spend is combined.
+  Inputs that are locked in a future, and mining and smartnode rewards younger than 101 blocks
+  (Home's **Maturing** amount), are left as they are. Inputs still unconfirmed and inputs worth
+  less than the fee to move them are left too, and the summary counts them.
+- **Send the combined inputs to** — **Your first address** to start (the wallet's first
+  receiving address; in a wallet imported from a private key, the imported address), or another
+  of this wallet's used or labelled addresses. The box says which address it is: its label, or
+  **Your first address** or **Unused address**, over the address cut to its first and last six
+  characters, for example `REJf93…3anB3e`; the review sheet shows it in full.
+  **Unused address** fills in the address the Receive screen shows, and the same one again on a
+  second press until it is paid. If the wallet file was changed outside Raptor Lite, the address
+  list and **Unused address** show the same message as Receive (see [Receive](#receive)).
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
-- Under the form, a summary from the wallet's own plan: how many coins, how many
-  transactions, about how many coins you end up with, the fee, and the coins too small to move.
+- Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
+  example, "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee
+  Estimate: 0.00074046 RTM." A plan of several reads "Combines 1,500 inputs (each under 200 RTM) into 1
+  output, repeatedly in 3 transactions. Fee Estimate: 0.00214046 RTM." *Each under* is the
+  threshold from the box above, and it follows the box as you change it. Each transaction
+  makes one output. The line describes this run only (the inputs, transactions and fee of one
+  round; see *One run, one round* below). The inputs left as they are come
+  after it: "12 inputs are worth less than the fee to move them, so they stay.", "3 inputs are
+  not confirmed yet.", "2 inputs are left for the next run." When nothing can be combined the line reads "Nothing to
+  consolidate under 200 RTM.", with the same notes after it: if it says inputs are not
+  confirmed yet, wait for the next block.
 
 Press **Input Consolidation** to review the plan. The review sheet,
-**Review input consolidation**, shows the coins, the transactions of each round, the total fee,
-the destination with its label, and the total leaving your wallet, which is the fees only. It
+**Review input consolidation**, shows this run's inputs, transactions and fee,
+the destination (under **To**: its label, or **Your first address** or **Unused address**,
+then the full address), and the total leaving your wallet, which is the fees only. It
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
 (2FA on) or a **Password** box (off), and the code or password opens a new 5-minute
 window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
-transaction of every round is signed now. **Cancel** goes back, and nothing is signed or sent. A
+transaction of the run is signed now. **Cancel** goes back, and nothing is signed or sent. A
 wrong password or code keeps the sheet and the plan;
-**Lock now** locks the wallet and closes the sheet.
+**Lock now** locks the wallet and closes the sheet. When one run cannot finish the job (see
+*One run, one round* below), the sheet says so: "One run will not finish consolidation: some of
+the new outputs will still be under the threshold. After this run, wait for its transactions to
+confirm (usually 1 block), then run the consolidation tool again."
 
-*Rounds.* One transaction combines at most 600 coins, so many coins need several
-transactions; round 1 sends them all right away. When round 1 leaves more than one combined
-coin, round 2 combines those, and so on. The network takes a transaction only once the coins
-it spends are in a block, so each later round goes out after the next block, usually about 2
-minutes; the page counts down to it. The review sheet says how many rounds the plan needs.
-*Keep Raptor Lite open until it finishes*: the app sends the later rounds itself. The wallet
-may lock meanwhile; the run goes on, since every transaction was signed at confirm.
+*One run, one round.* One transaction combines at most 600 inputs, so many inputs need several
+transactions; a run sends them all right away, one after the other, and then it is finished.
+It waits for no block. Each transaction makes one output, and when there is more than one,
+some of them may still be under your threshold. The network takes a transaction only once the
+inputs it spends are in a block, so a run never combines its own new outputs. When some are
+left under the threshold, the run ends with this message, and **OK** (or Enter or Escape)
+closes it:
+
+> Warning: Some outputs were below your chosen consolidation threshold. If you want to complete
+> consolidation, you must wait for these transactions to confirm (usually 1 block) and then run
+> the consolidation process again.
+
+A block usually takes about 2 minutes; a very large run may need more than one block before all
+of its transactions are in. Running again before then is harmless: the new outputs are not
+confirmed yet, so the plan leaves them out, and the summary counts them ("5 inputs are not
+confirmed yet."). A run that was stopped, or that the network partly refused, shows the same
+message when it sent at least one transaction; a plan of one transaction, or a run that sent
+nothing, shows none. The wallet may lock while a run is sending; the run goes on, since its
+transactions were signed at confirm. If the run ends while the wallet is locked, the message
+waits behind the lock screen and shows once you unlock.
 
 *Stop.* **Stop** stops before the next transaction. The one being sent finishes, the ones
-already sent stay sent (each stands on its own), and nothing after it is sent; the coins of
+already sent stay sent (each stands on its own), and nothing after it is sent; the inputs of
 the transactions not sent are unchanged.
 
 *Fee refused.* If the network refuses a transaction because its fee is too low, the run goes on
@@ -679,22 +718,24 @@ with the others and the page shows the network's reason. When the run ends it of
 again at Priority**: the fee switches to Priority (2 sat/vB) and the wallet plans again, and
 you review and confirm the new plan as before. Nothing is signed again until you confirm.
 
-*Closing the app.* While a round is still waiting, closing the window asks first:
-**Keep open**, or **Close anyway**. Closing (or a crash) loses the rounds not sent yet, because
-nothing of a run is kept on disk. The transactions already sent are ordinary transactions and
-confirm as usual; once they are confirmed, plan again and the combined coins are picked up.
+*Closing the app.* While transactions of a run are still waiting to be sent, closing the window
+asks first: **Keep open**, or **Close anyway**. Closing (or a crash) loses the transactions not
+sent yet, because nothing of a run is kept on disk. The transactions already sent are ordinary
+transactions and confirm as usual; once they are confirmed, plan again and their outputs are
+picked up.
 
 *Afterwards.* Each transaction appears in **Activity** as one row for its fee only (for
 example −0.0015 RTM), titled **Input consolidation**, so a list of small minus amounts is not
-a mystery. The title comes from the transaction itself (two or more of your coins combined
-into one coin of yours), so it stays after a restart or a restore, and it also names a sweep
-or a combine you made by hand. A send to yourself from a single coin keeps its usual title.
+a mystery. The title comes from the transaction itself (two or more of your inputs combined
+into one output of yours), so it stays after a restart or a restore, and it also names a sweep
+or a combine you made by hand. A send to yourself from a single input keeps its usual title.
 
-*Privacy.* Combining coins links their addresses together on the blockchain: anyone who reads
-the chain can see they have one owner. An unused address keeps the combined coin apart from
+*Privacy.* Combining inputs links their addresses together on the blockchain: anyone who reads
+the chain can see they have one owner. An unused address keeps the combined output apart from
 the addresses you have already shared.
 
-From the command line, `rl-cli consolidate --below <SATS>` does the same (see the
+From the command line, `rl-cli consolidate --below <SATS>` does the same, one round per run,
+and prints the same warning when a second run is needed (see the
 [CLI reference](#cli-reference)).
 
 ---
@@ -705,13 +746,14 @@ From the command line, `rl-cli consolidate --below <SATS>` does the same (see th
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
 **About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
-section.
+(**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal places**, and
+then the **Services** section.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
 starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
 `scheme` yet, the scheme is **Blue**.
+
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.
@@ -728,6 +770,18 @@ your other settings are kept. Dates and times on Home, in Activity and in a tran
 follow this zone, and the detail's time carries the zone's short name for that moment, for
 example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offset, such as
 "UTC+4"). The date in a backup file's suggested name follows it too.
+
+**Decimal places** sets how many decimals RTM amounts show while you browse: from 0 (whole
+RTM) to 8 (the exact amount), 2 by default. A pick applies at once and is saved in `gui.toml`
+as `rtm_decimals`. Amounts are always rounded down, never up, so the app never shows more than is there:
+at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is cut the same
+way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
+"< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It
+covers Home (the balances and **Recent activity**), Activity, Futures, the received totals in
+Receive's address list and the coin total in an input consolidation's summary; the fiat line
+under the balance is unchanged. Amounts stay exact wherever you act on them or check them: the
+send review and every other review or confirm sheet, fees, a transaction's detail, the amount
+box, the messages after a send, the CSV export and rl-cli.
 
 ### Network and peers
 
@@ -870,7 +924,14 @@ services. They are optional and fail-closed — turning one off never blocks the
 **Save services** to keep your changes.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
-  to them).
+  to them). Home then shows what your balance is worth under **Available** (for example
+  `≈ $12.00`), in the currency picked under **Currency**; a new pick shows on Home as soon as its
+  price arrives. While no price can be had (offline, or the price server is busy or out of
+  reach), Home shows `≈ —` in its place; point at it for a short note. While Home is shown,
+  Raptor Lite tries again every two minutes and the figure comes back by itself. On the Send
+  screen, an amount typed in **Fiat** mode is cleared if the price goes away or you change the
+  currency, so it is never sent as an RTM amount. With the switch off, Home shows no price
+  line at all (nothing is fetched).
 - **Check for updates** — asks GitHub once a day whether a newer Raptor Lite exists; nothing is
   downloaded automatically.
 - **IPFS asset previews** — downloads a preview image from the IPFS gateway only when you open
@@ -905,14 +966,16 @@ another name." The app never writes the file's
 path to its log, and the line that says the backup was saved names the file, not its folder.
 
 *Where it can't go.* A backup can't be saved inside Raptor Lite's data folder (the wallet
-itself lives there, so a copy beside it protects little): the app says
-"Choose a folder outside Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses
-it too, before it reads the password. If the wallet locks while
+itself lives there, so a copy beside it protects little), or inside its wallets or chain
+folder (also when that folder is linked elsewhere): the app says "Choose a folder outside
+Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses it too; a file inside
+the data folder itself is refused before it reads the password. If the wallet locks while
 the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
 while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
 portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
 is available. Install xdg-desktop-portal or zenity, then try again." The same rules hold for
-**Export transactions** (see [Tools](#tools)).
+**Export transactions** (see [Tools](#tools)), except that it checks only the data folder
+itself, not a wallets or chain folder linked elsewhere.
 
 What the file holds: the wallet's vault, locked with your password — the keys from the words
 *and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,
@@ -1122,7 +1185,7 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
-| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives: one inside it exits `1` with `the backup can't go in the data directory: choose a folder outside it`, before the password is read. Keep the file private. `--json`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. One inside the data directory itself exits before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
@@ -1135,7 +1198,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
@@ -1147,12 +1210,11 @@ Commands:
 Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, a `backup --out` inside
-the data directory, or a new password the password rule refuses: the message is the rule's
-sentence) · `2` vault / wrong password, 2FA code or a closed sending window (at
-`restore-backup`, a wrong password and a backup damaged in its header look the same) · `3` store
-error (I/O, no wallet, wallet or
-backup file already exists, runtime) · `4` import parse error (the restore/import source or
-backup file is malformed or damaged, or from an early test build or a newer version) · `5` sync
-timed out before reaching steady state. A send that exits `3` with "broadcast rejected" was
-refused by two network peers and nothing was recorded: read the reason before you send again,
-and never let a script retry it blindly.
+the data directory or its wallets or chain folder, or a new password the password rule refuses:
+the message is the rule's sentence) · `2` vault / wrong password, 2FA code or a closed sending
+window (at `restore-backup`, a wrong password and a backup damaged in its header look the same) ·
+`3` store error (I/O, no wallet, wallet or backup file already exists, runtime) · `4` import
+parse error (the restore/import source or backup file is malformed or damaged, or from an early
+test build or a newer version) · `5` sync timed out before reaching steady state. A send that
+exits `3` with "broadcast rejected" was refused by two network peers and nothing was recorded:
+read the reason before you send again, and never let a script retry it blindly.

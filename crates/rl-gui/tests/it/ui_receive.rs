@@ -805,7 +805,7 @@ fn the_address_list_renders_copies_and_a_row_click_swaps_the_qr() {
         "Rent",
         "Unused",
         "Used · 3 payments",
-        "Received 3 RTM",
+        "Received 3.00 RTM",
         first.as_str(),
         second.as_str(),
     ] {

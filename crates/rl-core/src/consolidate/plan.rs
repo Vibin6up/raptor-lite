@@ -5,7 +5,11 @@
 use rl_wallet::coinselect::consolidate::{
     CONSOLIDATE_MAX_ROUND1_TXS, ConsolidationCoin, EmptyReason, InputSource, plan_consolidation,
 };
-use rl_wallet::coinselect::{self, FeeRate};
+use std::collections::HashSet;
+
+use rl_primitives::tx::OutPoint;
+use rl_wallet::coinselect::{self, Coin, FeeRate};
+use rl_wallet::ledger::{Ledger, TxStatus};
 
 use super::{RUNNING, n32, store_plan};
 use crate::Address;
@@ -43,12 +47,15 @@ pub(crate) fn plan(
     // when the broadcast returns).
     let ctx = DraftContext::load(rt, db)?;
     let rate = send::resolve_rate(db, fee_rate_sats_per_vb)?;
-    let held: std::collections::HashSet<_> = rt
+    let held: HashSet<OutPoint> = rt
         .drafts
         .values()
         .filter(|d| d.confirming)
         .flat_map(|d| d.inputs.iter().map(|i| i.outpoint))
         .collect();
+    // P6-X44 C3: the unspent `Pending` coins the selectable list leaves out
+    // (a run's own new outputs among them), counted as not confirmed yet.
+    let pending_unlisted = unlisted_pending(rt, db, &ctx, &held, threshold_sats)?;
     let coins: Vec<ConsolidationCoin> = ctx
         .coins()
         .into_iter()
@@ -106,7 +113,7 @@ pub(crate) fn plan(
         rounds,
         result_coins,
         skipped_uneconomic: n32(p.uneconomic),
-        skipped_unconfirmed: n32(p.skipped_unconfirmed),
+        skipped_unconfirmed: n32(p.skipped_unconfirmed).saturating_add(pending_unlisted),
         left_for_next_run: n32(p.left_for_next_run),
         remaining_under_threshold: n32(p.remaining_under_threshold),
         empty: p.empty_reason.map(|e| match e {
@@ -114,11 +121,59 @@ pub(crate) fn plan(
             EmptyReason::OneCoin => ConsolidationEmpty::OneCoin,
         }),
     };
-    if !p.rounds.is_empty() {
-        let rounds = p.rounds.into_iter().map(|r| r.txs).collect();
-        out.id = Some(store_plan(rt, &dest, dest_text, rate, rounds)?);
+    // P6-X44: a run is one round. Round 1 is stored for the confirm; the
+    // later rounds stay in `out.rounds` as information only.
+    if let Some(round1) = p.rounds.into_iter().next() {
+        out.id = Some(store_plan(rt, &dest, dest_text, rate, round1.txs)?);
     }
     Ok(out)
+}
+
+/// P6-X44 C3: the wallet's unspent `Pending` coins under the threshold
+/// that the selectable list leaves out. A run pays a receive address, so its
+/// new outputs are such coins until their block (the ledger lists only own
+/// change while `Pending`); so is a payment received and not yet in a
+/// block. The planner never sees them, and without this count the form
+/// right after a run read "Nothing to consolidate" with no "not confirmed
+/// yet" note. Counted only: nothing here is offered to the planner. A coin
+/// a normal send could not spend once confirmed (immature, future-locked,
+/// an asset, frozen) is not counted, nor one already listed, held by a
+/// send being confirmed, or reserved by a consolidation.
+fn unlisted_pending(
+    rt: &CoreRuntime,
+    db: &rl_store::WalletDb,
+    ctx: &DraftContext,
+    held: &HashSet<OutPoint>,
+    threshold_sats: u64,
+) -> Result<u32, CoreError> {
+    let reserved = rt.consolidation.reserved();
+    let listed: HashSet<OutPoint> = ctx
+        .views
+        .iter()
+        .map(|v| OutPoint {
+            txid: v.txid,
+            vout: v.vout,
+        })
+        .collect();
+    let rows =
+        Ledger::utxos_on(db.conn()).map_err(|e| CoreError::Other(format!("ledger utxos: {e}")))?;
+    let n = rows
+        .iter()
+        .filter(|v| {
+            let op = OutPoint {
+                txid: v.txid,
+                vout: v.vout,
+            };
+            v.spent_by.is_none()
+                && v.status == TxStatus::Pending
+                && v.amount_sat < threshold_sats
+                && Coin::from(*v).is_spendable()
+                && !listed.contains(&op)
+                && !held.contains(&op)
+                && !reserved.contains(&op)
+        })
+        .count();
+    Ok(n32(n))
 }
 
 /// The resolved rate in sat/vB (every rate here is a whole number of them).

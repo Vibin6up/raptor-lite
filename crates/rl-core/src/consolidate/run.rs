@@ -15,6 +15,13 @@
 //! Core generation at start and ends silently when it changed or the
 //! runtime is gone, like a stale driver thread.
 //!
+//! P6-X44 (Michael 11-26): a run is ONE round. Confirm signs and installs
+//! round-1 transactions only (wallet coins in, no parents), so a run ends
+//! with its last broadcast and never waits for a block. The parent rules
+//! below (rules 3 to 5) stay as the state machine's definition and are
+//! proven on scripted runs, but `install` refuses a run that has a
+//! dependant ([`RunState::has_dependants`]): no confirmed run reaches them.
+//!
 //! Every transaction was signed at confirm, so nothing here reads a key and
 //! a lock does not stop a run. Nothing of a run is on disk: a sent
 //! transaction becomes an ordinary own row through the wired broadcaster
@@ -172,6 +179,12 @@ impl RunState {
             last_tip_at: None,
             emitted: None,
         }
+    }
+
+    /// Whether any transaction spends another one of this run (a later
+    /// round). P6-X44: `install` refuses such a run.
+    pub(super) fn has_dependants(&self) -> bool {
+        self.txs.iter().any(|t| !t.parents.is_empty())
     }
 
     /// The tip height as the loop sees it now: a change is a new tip (the

@@ -104,6 +104,9 @@ pub struct OnboardingServicesVm {
     load_in_flight: bool,
     /// The loaded settings — the base for the read-modify-write save.
     base: Option<Settings>,
+    /// P6-X39 (review C3): the currency a Settings chip saved during this
+    /// visit (see [`Self::note_currency_saved`]); `None` on onboarding.
+    saved_currency: Option<String>,
     /// "Show RTM prices" (CoinGecko).
     fiat_price: bool,
     /// "Check for updates" (GitHub Releases).
@@ -126,6 +129,7 @@ impl OnboardingServicesVm {
             load_state: LoadState::Loading,
             load_in_flight: false,
             base: None,
+            saved_currency: None,
             fiat_price: true,
             update_check: true,
             ipfs_sel: IpfsSel::Ask,
@@ -204,7 +208,12 @@ impl OnboardingServicesVm {
     pub fn apply_load(&mut self, res: Result<Settings, CoreError>) {
         self.load_in_flight = false;
         match res {
-            Ok(s) => {
+            Ok(mut s) => {
+                // P6-X39 (review C3): a currency saved while this load was
+                // on its way is newer than what the load read.
+                if let Some(code) = &self.saved_currency {
+                    s.services.fiat_currency.clone_from(code);
+                }
                 self.base = Some(s.clone());
                 self.fiat_price = s.services.fiat_price;
                 self.update_check = s.services.update_check;
@@ -220,6 +229,18 @@ impl OnboardingServicesVm {
                 };
                 self.load_state = LoadState::Error;
             }
+        }
+    }
+
+    /// P6-X39 (review C3): the Settings screen's currency chip saved `code`
+    /// during this visit. The loaded snapshot follows it, so a later "Save
+    /// services" (a read-modify-write over that snapshot) writes the picked
+    /// currency — before, it wrote the one loaded when the screen opened and
+    /// silently undid the pick. A load still on its way gets it on landing.
+    pub fn note_currency_saved(&mut self, code: &str) {
+        self.saved_currency = Some(code.to_owned());
+        if let Some(base) = self.base.as_mut() {
+            base.services.fiat_currency = code.to_owned();
         }
     }
 

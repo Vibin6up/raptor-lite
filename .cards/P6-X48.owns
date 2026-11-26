@@ -1,0 +1,7 @@
+# P6-X48 (Activity follow-ups: history cursor clause in parentheses; a failed history page frees paging; X46 review C1/C2)
+.cards/P6-X48.owns
+crates/rl-core/src/queries.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/tests/it/ui_activity.rs

@@ -12,22 +12,24 @@
 //!    `TxTooLarge`, and nothing is sent.
 //! 3. The plan (`consolidate` without `--yes`) has 2 rounds: 3
 //!    transactions over the 1,500 coins, then 1 over their 3 results.
-//! 4. `consolidate --yes` confirms (every round signed) and sends round 1:
-//!    node0's mempool then holds exactly those 3 transactions, each
-//!    spending only A's coins into one output to A.
-//! 5. Mine: the run sends round 2 after the block on its own (the CLI
-//!    follows the chain) and ends `completed`; the round-2 transaction
-//!    combines the 3 round-1 coins.
-//! 6. Mine: A holds one coin, the balance is 150 RTM minus the plan's
+//! 4. `consolidate --yes` signs and sends round 1 ONLY (P6-X44, one round
+//!    per run) and exits 0 on its own, with no block mined: node0's mempool
+//!    then holds exactly those 3 transactions, each spending only A's
+//!    coins into one output to A, and stays that way. The end carries the
+//!    "run again" warning. A plan made now finds nothing to combine (the 3
+//!    new coins are unconfirmed), so running again early is harmless.
+//! 5. Mine, then `consolidate --yes` again: one transaction combines the 3
+//!    round-1 coins, the run ends `completed` with no warning.
+//! 6. Mine: A holds one coin, the balance is 150 RTM minus both runs'
 //!    fees, and a new plan says "one_coin".
 //! 7. Send all is accepted now.
 //!
-//! "Confirm, then lock" (the row's lock between confirm and the rounds)
-//! has no outside handle here: the CLI process holds the only Core of the
-//! data folder, and the CLI has no lock command. The run keeps every
-//! signed round in memory, so it does not ask for the keys again; the
-//! lock cases are rl-core's (V24a "a lock right after confirm returns
-//! leaves the run intact", V24b "lock between rounds").
+//! "Confirm, then lock" has no outside handle here: the CLI process holds
+//! the only Core of the data folder, and the CLI has no lock command. The
+//! run keeps its signed transactions in memory, so it does not ask for the
+//! keys again; the lock cases are rl-core's (V24a "a lock right after
+//! confirm returns leaves the run intact", X44 "a two-round plan sends
+//! exactly round one and ends").
 //!
 //! No env json (or a dead node0) prints an `E2E-SKIP:` marker and passes;
 //! with the harness up every step asserts (no other early return).
@@ -583,6 +585,12 @@ fn one_output_tx(nodes: &[Node], txid: &str) -> (usize, String, u64) {
     (vin, addr, value)
 }
 
+/// Michael's words (11-26), as the CLI prints them and the GUI shows them.
+const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If \
+                       you want to complete consolidation, you must wait for these transactions \
+                       to confirm (usually 1 block) and then run the consolidation process \
+                       again.";
+
 fn txids_of_round(end: &Value, round: u64) -> BTreeSet<String> {
     end["txs"]
         .as_array()
@@ -727,7 +735,8 @@ fn e2e_consolidate_rounds() {
     assert!(total_fee > 0, "{plan}");
     lap("plan: 2 rounds (3 + 1)");
 
-    // 4. Confirm: every round is signed, round 1 goes out.
+    // 4. Confirm: round 1 is signed and sent, and the run ends by itself.
+    //    No block is mined before the end line.
     let mut run = Run::start(&dir, &endpoints, &base);
     let confirmed = run.wait_for(120, "the confirmed plan line", |v| {
         v["event"] == "plan" && v["confirmed"] == Value::Bool(true)
@@ -736,11 +745,31 @@ fn e2e_consolidate_rounds() {
         confirmed["plan"]["rounds"], plan["rounds"],
         "the same plan: {confirmed}"
     );
-    let waiting = run.wait_for(180, "round 1 sent", |v| {
-        v["event"] == "progress" && v["progress"]["sent"] == json!(3)
-    });
-    println!("[e2e-consolidate] {waiting}");
-    lap("confirmed; round 1 sent, round 2 waits for the next block");
+    let end = run.wait_for(180, "the end line of run 1", |v| v["event"] == "end");
+    let code = run.wait_exit(60);
+    println!("[e2e-consolidate] run 1: {end}");
+    assert_eq!(end["end"], "completed", "{end}\n{}", run.streams());
+    assert_eq!((code, &end["ok"]), (0, &Value::Bool(true)), "{end}");
+    assert_eq!(
+        (&end["progress"]["sent"], &end["progress"]["total"]),
+        (&json!(3), &json!(3)),
+        "round 1 only: {end}"
+    );
+    assert_eq!(end["progress"]["rounds"], json!(1), "{end}");
+    assert_eq!(end["warning"], json!(WARNING), "{end}");
+    assert!(txids_of_round(&end, 2).is_empty(), "no round 2: {end}");
+    let fee1: u64 = end["txs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["fee_sats"].as_u64().unwrap())
+        .sum();
+    assert_eq!(
+        json!(fee1),
+        rounds[0]["fee_sats"],
+        "run 1 pays round 1's fees: {end}"
+    );
+    lap("run 1: round 1 sent, ended completed (exit 0) with the warning, no block mined");
     // node0's mempool holds exactly the 3 round-1 txs.
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut pool = mempool(&nodes);
@@ -771,46 +800,66 @@ fn e2e_consolidate_rounds() {
         "node0's mempool holds exactly the 3 round-1 txs: {pool:?}"
     );
     assert_eq!(inputs, 1_500, "round 1 spends all 1,500 coins");
-    lap("node0 mempool: exactly the 3 round-1 txs (1,500 inputs)");
-
-    // 5. Mine: round 2 goes out after the block, and the run completes.
-    let round1: Vec<&str> = pool.iter().map(String::as_str).collect();
-    mine_tx(&round1);
-    let end = run.wait_for(300, "the end line", |v| v["event"] == "end");
-    let code = run.wait_exit(60);
-    assert_eq!(end["end"], "completed", "{end}\n{}", run.streams());
-    assert_eq!((code, &end["ok"]), (0, &Value::Bool(true)), "{end}");
-    assert_eq!(end["progress"]["sent"], json!(4), "{end}");
     assert_eq!(
         txids_of_round(&end, 1),
         pool,
-        "round 1 is what node0 held: {end}"
+        "round 1 is what node0 holds: {end}"
     );
-    let round2 = txids_of_round(&end, 2);
+    lap("node0 mempool: exactly the 3 round-1 txs (1,500 inputs)");
+    // Running again early is harmless: the 3 new coins are unconfirmed, so
+    // a plan has nothing to sign.
+    let early = plan_only(&dir, &endpoints);
+    assert_eq!(early["id"], Value::Null, "nothing to confirm yet: {early}");
+    assert_eq!(early["coins"], json!(0), "{early}");
+    // C3: the summary counts the 3 new coins as not confirmed yet.
+    assert_eq!(
+        early["skipped_unconfirmed"],
+        json!(3),
+        "round 1's outputs: {early}"
+    );
+    assert_eq!(mempool(&nodes), pool, "an early plan sends nothing");
+    lap("an early second plan: nothing to combine");
+
+    // 5. Mine, then run again: one transaction over the 3 round-1 coins.
+    let round1: Vec<&str> = pool.iter().map(String::as_str).collect();
+    mine_tx(&round1);
+    sync(&dir, &endpoints);
+    let mut run = Run::start(&dir, &endpoints, &base);
+    let end = run.wait_for(300, "the end line of run 2", |v| v["event"] == "end");
+    let code = run.wait_exit(60);
+    println!("[e2e-consolidate] run 2: {end}");
+    assert_eq!(end["end"], "completed", "{end}\n{}", run.streams());
+    assert_eq!((code, &end["ok"]), (0, &Value::Bool(true)), "{end}");
+    assert_eq!(end["progress"]["sent"], json!(1), "{end}");
+    assert_eq!(
+        end["warning"],
+        Value::Null,
+        "nothing left to combine: {end}"
+    );
+    let round2 = txids_of_round(&end, 1);
     assert_eq!(round2.len(), 1, "{end}");
     let round2 = round2.into_iter().next().unwrap();
-    let fees: u64 = end["txs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["fee_sats"].as_u64().unwrap())
-        .sum();
-    assert_eq!(fees, total_fee, "the run's fees are the plan's: {end}");
-    wait_mempool(&nodes, &round2, "round 2");
+    let fee2 = end["txs"][0]["fee_sats"].as_u64().unwrap();
+    assert_eq!(
+        fee1 + fee2,
+        total_fee,
+        "both runs together pay what the first plan showed: {end}"
+    );
+    wait_mempool(&nodes, &round2, "run 2");
     let (vin2, addr2, value2) = one_output_tx(&nodes, &round2);
     assert_eq!(
         (vin2, addr2.as_str()),
         (3, addr.as_str()),
-        "round 2 combines the 3 round-1 coins"
+        "run 2 combines the 3 round-1 coins"
     );
     let tx2 = rpc_ok(&nodes[0], "getrawtransaction", json!([round2, true]));
     for i in tx2["vin"].as_array().unwrap() {
         assert!(
             pool.contains(i["txid"].as_str().unwrap()),
-            "round 2 spends round 1: {tx2}"
+            "run 2 spends round 1: {tx2}"
         );
     }
-    lap("mined; round 2 sent (3 inputs → 1), run completed (exit 0)");
+    lap("mined; run 2 sent (3 inputs → 1), completed (exit 0), no warning");
 
     // 6. Mine: one coin left, 150 RTM minus the fees.
     mine_tx(&[&round2]);
@@ -844,7 +893,7 @@ fn e2e_consolidate_rounds() {
     lap("Send all accepted and mined");
 
     println!(
-        "[e2e-consolidate] summary: rounds 2 (3 + 1); mempool held {} round-1 txs; final balance \
+        "[e2e-consolidate] summary: 2 runs (3 + 1 txs); mempool held {} round-1 txs; final balance \
          {left} sats (150 RTM − {total_fee}); {:.0} s",
         pool.len(),
         t0.elapsed().as_secs_f64()
