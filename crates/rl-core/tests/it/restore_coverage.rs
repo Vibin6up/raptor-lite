@@ -1986,10 +1986,12 @@ fn a_restore_while_the_app_runs_with_the_oldest_month_extends_to_genesis() {
 /// file meets a store that starts later (this machine's store was rebuilt
 /// at the newest checkpoint) while its `scanned_height` sits below that
 /// base. The round holds it: "incomplete", no scan, the marker does not
-/// move, and the side is asked for the resume point's cover. Once the
-/// headers are in, the next round's scan step resumes from the marker and
-/// that round clears the incomplete state in the snapshot at once (before
-/// the fix it stayed until the next block's tip event).
+/// move, and the side is asked for the resume point's cover. The round
+/// whose header pass brings the headers scans from the marker, books what
+/// it scanned and clears the incomplete state in the snapshot at once
+/// (before the X34 fix it stayed until the next block's tip event; P6-X52a,
+/// X34 review A-C2: before, that round's batches were dropped and the next
+/// round scanned the range a second time).
 #[test]
 fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
     let payee = mnemonic_first_address("resume-probe");
@@ -2045,24 +2047,36 @@ fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
         );
     }
 
-    // The headers arrive: this round's header pass extends the store.
-    // The round was held before the pass ran, so nothing the side scanned
-    // in it is booked and the marker stays.
+    // The headers arrive: this round's header pass extends the store
+    // BEFORE its scan step, so the side scans from the marker in this very
+    // round. P6-X52a (X34 review A-C2): the hold is re-read after the
+    // side's round, the batch is booked and the marker moves now; the
+    // snapshot is clean without waiting for a block.
     side.extend_ok.store(true, Ordering::SeqCst);
     spv_pump().expect("the extension round");
     assert_eq!(side.store_base(), COVER);
     assert_eq!(
-        wallet_setting(&dir, "resume-1", "scanned_height"),
-        Some(marker.to_string()),
-        "a held round moves no marker"
-    );
-    // The next round finds its start covered: the scan step resumes from
-    // the marker, and the snapshot is clean without waiting for a block.
-    spv_pump().expect("the scan round");
-    assert_eq!(
         side.scan_starts.lock().unwrap().last(),
         Some(&(marker + 1)),
         "the scan resumes from the marker, not from the base"
+    );
+    let scans_after = side.scan_starts.lock().unwrap().len();
+    assert_eq!(scans_after, scans_before + 1, "one scan");
+    assert_eq!(
+        wallet_setting(&dir, "resume-1", "scanned_height"),
+        Some(TIP.to_string()),
+        "the extension round books what it scanned"
+    );
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
+    // The next round has nothing left to scan: no second pass over the
+    // range.
+    spv_pump().expect("a quiet round");
+    assert_eq!(
+        side.scan_starts.lock().unwrap().len(),
+        scans_after,
+        "the range is not scanned a second time"
     );
     assert_eq!(
         wallet_setting(&dir, "resume-1", "scanned_height"),
