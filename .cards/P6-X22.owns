@@ -1,0 +1,12 @@
+# P6-X22 (two-step and reset forms: unlock over the reset form, reset-form idle wipe, zeroized word normalization, Show words closes Turn off, code boxes after 2FA off, Cancel during Turn on, Ask-again note, Turn on after a lock)
+.cards/P6-X22.*
+.cards/P6-X22.owns
+crates/rl-gui/src/vm/second_factor.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/second-factor-setup.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/tests/it/ui_second_factor.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_security_window.rs

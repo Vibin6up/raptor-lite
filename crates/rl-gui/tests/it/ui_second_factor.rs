@@ -46,8 +46,8 @@ use rl_gui::config::{GuiConfig, TwoStepNudge};
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
-use rl_gui::vm::second_factor::SETUP_LIMIT;
-use rl_gui::vm::{self, AppVm};
+use rl_gui::vm::second_factor::{SETUP_LIMIT, SfResult, TURNED_ON};
+use rl_gui::vm::{self, AppVm, VmResult};
 use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
 use zeroize::Zeroizing;
@@ -702,6 +702,172 @@ fn every_setup_global_empties_after_leave_timeout_and_lock() {
         );
         assert!(!status(&handle).second_factor, "{exit}: Core: still off");
     }
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The toast shows `message`.
+fn toast_says(app: &rl_gui::App, message: &str) -> bool {
+    app.get_toast_visible() && app.get_toast_message().as_str() == message
+}
+
+/// P6-X22 (a5 GPT-1 F6): while the Turn on call runs, Cancel is disabled —
+/// Core may still turn two-step on, so a button named Cancel would claim
+/// what it cannot do. Core's answer then lands as usual: on, the toast,
+/// back on the Security page with the section saying so, every global
+/// empty.
+#[test]
+fn cancel_waits_for_a_running_turn_on() {
+    let (handle, _stop, dir) = new_wallet("cancel-in-flight", None);
+    let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_security(&app, &vm);
+    open_setup(&app, &vm);
+    let key = key_of(&sf(&app).get_setup_key());
+    fill_setup(&app, &code_at(&key, rl_core::totp::step_at(unix_now())), PW);
+    assert_ne!(
+        button(&app, "Cancel").accessible_enabled(),
+        Some(false),
+        "Cancel works before the press"
+    );
+    click(&*app, &button(&app, "Turn on"));
+    pump();
+    assert!(
+        vm.lock()
+            .expect("vm lock")
+            .second_factor()
+            .setup()
+            .in_flight(),
+        "the Turn on call runs"
+    );
+    assert_eq!(
+        button(&app, "Cancel").accessible_enabled(),
+        Some(false),
+        "Cancel waits for Core's answer"
+    );
+    pump_until(&vm, |v| v.route() == Screen::SettingsSecurity);
+    assert!(status(&handle).second_factor, "Core: on");
+    assert!(toast_says(&app, TURNED_ON), "the toast says it is on");
+    assert_eq!(
+        sec(&app).get_two_step_state().as_str(),
+        "Two-step unlock is on."
+    );
+    assert_setup_empty(&app, &vm, "after Turn on");
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X22 (a5 GPT-1 F6): Back while the Turn on call runs leaves the page
+/// (its globals empty at once); whatever Core then decides, the app says
+/// the same — on: the toast and the section say on; off (the leave's
+/// cancel won the race): no toast and the section says off.
+#[test]
+fn back_during_turn_on_shows_what_core_decided() {
+    let (handle, _stop, dir) = new_wallet("back-in-flight", None);
+    let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_security(&app, &vm);
+    open_setup(&app, &vm);
+    let key = key_of(&sf(&app).get_setup_key());
+    fill_setup(&app, &code_at(&key, rl_core::totp::step_at(unix_now())), PW);
+    click(&*app, &button(&app, "Turn on"));
+    pump();
+    click(&*app, &button(&app, "Back"));
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant(),
+        "Back leaves the page at once"
+    );
+    assert_setup_empty(&app, &vm, "after Back");
+    // Core serialises the confirm and the leave's cancel; its own word is
+    // the truth the page must follow.
+    let on = status(&handle).second_factor;
+    pump_until(&vm, |v| v.security().second_factor() == on);
+    for _ in 0..10 {
+        let _ = vm.lock().expect("vm lock").pump_results();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    pump();
+    assert_eq!(
+        sec(&app).get_two_step_state().as_str(),
+        if on {
+            "Two-step unlock is on."
+        } else {
+            "Two-step unlock is off."
+        },
+        "the section follows Core"
+    );
+    assert_eq!(
+        toast_says(&app, TURNED_ON),
+        on,
+        "the toast says on exactly when Core turned it on"
+    );
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X22 (a5 whole-Gemini F4): a Turn on success that lands while the
+/// lock screen is up (the lock came during the call) refreshes the lock
+/// screen from Core, so its code box shows at once, and its toast waits
+/// for the unlock instead of showing over the lock screen. The answer is
+/// delivered through the VM's own result channel (the path every confirm
+/// answer takes), after Core really turned two-step on and locked.
+#[test]
+fn a_turn_on_that_lands_on_the_lock_screen_shows_the_code_box() {
+    let (handle, _stop, dir) = new_wallet("on-after-lock", None);
+    let (app, vm) = app_unlocked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    lock_from_strip(&app, &vm);
+    // The lock screen's own status read (two-step off) has landed.
+    let _ = status(&handle);
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = vm.lock().expect("vm lock").pump_results();
+    pump();
+    assert!(
+        !app.global::<rl_gui::Lock>().get_code_shown(),
+        "before: no code box"
+    );
+    // The confirm turned it on in Core; the lock then finished.
+    core_call(&handle, |core, rt| {
+        rt.block_on(core.unlock(SecretString::new(PW.to_owned())))
+    })
+    .expect("Core unlocks");
+    let (key, step, _) = core_two_step(&handle);
+    let st = status(&handle);
+    core_call(&handle, |core, rt| rt.block_on(core.lock()));
+    assert!(!status(&handle).unlocked, "Core: locked");
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(VmResult::SecondFactor(SfResult::Confirm {
+        generation: 0,
+        res: Ok(st),
+    }))
+    .expect("the VM's result channel");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !app.global::<rl_gui::Lock>().get_code_shown() {
+        assert!(
+            Instant::now() < deadline,
+            "the lock screen shows the code box once the Turn on lands"
+        );
+        let _ = vm.lock().expect("vm lock").pump_results();
+        pump();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    assert!(
+        !toast_says(&app, TURNED_ON),
+        "no two-step toast over the lock screen"
+    );
+    // The unlock asks for the code; the toast comes after it.
+    unlock(&app, &vm, Some(&code_at(&key, step + 1)));
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    assert!(toast_says(&app, TURNED_ON), "the toast after the unlock");
 
     drop(vm);
     drop(app);

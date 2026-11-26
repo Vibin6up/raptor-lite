@@ -55,7 +55,12 @@ const NEW_PW: &str = "Rv8#nT3!wLq6";
 const WRONG_PW: &str = "Hb5!xN7#cJ4e";
 
 const SWITCH: &str = "Ask again before sending";
+/// The note under the switch when it is off (finding 011's sentence).
 const NOTE: &str = "Anyone at this computer can send while the wallet is unlocked.";
+/// The note while the switch is on: what turning it off would mean
+/// (P6-X22, a2 GPT F6).
+const NOTE_ON: &str =
+    "If you turn this off, anyone at this computer can send while the wallet is unlocked.";
 const OFF_WITH_CODE: &str =
     "To turn this off, enter your password and the code from your authenticator app.";
 const OFF_NO_CODE: &str = "To turn this off, enter your password.";
@@ -403,7 +408,11 @@ fn switch_moves_only_with_the_right_password_and_code() {
         Some(true),
         "the switch shows on"
     );
-    let _ = by_label(&app, NOTE, AccessibleRole::Text);
+    let _ = by_label(&app, NOTE_ON, AccessibleRole::Text);
+    assert!(
+        find(&app, NOTE, AccessibleRole::Text).is_none(),
+        "on: the note says what turning it off means, not that it is off"
+    );
     let wrong = wrong_code(&key, step);
 
     flip(&app, true);
@@ -501,6 +510,11 @@ fn switch_moves_only_with_the_right_password_and_code() {
         "the switch shows off"
     );
     assert!(!status(&handle).ask_again, "Core: off");
+    let _ = by_label(&app, NOTE, AccessibleRole::Text);
+    assert!(
+        find(&app, NOTE_ON, AccessibleRole::Text).is_none(),
+        "off: the note says it is off"
+    );
 
     // Back on: the password only (no code box).
     flip(&app, false);
@@ -753,6 +767,128 @@ fn a_wallet_without_two_step_shows_no_code_boxes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-X22 (a2 GPT F3 = a2 Gemini F2): the words showing fold the Turn off
+/// prompt away like the switch's prompt — it closes and its password and
+/// code empty; hiding the words does not bring them back.
+#[test]
+fn show_words_closes_the_turn_off_prompt_and_empties_it() {
+    let (handle, _stop, dir, key, step) = two_step_wallet("words-off");
+    let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0);
+    open_security(&app, &vm);
+
+    click(&*app, &button(&app, "Turn off two-step unlock"));
+    pump();
+    assert!(sec(&app).get_off_prompt_open(), "the prompt opens");
+    type_into(&*app, &input(&app, "Wallet password"), PW);
+    type_into(
+        &*app,
+        &input(&app, "Code from your app"),
+        &wrong_code(&key, step),
+    );
+    pump();
+    assert!(
+        !sec(&app).get_off_password().is_empty() && !sec(&app).get_off_code().is_empty(),
+        "the typing reached the prompt"
+    );
+
+    type_into(&*app, &input(&app, "Your password"), PW);
+    type_into(&*app, &input(&app, "Your code"), &code_at(&key, step + 1));
+    press_show(&app, &vm);
+    assert!(sec(&app).get_has_words(), "a fresh code shows the words");
+    assert!(
+        !sec(&app).get_off_prompt_open(),
+        "the Turn off prompt folds away beside the words"
+    );
+    assert!(
+        sec(&app).get_off_password().is_empty() && sec(&app).get_off_code().is_empty(),
+        "its password and code are empty"
+    );
+
+    click(&*app, &button(&app, "Hide words"));
+    pump();
+    assert!(!sec(&app).get_has_words(), "the words are hidden");
+    assert!(
+        !sec(&app).get_off_prompt_open(),
+        "hiding the words does not bring the prompt back"
+    );
+    assert!(
+        sec(&app).get_off_password().is_empty() && sec(&app).get_off_code().is_empty(),
+        "the prompt's boxes stay empty"
+    );
+    assert!(status(&handle).second_factor, "Core: two-step still on");
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X22 (a2 GPT F5 = a2 Gemini F3): Core asked for a code on all three
+/// forms; once two-step is turned off, no code box, line or wait is left
+/// behind, and the password alone shows the words.
+#[test]
+fn turning_two_step_off_drops_the_code_boxes() {
+    let (handle, _stop, dir, key, step) = two_step_wallet("off-boxes");
+    // Tall: every form's line and both prompts show at once, unscrolled.
+    let (app, vm) = app_at(&handle, &dir, 1024.0, 2400.0);
+    open_security(&app, &vm);
+    // Core's "enter the code" on all three forms, without spending a code.
+    flip(&app, true);
+    type_into(&*app, &input(&app, "Password"), PW);
+    confirm(&app, &vm, "Turn off");
+    fill_change(&app, PW, NEW_PW, None);
+    press_change(&app, &vm);
+    type_into(&*app, &input(&app, "Your password"), PW);
+    press_show(&app, &vm);
+    assert_eq!(sec(&app).get_ask_code_error().as_str(), CODE_REQUIRED);
+    assert_eq!(sec(&app).get_change_code_error().as_str(), CODE_REQUIRED);
+    assert_eq!(sec(&app).get_words_code_error().as_str(), CODE_REQUIRED);
+
+    click(&*app, &button(&app, "Turn off two-step unlock"));
+    pump();
+    type_into(&*app, &input(&app, "Wallet password"), PW);
+    type_into(
+        &*app,
+        &input(&app, "Code from your app"),
+        &code_at(&key, step + 1),
+    );
+    click(&*app, &button(&app, "Turn off two-step unlock"));
+    pump_until(&vm, |v| !v.security().off_in_flight());
+    assert!(!status(&handle).second_factor, "Core: two-step is off");
+    assert!(!vm.lock().expect("vm lock").security().second_factor());
+
+    for label in ["Your code", "Authenticator code", "Code"] {
+        assert!(
+            find(&app, label, AccessibleRole::TextInput).is_none(),
+            "two-step off: no {label:?} box is left"
+        );
+    }
+    let s = sec(&app);
+    assert_eq!(s.get_words_code_error().as_str(), "", "no words code line");
+    assert_eq!(
+        s.get_change_code_error().as_str(),
+        "",
+        "no change code line"
+    );
+    assert_eq!(s.get_ask_code_error().as_str(), "", "no switch code line");
+    assert!(
+        !s.get_words_waiting() && !s.get_change_waiting() && !s.get_ask_waiting(),
+        "no wait is left on any form"
+    );
+
+    type_into(&*app, &input(&app, "Your password"), PW);
+    press_show(&app, &vm);
+    assert!(
+        sec(&app).get_has_words(),
+        "the password alone shows the words"
+    );
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ── 008/009: every box empties on every exit path ──────────────────────────
 
 /// Wrong, cancel, leaving the screen and lock each leave every password and
@@ -913,7 +1049,7 @@ fn new_controls_fit_1024x700_and_480x360() {
     let want: [(&str, AccessibleRole); 12] = [
         ("Lock now", AccessibleRole::Button),
         (SWITCH, AccessibleRole::Switch),
-        (NOTE, AccessibleRole::Text),
+        (NOTE_ON, AccessibleRole::Text),
         (OFF_WITH_CODE, AccessibleRole::Text),
         ("Password", AccessibleRole::TextInput),
         ("Code", AccessibleRole::TextInput),

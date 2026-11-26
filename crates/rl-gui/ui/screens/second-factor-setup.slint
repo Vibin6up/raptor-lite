@@ -249,9 +249,12 @@ export component SecondFactorSetupScreen inherits Rectangle {
                         }
                     }
 
+                    // P6-X22 (a5 GPT-1 F6): not while Turn on runs — Core
+                    // may still turn it on, which Cancel cannot undo.
                     cancel := KitButton {
                         text: "Cancel";
                         secondary: true;
+                        disabled: SecondFactor.in-flight;
                         clicked => {
                             SecondFactor.cancel-requested();
                         }
