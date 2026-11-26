@@ -3030,12 +3030,26 @@ impl AppVm {
                     // opens nothing — the lock screen stays, the draft is
                     // dropped and the form un-busies (Core forgot the draft
                     // when it locked).
+                    //
+                    // P6-W36 (X21-R R-N2): a future rebuild is started on a
+                    // sheet. When its result lands after the sheet went
+                    // (Escape, Cancel, Home), it opens nothing: the cancel
+                    // already dropped the rebuild's terms, so route 11 would
+                    // show a draft Core built as a Future with no lock line,
+                    // over wherever the user is. `apply_draft_result` drops
+                    // the draft itself (the review VM is no longer building).
+                    let sheet_on_top = matches!(
+                        self.router.current(),
+                        Screen::SendReview | Screen::SendReviewFuture
+                    );
                     if self.lock_screen_up() {
                         self.drop_late_send_sheet();
-                    } else if future && !self.review_holds_future_draft() {
-                        // P6-X31 (fix-check a2 Fable F1): the rebuilt draft
-                        // landed, then the sheet was left (Cancel, Escape,
-                        // Home) before this pump: its route stays closed.
+                    } else if future && !(sheet_on_top && self.review_holds_future_draft()) {
+                        // P6-W36 + P6-X31 (fix-check a2 Fable F1): the sheet
+                        // went (no sheet route on top), or the rebuilt draft
+                        // landed and then the sheet was left before this
+                        // pump (no future draft on the sheet): the future
+                        // route stays closed.
                     } else {
                         self.send_sheet_opened(future);
                     }

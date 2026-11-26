@@ -73,10 +73,15 @@ struct Calls {
     with_code: Vec<(DraftId, bool)>,
 }
 
+/// A `draft_send` callback the fake door keeps (P6-W36: a test answers a
+/// future rebuild late, after the sheet went).
+type DraftDone = Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>;
+
 /// The fake Core door: `lock_status` answers at once with `status`.
 struct FakeDoor {
     status: Mutex<LockStatus>,
     calls: Mutex<Calls>,
+    draft_done: Mutex<Option<DraftDone>>,
 }
 
 impl FakeDoor {
@@ -89,12 +94,9 @@ impl FakeDoor {
 }
 
 impl ReviewDoor for FakeDoor {
-    fn draft_send(
-        &self,
-        _req: SendRequest,
-        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
-    ) {
+    fn draft_send(&self, _req: SendRequest, on_done: DraftDone) {
         self.calls().drafts += 1;
+        *self.draft_done.lock().unwrap() = Some(on_done);
     }
     fn draft_asset_send(
         &self,
@@ -189,6 +191,7 @@ fn setup_sized(st: LockStatus, width: f32, height: f32) -> Setup {
     let door = Arc::new(FakeDoor {
         status: Mutex::new(st),
         calls: Mutex::new(Calls::default()),
+        draft_done: Mutex::new(None),
     });
     let door_dyn: Arc<dyn ReviewDoor> = door.clone();
     let vm = Rc::new(Mutex::new(AppVm::new(
@@ -457,6 +460,69 @@ fn a_box_that_appears_after_arrival_takes_the_focus() {
         ring.marks(&crate::ui_focus::Bx::of(&find(&s.app, "Password"))),
         "the password box takes the focus (ring {ring:?})"
     );
+}
+
+/// P6-W36: Core's status says the sending window shut (the password box
+/// comes), then the next key is typed.
+fn shut_window_then_type(s: &Setup, key: &str) {
+    s.door.set_status(status(false, true, None));
+    let _ = s
+        .tx()
+        .send(VmResult::SpendStatus(Ok(status(false, true, None))));
+    s.pump();
+    flush();
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, false, true),
+        "the window shut: the password box"
+    );
+    input::type_keys_focused(s.app.as_ref(), key);
+    flush();
+}
+
+/// P6-W36 (delta review a5 F9): the sending window runs out while the user
+/// types the future's blocks on the sheet (route 10, "Make this a Future"
+/// open). The password box that comes leaves the focus where it is: the
+/// next key still lands in the blocks field, none in the password box.
+/// Red: the box's `init` (and app.slint's join) focused it whatever held
+/// the focus, so the "5" went into the password box.
+#[test]
+fn a_box_that_appears_while_the_user_types_leaves_the_focus() {
+    let s = setup(status(false, true, Some(60)));
+    open_sheet(&s);
+    assert!(shown(&s.app, "Lock now"), "the window is open: the row");
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "10");
+    shut_window_then_type(&s, "5");
+    let g = s.app.global::<SendReview>();
+    assert_eq!(
+        g.get_blocks_text(),
+        "105",
+        "the key went to the blocks field"
+    );
+    assert_eq!(g.get_password(), "", "no key in the password box");
+}
+
+/// P6-W36 (delta review a5 F9): the same on the future review (route 11,
+/// a landed rebuild): the window runs out while the user edits its blocks
+/// field, and the next key still lands there. Red: as above.
+#[test]
+fn a_box_that_appears_on_the_future_review_leaves_the_focus() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let done = start_future_rebuild(&s);
+    land_rebuild(&s, done);
+    assert_eq!(s.route(), 11, "the future review");
+    assert!(shown(&s.app, "Lock now"), "the window is open: the row");
+    type_in(&s.app, "Unlock after (blocks)", "12");
+    shut_window_then_type(&s, "0");
+    let g = s.app.global::<SendReview>();
+    assert_eq!(
+        g.get_blocks_text(),
+        "120",
+        "the key went to the blocks field"
+    );
+    assert_eq!(g.get_password(), "", "no key in the password box");
 }
 
 /// The switch off ("Ask again before sending"): the row shows the idle
@@ -1025,6 +1091,88 @@ fn a_wrong_password_that_lands_behind_the_lock_screen_waits_for_the_unlock() {
         "the refusal waited for the unlock"
     );
     assert!(next_enabled(&s), "the form is free");
+}
+
+/// P6-W36: on the open sheet, "Make this a Future", 100 blocks, "Build
+/// future send" (real controls): the rebuild is in flight at the door.
+/// P6-X31: also the press's ticket (what the production hop carries).
+fn start_future_rebuild(s: &Setup) -> (DraftDone, u64) {
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "100");
+    click(&s.app, "Build future send");
+    assert!(s.review.lock().unwrap().building(), "the rebuild runs");
+    let ticket = s.review.lock().unwrap().build_ticket();
+    let done = s
+        .door
+        .draft_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door got the rebuild");
+    (done, ticket)
+}
+
+/// P6-W36: the rebuild's draft lands the way production delivers it: the
+/// door's callback runs, then the body of its event-loop hop (which the
+/// testing backend never runs). Since P6-X31 that body is
+/// `send::land_future_build`: it applies a result the sheet still waits for
+/// (the press's ticket) and only then posts `SendSheetOpen { future: true }`.
+fn land_rebuild(s: &Setup, (done, ticket): (DraftDone, u64)) {
+    let mut built = draft();
+    built.id = DraftId(8);
+    built.special_fee_sats = Some(100_000_000);
+    done(Ok(built.clone()));
+    let tx = s.tx();
+    let _ = send::land_future_build(&s.app, &s.review, Some(&tx), ticket, Ok(built));
+    s.pump();
+    flush();
+}
+
+/// P6-W36 (X21-R R-N2, money UX): Escape while the future rebuild is in
+/// flight. The late result opens nothing: route 11 does not come up over the
+/// Send form, and the review holds no draft (Core built it as a Future, but
+/// Escape dropped its terms, so it would show with no lock line and a
+/// Confirm). Red before the card: route 11 over the form, with the draft.
+#[test]
+fn a_future_rebuild_that_lands_after_escape_opens_nothing() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let done = start_future_rebuild(&s);
+    input::press_key(s.app.as_ref(), Key::Escape);
+    flush();
+    s.pump();
+    assert_eq!(s.route(), 9, "Escape: back on the Send form");
+
+    land_rebuild(&s, done);
+    assert_eq!(s.route(), 9, "the late rebuild opens no sheet");
+    assert!(
+        !s.review.lock().unwrap().has_draft(),
+        "the review holds no draft"
+    );
+}
+
+/// P6-W36 (X21-R R-N2): the same with the top strip's Home: the late
+/// rebuild leaves Home in place and the review empty. Red before the card:
+/// route 11 over Home.
+#[test]
+fn a_future_rebuild_that_lands_after_home_opens_nothing() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let done = start_future_rebuild(&s);
+    let home = ElementHandle::find_by_accessible_label(s.app.as_ref(), "Home")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("the strip's Home button");
+    input::click(s.app.as_ref(), &home);
+    flush();
+    s.pump();
+    assert_eq!(s.route(), 5, "Home");
+
+    land_rebuild(&s, done);
+    assert_eq!(s.route(), 5, "the late rebuild opens no sheet");
+    assert!(
+        !s.review.lock().unwrap().has_draft(),
+        "the review holds no draft"
+    );
 }
 
 /// P6-X21-R (X21-N2): the onboarding services save lands after a lock. The

@@ -3401,12 +3401,21 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
 /// pre-filled from the draft's params by [`ReviewVm::set_draft`]);
 /// failure keeps the sheet on the current draft and shows the error line
 /// (Build un-busies).
+///
+/// P6-W36 (X21-R R-N2): a result for a rebuild that is no longer pending
+/// (the sheet was cancelled meanwhile: Escape, Cancel, Home, a lock) is
+/// dropped. The cancel cleared the rebuild's terms, so the draft would show
+/// as a plain one with no lock line though Core built it as a Future, and
+/// its error line would land on a sheet that never asked.
 pub fn apply_draft_result(
     app: &App,
     vm: &mut ReviewVm,
     res: Result<Draft, CoreError>,
     via_channel: bool,
 ) {
+    if !vm.building() {
+        return;
+    }
     match res {
         Ok(draft) => {
             vm.set_draft(draft);
