@@ -182,7 +182,7 @@ first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already e
 words can be shown again in Settings → Security.
 
 When you finish creating, restoring or importing a wallet, Home offers Two-Factor Authentication (2FA) once:
-"Add a second step to unlock?" with **Set up now** and **Later**. **Later** leaves one line on
+"Turn on Two-Factor Authentication (2FA)?" with **Set up now** and **Later**. **Later** leaves one line on
 Home ("Two-Factor Authentication (2FA) is off.") with **Set it up** and a ✕ (**Dismiss**); after that the app does not
 ask again, and the setting stays in **Settings → Security** (see [Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)).
 

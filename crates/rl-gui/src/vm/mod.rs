@@ -557,9 +557,16 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
-    /// The Send review's draft was refused as too large (P6-V26, finding
-    /// 026 part b): the form offers "Open Input Consolidation".
-    SendTooManyCoins,
+    /// A Next draft failed (`send::post_draft_failure`): its message, and
+    /// for a send refused as too large (P6-V26, finding 026 part b) the
+    /// form's "Open Input Consolidation" offer. `epoch` is the send count
+    /// its Next read: the pump shows neither once the form has moved past
+    /// it (P6-X47, P6-X31-d2 C2).
+    SendDraftFailed {
+        epoch: u64,
+        message: String,
+        too_large: bool,
+    },
 }
 
 /// A book contact picked for Send (P5-B2-2 decision 2): the display
@@ -689,7 +696,14 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
-            Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
+            Self::SendDraftFailed {
+                epoch,
+                message,
+                too_large,
+            } => write!(
+                f,
+                "SendDraftFailed {{ epoch: {epoch}, message: {message}, too_large: {too_large} }}"
+            ),
         }
     }
 }
@@ -1093,10 +1107,13 @@ fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, 
 /// ([`AppVm::slept_between_ticks`]).
 pub const RESUME_LOCK_GAP: Duration = Duration::from_secs(60);
 
-/// The fiat-price refresh cadence (P5-FX-012 item 2): while Home or Send is
-/// shown (and on entering them) the app VM looks the price up again only
+/// The fiat-price refresh cadence (P5-FX-012 item 2): while Home is shown
+/// (and on entering Home or Send) the app VM looks the price up again only
 /// when this much time passed since the previous lookup — Core caches its
 /// price for 5 min, so a faster cadence would only re-read that cache.
+/// P6-X39 (review C1, money): the Send form is NOT on the schedule — a
+/// lookup that failed while it is shown would take a typed fiat amount
+/// away under the user's hands.
 pub const PRICE_REFRESH: Duration = Duration::from_secs(5 * 60);
 
 /// P6-X39: the wait after a lookup that found no price (offline, the server
@@ -3253,15 +3270,34 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
-                VmResult::SendTooManyCoins => {
-                    // P6-V26 (finding 026 part b): Send all was refused as
-                    // too large — the form offers the Tools card.
-                    if let Some(send_vm) = self.send_vm.clone() {
-                        send_vm
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .set_too_many_coins();
-                        self.sync_send_form();
+                VmResult::SendDraftFailed {
+                    epoch,
+                    message,
+                    too_large,
+                } => {
+                    // P6-X47 (P6-X31-d2 C2): a Next draft's failure shows
+                    // only while the form's send count is still the one
+                    // its Next read — checked here, on the UI thread where
+                    // it would show. P5-FX-010: the queue shows the
+                    // message; P6-V26 (finding 026 part b): a too-large
+                    // send offers the Tools card.
+                    let send_vm = self.send_vm.clone();
+                    let current = send_vm
+                        .as_ref()
+                        .map(|s| s.lock().unwrap_or_else(|p| p.into_inner()).send_epoch());
+                    if current.is_none_or(|c| c == epoch) {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message,
+                            sticky: false,
+                        });
+                        if too_large && let Some(send_vm) = send_vm {
+                            send_vm
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .set_too_many_coins();
+                            self.sync_send_form();
+                        }
                     }
                 }
                 VmResult::HomeHistory(rows) => {
