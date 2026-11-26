@@ -346,6 +346,7 @@ fn pump_lagged_fires_the_reread_hook() {
             confirmed_sats: u64::from(i),
             unconfirmed_sats: 0,
             future_locked_sats: 0,
+            maturing_sats: 0,
         }));
     }
     std::thread::sleep(Duration::from_millis(300));

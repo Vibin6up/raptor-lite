@@ -313,6 +313,7 @@ fn home_at(size: (f32, f32)) -> (Rc<App>, Last) {
             confirmed_sats: 1_250_000_000,
             unconfirmed_sats: 0,
             future_locked_sats: 0,
+            maturing_sats: 0,
         }),
         tip: Some(tip(102)),
         txs,
