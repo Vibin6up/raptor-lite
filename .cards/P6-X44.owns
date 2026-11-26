@@ -14,3 +14,7 @@ crates/rl-gui/tests/it/ui_tools.rs
 crates/rl-gui/ui/app.slint
 crates/rl-gui/ui/screens/tools.slint
 docs/USER-GUIDE.md
+# P6-X35 stack files (X35 and X44 land together as this branch)
+.cards/P6-X35.owns
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/ui/screens/tools-backup.slint
