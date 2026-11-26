@@ -244,7 +244,7 @@ impl Default for SettingsVm {
             currency_pending: None,
             explorer_links: true, // finding 019: on by default
             theme: Theme::Light,
-            scheme: Scheme::Classic,
+            scheme: Scheme::Blue,
             auto_lock_minutes: 10,
             auto_lock_input: "10".to_owned(),
             auto_lock_error: String::new(),
@@ -1220,24 +1220,39 @@ mod tests {
         let dir = temp_dir("scheme");
         let mut vm = SettingsVm::new();
         vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
-        assert_eq!(
-            vm.scheme(),
-            Scheme::Classic,
-            "Raptoreum Classic is the default"
-        );
-        for s in [Scheme::Blue, Scheme::Ink, Scheme::Classic] {
+        assert_eq!(vm.scheme(), Scheme::Blue, "Blue is the default (P6-X40)");
+        for s in [Scheme::Classic, Scheme::Ink, Scheme::Blue] {
             vm.set_scheme(s).expect("save");
             assert_eq!(vm.scheme(), s);
             let reloaded = GuiConfig::load(&dir).expect("reload");
             assert_eq!(reloaded.scheme, s, "gui.toml keeps {}", s.as_str());
         }
-        // Index and name round trip; out of range falls back to Classic.
+        // Index and name round trip; out of range falls back to Classic (the Slint fallback).
         for s in Scheme::ALL {
             assert_eq!(Scheme::from_index(s.index()), s);
             assert_eq!(Scheme::from_name(s.as_str()), Some(s));
         }
         assert_eq!(Scheme::from_index(7), Scheme::Classic);
         assert_eq!(Scheme::from_name("purple"), None);
+    }
+
+    /// P6-X40 (Michael 11-26): a first start (no gui.toml) opens light and Blue, and a
+    /// gui.toml without a `scheme` key (written before P6-THEMES) also gets Blue.
+    #[test]
+    fn first_start_is_light_and_blue() {
+        let dir = temp_dir("first-start");
+        let cfg = GuiConfig::load(&dir).expect("no gui.toml loads the defaults");
+        assert_eq!(cfg.theme, Theme::Light, "first start is light");
+        assert_eq!(cfg.scheme, Scheme::Blue, "first start is Blue");
+        let mut vm = SettingsVm::new();
+        assert_eq!(vm.scheme(), Scheme::Blue, "a new SettingsVm starts on Blue");
+        vm.apply_gui_config(cfg);
+        assert_eq!(vm.scheme(), Scheme::Blue);
+        std::fs::write(dir.join("gui.toml"), "theme = \"light\"\n").expect("write gui.toml");
+        let old = GuiConfig::load(&dir).expect("a gui.toml without scheme loads");
+        assert_eq!(old.scheme, Scheme::Blue, "a missing scheme key means Blue");
+        assert_eq!(old.theme, Theme::Light);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

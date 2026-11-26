@@ -2160,7 +2160,7 @@ wallet_ensure() {
         return 0
     fi
     mkdir -p "$(dirname -- "$ENV_FILE")" "$DATA_DIR" || fail_top "cannot create wallet dirs"
-    PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'); PW=${PW:+Rl-9$PW} # P6-X32: "Rl-9" meets the P6-V09 password rule
     [ -n "$PW" ] || fail_top "could not generate a random password"
     export RL_VAULT_PASSWORD="$PW"
     printf '%s: wallet: creating %s in %s (random password; the one-shot words are kept in %s, never printed)\n' \
