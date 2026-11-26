@@ -59,8 +59,9 @@ const SUMMARY_200: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 out
 const SUMMARY_50: &str = "Combines 812 inputs (each under 50 RTM) into 1 output, repeatedly in 3 transactions. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
 /// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
 const SUMMARY_1500: &str = "Combines 500 inputs (each under 1,500 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM.";
-/// P6-X35: the two-round plan (six transactions in all).
-const SUMMARY_ROUNDS: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 6 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
+/// P6-X44: the two-round plan (5 + 1 transactions, 0.003 + 0.0006 RTM): the
+/// line is about this run, round 1. Red: "6 transactions" and "0.0036 RTM".
+const SUMMARY_ROUNDS: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.003 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
@@ -1008,16 +1009,24 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
     for line in [
         "Inputs 2,431 inputs",
         "Total in 1,234.5 RTM",
-        "Transactions 6",
-        "Round 1: 5 transactions · fee 0.003 RTM",
-        "Round 2: 1 transaction · fee 0.0006 RTM",
-        "Total fee 0.0036 RTM",
+        // P6-X44: this run is round 1 (5 transactions, 0.003 RTM).
+        "Transactions 5",
+        "Total fee 0.003 RTM",
         FIRST,
         PRIVACY,
-        "This needs 2 rounds. Round 1 sends 5 transactions now. Round 2 (1 transaction) is sent automatically after the next block, usually about 2 minutes. Keep Raptor Lite open until it finishes.",
-        "Total leaving your wallet: 0.0036 RTM (fees only)",
+        "One run will not finish this: some of the new outputs will still be under the threshold. After this run, wait for 1 block to confirm, then run it again.",
+        "Total leaving your wallet: 0.003 RTM (fees only)",
     ] {
         assert!(says(&app, line), "the sheet shows {line:?}");
+    }
+    // Round 2 is not part of the run: none of its numbers show.
+    for gone in [
+        "Transactions 6",
+        "Total fee 0.0036 RTM",
+        "Round 2: 1 transaction · fee 0.0006 RTM",
+        "Total leaving your wallet: 0.0036 RTM (fees only)",
+    ] {
+        assert!(!says(&app, gone), "the sheet does not show {gone:?}");
     }
 
     let planned = fake.plans().len();
@@ -1137,7 +1146,7 @@ fn progress_shows_each_txid_and_stop_stops() {
     confirm_with(&app, "pw-test");
     assert!(says(&app, "Sending 2 of 3…"), "{}", title(&app));
     for (i, word) in [(0, "Sent"), (1, "Waiting"), (2, "Waiting")] {
-        let label = format!("Round 1, {word}, {}", txid(i));
+        let label = format!("{word}, {}", txid(i));
         assert!(says(&app, &label), "tx row {label:?}");
     }
 
@@ -1268,50 +1277,6 @@ fn a_fee_refusal_offers_plan_again_at_priority() {
     );
 }
 
-/// The countdown runs from Core's `next_block_eta_unix` against the
-/// door's clock: about 2:00 at 120 s, about 0:01 at 1 s, then "0:35 over"
-/// — never a frozen 0:00. Red: a countdown clamped at zero
-/// (`mm_ss(0)` for the overrun) shows "0:00 over" at the last step.
-#[test]
-fn the_countdown_counts_down_then_over() {
-    let (app, _vm, fake) = setup();
-    use ConsolidationTxState as S;
-    let eta = T0 + 120;
-    fake.set_status(status(
-        2,
-        &[(1, S::Sent), (1, S::Sent), (2, S::Queued)],
-        None,
-        Some(eta),
-    ));
-    open_tools(&app);
-    confirm_with(&app, "pw-test");
-    assert!(
-        says(
-            &app,
-            "Round 1 of 2 sent. Round 2 starts after the next block: about 2:00"
-        ),
-        "{}",
-        title(&app)
-    );
-    fake.now.store(eta - 1, Ordering::SeqCst);
-    tick(1);
-    assert!(
-        says(
-            &app,
-            "Round 1 of 2 sent. Round 2 starts after the next block: about 0:01"
-        ),
-        "{}",
-        title(&app)
-    );
-    fake.now.store(eta + 35, Ordering::SeqCst);
-    tick(1);
-    assert!(
-        says(&app, "Waiting for the next block… 0:35 over"),
-        "{}",
-        title(&app)
-    );
-}
-
 /// The runner's last reason shows as one capped line; the repeated
 /// one-peer warnings fold into one line with a count and raise no toast.
 /// Red: without the fold in `handle_flush` each warning toasts and the
@@ -1353,6 +1318,127 @@ fn the_last_reason_is_one_line_and_one_peer_warnings_fold() {
     );
 }
 
+/// Michael's words (11-26), as the CLI prints them.
+const RUN_AGAIN: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for 1 block to confirm and then run the consolidation process again.";
+
+/// P6-X44 (one round per run): the plan had two rounds and the run sent
+/// every transaction of round 1, so a notice says, in Michael's words, that
+/// a second run is needed. It works by keyboard: its OK button holds the
+/// focus when it shows, Enter closes it, Escape closes it, and a click on OK
+/// closes it; the run's own end text stays behind it. Red: no notice at all
+/// (the base waited for a block and sent round 2 itself).
+#[test]
+fn a_two_round_plans_run_ends_with_the_run_again_notice() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    open_tools(&app);
+    let end = "5 transactions sent. They appear in Activity as transfers to yourself.";
+    for close in ["Enter", "Escape", "click"] {
+        assert!(!says(&app, RUN_AGAIN), "{close}: no notice before the run");
+        confirm_with(&app, "pw-test");
+        tick(1);
+        assert!(
+            shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+            "{close}: the notice shows after the run (title {:?})",
+            title(&app)
+        );
+        assert!(
+            shown(&app, "OK", AccessibleRole::Button).is_some(),
+            "{close}: the notice has an OK button"
+        );
+        assert!(
+            app.get_run_notice_ok_focused(),
+            "{close}: OK holds the keyboard focus"
+        );
+        match close {
+            "Enter" => press_key(app.as_ref(), Key::Return),
+            "Escape" => press_key(app.as_ref(), Key::Escape),
+            _ => press(&app, "OK"),
+        }
+        tick(1);
+        assert!(!says(&app, RUN_AGAIN), "{close} closes the notice");
+        assert!(
+            !app.get_run_notice_ok_focused(),
+            "{close}: the focus left OK"
+        );
+        assert!(says(&app, end), "{close}: the end text stays");
+        // Escape closed the notice only: the page did not go back.
+        assert!(
+            shown(&app, "Done", AccessibleRole::Button).is_some(),
+            "{close}: the progress view stays"
+        );
+        press(&app, "Done");
+        tick(3);
+    }
+}
+
+/// P6-X44: no notice when the plan had one round, and none when a two-round
+/// plan's run did not send everything (its end text says what happened).
+/// Red: a notice that ignores the plan's rounds, or the run's end.
+#[test]
+fn no_run_again_notice_after_one_round_or_an_unfinished_run() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    open_tools(&app);
+    // One round, everything sent.
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert!(
+        says(&app, "Done"),
+        "the run ended (title {:?})",
+        title(&app)
+    );
+    assert!(!says(&app, RUN_AGAIN), "one round: no notice");
+    press(&app, "Done");
+    tick(3);
+
+    // Two rounds, but the run was stopped, partly refused, or failed.
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    for (states, end) in [
+        (
+            [S::Sent, S::Sent, S::NotSent, S::NotSent, S::NotSent],
+            ConsolidationEnd::Stopped,
+        ),
+        (
+            [S::Sent, S::Sent, S::Sent, S::Sent, S::NotAccepted],
+            ConsolidationEnd::Partial,
+        ),
+        (
+            [S::NotSent, S::NotSent, S::NotSent, S::NotSent, S::NotSent],
+            ConsolidationEnd::Failed,
+        ),
+    ] {
+        let txs: Vec<(u32, S)> = states.iter().map(|s| (1, *s)).collect();
+        fake.set_status(status(1, &txs, Some(end), None));
+        confirm_with(&app, "pw-test");
+        tick(1);
+        assert!(says(&app, "Done"), "{end:?}: the run ended");
+        assert!(!says(&app, RUN_AGAIN), "{end:?}: no notice");
+        press(&app, "Done");
+        tick(3);
+    }
+}
+
 /// Closing the window while a transaction is still Queued warns first:
 /// Keep open keeps it, Close anyway closes (bootstrap's Core stop runs).
 /// Red: a guard that ignores Queued closes at the first click.
@@ -1367,10 +1453,10 @@ fn closing_while_queued_warns_first() {
     }
     use ConsolidationTxState as S;
     fake.set_status(status(
-        2,
-        &[(1, S::Sent), (1, S::Sent), (2, S::Queued)],
+        1,
+        &[(1, S::Sent), (1, S::Sent), (1, S::Queued)],
         None,
-        Some(T0 + 120),
+        None,
     ));
     open_tools(&app);
     confirm_with(&app, "pw-test");
@@ -1379,7 +1465,7 @@ fn closing_while_queued_warns_first() {
             .next()
             .expect("the title bar's close button")
     };
-    let warning = "Round 2 has not been sent yet. Close anyway?";
+    let warning = "Some transactions have not been sent yet. Close anyway?";
 
     close_btn().mock_single_click(PointerEventButton::Left);
     tick(1);

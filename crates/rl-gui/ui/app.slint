@@ -52,7 +52,7 @@ import { SettingsScreen } from "screens/settings.slint";
 import { SettingsNetworkScreen } from "screens/settings-network.slint";
 import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
-import { ToolsScreen, ToolsCloseWarning } from "screens/tools.slint"; // P6-V26
+import { ToolsScreen, ToolsCloseWarning, ToolsRunNotice } from "screens/tools.slint"; // P6-V26, P6-X44
 export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
 import { SecondFactorSetupScreen } from "screens/second-factor-setup.slint"; // P6-V21
 export { SecondFactor } from "screens/second-factor-setup.slint"; // P6-V21: app.global::<SecondFactor>()
@@ -282,8 +282,18 @@ export component App inherits Window {
             root.focus-current();
         }
     }
+    // P6-X44: the "run again" notice closed: its OK button went with it, so the
+    // focus is asked again (else Escape and Tab had nowhere to start from).
+    property<bool> tools-notice-seen: run-notice.shown;
+    changed tools-notice-seen => {
+        if (!root.tools-notice-seen) {
+            root.focus-current();
+        }
+    }
     // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
     out property<bool> root-focused: scope.has-focus;
+    // P6-X44: test mirror — the notice's OK button holds the focus.
+    out property<bool> run-notice-ok-focused: run-notice.ok-focused;
 
     // The router: every screen lives here; exactly one is visible. Each screen
     // card later edits only its own two files (ui/screens/<name>.slint +
@@ -430,6 +440,15 @@ export component App inherits Window {
     // consolidation still has rounds to send asks first — over every route
     // (the user may close from any screen). Below the title bar.
     close-warning := ToolsCloseWarning {
+        y: root.chrome-h;
+        width: parent.width;
+        height: parent.height - root.chrome-h;
+    }
+
+    // P6-X44: the "run again" notice after a one-round run of a plan that had
+    // more rounds — over every route, below the title bar. Its OK button takes
+    // the focus while it shows.
+    run-notice := ToolsRunNotice {
         y: root.chrome-h;
         width: parent.width;
         height: parent.height - root.chrome-h;

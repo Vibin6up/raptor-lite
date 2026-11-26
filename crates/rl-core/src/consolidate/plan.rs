@@ -114,9 +114,10 @@ pub(crate) fn plan(
             EmptyReason::OneCoin => ConsolidationEmpty::OneCoin,
         }),
     };
-    if !p.rounds.is_empty() {
-        let rounds = p.rounds.into_iter().map(|r| r.txs).collect();
-        out.id = Some(store_plan(rt, &dest, dest_text, rate, rounds)?);
+    // P6-X44: a run is one round. Round 1 is stored for the confirm; the
+    // later rounds stay in `out.rounds` as information only.
+    if let Some(round1) = p.rounds.into_iter().next() {
+        out.id = Some(store_plan(rt, &dest, dest_text, rate, round1.txs)?);
     }
     Ok(out)
 }

@@ -2000,8 +2000,11 @@ impl Core {
     }
 
     /// Confirm the pending plan with the password: sign and check every
-    /// transaction of every round now, inside one spending window, then
-    /// hand them to the run. The password rule is [`Self::confirm`]'s (a
+    /// transaction of ROUND 1 now, inside one spending window, then hand
+    /// them to the run. A run is one round (P6-X44, Michael 11-26): a later
+    /// round of the plan is information only and is never signed or sent;
+    /// when `rounds.len() > 1` the caller tells the user to run again once
+    /// a block has confirmed. The password rule is [`Self::confirm`]'s (a
     /// wrong password, a missing code or a closed window keeps the plan);
     /// a wallet with two-step unlock confirms through
     /// [`Self::confirm_consolidation_unlocked`].

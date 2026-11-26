@@ -329,6 +329,14 @@ pub const SCREENS: &[Shot] = &[
         render: tools::render_review,
     },
     Shot {
+        // P6-X44: the "run again" notice after a one-round run of a plan
+        // that had more rounds.
+        name: "tools-run-notice",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_run_notice,
+    },
+    Shot {
         // P6-W6b empty states (the offline world: the list screens with a fresh
         // wallet and no chain data — "No activity yet" / the empty rows).
         name: "activity-empty",

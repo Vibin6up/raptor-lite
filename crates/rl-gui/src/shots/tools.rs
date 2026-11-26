@@ -11,12 +11,18 @@
 //! `tools` draws the form with the card in view (the destination box, the
 //! fee chips, the summary); `tools-review` presses "Input Consolidation" and
 //! draws the review sheet (the "To" block, the totals).
+//!
+//! `tools-run-notice` (P6-X44) draws the "run again" notice. Its door plans
+//! two rounds, takes the confirm and reports the run ended with all three
+//! round-1 transactions sent (nothing is signed or sent: the door is a
+//! stand-in), so the app VM itself raises the notice over the progress view.
 
 use rl_core::api::{
-    ConsolidationPlan, ConsolidationRound, ConsolidationStatus, CoreError, PlanId, ReceiveAddress,
+    ConsolidationEnd, ConsolidationPlan, ConsolidationProgress, ConsolidationRound,
+    ConsolidationStatus, ConsolidationTx, ConsolidationTxState, CoreError, PlanId, ReceiveAddress,
     RunId,
 };
-use rl_core::{Address, Params};
+use rl_core::{Address, Params, Txid};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::tools::{ConsolidationProof, ToolsDone, ToolsDoor};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
@@ -33,7 +39,13 @@ const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 #[derive(Default)]
 struct PlanDoor {
     next_id: AtomicU64,
+    /// P6-X44 (`tools-run-notice`): plan two rounds, take the confirm, and
+    /// report the run ended with round 1 sent.
+    two_rounds_run: bool,
 }
+
+/// Round 1 of the two-round stand-in plan: 3 transactions over 1,300 coins.
+const ROUND_1: (u32, u32, u64) = (3, 1_300, 192_600);
 
 impl ToolsDoor for PlanDoor {
     fn plan(
@@ -55,14 +67,33 @@ impl ToolsDoor for PlanDoor {
             destination,
             destination_label: None,
             fee_rate_sats_per_vb: fee_rate.unwrap_or(1),
-            coins: 500,
+            coins: if self.two_rounds_run { ROUND_1.1 } else { 500 },
             total_in_sats: 45_640_000_623_425,
-            total_fee_sats: 74_046,
-            rounds: vec![ConsolidationRound {
-                txs: 1,
-                inputs: 500,
-                fee_sats: 74_046,
-            }],
+            total_fee_sats: if self.two_rounds_run {
+                ROUND_1.2 + 520
+            } else {
+                74_046
+            },
+            rounds: if self.two_rounds_run {
+                vec![
+                    ConsolidationRound {
+                        txs: ROUND_1.0,
+                        inputs: ROUND_1.1,
+                        fee_sats: ROUND_1.2,
+                    },
+                    ConsolidationRound {
+                        txs: 1,
+                        inputs: 3,
+                        fee_sats: 520,
+                    },
+                ]
+            } else {
+                vec![ConsolidationRound {
+                    txs: 1,
+                    inputs: 500,
+                    fee_sats: 74_046,
+                }]
+            },
             result_coins: 1,
             skipped_uneconomic: 0,
             skipped_unconfirmed: 0,
@@ -73,11 +104,46 @@ impl ToolsDoor for PlanDoor {
     }
 
     fn confirm(&self, _plan: PlanId, _proof: ConsolidationProof, done: ToolsDone<RunId>) {
-        done(Err(CoreError::Other("the shots never confirm".into())));
+        if self.two_rounds_run {
+            done(Ok(RunId(1)));
+        } else {
+            done(Err(CoreError::Other("the shots never confirm".into())));
+        }
     }
 
     fn status(&self, done: Box<dyn FnOnce(Option<ConsolidationStatus>) + Send + 'static>) {
-        done(None);
+        if !self.two_rounds_run {
+            done(None);
+            return;
+        }
+        let (txs, inputs, fee) = ROUND_1;
+        done(Some(ConsolidationStatus {
+            progress: ConsolidationProgress {
+                run: RunId(1),
+                round: 1,
+                rounds: 1,
+                total: txs,
+                sent: txs,
+                confirmed: 0,
+                not_accepted: 0,
+                not_sent: 0,
+                coins_combined: inputs,
+                coins_unchanged: 0,
+                next_block_eta_unix: None,
+                end: Some(ConsolidationEnd::Completed),
+                fee_too_low: false,
+            },
+            txs: (1..=txs)
+                .map(|i| ConsolidationTx {
+                    round: 1,
+                    txid: Txid::of(&[u8::try_from(i).unwrap_or(0)]),
+                    inputs: inputs / txs,
+                    fee_sats: fee / u64::from(txs),
+                    state: ConsolidationTxState::Sent,
+                })
+                .collect(),
+            last_reason: None,
+        }));
     }
 
     fn stop(&self, done: ToolsDone<()>) {
@@ -228,4 +294,41 @@ pub fn render_review(
         drag_by(ctx, window, dark, width, height, pos, -150.0)?;
     }
     ctx.draw(window, dark, width, height)
+}
+
+/// Render the "run again" notice (P6-X44) at `(width, height)` in `dark`
+/// mode: the two-round stand-in plan is confirmed, its run ends with round 1
+/// sent, and the notice shows over the progress view. The notice and the
+/// progress view are closed again afterwards, so the next scene starts from
+/// the form.
+pub fn render_run_notice(
+    ctx: &mut super::ShotCtx,
+    window: &Rc<MinimalSoftwareWindow>,
+    dark: bool,
+    width: u32,
+    height: u32,
+) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    stage(ctx, true)?;
+    ctx.set_tools_door(Arc::new(PlanDoor {
+        two_rounds_run: true,
+        ..PlanDoor::default()
+    }))?;
+    let app = ctx.app()?.clone();
+    let tools = app.global::<rl_gui::Tools>();
+    // A fresh plan from the two-round door: back to the form, then review.
+    tools.invoke_review_cancelled();
+    ctx.pump("tools form", 10, |_| tools.get_start_enabled())?;
+    tools.invoke_start_pressed();
+    ctx.pump("tools review", 10, |_| tools.get_review_open())?;
+    // The stand-in door checks no password.
+    tools.set_password("shots".into());
+    tools.invoke_confirm_pressed();
+    ctx.pump("the run-again notice", 30, |_| tools.get_run_notice_shown())?;
+    ctx.pump_ticks(3);
+    let shot = ctx.draw(window, dark, width, height);
+    tools.invoke_run_notice_closed();
+    tools.invoke_done_pressed();
+    ctx.pump("tools form", 30, |_| tools.get_start_enabled())?;
+    ctx.set_tools_door(Arc::new(PlanDoor::default()))?;
+    shot
 }

@@ -4,7 +4,8 @@
 //! `stop_consolidation` — over fixed keys and synthetic ledger rows.
 //!
 //! P6-V24b adds the round runner (spec §3): a confirmed run's thread sends
-//! the rounds through the wired broadcaster. Here that is [`Held`]: a
+//! its transactions through the wired broadcaster. P6-X44: a run is ONE
+//! round (round 1 of the plan); a later round is never signed or sent. Here that is [`Held`]: a
 //! broadcast waits until the test hands out a permit, so a confirmed run
 //! keeps its first transaction in flight and every one `Queued` until the
 //! test lets them go. The tests read the signed transactions back through
@@ -1019,47 +1020,52 @@ async fn a_stale_coin_at_confirm_signs_nothing() {
     assert_eq!(fx.plan(THRESHOLD, None).await.coins, 2);
 }
 
-/// Two rounds are signed up front: round 2 spends round 1's outputs by
-/// their txids, and every transaction passes the checks.
+/// P6-X44 (one round per run): a two-round plan's confirm signs round 1
+/// only. Every signed transaction spends wallet coins and nothing else (no
+/// transaction of the run spends another one's output), the fees are round
+/// 1's, and the run is a one-round run. Red on the base: four transactions
+/// were signed, the fourth spending the first three.
 #[tokio::test]
-async fn two_rounds_are_signed_up_front() {
+async fn a_two_round_plan_signs_round_one_only() {
     let mut fx = Fx::hd("two-rounds").await;
     let a = fx.addr().await;
     fx.fund(&a, &vec![RTM / 100; 650]);
     fx.fund(&a, &vec![RTM / 100; 650]);
     let plan = fx.plan(THRESHOLD, None).await;
+    // The plan still shows both rounds (information for the user).
     assert_eq!(plan.rounds.len(), 2);
     assert_eq!((plan.rounds[0].txs, plan.rounds[1].txs), (3, 1));
     assert_eq!(plan.result_coins, 1);
     fx.confirm(plan.id.unwrap()).await.unwrap();
     let txs = fx.core().consolidation_signed_txs().await;
-    assert_eq!(txs.len(), 4);
-    let mut values = fx.coins.clone();
-    for t in &txs[..3] {
-        values.insert(
-            OutPoint {
-                txid: t.txid(),
-                vout: 0,
-            },
-            t.outputs[0].value,
-        );
-    }
-    let fees = check_signed(&txs, &a, &values, &|_| 148);
-    assert_eq!(fees.iter().sum::<u64>(), plan.total_fee_sats);
-    let parents: HashSet<OutPoint> = txs[..3]
-        .iter()
-        .map(|t| OutPoint {
-            txid: t.txid(),
-            vout: 0,
-        })
-        .collect();
-    assert_eq!(inputs_of(&txs[3..]), parents);
+    assert_eq!(txs.len(), 3, "round 1 only is signed");
+    // Wallet coins only: `check_signed` reads every input's value from the
+    // funded coins and panics on any other outpoint.
+    let fees = check_signed(&txs, &a, &fx.coins, &|_| 148);
+    assert_eq!(fees.iter().sum::<u64>(), plan.rounds[0].fee_sats);
+    assert_eq!(
+        inputs_of(&txs),
+        fx.coins.keys().copied().collect::<HashSet<_>>(),
+        "every funded coin once, and no other outpoint"
+    );
+    let own: HashSet<Txid> = txs.iter().map(RawTx::txid).collect();
+    assert!(
+        inputs_of(&txs).iter().all(|op| !own.contains(&op.txid)),
+        "no transaction of the run spends another one"
+    );
     let status = fx.core().consolidation_status().await.unwrap();
     assert_eq!(
         status.txs.iter().map(|t| t.round).collect::<Vec<_>>(),
-        vec![1, 1, 1, 2]
+        vec![1, 1, 1]
     );
-    assert_eq!((status.progress.round, status.progress.rounds), (1, 2));
+    assert_eq!(
+        (
+            status.progress.round,
+            status.progress.rounds,
+            status.progress.total
+        ),
+        (1, 1, 3)
+    );
 }
 
 /// A lock right after confirm returns leaves the run intact; its coins stay
@@ -1152,14 +1158,22 @@ async fn a_lock_after_confirm_leaves_the_run_and_drafts_skip_reserved_coins() {
     assert_eq!(fx.plan(THRESHOLD, None).await.coins, 3);
 }
 
-/// P6-V24b (spec §3, the V24b row): every round is signed before the first
-/// broadcast; round 1 goes out at once and round 2 only once every round-1
-/// transaction is in a block. A lock between the rounds does not stop the
-/// run (no key is needed), and it ends `Completed`. The runner sends the
-/// exact bytes signed at confirm.
+/// P6-X44 (one round per run; P6-V24b's runner): a two-round plan's confirm
+/// sends exactly round 1's transactions and the run ends `Completed` with
+/// the last broadcast, waiting for no block. A lock right after the confirm
+/// does not stop it (no key is needed), and the runner sends the exact
+/// bytes signed at confirm. Round 2 is never sent: not when round 1 is
+/// sent, and not after round 1 is in a block. A second run finishes the
+/// job: planned early it finds nothing (round 1's outputs are unconfirmed),
+/// planned after the block it combines them.
+/// Red on the base: four transactions were signed, the run did not end
+/// after round 1, and the fourth went out after the block.
 #[tokio::test]
-async fn rounds_go_out_by_block_and_a_lock_does_not_stop_them() {
+async fn a_two_round_plan_sends_exactly_round_one_and_ends() {
     let mut fx = Fx::hd("runner").await;
+    // The production wrapper: a sent transaction becomes an own row, so
+    // the ledger holds its inputs and knows its output (unconfirmed).
+    let _rec = Recorded::wire(&fx.bc);
     let a = fx.addr().await;
     fx.fund(&a, &vec![RTM / 100; 650]);
     fx.fund(&a, &vec![RTM / 100; 650]);
@@ -1167,48 +1181,75 @@ async fn rounds_go_out_by_block_and_a_lock_does_not_stop_them() {
     assert_eq!((plan.rounds[0].txs, plan.rounds[1].txs), (3, 1));
     fx.confirm(plan.id.unwrap()).await.unwrap();
 
-    // The first broadcast waits for a permit: every round is signed by then.
+    // The first broadcast waits for a permit.
     fx.until("the first broadcast", |_| !fx.bc.entered().is_empty())
         .await;
     let signed = fx.core().consolidation_signed_txs().await;
-    assert_eq!(
-        signed.len(),
-        4,
-        "all rounds signed before the first broadcast"
-    );
+    assert_eq!(signed.len(), 3, "round 1 only is signed");
     assert_eq!(fx.bc.entered(), signed[..1].to_vec());
 
-    // Lock, then let the broadcasts through: round 1 goes out, round 2
-    // waits for a block.
+    // Lock, then let the broadcasts through (more permits than round 1
+    // needs): round 1 goes out and the run ends at once.
     fx.core().lock().await;
     fx.bc.permits.add_permits(10);
-    let s = fx
-        .until("round 1 sent", |s| {
-            s.progress.sent == 3 && s.progress.next_block_eta_unix.is_some()
-        })
-        .await;
-    let states: Vec<ConsolidationTxState> = s.txs.iter().map(|t| t.state).collect();
-    use ConsolidationTxState::{Queued, Sent};
-    assert_eq!(states, [Sent, Sent, Sent, Queued]);
-    assert_eq!((s.progress.round, s.progress.rounds), (1, 2));
-    assert_eq!(s.progress.end, None);
-    assert_eq!(fx.bc.sent(), signed[..3].to_vec());
-
-    // Round 1 in a block (the wallet still locked): round 2 goes out on the
-    // runner's next step, and the run ends.
-    for tx in &signed[..3] {
-        fx.mine(tx.clone());
-    }
     let s = fx.until("the end", |s| s.progress.end.is_some()).await;
     assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
-    assert_eq!((s.progress.sent, s.progress.confirmed), (4, 3));
+    use ConsolidationTxState::Sent;
+    let states: Vec<ConsolidationTxState> = s.txs.iter().map(|t| t.state).collect();
+    assert_eq!(states, [Sent, Sent, Sent]);
+    assert_eq!((s.progress.round, s.progress.rounds), (1, 1));
+    assert_eq!((s.progress.sent, s.progress.total), (3, 3));
     assert_eq!(s.progress.coins_combined, 1300);
+    assert_eq!(
+        s.progress.next_block_eta_unix, None,
+        "no block is waited for"
+    );
     assert_eq!(
         fx.bc.sent(),
         signed,
         "the bytes signed at confirm, in plan order"
     );
     assert!(!fx.core().lock_status().unlocked, "sent while locked");
+
+    // Running again early is safe: the ledger holds round 1's inputs (the
+    // own-broadcast rows) and its outputs are not confirmed coins, so a new
+    // plan has nothing to combine and nothing to confirm.
+    fx.unlock().await;
+    let early = fx.plan(THRESHOLD, None).await;
+    assert_eq!((early.id, early.coins), (None, 0));
+    assert!(early.rounds.is_empty());
+
+    // Round 1 in a block: still nothing more is sent by the ended run.
+    for tx in &signed {
+        fx.mine(tx.clone());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(fx.bc.entered(), signed, "round 2 is never sent");
+    let s = fx.core().consolidation_status().await.unwrap();
+    assert_eq!(s.txs.len(), 3);
+    assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
+
+    // The second run: one transaction over round 1's three outputs.
+    let again = fx.plan(THRESHOLD, None).await;
+    assert_eq!(again.coins, 3);
+    assert_eq!(again.rounds.len(), 1);
+    assert_eq!((again.rounds[0].txs, again.rounds[0].inputs), (1, 3));
+    fx.confirm(again.id.unwrap()).await.unwrap();
+    let s = fx
+        .until("the second end", |s| s.progress.end.is_some())
+        .await;
+    assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
+    let second = fx.core().consolidation_signed_txs().await;
+    assert_eq!(second.len(), 1);
+    let parents: HashSet<OutPoint> = signed
+        .iter()
+        .map(|t| OutPoint {
+            txid: t.txid(),
+            vout: 0,
+        })
+        .collect();
+    assert_eq!(inputs_of(&second), parents);
+    assert_eq!(fx.bc.sent().len(), 4);
 }
 
 /// A coin held by an in-flight confirm (P6-V33) cannot enter a plan.

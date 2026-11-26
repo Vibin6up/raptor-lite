@@ -8,7 +8,8 @@
 //!   one in flight at a time; a result for an older request is dropped. The
 //!   summary line is built from the plan's own numbers only (no GUI math).
 //!   While the review sheet is open, or a run is on, nothing re-plans.
-//! - **Confirm.** Once for the whole run (every round is signed at confirm).
+//! - **Confirm.** Once for the whole run (it is signed at confirm). A run is
+//!   ONE round (P6-X44): round 1 of the plan.
 //!   P6-V47: the sheet asks for exactly what the Send review sheet asks for
 //!   (P6-V19b — [`SheetAuth`], from Core's lock status through the app VM's
 //!   spending-window state, never a flag of the GUI's own): the window open
@@ -143,7 +144,9 @@ pub trait ToolsDoor: Send + Sync {
     /// `Core::current_receive_address` (the "Unused address" button: the
     /// address Receive shows, the same one until it is paid).
     fn unused_address(&self, done: ToolsDone<Address>);
-    /// The clock the countdown reads (unix seconds).
+    /// A clock in unix seconds. P6-X44: nothing reads it any more (a run is
+    /// one round and waits for no block, so the countdown is gone); it stays
+    /// so the door's shape does not change.
     fn now_unix(&self) -> i64 {
         unix_now()
     }
@@ -300,6 +303,10 @@ struct RunState {
     lost: bool,
     /// One-peer warnings seen during the run (shown once, with a count).
     one_peer: u32,
+    /// P6-X44: the plan had more than one round, so this run (round 1) does
+    /// not finish the job: [`RUN_AGAIN_WARNING`] shows once it has sent
+    /// everything.
+    more_rounds: bool,
 }
 
 impl RunState {
@@ -353,6 +360,8 @@ pub struct ToolsVm {
     /// The row's text ("Unlocked 3:10") while the row shows.
     unlocked_text: String,
     run: Option<RunState>,
+    /// P6-X44: the "run again" notice is on screen (until OK or Escape).
+    run_notice: bool,
     close_warning: bool,
     close_confirmed: bool,
     // What the last sync pushed into the global's models (a model is
@@ -398,6 +407,7 @@ impl ToolsVm {
             second_factor: false,
             unlocked_text: String::new(),
             run: None,
+            run_notice: false,
             close_warning: false,
             close_confirmed: false,
             pushed_dest: Vec::new(),
@@ -754,10 +764,13 @@ impl ToolsVm {
         self.confirming = false;
         match res {
             Ok(_run) => {
-                let planned_txs = self
-                    .plan
-                    .take()
-                    .map_or(0, |p| p.rounds.iter().map(|r| r.txs).sum());
+                // P6-X44: a run is round 1 of the plan.
+                let plan = self.plan.take();
+                let planned_txs = plan
+                    .as_ref()
+                    .and_then(|p| p.rounds.first())
+                    .map_or(0, |r| r.txs);
+                let more_rounds = plan.is_some_and(|p| p.rounds.len() > 1);
                 self.review_open = false;
                 self.confirm_error.clear();
                 self.wipe_boxes = true;
@@ -769,6 +782,7 @@ impl ToolsVm {
                     stop_requested: false,
                     lost: false,
                     one_peer: 0,
+                    more_rounds,
                 });
             }
             // P6-V47: a refusal the user answers on the sheet itself — a
@@ -853,9 +867,29 @@ impl ToolsVm {
         };
         run.poll_in_flight = false;
         match st {
-            Some(s) => run.status = Some(s),
+            Some(s) => {
+                // P6-X44: the plan had more rounds and this run sent every
+                // transaction of round 1: say that a second run is needed.
+                // (Polling stops at the end, so this lands once; a stopped,
+                // partial or failed run has its own end text.)
+                if run.more_rounds && s.progress.end == Some(ConsolidationEnd::Completed) {
+                    self.run_notice = true;
+                }
+                run.status = Some(s);
+            }
             None => run.lost = true,
         }
+    }
+
+    /// P6-X44: the "run again" notice is on screen.
+    #[must_use]
+    pub fn run_notice_shown(&self) -> bool {
+        self.run_notice
+    }
+
+    /// P6-X44: OK (or Escape) on the "run again" notice.
+    pub fn run_notice_closed(&mut self) {
+        self.run_notice = false;
     }
 
     /// Stop: the runner stops before the next transaction. Returns `true`
@@ -1052,7 +1086,7 @@ impl ToolsVm {
 
     /// The progress view's main line.
     #[must_use]
-    pub fn progress_title(&self, now: i64) -> String {
+    pub fn progress_title(&self) -> String {
         let Some(run) = &self.run else {
             return String::new();
         };
@@ -1073,10 +1107,6 @@ impl ToolsVm {
         if run.stop_requested {
             return "Stopping after this transaction…".to_owned();
         }
-        if let Some(eta) = p.next_block_eta_unix {
-            let next = self.queued_round().unwrap_or(p.round + 1);
-            return wait_text(p.round, p.rounds, next, eta, now);
-        }
         let at = (p.sent + p.not_accepted + 1).min(p.total.max(1));
         format!("Sending {at} of {}…", p.total)
     }
@@ -1090,11 +1120,8 @@ impl ToolsVm {
             .map(|t| {
                 let word = state_word(t.state);
                 let id = t.txid.to_string();
-                (
-                    format!("Round {} · {word}", t.round),
-                    short_id(&id),
-                    format!("Round {}, {word}, {id}", t.round),
-                )
+                // P6-X44: a run is one round, so the rows carry no round.
+                (word.to_owned(), short_id(&id), format!("{word}, {id}"))
             })
             .collect()
     }
@@ -1116,11 +1143,9 @@ impl ToolsVm {
         }
     }
 
+    /// P6-X44: a run is one round, so the text names no round.
     fn close_warning_text(&self) -> String {
-        format!(
-            "Round {} has not been sent yet. Close anyway?",
-            self.queued_round().unwrap_or(1)
-        )
+        "Some transactions have not been sent yet. Close anyway?".to_owned()
     }
 }
 
@@ -1163,27 +1188,16 @@ fn count(n: u32, one: &str, many: &str) -> String {
     }
 }
 
+/// P6-X44 (Michael 11-26, his words): the notice after a run that sent
+/// every transaction while its plan had more rounds. The CLI prints the same
+/// line.
+pub const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for 1 block to confirm and then run the consolidation process again.";
+
 /// `m:ss` (107 s → "1:47"; the CLI's form).
 #[must_use]
 pub fn mm_ss(secs: i64) -> String {
     let secs = secs.max(0);
     format!("{}:{:02}", secs / 60, secs % 60)
-}
-
-/// The next-block countdown (039): "Round 1 of 2 sent. Round 2 starts after
-/// the next block: about 1:47"; once the estimate has passed with no block,
-/// "Waiting for the next block… 0:35 over" (never a frozen 0:00).
-#[must_use]
-pub fn wait_text(round: u32, rounds: u32, next: u32, eta: i64, now: i64) -> String {
-    let left = eta.saturating_sub(now);
-    if left > 0 {
-        format!(
-            "Round {round} of {rounds} sent. Round {next} starts after the next block: about {}",
-            mm_ss(left)
-        )
-    } else {
-        format!("Waiting for the next block… {} over", mm_ss(-left))
-    }
 }
 
 /// The summary's note for inputs that cost at least their own value to
@@ -1193,25 +1207,26 @@ const UNECONOMIC_NOTE: (&str, &str) = (
     "are worth less than the fee to move them, so they stay",
 );
 
-/// The summary line from Core's plan, in Michael's words (P6-X35, 11-26).
+/// The summary line from Core's plan, in Michael's words (P6-X35, 11-26),
+/// about THIS RUN, which is round 1 of the plan (P6-X44, one round per
+/// run): round 1's inputs, transactions and fee.
 /// One transaction: "Combines 500 inputs (each under 200 RTM) into 1
 /// output, in 1 transaction. Fee Estimate: 0.00074046 RTM."; several:
 /// "Combines 1,500 inputs (each under 200 RTM) into 1 output, repeatedly in
-/// 3 transactions. Fee Estimate: 0.00214046 RTM." — every input of the
-/// plan, the threshold the plan was built with (so the sentence and the
-/// plan never disagree) and every round's transactions. "into 1 output" is
-/// fixed: each transaction makes one. No block count is stated (C1: a round
-/// is not a block). Then the inputs left out: "12 inputs are worth less
-/// than the fee to move them, so they stay.". An empty plan says "Nothing
-/// to consolidate under 200 RTM." and the same notes (all inputs
-/// unconfirmed: waiting for a block helps).
+/// 3 transactions. Fee Estimate: 0.00214046 RTM." — the threshold is the
+/// one the plan was built with (so the sentence and the plan never
+/// disagree). "into 1 output" is fixed: each transaction makes one. Then
+/// the inputs left out: "12 inputs are worth less than the fee to move
+/// them, so they stay.". An empty plan says "Nothing to consolidate under
+/// 200 RTM." and the same notes (all inputs unconfirmed: waiting for a
+/// block helps).
 #[must_use]
 pub fn summary_line(p: &ConsolidationPlan) -> String {
     let under = rtm_display(p.threshold_sats);
     let mut s = if p.id.is_none() || p.empty.is_some() {
         format!("Nothing to consolidate under {under} RTM.")
     } else {
-        let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
+        let (txs, fee) = round_one(p);
         let how = if txs <= 1 {
             "in 1 transaction".to_owned()
         } else {
@@ -1223,7 +1238,7 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
         format!(
             "Combines {} (each under {under} RTM) into 1 output, {how}. Fee Estimate: {}.",
             count(p.coins, "input", "inputs"),
-            amount_string(p.total_fee_sats),
+            amount_string(fee),
         )
     };
     for (n, (one, many)) in [
@@ -1245,30 +1260,25 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
     s
 }
 
-/// The review sheet's rounds warning (039), for a plan of two or more
-/// rounds ("" otherwise): "This needs 2 rounds. Round 1 sends 5
-/// transactions now. Round 2 (1 transaction) is sent automatically after the
-/// next block, usually about 2 minutes. Keep Raptor Lite open until it
-/// finishes."
+/// P6-X44: what a run sends — round 1's transactions and fee (`p.coins`
+/// is already round 1's inputs). A later round is never signed or sent.
+fn round_one(p: &ConsolidationPlan) -> (u32, u64) {
+    p.rounds.first().map_or((0, 0), |r| (r.txs, r.fee_sats))
+}
+
+/// The review sheet's note for a plan of two or more rounds ("" otherwise;
+/// P6-X44): one run will not finish it. The run's end says the same in
+/// [`RUN_AGAIN_WARNING`].
+pub const ONE_RUN_NOTE: &str = "One run will not finish this: some of the new outputs will still be under the threshold. After this run, wait for 1 block to confirm, then run it again.";
+
+/// [`ONE_RUN_NOTE`] for a plan of two or more rounds, else "".
 #[must_use]
 pub fn rounds_warning(p: &ConsolidationPlan) -> String {
-    let n = p.rounds.len();
-    if n < 2 {
-        return String::new();
+    if p.rounds.len() < 2 {
+        String::new()
+    } else {
+        ONE_RUN_NOTE.to_owned()
     }
-    let mut s = format!(
-        "This needs {n} rounds. Round 1 sends {} now.",
-        count(p.rounds[0].txs, "transaction", "transactions")
-    );
-    for (i, r) in p.rounds.iter().enumerate().skip(1) {
-        s.push_str(&format!(
-            " Round {} ({}) is sent automatically after the next block, usually about 2 minutes.",
-            i + 1,
-            count(r.txs, "transaction", "transactions")
-        ));
-    }
-    s.push_str(" Keep Raptor Lite open until it finishes.");
-    s
 }
 
 /// The end of a run in plain words.
@@ -1387,8 +1397,8 @@ fn confirm_refusal_text(e: &CoreError) -> String {
     }
 }
 
-/// Write the `Tools` global from the VM (`now`: the countdown's clock).
-pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
+/// Write the `Tools` global from the VM.
+pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
     let g = app.global::<ToolsGlobal>();
     g.set_threshold_error(vm.threshold_error.as_str().into());
     let (what, short) = vm.destination_lines();
@@ -1420,13 +1430,14 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
 
     // The review sheet (from the plan the sheet opened on).
     g.set_review_open(vm.review_open);
-    let mut rounds_rows = Vec::new();
+    let rounds_rows: Vec<String> = Vec::new();
     if let Some(p) = vm.plan.as_ref().filter(|_| vm.review_open) {
-        let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
+        // P6-X44: the sheet describes this run (round 1 of the plan).
+        let (txs, fee) = round_one(p);
         g.set_review_coins(count(p.coins, "input", "inputs").into());
         g.set_review_total_in(amount_string(p.total_in_sats).into());
         g.set_review_txs(group_digits(u64::from(txs)).into());
-        g.set_review_fee(amount_string(p.total_fee_sats).into());
+        g.set_review_fee(amount_string(fee).into());
         g.set_review_address(vm.show_address(&p.destination).into());
         // The line under "To": the label, else the destination's kind
         // (P6-X35); an unlabelled own address has none (no empty line).
@@ -1438,25 +1449,10 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
         };
         g.set_review_label(label.into());
         g.set_review_rounds(rounds_warning(p).into());
-        if p.rounds.len() > 1 {
-            rounds_rows = p
-                .rounds
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    format!(
-                        "Round {}: {} · fee {}",
-                        i + 1,
-                        count(r.txs, "transaction", "transactions"),
-                        amount_string(r.fee_sats)
-                    )
-                })
-                .collect();
-        }
         g.set_review_total(
             format!(
                 "Total leaving your wallet: {} (fees only)",
-                amount_string(p.total_fee_sats)
+                amount_string(fee)
             )
             .into(),
         );
@@ -1480,7 +1476,7 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
 
     // The progress view.
     g.set_progress_shown(vm.progress_shown());
-    g.set_progress_title(vm.progress_title(now).into());
+    g.set_progress_title(vm.progress_title().into());
     let tx = vm.tx_rows();
     if tx != vm.pushed_tx {
         let model: Vec<ToolsTxRow> = tx
@@ -1505,6 +1501,10 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
     g.set_done_shown(ended);
     g.set_priority_shown(vm.priority_offered());
 
+    // P6-X44: the "run again" notice.
+    g.set_run_notice_shown(vm.run_notice);
+    g.set_run_notice_text(RUN_AGAIN_WARNING.into());
+
     // The close warning.
     g.set_close_warning_shown(vm.close_warning);
     g.set_close_warning_text(vm.close_warning_text().into());
@@ -1525,16 +1525,9 @@ impl AppVm {
         &self.tools
     }
 
-    fn tools_now(&self) -> i64 {
-        self.tools_door
-            .as_ref()
-            .map_or_else(unix_now, |d| d.now_unix())
-    }
-
     /// Push the card's state into the `Tools` global.
     pub(super) fn sync_tools(&mut self) {
-        let now = self.tools_now();
-        sync_to_global(&self.app, &mut self.tools, now);
+        sync_to_global(&self.app, &mut self.tools);
     }
 
     /// Entering the Tools page: plan at once (the card is ready) and load
@@ -1763,6 +1756,13 @@ impl AppVm {
         self.sync_tools();
     }
 
+    /// P6-X44: OK on the "run again" notice.
+    fn tools_run_notice_closed(&mut self) {
+        self.note_activity();
+        self.tools.run_notice_closed();
+        self.sync_tools();
+    }
+
     fn tools_close_kept(&mut self) {
         self.note_activity();
         self.tools.close_kept();
@@ -1846,6 +1846,12 @@ impl AppVm {
             self.sync_tools();
             return true;
         }
+        // P6-X44: the "run again" notice closes like its OK, on any route.
+        if self.tools.run_notice {
+            self.tools.run_notice_closed();
+            self.sync_tools();
+            return true;
+        }
         if self.router.current() != Screen::Tools {
             return false;
         }
@@ -1915,6 +1921,8 @@ pub fn wire_tools(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_done_pressed(move || with_vm(&v, AppVm::tools_done_pressed));
     let v = vm.clone();
     g.on_priority_pressed(move || with_vm(&v, AppVm::tools_priority_pressed));
+    let v = vm.clone();
+    g.on_run_notice_closed(move || with_vm(&v, AppVm::tools_run_notice_closed));
     let v = vm.clone();
     g.on_close_kept(move || with_vm(&v, AppVm::tools_close_kept));
     // "Close anyway": the flag first (the VM lock is released before the
@@ -2014,9 +2022,12 @@ mod tests {
         more.skipped_uneconomic = 1;
         more.skipped_unconfirmed = 3;
         more.left_for_next_run = 2;
+        // P6-X44: a two-round plan's line is about round 1 (5 transactions,
+        // 0.003 RTM), not the plan's 6 transactions and 0.0036 RTM. Red: the
+        // sums over every round.
         assert_eq!(
             summary_line(&more),
-            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 6 transactions. Fee Estimate: 0.0036 RTM. 1 input is worth less than the fee to move it, so it stays. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
+            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.003 RTM. 1 input is worth less than the fee to move it, so it stays. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
         );
         let mut one = plan(&[(1, 74_046)]);
         one.coins = 500;
@@ -2061,33 +2072,19 @@ mod tests {
         one.result_coins = 1;
         assert_eq!(
             summary_line(&one),
-            "Combines 2,431 inputs (each under 1,500.5 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.0036 RTM."
+            "Combines 2,431 inputs (each under 1,500.5 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM."
         );
     }
 
+    /// P6-X44: a plan of two or more rounds gets the one-run note on the
+    /// review sheet; a one-round plan none.
     #[test]
-    fn the_rounds_warning_is_finding_039s_text() {
+    fn the_review_note_says_one_run_will_not_finish_a_longer_plan() {
         assert_eq!(
             rounds_warning(&plan(&[(5, 1), (1, 1)])),
-            "This needs 2 rounds. Round 1 sends 5 transactions now. Round 2 (1 transaction) is sent automatically after the next block, usually about 2 minutes. Keep Raptor Lite open until it finishes."
+            "One run will not finish this: some of the new outputs will still be under the threshold. After this run, wait for 1 block to confirm, then run it again."
         );
         assert_eq!(rounds_warning(&plan(&[(5, 1)])), "");
-    }
-
-    #[test]
-    fn the_countdown_counts_down_then_counts_over() {
-        assert_eq!(
-            wait_text(1, 2, 2, 1_107, 1_000),
-            "Round 1 of 2 sent. Round 2 starts after the next block: about 1:47"
-        );
-        assert_eq!(
-            wait_text(1, 2, 2, 1_000, 1_035),
-            "Waiting for the next block… 0:35 over"
-        );
-        assert_eq!(
-            wait_text(1, 2, 2, 1_000, 1_000),
-            "Waiting for the next block… 0:00 over"
-        );
     }
 
     #[test]
