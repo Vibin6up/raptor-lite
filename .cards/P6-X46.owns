@@ -1,0 +1,5 @@
+# P6-X46 (Activity keeps paging: the list asks for more whenever it rests near its end)
+.cards/P6-X46.owns
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_activity.rs
