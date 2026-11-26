@@ -1,0 +1,10 @@
+# P6-X14d — a6-packaging fix-check fixes (Fable F1-F5, GPT F1-F9; judged in handoffs/reviews/delta-v1/findings/P6-X14d-JUDGED.md).
+# verify-release.sh pins the whole release key (not its id), verifies release signatures with minisign -P,
+# refuses a key file inside <dir>, and keeps exit 3 / --allow-unsigned; dist re-checks the tree (and the
+# release tag) before the checksum file, a Windows release needs its smoke, conflicting version tags fail,
+# the deb smoke reads member paths; a source-pin test wires the gates. docs/RELEASE.md follows.
+tools/verify-release.sh
+xtask/tests/verify_release.rs
+xtask/src/dist.rs
+docs/RELEASE.md
+.cards/P6-X14d.*

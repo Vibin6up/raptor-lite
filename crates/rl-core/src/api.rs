@@ -764,7 +764,9 @@ pub struct ScriptView {
     pub value_sats: Option<u64>,
     /// Whether the payee/script belongs to this wallet.
     pub is_ours: bool,
-    /// Asset transfer data (outputs that carry it; spec 06).
+    /// Asset transfer data (spec 06): an output that carries it, and (P6-X23)
+    /// an input spending one of this wallet's asset coins (read from that
+    /// coin's script). A foreign input's is unknown (`None`).
     pub asset: Option<AssetTransfer>,
 }
 
@@ -1545,6 +1547,27 @@ impl Core {
             Ok(rows) => rows,
             Err(CoreError::NoWallet) => Vec::new(),
             Err(e) => panic!("history failed (ledger data): {e}"),
+        }
+    }
+
+    /// P6-X23 (contract addition): every wallet transaction with a time in
+    /// `from..=to` (Unix seconds, inclusive; `None` = open), newest first,
+    /// whatever it moved — [`Self::history`]'s base RTM view and every
+    /// asset's view in one read. The CSV export reads this: an asset
+    /// transaction that moved no RTM is in no base row, and the wallet may
+    /// no longer hold that asset. No wallet reads as empty; corrupt ledger
+    /// data is a typed error.
+    ///
+    /// # Errors
+    /// The ledger's typed error (never secret material).
+    pub async fn history_all(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+    ) -> Result<Vec<TxSummary>, CoreError> {
+        match crate::core::with_runtime(|rt| crate::queries::history_every_view(rt, from, to)) {
+            Err(CoreError::NoWallet) => Ok(Vec::new()),
+            other => other,
         }
     }
 
