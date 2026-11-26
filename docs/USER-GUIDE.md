@@ -128,7 +128,8 @@ The wallet stores everything under one data directory:
 Both the GUI and `rl-cli` use the same directory, so a wallet you create in one is visible in
 the other. To use a different one, set the environment variable `RL_DATA_DIR` to its path before
 you start either program, on Windows too (PowerShell: `$env:RL_DATA_DIR = 'D:\folder'`, then
-start the app from that window). `rl-cli` also takes `--data-dir <PATH>`, which wins over the
+start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`). The variable lasts only for
+that window: started from the Start menu, the app uses the default folder again. `rl-cli` also takes `--data-dir <PATH>`, which wins over the
 variable; the app has no such option.
 
 ---
@@ -604,8 +605,9 @@ the dialog writes nothing. The file holds your transaction history in plain text
 private. The button is off while the wallet is locked, and a lock closes the sheet.
 
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
-date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open,
-Tab stays inside it; closing it puts the focus back on **Export transactions…**. A screen reader
+date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open, the
+page under it is out of the Tab order (Tab still reaches the top bar and the side menu); closing
+it puts the focus back on **Export transactions…**. A screen reader
 reads the From and To days as buttons ("From: …", "To: …") and can press them.
 
 ### Input consolidation
@@ -803,7 +805,8 @@ instead of "That code is not right. Try again."
 and the setup key: "Open your authenticator app and scan this, or type the key." Then type
 the code your app shows in **Code from your app** (the keyboard focus starts there), your
 **Wallet password**, and press
-**Turn on**. **Cancel** leaves without turning anything on.
+**Turn on**. **Cancel** leaves without turning anything on. While **Turn on** is working, **Cancel** is off; if you
+leave the page then, two-step unlock may still turn on, and a message says so.
 
 - A wallet made from recovery words: the page reminds you that *your recovery words still open
   this wallet without a code.* Keep them safe.
