@@ -49,17 +49,18 @@ use crate::support::input::{click, press_key, type_into};
 
 const COIN: u64 = 100_000_000;
 const SENTENCE: &str =
-    "Combines many small coins into a few large ones, so large payments fit in one transaction.";
-const PRIVACY: &str = "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
-/// The summary in Michael's words (P6-X35, 11-26), from the fake plan's
-/// numbers (039's example): several transactions say about how many inputs
-/// each one takes (round 1's inputs over its transactions: 2,431 / 5).
-const SUMMARY_200: &str = "Combines about 486 inputs into 1 output per transaction, in 5 transactions spread over 1 block. Fee: 0.0036 RTM. 12 inputs are too small to move.";
-const SUMMARY_50: &str = "Combines about 271 inputs into 1 output per transaction, in 3 transactions spread over 1 block. Fee: 0.0021 RTM. 4 inputs are too small to move.";
+    "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
+const PRIVACY: &str = "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
+/// The summary (P6-X35, 11-26), from the fake plan's numbers (039's
+/// example), in Michael's words: one sentence shape for every plan — the
+/// inputs, the threshold the plan was built with (it follows the field),
+/// and the transactions; no block count (C1: a round is not a block).
+const SUMMARY_200: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
+const SUMMARY_50: &str = "Combines 812 inputs (each under 50 RTM) into 1 output, repeatedly in 3 transactions. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
 /// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
-const SUMMARY_1500: &str = "Combines 500 inputs (456,400.00623425 RTM) into 1 output, in 1 transaction. Fee: 0.00074046 RTM.";
-/// P6-X35: the two-round plan (round 2 waits for the next block).
-const SUMMARY_ROUNDS: &str = "Combines about 486 inputs into 1 output per transaction, in 6 transactions spread over 2 blocks. Fee: 0.0036 RTM. 12 inputs are too small to move.";
+const SUMMARY_1500: &str = "Combines 500 inputs (each under 1,500 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM.";
+/// P6-X35: the two-round plan (six transactions in all).
+const SUMMARY_ROUNDS: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 6 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
@@ -480,11 +481,15 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     assert!(says(&app, SENTENCE), "039's sentence");
     let field = get(
         &app,
-        "Combine coins smaller than",
+        "Combine inputs smaller than",
         AccessibleRole::TextInput,
     );
     assert_eq!(field.accessible_value().unwrap_or_default(), "200");
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(
         dest.accessible_value().unwrap_or_default(),
         format!("Your first address · {}", short(FIRST)),
@@ -579,7 +584,7 @@ fn the_summary_follows_the_threshold_and_comes_from_core() {
 
     let field = get(
         &app,
-        "Combine coins smaller than",
+        "Combine inputs smaller than",
         AccessibleRole::TextInput,
     );
     type_into(app.as_ref(), &field, "50");
@@ -614,7 +619,11 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     open_tools(&app);
     click(
         app.as_ref(),
-        &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+        &get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        ),
     );
     tick(1);
     let savings = format!("Savings · {}", short(SAVINGS));
@@ -637,14 +646,22 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
 
     click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
     tick(5);
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(dest.accessible_value().unwrap_or_default(), savings);
     assert_eq!(fake.plans().last().unwrap().1, Some(addr(SAVINGS)));
 
     press(&app, "Unused address");
     tick(5);
     let want = format!("Unused address · {}", short(UNUSED));
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(dest.accessible_value().unwrap_or_default(), want);
     let plans = fake.plans().len();
     assert_eq!(fake.plans().last().unwrap().1, Some(addr(UNUSED)));
@@ -652,7 +669,11 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     press(&app, "Unused address");
     tick(5);
     assert_eq!(fake.unused_calls.load(Ordering::SeqCst), 2);
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(
         dest.accessible_value().unwrap_or_default(),
         want,
@@ -667,11 +688,12 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
 
 /// P6-X35 (Michael, 11-26: "500 coins -> 456k doesn't make sense, maybe 500
 /// inputs -> X coins"): the summary is one plain statement of what the plan
-/// does, in his words, every number from Core's plan — one transaction (his
-/// live plan: the exact input count and total), several transactions over
-/// two blocks ("about" the inputs each one takes: the batches differ by
-/// one), and inputs too small to move. Red on base: "2,431 coins · 1,234.5
-/// RTM → 5 transactions · about 5 coins · …".
+/// does, every number from Core's plan — one transaction (his live plan:
+/// the exact input count, under his threshold), several transactions
+/// ("repeatedly in 6 transactions", with no block count: C1), and inputs
+/// worth less than their fee. Red on base: "2,431 coins · 1,234.5 RTM → 5 transactions
+/// · about 5 coins · …"; red on the first round of this card: "about 486
+/// inputs … spread over 1 block" (the round count named as blocks).
 #[test]
 fn the_summary_says_what_the_plan_does_in_plain_words() {
     let (app, _vm, fake) = setup();
@@ -679,13 +701,13 @@ fn the_summary_says_what_the_plan_does_in_plain_words() {
     let summary = || app.global::<Tools>().get_summary().to_string();
     assert!(
         says(&app, SUMMARY_200),
-        "too small to move: {:?}",
+        "worth less than the fee: {:?}",
         summary()
     );
 
     let field = get(
         &app,
-        "Combine coins smaller than",
+        "Combine inputs smaller than",
         AccessibleRole::TextInput,
     );
     type_into(app.as_ref(), &field, "1500");
@@ -697,6 +719,116 @@ fn the_summary_says_what_the_plan_does_in_plain_words() {
     type_into(app.as_ref(), &field, "200");
     tick(6);
     assert!(says(&app, SUMMARY_ROUNDS), "two rounds: {:?}", summary());
+}
+
+/// P6-X35 (review): a plan that lands for another destination does not
+/// change what "Your first address" is. Pick Savings (its plan lands), then
+/// row 0 again: the row and the box still name the address Core's first
+/// plan paid. Red: with the `Destination::First` guard off `apply_plan`,
+/// row 0 reads "Your first address · RASnNh…ZLSMW9".
+#[test]
+fn another_destinations_plan_does_not_rename_the_first_address() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let first = format!("Your first address · {}", short(FIRST));
+    let savings = format!("Savings · {}", short(SAVINGS));
+    let dest = || {
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+    };
+    let value = || dest().accessible_value().unwrap_or_default().to_string();
+    click(app.as_ref(), &dest());
+    tick(1);
+    click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
+    tick(6);
+    assert_eq!(value(), savings);
+    assert_eq!(fake.plans().last().unwrap().1, Some(addr(SAVINGS)));
+    assert!(says(&app, SUMMARY_200), "the Savings plan landed");
+
+    click(app.as_ref(), &dest());
+    tick(1);
+    assert!(
+        shown(&app, &first, AccessibleRole::ListItem).is_some(),
+        "row 0 still names RM8DtK…Qg5UFh"
+    );
+    click(app.as_ref(), &get(&app, &first, AccessibleRole::ListItem));
+    tick(1);
+    assert_eq!(value(), first, "before the new plan lands");
+    tick(6);
+    assert_eq!(value(), first);
+    assert_eq!(fake.plans().last().unwrap().1, None);
+}
+
+/// P6-X35 (review): "Unused address" in the box is two lines, the kind over
+/// the short address, and the review sheet's "To" names it the same way
+/// over the full address. Red: without the `Destination::Unused` arm of the
+/// review label the sheet has no "Unused address" line.
+#[test]
+fn the_unused_address_box_and_review_name_it() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Unused address");
+    tick(6);
+    let g = app.global::<Tools>();
+    assert_eq!(g.get_destination_title(), "Unused address");
+    assert_eq!(g.get_destination_short().as_str(), short(UNUSED));
+    assert_eq!(short(UNUSED), "R9vME8…HW4Ubu");
+
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(says(&app, "Review input consolidation"));
+    assert!(
+        shown(&app, "Unused address", AccessibleRole::Text).is_some(),
+        "the line under \"To\""
+    );
+    assert!(shown(&app, UNUSED, AccessibleRole::Text).is_some());
+}
+
+/// P6-X35 (review): an own address with no label shows itself — the box is
+/// the short address alone (no second line), and the review sheet's "To"
+/// has the full address with no label or kind line over it. Red: a kind
+/// line for every destination ("Your first address" as the fallback of the
+/// review label) names a used address the wallet's first.
+#[test]
+fn an_unlabelled_own_destination_shows_the_address_alone() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let dest = || {
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+    };
+    click(app.as_ref(), &dest());
+    tick(1);
+    click(
+        app.as_ref(),
+        &get(&app, &short(USED), AccessibleRole::ListItem),
+    );
+    tick(6);
+    assert_eq!(fake.plans().last().unwrap().1, Some(addr(USED)));
+    let g = app.global::<Tools>();
+    assert_eq!(g.get_destination_title().as_str(), short(USED));
+    assert_eq!(g.get_destination_short(), "", "no second line");
+    assert_eq!(
+        dest().accessible_value().unwrap_or_default().as_str(),
+        short(USED)
+    );
+
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(shown(&app, USED, AccessibleRole::Text).is_some());
+    assert_eq!(g.get_review_label(), "", "no label line");
+    for kind in ["Your first address", "Unused address"] {
+        assert!(
+            shown(&app, kind, AccessibleRole::Text).is_none(),
+            "no {kind:?} line"
+        );
+    }
 }
 
 /// P6-X35 (Michael: "it was unclear what address it was going to output to
@@ -712,16 +844,24 @@ fn the_destination_box_shows_which_address_it_is() {
     assert_eq!(short(FIRST), "RM8DtK…Qg5UFh");
     let first = format!("Your first address · {}", short(FIRST));
     let value = || {
-        get(&app, "Send the combined coins to", AccessibleRole::Combobox)
-            .accessible_value()
-            .unwrap_or_default()
-            .to_string()
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+        .accessible_value()
+        .unwrap_or_default()
+        .to_string()
     };
     assert_eq!(value(), first);
 
     click(
         app.as_ref(),
-        &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+        &get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        ),
     );
     tick(1);
     assert!(
@@ -815,7 +955,11 @@ fn a_changed_wallet_file_on_the_destination_list_toasts_and_stays() {
     let toggle = || {
         click(
             app.as_ref(),
-            &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+            &get(
+                &app,
+                "Send the combined inputs to",
+                AccessibleRole::Combobox,
+            ),
         );
         tick(1);
     };
@@ -862,7 +1006,7 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
     tick(1);
     assert!(says(&app, "Review input consolidation"));
     for line in [
-        "Coins 2,431 coins",
+        "Inputs 2,431 inputs",
         "Total in 1,234.5 RTM",
         "Transactions 6",
         "Round 1: 5 transactions · fee 0.003 RTM",
@@ -969,7 +1113,7 @@ fn a_confirm_refusal_is_said_plainly_and_replans() {
     );
     assert!(says(
         &app,
-        "The coins changed since this plan was made. Nothing was sent. Review it again"
+        "The inputs changed since this plan was made. Nothing was sent. Review it again"
     ));
     tick(3);
     assert_eq!(fake.plans().len(), 2, "a fresh plan");
@@ -1009,7 +1153,7 @@ fn progress_shows_each_txid_and_stop_stops() {
     tick(3);
     assert!(says(
         &app,
-        "Stopped: 1 of 3 transactions went out. The rest were not sent; their coins are unchanged"
+        "Stopped: 1 of 3 transactions went out. The rest were not sent; their inputs are unchanged"
     ));
     let planned = fake.plans().len();
     press(&app, "Done");
@@ -1053,11 +1197,11 @@ fn the_end_texts_say_how_many_went_out() {
                 Some(ConsolidationEnd::Failed),
                 None,
             ),
-            "The run stopped: 2 of 5 transactions went out. The rest were not sent; their coins are unchanged",
+            "The run stopped: 2 of 5 transactions went out. The rest were not sent; their inputs are unchanged",
         ),
         (
             partial,
-            "4 of 5 combined; 1 transaction was not accepted: its 600 coins are unchanged",
+            "4 of 5 combined; 1 transaction was not accepted: its 600 inputs are unchanged",
         ),
         (
             status(

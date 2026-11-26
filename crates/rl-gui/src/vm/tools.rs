@@ -60,7 +60,7 @@ use super::{AppVm, VmResult, flatten_result, with_vm};
 use crate::core_handle::CoreHandle;
 use crate::{App, SendForm, Tools as ToolsGlobal, ToolsTxRow};
 
-/// The threshold box's default (039: "Combine coins smaller than 200 RTM").
+/// The threshold box's default (039: "Combine inputs smaller than 200 RTM").
 pub const DEFAULT_THRESHOLD: &str = "200";
 /// Auto-lock ticks (200 ms each) between the last input and the plan.
 pub const PLAN_DEBOUNCE_TICKS: u32 = 2;
@@ -253,7 +253,7 @@ pub enum ToolsResult {
     Unused(Result<Address, CoreError>),
 }
 
-/// Where the combined coins go (039 "The destination").
+/// Where the combined inputs go (039 "The destination").
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Destination {
     /// Core's default: the wallet's first receiving address.
@@ -1154,7 +1154,7 @@ fn short_address(s: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// "1 coin" / "2,431 coins".
+/// "1 input" / "2,431 inputs".
 fn count(n: u32, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -1186,56 +1186,60 @@ pub fn wait_text(round: u32, rounds: u32, next: u32, eta: i64, now: i64) -> Stri
     }
 }
 
+/// The summary's note for inputs that cost at least their own value to
+/// spend (Michael, 11-26; he may still change it): one input, several.
+const UNECONOMIC_NOTE: (&str, &str) = (
+    "is worth less than the fee to move it, so it stays",
+    "are worth less than the fee to move them, so they stay",
+);
+
 /// The summary line from Core's plan, in Michael's words (P6-X35, 11-26).
-/// One transaction: "Combines 500 inputs (456,400.00623425 RTM) into 1
-/// output, in 1 transaction. Fee: 0.00074046 RTM."; several: "Combines
-/// about 486 inputs into 1 output per transaction, in 6 transactions spread
-/// over 2 blocks. Fee: 0.0036 RTM." — "about" because round 1's
-/// transactions differ by up to one input (Core deals the coins evenly).
-/// Then the inputs left out: "12 inputs are too small to move.". An empty
-/// plan says "Nothing to consolidate under 200 RTM.".
+/// One transaction: "Combines 500 inputs (each under 200 RTM) into 1
+/// output, in 1 transaction. Fee Estimate: 0.00074046 RTM."; several:
+/// "Combines 1,500 inputs (each under 200 RTM) into 1 output, repeatedly in
+/// 3 transactions. Fee Estimate: 0.00214046 RTM." — every input of the
+/// plan, the threshold the plan was built with (so the sentence and the
+/// plan never disagree) and every round's transactions. "into 1 output" is
+/// fixed: each transaction makes one. No block count is stated (C1: a round
+/// is not a block). Then the inputs left out: "12 inputs are worth less
+/// than the fee to move them, so they stay.". An empty plan says "Nothing
+/// to consolidate under 200 RTM." and the same notes (all inputs
+/// unconfirmed: waiting for a block helps).
 #[must_use]
 pub fn summary_line(p: &ConsolidationPlan) -> String {
-    if p.id.is_none() || p.empty.is_some() {
-        return format!(
-            "Nothing to consolidate under {} RTM.",
-            rtm_display(p.threshold_sats)
-        );
-    }
-    let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
-    let fee = amount_string(p.total_fee_sats);
-    let mut s = if txs <= 1 {
-        format!(
-            "Combines {} ({}) into {}, in 1 transaction. Fee: {fee}.",
-            count(p.coins, "input", "inputs"),
-            amount_string(p.total_in_sats),
-            count(p.result_coins, "output", "outputs"),
-        )
+    let under = rtm_display(p.threshold_sats);
+    let mut s = if p.id.is_none() || p.empty.is_some() {
+        format!("Nothing to consolidate under {under} RTM.")
     } else {
-        // Round 1's inputs over its transactions, to the nearest one.
-        let (inputs, round1) = p
-            .rounds
-            .first()
-            .map_or((u64::from(p.coins), u64::from(txs)), |r| {
-                (u64::from(r.inputs), u64::from(r.txs.max(1)))
-            });
-        let per_tx = u32::try_from((inputs + round1 / 2) / round1).unwrap_or(u32::MAX);
-        let blocks = u32::try_from(p.rounds.len()).unwrap_or(u32::MAX);
+        let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
+        let how = if txs <= 1 {
+            "in 1 transaction".to_owned()
+        } else {
+            format!(
+                "repeatedly in {} transactions",
+                group_digits(u64::from(txs))
+            )
+        };
         format!(
-            "Combines about {} into 1 output per transaction, in {} spread over {}. Fee: {fee}.",
-            count(per_tx, "input", "inputs"),
-            count(txs, "transaction", "transactions"),
-            count(blocks, "block", "blocks"),
+            "Combines {} (each under {under} RTM) into 1 output, {how}. Fee Estimate: {}.",
+            count(p.coins, "input", "inputs"),
+            amount_string(p.total_fee_sats),
         )
     };
-    for (n, what) in [
-        (p.skipped_uneconomic, "too small to move"),
-        (p.skipped_unconfirmed, "not confirmed yet"),
-        (p.left_for_next_run, "left for the next run"),
+    for (n, (one, many)) in [
+        (p.skipped_uneconomic, UNECONOMIC_NOTE),
+        (
+            p.skipped_unconfirmed,
+            ("is not confirmed yet", "are not confirmed yet"),
+        ),
+        (
+            p.left_for_next_run,
+            ("is left for the next run", "are left for the next run"),
+        ),
     ] {
         if n > 0 {
-            let verb = if n == 1 { "is" } else { "are" };
-            s.push_str(&format!(" {} {verb} {what}.", count(n, "input", "inputs")));
+            let what = if n == 1 { one } else { many };
+            s.push_str(&format!(" {} {what}.", count(n, "input", "inputs")));
         }
     }
     s
@@ -1272,10 +1276,10 @@ fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) 
     match end {
         ConsolidationEnd::Completed => after_text(sent),
         // 039: "4 of 5 combined; 1 transaction was not accepted: its 600
-        // coins are unchanged".
+        // inputs are unchanged".
         ConsolidationEnd::Partial => {
             let k = total.saturating_sub(sent);
-            let coins = count(coins_unchanged, "coin", "coins");
+            let coins = count(coins_unchanged, "input", "inputs");
             if k == 1 {
                 let verb = if coins_unchanged == 1 { "is" } else { "are" };
                 format!(
@@ -1289,10 +1293,10 @@ fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) 
             }
         }
         ConsolidationEnd::Stopped => format!(
-            "Stopped: {sent} of {total} transactions went out. The rest were not sent; their coins are unchanged"
+            "Stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
         ),
         ConsolidationEnd::Failed => format!(
-            "The run stopped: {sent} of {total} transactions went out. The rest were not sent; their coins are unchanged"
+            "The run stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
         ),
     }
 }
@@ -1354,7 +1358,7 @@ fn plan_error_text(e: &CoreError) -> String {
             "An input consolidation is already running".to_owned()
         }
         CoreError::WalletLocked => {
-            "Combining coins needs this wallet's keys. A watch-only wallet can't combine coins"
+            "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
                 .to_owned()
         }
         CoreError::FeeTooLow => {
@@ -1369,7 +1373,7 @@ fn plan_error_text(e: &CoreError) -> String {
 fn confirm_refusal_text(e: &CoreError) -> String {
     match e {
         CoreError::Other(m) if m.starts_with("The coins changed since this plan was made") => {
-            "The coins changed since this plan was made. Nothing was sent. Review it again"
+            "The inputs changed since this plan was made. Nothing was sent. Review it again"
                 .to_owned()
         }
         CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
@@ -1419,7 +1423,7 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
     let mut rounds_rows = Vec::new();
     if let Some(p) = vm.plan.as_ref().filter(|_| vm.review_open) {
         let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
-        g.set_review_coins(count(p.coins, "coin", "coins").into());
+        g.set_review_coins(count(p.coins, "input", "inputs").into());
         g.set_review_total_in(amount_string(p.total_in_sats).into());
         g.set_review_txs(group_digits(u64::from(txs)).into());
         g.set_review_fee(amount_string(p.total_fee_sats).into());
@@ -2003,15 +2007,16 @@ mod tests {
     fn the_summary_line_is_finding_039s_example() {
         assert_eq!(
             summary_line(&plan(&[(5, 360_000)])),
-            "Combines about 486 inputs into 1 output per transaction, in 5 transactions spread over 1 block. Fee: 0.0036 RTM. 12 inputs are too small to move."
+            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay."
         );
         let mut more = plan(&[(5, 300_000), (1, 60_000)]);
+        more.result_coins = 1;
         more.skipped_uneconomic = 1;
         more.skipped_unconfirmed = 3;
         more.left_for_next_run = 2;
         assert_eq!(
             summary_line(&more),
-            "Combines about 486 inputs into 1 output per transaction, in 6 transactions spread over 2 blocks. Fee: 0.0036 RTM. 1 input is too small to move. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
+            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 6 transactions. Fee Estimate: 0.0036 RTM. 1 input is worth less than the fee to move it, so it stays. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
         );
         let mut one = plan(&[(1, 74_046)]);
         one.coins = 500;
@@ -2022,18 +2027,41 @@ mod tests {
         one.skipped_uneconomic = 0;
         assert_eq!(
             summary_line(&one),
-            "Combines 500 inputs (456,400.00623425 RTM) into 1 output, in 1 transaction. Fee: 0.00074046 RTM."
+            "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM."
         );
         assert_eq!(
             short_address("REJf93ABCDEFGHJKLMNPQRSTUVW3anB3e"),
             "REJf93…3anB3e"
         );
+    }
+
+    /// P6-X35 C4: an empty plan says what was left out too (all inputs
+    /// unconfirmed: waiting for a block helps). Red: the early return
+    /// before the skip notes gave "Nothing to consolidate under 200 RTM."
+    /// alone.
+    #[test]
+    fn an_empty_plan_says_what_was_left_out() {
         let mut empty = plan(&[]);
         empty.id = None;
-        empty.empty = Some(rl_core::api::ConsolidationEmpty::OneCoin);
+        empty.empty = Some(rl_core::api::ConsolidationEmpty::NoCoins);
+        empty.skipped_uneconomic = 0;
         assert_eq!(
             summary_line(&empty),
             "Nothing to consolidate under 200 RTM."
+        );
+        empty.skipped_unconfirmed = 7;
+        assert_eq!(
+            summary_line(&empty),
+            "Nothing to consolidate under 200 RTM. 7 inputs are not confirmed yet."
+        );
+        // The threshold is the plan's own, shown as amounts are.
+        let mut one = plan(&[(1, 74_046)]);
+        one.threshold_sats = 150_050_000_000;
+        one.skipped_uneconomic = 0;
+        one.result_coins = 1;
+        assert_eq!(
+            summary_line(&one),
+            "Combines 2,431 inputs (each under 1,500.5 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.0036 RTM."
         );
     }
 
@@ -2075,7 +2103,7 @@ mod tests {
     fn the_end_texts_say_how_many_went_out() {
         assert_eq!(
             end_text(ConsolidationEnd::Partial, 4, 5, 600),
-            "4 of 5 combined; 1 transaction was not accepted: its 600 coins are unchanged"
+            "4 of 5 combined; 1 transaction was not accepted: its 600 inputs are unchanged"
         );
         assert_eq!(
             end_text(ConsolidationEnd::Completed, 5, 5, 0),

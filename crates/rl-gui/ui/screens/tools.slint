@@ -1,7 +1,7 @@
 // Tools screen (P6-V26 — consolidation spec §4 V26 row, finding 039 "The page"
 // and "The destination"): the rail's seventh row, above Settings. One card for
 // now, Input consolidation:
-//   - the form: the threshold ("Combine coins smaller than", 200 RTM), the
+//   - the form: the threshold ("Combine inputs smaller than", 200 RTM), the
 //     destination dropdown (own used or labelled receiving addresses, plus
 //     "Unused address"), the Send form's fee control, the live summary line
 //     (from Core's plan — the GUI does no coin or fee math) and the primary
@@ -242,7 +242,7 @@ export component ToolsScreen inherits Rectangle {
                             accessible-label: self.text;
                         }
                         Text {
-                            text: "Combines many small coins into a few large ones, so large payments fit in one transaction.";
+                            text: "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
                             wrap: word-wrap;
                             color: Theme.muted;
                             font-size: Theme.t-body;
@@ -262,7 +262,7 @@ export component ToolsScreen inherits Rectangle {
                                 spacing: Theme.s2;
                                 threshold-field := KitField {
                                     horizontal-stretch: 1;
-                                    label: "Combine coins smaller than";
+                                    label: "Combine inputs smaller than";
                                     value <=> Tools.threshold;
                                     error: Tools.threshold-error;
                                     edited(t) => {
@@ -288,7 +288,7 @@ export component ToolsScreen inherits Rectangle {
                             // the address is over the short address, so
                             // neither is cut off in a small window.
                             Text {
-                                text: "Send the combined coins to";
+                                text: "Send the combined inputs to";
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
@@ -300,7 +300,7 @@ export component ToolsScreen inherits Rectangle {
                                 border-width: 1px;
                                 border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
                                 accessible-role: AccessibleRole.combobox;
-                                accessible-label: "Send the combined coins to";
+                                accessible-label: "Send the combined inputs to";
                                 accessible-value: Tools.destination-text;
                                 accessible-expandable: true;
                                 accessible-expanded: Tools.destination-open;
@@ -595,7 +595,7 @@ export component ToolsScreen inherits Rectangle {
                         accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
                     }
-                    ToolsReviewRow { name: "Coins"; value: Tools.review-coins; }
+                    ToolsReviewRow { name: "Inputs"; value: Tools.review-coins; }
                     ToolsReviewRow { name: "Total in"; value: Tools.review-total-in; }
                     ToolsReviewRow { name: "Transactions"; value: Tools.review-txs; }
                     for r in Tools.review-round-rows: Text {
@@ -655,7 +655,7 @@ export component ToolsScreen inherits Rectangle {
                     }
 
                     Text {
-                        text: "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
+                        text: "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
                         wrap: word-wrap;
                         color: Theme.muted;
                         font-size: Theme.t-caption;
