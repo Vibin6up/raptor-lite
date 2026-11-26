@@ -1490,9 +1490,17 @@ fn the_run_again_notice_waits_for_the_unlock() {
             }
             press_key(app.as_ref(), Key::Tab);
         }
-        assert!(app.get_lock_field_focused(), "the password field has the focus");
+        assert!(
+            app.get_lock_field_focused(),
+            "the password field has the focus"
+        );
         // The run ends behind the lock screen.
-        fake.set_status(status(1, &[(1, S::Sent); 5], Some(ConsolidationEnd::Completed), None));
+        fake.set_status(status(
+            1,
+            &[(1, S::Sent); 5],
+            Some(ConsolidationEnd::Completed),
+            None,
+        ));
         tick(12);
         assert!(
             app.global::<Tools>().get_done_shown(),
@@ -1529,7 +1537,12 @@ fn a_lock_during_the_confirm_keeps_the_run_again_notice() {
     let (app, vm, fake) = setup();
     use ConsolidationTxState as S;
     fake.two_rounds.store(true, Ordering::SeqCst);
-    fake.set_status(status(1, &[(1, S::Sent); 5], Some(ConsolidationEnd::Completed), None));
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
     open_tools(&app);
     press(&app, "Input Consolidation");
     tick(1);

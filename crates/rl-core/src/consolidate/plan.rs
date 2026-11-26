@@ -155,8 +155,8 @@ fn unlisted_pending(
             vout: v.vout,
         })
         .collect();
-    let rows = Ledger::utxos_on(db.conn())
-        .map_err(|e| CoreError::Other(format!("ledger utxos: {e}")))?;
+    let rows =
+        Ledger::utxos_on(db.conn()).map_err(|e| CoreError::Other(format!("ledger utxos: {e}")))?;
     let n = rows
         .iter()
         .filter(|v| {
