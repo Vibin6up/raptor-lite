@@ -62,6 +62,10 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   changed without being committed; every artifact carries a `LICENSES/` folder (the `.deb` under
   `/usr/share/doc/raptor-lite/`).
 - Check the result with `tools/verify-release.sh <dir>` (User Guide, *Verify your download*).
+  `<dir>` is the folder of signed files: the folder the off-box steps copied the artifacts and
+  the checksum file into and signed them in, or a download folder. Never the build dir's `dist/`
+  (or `dist/test/`) itself: it also holds cargo's build output (`rl-gui`, `rl-cli`, `*.d`) and
+  dist's own files (`installer-files.nsh`), which fail as unlisted.
   The script pins the whole release public key (`RELEASE_KEY`, the key line of
   `packaging/minisign.pub`; a test checks they match), not only its id, and verifies release
   signatures against that pinned line. It refuses a key file inside `<dir>`. A new release key
@@ -87,4 +91,4 @@ card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `
 - [ ] The tree is clean and HEAD carries the tag; then
   `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux` (the GUI smoke needs the
   display) and `cargo xtask dist windows`, signing on the key's box, and
-  `tools/verify-release.sh <dir>` passes on the signed result.
+  `tools/verify-release.sh <dir>` passes on the folder of signed files (not on `dist/`).

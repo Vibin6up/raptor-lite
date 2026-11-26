@@ -1,0 +1,7 @@
+# P6-X14e-R (Opus review of P6-X14e: verify-release.sh runs on the copied, signed folder, never on dist/)
+.cards/P6-X14e-R.*
+.cards/P6-X14e-R.owns
+.cards/P6-X14e.*
+xtask/src/dist.rs
+docs/RELEASE.md
+tools/verify-release.sh
