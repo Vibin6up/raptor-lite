@@ -2129,6 +2129,65 @@ fn x26_an_undo_while_the_runtime_is_checked_out_leaves_the_registry() {
     guard.stop();
 }
 
+/// P6-X26-R: a send recorded db-only (the runtime checked out) whose broadcast
+/// fails after a peer relayed it keeps its row and the hold on its inputs
+/// (the ledger's rule). It was in no registry until a restart's reload: no
+/// rebroadcast and no 48 h drop meanwhile. The put-back's settle now brings
+/// the kept row into the stored runtime's registry. Red without the reload in
+/// `undo_own`: the stored runtime does not track the tx.
+#[test]
+fn x26_a_relayed_send_recorded_while_out_joins_the_registry_at_the_put_back() {
+    let gated = GatedBroadcaster::default();
+    let (guard, side, path) = x26_core("x26-relayed-out", Arc::new(gated.clone()));
+    let tx = own_tx(66);
+    let txid = tx.txid();
+
+    // A pump round takes the runtime out and parks in the side.
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    // The send is recorded on the db only, then parks in its broadcast.
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+
+    // A peer relays the tx back (what `on_seen` writes for a wallet tx; this
+    // fake tx pays no wallet address, so the count is set directly), then the
+    // broadcast reports a failure.
+    let relayed = rusqlite::Connection::open(&path)
+        .expect("a second connection")
+        .execute(
+            "UPDATE transactions SET relay_peer_count = 1 WHERE txid = ?1",
+            [txid.as_bytes().to_vec()],
+        )
+        .expect("the relay count is written");
+    assert_eq!(relayed, 1, "the recorded row");
+    gated.open.store(true, Ordering::SeqCst);
+    assert!(
+        send.join().expect("the send joins").is_err(),
+        "the send failed"
+    );
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "a row a peer relayed stays"
+    );
+
+    // The round puts the runtime back: the kept row joins its registry.
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "the kept send is in the registry (rebroadcast, 48 h rule)"
+    );
+    guard.stop();
+}
+
 /// P6-X26 (a4G F3 = a1G F3): the steady rebroadcast must not send a tx whose
 /// first broadcast is still in flight, so that attempt alone decides whether
 /// the record stands (a rebroadcast that reached a peer while the first
