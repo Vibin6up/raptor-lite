@@ -3185,8 +3185,10 @@ impl AppVm {
         h.call(
             move |core, rt| rt.block_on(core.tx_detail(txid)),
             move |res| {
+                // P6-X24: a ledger error (now typed, was a lane panic)
+                // reads as any other failed fetch here: "not found".
                 let _ = tx.send(VmResult::TxDetail {
-                    detail: res.ok().flatten(),
+                    detail: res.and_then(|r| r).ok().flatten(),
                 });
             },
         );

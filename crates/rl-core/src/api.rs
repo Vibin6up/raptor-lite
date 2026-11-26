@@ -1575,12 +1575,16 @@ impl Core {
     ///
     /// Row 531 (P3-B4-1): fee math from known inputs — `miner_fee_sats` is
     /// `sum(inputs) − sum(outputs)` when every input value is ledger-known.
-    /// No wallet reads as "unknown" (`None`); corrupt data fails loudly.
-    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail> {
+    /// No wallet reads as "unknown" (`Ok(None)`).
+    ///
+    /// # Errors
+    /// The ledger's typed error (a stored row that no longer reads, such as
+    /// an undecodable tx body): P6-X24 (X23 review, AGENTS rule 5) made it
+    /// an error, not a panic.
+    pub async fn tx_detail(&self, txid: Txid) -> Result<Option<TxDetail>, CoreError> {
         match crate::core::with_runtime(|rt| crate::queries::tx_detail(rt, txid)) {
-            Ok(d) => d,
-            Err(CoreError::NoWallet) => None,
-            Err(e) => panic!("tx_detail failed (ledger data): {e}"),
+            Err(CoreError::NoWallet) => Ok(None),
+            other => other,
         }
     }
 
