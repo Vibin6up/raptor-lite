@@ -189,6 +189,12 @@ pub fn start_failure_window(
     cfg: &GuiConfig,
 ) -> Result<(crate::StartError, Arc<Mutex<StartFailureAction>>), String> {
     let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
+    // P6-X40 (review C2): the window wears the config's theme and colour scheme, so a failed
+    // first start looks like the app would (Light + Blue); the settings kind gets
+    // `GuiConfig::defaults` from main.rs, i.e. a new install's look.
+    win.global::<crate::Theme>()
+        .set_dark(cfg.theme == Theme::Dark);
+    win.global::<crate::Theme>().set_scheme(cfg.scheme.index());
     win.set_message(failure.to_string().into());
     let gui_toml = || -> slint::SharedString {
         cfg.data_dir

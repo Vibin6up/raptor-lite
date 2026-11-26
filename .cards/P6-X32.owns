@@ -1,0 +1,12 @@
+# P6-X32 (mainnet-ro gate blockers: SML fixture v0 -> v1, rule-compliant throwaway passwords; refreshed fuzz lockfiles)
+.cards/P6-X32.owns
+.cards/P6-X32.*
+crates/rl-spv/src/sml/store.rs
+test-vectors/sml/snapshot-1460256.bin
+test-vectors/sml/README.md
+test-vectors/LOCK.sha256
+tools/suites/mainnet-ro.sh
+tools/suites/mainnet-spend.sh
+crates/rl-p2p/fuzz/Cargo.lock
+crates/rl-primitives/fuzz/Cargo.lock
+crates/rl-wallet/fuzz/Cargo.lock
