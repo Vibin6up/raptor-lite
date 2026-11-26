@@ -1405,7 +1405,11 @@ async fn a_partly_refused_run_then_an_early_plan_takes_only_the_refused_coins() 
     assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
     let second = fx.core().consolidation_signed_txs().await;
     assert_eq!(second.len(), 1);
-    assert_eq!(inputs_of(&second), refused_coins, "exactly the refused coins");
+    assert_eq!(
+        inputs_of(&second),
+        refused_coins,
+        "exactly the refused coins"
+    );
     assert_eq!(fx.bc.sent().len(), 3);
 }
 

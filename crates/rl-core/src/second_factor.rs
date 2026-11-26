@@ -414,11 +414,11 @@ impl Refusal {
 }
 
 fn not_on() -> CoreError {
-    CoreError::Other("Two-step unlock is not on.".into())
+    CoreError::Other("2FA is not on.".into())
 }
 
 fn already_on() -> CoreError {
-    CoreError::Other("Two-step unlock is already on.".into())
+    CoreError::Other("2FA is already on.".into())
 }
 
 impl CoreRuntime {
@@ -478,7 +478,7 @@ impl CoreRuntime {
         if (plain.enabled != on || plain.reset_kind != kind)
             && let Err(e) = db.set_second_factor_hint(on, kind)
         {
-            eprintln!("raptor-lite: could not save the two-step unlock hint: {e}");
+            eprintln!("raptor-lite: could not save the 2FA hint: {e}");
         }
     }
 
@@ -923,6 +923,14 @@ pub(crate) mod test_seam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6-X51 (X38-R C1): Core's own refusal texts say 2FA, as the app
+    /// and the CLI do. Red: the old "Two-step unlock is …" texts.
+    #[test]
+    fn refusal_texts_say_2fa() {
+        assert_eq!(not_on().to_string(), "2FA is not on.");
+        assert_eq!(already_on().to_string(), "2FA is already on.");
+    }
 
     #[test]
     fn ct_eq_compares_whole_slices() {

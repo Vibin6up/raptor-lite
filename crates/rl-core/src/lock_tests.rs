@@ -429,10 +429,11 @@ async fn the_password_opens_the_window() {
     );
     assert_eq!(w.status().spend_secs_left, None);
     let code = SpendProof::Code(SecretString::new("123456".into()));
-    assert!(matches!(
+    // P6-X51 (X38-R C1): the feature's name is 2FA everywhere.
+    assert_eq!(
         w.core.open_spending_window(code).await.unwrap_err(),
-        CoreError::Other(_)
-    ));
+        CoreError::Other("2FA is off: the password opens sending.".into())
+    );
     assert_eq!(w.status().spend_secs_left, None);
 
     let s = w
