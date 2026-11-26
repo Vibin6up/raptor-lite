@@ -7,8 +7,11 @@
 //! Exit codes (documented in the `--help` epilogue):
 //! - `0` ok
 //! - `1` usage error (clap argument errors, missing input, invalid name, a
-//!   new password the rule refuses)
-//! - `2` vault / wrong password
+//!   new password the rule refuses, a backup target inside the data
+//!   directory)
+//! - `2` vault / wrong password / two-step unlock (2FA) code (at
+//!   `restore-backup`, a wrong password and a backup damaged in its header
+//!   look the same)
 //! - `3` store error (I/O, no wallet, wallet or backup file already exists,
 //!   runtime)
 //! - `4` import parse error (restore/import source content or backup file
