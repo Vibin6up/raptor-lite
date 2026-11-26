@@ -56,7 +56,8 @@ use rl_core::api::{
     SyncPhase,
 };
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide, spv_pump,
+    ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanPhase, SpvError, SpvEvent,
+    SpvSide, spv_pump,
 };
 use rl_core::{Address, Chain, set_spv_side, spv_startup};
 use rl_electrum::scripthash_of_script;
@@ -271,6 +272,10 @@ struct RestoreSide {
     /// at/after a scan start.
     coin: Option<(RawTx, u64)>,
     coin_emitted: AtomicBool,
+    /// P6-X34: the wallet db whose `scanned_height` the steady round's own
+    /// scan step resumes from, as the live side's step 2 does (`None`: the
+    /// round has no scan step, as before).
+    step2_db: Mutex<Option<PathBuf>>,
     /// The chain's tip hash (both stores share the same tail, so one
     /// hash serves every round).
     tip_hash: BlockHash,
@@ -397,6 +402,43 @@ impl SpvSide for RestoreSide {
         Vec::new()
     }
 
+    fn pump_round(&self) -> PumpRound {
+        // Step 1, then the live side's step 2: scan from the stored resume
+        // point, unless it sits below the store's base (the live side does
+        // not ask for such a range) or past the tip.
+        let head = self.pump();
+        let mut scan = Vec::new();
+        let db = self.step2_db.lock().unwrap().clone();
+        let resume = db.and_then(|path| {
+            let conn = rusqlite::Connection::open(&path).ok()?;
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = 'scanned_height'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()?
+            .parse::<u64>()
+            .ok()
+        });
+        if let Some(scanned) = resume
+            && scanned < TIP
+            && scanned + 1 >= self.store_base()
+        {
+            let ph = self
+                .scan(&WatchSet::default(), scanned + 1)
+                .expect("the scripted scan never fails");
+            scan.push(PumpScanBatch {
+                events: ph.events,
+                resume: ph.scanned,
+            });
+        }
+        PumpRound {
+            head,
+            scan,
+            tail: Vec::new(),
+        }
+    }
+
     fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
         Ok(())
     }
@@ -489,6 +531,7 @@ fn restore_extends_a_high_based_store_and_books_the_coin_below_the_old_base() {
         warnings: Mutex::new(Vec::new()),
         coin: Some((tx.clone(), COIN_HEIGHT)),
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -591,6 +634,7 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         warnings: Mutex::new(Vec::new()),
         coin: None,
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -738,6 +782,7 @@ fn a_created_wallets_first_scan_is_fully_covered() {
         warnings: Mutex::new(Vec::new()),
         coin: None,
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1238,6 +1283,7 @@ fn fast_restore_proves_the_coin_without_p2p_headers_from_genesis() {
         warnings: Mutex::new(Vec::new()),
         coin: None,
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: headers[(TIP - base) as usize].hash(),
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1364,6 +1410,7 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
         warnings: Mutex::new(Vec::new()),
         coin: Some((coin.clone(), COIN_H2)),
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1519,6 +1566,7 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
         warnings: Mutex::new(Vec::new()),
         coin: Some((coin.clone(), COIN_H2)),
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1621,12 +1669,28 @@ fn running_app_without_a_wallet(
     coin: Option<(RawTx, u64)>,
     extend_ok: bool,
 ) -> (PathBuf, CoreOnly, Arc<RestoreSide>) {
+    running_app(tag, coin, extend_ok, false)
+}
+
+/// [`running_app_without_a_wallet`]; `to_genesis` picks what a landed
+/// extension leaves: a store based at genesis ([`build_genesis_store`])
+/// instead of one based at [`COVER`].
+fn running_app(
+    tag: &str,
+    coin: Option<(RawTx, u64)>,
+    extend_ok: bool,
+    to_genesis: bool,
+) -> (PathBuf, CoreOnly, Arc<RestoreSide>) {
     let dir = data_dir(tag);
     let chain_dir = dir.join("main");
     let hashes = chain_hashes();
     build_store(&chain_dir, OLD_BASE, &hashes);
     let extended = dir.join("extended");
-    build_store(&extended, COVER, &hashes);
+    if to_genesis {
+        build_genesis_store(&extended);
+    } else {
+        build_store(&extended, COVER, &hashes);
+    }
     let core = mainnet_core(&dir);
     let side = Arc::new(RestoreSide {
         chain_dir,
@@ -1638,6 +1702,7 @@ fn running_app_without_a_wallet(
         warnings: Mutex::new(Vec::new()),
         coin,
         coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1813,6 +1878,249 @@ fn a_restore_while_the_app_runs_stays_incomplete_while_the_headers_cannot_be_fet
     );
     assert_eq!(
         wallet_setting(&dir, "appear-2", "scanned_height"),
+        Some(TIP.to_string())
+    );
+
+    core.stop();
+}
+
+/// The restore of scenarios 7 to 12: [`MNEMONIC`] under `name`, with
+/// `birthday`, made while the app runs.
+fn restore_while_running(core: &CoreOnly, name: &str, birthday: i64) -> tokio::runtime::Runtime {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: name.into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: Some(birthday),
+    }))
+    .expect("restore lands");
+    rt
+}
+
+/// Review C1 (P6-X34): a restore made while the app runs, with a birthday
+/// BEFORE the first checkpoint row (the genesis time, 1,614,369,600). No
+/// row sits at or below such a birthday, and before the fix no cover was
+/// asked at all: the store was never extended, the scan (from 1) stayed
+/// held and the wallet read "incomplete" for good. It must ask for
+/// genesis, extend, scan from 1 and book the coin below the old base.
+fn a_birthday_before_genesis_asks_for_genesis(tag: &str, birthday: i64) {
+    assert_eq!(
+        checkpoint_at_or_below(Chain::Mainnet, (birthday as u64).saturating_sub(86_400)),
+        None,
+        "the birthday must predate every checkpoint row"
+    );
+    let payee = mnemonic_first_address(&format!("{tag}-probe"));
+    let tx = pay_tx(&payee, 9);
+    let txid = tx.txid();
+    let (dir, core, side) = running_app(tag, Some((tx, COIN_HEIGHT)), true, true);
+    let rt = restore_while_running(&core, "early-1", birthday);
+    assert_eq!(
+        wallet_setting(&dir, "early-1", "birthday"),
+        Some(birthday.to_string())
+    );
+
+    // Round 1: held, and the side is asked for genesis.
+    spv_pump().expect("round 1");
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, Some(OLD_BASE), "{snap:?}");
+    assert!(side.scan_starts.lock().unwrap().is_empty());
+    assert_eq!(
+        side.cover_requests.lock().unwrap().last(),
+        Some(&0),
+        "a birthday before the first checkpoint row needs the genesis cover"
+    );
+
+    // The next rounds: the header pass extends to genesis, the scan runs
+    // from 1 and books the coin.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_eq!(side.store_base(), 0, "the extension reached genesis");
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    let starts = side.scan_starts.lock().unwrap().clone();
+    assert!(
+        !starts.is_empty() && starts.iter().all(|s| *s == 1),
+        "every scan pass starts at height 1, got {starts:?}"
+    );
+    assert!(side.warnings.lock().unwrap().is_empty());
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the payment below the old base is booked");
+    assert_eq!(row.height, Some(COIN_HEIGHT as u32));
+    assert_eq!(
+        wallet_setting(&dir, "early-1", "scanned_height"),
+        Some(TIP.to_string())
+    );
+
+    core.stop();
+}
+
+/// Scenario 9: a Core dump key stamped `nCreateTime = 1` gives birthday 0.
+#[test]
+fn a_restore_while_the_app_runs_with_birthday_zero_extends_to_genesis() {
+    a_birthday_before_genesis_asks_for_genesis("early-zero", 0);
+}
+
+/// Scenario 10: the restore screen's oldest month row, "February 2021",
+/// sends 1,612,051,200 (2021-01-31), before the genesis time.
+#[test]
+fn a_restore_while_the_app_runs_with_the_oldest_month_extends_to_genesis() {
+    a_birthday_before_genesis_asks_for_genesis("early-month", 1_612_051_200);
+}
+
+/// Scenario 11 (review C2/C3): **a resume point below the store's base, on
+/// a wallet the round already follows.** The wallet is synced; then its
+/// file meets a store that starts later (this machine's store was rebuilt
+/// at the newest checkpoint) while its `scanned_height` sits below that
+/// base. The round holds it: "incomplete", no scan, the marker does not
+/// move, and the side is asked for the resume point's cover. Once the
+/// headers are in, the side's own scan step resumes from the marker, and
+/// the NEXT round clears the incomplete state in the snapshot at once
+/// (before the fix it stayed until the next block's tip event).
+#[test]
+fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
+    let payee = mnemonic_first_address("resume-probe");
+    let tx = pay_tx(&payee, 11);
+    let (dir, core, side) = running_app_without_a_wallet("resume", Some((tx, COIN_HEIGHT)), true);
+    let _rt = restore_while_running(&core, "resume-1", BIRTHDAY);
+    for round in 1..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("adopt round {round}: {e}"));
+    }
+    assert_eq!(
+        wallet_setting(&dir, "resume-1", "scanned_height"),
+        Some(TIP.to_string()),
+        "the wallet is adopted and synced"
+    );
+    assert_eq!(side.store_base(), COVER);
+
+    // The store is back at the newest checkpoint; the wallet's marker
+    // sits below it.
+    let marker = COIN_HEIGHT - 1;
+    side.extend_ok.store(false, Ordering::SeqCst);
+    let old = dir.join("old");
+    build_store(&old, OLD_BASE, &chain_hashes());
+    for f in ["headers.dat", "chain.sqlite"] {
+        fs::copy(old.join(f), side.chain_dir.join(f)).expect("the store swaps back");
+    }
+    assert_eq!(side.store_base(), OLD_BASE);
+    set_wallet_setting(&dir, "resume-1", "scanned_height", &marker.to_string());
+    *side.step2_db.lock().unwrap() = Some(dir.join("main").join("wallets").join("resume-1.sqlite"));
+    let scans_before = side.scan_starts.lock().unwrap().len();
+
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("held round {round}: {e}"));
+        let snap = core.snapshot();
+        assert_eq!(
+            snap.sync.uncovered_below,
+            Some(OLD_BASE),
+            "held round {round}: {snap:?}"
+        );
+        assert_eq!(
+            side.scan_starts.lock().unwrap().len(),
+            scans_before,
+            "held round {round}: nothing is scanned below the base"
+        );
+        assert_eq!(
+            wallet_setting(&dir, "resume-1", "scanned_height"),
+            Some(marker.to_string()),
+            "held round {round}: the marker does not move"
+        );
+        assert_eq!(
+            side.cover_requests.lock().unwrap().last(),
+            Some(&(marker + 1)),
+            "held round {round}: the side is asked for the resume point"
+        );
+    }
+
+    // The headers arrive: this round's header pass extends the store and
+    // its scan step resumes from the marker.
+    side.extend_ok.store(true, Ordering::SeqCst);
+    spv_pump().expect("the extension round");
+    assert_eq!(side.store_base(), COVER);
+    assert_eq!(
+        side.scan_starts.lock().unwrap().last(),
+        Some(&(marker + 1)),
+        "the scan resumes from the marker, not from the base"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "resume-1", "scanned_height"),
+        Some(TIP.to_string())
+    );
+    // The next round finds every start covered: the snapshot is clean
+    // without waiting for a new block.
+    spv_pump().expect("the clearing round");
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
+    assert!(side.warnings.lock().unwrap().is_empty());
+
+    core.stop();
+}
+
+/// Scenario 12 (review merge note): **a wallet file that arrives while the
+/// app runs with its own resume point below the store's base** (a backup
+/// restored on a machine whose store starts later). The round that adopts
+/// it holds it and asks for the resume point's cover; once the headers are
+/// in, it scans from the marker and books the coin. It is never handed to
+/// a scan that refuses it round after round.
+#[test]
+fn a_wallet_arriving_with_a_marker_below_the_base_is_held_and_extended() {
+    let payee = mnemonic_first_address("marker-probe");
+    let tx = pay_tx(&payee, 12);
+    let txid = tx.txid();
+    let (dir, core, side) = running_app_without_a_wallet("marker", Some((tx, COIN_HEIGHT)), false);
+    let rt = restore_while_running(&core, "marker-1", BIRTHDAY);
+    let marker = COIN_HEIGHT - 1;
+    set_wallet_setting(&dir, "marker-1", "scanned_height", &marker.to_string());
+
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("held round {round}: {e}"));
+        let snap = core.snapshot();
+        assert_eq!(
+            snap.sync.uncovered_below,
+            Some(OLD_BASE),
+            "held round {round}: {snap:?}"
+        );
+        assert!(side.scan_starts.lock().unwrap().is_empty());
+        assert_eq!(
+            wallet_setting(&dir, "marker-1", "scanned_height"),
+            Some(marker.to_string()),
+            "held round {round}: the marker does not move"
+        );
+        assert_eq!(
+            side.cover_requests.lock().unwrap().last(),
+            Some(&(marker + 1))
+        );
+    }
+
+    side.extend_ok.store(true, Ordering::SeqCst);
+    for round in 4..=6 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    let starts = side.scan_starts.lock().unwrap().clone();
+    assert!(
+        !starts.is_empty() && starts.iter().all(|s| *s == marker + 1),
+        "every scan pass starts at the marker, got {starts:?}"
+    );
+    assert!(side.warnings.lock().unwrap().is_empty());
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == txid),
+        "the payment above the marker and below the old base is booked"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "marker-1", "scanned_height"),
         Some(TIP.to_string())
     );
 

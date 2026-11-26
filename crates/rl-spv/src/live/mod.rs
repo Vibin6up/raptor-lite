@@ -2383,6 +2383,20 @@ impl LiveNet {
             .unwrap_or(false)
     }
 
+    /// P6-X34 (review C3): whether `height` sits below the header
+    /// store's base, the one start a scan refuses. `false` without a
+    /// store and for any height at or above the base (also one past the
+    /// tip, where a scan has nothing to do and is not refused).
+    #[must_use]
+    pub fn below_base(&self, height: u64) -> bool {
+        if !self.store_dir.join("headers.dat").exists() {
+            return false;
+        }
+        crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .with_store(|s| height < s.dat.base_height())
+            .unwrap_or(false)
+    }
+
     /// P6-X34: whether the configured cover-from height resolves below
     /// the header store's base — the next header pass has a downward
     /// extension to do (`extend_down`). The steady round asks
@@ -3581,9 +3595,10 @@ impl LiveNet {
     /// persisted batch boundary.
     ///
     /// A `start` below the store's base (a wallet older than this
-    /// machine's disposable header cache, PLAN §4.3) is clamped up to
-    /// the base and reported as a [`ScanEvent::Warning`] in the first
-    /// batch — the missing range cannot be scanned here by design.
+    /// machine's header cache, PLAN §4.3) is refused with
+    /// [`LiveError::Scan`] and nothing is scanned (P6-X34): the caller
+    /// asks for the older headers first ([`Self::set_cover_from`], then a
+    /// header pass) and scans once [`Self::covers`] says so.
     /// Returns at once (a `done` batch with no events) when `start` is
     /// above the tip (nothing to scan; `scanned` stays the tip).
     pub fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<LiveScanBatch, LiveError> {
@@ -3753,6 +3768,18 @@ impl LiveNet {
         }
     }
 
+    /// P6-X34: the scan's own check of its start against the store's
+    /// base. A start below the base is an error, never raised to the base.
+    fn refuse_below_base(start: u64, base: u64) -> Result<(), LiveError> {
+        if start < base {
+            return Err(LiveError::Scan(format!(
+                "scan start {start} is below the stored headers (base {base}): \
+                 history below {base} is not scanned yet"
+            )));
+        }
+        Ok(())
+    }
+
     /// Build a fresh session for `[start ..= tip]` (or an empty final
     /// batch when there is nothing to scan) and drive its first batch.
     /// Returns the batch plus the session to keep when the scan is not
@@ -3812,29 +3839,11 @@ impl LiveNet {
         // asks for the headers first — the header pass extends the store
         // down — and shows the range as not scanned until then; this
         // refusal is the backstop for any caller without that gate.
-        if start < base {
-            eprintln!(
-                "live scan: start {start} is below the stored headers (base {base}); \
-                 not scanning a partial range — the older headers are fetched first"
-            );
-            return Err(LiveError::Scan(format!(
-                "scan start {start} is below the stored headers (base {base}): \
-                 history below {base} is not scanned yet"
-            )));
+        if let Err(e) = Self::refuse_below_base(start, base) {
+            eprintln!("live scan: {e}; the older headers are fetched first");
+            return Err(e);
         }
         let (from, events) = (start, Vec::<ScanEvent>::new());
-        if from > tip {
-            return Ok((
-                LiveScanBatch {
-                    scanned: tip,
-                    events,
-                    withheld: Vec::new(),
-                    banned: Vec::new(),
-                    done: true,
-                },
-                None,
-            ));
-        }
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
         // P4F-15 (finding 030): ONE height index for the whole session —
@@ -6189,14 +6198,21 @@ mod tests {
             err.contains("below the stored headers") && err.contains(&base.to_string()),
             "the refusal names the base, got: {err}"
         );
-        // A covered start is not refused by this check (it goes on to the
-        // peers; none here, so it fails later with a different error).
-        if let Err(e) = net.scan_batch(&watch, base) {
-            assert!(
-                !e.to_string().contains("below the stored headers"),
-                "a start at the base is covered, got: {e}"
-            );
-        }
+        // A covered start passes the check. Asked of the check itself:
+        // `scan_batch` would go on to dial the peers.
+        assert!(LiveNet::refuse_below_base(base, base).is_ok());
+        assert!(LiveNet::refuse_below_base(base + 1, base).is_ok());
+        assert!(LiveNet::refuse_below_base(base - 1, base).is_err());
+        // The steady round's "don't even ask" check (review C3).
+        assert!(net.below_base(1) && net.below_base(base - 1));
+        assert!(!net.below_base(base), "the base itself is stored");
+        assert!(
+            !net.below_base(base + 3),
+            "one past the tip is not below the base"
+        );
+        // A start past the tip is nothing to scan, not a refusal.
+        let past = net.scan_batch(&watch, base + 3).expect("nothing to scan");
+        assert!(past.done && past.events.is_empty());
     }
 
     /// P6-X34: the steady round's "is there header work below the base"

@@ -2513,7 +2513,8 @@ impl SpvRuntime {
     ///    where we resume needs covering;
     /// 2. a restore's `birthday` — the newest embedded checkpoint at or
     ///    below `B − 1 day` (one day of headroom before the earliest
-    ///    possible spend);
+    ///    possible spend), or genesis when the birthday predates the
+    ///    table's first row;
     /// 3. `scan_from` — a created wallet's own table base (itself), or
     ///    genesis for a full-history restore (`scan_from = 1`);
     /// 4. no wallet db → `None` (nothing to cover; the scan is skipped
@@ -2546,8 +2547,15 @@ impl SpvRuntime {
             return Some(from + 1);
         }
         // 2. Birthday restore: the checkpoint at or below B − 1 day.
+        //    P6-X34 (review C1): a birthday before the table's first row
+        //    (the genesis time: the restore screen's oldest month, or a
+        //    Core dump key stamped `nCreateTime = 1`) has no row at or
+        //    below it. Its scan starts at 1, so it needs genesis: without
+        //    a cover the store is never extended and the scan is held
+        //    for good.
         if let Some(b) = num(birthday) {
-            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400));
+            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400))
+                .or(Some(0));
         }
         // 3. `scan_from`: a created wallet covers its own base; a
         //    full-history restore (`1`) covers genesis.
@@ -4566,6 +4574,22 @@ impl SpvRuntime {
             // wallet is gone): the incomplete state the gate set is over.
             self.pump_uncovered = false;
             self.uncovered_below = None;
+            // Review C2: say so now. A wallet held for its resume point or
+            // its re-check floor gets no other `Sync` until the next block
+            // (the side's scan batches emit none), and the cached snapshot
+            // and Home's pill would read "incomplete" until then.
+            let tip = self.tip.height;
+            let next = match appear_start {
+                Some(start) => Some(start),
+                None if !self.watch().is_empty() => Some(self.scan_start()),
+                None => None,
+            };
+            match next {
+                Some(start) if start <= tip => {
+                    self.emit_sync(SyncPhase::Scanning, start.saturating_sub(1), tip, None);
+                }
+                _ => self.emit_sync(SyncPhase::SteadyState, tip, tip, None),
+            }
         }
         let rescan_start = match (rescan_start, appear_start) {
             (Some(a), Some(b)) => Some(a.min(b)),
