@@ -343,7 +343,8 @@ pub struct ImportArgs {
 pub struct BackupArgs {
     /// The new backup file. It must not exist yet: an existing file is
     /// never overwritten (exit 3). It must be outside the data directory,
-    /// where the wallet itself lives (exit 1). Keep the file private: its
+    /// where the wallet itself lives: a path inside it is refused first
+    /// (exit 1), whether or not a file is there. Keep the file private: its
     /// vault is locked with the wallet password, but its addresses, labels
     /// and history are readable.
     #[arg(long, value_name = "FILE")]

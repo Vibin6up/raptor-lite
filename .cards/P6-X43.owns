@@ -1,0 +1,10 @@
+# P6-X43 (a3-backup fix-check fixes: linked wallets/chain folder refused by Core; backup --help order; csv_target doc; test pins for the publish race, no-KDF/no-code, CLI before-password, FIFO via read_file)
+.cards/P6-X43.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/src/lib.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/backup/tests.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-store/src/backup/mod.rs

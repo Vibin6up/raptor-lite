@@ -289,6 +289,8 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, StoreError> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_a_file().into());
     }
+    #[cfg(all(test, target_os = "linux"))]
+    test_seam::after_path_check(path);
     let (file, meta) = open_regular(path)?;
     if meta.len() > MAX_FILE_LEN {
         return Err(BackupError::TooLarge.into());
@@ -396,6 +398,36 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+/// Test seam (P6-X43, fix-check a3 GPT F3): swap a pipe in at the path
+/// between [`read_file`]'s path check and its open. Per thread, so tests
+/// that run beside it are not touched.
+#[cfg(all(test, target_os = "linux"))]
+mod test_seam {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    thread_local! {
+        static SWAP: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The next `read_file` on this thread finds a pipe (no writer) where
+    /// the regular file was when the path was checked.
+    pub(super) fn swap_in_a_pipe() {
+        SWAP.with(|s| s.set(true));
+    }
+
+    pub(super) fn after_path_check(path: &Path) {
+        if SWAP.with(Cell::take) {
+            std::fs::remove_file(path).expect("the checked file goes");
+            let made = std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .expect("mkfifo runs");
+            assert!(made.success(), "mkfifo");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,49 +463,60 @@ mod tests {
         assert_ne!(keys.mac[..], other.mac[..], "the salt enters the keys");
     }
 
-    /// P6-X29 (delta review a3 GPT F8): a FIFO with no writer, at a path
-    /// that passed the path check (a swap after it), is refused at once
-    /// on the open handle (`InvalidInput`, no path in the text), never
-    /// waited on. A regular file still reads. Red: a blocking open (no
-    /// `O_NONBLOCK`), which waits for a writer that never comes.
+    /// P6-X29 (delta review a3 GPT F8): a FIFO with no writer, swapped in
+    /// at a path after it passed the path check, is refused at once on
+    /// the open handle (`InvalidInput`, no path in the text), never waited
+    /// on. A regular file still reads. P6-X43 (fix-check a3 GPT F3): the
+    /// swap happens inside `read_file` itself (the test seam), so a
+    /// `read_file` that stops using the non-blocking open is caught too;
+    /// and the timeout path can't wait: on Linux a read+write open of a
+    /// pipe returns at once and frees a reader stuck in its open. Red: a
+    /// blocking open (no `O_NONBLOCK`), which waits for a writer that
+    /// never comes: the test fails after its 5 s.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_pipe_swapped_in_after_the_path_check_is_refused_without_waiting() {
+        use std::os::unix::fs::FileTypeExt;
+
         let dir = std::env::temp_dir().join(format!("rl-store-x29-fifo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let fifo = dir.join("swapped.rlbackup");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .expect("mkfifo runs");
-        assert!(made.success(), "mkfifo");
+        // A regular file reads through the same non-blocking open.
+        let path = dir.join("swapped.rlbackup");
+        std::fs::write(&path, b"twelve bytes").unwrap();
+        assert_eq!(read_file(&path).unwrap(), b"twelve bytes");
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let p = fifo.clone();
+        let p = path.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_regular(&p).map(|_| ()));
+            test_seam::swap_in_a_pipe();
+            let _ = tx.send(read_file(&p).map(|_| ()));
         });
-        let answer = rx.recv_timeout(std::time::Duration::from_secs(5));
-        if answer.is_err() {
-            // The open is stuck waiting for a writer: give it one so the
-            // thread ends, then fail.
-            let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
-            panic!("the open waited on a pipe");
-        }
-        match answer.unwrap() {
+        let Ok(answer) = rx.recv_timeout(std::time::Duration::from_secs(5)) else {
+            // The read is stuck. Free it (this open never waits, whether
+            // or not the reader still holds the pipe), then fail.
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path);
+            panic!("the read waited on a pipe");
+        };
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the swap did not happen"
+        );
+        match answer {
             Err(StoreError::Io(e)) => {
                 assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
                 assert!(!e.to_string().contains("swapped"), "no path: {e}");
             }
             other => panic!("a pipe must be refused: {other:?}"),
         }
-        // The whole read refuses it too (the path check), and a regular
-        // file reads through the same non-blocking open.
-        assert!(matches!(read_file(&fifo), Err(StoreError::Io(_))));
-        let file = dir.join("plain.rlbackup");
-        std::fs::write(&file, b"twelve bytes").unwrap();
-        assert_eq!(read_file(&file).unwrap(), b"twelve bytes");
+        // A pipe that is there from the start: the path check refuses it.
+        assert!(matches!(read_file(&path), Err(StoreError::Io(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
