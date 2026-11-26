@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 const REWARD_ADDR: [u8; 20] = [0x5Au8; 20];
 
 /// A smartnode-reward wallet: `n` coinbase coins paying one of our
-/// addresses, mined at heights `1..=n`, tip at `n + 50` (so the newest 49
-/// coins are still immature). Michael's live consolidation test uses an
+/// addresses, mined at heights `1..=n`, tip at `n + 50` (so the newest 50
+/// coins are still immature: a coin needs 101 confirmations, P6-X36). Michael's live consolidation test uses an
 /// address with 3,000+ such inputs.
 pub(super) fn reward_ledger(ledger: &mut Ledger, n: usize) {
     let params = ledger.params();
@@ -361,11 +361,17 @@ fn agree(ledger: &Ledger) -> Balances {
 }
 
 fn b(available: u64, pending: u64, instant: u64, locked: u64) -> Balances {
+    bm(available, pending, instant, locked, 0)
+}
+
+/// [`b`] with a maturing reward inside `locked` (P6-X36).
+fn bm(available: u64, pending: u64, instant: u64, locked: u64, maturing: u64) -> Balances {
     Balances {
         available,
         pending,
         instant,
         locked,
+        maturing,
     }
 }
 
@@ -394,15 +400,27 @@ fn write_path_inserts_keep_balances() {
     mined(&mut l, &fund(3, RECV, 5_000), 10);
     assert_eq!(agree(&l), b(5_000, 2_000, 0, 0));
     mined(&mut l, &coinbase(11, 7_000), 11);
-    assert_eq!(agree(&l), b(5_000, 2_000, 0, 7_000), "immature reward");
+    assert_eq!(
+        agree(&l),
+        bm(5_000, 2_000, 0, 7_000, 7_000),
+        "immature reward"
+    );
     let fut = super::tests::future_tx(vec![out(RECV, 3_000)], 10, -1);
     mined(&mut l, &fut, 12);
-    assert_eq!(agree(&l), b(5_000, 2_000, 0, 10_000), "block-locked future");
+    assert_eq!(
+        agree(&l),
+        bm(5_000, 2_000, 0, 10_000, 7_000),
+        "block-locked future"
+    );
     l.note_header_times(&[(13, 1_500_000)])
         .expect("header time");
     let fut_t = super::tests::future_tx(vec![out(RECV, 4_000)], -1, 1_000);
     mined(&mut l, &fut_t, 13);
-    assert_eq!(agree(&l), b(5_000, 2_000, 0, 14_000), "time-locked future");
+    assert_eq!(
+        agree(&l),
+        bm(5_000, 2_000, 0, 14_000, 7_000),
+        "time-locked future"
+    );
     let asset = super::tests::plain_tx(
         vec![super::tests::zero_input(9)],
         vec![TxOut {
@@ -411,7 +429,11 @@ fn write_path_inserts_keep_balances() {
         }],
     );
     mined(&mut l, &asset, 14);
-    assert_eq!(agree(&l), b(5_000, 2_000, 0, 14_000), "an asset is 0 RTM");
+    assert_eq!(
+        agree(&l),
+        bm(5_000, 2_000, 0, 14_000, 7_000),
+        "an asset is 0 RTM"
+    );
     drop(l);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
@@ -445,12 +467,20 @@ fn write_path_status_changes_keep_balances() {
     let fut = super::tests::future_tx(vec![out(RECV, 3_000)], 50, -1);
     mined(&mut l, &fut, 31);
     tip(&mut l, 60);
-    assert_eq!(agree(&l), b(6_000, 0, 2_000, 10_000));
+    assert_eq!(agree(&l), bm(6_000, 0, 2_000, 10_000, 7_000));
+    // P6-X36: tip 129 is the reward's 100th confirmation — the future has
+    // matured, the reward still matures; its 101st (tip 130) frees it.
     tip(&mut l, 129);
     assert_eq!(
         agree(&l),
+        bm(9_000, 0, 2_000, 7_000, 7_000),
+        "future matured, the reward at 100 confirmations not yet"
+    );
+    tip(&mut l, 130);
+    assert_eq!(
+        agree(&l),
         b(16_000, 0, 2_000, 0),
-        "reward and future matured"
+        "reward matured at 101 confirmations"
     );
     l.note_header_times(&[(130, 1_500_000)])
         .expect("header time");
@@ -599,15 +629,17 @@ fn coinbase_flag_refresh_matches_a_full_recompute() {
             let (1, Some(h)) = (coinbase, height) else {
                 continue;
             };
-            let want = tip.is_none_or(|t| t.saturating_sub(h as u64) + 1 < COINBASE_MATURITY);
+            // The rule written out here, apart from the production helper
+            // (P6-X36-R C4): fewer than 101 confirmations = immature.
+            let want = tip.is_none_or(|t| t.saturating_sub(h as u64) + 1 < 101);
             assert_eq!(flags & 1 != 0, want, "{when}: height {h} tip {tip:?}");
             immature += usize::from(want);
         }
         immature
     };
-    assert_eq!(check(&l, "start (tip 350)"), 49);
+    assert_eq!(check(&l, "start (tip 350)"), 50);
     tip(&mut l, 360);
-    assert_eq!(check(&l, "tip 360"), 39);
+    assert_eq!(check(&l, "tip 360"), 40);
     tip(&mut l, 500);
     assert_eq!(check(&l, "tip 500"), 0);
     ev(&mut l, LedgerEvent::Reorg { fork_height: 250 });

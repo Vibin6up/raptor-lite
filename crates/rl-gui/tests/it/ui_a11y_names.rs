@@ -173,6 +173,7 @@ fn home_pending_balance_name_carries_the_amount() {
             confirmed_sats: 1_250_000_000,
             unconfirmed_sats: 50_000_000, // 0.5 RTM
             future_locked_sats: 200_000_000,
+            maturing_sats: 0,
         })));
 
     let pending = home(&app).get_pending_text();

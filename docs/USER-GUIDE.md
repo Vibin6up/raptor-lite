@@ -94,8 +94,9 @@ exit `2`. A passing run ends with
 `verify-release: all signatures ok — key id ED7C043C2A7A9F70, the Raptor Lite release key`.
 Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
 signature failed, a file in the folder is not listed, signatures exist but no usable key
-verifies them, or the key of a signed release is not the Raptor Lite release key; `2` no
-`SHA256SUMS-*` file, a missing or invalid key file, or a key file inside the download folder;
+verifies them, or the key of a signed release is not the Raptor Lite release key; `2` wrong
+usage, no checksum file (`SHA256SUMS`, `SHA256SUMS-linux` or `SHA256SUMS-windows`), a missing or
+invalid key file, or a key file inside the download folder;
 `3` checksums ok but *not signed*, with any valid key or none — an unsigned release is
 refused unless you pass `--allow-unsigned`.
 
@@ -122,10 +123,15 @@ alone proves nothing.
 The wallet stores everything under one data directory:
 
 - Windows: `%APPDATA%\RaptorLite`
-- Linux: `$RL_DATA_DIR`, else `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`
+- Linux: `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`
 
 Both the GUI and `rl-cli` use the same directory, so a wallet you create in one is visible in
-the other. Pass `--data-dir <PATH>` to either to use a different one.
+the other. To use a different one, set the environment variable `RL_DATA_DIR` to its path before
+you start either program, on Windows too (PowerShell: `$env:RL_DATA_DIR = 'D:\folder'`, then
+start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`, or `rl-gui.exe`
+in the folder you installed to). The variable lasts only for
+that window: started from the Start menu, the app uses the default folder again. `rl-cli` also takes `--data-dir <PATH>`, which wins over the
+variable; the app has no such option.
 
 ---
 
@@ -227,7 +233,8 @@ in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 
   privacy: *the Electrum server learns this wallet's addresses.*
 
 From the keyboard, Tab reaches the **Private** and **Fast** cards: Space or Enter picks one, and
-the arrow keys switch between them (Left or Up for Private, Right or Down for Fast).
+the arrow keys switch between them (Left or Up for Private, Right or Down for Fast). A screen
+reader reads them as two radio buttons and can pick one.
 
 Press **Restore wallet** to start. The restore shows its progress; you can close the window,
 and it picks up where it left off when you open the wallet again. If the app closes or fails
@@ -358,7 +365,8 @@ to broadcast, or **Cancel** to go back. What the sheet asks before Confirm depen
 sending window (below): nothing, a code, or your password. When it asks for one, the sheet
 opens with the keyboard focus in its **Password** (or **Code**) box, also for a future send. If
 the box changes while the sheet is open (the sending window opens or closes), the focus follows:
-into the new box, or back to the sheet when no box is needed, so Escape still goes back.
+into the new box, or back to the sheet when no box is needed, so Escape still goes back. If you
+are typing in another field at that moment (a future's unlock fields), the focus stays there.
 
 **The sending window.** An unlocked wallet does not send on its own say-so: sending needs an
 open *sending window* of 5 minutes.
@@ -464,7 +472,9 @@ over one year asks you to tick **I understand — locked over one year** (over t
 100 RTM on mainnet), on top of the miner fee *before* you confirm. **Confirm and send** stays
 off until you press **Build future send** and the build is done: it is off while the unlock you
 typed (or changed) is not built yet, while the button reads **Building…**, and after a build
-that fails. It comes back once the sheet shows the built future's terms. A **Fee included** send
+that fails. It comes back once the sheet shows the built future's terms. If you leave the sheet
+(Escape, **Cancel** or Home) while it reads **Building…**, that build is dropped and nothing opens
+later. A **Fee included** send
 can't be made a future, and an asset send has no **Make this a Future** switch.
 
 From the command line, set the unlock with `--after-blocks <N>` and/or
@@ -497,6 +507,13 @@ Each row carries a status word:
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
+
+Under Available, Home's balance card shows three smaller amounts, left to right:
+**Locked (futures)**, coins held in a future until its block or time trigger passes;
+**Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
+they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
+payments that are not in a block yet. Each shows 0 RTM when it is empty, and in a narrow window
+the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
 
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
 lock icon beside the badge; the network produces no such locks on mainnet today, so you will
@@ -595,6 +612,13 @@ Save dialog on a suggested name (`raptor-lite-transactions-<from>-to-<to>.csv`);
 the dialog writes nothing. The file holds your transaction history in plain text, so keep it
 private. The button is off while the wallet is locked, and a lock closes the sheet.
 
+Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
+date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open, the
+page under it is out of the Tab order except its Back arrow, which the sheet covers: Tab still reaches
+it, the top bar and the side menu, and pressing it works like Escape. Closing the sheet from the
+keyboard puts the focus back on **Export transactions…**. A screen reader
+reads the From and To days as buttons ("From: …", "To: …") and can press them.
+
 ### Input consolidation
 
 A wallet that receives mining payouts or many small payments fills up with small coins. One
@@ -606,9 +630,10 @@ coins into a few large ones, paid to one of this wallet's own addresses. Only th
 the wallet.
 
 - **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
-  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future, not
-  yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
-  and the summary counts them.
+  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future,
+  mining and smartnode rewards younger than 101 blocks (Home's **Maturing** amount), coins still
+  unconfirmed, and coins worth less than the fee to move them are left as they are, and the
+  summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
   wallet's used or labelled addresses. **Unused address** fills in the address the Receive
   screen shows, and the same one again on a second press until it is paid. If the wallet file
@@ -747,8 +772,10 @@ servers whose certificates it ships with; move the file aside to start over.
   **Authenticator code**. If your current password was made before the rule and does not meet
   it, a line here says so until you change it.
 - **Sending** — the switch **Ask again before sending**, on to start. On, sending needs the
-  5-minute sending window (see [Send](#send)). Off, there is no window: *Anyone at this computer
-  can send while the wallet is unlocked.* Either way the switch moves only after a small prompt:
+  5-minute sending window (see [Send](#send)), and the line under the switch says: *If you turn
+  this off, anyone at this computer can send while the wallet is unlocked.* Off, there is no
+  window, and the line says: *Anyone at this computer can send while the wallet is unlocked.*
+  Either way the switch moves only after a small prompt:
   turning it off asks for your **Password**, and also a **Code** when two-step unlock is on
   (**Turn off**); turning it back on asks for your password (**Turn on**). **Cancel** leaves it
   as it was.
@@ -789,7 +816,8 @@ instead of "That code is not right. Try again."
 and the setup key: "Open your authenticator app and scan this, or type the key." Then type
 the code your app shows in **Code from your app** (the keyboard focus starts there), your
 **Wallet password**, and press
-**Turn on**. **Cancel** leaves without turning anything on.
+**Turn on**. **Cancel** leaves without turning anything on. While **Turn on** is working, **Cancel** is off; if you
+leave the page then, two-step unlock may still turn on, and a message says so.
 
 - A wallet made from recovery words: the page reminds you that *your recovery words still open
   this wallet without a code.* Keep them safe.
@@ -805,7 +833,8 @@ the code your app shows in **Code from your app** (the keyboard focus starts the
 **Code from your app**, and press **Turn off two-step unlock** again (**Keep it on** cancels).
 
 *Lost your phone?* On the lock screen, press **Lost your authenticator?**. The page opens with
-the keyboard focus in its first box.
+the keyboard focus in its first box. After 5 minutes without input the page closes itself, its
+boxes empty, and the lock screen is back: press **Lost your authenticator?** to start again.
 
 - A wallet made from recovery words asks for your **Recovery words**, the **Passphrase
   (optional)** if the wallet has one, and your **Wallet password**.
@@ -857,12 +886,17 @@ wallet file…**. The password is asked every time, also while the wallet is unl
 an open sending window. The system's Save dialog opens on a suggested name with today's date
 (the day in the time zone the app shows, see *Time* under [Settings](#settings)) and the
 `.rlbackup` ending; pick a folder and change the name if you like. **Cancel** in the dialog
-saves nothing. If you pick a file that is already there, the dialog asks before replacing it,
-and the old file stays whole until the new one is complete. The app never writes the file's
+saves nothing and empties the password and code boxes. If you pick a file that is already
+there, the dialog asks before replacing it, and the old file stays whole until the new one is
+complete. Only a file the dialog asked about is replaced: if a file with that name appears after
+the dialog closed, it is kept and the app says "A file with that name is already there. Pick
+another name." The app never writes the file's
 path to its log, and the line that says the backup was saved names the file, not its folder.
 
-*Where it can't go.* A backup can't be saved inside Raptor Lite's data folder: the app says
-"Choose a folder outside Raptor Lite's data folder." and saves nothing. If the wallet locks while
+*Where it can't go.* A backup can't be saved inside Raptor Lite's data folder (the wallet
+itself lives there, so a copy beside it protects little): the app says
+"Choose a folder outside Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses
+it too, before it reads the password. If the wallet locks while
 the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
 while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
 portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
@@ -885,10 +919,13 @@ file.
 
 To restore it, choose **Restore from a backup file** on the welcome screen. Under **Backup
 file**, press **Choose wallet file…** (the keyboard focus starts on it): the system's Open
-dialog lists backup files. Then enter a
+dialog lists backup files (**Raptor Lite backup**, the `.rlbackup` ending). If your backup has
+another name, switch the dialog's file type to **All files**. Then enter a
 **Wallet name** and the **Backup password** (the wallet password the backup was made with) and
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
-two-step unlock was on). It then catches up from where the backup was made. A file that is not
+two-step unlock was on). It then catches up from where the backup was made. A wrong password
+and a backup that is damaged at its start look the same to the app, so both say "Wrong password,
+or the backup file is damaged." A file that is not
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
 a newer version, or a wallet that is already on this computer is refused, and nothing is
 created. Backups from early test builds of Raptor Lite can't be restored: open that wallet in
@@ -1074,13 +1111,13 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
-| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the two-step code when two-step unlock is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. Keep the file private. `--json`. |
-| `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2`; a damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the two-step code when two-step unlock is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives: one inside it exits `1` with `the backup can't go in the data directory: choose a folder outside it`, before the password is read. Keep the file private. `--json`. |
+| `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
 | `sync` | Run until the wallet is synced, printing progress. `--timeout`, `--follow`, `--follow-secs`, `--electrum`, `--electrum-server`. |
-| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked). |
+| `balance` | Print RTM balances (confirmed / unconfirmed / future-locked / maturing rewards). |
 | `assets` | List per-asset holdings (id, name, decimals, amount, unique ranges). |
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
@@ -1098,9 +1135,11 @@ Commands:
 
 Run `rl-cli <command> --help` for every flag on a command.
 
-**Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, or a new password the
-password rule refuses: the message is the rule's sentence) · `2` vault / wrong password,
-two-step unlock code or a closed sending window · `3` store error (I/O, no wallet, wallet or
+**Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, a `backup --out` inside
+the data directory, or a new password the password rule refuses: the message is the rule's
+sentence) · `2` vault / wrong password, two-step unlock code or a closed sending window (at
+`restore-backup`, a wrong password and a backup damaged in its header look the same) · `3` store
+error (I/O, no wallet, wallet or
 backup file already exists, runtime) · `4` import parse error (the restore/import source or
 backup file is malformed or damaged, or from an early test build or a newer version) · `5` sync
 timed out before reaching steady state.

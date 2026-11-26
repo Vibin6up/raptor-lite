@@ -133,6 +133,16 @@ use crate::sync::{
 /// submodule; mirroring it here keeps the live module self-contained.)
 const FORK_WALK_MAX: u64 = 2000;
 
+/// P6-X27 (a4F F5, a4G F2): the wallet-db settings key that notes "the
+/// header store followed a fork at F" until the runtime has booked it
+/// (`Reorg{F}`, scan marker rewound). Empty is "none pending".
+pub const FORK_FOLLOWED_SETTING: &str = "fork_followed_at";
+
+/// How long the followed-fork note waits for another writer of the wallet
+/// db before it refuses (P6-X27's design: "locked for more than 5 s
+/// refuses").
+const FORK_NOTE_BUSY_WAIT: Duration = Duration::from_secs(5);
+
 /// P4F-11: the most branch headers the fork probe will FETCH for the
 /// work comparison (Core serves ≤ 2000 records per reply; the cap is the
 /// probe phase's resource bound — a longer branch is refused, PLAN
@@ -2383,6 +2393,20 @@ impl LiveNet {
             .unwrap_or(false)
     }
 
+    /// P6-X34 (review C3): whether `height` sits below the header
+    /// store's base, the one start a scan refuses. `false` without a
+    /// store and for any height at or above the base (also one past the
+    /// tip, where a scan has nothing to do and is not refused).
+    #[must_use]
+    pub fn below_base(&self, height: u64) -> bool {
+        if !self.store_dir.join("headers.dat").exists() {
+            return false;
+        }
+        crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .with_store(|s| height < s.dat.base_height())
+            .unwrap_or(false)
+    }
+
     /// P6-X34: whether the configured cover-from height resolves below
     /// the header store's base — the next header pass has a downward
     /// extension to do (`extend_down`). The steady round asks
@@ -3581,9 +3605,10 @@ impl LiveNet {
     /// persisted batch boundary.
     ///
     /// A `start` below the store's base (a wallet older than this
-    /// machine's disposable header cache, PLAN §4.3) is clamped up to
-    /// the base and reported as a [`ScanEvent::Warning`] in the first
-    /// batch — the missing range cannot be scanned here by design.
+    /// machine's header cache, PLAN §4.3) is refused with
+    /// [`LiveError::Scan`] and nothing is scanned (P6-X34): the caller
+    /// asks for the older headers first ([`Self::set_cover_from`], then a
+    /// header pass) and scans once [`Self::covers`] says so.
     /// Returns at once (a `done` batch with no events) when `start` is
     /// above the tip (nothing to scan; `scanned` stays the tip).
     pub fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<LiveScanBatch, LiveError> {
@@ -3753,6 +3778,18 @@ impl LiveNet {
         }
     }
 
+    /// P6-X34: the scan's own check of its start against the store's
+    /// base. A start below the base is an error, never raised to the base.
+    fn refuse_below_base(start: u64, base: u64) -> Result<(), LiveError> {
+        if start < base {
+            return Err(LiveError::Scan(format!(
+                "scan start {start} is below the stored headers (base {base}): \
+                 history below {base} is not scanned yet"
+            )));
+        }
+        Ok(())
+    }
+
     /// Build a fresh session for `[start ..= tip]` (or an empty final
     /// batch when there is nothing to scan) and drive its first batch.
     /// Returns the batch plus the session to keep when the scan is not
@@ -3812,29 +3849,11 @@ impl LiveNet {
         // asks for the headers first — the header pass extends the store
         // down — and shows the range as not scanned until then; this
         // refusal is the backstop for any caller without that gate.
-        if start < base {
-            eprintln!(
-                "live scan: start {start} is below the stored headers (base {base}); \
-                 not scanning a partial range — the older headers are fetched first"
-            );
-            return Err(LiveError::Scan(format!(
-                "scan start {start} is below the stored headers (base {base}): \
-                 history below {base} is not scanned yet"
-            )));
+        if let Err(e) = Self::refuse_below_base(start, base) {
+            eprintln!("live scan: {e}; the older headers are fetched first");
+            return Err(e);
         }
         let (from, events) = (start, Vec::<ScanEvent>::new());
-        if from > tip {
-            return Ok((
-                LiveScanBatch {
-                    scanned: tip,
-                    events,
-                    withheld: Vec::new(),
-                    banned: Vec::new(),
-                    done: true,
-                },
-                None,
-            ));
-        }
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
         // P4F-15 (finding 030): ONE height index for the whole session —
@@ -4829,6 +4848,8 @@ impl LiveNet {
         fork: u64,
         reason: &str,
     ) -> Result<(), LiveError> {
+        // P6-X27: the note goes to disk before any header is dropped.
+        Self::record_fork_followed(&self.store_dir, fork)?;
         let policy = self.policy()?;
         // 021: cancel the orphaned audits of the branch we are
         // abandoning BEFORE truncating (decision 3).
@@ -4842,6 +4863,37 @@ impl LiveNet {
         policy.arm_fork_floor(fork);
         eprintln!("live: header store truncated {tip} → {new_tip} — {reason}");
         Ok(())
+    }
+
+    /// P6-X27 (a4F F5, a4G F2): note [`FORK_FOLLOWED_SETTING`] = `fork` in
+    /// the wallet db (a lower pending fork stays). The runtime books it and
+    /// clears it, so a process that ends after the truncation still rolls
+    /// the ledger back on its next start. No wallet db: nothing to roll
+    /// back. A failed write is an error and nothing is truncated (the next
+    /// pass follows the fork again). P6-X34 (a4 Gemini p2 F3): the write
+    /// waits up to [`FORK_NOTE_BUSY_WAIT`] for another writer of the wallet
+    /// db, set here in so many words (rusqlite's own default on open is
+    /// the same 5 s, so this pins the wait instead of changing it); a db
+    /// locked for longer, or read-only, still refuses.
+    fn record_fork_followed(store_dir: &Path, fork: u64) -> Result<(), LiveError> {
+        let Some(path) = Self::wallet_db_path(store_dir) else {
+            return Ok(());
+        };
+        Connection::open(&path)
+            .and_then(|c| {
+                c.busy_timeout(FORK_NOTE_BUSY_WAIT)?;
+                c.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
+                     ON CONFLICT(key) DO UPDATE SET\n\
+                         value      = excluded.value,\n\
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')\n\
+                     WHERE settings.value = ''\n\
+                        OR CAST(settings.value AS INTEGER) > CAST(excluded.value AS INTEGER)",
+                    params![FORK_FOLLOWED_SETTING, fork.to_string()],
+                )
+            })
+            .map(|_| ())
+            .map_err(|e| LiveError::Store(format!("noting the followed fork: {e}")))
     }
 
     /// P4F-11 (Fable F016, decision 1): fetch the winning fork branch
@@ -6189,14 +6241,21 @@ mod tests {
             err.contains("below the stored headers") && err.contains(&base.to_string()),
             "the refusal names the base, got: {err}"
         );
-        // A covered start is not refused by this check (it goes on to the
-        // peers; none here, so it fails later with a different error).
-        if let Err(e) = net.scan_batch(&watch, base) {
-            assert!(
-                !e.to_string().contains("below the stored headers"),
-                "a start at the base is covered, got: {e}"
-            );
-        }
+        // A covered start passes the check. Asked of the check itself:
+        // `scan_batch` would go on to dial the peers.
+        assert!(LiveNet::refuse_below_base(base, base).is_ok());
+        assert!(LiveNet::refuse_below_base(base + 1, base).is_ok());
+        assert!(LiveNet::refuse_below_base(base - 1, base).is_err());
+        // The steady round's "don't even ask" check (review C3).
+        assert!(net.below_base(1) && net.below_base(base - 1));
+        assert!(!net.below_base(base), "the base itself is stored");
+        assert!(
+            !net.below_base(base + 3),
+            "one past the tip is not below the base"
+        );
+        // A start past the tip is nothing to scan, not a refusal.
+        let past = net.scan_batch(&watch, base + 3).expect("nothing to scan");
+        assert!(past.done && past.events.is_empty());
     }
 
     /// P6-X34: the steady round's "is there header work below the base"
@@ -8030,6 +8089,111 @@ mod tests {
             stored_at, "2000-01-01T00:00:00Z",
             "the old stamp is replaced"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X34 (a4 Gemini p2 F3): the followed-fork note waits for another
+    /// writer of the wallet db. A second connection holds the write lock
+    /// (`BEGIN IMMEDIATE`) for ~150 ms; the note must land once it lets go
+    /// (a write that failed at once with "database is locked" would abandon
+    /// the fork follow).
+    #[test]
+    fn x34_fork_note_waits_for_a_busy_wallet_db() {
+        let dir = headers_store("x34-note-busy", 5);
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db = dir.join("wallets").join("w.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (\n\
+             key        TEXT PRIMARY KEY,\n\
+             value      TEXT NOT NULL,\n\
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n\
+             );",
+        )
+        .unwrap();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let other = Connection::open(&db).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                other.execute_batch("COMMIT").unwrap();
+            })
+        };
+        locked_rx.recv().expect("the other writer holds the lock");
+        LiveNet::record_fork_followed(&dir, 40).expect("the note waits for the other writer");
+        holder.join().unwrap();
+        let note: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![FORK_FOLLOWED_SETTING],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "40");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X27 (a4F F5, a4G F2): the followed-fork note keeps the lowest
+    /// pending fork, replaces a cleared one, and is skipped without a
+    /// wallet db. A note that cannot be written stops the truncation: the
+    /// store keeps every header (the note always comes first).
+    #[test]
+    fn x27_fork_note_keeps_the_lowest_and_comes_before_the_truncation() {
+        let dir = headers_store("x27-note", 5);
+        LiveNet::record_fork_followed(&dir, 7).expect("no wallet db: nothing to note");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let conn = Connection::open(dir.join("wallets").join("w.sqlite")).unwrap();
+        // The `settings` table exactly as rl-store's v1_initial.rs.
+        conn.execute_batch(
+            "CREATE TABLE settings (\n\
+             key        TEXT PRIMARY KEY,\n\
+             value      TEXT NOT NULL,\n\
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n\
+             );",
+        )
+        .unwrap();
+        let note = || -> String {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![FORK_FOLLOWED_SETTING],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        LiveNet::record_fork_followed(&dir, 40).unwrap();
+        assert_eq!(note(), "40");
+        LiveNet::record_fork_followed(&dir, 43).unwrap();
+        assert_eq!(note(), "40", "a higher fork keeps the pending lower one");
+        LiveNet::record_fork_followed(&dir, 38).unwrap();
+        assert_eq!(note(), "38", "a lower fork lowers the note");
+        conn.execute(
+            "UPDATE settings SET value = '' WHERE key = ?1",
+            params![FORK_FOLLOWED_SETTING],
+        )
+        .unwrap();
+        LiveNet::record_fork_followed(&dir, 45).unwrap();
+        assert_eq!(note(), "45", "a cleared note is replaced");
+
+        conn.execute_batch(
+            "CREATE TRIGGER nonote BEFORE INSERT ON settings
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
+        let mut store = Store::open(&dir).unwrap();
+        let base = MAINNET.newest_checkpoint_height;
+        assert!(
+            net.truncate_follow(&mut store, base + 4, base + 1, "test")
+                .is_err(),
+            "an unwritable note fails the follow"
+        );
+        assert_eq!(store.dat.len(), 5, "no header was dropped");
+        assert_eq!(note(), "45");
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

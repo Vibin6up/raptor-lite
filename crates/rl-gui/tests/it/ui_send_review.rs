@@ -1360,10 +1360,10 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
     let toast = app.get_toast_message().to_string();
     assert_eq!(
         toast,
-        "The network rejected the send: insufficient fee. This payment may still go \
-         through; check Activity before sending again",
-        "its own message — never \"the draft expired\" (P6-V40b: plus the \
-         may-still-go-through text)"
+        "Two network peers refused the send (insufficient fee). Nothing was recorded; \
+         you can send again",
+        "its own message — never \"the draft expired\" (P6-X28, Michael 11-25: \
+         two peers refused it, nothing was recorded)"
     );
     assert!(
         !send.lock().unwrap().draft_in_flight(),
@@ -1381,9 +1381,10 @@ fn priority_draft() -> Draft {
     }
 }
 
-/// The toast after a fee refusal (P6-V06 text + V40b's may-still-go-through).
-const FEE_TOO_LOW_TOAST: &str = "The network refused the send: its fee was too low. This payment \
-     may still go through; check Activity before sending again";
+/// The toast after a fee refusal (P6-V06 text; P6-X28, Michael 11-25: two
+/// peers refused it and nothing was recorded — the Priority offer stays).
+const FEE_TOO_LOW_TOAST: &str = "Two network peers refused the send: its fee was too low. \
+     Nothing was recorded; you can send again";
 
 /// P6-V06 (finding 004, Michael 11-22): the network refuses a plain send
 /// for its fee → the sheet closes with the fee-too-low text, the form asks
@@ -1647,6 +1648,82 @@ fn a_lock_drops_the_priority_button() {
     absent(&app, PRIORITY_BUTTON);
     assert!(!send.lock().unwrap().priority_offer_shown());
     assert!(!app.global::<SendForm>().get_priority_offer());
+}
+
+/// Fix-check a2 Gemini F1 (money): a "Send again at Priority" offer never
+/// opens a sheet while another send is out. Core's re-draft of the refused
+/// send lands late, after the user's own Next and Confirm; the strip's
+/// Home leaves that send's sheet. Back on the form the Priority button is
+/// hidden and its callback opens nothing, so no second Confirm sits beside
+/// the send Core still holds. Red before P6-X31: the button showed, and
+/// pressing it opened a confirmable review on the refused send's coins.
+#[test]
+fn the_priority_button_waits_while_a_send_is_out() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+        "tx: min relay fee not met".to_owned(),
+    ));
+    let request = send::priority_retry_request(&review.lock().unwrap(), &res)
+        .expect("a fee refusal of a plain send asks for the re-draft");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results(), "the sheet closed");
+    flush();
+
+    // The user sends again by hand before Core's re-draft is back.
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.drafts().len(), 2, "Next drafts afresh");
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(plain_draft()), true);
+    }
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    let sent = door.confirms().0.len();
+    assert_eq!(sent, 2, "the second send went out");
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(&app, &mut sg, request, Ok(priority_draft()));
+    }
+    app_vm.lock().unwrap().home_pressed();
+    let _ = app_vm.lock().unwrap().pump_results();
+    flush();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    let _ = app_vm.lock().unwrap().pump_results();
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "on the form");
+    assert!(send.lock().unwrap().draft_in_flight(), "the form is frozen");
+    absent(&app, PRIORITY_BUTTON);
+    assert!(!app.global::<SendForm>().get_priority_offer());
+
+    // The belt behind the hidden button: the function its press runs.
+    assert!(
+        !send::start_priority_review(&app, &send, &review, Some(&tx)),
+        "no review while the send is out"
+    );
+    let _ = app_vm.lock().unwrap().pump_results();
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "no review opens");
+    assert_ne!(
+        review.lock().unwrap().draft_id(),
+        Some(DraftId(8)),
+        "the re-draft stays off the sheet"
+    );
+    assert_eq!(door.confirms().0.len(), sent, "nothing else was sent");
 }
 
 /// P5-FX-010: a DRAFT failure rides the app VM's toast queue — the sheet
@@ -2670,12 +2747,14 @@ fn confirm_by_hand(app: &Rc<App>, door: &FakeDoor) {
     assert_eq!(door.confirms().0, [DraftId(7)], "the click confirmed");
 }
 
-/// P6-V40b item 2: after "rejected" (every written sender rejected, P6-G03)
-/// the user is told the payment may still go through. The text is on screen
-/// as the sheet closes back to the form — where Next could send again.
-/// (Main said only "The network rejected the send: …".)
+/// P6-X28 (Michael 11-25, Q1 = A): after "rejected" (written senders on two
+/// /16s refused it) the wallet has undone the record and freed the coins,
+/// so the text says so: two network peers refused it (reason), nothing was
+/// recorded, you can send again — and NOT V40b's "may still go through".
+/// The text is on screen as the sheet closes back to the form — where Next
+/// could send again.
 #[test]
-fn a_rejected_send_says_it_may_still_go_through_before_sending_again() {
+fn a_rejected_send_says_two_peers_refused_it_and_nothing_was_recorded() {
     let (app, send, review, door, app_vm) = setup_app_vm();
     app_vm.lock().unwrap().navigate(Screen::Send);
     flush();
@@ -2698,10 +2777,15 @@ fn a_rejected_send_says_it_may_still_go_through_before_sending_again() {
 
     assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
     assert!(app.get_toast_visible(), "the message is on screen");
+    let toast = app.get_toast_message().to_string();
     assert_eq!(
-        app.get_toast_message().to_string(),
-        "The network rejected the send: tx: bad-txns. This payment may still go \
-         through; check Activity before sending again"
+        toast,
+        "Two network peers refused the send (tx: bad-txns). Nothing was recorded; you \
+         can send again"
+    );
+    assert!(
+        !toast.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH),
+        "the record is gone: no \"may still go through\": {toast}"
     );
     assert!(
         find(&app, "Next").accessible_enabled().unwrap_or(false),
@@ -2763,7 +2847,8 @@ fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
         [
             "Sent — waiting for the network to confirm it. A peer rejected it \
              (tx: bad-txns). This payment may still go through; check Activity \
-             before sending again"
+             before sending again. The coins stay reserved until it confirms (up \
+             to 48 h)"
                 .to_owned(),
             "Sent to one peer only — the second peer did not take it".to_owned(),
             send::sent_toast_message(txid),

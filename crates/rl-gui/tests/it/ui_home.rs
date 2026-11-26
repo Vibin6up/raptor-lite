@@ -109,11 +109,14 @@ fn home_fake_snapshot_then_balance_changed() {
             confirmed_sats: 1_250_000_000,
             unconfirmed_sats: 50_000_000,
             future_locked_sats: 200_000_000,
+            maturing_sats: 300_000_000,
         })));
-    // Decision 1: Available/Pending/Locked = confirmed/unconfirmed/future_locked.
+    // Decision 1: Available/Pending/Locked = confirmed/unconfirmed/future_locked;
+    // P6-X36: Maturing = maturing_sats, apart from Locked (futures).
     assert_eq!(home().get_available_text().as_str(), "12.5 RTM");
     assert_eq!(home().get_pending_text().as_str(), "0.5 RTM");
     assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "3 RTM");
     // Decision 2: "Synced · #h" only in SteadyState.
     assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
     assert!(!home().get_syncing(), "the dot turns success when synced");
@@ -127,6 +130,7 @@ fn home_fake_snapshot_then_balance_changed() {
             confirmed_sats: 1_200_000_000,
             unconfirmed_sats: 30_000_000,
             future_locked_sats: 200_000_000,
+            maturing_sats: 0,
         }),
         ..Default::default()
     });
@@ -135,6 +139,8 @@ fn home_fake_snapshot_then_balance_changed() {
     // The flush didn't touch the locked balance — it stays where the
     // snapshot left it (latest value wins, per field).
     assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    // P6-X36: the flush's 0 maturing reaches the Maturing line.
+    assert_eq!(home().get_maturing_text().as_str(), "0 RTM");
 }
 
 #[test]
@@ -618,16 +624,16 @@ fn one_paused_flag_drives_banner_and_pill_together() {
 
 /// P6-UI2c: Pending and Locked (futures) lie INSIDE the Available balance
 /// card as a second row — both values' boxes sit inside the card's rectangle
-/// (before, they were a separate block under the card).
+/// (before, they were a separate block under the card). P6-X36: Maturing too.
 #[test]
 fn home_pending_locked_live_inside_the_balance_card() {
     let (app, vm) = app_on_home();
-    // P6-V10 (finding 014): the Locked row shows only with a locked future.
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         balances: Some(Balances {
             confirmed_sats: 1_200_000_000,
             unconfirmed_sats: 30_000_000,
             future_locked_sats: 200_000_000,
+            maturing_sats: 70_000_000,
         }),
         ..Default::default()
     });
@@ -650,6 +656,10 @@ fn home_pending_locked_live_inside_the_balance_card() {
         format!(
             "Locked futures balance {}",
             app.global::<rl_gui::Home>().get_locked_text()
+        ),
+        format!(
+            "Maturing balance {}",
+            app.global::<rl_gui::Home>().get_maturing_text()
         ),
     ];
     for label in &home_labels {
@@ -683,32 +693,20 @@ fn home_pending_locked_live_inside_the_balance_card() {
     }
 }
 
-/// P6-V10 (finding 014, MF-2): "Locked (futures)" is right-aligned under the
-/// big amount and hidden when it is 0. At 1024x700 and at the 480x360
-/// minimum: locked = 0 ⇒ no Locked element; locked > 0 ⇒ the element exists,
-/// its right edge equals the amount text's right edge (±1 px) and it lies
-/// inside the card (the card's `height: self.preferred-height` rule must not
-/// clip it); back to 0 ⇒ gone again. Pending stays visible throughout.
+/// P6-X36 (Michael 11-26, his mock-up): the card's second row reads, left to
+/// right, Locked (futures) left-aligned, Maturing centred on the card,
+/// Pending right-aligned — and all three always show, "0 RTM" when empty, so
+/// the card never jumps. At 1024x700 and at the 480x360 minimum (short
+/// amounts fit one row there too): Locked's left edge = the card's content
+/// edge, Maturing's centre = the card's centre, Pending's right edge = the
+/// big amount's right edge (±1 px), one shared row band, all inside the card.
 #[test]
-fn home_locked_row_right_aligned_and_hidden_at_zero() {
+fn home_locked_maturing_pending_one_row_always_shown() {
     let (app, vm) = app_on_home();
-    let balances = |locked: u64| UiFlush {
-        balances: Some(Balances {
-            confirmed_sats: 1_250_000_000,
-            unconfirmed_sats: 0,
-            future_locked_sats: locked,
-        }),
-        ..Default::default()
-    };
     let settle = || {
         for _ in 0..6 {
             slint::platform::update_timers_and_animations();
         }
-    };
-    let locked_el = |app: &rl_gui::App| {
-        let locked = app.global::<rl_gui::Home>().get_locked_text();
-        ElementHandle::find_by_accessible_label(app, &format!("Locked futures balance {locked}"))
-            .next()
     };
     for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
         app.window()
@@ -716,51 +714,269 @@ fn home_locked_row_right_aligned_and_hidden_at_zero() {
                 width: w,
                 height: h,
             }));
-        vm.lock().expect("vm lock").handle_flush(&balances(0));
+        // Empty: every line still shows its "0 RTM".
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            balances: Some(Balances {
+                confirmed_sats: 1_250_000_000,
+                ..Balances::default()
+            }),
+            ..Default::default()
+        });
         settle();
-        assert!(
-            locked_el(app.as_ref()).is_none(),
-            "{w}x{h}: locked = 0 ⇒ no Locked row"
-        );
-        let pending = app.global::<rl_gui::Home>().get_pending_text();
-        assert!(
-            ElementHandle::find_by_accessible_label(
-                app.as_ref(),
-                &format!("Pending balance {pending}")
-            )
-            .next()
-            .is_some(),
-            "{w}x{h}: Pending stays visible"
-        );
-
-        vm.lock()
-            .expect("vm lock")
-            .handle_flush(&balances(200_000_000));
-        settle();
-        let el = locked_el(app.as_ref()).expect("locked > 0 ⇒ the Locked row");
-        let amount = ElementHandle::find_by_element_id(app.as_ref(), "AvailableCard::amount-t")
-            .next()
-            .expect("the amount text");
+        let [locked, maturing, pending] = small_balances(app.as_ref())
+            .unwrap_or_else(|| panic!("{w}x{h}: all three lines show at zero"));
         let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
             .next()
             .expect("the balance card");
+        let amount = ElementHandle::find_by_element_id(app.as_ref(), "AvailableCard::amount-t")
+            .next()
+            .expect("the amount text");
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let left = |e: &ElementHandle| e.absolute_position().x;
         let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        let centre = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;
+        // The card's content edge: its 24 px padding (Theme.s5).
         assert!(
-            (right(&el) - right(&amount)).abs() <= 1.0,
-            "{w}x{h}: Locked's right edge {:.1} = the amount's {:.1}",
-            right(&el),
+            (left(&locked) - (cp.x + 24.0)).abs() <= 1.0,
+            "{w}x{h}: Locked starts at the content edge: {:.1} vs {:.1}",
+            left(&locked),
+            cp.x + 24.0
+        );
+        assert!(
+            (centre(&maturing) - (cp.x + cs.width / 2.0)).abs() <= 1.0,
+            "{w}x{h}: Maturing is centred: {:.1} vs {:.1}",
+            centre(&maturing),
+            cp.x + cs.width / 2.0
+        );
+        assert!(
+            (right(&pending) - right(&amount)).abs() <= 1.0,
+            "{w}x{h}: Pending's right edge {:.1} = the amount's {:.1}",
+            right(&pending),
             right(&amount)
         );
-        let (p, s) = (el.absolute_position(), el.size());
-        let (cp, cs) = (card.absolute_position(), card.size());
+        let y = locked.absolute_position().y;
+        for (name, e) in [("Maturing", &maturing), ("Pending", &pending)] {
+            assert!(
+                (e.absolute_position().y - y).abs() <= 1.0,
+                "{w}x{h}: {name} shares Locked's row"
+            );
+        }
+        for e in [&locked, &maturing, &pending] {
+            let (p, s) = (e.absolute_position(), e.size());
+            assert!(
+                p.x >= cp.x
+                    && p.y >= cp.y
+                    && p.x + s.width <= cp.x + cs.width
+                    && p.y + s.height <= cp.y + cs.height,
+                "{w}x{h}: {:?} lies inside the card",
+                e.accessible_label()
+            );
+        }
+        // Left to right, no overlap.
+        assert!(right(&locked) < left(&maturing) && right(&maturing) < left(&pending));
+    }
+}
+
+/// P6-X36: where the three do not fit with Maturing centred (long amounts at
+/// the 480x360 minimum), they stack in the same order — Locked, Maturing,
+/// Pending, top to bottom — each fully inside the card, none cut off or
+/// overlapping; the window widens again and they go back to one row.
+#[test]
+fn home_small_balances_stack_in_order_when_they_do_not_fit() {
+    let (app, vm) = app_on_home();
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let long = 1_003_212_345_678_u64; // "10,032.12345678 RTM"
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: 1_250_000_000,
+            unconfirmed_sats: long + 1,
+            future_locked_sats: long + 2,
+            maturing_sats: long,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        app.global::<rl_gui::Home>().get_maturing_text().as_str(),
+        "10,032.12345678 RTM"
+    );
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    settle();
+    let [locked, maturing, pending] =
+        small_balances(app.as_ref()).expect("all three lines at 480x360");
+    let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+        .next()
+        .expect("the balance card");
+    let (cp, cs) = (card.absolute_position(), card.size());
+    let top = |e: &ElementHandle| e.absolute_position().y;
+    let bottom = |e: &ElementHandle| e.absolute_position().y + e.size().height;
+    assert!(
+        bottom(&locked) <= top(&maturing) && bottom(&maturing) <= top(&pending),
+        "stacked in order: Locked {:.1}-{:.1}, Maturing {:.1}-{:.1}, Pending {:.1}-{:.1}",
+        top(&locked),
+        bottom(&locked),
+        top(&maturing),
+        bottom(&maturing),
+        top(&pending),
+        bottom(&pending)
+    );
+    for e in [&locked, &maturing, &pending] {
+        let (p, s) = (e.absolute_position(), e.size());
         assert!(
-            p.y >= cp.y && p.y + s.height <= cp.y + cs.height,
-            "{w}x{h}: the Locked value lies inside the card (not clipped)"
+            p.x >= cp.x
+                && p.y >= cp.y
+                && p.x + s.width <= cp.x + cs.width
+                && p.y + s.height <= cp.y + cs.height,
+            "480x360: {:?} lies inside the card ({:.1},{:.1} {:.1}x{:.1})",
+            e.accessible_label(),
+            p.x,
+            p.y,
+            s.width,
+            s.height
         );
     }
-    vm.lock().expect("vm lock").handle_flush(&balances(0));
+
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
     settle();
-    assert!(locked_el(app.as_ref()).is_none(), "back to 0 ⇒ hidden");
+    let [locked, maturing, pending] = small_balances(app.as_ref()).expect("all three at 1024");
+    assert!(
+        (top(&locked) - top(&maturing)).abs() <= 1.0
+            && (top(&maturing) - top(&pending)).abs() <= 1.0,
+        "1024x700: one row again"
+    );
+}
+
+/// P6-X36: a wallet with one maturing reward and one future shows each on its
+/// own line with its amount (Maturing no longer hides inside Locked
+/// (futures)); the reward reaching 101 confirmations moves it to Available
+/// and Maturing reads "0 RTM" again.
+#[test]
+fn home_maturing_reward_and_future_each_on_their_own_line() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+            confirmed_sats: 500_000_000,
+            unconfirmed_sats: 0,
+            future_locked_sats: 200_000_000,
+            maturing_sats: 1_003_200_000_000,
+        })));
+    assert_eq!(home().get_available_text().as_str(), "5 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "10,032 RTM");
+    for label in [
+        "Locked futures balance 2 RTM",
+        "Maturing balance 10,032 RTM",
+        "Pending balance 0 RTM",
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_some(),
+            "{label:?} renders"
+        );
+    }
+
+    // 101 confirmations: the reward is spendable — Available, not Maturing.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: 1_003_700_000_000,
+            unconfirmed_sats: 0,
+            future_locked_sats: 200_000_000,
+            maturing_sats: 0,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(home().get_available_text().as_str(), "10,037 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "0 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Maturing balance 0 RTM")
+            .next()
+            .is_some(),
+        "the Maturing line stays, at 0 RTM"
+    );
+}
+
+/// P6-X36: Maturing's "i" button (the app's info pattern: a press shows the
+/// note, a second press hides it) — pressed through the real control, the
+/// note appears inside the balance card, wrapped to fit at the 480x360
+/// minimum, and a second press removes it.
+#[test]
+fn home_maturing_info_button_shows_and_hides_the_note() {
+    let (app, _vm) = app_on_home();
+    const NOTE: &str = "New mining and smartnode rewards. They can be spent once they are 101 blocks old (about 3½ hours).";
+    let note = || ElementHandle::find_by_accessible_label(app.as_ref(), NOTE).next();
+    let button = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "What Maturing means")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .expect("the Maturing info button")
+    };
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        settle();
+        assert!(note().is_none(), "{w}x{h}: the note starts closed");
+        button().mock_single_click(PointerEventButton::Left);
+        settle();
+        let n = note().unwrap_or_else(|| panic!("{w}x{h}: a press shows the note"));
+        assert!(app.global::<rl_gui::Home>().get_maturing_note_open());
+        let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+            .next()
+            .expect("the balance card");
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let (p, s) = (n.absolute_position(), n.size());
+        assert!(
+            p.x >= cp.x
+                && p.y >= cp.y
+                && p.x + s.width <= cp.x + cs.width
+                && p.y + s.height <= cp.y + cs.height,
+            "{w}x{h}: the note ({:.1},{:.1} {:.1}x{:.1}) lies inside the card ({:.1},{:.1} {:.1}x{:.1})",
+            p.x,
+            p.y,
+            s.width,
+            s.height,
+            cp.x,
+            cp.y,
+            cs.width,
+            cs.height
+        );
+        button().mock_single_click(PointerEventButton::Left);
+        settle();
+        assert!(note().is_none(), "{w}x{h}: a second press hides it");
+    }
+}
+
+/// The three small-balance amount elements, Locked, Maturing, Pending — found
+/// by the names the screen gives them (the name carries the amount).
+fn small_balances(app: &rl_gui::App) -> Option<[ElementHandle; 3]> {
+    let home = app.global::<rl_gui::Home>();
+    let find = |label: String| ElementHandle::find_by_accessible_label(app, &label).next();
+    Some([
+        find(format!("Locked futures balance {}", home.get_locked_text()))?,
+        find(format!("Maturing balance {}", home.get_maturing_text()))?,
+        find(format!("Pending balance {}", home.get_pending_text()))?,
+    ])
 }
 
 /// P6-UI2c: "See all" is a text link beside the "Recent activity" heading,

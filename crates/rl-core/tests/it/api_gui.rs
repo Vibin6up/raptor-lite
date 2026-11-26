@@ -1041,7 +1041,8 @@ async fn max_send_refuses_sub_dust_result() {
 // and a warning names what was left out.
 
 /// A synthetic coinbase (`tx_type` 5) minting `addr` — recorded by the
-/// ledger as `is_coinbase`, so the 100-confirmation maturity applies.
+/// ledger as `is_coinbase`, so it is spendable only at 101 confirmations
+/// (P6-X36: Core's wallet rule).
 fn synthetic_coinbase(addr: &Address, amount_sats: u64) -> RawTx {
     RawTx {
         version: 1,
@@ -1131,7 +1132,7 @@ async fn max_send_leaves_out_immature_coinbase() {
         Hash256::of(b"b10"),
     );
     // …and a coinbase minted at the tip: one confirmation, far below the
-    // 100-confirmation maturity, so the ledger flags it `immature`.
+    // 101 confirmations a reward needs, so the ledger flags it `immature`.
     let a2 = core.receive_address(None).await;
     feed_ledger(
         &dir,

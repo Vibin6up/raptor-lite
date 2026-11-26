@@ -421,6 +421,7 @@ fn journey_first_run_unlock_nav_send_settings() {
             confirmed_sats: SPENDABLE_SATS,
             unconfirmed_sats: 0,
             future_locked_sats: 0,
+            maturing_sats: 0,
         };
         let flush = UiFlush {
             balances: Some(bal),

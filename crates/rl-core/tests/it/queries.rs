@@ -1227,3 +1227,135 @@ async fn queries_without_a_wallet_read_empty_and_write_typed() {
     }
     core.stop();
 }
+
+/// P6-X36 (Michael 11-26): a reward (coinbase) and a future each show in
+/// their own balance — `maturing_sats` and `future_locked_sats`, no longer
+/// one "locked" sum — and the reward is spendable only at 101 confirmations
+/// (Core's wallet rule): at 100 it still matures and Send Max leaves it out
+/// with a warning; at 101 it is confirmed and Max spends it.
+#[tokio::test]
+async fn a_reward_matures_at_101_confirmations_apart_from_futures() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("mature101").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let a = core.receive_address(None).await;
+    let b = core.receive_address(None).await;
+    let c = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a, 100_000),
+        10,
+        Hash256::of(b"m-10"),
+    );
+    // A future locked for 1,000 blocks.
+    feed_ledger(
+        &dir,
+        &future_tx(&b, 40_000, 1_000, -1),
+        11,
+        Hash256::of(b"m-11"),
+    );
+    // A reward mined at 12 (tip 12: 1 confirmation).
+    let reward = RawTx {
+        version: 1,
+        tx_type: 5,
+        inputs: vec![],
+        outputs: vec![TxOut {
+            value: 60_000,
+            script: p2pkh_script(&c),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir, &reward, 12, Hash256::of(b"m-12"));
+
+    let balances = || core.snapshot().balances;
+    let b0 = balances();
+    assert_eq!(
+        (
+            b0.confirmed_sats,
+            b0.unconfirmed_sats,
+            b0.future_locked_sats,
+            b0.maturing_sats
+        ),
+        (100_000, 0, 40_000, 60_000),
+        "the reward and the future each in their own bucket"
+    );
+
+    let cr = &core;
+    let max = move || async move {
+        cr.draft_send(SendRequest {
+            to: stranger(0xCD),
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send Max: {e}"))
+    };
+
+    let fixed = move |sats: u64| async move {
+        cr.draft_send(SendRequest {
+            to: stranger(0xCD),
+            amount: SendAmount::Sats(sats),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+    };
+
+    // Tip 111: (111 + 1) − 12 = 100 confirmations — still maturing.
+    advance_tip(&dir, 111);
+    let b100 = balances();
+    assert_eq!(
+        (
+            b100.confirmed_sats,
+            b100.maturing_sats,
+            b100.future_locked_sats
+        ),
+        (100_000, 60_000, 40_000),
+        "100 confirmations: the reward still matures"
+    );
+    // P6-X36-R: a fixed amount only the reward could fund (120,000 of
+    // 100,000 spendable + the 60,000 reward) is refused at 100
+    // confirmations.
+    match fixed(120_000).await {
+        Err(rl_core::api::CoreError::InsufficientFunds { available_sats, .. }) => {
+            assert_eq!(available_sats, 100_000, "the reward is not counted");
+        }
+        other => panic!("100 confirmations: expected InsufficientFunds, got {other:?}"),
+    }
+    let d = max().await;
+    assert_eq!(d.inputs.len(), 1, "Max leaves the reward out: {d:?}");
+    let amount = d.outputs[0].value_sats.expect("the Max amount");
+    assert_eq!(amount + d.miner_fee_sats, 100_000);
+    assert!(
+        d.warnings.iter().any(|w| w.contains("immature")),
+        "a warning names the reward: {d:?}"
+    );
+
+    // Tip 112: 101 confirmations — spendable, Available, Max spends it.
+    advance_tip(&dir, 112);
+    let b101 = balances();
+    assert_eq!(
+        (
+            b101.confirmed_sats,
+            b101.maturing_sats,
+            b101.future_locked_sats
+        ),
+        (160_000, 0, 40_000),
+        "101 confirmations: the reward is confirmed"
+    );
+    let d = fixed(120_000)
+        .await
+        .unwrap_or_else(|e| panic!("101 confirmations: the same send drafts: {e}"));
+    assert_eq!(d.inputs.len(), 2, "the reward funds it: {d:?}");
+    let d = max().await;
+    assert_eq!(d.inputs.len(), 2, "Max spends the reward too: {d:?}");
+    let amount = d.outputs[0].value_sats.expect("the Max amount");
+    assert_eq!(amount + d.miner_fee_sats, 160_000);
+    core.stop();
+}
