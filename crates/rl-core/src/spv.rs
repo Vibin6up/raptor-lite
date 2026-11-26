@@ -8318,21 +8318,26 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
 /// registry follows the ledger). A failed write, in either branch, stays
 /// queued and is tried again at the next put-back; the rebroadcast skips a
 /// queued id meanwhile. The db-only undo emits `BalanceChanged` itself.
-pub(crate) fn spv_undo_own(tx: &RawTx) {
+///
+/// P6-X53 (fix-check T1): returns whether the row is provably gone, so the
+/// caller tells the user "nothing was recorded" only when that is true. A
+/// row the ledger kept, a write or read error, a stale thread or no wallet
+/// all count as not gone (fail closed: the caution text, not the all-clear).
+pub(crate) fn spv_undo_own(tx: &RawTx) -> bool {
     let id = tx.txid();
-    if let Err(e) = crate::core::with_runtime(|rt| {
+    match crate::core::with_runtime(|rt| {
         // P6-V24b: never write into the next Core's wallet.
         if stale_driver_thread() {
-            return Ok(());
+            return Ok(false);
         }
         rt.pending_own.retain(|q| q.txid() != id);
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
-            let res = rt
+            let spv = rt
                 .spv
                 .as_mut()
-                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?
-                .undo_own(id);
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            let res = spv.undo_own(id).map(|()| spv.own_row_gone(&id));
             if res.is_err() && !rt.pending_undone.contains(&id) {
                 rt.pending_undone.push(id);
             }
@@ -8342,20 +8347,25 @@ pub(crate) fn spv_undo_own(tx: &RawTx) {
             rt.pending_undone.push(id);
         }
         let Some(db) = rt.db.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let mut ledger = open_ledger(db.path(), rt.params)
             .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
         ledger
             .apply(&LedgerEvent::OwnBroadcastUndone { txid: id })
             .map_err(map_ledger)?;
-        if ledger.status_of(&id).map_err(map_ledger)?.is_none() {
+        let gone = ledger.status_of(&id).map_err(map_ledger)?.is_none();
+        if gone {
             let b = ledger.balances().map_err(map_ledger)?;
             rt.events.emit(Event::BalanceChanged(map_balances(b)));
         }
-        Ok(())
+        Ok(gone)
     }) {
-        eprintln!("spv_undo_own: {e}");
+        Ok(gone) => gone,
+        Err(e) => {
+            eprintln!("spv_undo_own: {e}");
+            false
+        }
     }
 }
 
@@ -8365,18 +8375,20 @@ pub(crate) fn spv_undo_own(tx: &RawTx) {
 /// "this payment may still go through" when one rejected it), and "Sent to
 /// one peer only". They ride the existing warning-style event
 /// (`CoreWarning::Message`), which the GUI toast pump and the CLI surface
-/// verbatim; no new event variant is introduced. Soft-fails like
-/// [`spv_register_own`] when the SPV side is unwired (offline send).
+/// verbatim; no new event variant is introduced.
+///
+/// P6-X53 (fix-check T3, a1 Gemini F2): the warnings go on the Core's own
+/// bus (`rt.events`, the bus the SPV runtime is built with and the one
+/// [`spv_undo_own`] uses), never through `rt.spv`: that is `None` while a
+/// pump round or the startup has the runtime checked out, and the caveats
+/// were dropped then. Soft-fails only when there is no Core in the slot.
 fn emit_broadcast_warnings(warnings: Vec<CoreWarning>) {
     if warnings.is_empty() {
         return;
     }
     let _ = crate::core::with_runtime(|rt| {
-        let Some(spv) = rt.spv.as_ref() else {
-            return Ok(()); // No SPV wiring (offline side): no bus to warn on.
-        };
         for w in warnings {
-            send_ev(spv.bus.as_ref(), &spv.events, Event::Warning(w));
+            rt.events.emit(Event::Warning(w));
         }
         Ok(())
     });
@@ -8591,7 +8603,10 @@ impl WalletWatch for RuntimeWatch {
 ///   the tx (never written to a peer, or rejected by every peer it was
 ///   written to), so a record this call wrote is undone
 ///   (`spv_undo_own`) and the coins are spendable again. A record that
-///   was already there (a rebroadcast) is never undone;
+///   was already there (a rebroadcast) is never undone. P6-X53: a refusal
+///   whose row the undo did not remove (kept by the ledger, or a failed
+///   write) comes back as `CoreError::Other` ("... may still go through"),
+///   never as `BroadcastRejected` ("nothing was recorded");
 /// - the future is dropped, or the process dies: the record stays, and the
 ///   restart's reload, the rebroadcast and the 48 h rule settle it.
 ///
@@ -8661,10 +8676,25 @@ impl Broadcaster for RecordingBroadcaster {
             let id = match self.inner.broadcast(tx).await {
                 Ok(id) => id,
                 Err(e) => {
-                    if recorded == OwnRecord::New {
-                        spv_undo_own(tx);
+                    if recorded != OwnRecord::New {
+                        return Err(e);
                     }
-                    return Err(e);
+                    let gone = spv_undo_own(tx);
+                    // P6-X53 (fix-check T1): "nothing was recorded" (what the
+                    // GUI and CLI append to a refusal, with the Priority offer
+                    // for a fee one) holds only when the undo removed the row.
+                    // A row the ledger kept (the network showed it) or an undo
+                    // that could not be written leaves the send in Activity,
+                    // its coins held: say it may still go through instead,
+                    // from the two approved sentences (owner OK 11-26 17:3x).
+                    return Err(match e {
+                        CoreError::BroadcastRejected(reason) if !gone => CoreError::Other(format!(
+                            "{} ({reason}). {}.",
+                            crate::broadcast::REFUSED_BY_TWO_PEERS,
+                            crate::broadcast::MAY_STILL_GO_THROUGH
+                        )),
+                        other => other,
+                    });
                 }
             };
             // P6-F002: a send that reached a peer but was never echoed within
@@ -8682,7 +8712,13 @@ impl Broadcaster for RecordingBroadcaster {
                 OwnRecord::New => spv_announce_own(tx),
                 OwnRecord::Known | OwnRecord::NoWallet => spv_register_own(tx),
             }
-            emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
+            // P6-X53 (fix-check T3, a1 Fable F4): a steady rebroadcast of a
+            // send the wallet already knew is silent on success; the first
+            // send's caveats ("waiting for the network", "one peer only")
+            // were shown once. The notes are still consumed above.
+            if recorded != OwnRecord::Known {
+                emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
+            }
             Ok(id)
         })
     }

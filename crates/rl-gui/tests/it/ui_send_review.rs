@@ -2879,3 +2879,195 @@ fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
     );
     assert_eq!(door.drafts().len(), 1, "no other send started meanwhile");
 }
+
+// ── P6-X53 (fix-check T6a): the future switch and the boxes while confirming ──
+
+/// P6-X53 (a5 Fable F1, v1-blocking): "Make this a Future" switched off over
+/// a BUILT future reads as a plain send, but the held draft is still the
+/// future. Confirm stays off and a click starts no Core confirm; the lock line
+/// keeps the future's own terms and says why. The switch back on arms the
+/// future again. Red before P6-X53: Confirm was enabled with the switch off,
+/// and its click confirmed the future (locked coins, the future fee).
+#[test]
+fn x53_the_switch_off_over_a_built_future_keeps_confirm_off() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    review.lock().unwrap().set_now(1_700_000_000);
+    open_expander(&app);
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "100");
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    flush();
+    assert_eq!(last_future(&door).maturity, Some(100), "the rebuild fired");
+    let mut built = fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), Vec::new());
+    built.id = DraftId(8);
+    {
+        let mut rg = review.lock().unwrap();
+        send::apply_draft_result(&app, &mut rg, Ok(built), false);
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 11, "the future review");
+    let terms = app.global::<SendReview>().get_lock_line().to_string();
+    assert!(
+        terms.starts_with("Locked until 100 blocks after the transaction confirms"),
+        "{terms}"
+    );
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the built future is armed"
+    );
+
+    // The switch off (a real click): the held draft is still the future.
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    flush();
+    assert_eq!(
+        find(&app, "Make this a Future").accessible_checked(),
+        Some(false),
+        "the switch is off"
+    );
+    let line = format!("{terms} {}", ReviewVm::FUTURE_SWITCH_OFF_NOTE);
+    assert_eq!(
+        app.global::<SendReview>().get_lock_line().as_str(),
+        line,
+        "the future's own terms stay, the note says why Confirm is off"
+    );
+    assert!(find(&app, &line).is_valid(), "the line is on the sheet");
+    click_disabled(app.as_ref(), &find(&app, "Confirm and send"));
+    assert!(door.confirms().0.is_empty(), "the click started no confirm");
+    // Belt: the VM's own gate (behind every way to press) refuses too.
+    app.global::<SendReview>().invoke_confirm_pressed();
+    assert!(door.confirms().0.is_empty(), "the VM gate refused it");
+
+    // The switch back on: the future's own terms, Confirm armed again.
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    flush();
+    assert_eq!(app.global::<SendReview>().get_lock_line().as_str(), terms);
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(
+        door.confirms().0,
+        [DraftId(8)],
+        "with the switch on, Confirm sends the future the sheet shows"
+    );
+}
+
+/// P6-X53: at the minimum width the lock line with the switch-off note runs
+/// to about four lines. The line grows to hold them (it was fixed at two
+/// lines' height, `Theme.s7`, so the note was drawn over the "Make this a
+/// Future" switch below it), and the switch sits under the whole line. Red
+/// with the fixed height: the line stays 40 px tall.
+#[test]
+fn x53_the_switch_off_note_fits_its_line_at_the_minimum_width() {
+    let (app, _send, review, _door) = setup_sized(480.0, 900.0);
+    {
+        let mut rg = review.lock().unwrap();
+        rg.set_now(1_700_000_000);
+        rg.set_blocks("100");
+        rg.begin_future_build();
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), Vec::new());
+        send::apply_draft_result(&app, &mut rg, Ok(draft), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    for _ in 0..3 {
+        flush();
+    }
+    let text = app.global::<SendReview>().get_lock_line().to_string();
+    assert!(
+        text.ends_with(ReviewVm::FUTURE_SWITCH_OFF_NOTE),
+        "the note is on the line: {text}"
+    );
+    let line = find(&app, &text);
+    let toggle = find(&app, "Make this a Future");
+    let (ly, lh) = (line.absolute_position().y, line.size().height);
+    assert!(
+        lh > 40.0,
+        "the line grows past two lines' height for its ~4 lines (h={lh})"
+    );
+    assert!(
+        toggle.absolute_position().y >= ly + lh,
+        "the switch sits under the whole line (line y={ly} h={lh}, switch y={})",
+        toggle.absolute_position().y
+    );
+}
+
+/// P6-X53 (a1 Gemini F5): while the confirm is out, the sheet's box is shut
+/// (keys typed then go nowhere: the result wipes the box, so they were lost),
+/// and a refusal that keeps the sheet gives the box back, empty, with the
+/// focus in it for the retry. The same rule P6-X24 gave the Tools sheet.
+/// Red before P6-X53: the box stayed enabled and took the keys.
+fn x53_the_box_is_shut_while_confirming(
+    label: &str,
+    code: bool,
+    refusal: CoreError,
+    typed: fn(&App) -> String,
+) {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    if code {
+        // Core's lock status, as the app VM hands it: two-step unlock on and
+        // the sending window shut, so the sheet asks for the code.
+        let mut rg = review.lock().unwrap();
+        rg.set_auth(rl_gui::vm::spend_window::SheetAuth::Code, true);
+        send::sync_review(&app, &mut rg);
+    }
+    flush();
+    type_into(app.as_ref(), &find(&app, label), "123456");
+    flush();
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    flush();
+    assert!(review.lock().unwrap().confirming(), "{label}: confirming");
+    assert!(door.drafts().is_empty(), "{label}: no other draft");
+    assert_eq!(
+        find(&app, label).accessible_enabled(),
+        Some(false),
+        "{label}: the box is shut while confirming"
+    );
+    type_keys_focused(app.as_ref(), "99");
+    assert_eq!(typed(&app), "", "{label}: the keys went nowhere");
+
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(refusal), false);
+    }
+    flush();
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        10,
+        "{label}: the sheet stays"
+    );
+    assert_ne!(
+        find(&app, label).accessible_enabled(),
+        Some(false),
+        "{label}: the box is back"
+    );
+    assert_eq!(typed(&app), "", "{label}: the box is empty");
+    type_keys_focused(app.as_ref(), "42");
+    assert_eq!(
+        typed(&app),
+        "42",
+        "{label}: the focus is back in the box for the retry"
+    );
+}
+
+#[test]
+fn x53_the_password_box_is_shut_while_confirming() {
+    x53_the_box_is_shut_while_confirming("Password", false, CoreError::WrongPassword, |app| {
+        app.global::<SendReview>().get_password().to_string()
+    });
+}
+
+#[test]
+fn x53_the_code_box_is_shut_while_confirming() {
+    x53_the_box_is_shut_while_confirming("Code", true, CoreError::SecondFactorWrong, |app| {
+        app.global::<SendReview>().get_code().to_string()
+    });
+}

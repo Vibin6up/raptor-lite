@@ -1934,6 +1934,11 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
 /// until `open`, then returns `Ok` when `first_ok` (else `Err`); every later
 /// call (a rebroadcast, a retry) returns at once, `Ok` when `later_ok`. It
 /// records the txid of every call.
+///
+/// P6-X53: a failure is `BroadcastRejected(reason)` when `reject` holds a
+/// reason (two peers refused it), else `Other`; with `unconfirmed` set, a
+/// success first notes the txid Unconfirmed (what `broadcast_tx` does at its
+/// deadline), so the recorder raises the "waiting for the network" caveat.
 #[derive(Clone, Default)]
 struct GatedBroadcaster {
     sent: Arc<Mutex<Vec<Txid>>>,
@@ -1941,6 +1946,8 @@ struct GatedBroadcaster {
     open: Arc<AtomicBool>,
     first_ok: Arc<AtomicBool>,
     later_ok: Arc<AtomicBool>,
+    reject: Arc<Mutex<Option<String>>>,
+    unconfirmed: Arc<AtomicBool>,
 }
 
 impl GatedBroadcaster {
@@ -1977,7 +1984,12 @@ impl Broadcaster for GatedBroadcaster {
                 self.later_ok.load(Ordering::SeqCst)
             };
             if ok {
+                if self.unconfirmed.load(Ordering::SeqCst) {
+                    rl_spv::broadcast::mark_unconfirmed(id);
+                }
                 Ok(id)
+            } else if let Some(reason) = self.reject.lock().unwrap().clone() {
+                Err(CoreError::BroadcastRejected(reason))
             } else {
                 Err(CoreError::Other("no sender accepted the tx".into()))
             }
@@ -2298,6 +2310,225 @@ fn x26_a_failed_undo_write_is_retried_on_the_put_back() {
     side.release();
     pump.join().expect("the pump round joins");
     assert_eq!(x26_row(&path, txid), None, "the put-back undid it");
+    assert!(!rl_core::spv::spv_own_tracked(txid));
+    guard.stop();
+}
+
+// ---------------------------------------------------------------------------
+// P6-X53 (fix-check T1, T3): post-send caveats on the Core's bus, a silent
+// rebroadcast, and "nothing was recorded" only when the record is gone.
+
+/// P6-X53: the `CoreWarning::Message` texts that have arrived on `rx`.
+fn x53_warnings(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = ev {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// P6-X53: the caveat an Unconfirmed send raises (no reject reason).
+fn x53_unconfirmed_caveat() -> String {
+    format!(
+        "{}. {}",
+        rl_core::broadcast::UNCONFIRMED_WARNING,
+        rl_core::broadcast::COINS_RESERVED
+    )
+}
+
+/// P6-X53: the text a refused send whose record stayed comes back with.
+fn x53_kept_refusal(reason: &str) -> String {
+    format!(
+        "{} ({reason}). {}.",
+        rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+        rl_core::broadcast::MAY_STILL_GO_THROUGH
+    )
+}
+
+/// P6-X53 (T3, a1 Gemini F2): a send that ends Unconfirmed while a pump round
+/// has the runtime checked out still raises its caveat ("waiting for the
+/// network ... coins stay reserved"), before the put-back. Red on 41ba3828:
+/// `emit_broadcast_warnings` went through `rt.spv`, which is `None` then, and
+/// dropped every warning.
+#[test]
+fn x53_caveats_arrive_while_the_runtime_is_checked_out() {
+    let gated = GatedBroadcaster::default();
+    gated.first_ok.store(true, Ordering::SeqCst);
+    gated.open.store(true, Ordering::SeqCst);
+    gated.unconfirmed.store(true, Ordering::SeqCst);
+    let (guard, side, path) = x26_core("x53-caveat-out", Arc::new(gated.clone()));
+    let tx = own_tx(71);
+    let txid = tx.txid();
+
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    let mut rx = guard.core().subscribe();
+    assert_eq!(
+        x26_send(&gated, &tx)
+            .join()
+            .expect("the send joins")
+            .expect("sent"),
+        txid
+    );
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+    let warnings = x53_warnings(&mut rx);
+    assert!(
+        warnings.contains(&x53_unconfirmed_caveat()),
+        "the caveat arrives while the runtime is out: {warnings:?}"
+    );
+
+    side.release();
+    pump.join().expect("the pump round joins");
+    guard.stop();
+}
+
+/// P6-X53 (T3, a1 Fable F4): the steady rebroadcast of a send the wallet
+/// already knew (`OwnRecord::Known`) is silent on success, even when it ends
+/// Unconfirmed (peers that hold the tx do not echo it); the first send still
+/// raises its caveat. Red on 41ba3828: the rebroadcast repeated "Sent —
+/// waiting for the network to confirm it ..." every 10 minutes.
+#[test]
+fn x53_a_rebroadcast_of_a_known_send_is_silent() {
+    let gated = GatedBroadcaster::default();
+    gated.first_ok.store(true, Ordering::SeqCst);
+    gated.later_ok.store(true, Ordering::SeqCst);
+    gated.open.store(true, Ordering::SeqCst);
+    gated.unconfirmed.store(true, Ordering::SeqCst);
+    let (guard, _side, _path) = x26_core("x53-rebroadcast-quiet", Arc::new(gated.clone()));
+    let tx = own_tx(72);
+    let txid = tx.txid();
+
+    let mut rx = guard.core().subscribe();
+    assert_eq!(
+        x26_send(&gated, &tx)
+            .join()
+            .expect("the send joins")
+            .expect("sent"),
+        txid
+    );
+    let first = x53_warnings(&mut rx);
+    assert!(
+        first.contains(&x53_unconfirmed_caveat()),
+        "the first send raises its caveat: {first:?}"
+    );
+
+    guard.drv().steady_round(None);
+    assert!(gated.count(txid) >= 2, "the rebroadcast re-sent it");
+    let again = x53_warnings(&mut rx);
+    assert!(
+        !again.contains(&x53_unconfirmed_caveat()),
+        "a rebroadcast repeats no caveat: {again:?}"
+    );
+    guard.stop();
+}
+
+/// P6-X53 (T1 a): two peers refuse a send the network had already shown (a
+/// peer relayed it while the broadcast was out): the ledger keeps the row and
+/// its hold, so the send must not come back as `BroadcastRejected` (the GUI
+/// and CLI append "Nothing was recorded; you can send again" to that). It
+/// says the payment may still go through. Red on 41ba3828: the result was
+/// `BroadcastRejected` while the row stood.
+#[test]
+fn x53_a_refused_send_the_network_showed_is_not_reported_as_undone() {
+    let gated = GatedBroadcaster::default();
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, _side, path) = x26_core("x53-refused-kept", Arc::new(gated.clone()));
+    let tx = own_tx(73);
+    let txid = tx.txid();
+
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    let relayed = rusqlite::Connection::open(&path)
+        .expect("a second connection")
+        .execute(
+            "UPDATE transactions SET relay_peer_count = 1 WHERE txid = ?1",
+            [txid.as_bytes().to_vec()],
+        )
+        .expect("the relay count is written");
+    assert_eq!(relayed, 1, "the recorded row");
+    gated.open.store(true, Ordering::SeqCst);
+    match send.join().expect("the send joins") {
+        Err(CoreError::Other(m)) => assert_eq!(m, x53_kept_refusal("tx: bad-txns")),
+        other => panic!("a kept row is not reported as undone: {other:?}"),
+    }
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "the row a peer relayed stays"
+    );
+    assert!(rl_core::spv::spv_own_tracked(txid), "and stays registered");
+    guard.stop();
+}
+
+/// P6-X53 (T1 b): two peers refuse a send whose undo cannot be written (the
+/// runtime is checked out and another connection holds the write lock): the
+/// row and its hold stay until the put-back retries, so the refusal must not
+/// say nothing was recorded. Red on 41ba3828: `BroadcastRejected`.
+#[test]
+fn x53_a_refused_send_whose_undo_failed_is_not_reported_as_undone() {
+    let gated = GatedBroadcaster::default();
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, side, path) = x26_core("x53-refused-busy", Arc::new(gated.clone()));
+    let tx = own_tx(74);
+    let txid = tx.txid();
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    let lock = rusqlite::Connection::open(&path).expect("a second connection");
+    lock.execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock");
+    gated.open.store(true, Ordering::SeqCst);
+    let result = send.join().expect("the send joins");
+    lock.execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    drop(lock);
+    match result {
+        Err(CoreError::Other(m)) => assert_eq!(m, x53_kept_refusal("tx: bad-txns")),
+        other => panic!("a failed undo is not reported as undone: {other:?}"),
+    }
+    assert_eq!(
+        x26_row(&path, txid),
+        Some(TxStatus::Pending),
+        "the undo's write failed: the record is still there"
+    );
+
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert_eq!(x26_row(&path, txid), None, "the put-back undid it");
+    guard.stop();
+}
+
+/// P6-X53 (T1 c, green guard): with no relay and a working db the refused
+/// send is undone and stays `BroadcastRejected` (the approved "Nothing was
+/// recorded" text and, for a fee reason, the Priority offer).
+#[test]
+fn x53_a_refused_send_that_was_undone_stays_broadcast_rejected() {
+    let gated = GatedBroadcaster::default();
+    gated.open.store(true, Ordering::SeqCst);
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, _side, path) = x26_core("x53-refused-undone", Arc::new(gated.clone()));
+    let tx = own_tx(75);
+    let txid = tx.txid();
+    match x26_send(&gated, &tx).join().expect("the send joins") {
+        Err(CoreError::BroadcastRejected(r)) => assert_eq!(r, "tx: bad-txns"),
+        other => panic!("an undone refusal stays BroadcastRejected: {other:?}"),
+    }
+    assert_eq!(x26_row(&path, txid), None, "the record is undone");
     assert!(!rl_core::spv::spv_own_tracked(txid));
     guard.stop();
 }
