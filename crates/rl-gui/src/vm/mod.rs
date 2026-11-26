@@ -2719,6 +2719,10 @@ impl AppVm {
                         // wallet that just unlocked always shows its
                         // recent activity next.
                         self.enter_home();
+                        // P6-X44 C2: an input consolidation's "run again"
+                        // notice that came behind the lock screen shows now
+                        // (last, so its OK button takes the focus).
+                        self.tools_on_unlock();
                     } else {
                         // Wrong password: the error shows, the field cleared
                         // above, focus stays in the field.

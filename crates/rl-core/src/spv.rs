@@ -3426,8 +3426,56 @@ impl SpvRuntime {
                 CoreError::Other(format!("spv: attach appeared-wallet ledger: {e}"))
             })?;
             self.ledger = Some(ledger);
+            // P6-X45: this ledger never saw the tip the header pass
+            // established — the startup Headers phase and the `Tip` arm
+            // applied theirs while `ledger` was still `None`, and a fresh
+            // (restored / imported) wallet's chain context has no tip at
+            // all. Booking the scan against that reads every coinbase /
+            // smartnode-reward coin as immature (the ledger's rule for "no
+            // tip"), however old it is: Home showed Available 0 and the
+            // whole balance as locked until some later tip arrived. Hand
+            // the ledger the runtime's tip BEFORE anything is booked, the
+            // way startup does (header time first, then the tip). Maturity
+            // itself is untouched: a coin short of its confirmations at
+            // this tip stays immature. No tip yet (a standalone runtime
+            // before its header pass): nothing to hand over.
+            //
+            // Review C1: the ledger is kept only once the hand-over has
+            // landed. Both calls write to the wallet db and can fail (a
+            // locked db past the busy timeout); a ledger kept without its
+            // tip would make every later attach return early above, and
+            // the next round would book into the tip-less ledger after
+            // all. On an error the ledger is dropped, so the next attach
+            // (the next round, or the startup retry) opens it again and
+            // hands the tip over again; both calls are safe to repeat.
+            if let Err(e) = self.hand_tip_to_attached_ledger() {
+                self.ledger = None;
+                return Err(e);
+            }
         }
         Ok(())
+    }
+
+    /// P6-X45: give the ledger [`Self::attach_appeared_wallet`] just opened
+    /// the runtime's tip: the tip header's verified time first, then the
+    /// tip itself, as the startup Headers phase does.
+    ///
+    /// Review C2: the PoW frontier is capped at the tip height. A `Reorg`
+    /// that arrived while no ledger was attached lowered `tip.height` only
+    /// (the ledger's own reorg clamp never ran, and `tip.hash` still names
+    /// the abandoned block, so the header time is a no-op then); without
+    /// the cap the new ledger would hold a frontier above the fork and
+    /// could later show new-branch rows as Final by depth too early.
+    fn hand_tip_to_attached_ledger(&mut self) -> Result<(), CoreError> {
+        if self.tip.height == 0 {
+            return Ok(());
+        }
+        self.note_verified_header_time(self.tip.height, self.tip.hash)?;
+        self.apply_ledger(&LedgerEvent::Tip {
+            height: self.tip.height,
+            pow_verified_through: self.tip.pow_verified_through.min(self.tip.height),
+            chainlocked_height: self.tip.chainlocked_height,
+        })
     }
 
     /// P4-B1-F11 decision 2: the wallet database path for the catch-up

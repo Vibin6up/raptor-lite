@@ -200,9 +200,11 @@ pub enum Cmd {
     /// Input consolidation (finding 039): combine every coin under
     /// `--below` into a few large ones, paid to one of this wallet's own
     /// addresses. Prints the plan and sends nothing; with `--yes` it signs
-    /// every round and sends them, a later round after the earlier one is
-    /// in a block. Ctrl-C stops it. Exit 0 when every transaction was
-    /// sent, else 3.
+    /// and sends one round: the coins it can combine now. When some of the
+    /// new outputs are still under `--below` it says so at the end: wait
+    /// for its transactions to confirm (usually 1 block), then run it
+    /// again. Ctrl-C stops it. Exit 0 when every transaction was sent,
+    /// else 3.
     Consolidate(ConsolidateArgs),
     /// Future (type-7) operations (P4-B1-2): `future send` drafts a future
     /// (spork-22 special fee, unlock rule) exactly like `send`; `future
@@ -740,8 +742,8 @@ pub struct ConsolidateArgs {
     /// Minimum preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
-    /// Allow a plan whose miner fees (every round together) exceed the
-    /// 1 RTM (100000000 sat) sanity bound (finding 005).
+    /// Allow a run whose miner fees (all its transactions together) exceed
+    /// the 1 RTM (100000000 sat) sanity bound (finding 005).
     #[arg(long)]
     pub allow_high_fee: bool,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
@@ -759,8 +761,8 @@ pub struct ConsolidateArgs {
     /// at a terminal). Ignored by a wallet without it.
     #[arg(long, value_name = "CODE")]
     pub code: Option<String>,
-    /// Sign every round now and start sending (without it the plan is
-    /// printed and nothing is signed or sent).
+    /// Sign this run's transactions now and send them (without it the
+    /// plan is printed and nothing is signed or sent).
     #[arg(long)]
     pub yes: bool,
     /// Machine-readable output: one strict JSON object per line (the plan,
@@ -1556,7 +1558,7 @@ fn check_miner_fee(draft: &Draft, allow_high_fee: bool) -> Result<(), String> {
 }
 
 /// The bound behind [`check_miner_fee`], for any miner fee in satoshi
-/// (`consolidate` passes its plan's fees over every round, P6-V25).
+/// (`consolidate` passes the fees of the round it sends, P6-V25, P6-X44).
 fn check_fee_bound(miner_fee_sats: u64, allow_high_fee: bool) -> Result<(), String> {
     if allow_high_fee || miner_fee_sats <= MAX_MINER_FEE_SATS {
         return Ok(());
@@ -3855,16 +3857,27 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 /// wait at once.
 const CONSOLIDATION_POLL: Duration = Duration::from_millis(250);
 
-/// The steady pump's period while a later round waits for a block (the
-/// `sync --follow` shape).
-const CONSOLIDATION_PUMP: Duration = Duration::from_secs(5);
+/// P6-X44 (Michael 11-26): the line after a run that sent every
+/// transaction of round 1 while its plan had more rounds. The GUI's popup
+/// says the same words.
+const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation \
+     threshold. If you want to complete consolidation, you must wait for these transactions to \
+     confirm (usually 1 block) and then run the consolidation process again.";
+
+/// P6-X44 (Michael 11-26, his words): the plan's note when it has more than
+/// one round. The GUI's review sheet says the same.
+const ONE_RUN_NOTE: &str = "One run will not finish consolidation: some of the new outputs will \
+     still be under the threshold. After this run, wait for its transactions to confirm (usually \
+     1 block), then run the consolidation tool again.";
 
 /// A `--below` of zero: Core's own text for a zero threshold (spec §2.4),
 /// refused before Core starts.
 const BELOW_ZERO: &str = "Enter an amount above zero (--below, in satoshi).";
 
 /// `consolidate` (P6-V25): plan an input consolidation and print it; only
-/// with `--yes`, sign every round and follow the run to its end.
+/// with `--yes`, sign round 1 and follow the run to its end. P6-X44: a run
+/// is one round; when the plan had more, the end prints
+/// [`RUN_AGAIN_WARNING`].
 ///
 /// Auth is `send`'s (P6-V18): the password is required (planning reads the
 /// unlocked keys, and a watch-only wallet is refused as on Send), and the
@@ -3964,9 +3977,6 @@ trait ConsolidationCalls {
         fee_rate: Option<u32>,
     ) -> Result<ConsolidationPlan, CoreError>;
     fn confirm(&self, plan: PlanId, password: SecretString) -> Result<RunId, CoreError>;
-    /// Follow the chain (the startup sync, then the steady pump), so a later
-    /// round sees the earlier one in a block.
-    fn follow_chain(&self);
     /// Install the Ctrl-C handler: from here on Ctrl-C means Stop.
     fn listen_for_ctrl_c(&self);
     /// Wait up to `d`; `true` when Ctrl-C was pressed meanwhile.
@@ -3998,15 +4008,6 @@ impl ConsolidationCalls for CoreCalls<'_> {
         self.guard
             .run(|c, rt| rt.block_on(c.confirm_consolidation(plan, password)))
             .flatten()
-    }
-
-    fn follow_chain(&self) {
-        // Without a live side (no endpoints) there is no broadcaster either,
-        // so the confirm has already refused.
-        if let Some(d) = self.guard.driver() {
-            d.spawn_startup();
-            d.spawn_pump(CONSOLIDATION_PUMP);
-        }
     }
 
     fn listen_for_ctrl_c(&self) {
@@ -4046,7 +4047,7 @@ impl ConsolidationCalls for CoreCalls<'_> {
 /// flight finishes, nothing after it is sent, and the command exits when
 /// the run reports its end. Once installed, Ctrl-C no longer ends the
 /// process. It is installed only after the confirm returned, so a Ctrl-C
-/// while the rounds are being signed still ends the process before
+/// while the transactions are being signed still ends the process before
 /// anything is sent.
 fn ctrl_c_listener() -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -4083,9 +4084,12 @@ fn consolidate_flow(
         Ok(p) => p,
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
     };
-    // P6-F005 (finding 005): the miner-fee sanity bound over every round,
-    // before anything is signed.
-    if let Err(m) = check_fee_bound(plan.total_fee_sats, req.allow_high_fee) {
+    // P6-F005 (finding 005): the miner-fee sanity bound, before anything is
+    // signed. P6-X44: over round 1, the only round this run signs and sends
+    // (a later run plans, and is bounded, on its own).
+    let round1 = plan.rounds.first().copied();
+    let more_rounds = plan.rounds.len() > 1;
+    if let Err(m) = check_fee_bound(round1.map_or(0, |r| r.fee_sats), req.allow_high_fee) {
         return report_error(&m, json, EXIT_USAGE);
     }
     // Without `--yes`, or with nothing to combine, the plan is all: nothing
@@ -4108,8 +4112,7 @@ fn consolidate_flow(
                 if plan.id.is_some() {
                     line_out(
                         out,
-                        "not started: nothing was signed or sent (pass --yes to sign every round \
-                         and start)",
+                        "not started: nothing was signed or sent (pass --yes to sign and send)",
                     );
                 }
             }
@@ -4124,9 +4127,6 @@ fn consolidate_flow(
         Err(e) => return report_error(&confirm_error_message(&e), json, v1_exit_code(&e)),
     };
     calls.listen_for_ctrl_c();
-    if plan.rounds.len() > 1 {
-        calls.follow_chain();
-    }
     if json {
         json_out(
             out,
@@ -4139,22 +4139,28 @@ fn consolidate_flow(
             }),
         );
     } else {
-        let txs: u32 = plan.rounds.iter().map(|r| r.txs).sum();
         line_out(
             out,
             &format!(
-                "signed {txs} transaction(s) in {} round(s); sending. Ctrl-C stops: the \
-                 transaction being sent finishes, nothing after it is sent",
-                plan.rounds.len()
+                "signed {} transaction(s); sending. Ctrl-C stops: the transaction being sent \
+                 finishes, nothing after it is sent",
+                round1.map_or(0, |r| r.txs)
             ),
         );
     }
-    follow_run(calls, json, out)
+    follow_run(calls, json, more_rounds, out)
 }
 
 /// Follow a confirmed run to its end: one line per progress change, Stop
 /// on the first Ctrl-C, the end line, then [`consolidation_exit_code`].
-fn follow_run(calls: &dyn ConsolidationCalls, json: bool, out: &mut dyn Write) -> i32 {
+/// `more_rounds`: the plan had more than one round (P6-X44: a run that sent
+/// anything then ends with [`RUN_AGAIN_WARNING`]).
+fn follow_run(
+    calls: &dyn ConsolidationCalls,
+    json: bool,
+    more_rounds: bool,
+    out: &mut dyn Write,
+) -> i32 {
     let mut last: Option<ConsolidationProgress> = None;
     let mut stopping = false;
     loop {
@@ -4167,7 +4173,7 @@ fn follow_run(calls: &dyn ConsolidationCalls, json: bool, out: &mut dyn Write) -
             );
         };
         if let Some(end) = status.progress.end {
-            print_end(out, &status, end, json);
+            print_end(out, &status, end, more_rounds, json);
             return consolidation_exit_code(end);
         }
         if last != Some(status.progress) {
@@ -4177,7 +4183,7 @@ fn follow_run(calls: &dyn ConsolidationCalls, json: bool, out: &mut dyn Write) -
                     &json!({ "event": "progress", "progress": progress_json(&status.progress) }),
                 );
             } else {
-                line_out(out, &progress_text(&status.progress, now_unix()));
+                line_out(out, &progress_text(&status.progress));
             }
             last = Some(status.progress);
         }
@@ -4220,38 +4226,15 @@ fn json_out(out: &mut dyn Write, v: &Value) {
     }
 }
 
-/// `m:ss` for a countdown.
-fn mm_ss(secs: i64) -> String {
-    format!("{}:{:02}", secs / 60, secs % 60)
-}
-
-/// One human progress line: counts, then the block countdown while a later
-/// round waits (finding 039's wording: an estimate from the 2-minute block
-/// time, "… over" once it has passed).
-fn progress_text(p: &ConsolidationProgress, now: i64) -> String {
-    let mut s = format!(
-        "round {} of {}: {} of {} sent, {} confirmed",
-        p.round, p.rounds, p.sent, p.total, p.confirmed
-    );
+/// One human progress line: the counts. P6-X44: a run is one round and
+/// waits for no block, so there is no round number and no countdown.
+fn progress_text(p: &ConsolidationProgress) -> String {
+    let mut s = format!("sending: {} of {} sent", p.sent, p.total);
     if p.not_accepted > 0 {
         s.push_str(&format!(", {} not accepted", p.not_accepted));
     }
     if p.not_sent > 0 {
         s.push_str(&format!(", {} not sent", p.not_sent));
-    }
-    if let Some(eta) = p.next_block_eta_unix {
-        let left = eta - now;
-        if left >= 0 {
-            s.push_str(&format!(
-                "; the next round starts after the next block: about {}",
-                mm_ss(left)
-            ));
-        } else {
-            s.push_str(&format!(
-                "; waiting for the next block, {} over",
-                mm_ss(-left)
-            ));
-        }
     }
     s
 }
@@ -4323,9 +4306,10 @@ fn plan_json(p: &ConsolidationPlan, params: &Params) -> Value {
     })
 }
 
-/// The plan in human mode: the destination, every round's transactions,
-/// inputs and fee, what is left out and why, and the rounds warning
-/// (finding 039: named before anything is signed).
+/// The plan in human mode: the destination, this run's transactions,
+/// inputs and fee (round 1 of the plan, P6-X44), what is left out and why,
+/// and, when the plan has more rounds, that a second run is needed (named
+/// before anything is signed).
 fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params) {
     let dest = match &p.destination_label {
         Some(l) => format!("{} ({l})", p.destination.display(params)),
@@ -4359,38 +4343,29 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
                     rtm(p.total_in_sats)
                 ),
             );
-            for (r, n) in p.rounds.iter().zip(1u32..) {
-                let when = if n == 1 {
-                    "sent now".to_string()
-                } else {
-                    format!("sent after round {} is in a block", n - 1)
-                };
-                line_out(
-                    out,
-                    &format!(
-                        "  round {n}:      {} transaction(s), {} inputs, fee {} sat; {when}",
-                        r.txs, r.inputs, r.fee_sats
-                    ),
-                );
-            }
+            // P6-X44: the run is round 1; its outputs are the result.
+            let (txs, inputs, fee) = p
+                .rounds
+                .first()
+                .map_or((0, 0, 0), |r| (r.txs, r.inputs, r.fee_sats));
             line_out(
                 out,
-                &format!(
-                    "  total fee:    {} sat ({} RTM)",
-                    p.total_fee_sats,
-                    rtm(p.total_fee_sats)
-                ),
+                &format!("  this run:     {txs} transaction(s), {inputs} inputs"),
+            );
+            line_out(
+                out,
+                &format!("  fee:          {fee} sat ({} RTM)", rtm(fee)),
             );
             line_out(
                 out,
                 &format!(
-                    "  result:       {} coin(s), {} RTM",
-                    p.result_coins,
-                    rtm(p.total_in_sats.saturating_sub(p.total_fee_sats))
+                    "  result:       {txs} coin(s), {} RTM",
+                    rtm(p.total_in_sats.saturating_sub(fee))
                 ),
             );
         }
     }
+    let more_rounds = p.rounds.len() > 1;
     for (n, why) in [
         (p.skipped_uneconomic, "cost more to spend than they hold"),
         (p.skipped_unconfirmed, "are not confirmed yet"),
@@ -4399,36 +4374,39 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
             "are past this run's limit of 100 transactions: run it again afterwards",
         ),
         (
-            p.remaining_under_threshold,
-            "stay under the amount after the last round",
+            // With more rounds the note below says it.
+            if more_rounds {
+                0
+            } else {
+                p.remaining_under_threshold
+            },
+            "stay under the amount after this run",
         ),
     ] {
         if n > 0 {
             line_out(out, &format!("  left out:     {n} coin(s) {why}"));
         }
     }
-    if let Some(first) = p.rounds.first()
-        && p.rounds.len() > 1
-    {
-        line_out(
-            out,
-            &format!(
-                "This needs {} rounds. Round 1 sends {} transaction(s) now. Each later round is \
-                 sent automatically after the round before it is in a block, usually about 2 \
-                 minutes. Keep this command running until it finishes; Ctrl-C stops it (what \
-                 was sent stays sent).",
-                p.rounds.len(),
-                first.txs
-            ),
-        );
+    if more_rounds {
+        line_out(out, ONE_RUN_NOTE);
     }
 }
 
 /// The end in both modes: the counts, the last refusal, and the fee hint
 /// when a refusal looked like "fee too low" (the GUI's "Plan again at
-/// Priority").
-fn print_end(out: &mut dyn Write, s: &ConsolidationStatus, end: ConsolidationEnd, json: bool) {
+/// Priority"). P6-X44: [`RUN_AGAIN_WARNING`] last, when the plan had more
+/// rounds and this run sent at least one transaction, whatever its end
+/// (P6-X44 C4: a stopped or partly refused run leaves outputs under the
+/// threshold too) (`--json`: the end object's `warning`, else `null`).
+fn print_end(
+    out: &mut dyn Write,
+    s: &ConsolidationStatus,
+    end: ConsolidationEnd,
+    more_rounds: bool,
+    json: bool,
+) {
     let p = &s.progress;
+    let warning = (more_rounds && p.sent > 0).then_some(RUN_AGAIN_WARNING);
     if json {
         let txs: Vec<Value> = s
             .txs
@@ -4453,6 +4431,7 @@ fn print_end(out: &mut dyn Write, s: &ConsolidationStatus, end: ConsolidationEnd
                 "progress": progress_json(p),
                 "txs": txs,
                 "last_reason": s.last_reason,
+                "warning": warning,
             }),
         );
         return;
@@ -4491,6 +4470,9 @@ fn print_end(out: &mut dyn Write, s: &ConsolidationStatus, end: ConsolidationEnd
                  higher --fee-rate (priority is {priority} sat/vB)"
             ),
         );
+    }
+    if let Some(w) = warning {
+        line_out(out, w);
     }
 }
 
@@ -6412,7 +6394,6 @@ mod tests {
         ctrl_c_at: Vec<u32>,
         polls: Cell<u32>,
         confirms: Cell<u32>,
-        follows: Cell<u32>,
         listens: Cell<u32>,
         stops: Cell<u32>,
     }
@@ -6426,7 +6407,6 @@ mod tests {
                 ctrl_c_at: vec![],
                 polls: Cell::new(0),
                 confirms: Cell::new(0),
-                follows: Cell::new(0),
                 listens: Cell::new(0),
                 stops: Cell::new(0),
             }
@@ -6449,9 +6429,6 @@ mod tests {
         fn confirm(&self, _plan: PlanId, _password: SecretString) -> Result<RunId, CoreError> {
             bump(&self.confirms);
             Ok(RunId(7))
-        }
-        fn follow_chain(&self) {
-            bump(&self.follows);
         }
         fn listen_for_ctrl_c(&self) {
             bump(&self.listens);
@@ -6522,25 +6499,22 @@ mod tests {
         plan_of(&[(3, 1_500, 222_000), (1, 3, 500)])
     }
 
-    fn st(
-        sent: u32,
-        confirmed: u32,
-        eta: Option<i64>,
-        end: Option<ConsolidationEnd>,
-    ) -> ConsolidationStatus {
+    /// A status of the one-round run of [`two_rounds`] (P6-X44): three
+    /// transactions, `sent` of them sent.
+    fn st(sent: u32, end: Option<ConsolidationEnd>) -> ConsolidationStatus {
         ConsolidationStatus {
             progress: ConsolidationProgress {
                 run: RunId(7),
-                round: if confirmed >= 3 { 2 } else { 1 },
-                rounds: 2,
-                total: 4,
+                round: 1,
+                rounds: 1,
+                total: 3,
                 sent,
-                confirmed,
+                confirmed: 0,
                 not_accepted: 0,
                 not_sent: 0,
-                coins_combined: if sent >= 3 { 1_500 } else { sent * 500 },
+                coins_combined: sent * 500,
                 coins_unchanged: 0,
-                next_block_eta_unix: eta,
+                next_block_eta_unix: None,
                 end,
                 fee_too_low: false,
             },
@@ -6566,31 +6540,36 @@ mod tests {
         (code, String::from_utf8(out).unwrap())
     }
 
-    /// Spec §4's V25 row: without `--yes` the plan prints (every round's
-    /// transactions, inputs and fee, the destination, the rounds warning)
+    /// Spec §4's V25 row: without `--yes` the plan prints (this run's
+    /// transactions, inputs and fee, the destination, the second-run note)
     /// and nothing is confirmed, so nothing is signed or sent. An empty
-    /// plan confirms nothing even with `--yes`.
+    /// plan confirms nothing even with `--yes`. P6-X44: the numbers are
+    /// round 1's, not every round's.
     #[test]
     fn consolidate_without_yes_prints_the_plan_and_confirms_nothing() {
-        let s = Scripted::new(
-            two_rounds(),
-            vec![st(3, 0, None, Some(ConsolidationEnd::Completed))],
-        );
+        let s = Scripted::new(two_rounds(), vec![st(3, Some(ConsolidationEnd::Completed))]);
         let (code, out) = flow(&s, &req(false, false, false));
         assert_eq!(code, EXIT_OK);
         assert_eq!(s.confirms.get(), 0, "confirmed without --yes:\n{out}");
-        assert_eq!(s.listens.get() + s.follows.get() + s.polls.get(), 0);
+        assert_eq!(s.listens.get() + s.polls.get(), 0);
         for want in [
-            "round 1:      3 transaction(s), 1500 inputs, fee 222000 sat; sent now",
-            "round 2:      1 transaction(s), 3 inputs, fee 500 sat; sent after round 1 is in a block",
-            "total fee:    222500 sat",
+            "this run:     3 transaction(s), 1500 inputs",
+            "fee:          222000 sat (0.00222000 RTM)",
+            "result:       3 coin(s), 149.99778000 RTM",
             &format!("destination:  {DEST} (mining)"),
             "left out:     4 coin(s) cost more to spend than they hold",
-            "This needs 2 rounds.",
-            "nothing was signed or sent",
+            "One run will not finish consolidation: some of the new outputs will still be under \
+             the threshold. After this run, wait for its transactions to confirm (usually 1 \
+             block), then run the consolidation tool again.",
+            "not started: nothing was signed or sent (pass --yes to sign and send)",
         ] {
             assert!(out.contains(want), "missing {want:?} in:\n{out}");
         }
+        for gone in ["round 2", "222500", "This needs"] {
+            assert!(!out.contains(gone), "{gone:?} is still in:\n{out}");
+        }
+        // Nothing ran, so no warning yet.
+        assert!(!out.contains("Warning:"), "{out}");
 
         // --json: one strict object, `confirmed: false`, both rounds.
         let s = Scripted::new(two_rounds(), vec![]);
@@ -6614,13 +6593,20 @@ mod tests {
         assert!(out.contains("nothing to combine"), "{out}");
     }
 
-    /// Finding 005's bound over the plan's fees (every round together): above
-    /// 1 RTM the plan is refused before anything is signed, unless
-    /// `--allow-high-fee`.
+    /// Finding 005's bound over the fees of the run (round 1, the only
+    /// round sent, P6-X44): above 1 RTM the plan is refused before anything
+    /// is signed, unless `--allow-high-fee`. A later round's fee is not
+    /// this run's.
     #[test]
     fn consolidate_fee_above_the_bound_refuses_unless_allowed() {
-        let high = || plan_of(&[(1, 600, 60_000_001), (1, 2, 40_000_000)]);
-        let done = || vec![st(2, 1, None, Some(ConsolidationEnd::Completed))];
+        let high = || plan_of(&[(1, 600, 100_000_001), (1, 2, 500)]);
+        let done = || vec![st(3, Some(ConsolidationEnd::Completed))];
+        // Round 1 inside the bound, both rounds together above it: this run
+        // pays round 1 only.
+        let s = Scripted::new(plan_of(&[(1, 600, 60_000_001), (1, 2, 40_000_000)]), done());
+        assert_eq!(flow(&s, &req(true, false, false)).0, EXIT_OK);
+        assert_eq!(s.confirms.get(), 1);
+
         let s = Scripted::new(high(), done());
         let (code, _) = flow(&s, &req(true, false, false));
         assert_eq!(code, EXIT_USAGE);
@@ -6637,33 +6623,33 @@ mod tests {
     }
 
     /// Exit 0 on Completed, else 3; one line per progress change (a repeated
-    /// status prints nothing); a run of two rounds follows the chain.
+    /// status prints nothing). P6-X44: after a run of a two-round plan that
+    /// sent anything, the last line is Michael's warning, word for word —
+    /// also after a stopped or partly refused run (C4: 2 of 3 sent leaves
+    /// outputs under the threshold too); not after a failed run (nothing
+    /// sent), and not after a one-round plan. Red (C4): the base warned
+    /// after Completed only.
     #[test]
     fn consolidate_exit_codes_follow_the_runs_end() {
-        let now = now_unix();
         let ends = [
             (
                 ConsolidationEnd::Completed,
                 EXIT_OK,
                 "done: every transaction was sent",
+                3,
             ),
-            (ConsolidationEnd::Stopped, EXIT_STORE, "stopped:"),
-            (ConsolidationEnd::Partial, EXIT_STORE, "partly done:"),
-            (
-                ConsolidationEnd::Failed,
-                EXIT_STORE,
-                "not done: nothing was sent",
-            ),
+            (ConsolidationEnd::Stopped, EXIT_STORE, "stopped:", 2),
+            (ConsolidationEnd::Partial, EXIT_STORE, "partly done:", 2),
         ];
-        for (end, want, words) in ends {
+        for (end, want, words, sent) in ends {
             let s = Scripted::new(
                 two_rounds(),
                 vec![
-                    st(1, 0, None, None),
-                    st(1, 0, None, None),
-                    st(3, 0, Some(now + 600), None),
-                    st(3, 0, Some(now + 600), None),
-                    st(4, 3, None, Some(end)),
+                    st(1, None),
+                    st(1, None),
+                    st(2, None),
+                    st(2, None),
+                    st(sent, Some(end)),
                 ],
             );
             let (code, out) = flow(&s, &req(true, false, false));
@@ -6674,27 +6660,52 @@ mod tests {
                 1,
                 "Ctrl-C handler installed after the confirm"
             );
-            assert_eq!(s.follows.get(), 1, "two rounds follow the chain");
-            let progress = out
-                .lines()
-                .filter(|l| l.starts_with("round 1 of 2:"))
-                .count();
-            assert_eq!(progress, 2, "one line per change:\n{out}");
+            let progress: Vec<&str> = out.lines().filter(|l| l.starts_with("sending:")).collect();
+            assert_eq!(
+                progress,
+                ["sending: 1 of 3 sent", "sending: 2 of 3 sent"],
+                "one line per change:\n{out}"
+            );
+            assert!(out.contains("signed 3 transaction(s); sending."), "{out}");
             assert!(
-                out.contains("next round starts after the next block"),
-                "{out}"
+                !out.contains("next block"),
+                "no block is waited for:\n{out}"
             );
             assert!(out.contains(words), "{end:?}:\n{out}");
+            assert_eq!(
+                out.lines().last(),
+                Some(WARNING),
+                "{end:?}: the warning is the last line exactly after a run that sent \
+                 something:\n{out}"
+            );
+            assert_eq!(out.matches("Warning:").count(), 1, "{out}");
         }
 
-        // One round: the chain is not followed (it ends after its last send).
+        // Failed: nothing went out, so nothing is under the threshold yet.
+        let s = Scripted::new(
+            two_rounds(),
+            vec![st(0, None), st(0, Some(ConsolidationEnd::Failed))],
+        );
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_STORE, "{out}");
+        assert!(out.contains("not done: nothing was sent"), "{out}");
+        assert!(!out.contains("Warning:"), "Failed: no warning:\n{out}");
+
+        // One round: nothing is left under the threshold, so no warning.
         let s = Scripted::new(
             plan_of(&[(2, 1_200, 180_000)]),
-            vec![st(2, 0, None, Some(ConsolidationEnd::Completed))],
+            vec![st(2, Some(ConsolidationEnd::Completed))],
         );
-        assert_eq!(flow(&s, &req(true, false, false)).0, EXIT_OK);
-        assert_eq!(s.follows.get(), 0);
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_OK);
+        assert!(!out.contains("Warning:"), "{out}");
     }
+
+    /// Michael's words (11-26), as the GUI's popup says them.
+    const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. \
+                           If you want to complete consolidation, you must wait for these \
+                           transactions to confirm (usually 1 block) and then run the \
+                           consolidation process again.";
 
     /// P6-X06 (finding 207): a run that ended with `fee_too_low` prints the
     /// hint with Core's Priority preset (2 sat/vB), not the stale 5; the
@@ -6702,7 +6713,7 @@ mod tests {
     #[test]
     fn consolidate_fee_refusal_hint_names_the_priority_preset() {
         let ended = || {
-            let mut s = st(0, 0, None, Some(ConsolidationEnd::Failed));
+            let mut s = st(0, Some(ConsolidationEnd::Failed));
             s.progress.not_accepted = 4;
             s.progress.fee_too_low = true;
             s.last_reason = Some("tx: min relay fee not met".into());
@@ -6742,8 +6753,8 @@ mod tests {
     /// finishes) before it exits 3.
     #[test]
     fn consolidate_ctrl_c_stops_the_run_once_and_waits_for_its_end() {
-        let mut s = Scripted::new(two_rounds(), vec![st(1, 0, None, None)]);
-        s.stopped = Some(st(1, 0, None, Some(ConsolidationEnd::Stopped)));
+        let mut s = Scripted::new(two_rounds(), vec![st(1, None)]);
+        s.stopped = Some(st(1, Some(ConsolidationEnd::Stopped)));
         s.ctrl_c_at = vec![2, 3];
         // The press at poll 3 never comes: poll 2 stops, the next status ends.
         let (code, out) = flow(&s, &req(true, false, false));
@@ -6753,13 +6764,13 @@ mod tests {
             out.contains("stopping: the transaction being sent finishes"),
             "{out}"
         );
-        assert!(out.contains("stopped: 1 of 4 sent"), "{out}");
+        assert!(out.contains("stopped: 1 of 3 sent"), "{out}");
 
         // Stop is idempotent in Core, but the CLI asks once even when the run
         // takes a while to report its end (here at the 6th status read) and
         // Ctrl-C is pressed again meanwhile.
-        let mut running = vec![st(1, 0, None, None); 5];
-        running.push(st(1, 0, None, Some(ConsolidationEnd::Stopped)));
+        let mut running = vec![st(1, None); 5];
+        running.push(st(1, Some(ConsolidationEnd::Stopped)));
         let mut s = Scripted::new(two_rounds(), running);
         s.ctrl_c_at = vec![2, 3, 4];
         let (code, out) = flow(&s, &req(true, false, false));
@@ -6768,10 +6779,12 @@ mod tests {
     }
 
     /// `--json` with `--yes`: one strict object per line — the plan (after
-    /// the confirm), each progress change, the end with its code.
+    /// the confirm), each progress change, the end with its code. P6-X44:
+    /// the end carries `warning` (the words after a two-round plan's run
+    /// that sent anything, else `null`).
     #[test]
     fn consolidate_json_lines_are_strict_objects() {
-        let mut done = st(4, 3, None, Some(ConsolidationEnd::Completed));
+        let mut done = st(3, Some(ConsolidationEnd::Completed));
         done.txs = vec![rl_core::api::ConsolidationTx {
             round: 1,
             txid: Txid::from_stored([7; 32]),
@@ -6779,10 +6792,7 @@ mod tests {
             fee_sats: 88_844,
             state: ConsolidationTxState::Confirmed,
         }];
-        let s = Scripted::new(
-            two_rounds(),
-            vec![st(1, 0, None, None), st(3, 0, Some(1), None), done],
-        );
+        let s = Scripted::new(two_rounds(), vec![st(1, None), st(2, None), done]);
         let (code, out) = flow(&s, &req(true, true, false));
         assert_eq!(code, EXIT_OK);
         let lines: Vec<Value> = out
@@ -6793,7 +6803,18 @@ mod tests {
         assert_eq!(events, ["plan", "progress", "progress", "end"], "{out}");
         assert_eq!(lines[0]["confirmed"], true);
         assert_eq!(lines[0]["run"], 7);
-        assert_eq!(lines[2]["progress"]["next_block_eta_unix"], 1);
+        assert_eq!(lines[2]["progress"]["sent"], 2);
+        assert_eq!(lines[3]["warning"], WARNING);
+        let s = Scripted::new(
+            plan_of(&[(2, 1_200, 180_000)]),
+            vec![st(2, Some(ConsolidationEnd::Completed))],
+        );
+        let (_, one) = flow(&s, &req(true, true, false));
+        let end: Value = serde_json::from_str(one.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            (&end["event"], &end["warning"]),
+            (&json!("end"), &Value::Null)
+        );
         assert_eq!(lines[3]["ok"], true);
         assert_eq!(lines[3]["code"], 0);
         assert_eq!(lines[3]["end"], "completed");
@@ -6801,16 +6822,13 @@ mod tests {
         assert_eq!(lines[3]["txs"][0]["inputs"], 600);
     }
 
-    /// Finding 039's countdown words: an estimate, then "… over".
+    /// P6-X44: a progress line has the counts and no countdown, also when
+    /// a status carries an estimate.
     #[test]
-    fn consolidate_progress_counts_down_to_the_next_block() {
-        let p = st(3, 0, Some(1_000 + 107), None).progress;
-        let s = progress_text(&p, 1_000);
-        assert!(
-            s.ends_with("the next round starts after the next block: about 1:47"),
-            "{s}"
-        );
-        let s = progress_text(&p, 1_000 + 107 + 35);
-        assert!(s.ends_with("waiting for the next block, 0:35 over"), "{s}");
+    fn consolidate_progress_has_no_block_countdown() {
+        let mut p = st(2, None).progress;
+        p.next_block_eta_unix = Some(1_107);
+        p.not_accepted = 1;
+        assert_eq!(progress_text(&p), "sending: 2 of 3 sent, 1 not accepted");
     }
 }

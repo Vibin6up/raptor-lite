@@ -49,11 +49,19 @@ use crate::support::input::{click, press_key, type_into};
 
 const COIN: u64 = 100_000_000;
 const SENTENCE: &str =
-    "Combines many small coins into a few large ones, so large payments fit in one transaction.";
-const PRIVACY: &str = "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
-/// 039's summary example, word for word (the fake plan carries its numbers).
-const SUMMARY_200: &str = "2,431 coins · 1,234.50 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move";
-const SUMMARY_50: &str = "812 coins · 40.60 RTM → 3 transactions · about 3 coins · fee 0.0021 RTM · 4 coins too small to move";
+    "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
+const PRIVACY: &str = "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
+/// The summary (P6-X35, 11-26), from the fake plan's numbers (039's
+/// example), in Michael's words: one sentence shape for every plan — the
+/// inputs, the threshold the plan was built with (it follows the field),
+/// and the transactions; no block count (C1: a round is not a block).
+const SUMMARY_200: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
+const SUMMARY_50: &str = "Combines 812 inputs (each under 50 RTM) into 1 output, repeatedly in 3 transactions. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
+/// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
+const SUMMARY_1500: &str = "Combines 500 inputs (each under 1,500 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM.";
+/// P6-X44: the two-round plan (5 + 1 transactions, 0.003 + 0.0006 RTM): the
+/// line is about this run, round 1. Red: "6 transactions" and "0.0036 RTM".
+const SUMMARY_ROUNDS: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.003 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
@@ -67,10 +75,11 @@ fn addr(s: &str) -> Address {
     Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
 }
 
-/// The list rows' short form: the first and last eight characters.
+/// The picker's short form (P6-X35, Michael: "the first 6 digits ....
+/// last 6").
 fn short(s: &str) -> String {
-    let head: String = s.chars().take(8).collect();
-    let tail: String = s.chars().skip(s.chars().count() - 8).collect();
+    let head: String = s.chars().take(6).collect();
+    let tail: String = s.chars().skip(s.chars().count() - 6).collect();
     format!("{head}…{tail}")
 }
 
@@ -165,32 +174,70 @@ impl Fake {
                 .find(|r| &r.address == d)
                 .and_then(|r| r.label.clone())
         });
+        if threshold >= 1_000 * COIN {
+            // P6-X35: Michael's live plan (11-26): 500 coins, one
+            // transaction, nothing left out.
+            return ConsolidationPlan {
+                id: Some(PlanId(id)),
+                threshold_sats: threshold,
+                destination: dest.unwrap_or_else(|| addr(FIRST)),
+                destination_label: label,
+                fee_rate_sats_per_vb: rate.unwrap_or(1),
+                coins: 500,
+                total_in_sats: 45_640_000_623_425,
+                total_fee_sats: 74_046,
+                rounds: vec![ConsolidationRound {
+                    txs: 1,
+                    inputs: 500,
+                    fee_sats: 74_046,
+                }],
+                result_coins: 1,
+                skipped_uneconomic: 0,
+                skipped_unconfirmed: 0,
+                left_for_next_run: 0,
+                remaining_under_threshold: 0,
+                empty: None,
+            };
+        }
         let big = threshold >= 200 * COIN;
-        let rounds = if self.two_rounds.load(Ordering::SeqCst) {
+        let two = self.two_rounds.load(Ordering::SeqCst);
+        let rounds = if two {
             vec![(5, 300_000), (1, 60_000)]
         } else if big {
             vec![(5, 360_000)]
         } else {
             vec![(3, 210_000)]
         };
+        let coins = if big { 2_431 } else { 812 };
         ConsolidationPlan {
             id: Some(PlanId(id)),
             threshold_sats: threshold,
             destination: dest.unwrap_or_else(|| addr(FIRST)),
             destination_label: label,
             fee_rate_sats_per_vb: rate.unwrap_or(2),
-            coins: if big { 2_431 } else { 812 },
+            coins,
             total_in_sats: if big { 123_450_000_000 } else { 4_060_000_000 },
             total_fee_sats: if big { 360_000 } else { 210_000 },
+            // Round 1 spends the coins; a later round, the outputs of the
+            // round before it.
             rounds: rounds
                 .into_iter()
-                .map(|(txs, fee_sats)| ConsolidationRound {
-                    txs,
-                    inputs: txs * 600,
-                    fee_sats,
+                .scan(coins, |inputs, (txs, fee_sats)| {
+                    let r = ConsolidationRound {
+                        txs,
+                        inputs: *inputs,
+                        fee_sats,
+                    };
+                    *inputs = txs;
+                    Some(r)
                 })
                 .collect(),
-            result_coins: if big { 5 } else { 3 },
+            // Round 2 combines round 1's outputs into one.
+            result_coins: match (two, big) {
+                (true, _) => 1,
+                (false, true) => 5,
+                (false, false) => 3,
+            },
             skipped_uneconomic: if big { 12 } else { 4 },
             skipped_unconfirmed: 0,
             left_for_next_run: 0,
@@ -445,14 +492,19 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     assert!(says(&app, SENTENCE), "039's sentence");
     let field = get(
         &app,
-        "Combine coins smaller than",
+        "Combine inputs smaller than",
         AccessibleRole::TextInput,
     );
     assert_eq!(field.accessible_value().unwrap_or_default(), "200");
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(
         dest.accessible_value().unwrap_or_default(),
-        "Your first address"
+        format!("Your first address · {}", short(FIRST)),
+        "P6-X35: the plan says which address it is"
     );
     // P6-V06a: the Send form's chips since P6-V06 — Minimum is the default.
     let minimum = get(&app, "Minimum", AccessibleRole::Button);
@@ -543,7 +595,7 @@ fn the_summary_follows_the_threshold_and_comes_from_core() {
 
     let field = get(
         &app,
-        "Combine coins smaller than",
+        "Combine inputs smaller than",
         AccessibleRole::TextInput,
     );
     type_into(app.as_ref(), &field, "50");
@@ -578,12 +630,16 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     open_tools(&app);
     click(
         app.as_ref(),
-        &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+        &get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        ),
     );
     tick(1);
     let savings = format!("Savings · {}", short(SAVINGS));
     for row in [
-        "Your first address".to_owned(),
+        format!("Your first address · {}", short(FIRST)),
         short(FIRST),
         savings.clone(),
         short(USED),
@@ -601,14 +657,22 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
 
     click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
     tick(5);
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(dest.accessible_value().unwrap_or_default(), savings);
     assert_eq!(fake.plans().last().unwrap().1, Some(addr(SAVINGS)));
 
     press(&app, "Unused address");
     tick(5);
     let want = format!("Unused address · {}", short(UNUSED));
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(dest.accessible_value().unwrap_or_default(), want);
     let plans = fake.plans().len();
     assert_eq!(fake.plans().last().unwrap().1, Some(addr(UNUSED)));
@@ -616,7 +680,11 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     press(&app, "Unused address");
     tick(5);
     assert_eq!(fake.unused_calls.load(Ordering::SeqCst), 2);
-    let dest = get(&app, "Send the combined coins to", AccessibleRole::Combobox);
+    let dest = get(
+        &app,
+        "Send the combined inputs to",
+        AccessibleRole::Combobox,
+    );
     assert_eq!(
         dest.accessible_value().unwrap_or_default(),
         want,
@@ -626,6 +694,227 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
         fake.plans().len(),
         plans,
         "the same destination does not re-plan"
+    );
+}
+
+/// P6-X35 (Michael, 11-26: "500 coins -> 456k doesn't make sense, maybe 500
+/// inputs -> X coins"): the summary is one plain statement of what the plan
+/// does, every number from Core's plan — one transaction (his live plan:
+/// the exact input count, under his threshold), several transactions
+/// ("repeatedly in 6 transactions", with no block count: C1), and inputs
+/// worth less than their fee. Red on base: "2,431 coins · 1,234.5 RTM → 5 transactions
+/// · about 5 coins · …"; red on the first round of this card: "about 486
+/// inputs … spread over 1 block" (the round count named as blocks).
+#[test]
+fn the_summary_says_what_the_plan_does_in_plain_words() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let summary = || app.global::<Tools>().get_summary().to_string();
+    assert!(
+        says(&app, SUMMARY_200),
+        "worth less than the fee: {:?}",
+        summary()
+    );
+
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "1500");
+    tick(6);
+    assert_eq!(fake.plans().last().unwrap().0, 1_500 * COIN);
+    assert!(says(&app, SUMMARY_1500), "one transaction: {:?}", summary());
+
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    assert!(says(&app, SUMMARY_ROUNDS), "two rounds: {:?}", summary());
+}
+
+/// P6-X35 (review): a plan that lands for another destination does not
+/// change what "Your first address" is. Pick Savings (its plan lands), then
+/// row 0 again: the row and the box still name the address Core's first
+/// plan paid. Red: with the `Destination::First` guard off `apply_plan`,
+/// row 0 reads "Your first address · RASnNh…ZLSMW9".
+#[test]
+fn another_destinations_plan_does_not_rename_the_first_address() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let first = format!("Your first address · {}", short(FIRST));
+    let savings = format!("Savings · {}", short(SAVINGS));
+    let dest = || {
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+    };
+    let value = || dest().accessible_value().unwrap_or_default().to_string();
+    click(app.as_ref(), &dest());
+    tick(1);
+    click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
+    tick(6);
+    assert_eq!(value(), savings);
+    assert_eq!(fake.plans().last().unwrap().1, Some(addr(SAVINGS)));
+    assert!(says(&app, SUMMARY_200), "the Savings plan landed");
+
+    click(app.as_ref(), &dest());
+    tick(1);
+    assert!(
+        shown(&app, &first, AccessibleRole::ListItem).is_some(),
+        "row 0 still names RM8DtK…Qg5UFh"
+    );
+    click(app.as_ref(), &get(&app, &first, AccessibleRole::ListItem));
+    tick(1);
+    assert_eq!(value(), first, "before the new plan lands");
+    tick(6);
+    assert_eq!(value(), first);
+    assert_eq!(fake.plans().last().unwrap().1, None);
+}
+
+/// P6-X35 (review): "Unused address" in the box is two lines, the kind over
+/// the short address, and the review sheet's "To" names it the same way
+/// over the full address. Red: without the `Destination::Unused` arm of the
+/// review label the sheet has no "Unused address" line.
+#[test]
+fn the_unused_address_box_and_review_name_it() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Unused address");
+    tick(6);
+    let g = app.global::<Tools>();
+    assert_eq!(g.get_destination_title(), "Unused address");
+    assert_eq!(g.get_destination_short().as_str(), short(UNUSED));
+    assert_eq!(short(UNUSED), "R9vME8…HW4Ubu");
+
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(says(&app, "Review input consolidation"));
+    assert!(
+        shown(&app, "Unused address", AccessibleRole::Text).is_some(),
+        "the line under \"To\""
+    );
+    assert!(shown(&app, UNUSED, AccessibleRole::Text).is_some());
+}
+
+/// P6-X35 (review): an own address with no label shows itself — the box is
+/// the short address alone (no second line), and the review sheet's "To"
+/// has the full address with no label or kind line over it. Red: a kind
+/// line for every destination ("Your first address" as the fallback of the
+/// review label) names a used address the wallet's first.
+#[test]
+fn an_unlabelled_own_destination_shows_the_address_alone() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    let dest = || {
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+    };
+    click(app.as_ref(), &dest());
+    tick(1);
+    click(
+        app.as_ref(),
+        &get(&app, &short(USED), AccessibleRole::ListItem),
+    );
+    tick(6);
+    assert_eq!(fake.plans().last().unwrap().1, Some(addr(USED)));
+    let g = app.global::<Tools>();
+    assert_eq!(g.get_destination_title().as_str(), short(USED));
+    assert_eq!(g.get_destination_short(), "", "no second line");
+    assert_eq!(
+        dest().accessible_value().unwrap_or_default().as_str(),
+        short(USED)
+    );
+
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(shown(&app, USED, AccessibleRole::Text).is_some());
+    assert_eq!(g.get_review_label(), "", "no label line");
+    for kind in ["Your first address", "Unused address"] {
+        assert!(
+            shown(&app, kind, AccessibleRole::Text).is_none(),
+            "no {kind:?} line"
+        );
+    }
+}
+
+/// P6-X35 (Michael: "it was unclear what address it was going to output to
+/// ... it should show the first 6 digits .... last 6"): the destination box
+/// names the address and shows it short, for "Your first address" (the
+/// address Core's plan pays) and for an address-book entry; the list's rows
+/// read the same. Red on base: the box read "Your first address" alone, and
+/// rows kept eight and eight characters.
+#[test]
+fn the_destination_box_shows_which_address_it_is() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    assert_eq!(short(FIRST), "RM8DtK…Qg5UFh");
+    let first = format!("Your first address · {}", short(FIRST));
+    let value = || {
+        get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        )
+        .accessible_value()
+        .unwrap_or_default()
+        .to_string()
+    };
+    assert_eq!(value(), first);
+
+    click(
+        app.as_ref(),
+        &get(
+            &app,
+            "Send the combined inputs to",
+            AccessibleRole::Combobox,
+        ),
+    );
+    tick(1);
+    assert!(
+        shown(&app, &first, AccessibleRole::ListItem).is_some(),
+        "row 0 says it too"
+    );
+    let savings = format!("Savings · {}", short(SAVINGS));
+    assert_eq!(savings, "Savings · RASnNh…ZLSMW9");
+    click(app.as_ref(), &get(&app, &savings, AccessibleRole::ListItem));
+    tick(5);
+    assert_eq!(value(), savings, "the address-book label and the address");
+}
+
+/// P6-X35: the review sheet's "To" block has no blank gap. With no label,
+/// the line under "To" names the destination's kind ("Your first
+/// address"), the full address follows straight under it, and a tall
+/// panel's spare height goes below the content, not between its lines. Red
+/// on base: the spare height spread over the sheet's texts (a tall gap
+/// under "To"), and no kind line.
+#[test]
+fn the_review_to_block_has_no_blank_gap() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    let gap = |upper: &ElementHandle, lower: &ElementHandle| {
+        lower.absolute_position().y - (upper.absolute_position().y + upper.size().height)
+    };
+    let fee = shown_any(&app, "Total fee 0.0036 RTM").expect("the fee row");
+    let address = get(&app, FIRST, AccessibleRole::Text);
+    // "To" and the kind line between them: two text lines, three spacings.
+    let span = gap(&fee, &address);
+    assert!(
+        span <= 72.0,
+        "a blank gap between the fee and the address: {span} px"
+    );
+    let kind = shown(&app, "Your first address", AccessibleRole::Text)
+        .expect("the line under \"To\" names the destination's kind");
+    let under = gap(&kind, &address);
+    assert!(
+        (0.0..=10.0).contains(&under),
+        "the address straight under it: {under} px"
     );
 }
 
@@ -677,7 +966,11 @@ fn a_changed_wallet_file_on_the_destination_list_toasts_and_stays() {
     let toggle = || {
         click(
             app.as_ref(),
-            &get(&app, "Send the combined coins to", AccessibleRole::Combobox),
+            &get(
+                &app,
+                "Send the combined inputs to",
+                AccessibleRole::Combobox,
+            ),
         );
         tick(1);
     };
@@ -724,18 +1017,26 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
     tick(1);
     assert!(says(&app, "Review input consolidation"));
     for line in [
-        "Coins 2,431 coins",
+        "Inputs 2,431 inputs",
         "Total in 1,234.5 RTM",
-        "Transactions 6",
-        "Round 1: 5 transactions · fee 0.003 RTM",
-        "Round 2: 1 transaction · fee 0.0006 RTM",
-        "Total fee 0.0036 RTM",
+        // P6-X44: this run is round 1 (5 transactions, 0.003 RTM).
+        "Transactions 5",
+        "Total fee 0.003 RTM",
         FIRST,
         PRIVACY,
-        "This needs 2 rounds. Round 1 sends 5 transactions now. Round 2 (1 transaction) is sent automatically after the next block, usually about 2 minutes. Keep Raptor Lite open until it finishes.",
-        "Total leaving your wallet: 0.0036 RTM (fees only)",
+        "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again.",
+        "Total leaving your wallet: 0.003 RTM (fees only)",
     ] {
         assert!(says(&app, line), "the sheet shows {line:?}");
+    }
+    // Round 2 is not part of the run: none of its numbers show.
+    for gone in [
+        "Transactions 6",
+        "Total fee 0.0036 RTM",
+        "Round 2: 1 transaction · fee 0.0006 RTM",
+        "Total leaving your wallet: 0.0036 RTM (fees only)",
+    ] {
+        assert!(!says(&app, gone), "the sheet does not show {gone:?}");
     }
 
     let planned = fake.plans().len();
@@ -831,7 +1132,7 @@ fn a_confirm_refusal_is_said_plainly_and_replans() {
     );
     assert!(says(
         &app,
-        "The coins changed since this plan was made. Nothing was sent. Review it again"
+        "The inputs changed since this plan was made. Nothing was sent. Review it again"
     ));
     tick(3);
     assert_eq!(fake.plans().len(), 2, "a fresh plan");
@@ -855,7 +1156,7 @@ fn progress_shows_each_txid_and_stop_stops() {
     confirm_with(&app, "pw-test");
     assert!(says(&app, "Sending 2 of 3…"), "{}", title(&app));
     for (i, word) in [(0, "Sent"), (1, "Waiting"), (2, "Waiting")] {
-        let label = format!("Round 1, {word}, {}", txid(i));
+        let label = format!("{word}, {}", txid(i));
         assert!(says(&app, &label), "tx row {label:?}");
     }
 
@@ -871,7 +1172,7 @@ fn progress_shows_each_txid_and_stop_stops() {
     tick(3);
     assert!(says(
         &app,
-        "Stopped: 1 of 3 transactions went out. The rest were not sent; their coins are unchanged"
+        "Stopped: 1 of 3 transactions went out. The rest were not sent; their inputs are unchanged"
     ));
     let planned = fake.plans().len();
     press(&app, "Done");
@@ -915,11 +1216,11 @@ fn the_end_texts_say_how_many_went_out() {
                 Some(ConsolidationEnd::Failed),
                 None,
             ),
-            "The run stopped: 2 of 5 transactions went out. The rest were not sent; their coins are unchanged",
+            "The run stopped: 2 of 5 transactions went out. The rest were not sent; their inputs are unchanged",
         ),
         (
             partial,
-            "4 of 5 combined; 1 transaction was not accepted: its 600 coins are unchanged",
+            "4 of 5 combined; 1 transaction was not accepted: its 600 inputs are unchanged",
         ),
         (
             status(
@@ -986,50 +1287,6 @@ fn a_fee_refusal_offers_plan_again_at_priority() {
     );
 }
 
-/// The countdown runs from Core's `next_block_eta_unix` against the
-/// door's clock: about 2:00 at 120 s, about 0:01 at 1 s, then "0:35 over"
-/// — never a frozen 0:00. Red: a countdown clamped at zero
-/// (`mm_ss(0)` for the overrun) shows "0:00 over" at the last step.
-#[test]
-fn the_countdown_counts_down_then_over() {
-    let (app, _vm, fake) = setup();
-    use ConsolidationTxState as S;
-    let eta = T0 + 120;
-    fake.set_status(status(
-        2,
-        &[(1, S::Sent), (1, S::Sent), (2, S::Queued)],
-        None,
-        Some(eta),
-    ));
-    open_tools(&app);
-    confirm_with(&app, "pw-test");
-    assert!(
-        says(
-            &app,
-            "Round 1 of 2 sent. Round 2 starts after the next block: about 2:00"
-        ),
-        "{}",
-        title(&app)
-    );
-    fake.now.store(eta - 1, Ordering::SeqCst);
-    tick(1);
-    assert!(
-        says(
-            &app,
-            "Round 1 of 2 sent. Round 2 starts after the next block: about 0:01"
-        ),
-        "{}",
-        title(&app)
-    );
-    fake.now.store(eta + 35, Ordering::SeqCst);
-    tick(1);
-    assert!(
-        says(&app, "Waiting for the next block… 0:35 over"),
-        "{}",
-        title(&app)
-    );
-}
-
 /// The runner's last reason shows as one capped line; the repeated
 /// one-peer warnings fold into one line with a count and raise no toast.
 /// Red: without the fold in `handle_flush` each warning toasts and the
@@ -1071,6 +1328,246 @@ fn the_last_reason_is_one_line_and_one_peer_warnings_fold() {
     );
 }
 
+/// Michael's words (11-26), as the CLI prints them.
+const RUN_AGAIN: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.";
+
+/// P6-X44 (one round per run): the plan had two rounds and the run sent
+/// every transaction of round 1, so a notice says, in Michael's words, that
+/// a second run is needed. It works by keyboard: its OK button holds the
+/// focus when it shows, Enter closes it, Escape closes it, and a click on OK
+/// closes it; the run's own end text stays behind it. Red: no notice at all
+/// (the base waited for a block and sent round 2 itself).
+#[test]
+fn a_two_round_plans_run_ends_with_the_run_again_notice() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    open_tools(&app);
+    let end = "5 transactions sent. They appear in Activity as transfers to yourself.";
+    for close in ["Enter", "Escape", "click"] {
+        assert!(!says(&app, RUN_AGAIN), "{close}: no notice before the run");
+        confirm_with(&app, "pw-test");
+        tick(1);
+        assert!(
+            shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+            "{close}: the notice shows after the run (title {:?})",
+            title(&app)
+        );
+        assert!(
+            shown(&app, "OK", AccessibleRole::Button).is_some(),
+            "{close}: the notice has an OK button"
+        );
+        assert!(
+            app.get_run_notice_ok_focused(),
+            "{close}: OK holds the keyboard focus"
+        );
+        match close {
+            "Enter" => press_key(app.as_ref(), Key::Return),
+            "Escape" => press_key(app.as_ref(), Key::Escape),
+            _ => press(&app, "OK"),
+        }
+        tick(1);
+        assert!(!says(&app, RUN_AGAIN), "{close} closes the notice");
+        assert!(
+            !app.get_run_notice_ok_focused(),
+            "{close}: the focus left OK"
+        );
+        assert!(says(&app, end), "{close}: the end text stays");
+        // Escape closed the notice only: the page did not go back.
+        assert!(
+            shown(&app, "Done", AccessibleRole::Button).is_some(),
+            "{close}: the progress view stays"
+        );
+        press(&app, "Done");
+        tick(3);
+    }
+}
+
+/// P6-X44: no notice when the plan had one round, and none when a two-round
+/// plan's run sent nothing (Failed: no output is waiting for a block); a
+/// two-round plan's run that was stopped or partly refused after sending
+/// some shows it (C4). Red: a notice that ignores the plan's rounds or what
+/// the run sent; red on the base for the Stopped and Partial ends (the base
+/// showed it after Completed only).
+#[test]
+fn the_run_again_notice_follows_the_rounds_and_what_the_run_sent() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    open_tools(&app);
+    // One round, everything sent.
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert!(
+        says(&app, "Done"),
+        "the run ended (title {:?})",
+        title(&app)
+    );
+    assert!(!says(&app, RUN_AGAIN), "one round: no notice");
+    press(&app, "Done");
+    tick(3);
+
+    // Two rounds: a stopped run and a partly refused one that sent some
+    // show the notice (C4); a failed run (nothing sent) does not.
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    for (states, end, notice) in [
+        (
+            [S::Sent, S::Sent, S::NotSent, S::NotSent, S::NotSent],
+            ConsolidationEnd::Stopped,
+            true,
+        ),
+        (
+            [S::Sent, S::Sent, S::Sent, S::Sent, S::NotAccepted],
+            ConsolidationEnd::Partial,
+            true,
+        ),
+        (
+            [S::NotSent, S::NotSent, S::NotSent, S::NotSent, S::NotSent],
+            ConsolidationEnd::Failed,
+            false,
+        ),
+    ] {
+        let txs: Vec<(u32, S)> = states.iter().map(|s| (1, *s)).collect();
+        fake.set_status(status(1, &txs, Some(end), None));
+        confirm_with(&app, "pw-test");
+        tick(1);
+        assert!(says(&app, "Done"), "{end:?}: the run ended");
+        assert_eq!(
+            shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+            notice,
+            "{end:?}: the notice shows exactly when the run sent some"
+        );
+        if notice {
+            assert!(app.get_run_notice_ok_focused(), "{end:?}: OK has the focus");
+            press_key(app.as_ref(), Key::Return);
+            tick(1);
+            assert!(!says(&app, RUN_AGAIN), "{end:?}: Enter closes it");
+        }
+        press(&app, "Done");
+        tick(3);
+    }
+}
+
+/// P6-X44 C2: a run that ends while the wallet is locked keeps its notice
+/// behind the lock screen — it neither shows there nor takes the focus from
+/// the password field, and Escape does not close it — and shows it after
+/// the unlock, with the focus on its OK button. Red on the base: the notice
+/// covered the lock screen and held the focus.
+#[test]
+fn the_run_again_notice_waits_for_the_unlock() {
+    let (app, vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    open_tools(&app);
+    fake.set_status(status(1, &[(1, S::Sent), (1, S::Queued)], None, None));
+    confirm_with(&app, "pw-test");
+    assert!(says(&app, "Sending 2 of 2…"), "{}", title(&app));
+    lock_and_unlock(&app, &vm, || {
+        // The user's focus is in the password field (Tab, as a user does:
+        // the testing backend drops the VM's nested focus call, see
+        // ui_lock.rs `tab_to_lock_field`).
+        for _ in 0..4 {
+            if app.get_lock_field_focused() {
+                break;
+            }
+            press_key(app.as_ref(), Key::Tab);
+        }
+        assert!(
+            app.get_lock_field_focused(),
+            "the password field has the focus"
+        );
+        // The run ends behind the lock screen.
+        fake.set_status(status(
+            1,
+            &[(1, S::Sent); 5],
+            Some(ConsolidationEnd::Completed),
+            None,
+        ));
+        tick(12);
+        assert!(
+            app.global::<Tools>().get_done_shown(),
+            "the end landed while locked"
+        );
+        assert!(!says(&app, RUN_AGAIN), "no notice over the lock screen");
+        assert!(!app.get_run_notice_ok_focused(), "OK has no focus");
+        assert!(
+            app.get_lock_field_focused(),
+            "the focus stays in the password field"
+        );
+        press_key(app.as_ref(), Key::Escape);
+        tick(1);
+        assert_eq!(vm.lock().unwrap().route(), Screen::Lock);
+    });
+    tick(1);
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "the notice shows after the unlock"
+    );
+    assert!(app.get_run_notice_ok_focused(), "OK takes the focus");
+    press_key(app.as_ref(), Key::Return);
+    tick(1);
+    assert!(!says(&app, RUN_AGAIN), "Enter closes it");
+}
+
+/// P6-X44 C5: a lock that lands while the confirm is in flight clears the
+/// card's plan, yet the run's shape was taken at "Confirm and send", so the
+/// notice still comes (after the unlock, C2). Red on the base: the confirm's
+/// answer read the plan's rounds after the lock had dropped the plan, and
+/// no notice ever showed.
+#[test]
+fn a_lock_during_the_confirm_keeps_the_run_again_notice() {
+    let (app, vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.two_rounds.store(true, Ordering::SeqCst);
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    type_into(
+        app.as_ref(),
+        &get(&app, "Password", AccessibleRole::TextInput),
+        "pw-test",
+    );
+    // The answer is queued, not applied yet: the lock lands first.
+    press(&app, "Confirm and send");
+    lock_and_unlock(&app, &vm, || {
+        tick(6);
+        assert!(
+            app.global::<Tools>().get_done_shown(),
+            "the run started and ended while locked"
+        );
+    });
+    tick(1);
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "the notice still comes (title {:?})",
+        title(&app)
+    );
+}
+
 /// Closing the window while a transaction is still Queued warns first:
 /// Keep open keeps it, Close anyway closes (bootstrap's Core stop runs).
 /// Red: a guard that ignores Queued closes at the first click.
@@ -1085,10 +1582,10 @@ fn closing_while_queued_warns_first() {
     }
     use ConsolidationTxState as S;
     fake.set_status(status(
-        2,
-        &[(1, S::Sent), (1, S::Sent), (2, S::Queued)],
+        1,
+        &[(1, S::Sent), (1, S::Sent), (1, S::Queued)],
         None,
-        Some(T0 + 120),
+        None,
     ));
     open_tools(&app);
     confirm_with(&app, "pw-test");
@@ -1097,7 +1594,7 @@ fn closing_while_queued_warns_first() {
             .next()
             .expect("the title bar's close button")
     };
-    let warning = "Round 2 has not been sent yet. Close anyway?";
+    let warning = "Some transactions have not been sent yet. Close anyway?";
 
     close_btn().mock_single_click(PointerEventButton::Left);
     tick(1);
