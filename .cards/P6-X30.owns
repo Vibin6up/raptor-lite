@@ -1,0 +1,6 @@
+# P6-X30 (settings-security ui-shot showed Idle minutes 0 and the range error: shot worlds keep the product auto-lock default, except the live regtest world)
+.cards/P6-X30.*
+.cards/P6-X30.owns
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/tests/it/ui_security.rs
+xtask/rl-gui-click-rule.allowlist
