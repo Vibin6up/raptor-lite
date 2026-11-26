@@ -112,11 +112,12 @@ fn home_fake_snapshot_then_balance_changed() {
             maturing_sats: 300_000_000,
         })));
     // Decision 1: Available/Pending/Locked = confirmed/unconfirmed/future_locked;
-    // P6-X36: Maturing = maturing_sats, apart from Locked (futures).
-    assert_eq!(home().get_available_text().as_str(), "12.5 RTM");
-    assert_eq!(home().get_pending_text().as_str(), "0.5 RTM");
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
-    assert_eq!(home().get_maturing_text().as_str(), "3 RTM");
+    // P6-X36: Maturing = maturing_sats, apart from Locked (futures). P6-X37:
+    // all four at the default 2 decimal places.
+    assert_eq!(home().get_available_text().as_str(), "12.50 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.50 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "3.00 RTM");
     // Decision 2: "Synced · #h" only in SteadyState.
     assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
     assert!(!home().get_syncing(), "the dot turns success when synced");
@@ -134,13 +135,13 @@ fn home_fake_snapshot_then_balance_changed() {
         }),
         ..Default::default()
     });
-    assert_eq!(home().get_available_text().as_str(), "12 RTM");
-    assert_eq!(home().get_pending_text().as_str(), "0.3 RTM");
+    assert_eq!(home().get_available_text().as_str(), "12.00 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.30 RTM");
     // The flush didn't touch the locked balance — it stays where the
     // snapshot left it (latest value wins, per field).
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
     // P6-X36: the flush's 0 maturing reaches the Maturing line.
-    assert_eq!(home().get_maturing_text().as_str(), "0 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "0.00 RTM");
 }
 
 #[test]
@@ -169,7 +170,10 @@ fn home_recent_rows_refresh_on_tx_changed() {
     assert_eq!(rows.row_count(), 5, "the six newest cap at five");
     // Newest first: t=600 leads with its badge + signed net. No tip yet in
     // this world, so the mined row cannot count — it reads "Unconfirmed".
-    assert_eq!(rows.row_data(0).expect("row 0").trailing.as_str(), "-5 RTM");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").trailing.as_str(),
+        "-5.00 RTM"
+    );
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
         rl_gui::BadgeStatus::Pending,
@@ -178,7 +182,8 @@ fn home_recent_rows_refresh_on_tx_changed() {
     // t=200, +1 sat: the oldest of the five survives.
     assert_eq!(
         rows.row_data(4).expect("row 4").trailing.as_str(),
-        "+0.00000001 RTM"
+        "+< 0.01 RTM",
+        "P6-X37: one sat at 2 places"
     );
 
     // A later TxChanged for an EXISTING tx upserts (no duplicate row).
@@ -695,8 +700,8 @@ fn home_pending_locked_live_inside_the_balance_card() {
 
 /// P6-X36 (Michael 11-26, his mock-up): the card's second row reads, left to
 /// right, Locked (futures) left-aligned, Maturing centred on the card,
-/// Pending right-aligned — and all three always show, "0 RTM" when empty, so
-/// the card never jumps. At 1024x700 and at the 480x360 minimum (short
+/// Pending right-aligned — and all three always show, "0.00 RTM" when empty
+/// (P6-X37's default 2 places), so the card never jumps. At 1024x700 and at the 480x360 minimum (short
 /// amounts fit one row there too): Locked's left edge = the card's content
 /// edge, Maturing's centre = the card's centre, Pending's right edge = the
 /// big amount's right edge (±1 px), one shared row band, all inside the card.
@@ -714,7 +719,7 @@ fn home_locked_maturing_pending_one_row_always_shown() {
                 width: w,
                 height: h,
             }));
-        // Empty: every line still shows its "0 RTM".
+        // Empty: every line still shows its "0.00 RTM".
         vm.lock().expect("vm lock").handle_flush(&UiFlush {
             balances: Some(Balances {
                 confirmed_sats: 1_250_000_000,
@@ -781,9 +786,13 @@ fn home_locked_maturing_pending_one_row_always_shown() {
 /// the 480x360 minimum), they stack in the same order — Locked, Maturing,
 /// Pending, top to bottom — each fully inside the card, none cut off or
 /// overlapping; the window widens again and they go back to one row.
+/// P6-X37: at 8 decimal places (the widest browsed amounts; the default 2
+/// would shorten them until they fit one row).
 #[test]
 fn home_small_balances_stack_in_order_when_they_do_not_fit() {
     let (app, vm) = app_on_home();
+    // After the app VM starts (it resets the pick); put back on drop.
+    let _places = EightPlaces::set();
     let settle = || {
         for _ in 0..6 {
             slint::platform::update_timers_and_animations();
@@ -860,7 +869,7 @@ fn home_small_balances_stack_in_order_when_they_do_not_fit() {
 /// P6-X36: a wallet with one maturing reward and one future shows each on its
 /// own line with its amount (Maturing no longer hides inside Locked
 /// (futures)); the reward reaching 101 confirmations moves it to Available
-/// and Maturing reads "0 RTM" again.
+/// and Maturing reads "0.00 RTM" again (P6-X37's default 2 places).
 #[test]
 fn home_maturing_reward_and_future_each_on_their_own_line() {
     let (app, vm) = app_on_home();
@@ -873,13 +882,13 @@ fn home_maturing_reward_and_future_each_on_their_own_line() {
             future_locked_sats: 200_000_000,
             maturing_sats: 1_003_200_000_000,
         })));
-    assert_eq!(home().get_available_text().as_str(), "5 RTM");
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
-    assert_eq!(home().get_maturing_text().as_str(), "10,032 RTM");
+    assert_eq!(home().get_available_text().as_str(), "5.00 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "10,032.00 RTM");
     for label in [
-        "Locked futures balance 2 RTM",
-        "Maturing balance 10,032 RTM",
-        "Pending balance 0 RTM",
+        "Locked futures balance 2.00 RTM",
+        "Maturing balance 10,032.00 RTM",
+        "Pending balance 0.00 RTM",
     ] {
         assert!(
             ElementHandle::find_by_accessible_label(app.as_ref(), label)
@@ -899,14 +908,14 @@ fn home_maturing_reward_and_future_each_on_their_own_line() {
         }),
         ..Default::default()
     });
-    assert_eq!(home().get_available_text().as_str(), "10,037 RTM");
-    assert_eq!(home().get_maturing_text().as_str(), "0 RTM");
-    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    assert_eq!(home().get_available_text().as_str(), "10,037.00 RTM");
+    assert_eq!(home().get_maturing_text().as_str(), "0.00 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2.00 RTM");
     assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Maturing balance 0 RTM")
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Maturing balance 0.00 RTM")
             .next()
             .is_some(),
-        "the Maturing line stays, at 0 RTM"
+        "the Maturing line stays, at 0.00 RTM"
     );
 }
 
@@ -964,6 +973,25 @@ fn home_maturing_info_button_shows_and_hides_the_note() {
         button().mock_single_click(PointerEventButton::Left);
         settle();
         assert!(note().is_none(), "{w}x{h}: a second press hides it");
+    }
+}
+
+/// P6-X37: browsed amounts at 8 decimal places for one test (the pick is
+/// process-wide and the binary runs serially; ui_activity's pattern). Set it
+/// after the app VM starts (`AppVm` resets it); the default 2 comes back on
+/// drop, pass or fail.
+struct EightPlaces;
+
+impl EightPlaces {
+    fn set() -> Self {
+        rl_gui::vm::format::set_rtm_decimals(8);
+        Self
+    }
+}
+
+impl Drop for EightPlaces {
+    fn drop(&mut self) {
+        rl_gui::vm::format::reset_rtm_decimals();
     }
 }
 

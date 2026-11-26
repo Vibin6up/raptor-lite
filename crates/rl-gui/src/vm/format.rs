@@ -148,6 +148,140 @@ pub fn net_amount(net_sats: i64) -> String {
     }
 }
 
+// ── P6-X37 (Michael 11-26): RTM decimal places, display only ─────────────
+//
+// Settings > Decimal places picks how many decimals the amounts you BROWSE
+// show: Home's balances, Recent activity, Activity, the Futures list, the
+// address list's totals and the consolidation summary. 0 to 8, default 2;
+// cut toward zero, so a balance is never overstated; always exactly that
+// many digits, so a column of amounts lines up; a non-zero amount that would
+// show as zero reads "< 0.01 RTM" (never 0). What you confirm stays exact:
+// review sheets, fees, the tx detail, the amount box, the send toasts, the
+// CSV and rl-cli keep [`amount_string`] / `send::amount_display`.
+
+/// The decimals a browsed amount shows by default (P6-X37): 2.
+pub const DEFAULT_RTM_DECIMALS: u8 = 2;
+
+/// The most decimals: 8, the exact amount.
+pub const MAX_RTM_DECIMALS: u8 = rl_core::amount::DECIMALS;
+
+/// The decimals in force (the settings VM writes them from `gui.toml` and
+/// from each Settings change; every browsed amount reads them).
+static RTM_DECIMALS: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(DEFAULT_RTM_DECIMALS);
+
+/// `n` when it is 0..=8, else the default 2 (a `gui.toml` value out of
+/// range, or a choice the screen should never send).
+#[must_use]
+pub fn valid_rtm_decimals(n: i64) -> u8 {
+    u8::try_from(n)
+        .ok()
+        .filter(|d| *d <= MAX_RTM_DECIMALS)
+        .unwrap_or(DEFAULT_RTM_DECIMALS)
+}
+
+/// The decimals browsed amounts show now.
+#[must_use]
+pub fn rtm_decimals() -> u8 {
+    RTM_DECIMALS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set the decimals browsed amounts show (out of range = the default).
+pub fn set_rtm_decimals(places: u8) {
+    RTM_DECIMALS.store(
+        valid_rtm_decimals(i64::from(places)),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Back to the default 2 (the app VM's start, so each UI test starts
+/// clean).
+pub fn reset_rtm_decimals() {
+    set_rtm_decimals(DEFAULT_RTM_DECIMALS);
+}
+
+/// A browsed amount's number at `places` decimals, no unit: thousands
+/// grouped, the fraction cut (never rounded up) to exactly `places` digits
+/// (`912.00`, not `912`), and no dot at 0. A non-zero amount that would
+/// show as zero is `"< 0.01"` (`"< 1"` at 0, `"< 0.0001"` at 4).
+#[must_use]
+pub fn browse_number_with(sats: u64, places: u8) -> String {
+    let places = valid_rtm_decimals(i64::from(places));
+    let whole = sats / SATS_PER_RTM;
+    let kept = (sats % SATS_PER_RTM) / 10u64.pow(u32::from(MAX_RTM_DECIMALS - places));
+    if sats > 0 && whole == 0 && kept == 0 {
+        // The smallest step this many decimals can show.
+        return match places {
+            0 => "< 1".to_owned(),
+            p => format!("< 0.{}1", "0".repeat(usize::from(p) - 1)),
+        };
+    }
+    let mut out = group_digits(whole);
+    if places > 0 {
+        out.push_str(&format!(".{kept:0width$}", width = usize::from(places)));
+    }
+    out
+}
+
+/// [`browse_number_with`] plus the unit: `"1,234.56 RTM"`, `"< 0.01 RTM"`.
+#[must_use]
+pub fn browse_amount_with(sats: u64, places: u8) -> String {
+    format!("{} RTM", browse_number_with(sats, places))
+}
+
+/// A browsed signed net (an activity row): [`browse_amount_with`] on the
+/// magnitude, with [`net_amount`]'s sign in front — `"+1.50 RTM"`,
+/// `"-0.40 RTM"`, `"0.00 RTM"`; a tiny one is `"+< 0.01 RTM"` /
+/// `"-< 0.01 RTM"` (the sign first, so the row's colour still reads it).
+#[must_use]
+pub fn browse_net_with(net_sats: i64, places: u8) -> String {
+    let body = browse_amount_with(net_sats.unsigned_abs(), places);
+    match net_sats.signum() {
+        1 => format!("+{body}"),
+        -1 => format!("-{body}"),
+        _ => body,
+    }
+}
+
+/// [`browse_number_with`] at the decimals in force.
+#[must_use]
+pub fn browse_number(sats: u64) -> String {
+    browse_number_with(sats, rtm_decimals())
+}
+
+/// [`browse_amount_with`] at the decimals in force: **the one call** for an
+/// RTM amount you browse (Home's balances — P6-X36's Maturing line too —
+/// the Futures list, the address totals, the consolidation summary).
+#[must_use]
+pub fn browse_amount(sats: u64) -> String {
+    browse_amount_with(sats, rtm_decimals())
+}
+
+/// [`browse_net_with`] at the decimals in force (Recent activity, Activity).
+#[must_use]
+pub fn browse_net(net_sats: i64) -> String {
+    browse_net_with(net_sats, rtm_decimals())
+}
+
+/// The amount Settings > Decimal places shows as its live example:
+/// 1,234.56789012 RTM.
+pub const DECIMALS_EXAMPLE_SATS: u64 = 123_456_789_012;
+
+/// The live example under the Decimal places chips: `"Amounts always rounded down:
+/// 1,234.56789012 RTM shows as 1,234.56 RTM."`; at 8 the amount in full.
+#[must_use]
+pub fn decimals_example(places: u8) -> String {
+    let exact = amount_string(DECIMALS_EXAMPLE_SATS);
+    if valid_rtm_decimals(i64::from(places)) == MAX_RTM_DECIMALS {
+        format!("Amounts show in full: {exact}.")
+    } else {
+        format!(
+            "Amounts always rounded down: {exact} shows as {}.",
+            browse_amount_with(DECIMALS_EXAMPLE_SATS, places)
+        )
+    }
+}
+
 /// The sync percent (decision 2): `height` over `target`, rounded half-up
 /// (`62.5 %` → `63`). With no known target (`target == 0`) the pill cannot
 /// be a percentage: `100` once any height is known, else `0`.
@@ -458,6 +592,47 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
     }
 }
 
+/// A history row's time on Home's Recent activity and in Activity (P6-X37
+/// item 7, Michael 11-26: clear local times instead of "34 min ago"): the
+/// local day, `" - "`, then the clock in the hour format —
+/// `"Today - 3:42 PM"`, `"Yesterday - 3:42 PM"`, `"Nov 10 - 3:42 PM"` (this
+/// year), `"Nov 10, 2025 - 3:42 PM"` (an earlier year, so the year is never
+/// ambiguous); with 24-hour times `"Today - 15:42"`. "Today" and
+/// "Yesterday" are `now`'s local calendar day in `zone` and the one before
+/// (a day ahead of today, from a clock ahead of ours, shows its date).
+/// The offset is `zone`'s at the row's own instant, so a time across a DST
+/// change reads right. A non-positive timestamp (no time) shows `"—"`.
+#[must_use]
+pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) -> String {
+    if timestamp <= 0 {
+        return "—".to_owned();
+    }
+    let local = timestamp.saturating_add(i64::from(offset_at(timestamp, zone).unwrap_or(0)));
+    let day = local.div_euclid(86_400);
+    let today = local_days(now, zone);
+    let secs = local.rem_euclid(86_400);
+    let (h, min) = (secs / 3600, secs % 3600 / 60);
+    let clock = if hour24 {
+        format!("{h:02}:{min:02}")
+    } else {
+        let half = if h < 12 { "AM" } else { "PM" };
+        format!("{}:{min:02} {half}", (h + 11) % 12 + 1)
+    };
+    let date = if day == today {
+        "Today".to_owned()
+    } else if day + 1 == today {
+        "Yesterday".to_owned()
+    } else {
+        let (y, m, d) = civil_from_days(day);
+        if y == civil_from_days(today).0 {
+            format!("{} {d}", month_name(m))
+        } else {
+            format!("{} {d}, {y}", month_name(m))
+        }
+    };
+    format!("{date} - {clock}")
+}
+
 /// Absolute time for the tx detail's timestamp (P5-B1-3): `Jan 12, 2026,
 /// 14:30` on the user's clock (the mined time / first-seen time, Unix
 /// seconds). The day part reuses `civil_from_days`; non-positive timestamps
@@ -708,6 +883,13 @@ impl TimeSettings {
     #[must_use]
     pub fn relative_time(&self, timestamp: i64, now: i64) -> String {
         relative_time_in(timestamp, now, &self.zone)
+    }
+
+    /// A history row's time in this zone and hour format ([`row_time_with`],
+    /// P6-X37 item 7): `"Today - 3:42 PM"`.
+    #[must_use]
+    pub fn row_time(&self, timestamp: i64, now: i64) -> String {
+        row_time_with(timestamp, now, &self.zone, self.hour24)
     }
 }
 
@@ -1975,5 +2157,274 @@ mod tests {
             Some("Asia/Tokyo")
         );
         assert_eq!(canonical_zone_id("Mars/Olympus_Mons"), None);
+    }
+}
+
+/// P6-X37 (Michael 11-26): the browsed-amount formatter and the history
+/// rows' local times. Pure functions at fixed decimals and zones — no
+/// process-wide state is read or written here (the UI tests own that).
+#[cfg(test)]
+mod x37_tests {
+    use super::*;
+
+    const EXAMPLE: u64 = 123_456_789_012; // 1,234.56789012 RTM
+
+    /// 0..8 places: cut, never rounded up, always exactly that many digits.
+    #[test]
+    fn browse_number_cuts_to_exactly_n_decimals() {
+        let want = [
+            "1,234",
+            "1,234.5",
+            "1,234.56",
+            "1,234.567",
+            "1,234.5678",
+            "1,234.56789",
+            "1,234.567890",
+            "1,234.5678901",
+            "1,234.56789012",
+        ];
+        for (places, w) in (0u8..=8).zip(want) {
+            assert_eq!(browse_number_with(EXAMPLE, places), w, "{places} places");
+        }
+        // Fixed width: whole RTM still shows its zeros.
+        assert_eq!(browse_number_with(91_200_000_000, 2), "912.00");
+        assert_eq!(browse_number_with(91_200_000_000, 0), "912");
+        assert_eq!(browse_number_with(91_200_000_000, 8), "912.00000000");
+        // Michael's edge: the next digit is a 6, still cut.
+        assert_eq!(browse_number_with(45_640_000_623_425, 2), "456,400.00");
+        assert_eq!(browse_number_with(99_999_999, 2), "0.99", "never 1.00");
+        assert_eq!(browse_number_with(199_999_999, 0), "1", "never 2");
+    }
+
+    /// A non-zero amount that would show as zero says so, at every width;
+    /// exact zero is zero.
+    #[test]
+    fn a_tiny_amount_is_never_shown_as_zero() {
+        assert_eq!(browse_number_with(900_000, 2), "< 0.01"); // 0.009 RTM
+        assert_eq!(browse_number_with(900_000, 3), "0.009");
+        assert_eq!(browse_number_with(900_000, 4), "0.0090");
+        assert_eq!(browse_number_with(1, 0), "< 1");
+        assert_eq!(browse_number_with(50_000_000, 0), "< 1"); // 0.5 RTM
+        assert_eq!(browse_number_with(1, 1), "< 0.1");
+        assert_eq!(browse_number_with(1, 2), "< 0.01");
+        assert_eq!(browse_number_with(1, 4), "< 0.0001");
+        assert_eq!(browse_number_with(1, 7), "< 0.0000001");
+        assert_eq!(browse_number_with(1, 8), "0.00000001");
+        assert_eq!(browse_number_with(0, 0), "0");
+        assert_eq!(browse_number_with(0, 2), "0.00");
+        assert_eq!(browse_number_with(0, 8), "0.00000000");
+        assert_eq!(browse_amount_with(0, 2), "0.00 RTM");
+        assert_eq!(browse_amount_with(900_000, 2), "< 0.01 RTM");
+        // One whole RTM plus dust is "1.00", not "< …" (only a zero shows so).
+        assert_eq!(browse_number_with(100_000_001, 2), "1.00");
+    }
+
+    /// The signed row form: the sign first (the row colours "+"), the
+    /// magnitude cut the same way for a send.
+    #[test]
+    fn browse_net_keeps_the_sign_and_cuts_the_magnitude() {
+        assert_eq!(browse_net_with(150_000_000, 2), "+1.50 RTM");
+        assert_eq!(browse_net_with(-40_000_000, 2), "-0.40 RTM");
+        assert_eq!(
+            browse_net_with(-123_456_789_012, 2),
+            "-1,234.56 RTM",
+            "a send is cut toward zero, never -1,234.57"
+        );
+        assert_eq!(browse_net_with(0, 2), "0.00 RTM");
+        assert_eq!(browse_net_with(900_000, 2), "+< 0.01 RTM");
+        assert_eq!(browse_net_with(-900_000, 2), "-< 0.01 RTM");
+        assert_eq!(browse_net_with(-1, 0), "-< 1 RTM");
+        assert_eq!(browse_net_with(-123_456_789_012, 8), "-1,234.56789012 RTM");
+    }
+
+    /// Large numbers group like today; the extremes neither panic nor wrap.
+    #[test]
+    fn large_amounts_group_and_the_extremes_hold() {
+        assert_eq!(
+            browse_amount_with(2_100_000_000_000_000, 2),
+            "21,000,000.00 RTM"
+        );
+        assert_eq!(browse_amount_with(u64::MAX, 2), "184,467,440,737.09 RTM");
+        assert_eq!(browse_net_with(i64::MIN, 2), "-92,233,720,368.54 RTM");
+        assert_eq!(browse_net_with(i64::MAX, 0), "+92,233,720,368 RTM");
+    }
+
+    /// A missing or out-of-range choice means 2.
+    #[test]
+    fn out_of_range_decimals_mean_two() {
+        for (n, want) in [
+            (0, 0),
+            (2, 2),
+            (8, 8),
+            (9, 2),
+            (-1, 2),
+            (255, 2),
+            (i64::MAX, 2),
+        ] {
+            assert_eq!(valid_rtm_decimals(n), want, "{n}");
+        }
+        assert_eq!(browse_number_with(EXAMPLE, 9), "1,234.56");
+        assert_eq!(browse_number_with(EXAMPLE, u8::MAX), "1,234.56");
+    }
+
+    /// Never overstated, never a whole step under: across a spread of
+    /// amounts and every width, the shown number is at most the amount and
+    /// the gap is below one shown step ("< x" shows only for 0 < amount <
+    /// one step), with exactly `places` fraction digits.
+    #[test]
+    fn the_shown_number_is_never_more_than_the_amount() {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..2_000 {
+            // A 64-bit LCG (Knuth's MMIX constants), shifted to vary sizes.
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let sats = x >> (x % 50);
+            for places in 0u8..=8 {
+                let step = 10u64.pow(u32::from(8 - places));
+                let shown = browse_number_with(sats, places);
+                if let Some(rest) = shown.strip_prefix("< ") {
+                    assert!(sats > 0 && sats < step, "{sats} at {places}: {shown}");
+                    assert_eq!(rest, browse_number_with(step, places));
+                    continue;
+                }
+                let digits: String = shown.chars().filter(char::is_ascii_digit).collect();
+                let back = digits.parse::<u128>().unwrap_or(u128::MAX) * u128::from(step);
+                assert!(back <= u128::from(sats), "{sats} at {places}: {shown}");
+                assert!(
+                    u128::from(sats) - back < u128::from(step),
+                    "{sats}: {shown}"
+                );
+                let frac = shown.split('.').nth(1).map_or(0, str::len);
+                assert_eq!(frac, usize::from(places), "{shown}: exactly {places}");
+            }
+        }
+    }
+
+    /// The live example under the chips follows the pick.
+    #[test]
+    fn the_settings_example_follows_the_pick() {
+        assert_eq!(
+            decimals_example(2),
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.56 RTM."
+        );
+        assert_eq!(
+            decimals_example(0),
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234 RTM."
+        );
+        assert_eq!(
+            decimals_example(4),
+            "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
+        );
+        assert_eq!(
+            decimals_example(8),
+            "Amounts show in full: 1,234.56789012 RTM."
+        );
+    }
+
+    fn zone(id: &str) -> TimeZone {
+        zone_by_id(id).unwrap_or_else(|| panic!("the tzdb has no {id}"))
+    }
+
+    /// Nov 26, 2026, 00:00 UTC.
+    const NOV26: i64 = 1_795_651_200;
+
+    /// Today / Yesterday flip at local midnight; older days show the date;
+    /// 12-hour times are upper-case AM/PM, as in the tx detail (Michael
+    /// 11-26), and 24-hour times keep the shape.
+    #[test]
+    fn row_time_rolls_over_at_local_midnight() {
+        let utc = TimeZone::UTC;
+        let t = |ts, now, h24| row_time_with(ts, now, &utc, h24);
+        let late = NOV26 - 1; // Nov 25, 23:59:59
+        assert_eq!(t(late, late, false), "Today - 11:59 PM");
+        assert_eq!(t(late, NOV26, false), "Yesterday - 11:59 PM");
+        assert_eq!(t(late, NOV26, true), "Yesterday - 23:59");
+        assert_eq!(t(NOV26, NOV26 + 30, false), "Today - 12:00 AM");
+        assert_eq!(t(NOV26, NOV26 + 30, true), "Today - 00:00");
+        assert_eq!(t(NOV26 + 43_500, NOV26 + 50_000, false), "Today - 12:05 PM");
+        assert_eq!(t(NOV26 + 33_900, NOV26 + 50_000, true), "Today - 09:25");
+        // Two days back: the date (this year).
+        let nov24 = NOV26 - 2 * 86_400 + 15 * 3600 + 42 * 60;
+        assert_eq!(t(nov24, NOV26, false), "Nov 24 - 3:42 PM");
+        assert_eq!(t(nov24, NOV26, true), "Nov 24 - 15:42");
+        // Yesterday becomes a date at the next midnight.
+        assert_eq!(t(late, NOV26 + 86_400, false), "Nov 25 - 11:59 PM");
+        // No time; and a clock ahead of ours (tomorrow) shows its date.
+        assert_eq!(t(0, NOV26, false), "—");
+        assert_eq!(t(NOV26 + 86_400 + 60, NOV26, false), "Nov 27 - 12:01 AM");
+    }
+
+    /// The year shows only for an earlier year, so it is never ambiguous;
+    /// "Yesterday" still wins across New Year.
+    #[test]
+    fn row_time_names_an_earlier_year() {
+        let utc = TimeZone::UTC;
+        let jan1 = 1_798_761_600; // Jan 1, 2027, 00:00 UTC
+        let now = jan1 + 600;
+        let dec30 = jan1 - 2 * 86_400 + 56_520; // Dec 30, 2026, 15:42 UTC
+        assert_eq!(
+            row_time_with(jan1 - 600, now, &utc, false),
+            "Yesterday - 11:50 PM"
+        );
+        assert_eq!(
+            row_time_with(dec30, now, &utc, false),
+            "Dec 30, 2026 - 3:42 PM"
+        );
+        assert_eq!(
+            row_time_with(dec30, now, &utc, true),
+            "Dec 30, 2026 - 15:42"
+        );
+        // From Nov 26, 2026: Nov 10 this year, and Nov 10 last year.
+        let nov10 = 1_794_268_800 + 56_520; // Nov 10, 2026, 15:42 UTC
+        assert_eq!(row_time_with(nov10, NOV26, &utc, false), "Nov 10 - 3:42 PM");
+        let nov10_2025 = nov10 - 365 * 86_400;
+        assert_eq!(
+            row_time_with(nov10_2025, NOV26, &utc, false),
+            "Nov 10, 2025 - 3:42 PM"
+        );
+    }
+
+    /// Across New York's Nov 1 change (EDT to EST at 06:00 UTC) each row
+    /// takes its OWN instant's offset, and "Today" is the local day.
+    #[test]
+    fn row_time_reads_each_rows_offset_across_the_dst_change() {
+        let ny = zone("America/New_York");
+        let noon = 1_793_552_400; // Nov 1, 2026, 12:00 EST (17:00 UTC)
+        let t = |ts, h24| row_time_with(ts, noon, &ny, h24);
+        assert_eq!(t(1_793_509_200, false), "Today - 1:00 AM"); // 05:00 UTC, EDT
+        assert_eq!(t(1_793_512_800, false), "Today - 1:00 AM"); // 06:00 UTC, EST
+        assert_eq!(t(1_793_516_400, false), "Today - 2:00 AM"); // 07:00 UTC, EST
+        assert_eq!(t(1_793_516_400, true), "Today - 02:00");
+        // Oct 31, 23:30 EDT (Nov 1, 03:30 UTC): yesterday in New York,
+        // though it is Nov 1 in UTC.
+        assert_eq!(t(1_793_503_800, false), "Yesterday - 11:30 PM");
+        assert_eq!(
+            row_time_with(1_793_503_800, noon, &TimeZone::UTC, false),
+            "Today - 3:30 AM"
+        );
+    }
+
+    /// The same instant in two zones: Tokyo's day and clock, or New York's
+    /// (the manual-zone case; the UI test drives the real switch).
+    #[test]
+    fn row_time_follows_the_zone_it_is_given() {
+        let ts = 1_794_346_200; // Nov 10, 2026, 21:30 UTC
+        let (tokyo, ny) = (zone("Asia/Tokyo"), zone("America/New_York"));
+        let early = 1_794_366_000; // Nov 11, 03:00 UTC: Tokyo noon, NY 22:00 on the 10th
+        assert_eq!(row_time_with(ts, early, &tokyo, false), "Today - 6:30 AM");
+        assert_eq!(row_time_with(ts, early, &ny, false), "Today - 4:30 PM");
+        let later = early + 17 * 3600; // Nov 11, 20:00 UTC: Tokyo the 12th, NY the 11th
+        assert_eq!(
+            row_time_with(ts, later, &tokyo, false),
+            "Yesterday - 6:30 AM"
+        );
+        assert_eq!(row_time_with(ts, later, &ny, true), "Yesterday - 16:30");
+        // The settings' own form reads the same function.
+        let s = TimeSettings {
+            hour24: false,
+            zone: tokyo,
+        };
+        assert_eq!(s.row_time(ts, early), "Today - 6:30 AM");
     }
 }
