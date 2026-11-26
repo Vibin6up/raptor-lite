@@ -936,3 +936,35 @@ fn bootstrap_on_a_locked_folder_shows_the_already_running_window() {
     running.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-X40 (review C2): the start-failure window wears the config's theme and colour scheme,
+/// so a failed first start shows the same Light + Blue the app would, and a user's own
+/// choice (here Dark + Ink) carries over.
+#[test]
+fn start_failure_window_wears_the_config_theme() {
+    use rl_gui::bootstrap::{StartFailure, start_failure_window};
+    use rl_gui::config::{Scheme, Theme};
+
+    init_no_event_loop();
+    let dir = temp_dir("x40-start-error-theme");
+    let failure = StartFailure::Failed("test failure".to_string());
+
+    let cfg = GuiConfig::defaults(dir.clone());
+    let (win, _choice) = start_failure_window(&failure, &cfg).expect("the window builds");
+    let theme = win.global::<rl_gui::Theme>();
+    assert_eq!(
+        theme.get_scheme(),
+        Scheme::Blue.index(),
+        "a new install: Blue"
+    );
+    assert!(!theme.get_dark(), "a new install: light");
+    drop(win);
+
+    let mut cfg = GuiConfig::defaults(dir);
+    cfg.theme = Theme::Dark;
+    cfg.scheme = Scheme::Ink;
+    let (win, _choice) = start_failure_window(&failure, &cfg).expect("the window builds");
+    let theme = win.global::<rl_gui::Theme>();
+    assert_eq!(theme.get_scheme(), Scheme::Ink.index(), "the saved scheme");
+    assert!(theme.get_dark(), "the saved dark theme");
+}
