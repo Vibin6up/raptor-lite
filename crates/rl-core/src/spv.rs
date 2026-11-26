@@ -1075,6 +1075,12 @@ pub struct SpvRuntime {
     /// gate ([`Self::hold_uncovered`]) — a later round clears it again
     /// once the store covers every scan start it asks about.
     pump_uncovered: bool,
+    /// P6-X34: the highest chain top a held scan was measured against,
+    /// while the hold lasts (0 otherwise). A `Reorg` lowers `tip` to the
+    /// fork, and no `Tip` may follow for a while; the round's gate keeps
+    /// measuring against this top, so a start it held does not slip
+    /// through as "past the tip" in the next round.
+    uncovered_top: u64,
     /// P6-X34: the cover this pump round already asked the side for
     /// (the refresh before the header pass), so a hold in the same
     /// round does not ask it twice.
@@ -1243,6 +1249,7 @@ impl SpvRuntime {
             pending_growth_floor: None,
             uncovered_below: None,
             pump_uncovered: false,
+            uncovered_top: 0,
             round_cover: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
@@ -3094,7 +3101,7 @@ impl SpvRuntime {
     /// nothing reports synced), and the caller must not scan. A start
     /// past the tip reads no chain, so it is never held.
     fn hold_uncovered(&mut self, start: u64) -> bool {
-        self.hold_uncovered_under(start, self.tip.height)
+        self.hold_uncovered_under(start, self.tip.height.max(self.uncovered_top))
     }
 
     /// [`Self::hold_uncovered`] against an explicit chain top. The fork
@@ -3124,6 +3131,7 @@ impl SpvRuntime {
         }
         self.uncovered_below = Some(base);
         self.pump_uncovered = true;
+        self.uncovered_top = self.uncovered_top.max(top);
         self.emit_sync(SyncPhase::Scanning, start.saturating_sub(1), top, None);
         true
     }
@@ -4486,9 +4494,8 @@ impl SpvRuntime {
             Recheck::Uncovered(from) => self.hold_uncovered(from),
             _ => false,
         };
-        if let Some(start) = round_start {
-            round_uncovered |= self.hold_uncovered(start);
-        }
+        let start_held = round_start.is_some_and(|start| self.hold_uncovered(start));
+        round_uncovered |= start_held;
         let mut paid: Vec<Hash160> = Vec::new();
         let round = self.side.pump_round();
         // P6-X27 (a4F F5, a4G F2): a fork the side noted (this round's, or
@@ -4540,6 +4547,15 @@ impl SpvRuntime {
         // and the next round's scan starts there and re-delivers the batch
         // (the ledger upserts by txid — no double-apply).
         for batch in round.scan {
+            // P6-X34: the round's own start was held, so a batch the side
+            // scanned anyway is not booked and moves no marker. The live
+            // side scans nothing from a start below its base; a side that
+            // raised the start instead would hand back the tip as scanned
+            // over blocks it never read. (A store extended in this very
+            // round is scanned by the next one.)
+            if start_held {
+                continue;
+            }
             // P6-X27 (a4F F6): a quiet round's empty batch at the stored
             // marker has nothing to write.
             if batch.events.is_empty() && round_start == Some(batch.resume.saturating_add(1)) {
@@ -4631,6 +4647,7 @@ impl SpvRuntime {
             // wallet is gone): the incomplete state the gate set is over.
             self.pump_uncovered = false;
             self.uncovered_below = None;
+            self.uncovered_top = 0;
             // Review C2: say so now. A wallet held for its resume point or
             // its re-check floor gets no other `Sync` until the next block
             // (the side's scan batches emit none), and the cached snapshot

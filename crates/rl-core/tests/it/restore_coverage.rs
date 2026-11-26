@@ -1983,9 +1983,9 @@ fn a_restore_while_the_app_runs_with_the_oldest_month_extends_to_genesis() {
 /// at the newest checkpoint) while its `scanned_height` sits below that
 /// base. The round holds it: "incomplete", no scan, the marker does not
 /// move, and the side is asked for the resume point's cover. Once the
-/// headers are in, the side's own scan step resumes from the marker, and
-/// the NEXT round clears the incomplete state in the snapshot at once
-/// (before the fix it stayed until the next block's tip event).
+/// headers are in, the next round's scan step resumes from the marker and
+/// that round clears the incomplete state in the snapshot at once (before
+/// the fix it stayed until the next block's tip event).
 #[test]
 fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
     let payee = mnemonic_first_address("resume-probe");
@@ -2041,11 +2041,20 @@ fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
         );
     }
 
-    // The headers arrive: this round's header pass extends the store and
-    // its scan step resumes from the marker.
+    // The headers arrive: this round's header pass extends the store.
+    // The round was held before the pass ran, so nothing the side scanned
+    // in it is booked and the marker stays.
     side.extend_ok.store(true, Ordering::SeqCst);
     spv_pump().expect("the extension round");
     assert_eq!(side.store_base(), COVER);
+    assert_eq!(
+        wallet_setting(&dir, "resume-1", "scanned_height"),
+        Some(marker.to_string()),
+        "a held round moves no marker"
+    );
+    // The next round finds its start covered: the scan step resumes from
+    // the marker, and the snapshot is clean without waiting for a block.
+    spv_pump().expect("the scan round");
     assert_eq!(
         side.scan_starts.lock().unwrap().last(),
         Some(&(marker + 1)),
@@ -2055,9 +2064,6 @@ fn a_resume_point_below_the_base_is_held_then_cleared_at_once() {
         wallet_setting(&dir, "resume-1", "scanned_height"),
         Some(TIP.to_string())
     );
-    // The next round finds every start covered: the snapshot is clean
-    // without waiting for a new block.
-    spv_pump().expect("the clearing round");
     let snap = core.snapshot();
     assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
     assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");

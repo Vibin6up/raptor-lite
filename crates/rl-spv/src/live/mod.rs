@@ -4872,9 +4872,9 @@ impl LiveNet {
     /// back. A failed write is an error and nothing is truncated (the next
     /// pass follows the fork again). P6-X34 (a4 Gemini p2 F3): the write
     /// waits up to [`FORK_NOTE_BUSY_WAIT`] for another writer of the wallet
-    /// db (without a busy timeout any concurrent write failed it at once
-    /// and aborted the header pass); a db locked for longer, or read-only,
-    /// still refuses.
+    /// db, set here in so many words (rusqlite's own default on open is
+    /// the same 5 s, so this pins the wait instead of changing it); a db
+    /// locked for longer, or read-only, still refuses.
     fn record_fork_followed(store_dir: &Path, fork: u64) -> Result<(), LiveError> {
         let Some(path) = Self::wallet_db_path(store_dir) else {
             return Ok(());
@@ -8094,9 +8094,9 @@ mod tests {
 
     /// P6-X34 (a4 Gemini p2 F3): the followed-fork note waits for another
     /// writer of the wallet db. A second connection holds the write lock
-    /// (`BEGIN IMMEDIATE`) for ~150 ms; the note must land once it lets go.
-    /// Without the busy timeout the write failed at once with "database is
-    /// locked" and the fork follow was abandoned.
+    /// (`BEGIN IMMEDIATE`) for ~150 ms; the note must land once it lets go
+    /// (a write that failed at once with "database is locked" would abandon
+    /// the fork follow).
     #[test]
     fn x34_fork_note_waits_for_a_busy_wallet_db() {
         let dir = headers_store("x34-note-busy", 5);
