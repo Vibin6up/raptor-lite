@@ -1,0 +1,9 @@
+# P6-X19 (growth floor: an interrupted restore re-checks the blocks scanned before the window grew; stacked on P6-X15)
+.cards/P6-X19.owns
+.cards/P6-X19.*
+.cards/P6-X15.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/growth_pause.rs
+crates/rl-core/tests/it/mainnet_shape.rs
+crates/rl-core/tests/it/scan_cancel.rs
+crates/rl-core/tests/it/scan_resume.rs

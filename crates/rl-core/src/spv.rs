@@ -502,6 +502,43 @@ pub struct ScanBatch {
     pub done: bool,
 }
 
+/// P6-X19: the settings key of the growth floor — `start - 1` of a scan
+/// pass in which a batch grew the gap window. While it is set and below
+/// `scanned_height`, the blocks `(floor, scanned_height]` were stored
+/// before the growth and have not been re-covered with the grown window.
+/// An empty value is "not set".
+const GROWTH_FLOOR_KEY: &str = "scan_growth_floor";
+
+/// [`GROWTH_FLOOR_KEY`]'s value. Empty is unset; a value that does not
+/// parse reads as 0 (re-check everything the marker covers — never skip).
+fn parse_growth_floor(value: &str) -> Option<u64> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.parse::<u64>().unwrap_or(0))
+    }
+}
+
+/// The lower of two optional heights (either one when only one is set).
+fn min_height(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// P6-X19: how a growth re-check ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recheck {
+    /// Nothing is owed (no floor, or the re-check finished and cleared it).
+    Done,
+    /// The floor stays set: paused, no watch yet, or still growing at the
+    /// pass cap.
+    Held,
+    /// The header store does not cover the re-check's first height.
+    Uncovered(u64),
+}
+
 /// One scan batch of a steady-state round (P6-X03, finding 213): the
 /// batch's events and the resume point they stand for. The runtime stores
 /// both in one database transaction — the marker is never on disk ahead of
@@ -652,6 +689,17 @@ pub trait WalletWatch: Send + Sync {
     /// nothing to grow.
     fn mark_paid(&self, _hash: &Hash160) -> Result<(), SpvError> {
         Ok(())
+    }
+    /// P6-X19 (X19-R finding 3): [`Self::mark_paid`] for a scan that found
+    /// the payee in a range starting at `floor + 1`. When the mark grows the
+    /// gap window, the growth floor (`scan_growth_floor`, the lower of
+    /// `floor` and a stored one) commits in the SAME transaction as the
+    /// grown window, so no process death can leave the window grown on
+    /// disk without the floor; a failed mark stores neither. Returns
+    /// whether it stored the floor. The default only marks (`false`): the
+    /// runtime then stores the floor itself once it sees the wider watch.
+    fn mark_paid_floored(&self, hash: &Hash160, _floor: u64) -> Result<bool, SpvError> {
+        self.mark_paid(hash).map(|()| false)
     }
     /// P6-A2k (PLAN §4.6): the lowest confirming-block height of a wallet
     /// tx — the header-prune keep floor (those blocks' headers anchor the
@@ -1008,6 +1056,14 @@ pub struct SpvRuntime {
     /// P6-X15: the held rewind is (also) a growth rollback, which sets an
     /// UNSET marker too ([`Self::rollback_scanned_height`]).
     pending_rollback: bool,
+    /// P6-X19: the wallet db's `scan_growth_floor` key as this runtime last
+    /// read or wrote it (`None`: not read yet). Only this runtime writes
+    /// the key, so one read per wallet db is enough.
+    growth_floor: Option<Option<u64>>,
+    /// P6-X19: a growth floor that could not be written. The round that
+    /// hit it stopped; the next round writes it before anything else (the
+    /// held fork rewind's shape).
+    pending_growth_floor: Option<u64>,
     /// Fable 016 (D3): the header store's base while a scan start sits
     /// below it — set when the scan's coverage gate refuses to run,
     /// cleared once the scan runs from covered ground. While set, the
@@ -1175,6 +1231,8 @@ impl SpvRuntime {
             reorg_fork: None,
             pending_rewind: None,
             pending_rollback: false,
+            growth_floor: None,
+            pending_growth_floor: None,
             uncovered_below: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
@@ -1427,6 +1485,10 @@ impl SpvRuntime {
         if let Some(f) = self.pending_rewind {
             self.rewind_scanned_height(f)?;
         }
+        // P6-X19: a growth floor an earlier attempt could not write.
+        if let Some(f) = self.pending_growth_floor {
+            self.note_growth_floor(f)?;
+        }
         while !self.started {
             match self.next_phase {
                 Phase::Headers => {
@@ -1671,6 +1733,24 @@ impl SpvRuntime {
                             Err(e) => return Err(e),
                         }
                     }
+                    // P6-X19: an earlier pass was cut (killed, paused, failed
+                    // or capped) after a batch grew the gap window, so the
+                    // blocks it had stored up to the resume point were never
+                    // scanned with the addresses the growth added. Re-check
+                    // them with the stored (grown) window BEFORE the scan
+                    // goes on. The resume point stays where it is (Michael's
+                    // P6-F011/F015 resume rule); a pause or another cut
+                    // leaves the floor set for the next start.
+                    if let Recheck::Uncovered(from) = self.recheck_grown_range(wallet)? {
+                        self.side.cover_from(from);
+                        let base = self.store_base().unwrap_or(0);
+                        self.uncovered_below = Some(base);
+                        self.publish_peers_startup();
+                        return Err(CoreError::Other(format!(
+                            "scan re-check start {from} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
+                        )));
+                    }
+                    watch = self.watch.clone();
                     let start = self.scan_start();
                     // P5-FX-020c (Fable 020 item 5): a wallet that
                     // already covered `[.. start)` before this session
@@ -1923,9 +2003,11 @@ impl SpvRuntime {
                                 // book pre-mined coins; `mark_paid` is
                                 // idempotent, so the order changes nothing
                                 // for a created wallet.
+                                // P6-X19 (X19-R finding 3): a growing mark
+                                // stores the pass's floor with its row.
+                                let mut seen: Vec<Hash160> = Vec::new();
                                 for ev in &sc.events {
                                     if let SpvEvent::ScanTx { tx, .. } = ev {
-                                        let mut seen: Vec<Hash160> = Vec::new();
                                         for out in &tx.outputs {
                                             // P6-V41a (057 item 2): the set
                                             // beside `self.watch` (the local
@@ -1938,11 +2020,9 @@ impl SpvRuntime {
                                                 seen.push(h);
                                             }
                                         }
-                                        for h in seen {
-                                            wallet.mark_paid(&h).map_err(Self::map_side)?;
-                                        }
                                     }
                                 }
+                                self.mark_payees(wallet, &seen, Some(start.saturating_sub(1)))?;
                                 // P6-F011 (Fable 011, Michael 11-18 — step 1):
                                 // the batch's `mark_paid` may have grown the
                                 // window. Hand the new elements to the running
@@ -1955,6 +2035,14 @@ impl SpvRuntime {
                                 // with the full window.
                                 let grown_batch = wallet.watch().map_err(Self::map_side)?;
                                 if grown_batch.len() > watch.len() {
+                                    // P6-X19: the batches of this pass stored
+                                    // so far ran without the new elements, and
+                                    // the re-cover waits for the pass end. Store
+                                    // the pass's floor BEFORE this batch moves
+                                    // the resume point: a pass cut from here on
+                                    // is re-checked from the floor by the next
+                                    // start. A failed write stops the scan.
+                                    self.note_growth_floor(start.saturating_sub(1))?;
                                     if let Err(e) = self.side.extend_watch(&grown_batch) {
                                         eprintln!(
                                             "spv: extend_watch rejected the grown watch mid-pass ({e}); \
@@ -2009,7 +2097,16 @@ impl SpvRuntime {
                                     && last_resolved_min != Some(low)
                                 {
                                     last_resolved_min = Some(low);
-                                    self.resolve_withheld(wallet, &mut batch)?;
+                                    // P6-X19 (X19-R finding 2): a booked
+                                    // payment that grows the window stores
+                                    // the pass's floor at once — a pause or
+                                    // a scan error before the next batch
+                                    // would otherwise leave none.
+                                    self.resolve_withheld(
+                                        wallet,
+                                        &mut batch,
+                                        Some(start.saturating_sub(1)),
+                                    )?;
                                     // The resolution only drops entries
                                     // (a served false positive) or keeps
                                     // them — the point can only rise:
@@ -2069,6 +2166,12 @@ impl SpvRuntime {
                                     // last scanned batch instead of the range's
                                     // start (old behaviour: error + rollback to
                                     // `start - 1`).
+                                    // P6-X19: the progress is kept, and so is
+                                    // the growth floor — the next start
+                                    // re-checks the range with the wider
+                                    // window (also for a growth only the
+                                    // pass-end read saw).
+                                    self.note_growth_floor(start.saturating_sub(1))?;
                                     self.on_event(SpvEvent::ScanWarning {
                                         message: format!(
                                             "scan: wallet watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes — \
@@ -2128,7 +2231,15 @@ impl SpvRuntime {
                         // payment is booked and stays capped, an
                         // unserved height keeps the cap (the safe
                         // default).
-                        self.resolve_withheld(wallet, &mut withheld)?;
+                        // P6-X19 (X19-R finding 2): this runs after the
+                        // pass loop, so a growth here gets no rescan pass:
+                        // it stores the floor, and the first pump round's
+                        // re-check covers the range with the grown window.
+                        self.resolve_withheld(
+                            wallet,
+                            &mut withheld,
+                            Some(start.saturating_sub(1)),
+                        )?;
                         // P3-H7 (Fable F20): a payment the peers withheld is
                         // not forgotten — one warning per txid, and the
                         // persisted resume point caps BELOW the lowest
@@ -2162,7 +2273,13 @@ impl SpvRuntime {
                     // a failure only defers the prune to the next
                     // completed scan. Never mid-scan — the condition
                     // requires the phase's full completion.
-                    if !paused && withheld.is_empty() && scanned >= self.tip.height {
+                    // P6-X19: not while a growth floor stands (a capped
+                    // pass): its re-check still needs the headers below.
+                    if !paused
+                        && withheld.is_empty()
+                        && scanned >= self.tip.height
+                        && self.growth_floor().is_none()
+                    {
                         let floor = wallet.min_tx_height();
                         self.side.prune_after_scan(floor);
                     }
@@ -2397,16 +2514,26 @@ impl SpvRuntime {
     fn cover_height(&self) -> Option<u64> {
         let db_path = self.wallet_db.as_deref()?;
         // P6-V41a: one visit, the ledger's connection when it is this file.
-        let [scanned, birthday, scan_from] = self
+        let [scanned, birthday, scan_from, growth_floor] = self
             .with_settings(db_path, |c| {
                 let get = |key: &str| settings_get_on(c, key).ok().flatten();
-                Ok([get("scanned_height"), get("birthday"), get("scan_from")])
+                Ok([
+                    get("scanned_height"),
+                    get("birthday"),
+                    get("scan_from"),
+                    get(GROWTH_FLOOR_KEY),
+                ])
             })
             .ok()?;
         let num = |v: Option<String>| v.and_then(|s| s.parse::<u64>().ok());
-        // 1. Resume: cover the resume point itself.
+        // 1. Resume: cover the resume point itself. P6-X19: or the growth
+        //    floor below it, whose re-check reads the chain from there.
         if let Some(h) = num(scanned) {
-            return Some(h + 1);
+            let from = match growth_floor.as_deref().and_then(parse_growth_floor) {
+                Some(f) if f < h => f,
+                _ => h,
+            };
+            return Some(from + 1);
         }
         // 2. Birthday restore: the checkpoint at or below B − 1 day.
         if let Some(b) = num(birthday) {
@@ -2586,24 +2713,58 @@ impl SpvRuntime {
     /// too: the live side's scan step only runs from a stored marker, so a
     /// wallet that appeared mid-run and lost its first rescan batch would
     /// otherwise not be scanned again in this run.
-    fn cap_scanned_height(&self, fork: u64, set_unset: bool) -> Result<(), CoreError> {
+    ///
+    /// P6-X19: `floor` is the stored growth floor, if any. Once the marker
+    /// is at or below it (or unset) the floor has nothing left to re-check
+    /// — the scan runs from the marker with the stored window anyway — so
+    /// it is cleared in the SAME transaction as the marker's write. A floor
+    /// still below the marker stays. Returns whether the floor was cleared.
+    fn cap_scanned_height(
+        &self,
+        fork: u64,
+        set_unset: bool,
+        floor: Option<u64>,
+    ) -> Result<bool, CoreError> {
         let Some(path) = self.wallet_db.as_deref() else {
-            return Ok(());
+            return Ok(false);
         };
         let in_tx = self.settings_in_batch_tx(path);
         match self.with_settings(path, |c| {
             let cur = settings_get_on(c, "scanned_height")?.and_then(|s| s.parse::<u64>().ok());
-            if cur.map_or(set_unset, |c| c > fork) {
-                settings_set_on(c, "scanned_height", &fork.to_string()).map(|_| true)
-            } else {
-                Ok(false)
+            let lower = cur.map_or(set_unset, |c| c > fork);
+            let marker = if lower { Some(fork) } else { cur };
+            let drop_floor = floor.is_some_and(|f| marker.is_none_or(|m| f >= m));
+            // Two writes: one transaction (unless one is open already).
+            let own_tx = lower && drop_floor && c.is_autocommit();
+            if own_tx {
+                c.execute_batch("BEGIN IMMEDIATE")?;
             }
+            let wrote = (|| -> rusqlite::Result<()> {
+                if lower {
+                    settings_set_on(c, "scanned_height", &fork.to_string())?;
+                }
+                if drop_floor {
+                    settings_set_on(c, GROWTH_FLOOR_KEY, "")?;
+                }
+                Ok(())
+            })();
+            if own_tx {
+                let ended = match &wrote {
+                    Ok(()) => c.execute_batch("COMMIT"),
+                    Err(_) => Ok(()),
+                };
+                if wrote.is_err() || ended.is_err() {
+                    let _ = c.execute_batch("ROLLBACK");
+                }
+                ended?;
+            }
+            wrote.map(|()| (lower || drop_floor, drop_floor))
         }) {
-            Ok(wrote) => {
+            Ok((wrote, dropped)) => {
                 if wrote && !in_tx {
                     bump(|c| c.txs_committed += 1);
                 }
-                Ok(())
+                Ok(dropped)
             }
             Err(e) => Err(CoreError::Io(format!(
                 "spv: the scan resume point could not be moved back to height {fork} ({e}); the scan waits until it can"
@@ -2634,10 +2795,326 @@ impl SpvRuntime {
     fn lower_scanned_height(&mut self, to: u64, rollback: bool) -> Result<(), CoreError> {
         let to = self.pending_rewind.map_or(to, |p| p.min(to));
         let rollback = rollback || self.pending_rollback;
-        let done = self.cap_scanned_height(to, rollback);
+        // P6-X19: a growth floor the lowered marker reaches goes with it.
+        let floor = self.growth_floor();
+        let done = self.cap_scanned_height(to, rollback, floor);
         self.pending_rewind = done.is_err().then_some(to);
         self.pending_rollback = done.is_err() && rollback;
+        if matches!(done, Ok(true)) {
+            self.growth_floor = Some(None);
+        }
+        done.map(|_| ())
+    }
+
+    /// P6-X19: the stored growth floor (`scan_growth_floor`), read once per
+    /// wallet db. `Some(f)`: a pass that started at `f + 1` grew the gap
+    /// window after it had stored batches, and its range has not been
+    /// re-covered with the grown window since. A read that fails is not
+    /// remembered (the next call reads again).
+    fn growth_floor(&mut self) -> Option<u64> {
+        if let Some(known) = self.growth_floor {
+            return known;
+        }
+        let path = self.wallet_db.as_deref()?;
+        let read = self
+            .with_settings(path, |c| settings_get_on(c, GROWTH_FLOOR_KEY))
+            .ok()?;
+        let floor = read.as_deref().and_then(parse_growth_floor);
+        self.growth_floor = Some(floor);
+        floor
+    }
+
+    /// P6-X19: store `floor` as the growth floor (the lower of it and a
+    /// floor already stored). Called when a batch's `mark_paid` grew the
+    /// window, BEFORE that batch moves the resume point. NOT best-effort: a
+    /// failed write is an error ([`CoreError::Io`]) that stops the round,
+    /// and `pending_growth_floor` holds the floor for the next round's
+    /// first step — without it a cut pass would leave the marker over
+    /// blocks the new addresses never saw, with nothing on disk to say so.
+    fn note_growth_floor(&mut self, floor: u64) -> Result<(), CoreError> {
+        let floor = self.pending_growth_floor.map_or(floor, |p| p.min(floor));
+        if self.growth_floor.flatten().is_some_and(|f| f <= floor) {
+            self.pending_growth_floor = None;
+            return Ok(());
+        }
+        let Some(path) = self.wallet_db.clone() else {
+            return Ok(());
+        };
+        let in_tx = self.settings_in_batch_tx(&path);
+        let wrote = self.with_settings(&path, |c| {
+            let cur = settings_get_on(c, GROWTH_FLOOR_KEY)?
+                .as_deref()
+                .and_then(parse_growth_floor);
+            let to = cur.map_or(floor, |c| c.min(floor));
+            if cur != Some(to) {
+                settings_set_on(c, GROWTH_FLOOR_KEY, &to.to_string())?;
+            }
+            Ok((to, cur != Some(to)))
+        });
+        match wrote {
+            Ok((to, changed)) => {
+                if changed && !in_tx {
+                    bump(|c| c.txs_committed += 1);
+                }
+                self.growth_floor = Some(Some(to));
+                self.pending_growth_floor = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.pending_growth_floor = Some(floor);
+                Err(CoreError::Io(format!(
+                    "spv: the re-check point for newly covered addresses (height {floor}) could not be stored ({e}); the scan waits until it can"
+                )))
+            }
+        }
+    }
+
+    /// P6-X19 (X19-R findings 1-3): mark a scan's payees paid — every
+    /// scan-path `mark_paid` outside the re-check goes through here, with
+    /// `floor` = `start - 1` of the range the payees were found in (`None`:
+    /// plain marks). A mark that grows the gap window stores the floor in
+    /// its own transaction ([`WalletWatch::mark_paid_floored`]). After the
+    /// marks — also when one failed part-way — a wallet watch wider than
+    /// this runtime's (a wallet without the one-transaction mark, or growth
+    /// it did not floor) stores the floor too, before anything is booked or
+    /// a marker moves. The growth rollback clears it as before; a cut in
+    /// between leaves it for the next re-check.
+    fn mark_payees(
+        &mut self,
+        wallet: &impl WalletWatch,
+        payees: &[Hash160],
+        floor: Option<u64>,
+    ) -> Result<(), CoreError> {
+        if payees.is_empty() {
+            return Ok(());
+        }
+        let Some(floor) = floor else {
+            for h in payees {
+                wallet.mark_paid(h).map_err(Self::map_side)?;
+            }
+            return Ok(());
+        };
+        let mut marked = Ok(());
+        for h in payees {
+            match wallet.mark_paid_floored(h, floor) {
+                Ok(true) => {
+                    // Committed with the row: keep the cache in step.
+                    if self.wallet_db.is_some()
+                        && let Some(cached) = self.growth_floor
+                    {
+                        self.growth_floor = Some(Some(cached.map_or(floor, |c| c.min(floor))));
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    marked = Err(Self::map_side(e));
+                    break;
+                }
+            }
+        }
+        // The wallet's watch grew past the runtime's (a mark that failed
+        // part-way, or one that stored no floor of its own; an unreadable
+        // watch may have grown): store the floor here, fail closed.
+        let grew = !matches!(wallet.watch(), Ok(w) if w.len() <= self.watch.len());
+        if grew {
+            // The floor's own error (`CoreError::Io`, held as pending) wins
+            // when both fail.
+            let noted = self.note_growth_floor(floor);
+            return noted.and(marked);
+        }
+        marked
+    }
+
+    /// P6-X19 (X19-R): the growth floor of a steady round's range, one
+    /// below the start of the range its growth rescan re-covers: the
+    /// round's scan start, widened down to a fork point (`fork + 1`).
+    /// `None` without a round start (an empty watch pays nothing).
+    fn round_floor(round_start: Option<u64>, fork: Option<u64>) -> Option<u64> {
+        round_start.map(|r| {
+            fork.map_or(r, |f| r.min(f.saturating_add(1)))
+                .saturating_sub(1)
+        })
+    }
+
+    /// P6-X19: clear the stored growth floor (an empty value, like
+    /// `catchup_unchecked_from`). A no-op when none is set.
+    fn clear_growth_floor(&mut self) -> Result<(), CoreError> {
+        if self.growth_floor().is_none() && self.growth_floor.is_some() {
+            return Ok(());
+        }
+        let Some(path) = self.wallet_db.clone() else {
+            return Ok(());
+        };
+        self.write_setting(&path, GROWTH_FLOOR_KEY, "")
+            .map_err(|e| {
+                CoreError::Io(format!(
+                    "spv: the re-check point for newly covered addresses could not be cleared ({e})"
+                ))
+            })?;
+        self.growth_floor = Some(None);
+        Ok(())
+    }
+
+    /// P6-X19: a pass over `[start ..= tip]` ended at its fixed point (no
+    /// growth, every batch stored with the final window): a floor at or
+    /// above `start - 1` is settled. A lower one (an unfinished re-check)
+    /// stays.
+    fn settle_growth_floor(&mut self, start: u64) -> Result<(), CoreError> {
+        match self.growth_floor() {
+            Some(f) if f.saturating_add(1) >= start => self.clear_growth_floor(),
+            _ => Ok(()),
+        }
+    }
+
+    /// P6-X19: the range a set growth floor still owes — `(floor + 1,
+    /// marker)`. A floor without a marker (nothing is recorded as scanned:
+    /// the scan starts at the wallet's own floor) or at/above the marker
+    /// (a rewind took the marker down to it) owes nothing and is cleared.
+    fn growth_recheck_range(&mut self) -> Result<Option<(u64, u64)>, CoreError> {
+        let Some(floor) = self.growth_floor() else {
+            return Ok(None);
+        };
+        let Some(path) = self.wallet_db.clone() else {
+            return Ok(None);
+        };
+        let marker = self
+            .with_settings(&path, |c| settings_get_on(c, "scanned_height"))
+            .map_err(|e| CoreError::Io(format!("spv: reading the scan resume point failed ({e})")))?
+            .and_then(|s| s.parse::<u64>().ok());
+        match marker {
+            Some(m) if floor < m => Ok(Some((floor.saturating_add(1), m))),
+            _ => {
+                self.clear_growth_floor()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// P6-X19: re-check the range a growth floor owes with the CURRENT
+    /// (grown) window: the batch loop over `[floor + 1 ..= marker]`, payees
+    /// marked and events booked, the marker NOT moved (the resume point
+    /// keeps its progress — Michael's P6-F011/F015 rule). The floor is
+    /// cleared only after a pass that grew nothing more; a pause, an error
+    /// or a process death leaves it set, and the next start or round runs
+    /// the re-check again (the ledger upserts by txid — nothing is booked
+    /// twice). A batch may reach past the marker; what it books there the
+    /// scan from the marker simply finds booked.
+    fn recheck_grown_range(&mut self, wallet: &impl WalletWatch) -> Result<Recheck, CoreError> {
+        let Some((from, to)) = self.growth_recheck_range()? else {
+            return Ok(Recheck::Done);
+        };
+        // X19-R: a round cut after a mark grew the window leaves this
+        // runtime's watch (and the side's) narrower than the stored one.
+        // Adopt the stored window now, also while the re-check waits: the
+        // side's scan step and a fork rescan from a rewind that drops the
+        // floor (`cap_scanned_height`) then run with it, as that drop
+        // assumes. An appeared wallet (empty watch) has its own path.
+        if !self.watch.is_empty() {
+            let stored = wallet.watch().map_err(Self::map_side)?;
+            if stored.len() > self.watch.len() {
+                self.side.extend_watch(&stored).map_err(Self::map_side)?;
+                self.set_watch(stored);
+            }
+        }
+        if self.watch.is_empty() || rl_spv::scan::scanner::scan_paused() {
+            return Ok(Recheck::Held);
+        }
+        if !self.side.covers(from) {
+            return Ok(Recheck::Uncovered(from));
+        }
+        set_sync_step(Some(
+            "checking earlier blocks for newly covered addresses".to_owned(),
+        ));
+        nudge_sync_progress();
+        let done = self.recheck_passes(wallet, from, to);
+        set_sync_step(None);
+        nudge_sync_progress();
         done
+    }
+
+    /// The passes of [`Self::recheck_grown_range`].
+    fn recheck_passes(
+        &mut self,
+        wallet: &impl WalletWatch,
+        from: u64,
+        to: u64,
+    ) -> Result<Recheck, CoreError> {
+        let mut watch = self.watch.clone();
+        for _pass in 0..SCAN_GROWTH_MAX_PASSES {
+            bump(|c| c.passes += 1);
+            // A payment this pass found may grow the window again (two
+            // growths in one cut pass, or a chain of them): the range is
+            // then covered once more, until a pass grows nothing.
+            let mut grew = false;
+            let mut cursor = from;
+            let mut withheld: Vec<(Hash256, u64)> = Vec::new();
+            loop {
+                if rl_spv::scan::scanner::scan_paused() {
+                    return Ok(Recheck::Held);
+                }
+                let sc = match self.side.scan_batch(&watch, cursor) {
+                    Ok(sc) => sc,
+                    Err(_e) if rl_spv::scan::scanner::scan_paused() => {
+                        return Ok(Recheck::Held);
+                    }
+                    Err(e) => return Err(Self::map_side(e)),
+                };
+                bump(|c| c.batches += 1);
+                // P5-A0-F3's order: the payee rows before the booking.
+                let mut paid: Vec<Hash160> = Vec::new();
+                for ev in &sc.events {
+                    self.collect_paid(ev, &mut paid);
+                }
+                for h in &paid {
+                    wallet.mark_paid(h).map_err(Self::map_side)?;
+                }
+                let grown = wallet.watch().map_err(Self::map_side)?;
+                if grown.len() > watch.len() {
+                    if let Err(e) = self.side.extend_watch(&grown) {
+                        eprintln!(
+                            "spv: extend_watch rejected the grown watch mid-re-check ({e}); \
+                             the next pass re-covers it"
+                        );
+                    }
+                    self.set_watch(grown);
+                    watch = self.watch.clone();
+                    grew = true;
+                }
+                // No marker: the resume point stays where the cut pass
+                // left it.
+                self.apply_scan_batch_with_marker(&sc.events, None)?;
+                withheld.extend(sc.withheld.iter().filter(|(_, h)| *h <= to).cloned());
+                if sc.done || sc.scanned >= to {
+                    break;
+                }
+                cursor = sc.scanned + 1;
+            }
+            self.resolve_withheld(wallet, &mut withheld, None)?;
+            if rl_spv::scan::scanner::scan_paused() {
+                return Ok(Recheck::Held);
+            }
+            let after = wallet.watch().map_err(Self::map_side)?;
+            if after.len() > watch.len() {
+                self.side.extend_watch(&after).map_err(Self::map_side)?;
+                self.set_watch(after);
+                watch = self.watch.clone();
+                grew = true;
+            }
+            if grew {
+                continue;
+            }
+            // P3-H7's cap for a payment the peers withheld in the range:
+            // the marker goes below it, so the scan re-asks it (the only
+            // case in which the re-check lowers the marker).
+            if let Some(low) = withheld.iter().map(|(_, h)| *h).min() {
+                self.rollback_scanned_height(low.saturating_sub(1))?;
+            }
+            self.clear_growth_floor()?;
+            return Ok(Recheck::Done);
+        }
+        // Still growing after the pass cap: the floor stays, the next
+        // round goes on.
+        Ok(Recheck::Held)
     }
 
     /// P4-A6-2: persist the scan resume point (`scanned_height`) — called
@@ -2802,6 +3279,8 @@ impl SpvRuntime {
         };
         if self.wallet_db.is_none() {
             self.wallet_db = Some(path.clone());
+            // P6-X19: another db — its growth floor is read afresh.
+            self.growth_floor = None;
         }
         if self.ledger.is_none() {
             let ledger = open_ledger(&path, params).map_err(|e| {
@@ -3887,6 +4366,14 @@ impl SpvRuntime {
             self.rewind_scanned_height(f)?;
             fork_at = Some(f);
         }
+        // P6-X19: a growth floor the last round could not write, then the
+        // re-check a set floor owes (a pass cut after a batch grew the
+        // window) — before the side scans on from the marker. A pause or
+        // headers still to be fetched leave it for a later round.
+        if let Some(f) = self.pending_growth_floor {
+            self.note_growth_floor(f)?;
+        }
+        self.recheck_grown_range(wallet)?;
         // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
         // the side runs and before this round's batches move the resume
         // point (P6-X03: the runtime writes it, with each batch's events)
@@ -3901,7 +4388,8 @@ impl SpvRuntime {
             if let SpvEvent::Reorg { fork_height } = &ev {
                 fork_at = Some(fork_at.map_or(*fork_height, |f| f.min(*fork_height)));
             }
-            self.apply_round_event(wallet, ev, &mut paid)?;
+            let floor = Self::round_floor(round_start, min_height(fork_at, self.reorg_fork));
+            self.apply_round_event(wallet, ev, &mut paid, floor)?;
         }
         // Fable F18: the walk's detection fires inside `on_event`, after
         // the explicit-`Reorg` capture above — fold the two together.
@@ -3939,15 +4427,24 @@ impl SpvRuntime {
             for ev in &batch.events {
                 self.collect_paid(ev, &mut paid);
             }
-            for h in &paid[before..] {
-                wallet.mark_paid(h).map_err(Self::map_side)?;
-            }
+            // P6-X19: this batch's payees grew the window. The growth
+            // block below rolls the marker back to the round's floor and
+            // re-scans, but only after every batch of the round is stored:
+            // the floor goes to disk BEFORE this batch moves the marker
+            // (with the growing mark itself: X19-R finding 3), so a round
+            // cut in between is re-checked by the next one.
+            let floor = Self::round_floor(round_start, fork_at);
+            self.mark_payees(wallet, &paid[before..], floor)?;
             let marker = (!hold_marker).then_some(batch.resume);
             self.apply_scan_batch_with_marker(&batch.events, marker)?;
         }
-        // Step 3's events (the mempool step), one by one.
+        // Step 3's events (the mempool step), one by one. X19-R finding 1:
+        // step 2 has moved the marker to the tip by now, so a payee that
+        // grows the window here stores the round's floor with its mark —
+        // every exit before the growth block's rollback leaves it.
         for ev in round.tail {
-            self.apply_round_event(wallet, ev, &mut paid)?;
+            let floor = Self::round_floor(round_start, min_height(fork_at, self.reorg_fork));
+            self.apply_round_event(wallet, ev, &mut paid, floor)?;
         }
         // A fork a later event's walk detected (none of the side's step 2/3
         // events carries a tip — defensive): rewind before the rescan.
@@ -4012,9 +4509,11 @@ impl SpvRuntime {
                         for ev in &ph.events {
                             self.collect_paid(ev, &mut paid);
                         }
-                        for h in &paid[before..] {
-                            wallet.mark_paid(h).map_err(Self::map_side)?;
-                        }
+                        // X19-R finding 1: the persist below moves the
+                        // marker before the growth block's rollback — a
+                        // growing payee stores the floor first.
+                        let floor = Self::round_floor(round_start, Some(f));
+                        self.mark_payees(wallet, &paid[before..], floor)?;
                         for ev in ph.events {
                             self.on_event(ev)?;
                         }
@@ -4045,9 +4544,7 @@ impl SpvRuntime {
         // appear case (P5-A0-F2) re-enters the same block with an empty
         // `paid`: the appeared set is itself the growth (0 → N).
         if let Some(start) = rescan_start.filter(|_| !paid.is_empty() || appear_start.is_some()) {
-            for h in &paid {
-                wallet.mark_paid(h).map_err(Self::map_side)?;
-            }
+            self.mark_payees(wallet, &paid, Some(start.saturating_sub(1)))?;
             let grown = wallet.watch().map_err(Self::map_side)?;
             if grown.len() > self.watch().len() {
                 // Hand the grown set to the scan side: its next session
@@ -4134,9 +4631,7 @@ impl SpvRuntime {
                         for ev in &sc.events {
                             self.collect_paid(ev, &mut more);
                         }
-                        for h in &more[before..] {
-                            wallet.mark_paid(h).map_err(Self::map_side)?;
-                        }
+                        self.mark_payees(wallet, &more[before..], Some(start.saturating_sub(1)))?;
                         // P6-F011 (Fable 011, Michael 11-18 — step 1): the
                         // batch's `mark_paid` may have grown the window
                         // mid-pass. Hand the new elements to the running
@@ -4148,6 +4643,9 @@ impl SpvRuntime {
                         // full window.
                         let grown_batch = wallet.watch().map_err(Self::map_side)?;
                         if grown_batch.len() > grown.len() {
+                            // P6-X19: the floor goes to disk before this
+                            // batch moves the marker (see the startup loop).
+                            self.note_growth_floor(start.saturating_sub(1))?;
                             if let Err(e) = self.side.extend_watch(&grown_batch) {
                                 eprintln!(
                                     "spv: extend_watch rejected the grown watch mid-pass ({e}); \
@@ -4195,10 +4693,18 @@ impl SpvRuntime {
                         break;
                     }
                     if more.is_empty() {
+                        // P6-X19: the whole range is stored with the final
+                        // window — the floor is settled.
+                        self.settle_growth_floor(start)?;
                         break; // fixed point: nothing new paid this pass
                     }
                     let wider = wallet.watch().map_err(Self::map_side)?;
                     if grew_between_batches || wider.len() > grown.len() {
+                        // P6-X19: the next pass (or, at the cap, the next
+                        // round) still owes the range a re-cover; no rollback
+                        // runs between two passes here, so the floor is what
+                        // a cut before the next pass's first batch leaves.
+                        self.note_growth_floor(start.saturating_sub(1))?;
                         if pass + 1 == SCAN_GROWTH_MAX_PASSES {
                             // P6-F011 (Fable 011, Michael 11-18): the cap no
                             // longer errors — the round ends with a warning
@@ -4230,6 +4736,8 @@ impl SpvRuntime {
                         grown = wider;
                     } else {
                         self.set_watch(wider);
+                        // P6-X19: as at the fixed point above.
+                        self.settle_growth_floor(start)?;
                         break; // the window stopped growing
                     }
                 }
@@ -5034,10 +5542,16 @@ impl SpvRuntime {
     /// committed only after the whole pass, so a mid-pass error leaves
     /// the original (capped) state in place. Never runs while the scan
     /// is paused.
+    ///
+    /// P6-X19 (X19-R finding 2): `floor` is the scanning pass's growth
+    /// floor (`start - 1`): a booked payment's mark that grows the window
+    /// stores it ([`Self::mark_payees`]). `None` in the re-check, whose own
+    /// floor already stands.
     fn resolve_withheld(
         &mut self,
         wallet: &impl WalletWatch,
         withheld: &mut Vec<(Hash256, u64)>,
+        floor: Option<u64>,
     ) -> Result<(), CoreError> {
         if withheld.is_empty() || rl_spv::scan::scanner::scan_paused() {
             return Ok(());
@@ -5171,9 +5685,7 @@ impl SpvRuntime {
                         seen.push(hh);
                     }
                 }
-                for hh in &seen {
-                    wallet.mark_paid(hh).map_err(Self::map_side)?;
-                }
+                self.mark_payees(wallet, &seen, floor)?;
                 let already = self
                     .ledger
                     .as_ref()
@@ -5683,18 +6195,19 @@ impl SpvRuntime {
     /// One steady-round event outside a scan batch (step 1 and step 3 of
     /// [`Self::pump`]). P5-A0-F3: its payee rows are persisted BEFORE
     /// `on_event` books it. `paid` keeps accumulating for the round's
-    /// growth block.
+    /// growth block. P6-X19 (X19-R finding 1): `floor` is the round's growth
+    /// floor ([`Self::round_floor`]) — a payee that grows the window stores
+    /// it before the booking ([`Self::mark_payees`]).
     fn apply_round_event(
         &mut self,
         wallet: &impl WalletWatch,
         ev: SpvEvent,
         paid: &mut Vec<Hash160>,
+        floor: Option<u64>,
     ) -> Result<(), CoreError> {
         let before = paid.len();
         self.collect_paid(&ev, paid);
-        for h in &paid[before..] {
-            wallet.mark_paid(h).map_err(Self::map_side)?;
-        }
+        self.mark_payees(wallet, &paid[before..], floor)?;
         self.on_event(ev)
     }
 
@@ -7629,8 +8142,26 @@ pub struct RuntimeWatch;
 /// watched output of every scanned transaction). The index is extended to
 /// the current windows first, so coverage is identical.
 pub(crate) fn mark_paid_in(rt: &mut CoreRuntime, hash: &Hash160) -> Result<(), CoreError> {
+    mark_paid_floored_in(rt, hash, None).map(|_| ())
+}
+
+/// P6-X19 (X19-R finding 3): [`mark_paid_in`] with the scan's growth
+/// floor. The window a restart sees is the STORED one (the address rows
+/// and counters seed the gap policy), so when the paid row grows it and
+/// `floor` is given, the row and `scan_growth_floor` (the lower of `floor`
+/// and a stored one, `note_growth_floor`'s rule) commit in ONE transaction
+/// on the wallet db. A failed transaction stores neither: on disk nothing
+/// grew. The in-memory window keeps the mark, so the runtime sees the
+/// wider watch and holds the floor itself (`SpvRuntime::mark_payees`)
+/// until it is stored; a retried mark still finds the row missing and
+/// floors it. Returns whether the floor was stored.
+pub(crate) fn mark_paid_floored_in(
+    rt: &mut CoreRuntime,
+    hash: &Hash160,
+    floor: Option<u64>,
+) -> Result<bool, CoreError> {
     let Some(wo) = rt.watch_only.as_ref() else {
-        return Ok(());
+        return Ok(false);
     };
     for internal in [false, true] {
         let win = rt.gap.window(internal);
@@ -7638,7 +8169,7 @@ pub(crate) fn mark_paid_in(rt: &mut CoreRuntime, hash: &Hash160) -> Result<(), C
             .map_err(|e| CoreError::Other(e.to_string()))?;
     }
     let Some((internal, idx)) = wo.lookup(hash) else {
-        return Ok(());
+        return Ok(false);
     };
     rt.gap.mark_used(internal, idx);
     let addr = wo
@@ -7649,29 +8180,84 @@ pub(crate) fn mark_paid_in(rt: &mut CoreRuntime, hash: &Hash160) -> Result<(), C
     // for an `addresses` row it has. Persist the row (idempotent under
     // `UNIQUE(address)`) before returning, so the scan pass that follows
     // can keep the coin.
-    if let Some(db) = rt.db.as_ref() {
-        let chain = if internal {
-            crate::wallet_runtime::CHAIN_INTERNAL
-        } else {
-            crate::wallet_runtime::CHAIN_EXTERNAL
+    let Some(db) = rt.db.as_ref() else {
+        return Ok(false);
+    };
+    let (chain, side) = if internal {
+        (crate::wallet_runtime::CHAIN_INTERNAL, "internal")
+    } else {
+        (crate::wallet_runtime::CHAIN_EXTERNAL, "external")
+    };
+    persist_paid_row(db.conn(), (chain, side), idx, &addr, floor)
+        .map_err(|e| CoreError::Other(format!("persist paid address: {e}")))
+}
+
+/// [`mark_paid_floored_in`]'s writes. Without a floor: the address row
+/// alone. With one: whether the row grows the stored window (its index at
+/// or past `max(counter, highest row + 1)`, the seed
+/// `next_external_index`/`next_internal_index` give the gap policy), the
+/// row, and on growth the floor's min-update — one transaction (or the
+/// caller's, when one is open on `conn`). Returns whether it stored the
+/// floor.
+fn persist_paid_row(
+    conn: &rusqlite::Connection,
+    (chain, side): (i64, &str),
+    idx: u32,
+    addr: &str,
+    floor: Option<u64>,
+) -> rusqlite::Result<bool> {
+    let own_tx = floor.is_some() && conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    }
+    let wrote = (|| -> rusqlite::Result<bool> {
+        let account = crate::wallet_runtime::DEFAULT_ACCOUNT as i64;
+        let grows = match floor {
+            None => false,
+            Some(_) => {
+                let counter = settings_get_on(conn, &format!("counter/{account}/{side}"))?
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let max_row: Option<i64> = cached(
+                    conn,
+                    "SELECT MAX(derivation_index) FROM addresses WHERE account = ?1 AND chain = ?2",
+                )?
+                .query_row(rusqlite::params![account, chain], |r| r.get(0))?;
+                i64::from(idx) >= counter.max(max_row.map_or(0, |m| m + 1))
+            }
         };
         // P6-V41a: cached on the runtime's connection (once per watched
         // output of every scanned tx).
         cached(
-            db.conn(),
+            conn,
             "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
-        )
-        .and_then(|mut stmt| {
-            stmt.execute(rusqlite::params![
-                crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
-                chain,
-                idx as i64,
-                addr
-            ])
-        })
-        .map_err(|e| CoreError::Other(format!("persist paid address: {e}")))?;
+        )?
+        .execute(rusqlite::params![account, chain, idx as i64, addr])?;
+        match floor {
+            Some(f) if grows => {
+                let cur = settings_get_on(conn, GROWTH_FLOOR_KEY)?
+                    .as_deref()
+                    .and_then(parse_growth_floor);
+                let to = cur.map_or(f, |c| c.min(f));
+                if cur != Some(to) {
+                    settings_set_on(conn, GROWTH_FLOOR_KEY, &to.to_string())?;
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    })();
+    if own_tx {
+        let ended = match &wrote {
+            Ok(_) => conn.execute_batch("COMMIT"),
+            Err(_) => Ok(()),
+        };
+        if wrote.is_err() || ended.is_err() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        ended?;
     }
-    Ok(())
+    wrote
 }
 
 impl WalletWatch for RuntimeWatch {
@@ -7694,6 +8280,11 @@ impl WalletWatch for RuntimeWatch {
 
     fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
         crate::core::with_runtime(|rt| mark_paid_in(rt, hash))
+            .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn mark_paid_floored(&self, hash: &Hash160, floor: u64) -> Result<bool, SpvError> {
+        crate::core::with_runtime(|rt| mark_paid_floored_in(rt, hash, Some(floor)))
             .map_err(|e| SpvError::Watch(e.to_string()))
     }
 
@@ -10109,6 +10700,131 @@ mod v41a_tests {
             let mut rt = self.rt.lock().expect("runtime lock");
             mark_paid_in(&mut rt, hash).map_err(|e| SpvError::Watch(e.to_string()))
         }
+
+        fn mark_paid_floored(&self, hash: &Hash160, floor: u64) -> Result<bool, SpvError> {
+            let mut rt = self.rt.lock().expect("runtime lock");
+            mark_paid_floored_in(&mut rt, hash, Some(floor))
+                .map_err(|e| SpvError::Watch(e.to_string()))
+        }
+    }
+
+    /// The fixture's `addresses` rows at external `index`.
+    fn external_rows(fx: &Fixture, index: u32) -> i64 {
+        fx.count(&format!(
+            "SELECT COUNT(*) FROM addresses WHERE chain = 0 AND derivation_index = {index}"
+        ))
+    }
+
+    /// X19-R finding 3: a mark that grows the gap window commits the
+    /// growth floor with its address row. Nothing runs after the mark
+    /// returns (as if the process stopped there): a fresh connection reads
+    /// both. The floor takes the lower value; a mark inside the window
+    /// stores none.
+    #[test]
+    fn x19r_growing_mark_commits_the_floor_with_its_row() {
+        let fx = Fixture::new("x19r-mark-floor");
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        assert_eq!(external_rows(&fx, 45), 0);
+        assert_eq!(growth_floor_key(&fx), None);
+
+        let stored = watch
+            .mark_paid_floored(&fx.hash(false, 45), 100)
+            .expect("the mark");
+        let (rows, floor) = (external_rows(&fx, 45), growth_floor_key(&fx));
+        eprintln!("X19R mark 45: stored {stored} rows {rows} floor {floor:?}");
+        assert!(stored, "the growing mark stored the floor");
+        assert_eq!(rows, 1, "the row is committed");
+        assert_eq!(floor, Some(100), "the floor is committed with it");
+        assert!(
+            fx.rt
+                .lock()
+                .expect("runtime lock")
+                .db
+                .as_ref()
+                .expect("wallet db")
+                .conn()
+                .is_autocommit(),
+            "no transaction is left open"
+        );
+
+        // Another growing mark: the lower floor wins, a higher one does not
+        // raise it.
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 46), 80)
+                .expect("mark")
+        );
+        assert_eq!(growth_floor_key(&fx), Some(80));
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 47), 120)
+                .expect("mark")
+        );
+        assert_eq!(growth_floor_key(&fx), Some(80));
+
+        // Inside the window (below the last used index): no growth.
+        fx.db()
+            .settings_set("scan_growth_floor", "")
+            .expect("floor clears");
+        assert!(
+            !watch
+                .mark_paid_floored(&fx.hash(false, 10), 5)
+                .expect("mark")
+        );
+        assert_eq!(external_rows(&fx, 10), 1, "the row is stored");
+        assert_eq!(growth_floor_key(&fx), None, "no floor without growth");
+    }
+
+    /// X19-R finding 3: the floor's write fails after the address row is
+    /// inserted. The one transaction rolls both back: on disk (the window a
+    /// restart sees) nothing grew. The in-memory window keeps the mark —
+    /// the runtime floors that itself (`mark_payees`) — and a retry still
+    /// finds the row missing, grows the stored window and floors it.
+    #[test]
+    fn x19r_failed_floor_write_rolls_back_the_growing_mark() {
+        let fx = Fixture::new("x19r-mark-rollback");
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let narrow = watch.watch().expect("watch").hash160s.len();
+        fx.db()
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER nofloor BEFORE INSERT ON settings
+                 WHEN NEW.key = 'scan_growth_floor'
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .expect("trigger installs");
+        let r = watch.mark_paid_floored(&fx.hash(false, 45), 100);
+        let (rows, floor) = (external_rows(&fx, 45), growth_floor_key(&fx));
+        let after = watch.watch().expect("watch").hash160s.len();
+        eprintln!("X19R failed mark: {r:?} rows {rows} floor {floor:?} watch {narrow} -> {after}");
+        assert!(r.is_err(), "the mark fails");
+        assert_eq!(rows, 0, "the row went with the failed transaction");
+        assert_eq!(floor, None, "the floor went with it");
+        assert!(after > narrow, "the in-memory window keeps the mark");
+        assert!(
+            fx.rt
+                .lock()
+                .expect("runtime lock")
+                .db
+                .as_ref()
+                .expect("wallet db")
+                .conn()
+                .is_autocommit(),
+            "no transaction is left open"
+        );
+
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER nofloor;")
+            .expect("trigger drops");
+        assert!(
+            watch
+                .mark_paid_floored(&fx.hash(false, 45), 100)
+                .expect("retry")
+        );
+        assert_eq!(external_rows(&fx, 45), 1);
+        assert_eq!(growth_floor_key(&fx), Some(100));
+        assert!(watch.watch().expect("watch").hash160s.len() > narrow);
     }
 
     /// A created wallet db (no `scan_from`: the scan starts at 1) and the
@@ -10447,12 +11163,24 @@ mod v41a_tests {
     struct PumpSide {
         db: PathBuf,
         tip: AtomicU64,
-        txs: BTreeMap<u64, Vec<RawTx>>,
+        /// X19-R: behind a lock so a test can put a new branch's tx in.
+        txs: Mutex<BTreeMap<u64, Vec<RawTx>>>,
         reorg: Mutex<Option<u64>>,
         rounds: AtomicU32,
         /// P6-X15: how many of the next `scan` calls (the growth pass's
         /// batches go through it) fail — a peer error mid-rescan.
         fail_scans: AtomicU32,
+        /// P6-X19: with a `step`, `scan_batch` streams `step`-block
+        /// batches, and batch call number `fail_on_batch` (counted in
+        /// `batch_calls`, 0 = none) fails.
+        step: u64,
+        batch_calls: AtomicU32,
+        fail_on_batch: AtomicU32,
+        /// P6-X19: the header store's base — `covers` refuses below it.
+        store_base: AtomicU64,
+        tail: Mutex<Vec<SpvEvent>>,
+        /// X19-R: the next `extend_watch` fails (once).
+        fail_extend: AtomicBool,
     }
 
     impl PumpSide {
@@ -10460,10 +11188,16 @@ mod v41a_tests {
             Self {
                 db: db.to_path_buf(),
                 tip: AtomicU64::new(tip),
-                txs,
+                txs: Mutex::new(txs),
                 reorg: Mutex::new(None),
                 rounds: AtomicU32::new(0),
                 fail_scans: AtomicU32::new(0),
+                step: 0,
+                batch_calls: AtomicU32::new(0),
+                fail_on_batch: AtomicU32::new(0),
+                store_base: AtomicU64::new(0),
+                tail: Mutex::new(Vec::new()),
+                fail_extend: AtomicBool::new(false),
             }
         }
 
@@ -10473,7 +11207,7 @@ mod v41a_tests {
             if start > tip {
                 return events;
             }
-            for (height, txs) in self.txs.range(start..=tip) {
+            for (height, txs) in self.txs.lock().expect("txs lock").range(start..=tip) {
                 for t in txs {
                     events.push(SpvEvent::ScanTx {
                         tx: t.clone(),
@@ -10532,6 +11266,39 @@ mod v41a_tests {
             })
         }
 
+        fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+            let tip = self.tip.load(Ordering::SeqCst);
+            if self.step == 0 {
+                let ph = self.scan(watch, start)?;
+                return Ok(ScanBatch {
+                    scanned: ph.scanned,
+                    events: ph.events,
+                    withheld: ph.withheld,
+                    done: true,
+                });
+            }
+            let call = self.batch_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == self.fail_on_batch.load(Ordering::SeqCst) {
+                return Err(SpvError::Phase {
+                    phase: "scan",
+                    message: format!("injected failure on batch call {call}"),
+                });
+            }
+            let end = (start + self.step - 1).min(tip);
+            let mut events = self.events_from(start);
+            events.retain(|ev| matches!(ev, SpvEvent::ScanTx { height, .. } if *height <= end));
+            Ok(ScanBatch {
+                scanned: end,
+                events,
+                withheld: Vec::new(),
+                done: end >= tip,
+            })
+        }
+
+        fn covers(&self, height: u64) -> bool {
+            height >= self.store_base.load(Ordering::SeqCst)
+        }
+
         fn mempool(&self) -> Result<MempoolPhase, SpvError> {
             Ok(MempoolPhase { events: Vec::new() })
         }
@@ -10562,11 +11329,17 @@ mod v41a_tests {
                     events: self.events_from(scanned + 1),
                     resume: self.tip.load(Ordering::SeqCst),
                 }],
-                tail: Vec::new(),
+                tail: std::mem::take(&mut *self.tail.lock().expect("tail lock")),
             }
         }
 
         fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+            if self.fail_extend.swap(false, Ordering::SeqCst) {
+                return Err(SpvError::Phase {
+                    phase: "extend_watch",
+                    message: "injected failure".into(),
+                });
+            }
             Ok(())
         }
     }
@@ -10924,5 +11697,758 @@ mod v41a_tests {
             "both coins, once"
         );
         assert_eq!(fx.scanned_height(), Some(100));
+    }
+
+    /// X19-R repro: the window grows through a TAIL (mempool) payee, the
+    /// round is cut before the growth block's rollback.
+    #[test]
+    fn x19r_tail_payee_growth_cut_before_the_rollback() {
+        let fx = Fixture::new("x19r-tail");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(130, vec![far.clone()]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+        side.tip.store(160, Ordering::SeqCst);
+        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
+            tx: near.clone(),
+            peers: 2,
+        }];
+        fx.db()
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER boom BEFORE INSERT ON transactions
+                 WHEN NEW.txid = X'{}'
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+                txid_hex(&near)
+            ))
+            .expect("trigger installs");
+        let r = spv.pump(&watch);
+        eprintln!("X19R round result: {r:?}");
+        assert!(r.is_err(), "the tail event's booking fails the round");
+        eprintln!(
+            "X19R after cut: marker {:?} floor {:?}",
+            fx.scanned_height(),
+            growth_floor_key(&fx)
+        );
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER boom;")
+            .expect("trigger drops");
+        // A fresh runtime, as after a kill.
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the next startup completes");
+        spv.pump(&watch).expect("a round");
+        spv.pump(&watch).expect("a round");
+        eprintln!(
+            "X19R end: marker {:?} floor {:?} unspent {}",
+            fx.scanned_height(),
+            growth_floor_key(&fx),
+            fx.count(UNSPENT_SUM)
+        );
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            200_000,
+            "the block-130 payment to the newly covered address is booked"
+        );
+    }
+
+    /// X19-R finding 1, the fork rescan's site. A quiet round takes the
+    /// marker to 160 (the payment to external 60 at 145 is outside the
+    /// window). Then a fork at 140: its new branch pays external 45 at
+    /// 150, first seen in the fork rescan, whose persist puts the marker
+    /// back at 160 — and the round is cut before the growth block's
+    /// rollback (the side refuses the grown watch). Before X19-R nothing
+    /// was stored: the next start resumed at 161 and the payment at 145
+    /// stayed unbooked. Now the growing mark stores the round's floor
+    /// (the fork, 140) and the next start re-checks 141..=160.
+    #[test]
+    fn x19r_fork_rescan_payee_growth_cut_before_the_rollback() {
+        let fx = Fixture::new("x19r-fork-rescan");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let mid = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(145, vec![mid]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        side.tip.store(160, Ordering::SeqCst);
+        spv.pump(&watch).expect("a quiet round");
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(fx.count(UNSPENT_SUM), 0, "external 60 is not watched yet");
+
+        side.txs
+            .lock()
+            .expect("txs lock")
+            .entry(150)
+            .or_default()
+            .push(near);
+        *side.reorg.lock().expect("reorg lock") = Some(140);
+        side.fail_extend.store(true, Ordering::SeqCst);
+        assert!(
+            spv.pump(&watch).is_err(),
+            "the growth block's hand-over to the side fails"
+        );
+        let (marker, floor) = (fx.scanned_height(), growth_floor_key(&fx));
+        eprintln!("X19R fork rescan cut: marker {marker:?} floor {floor:?}");
+        assert_eq!(
+            marker,
+            Some(160),
+            "the fork rescan's persist moved the marker"
+        );
+        assert_eq!(
+            floor,
+            Some(140),
+            "the growing mark stored the round's floor"
+        );
+
+        // A fresh runtime, as after a kill.
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the next startup completes");
+        spv.pump(&watch).expect("a round");
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            300_000,
+            "the payment at 145 to the newly covered address is booked"
+        );
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(growth_floor_key(&fx), None, "the re-check cleared it");
+    }
+
+    /// A wallet whose marks are plain (`mark_paid_floored`'s default) and
+    /// whose mark of `fail_on` fails.
+    struct FlakyWatch {
+        inner: RtWatch,
+        fail_on: Hash160,
+    }
+
+    impl WalletWatch for FlakyWatch {
+        fn watch(&self) -> Result<WatchSet, SpvError> {
+            self.inner.watch()
+        }
+
+        fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
+            self.inner.mark_used(internal, index)
+        }
+
+        fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+            if *hash == self.fail_on {
+                return Err(SpvError::Watch("injected mark failure".into()));
+            }
+            self.inner.mark_paid(hash)
+        }
+    }
+
+    /// X19-R: a mark that fails part-way. A tail (mempool) tx pays
+    /// external 45 — its mark grows the window — and external 10, whose
+    /// mark fails, after step 2 put the marker at the tip. The wallet
+    /// stores no floor with its marks, so the runtime stores it from the
+    /// wider watch before returning the mark's error.
+    #[test]
+    fn x19r_partial_mark_failure_leaves_the_floor() {
+        let fx = Fixture::new("x19r-partial-mark");
+        let both = tx(
+            &[],
+            &[(fx.hash(false, 45), 100_000), (fx.hash(false, 10), 50_000)],
+            1,
+        );
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(130, vec![far]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let flaky = FlakyWatch {
+            inner: RtWatch::new(fx.rt.clone(), false),
+            fail_on: fx.hash(false, 10),
+        };
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&flaky).expect("the startup completes");
+        side.tip.store(160, Ordering::SeqCst);
+        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen { tx: both, peers: 2 }];
+        let r = spv.pump(&flaky);
+        assert!(r.is_err(), "the failed mark fails the round");
+        let (marker, floor) = (fx.scanned_height(), growth_floor_key(&fx));
+        eprintln!("X19R partial mark: marker {marker:?} floor {floor:?}");
+        assert_eq!(marker, Some(160));
+        assert_eq!(floor, Some(100), "the wider watch stored the floor");
+
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the next startup completes");
+        spv.pump(&watch).expect("a round");
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            200_000,
+            "the block-130 payment to the newly covered address is booked"
+        );
+        assert_eq!(growth_floor_key(&fx), None);
+    }
+
+    /// X19-R reviewer note (`cap_scanned_height`'s floor drop assumes the
+    /// runtime's watch is the stored one). A tail cut as in the repro
+    /// leaves the window grown on disk, this runtime's watch narrow and
+    /// the floor at 100. The next round's re-check waits (the header store
+    /// does not reach 101 yet) and brings a fork at 90, below the floor:
+    /// the rewind drops the floor, so only the fork rescan from 91 is left
+    /// to find the payment at 130 — with the narrow watch it never did.
+    /// The re-check adopts the stored window first, also while it waits.
+    #[test]
+    fn x19r_fork_below_the_floor_after_a_cut_scans_with_the_stored_window() {
+        let fx = Fixture::new("x19r-fork-below");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(130, vec![far]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        side.tip.store(160, Ordering::SeqCst);
+        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
+            tx: near.clone(),
+            peers: 2,
+        }];
+        fx.db()
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER boom BEFORE INSERT ON transactions
+                 WHEN NEW.txid = X'{}'
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+                txid_hex(&near)
+            ))
+            .expect("trigger installs");
+        assert!(spv.pump(&watch).is_err(), "the tail booking fails");
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER boom;")
+            .expect("trigger drops");
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(growth_floor_key(&fx), Some(100));
+
+        // The same runtime: the re-check waits for headers, a fork at 90.
+        side.store_base.store(121, Ordering::SeqCst);
+        *side.reorg.lock().expect("reorg lock") = Some(90);
+        spv.pump(&watch).expect("the fork round completes");
+        assert_eq!(growth_floor_key(&fx), None, "the rewind to 90 dropped it");
+        assert_eq!(
+            fx.count(UNSPENT_SUM),
+            200_000,
+            "the fork rescan from 91 ran with the stored window and booked 130"
+        );
+        assert_eq!(fx.scanned_height(), Some(160));
+    }
+
+    // ---- P6-X19: a pass cut after a batch grew the window ----
+
+    /// The stored growth floor (`scan_growth_floor`); empty is unset.
+    fn growth_floor_key(fx: &Fixture) -> Option<u64> {
+        fx.db()
+            .settings_get("scan_growth_floor")
+            .expect("settings read")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().expect("a height"))
+    }
+
+    const UNSPENT_SUM: &str =
+        "SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL";
+
+    /// The startup scan, cut mid-pass after a batch grew the window. Five
+    /// 20-block batches; the payment to external 45 sits in batch 3 and
+    /// grows the window, which then covers external 60, paid back in batch
+    /// 1 (height 10). Batch 4 is cut by a peer error (a kill or a pause
+    /// leaves the same files). Before P6-X19 the marker sat at batch 3's
+    /// end (60) with the grown window stored and nothing on disk said the
+    /// range still owed a re-cover: the next start resumed at 61 and the
+    /// payment at height 10 stayed unbooked until a full rescan. Now the
+    /// growing batch stores the pass's floor first; the next start
+    /// re-checks 1..=60 with the grown window WITHOUT moving the marker
+    /// (Michael's resume rule), clears the floor and scans on from 61.
+    #[test]
+    fn p6_x19_startup_cut_after_a_growing_batch_rechecks_and_keeps_the_marker() {
+        let fx = Fixture::new("x19-start-cut");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(10, vec![far]);
+        txs.insert(50, vec![near]);
+        let side = Arc::new(ScriptSide::new(100, 20, txs));
+        side.fail_on_call.store(4, Ordering::SeqCst);
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        assert!(spv.startup(&watch).is_err(), "batch 4 fails the startup");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            1,
+            "the growing batch's own payment is booked"
+        );
+        assert_eq!(
+            fx.scanned_height(),
+            Some(60),
+            "the cut pass keeps its resume point (the growing batch's end)"
+        );
+        let floor_after_cut = growth_floor_key(&fx);
+
+        // The next start (a fresh sync runtime, as after a kill). Every
+        // batch records the marker it finds on disk.
+        side.fail_on_call.store(0, Ordering::SeqCst);
+        type Seen = Arc<Mutex<Vec<(u64, Option<u64>)>>>;
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let seen = seen.clone();
+            let path = fx.path.clone();
+            *side.hook.lock().expect("hook lock") = Some(Box::new(move |start| {
+                let marker = WalletDb::open(&path)
+                    .expect("wallet db opens")
+                    .settings_get("scanned_height")
+                    .expect("settings read")
+                    .and_then(|s| s.parse().ok());
+                seen.lock().expect("seen lock").push((start, marker));
+            }));
+        }
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the next startup completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the earlier payment to the newly covered address is booked"
+        );
+        assert_eq!(fx.count(UNSPENT_SUM), 300_000, "both coins, once");
+        assert_eq!(fx.scanned_height(), Some(100));
+        let seen = seen.lock().expect("seen lock").clone();
+        assert_eq!(
+            seen.first().map(|(start, _)| *start),
+            Some(1),
+            "the re-check starts at the floor + 1: {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .all(|(_, marker)| marker.is_some_and(|m| m >= 60)),
+            "the marker never went back below its resume point: {seen:?}"
+        );
+        assert_eq!(
+            floor_after_cut,
+            Some(0),
+            "the growing batch stored the pass's floor"
+        );
+        assert_eq!(growth_floor_key(&fx), None, "the re-check cleared it");
+    }
+
+    /// The steady round's growth pass, the same cut. The round's step 2
+    /// books the payment to external 45 (height 150) and the window grows
+    /// to cover external 60. The growth pass streams 101..=160 in 20-block
+    /// batches with it: batch 2 books the payment to external 60 (height
+    /// 130), which grows the window again, now over external 100, paid in
+    /// batch 1 (height 105). `cut` 3: batch 3 of that pass fails (marker
+    /// 140). `cut` 4: the pass ends (marker 160) and the FIRST batch of the
+    /// next pass fails — no rollback runs between two passes of the pump.
+    /// Before P6-X19 the payment at 105 was never booked in either case.
+    /// Now the next round re-checks floor + 1 ..= marker and the marker
+    /// keeps its progress.
+    #[test]
+    fn p6_x19_pump_cut_after_a_growing_batch_rechecks_and_keeps_the_marker() {
+        for (cut, kept) in [(3u32, 140u64), (4, 160)] {
+            let fx = Fixture::new(&format!("x19-pump-cut-{cut}"));
+            let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+            let mid = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+            let far = tx(&[], &[(fx.hash_beyond(100), 400_000)], 3);
+            let mut txs = BTreeMap::new();
+            txs.insert(105, vec![far]);
+            txs.insert(130, vec![mid]);
+            txs.insert(150, vec![near]);
+            let mut side = PumpSide::new(&fx.path, 100, txs);
+            side.step = 20;
+            let side = Arc::new(side);
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            let mut spv = fx.spv(side.clone());
+            spv.startup(&watch).expect("the startup completes");
+            assert_eq!(fx.scanned_height(), Some(100));
+
+            side.tip.store(160, Ordering::SeqCst);
+            side.batch_calls.store(0, Ordering::SeqCst);
+            side.fail_on_batch.store(cut, Ordering::SeqCst);
+            assert!(spv.pump(&watch).is_err(), "cut {cut}: the round fails");
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                2,
+                "cut {cut}: external 45 (step 2) and external 60 (the growing batch) are booked"
+            );
+            assert_eq!(
+                fx.scanned_height(),
+                Some(kept),
+                "cut {cut}: the cut pass keeps its resume point"
+            );
+            let floor_after_cut = growth_floor_key(&fx);
+
+            side.fail_on_batch.store(0, Ordering::SeqCst);
+            spv.pump(&watch).expect("the next round completes");
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                3,
+                "cut {cut}: the earlier payment to the newly covered address is booked"
+            );
+            assert_eq!(
+                fx.count(UNSPENT_SUM),
+                700_000,
+                "cut {cut}: the three coins, once"
+            );
+            assert_eq!(fx.scanned_height(), Some(160));
+            assert_eq!(
+                floor_after_cut,
+                Some(100),
+                "cut {cut}: the growing batch stored the round's floor"
+            );
+            assert_eq!(
+                growth_floor_key(&fx),
+                None,
+                "cut {cut}: the re-check cleared it"
+            );
+            // A further round books nothing twice.
+            spv.pump(&watch).expect("a quiet round");
+            assert_eq!(fx.count(UNSPENT_SUM), 700_000, "cut {cut}: still once");
+            assert_eq!(fx.count("SELECT COUNT(*) FROM utxos"), 3);
+        }
+    }
+
+    /// The re-check itself is cut (its second batch fails): the floor stays
+    /// set, the marker stays, and the next start runs the re-check again.
+    #[test]
+    fn p6_x19_interrupted_recheck_keeps_the_floor_and_resumes() {
+        let fx = Fixture::new("x19-recheck-cut");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(30, vec![far]);
+        txs.insert(50, vec![near]);
+        let side = Arc::new(ScriptSide::new(100, 20, txs));
+        side.fail_on_call.store(4, Ordering::SeqCst);
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        assert!(fx.spv(side.clone()).startup(&watch).is_err(), "the cut");
+        assert_eq!(fx.scanned_height(), Some(60));
+
+        // The second start: the re-check's batch 2 (21..=40) fails.
+        side.calls.store(0, Ordering::SeqCst);
+        side.fail_on_call.store(2, Ordering::SeqCst);
+        assert!(
+            fx.spv(side.clone()).startup(&watch).is_err(),
+            "the re-check is cut"
+        );
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 1);
+        assert_eq!(fx.scanned_height(), Some(60), "the marker stays");
+        let floor_after_second_cut = growth_floor_key(&fx);
+
+        // The third start finishes it.
+        side.fail_on_call.store(0, Ordering::SeqCst);
+        fx.spv(side.clone())
+            .startup(&watch)
+            .expect("the third start completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the earlier payment is booked"
+        );
+        assert_eq!(fx.count(UNSPENT_SUM), 300_000, "both coins, once");
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert_eq!(
+            floor_after_second_cut,
+            Some(0),
+            "a cut re-check leaves the floor set"
+        );
+        assert_eq!(growth_floor_key(&fx), None);
+    }
+
+    /// Two growths in one cut pass, and a growth chain in the re-check.
+    /// External 45 (batch 3) grows the window over external 60; external
+    /// 60 (batch 4) grows it over external 100. Batch 5 is cut. External
+    /// 100 was paid at height 10 and external 140 at height 5: the
+    /// re-check books 100 in its first pass, which grows the window over
+    /// 140 — one more pass books that too, and only then the floor goes.
+    #[test]
+    fn p6_x19_two_growths_in_one_cut_pass() {
+        let fx = Fixture::new("x19-two-growths");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let mid = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let far = tx(&[], &[(fx.hash_beyond(100), 400_000)], 3);
+        let deep = tx(&[], &[(fx.hash_beyond(140), 800_000)], 4);
+        let mut txs = BTreeMap::new();
+        txs.insert(5, vec![deep]);
+        txs.insert(10, vec![far]);
+        txs.insert(50, vec![near]);
+        txs.insert(70, vec![mid]);
+        let side = Arc::new(ScriptSide::new(100, 20, txs));
+        side.fail_on_call.store(5, Ordering::SeqCst);
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        assert!(fx.spv(side.clone()).startup(&watch).is_err(), "the cut");
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 2);
+        assert_eq!(fx.scanned_height(), Some(80));
+        let floor_after_cut = growth_floor_key(&fx);
+
+        side.fail_on_call.store(0, Ordering::SeqCst);
+        fx.spv(side.clone())
+            .startup(&watch)
+            .expect("the next start completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            4,
+            "both earlier payments are booked"
+        );
+        assert_eq!(fx.count(UNSPENT_SUM), 1_500_000, "the four coins, once");
+        assert_eq!(fx.count("SELECT COUNT(*) FROM utxos"), 4);
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert_eq!(floor_after_cut, Some(0), "one floor for both growths");
+        assert_eq!(growth_floor_key(&fx), None);
+    }
+
+    /// A fork while the floor is set. The pump pass is cut as above (marker
+    /// 140, floor 100) and the header store does not reach the floor yet,
+    /// so the next round's re-check waits. That round brings a fork.
+    /// Fork at 110, above the floor: the marker is rewound to 110 as usual
+    /// and the floor STAYS (100 < 110) — the fork rescan covers 111.. only,
+    /// the payment at 105 is still owed and the re-check books it once the
+    /// headers are there. Fork at 90, at or below the floor: the rescan
+    /// from 91 covers everything the floor stood for, so the floor is
+    /// dropped with the rewind.
+    #[test]
+    fn p6_x19_fork_while_the_floor_is_set() {
+        for (fork, floor_kept) in [(110u64, true), (90, false)] {
+            let fx = Fixture::new(&format!("x19-fork-{fork}"));
+            let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+            let mid = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+            let far = tx(&[], &[(fx.hash_beyond(100), 400_000)], 3);
+            let mut txs = BTreeMap::new();
+            txs.insert(105, vec![far]);
+            txs.insert(130, vec![mid]);
+            txs.insert(150, vec![near]);
+            let mut side = PumpSide::new(&fx.path, 100, txs);
+            side.step = 20;
+            let side = Arc::new(side);
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            let mut spv = fx.spv(side.clone());
+            spv.startup(&watch).expect("the startup completes");
+            side.tip.store(160, Ordering::SeqCst);
+            side.batch_calls.store(0, Ordering::SeqCst);
+            side.fail_on_batch.store(3, Ordering::SeqCst);
+            assert!(spv.pump(&watch).is_err(), "fork {fork}: the cut");
+            side.fail_on_batch.store(0, Ordering::SeqCst);
+            assert_eq!(fx.scanned_height(), Some(140));
+            assert_eq!(growth_floor_key(&fx), Some(100));
+
+            // The fork round; the store's base (121) is above the floor.
+            side.store_base.store(121, Ordering::SeqCst);
+            *side.reorg.lock().expect("reorg lock") = Some(fork);
+            spv.pump(&watch).expect("the fork round completes");
+            assert_eq!(fx.scanned_height(), Some(160), "fork {fork}");
+            if floor_kept {
+                assert_eq!(
+                    growth_floor_key(&fx),
+                    Some(100),
+                    "fork {fork}: the floor is still below the rewound marker — it stays"
+                );
+                assert_eq!(
+                    fx.count("SELECT COUNT(*) FROM transactions"),
+                    2,
+                    "fork {fork}: the payment at 105 is still owed"
+                );
+            } else {
+                assert_eq!(
+                    growth_floor_key(&fx),
+                    None,
+                    "fork {fork}: the rewind took the marker to the floor or below — it goes"
+                );
+            }
+
+            // The headers are there: the re-check (if still owed) runs.
+            side.store_base.store(0, Ordering::SeqCst);
+            spv.pump(&watch).expect("the next round completes");
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                3,
+                "fork {fork}: every payment is booked"
+            );
+            assert_eq!(fx.count(UNSPENT_SUM), 700_000, "fork {fork}: once");
+            assert_eq!(fx.count("SELECT COUNT(*) FROM utxos"), 3, "fork {fork}");
+            assert_eq!(fx.scanned_height(), Some(160), "fork {fork}");
+            assert_eq!(growth_floor_key(&fx), None, "fork {fork}");
+        }
+    }
+
+    /// A floor without a marker (a restore whose FIRST batch grew the
+    /// window and was then not stored): nothing is recorded as scanned, so
+    /// the next start scans from the wallet's own floor with the grown
+    /// window anyway. The floor owes nothing and is dropped; no re-check
+    /// runs.
+    #[test]
+    fn p6_x19_floor_without_a_marker_is_dropped() {
+        let fx = Fixture::new("x19-no-marker");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(5, vec![far]);
+        txs.insert(10, vec![near.clone()]);
+        let side = Arc::new(ScriptSide::new(100, 20, txs));
+        fx.db()
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER boom BEFORE INSERT ON transactions
+                 WHEN NEW.txid = X'{}'
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+                txid_hex(&near)
+            ))
+            .expect("trigger installs");
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        assert!(
+            fx.spv(side.clone()).startup(&watch).is_err(),
+            "the first batch is not stored"
+        );
+        assert_eq!(fx.scanned_height(), None, "no marker yet");
+        let floor_after_cut = growth_floor_key(&fx);
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER boom;")
+            .expect("trigger drops");
+
+        let calls = side.calls.load(Ordering::SeqCst);
+        let mut spv = fx.spv(side.clone());
+        assert_eq!(
+            spv.recheck_grown_range(&watch).expect("no error"),
+            Recheck::Done,
+            "nothing is owed without a marker"
+        );
+        assert_eq!(side.calls.load(Ordering::SeqCst), calls, "no re-check ran");
+        assert_eq!(growth_floor_key(&fx), None, "the floor is dropped");
+        spv.startup(&watch).expect("the next start completes");
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 2);
+        assert_eq!(fx.count(UNSPENT_SUM), 300_000, "both coins, once");
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert_eq!(
+            floor_after_cut,
+            Some(0),
+            "the growing batch stored it first"
+        );
+        assert_eq!(growth_floor_key(&fx), None);
+    }
+
+    /// P6-X15-R2 (reviewer's test, folded in by P6-X19): a held growth
+    /// rollback keeps its "set an unset marker" through every retry, also
+    /// one a fork rewind starts (`pending_rollback` in
+    /// `lower_scanned_height`); the lower target wins; a success drops the
+    /// flag; neither path ever raises a set marker.
+
+    #[test]
+    fn p6_x15_held_rollback_keeps_set_if_unset_through_fork_retries() {
+        let fx = Fixture::new("x15-lower-walk");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let mut spv = fx.spv(side);
+        let del = |fx: &Fixture| {
+            fx.db()
+                .conn()
+                .execute("DELETE FROM settings WHERE key = 'scanned_height'", [])
+                .expect("delete");
+        };
+        del(&fx);
+        assert_eq!(fx.scanned_height(), None);
+        // 1. a fork alone never sets an unset marker
+        spv.rewind_scanned_height(50).expect("fork on unset");
+        assert_eq!(fx.scanned_height(), None, "fork set an unset marker");
+        // 2. growth rollback pending, then forks (higher, lower), all failing
+        block_rollback(&fx, 1000);
+        assert!(spv.rollback_scanned_height(41).is_err());
+        assert_eq!((spv.pending_rewind, spv.pending_rollback), (Some(41), true));
+        assert!(spv.rewind_scanned_height(60).is_err());
+        assert_eq!((spv.pending_rewind, spv.pending_rollback), (Some(41), true));
+        assert!(spv.rewind_scanned_height(30).is_err());
+        assert_eq!((spv.pending_rewind, spv.pending_rollback), (Some(30), true));
+        assert_eq!(fx.scanned_height(), None);
+        unblock_rollback(&fx);
+        spv.rewind_scanned_height(70)
+            .expect("retry by a fork rewind");
+        assert_eq!(
+            fx.scanned_height(),
+            Some(30),
+            "held rollback kept set-if-unset"
+        );
+        assert_eq!((spv.pending_rewind, spv.pending_rollback), (None, false));
+        // 3. after success the flag is gone: a fork on an unset marker leaves it
+        del(&fx);
+        spv.rewind_scanned_height(10).expect("fork");
+        assert_eq!(fx.scanned_height(), None, "flag leaked past a success");
+        // 4. fork pending (set marker), then growth: lowest wins, never raised
+        spv.rollback_scanned_height(90).expect("set");
+        assert_eq!(fx.scanned_height(), Some(90));
+        block_rollback(&fx, 1000);
+        assert!(spv.rewind_scanned_height(50).is_err());
+        assert_eq!(
+            (spv.pending_rewind, spv.pending_rollback),
+            (Some(50), false)
+        );
+        assert!(spv.rollback_scanned_height(41).is_err());
+        assert_eq!((spv.pending_rewind, spv.pending_rollback), (Some(41), true));
+        unblock_rollback(&fx);
+        spv.rollback_scanned_height(80).expect("retry");
+        assert_eq!(fx.scanned_height(), Some(41));
+        // 5. neither ever raises a set marker
+        spv.rollback_scanned_height(95).expect("no-op");
+        spv.rewind_scanned_height(95).expect("no-op");
+        assert_eq!(fx.scanned_height(), Some(41));
+    }
+
+    /// The floor cannot be written (a trigger on the key): the growing
+    /// batch is NOT stored and the scan stops with a typed error; the
+    /// runtime holds the floor and writes it before anything else on the
+    /// retry, which then re-checks the range.
+    #[test]
+    fn p6_x19_failed_floor_write_stops_the_scan() {
+        let fx = Fixture::new("x19-floor-write");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(10, vec![far]);
+        txs.insert(50, vec![near]);
+        let side = Arc::new(ScriptSide::new(100, 20, txs));
+        fx.db()
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER nofloor BEFORE INSERT ON settings
+                 WHEN NEW.key = 'scan_growth_floor' AND NEW.value <> ''
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .expect("trigger installs");
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        let err = spv.startup(&watch).expect_err("the scan stops");
+        assert!(matches!(err, CoreError::Io(_)), "a typed error: {err:?}");
+        assert_eq!(spv.pending_growth_floor, Some(0), "the floor is held");
+        assert_eq!(
+            fx.scanned_height(),
+            Some(40),
+            "the growing batch did not move the marker"
+        );
+        // While it cannot be written, the retry scans nothing.
+        let asked = side.calls.load(Ordering::SeqCst);
+        let err = spv.startup(&watch).expect_err("still stopped");
+        assert!(matches!(err, CoreError::Io(_)), "a typed error: {err:?}");
+        assert_eq!(
+            side.calls.load(Ordering::SeqCst),
+            asked,
+            "nothing was scanned"
+        );
+
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER nofloor;")
+            .expect("trigger drops");
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(spv.pending_growth_floor, None);
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the earlier payment to the newly covered address is booked"
+        );
+        assert_eq!(fx.count(UNSPENT_SUM), 300_000, "both coins, once");
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert_eq!(growth_floor_key(&fx), None);
     }
 }
