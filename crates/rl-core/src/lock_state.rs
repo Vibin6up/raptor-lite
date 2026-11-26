@@ -352,7 +352,7 @@ impl CoreRuntime {
                 }
                 SpendProof::Code(_) => {
                     return Err(CoreError::Other(
-                        "Two-step unlock is off: the password opens sending.".into(),
+                        "2FA is off: the password opens sending.".into(),
                     ));
                 }
             }

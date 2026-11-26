@@ -2412,6 +2412,60 @@ fn x43_an_existing_file_in_the_data_dir_exits_1_and_outside_it_3() {
     );
 }
 
+/// P6-X51 (X43-R C1): the wallets folder is a link to another disk.
+/// `backup --out` at its real place (a new name, or the live wallet file
+/// by its real path) exits 1 with the data-directory text before the
+/// password is read (a missing password file is never looked at), writes
+/// nothing there and names no path. Red: the root-only early check (a new
+/// name reads the password first, and the missing file's error shows; the
+/// live file answers exit 3, "already exists").
+#[cfg(unix)]
+#[test]
+fn x51_backup_into_a_linked_wallets_folder_exits_1_before_the_password() {
+    let (dir, pw, _) = x09_wallet("x51-linked");
+    let disk = TmpDir::new("x51-linked-disk");
+    let wallets = dir.path().join("regtest").join("wallets");
+    let real = disk.path().join("wallets");
+    std::fs::rename(&wallets, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &wallets).unwrap();
+    let live = real.join("main.sqlite");
+    let names = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let (before, live_bytes) = (names(&real), std::fs::read(&live).unwrap());
+    let no_pw = dir.path().join("no-such-password-file.txt");
+    for out_path in [
+        real.join("copy.sqlite"),
+        real.join("x.rlbackup"),
+        live.clone(),
+    ] {
+        for p in [&pw, &no_pw] {
+            for extra in [&["--json"][..], &[][..]] {
+                let out = x09_backup(dir.path(), p, &out_path, extra);
+                let (o, e) = x09_text(&out);
+                let text = format!("{o}{e}");
+                assert_eq!(out.status.code(), Some(1), "{}: {text}", out_path.display());
+                assert!(text.contains("data directory"), "{text}");
+                assert!(!text.contains("password"), "the password was read: {text}");
+                for d in [dir.path(), disk.path()] {
+                    assert!(!text.contains(d.to_str().unwrap()), "a path: {text}");
+                }
+            }
+        }
+    }
+    assert_eq!(names(&real), before, "nothing written");
+    assert_eq!(std::fs::read(&live).unwrap(), live_bytes, "the wallet file");
+    assert_eq!(
+        x09_wallet_files(dir.path()),
+        vec!["main.sqlite".to_string()]
+    );
+}
+
 /// Finding 209 (and P6-X02): a backup file changed after it was made is
 /// refused (exit 4, the damaged-file text); nothing is restored.
 #[test]
