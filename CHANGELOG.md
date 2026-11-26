@@ -85,7 +85,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   not a common password. Existing wallets still unlock with their old password.
 - The words appear on screen only with your password. The encrypted backup file holds the
   whole vault, imported keys included, and is sealed with the wallet password (format version
-  2): a changed file is refused, and backups from early test builds can't be restored.
+  2): a changed file is refused, and backups from early test builds can't be restored. A backup
+  can't be saved inside the wallet's data folder (the app and `rl-cli backup` both refuse it).
+- The **Lost your authenticator?** form on the lock screen closes itself and empties its boxes after 5
+  minutes without input.
 - Self-verifying sync: headers are checked against GhostRider proof-of-work, embedded
   checkpoints, the smartnode list and ChainLocks; on mainnet a payment counts as six deep
   (**Confirmed**) only on a tip that peers agree on.

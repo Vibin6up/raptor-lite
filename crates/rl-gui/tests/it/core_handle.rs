@@ -346,6 +346,7 @@ fn pump_lagged_fires_the_reread_hook() {
             confirmed_sats: u64::from(i),
             unconfirmed_sats: 0,
             future_locked_sats: 0,
+            maturing_sats: 0,
         }));
     }
     std::thread::sleep(Duration::from_millis(300));
@@ -643,6 +644,101 @@ fn lock_not_delayed_by_a_slow_call() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the fetch result arrives");
     assert_eq!(fetch_res, Ok("preview"));
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X31 (fix-check a2 Fable F5): the lock goes to the idle lane whatever
+/// the call count. Round-robin dealt every second call to the lane a slow
+/// call held (`confirm`'s broadcast runs up to 30 s), so a padlock or idle
+/// lock after one quick background call waited behind it. Here one call
+/// blocks a lane and two locks follow (so they fall on both parities). Each
+/// must come back while the slow call still runs.
+#[test]
+fn lock_goes_to_the_idle_lane_whatever_the_call_count() {
+    let _guard = core_lock();
+    let dir = temp_dir("idle-lane");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // One quick call first, waited for (the pool is up).
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |_core, _rt| 1u8,
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let Ok(Ok(1)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the quick call did not come back");
+    };
+
+    // The slow call: it holds its lane until the test releases it.
+    let running = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (slow_tx, slow_rx) = mpsc::channel();
+    let (r, e) = (Arc::clone(&running), Arc::clone(&ended));
+    handle.call(
+        move |_core, _rt| {
+            r.store(true, Ordering::SeqCst);
+            let released = release_rx.recv_timeout(Duration::from_secs(30)).is_ok();
+            e.store(true, Ordering::SeqCst);
+            released
+        },
+        move |res| {
+            let _ = slow_tx.send(res);
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !running.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the slow call never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Two locks in a row: one of them falls on the slow call's lane by the
+    // count (round-robin), whichever lane that is.
+    for round in 0..2 {
+        let t0 = Instant::now();
+        let (lock_tx, lock_rx) = mpsc::channel();
+        handle.call(
+            move |core, rt| {
+                rt.block_on(core.lock());
+            },
+            move |res| {
+                let _ = lock_tx.send(res);
+            },
+        );
+        let res: Result<(), CoreError> = lock_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "lock {round}: not back after 10 s: it queued behind the slow call on a busy \
+                     lane while the other lane was idle"
+                )
+            });
+        eprintln!(
+            "lock {round} took {:?} with the slow call in flight",
+            t0.elapsed()
+        );
+        assert!(res.is_ok(), "lock {round} must complete: {res:?}");
+        assert!(
+            !ended.load(Ordering::SeqCst),
+            "lock {round} came back only after the slow call ended"
+        );
+    }
+
+    // The slow call is not cancelled: released, it reports its own result.
+    release_tx.send(()).expect("the slow call is still waiting");
+    let slow: Result<bool, CoreError> = slow_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slow call's result arrives");
+    assert_eq!(slow, Ok(true));
 
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);

@@ -81,7 +81,10 @@ EXIT CODES
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
      damaged, or from an early test build or a newer version)
-  5  sync timed out before reaching steady state";
+  5  sync timed out before reaching steady state
+
+A send that exits 3 with \"broadcast rejected\" was refused by two network
+peers and nothing was recorded: read the reason first; never retry it blindly.";
 
 /// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
 /// GUI form's limit. A `--fee-rate` above it is a usage error (exit 1)
@@ -174,7 +177,8 @@ pub enum Cmd {
     // v1 (card P3-B4-4): live-chain commands over the rl-core runtime.
     /// Run until the wallet is synced, printing progress as it goes.
     Sync(SyncArgs),
-    /// Print the RTM balances (confirmed / unconfirmed / future-locked).
+    /// Print the RTM balances (confirmed / unconfirmed / future-locked /
+    /// maturing rewards).
     Balance(BalanceArgs),
     /// List per-asset holdings (id, name, decimals, amount, unique ranges).
     Assets(AssetsArgs),
@@ -344,7 +348,8 @@ pub struct ImportArgs {
 pub struct BackupArgs {
     /// The new backup file. It must not exist yet: an existing file is
     /// never overwritten (exit 3). It must be outside the data directory,
-    /// where the wallet itself lives (exit 1). Keep the file private: its
+    /// where the wallet itself lives: a path inside it is refused first
+    /// (exit 1), whether or not a file is there. Keep the file private: its
     /// vault is locked with the wallet password, but its addresses, labels
     /// and history are readable.
     #[arg(long, value_name = "FILE")]
@@ -2456,11 +2461,17 @@ fn unlock_error_message(e: &CoreError) -> String {
 /// P6-V18: a confirm refusal in plain words. `SpendingWindowClosed` here
 /// means the 5-minute sending window that the unlock opened ran out while
 /// the `confirm send?` prompt waited: nothing was signed or sent.
+/// P6-X28 (Michael 11-25, Q1 = A): `BroadcastRejected` means two network
+/// peers refused the send and Core undid it.
 fn confirm_error_message(e: &CoreError) -> String {
     match e {
         CoreError::SpendingWindowClosed => "the 5-minute sending window closed before the send \
              was confirmed, so nothing was sent: run the command again"
             .into(),
+        CoreError::BroadcastRejected(r) => format!(
+            "broadcast rejected: two network peers refused it ({r}). {}",
+            rl_core::broadcast::NOTHING_RECORDED
+        ),
         _ => e.to_string(),
     }
 }
@@ -3023,7 +3034,8 @@ fn sync_json(
 }
 
 /// `balance`: the cached RTM balances (§6.3: confirmed / unconfirmed /
-/// future-locked). No wallet means all-zero balances — the API has no
+/// future-locked, plus P6-X36's maturing rewards: coinbase coins under 101
+/// confirmations). No wallet means all-zero balances — the API has no
 /// error channel for this read.
 fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
@@ -3035,33 +3047,44 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     let snap = w.snapshot();
     let b = snap.balances;
     if a.json {
-        print_json_line(&json!({
-            "ok": true,
-            "confirmed_sats": b.confirmed_sats,
-            "unconfirmed_sats": b.unconfirmed_sats,
-            "future_locked_sats": b.future_locked_sats,
-            "confirmed_rtm": rtm(b.confirmed_sats),
-            "unconfirmed_rtm": rtm(b.unconfirmed_sats),
-            "future_locked_rtm": rtm(b.future_locked_sats),
-        }));
+        print_json_line(&balance_json(&b));
     } else {
-        println!(
-            "confirmed:     {} sat ({})",
-            b.confirmed_sats,
-            rtm(b.confirmed_sats)
-        );
-        println!(
-            "unconfirmed:   {} sat ({})",
-            b.unconfirmed_sats,
-            rtm(b.unconfirmed_sats)
-        );
-        println!(
-            "future locked: {} sat ({})",
-            b.future_locked_sats,
-            rtm(b.future_locked_sats)
-        );
+        println!("{}", balance_text(&b));
     }
     EXIT_OK
+}
+
+/// The `balance --json` object: each amount in satoshi and as an RTM string.
+fn balance_json(b: &rl_core::api::Balances) -> serde_json::Value {
+    json!({
+        "ok": true,
+        "confirmed_sats": b.confirmed_sats,
+        "unconfirmed_sats": b.unconfirmed_sats,
+        "future_locked_sats": b.future_locked_sats,
+        "maturing_sats": b.maturing_sats,
+        "confirmed_rtm": rtm(b.confirmed_sats),
+        "unconfirmed_rtm": rtm(b.unconfirmed_sats),
+        "future_locked_rtm": rtm(b.future_locked_sats),
+        "maturing_rtm": rtm(b.maturing_sats),
+    })
+}
+
+/// The `balance` text: one line per amount, no trailing newline.
+fn balance_text(b: &rl_core::api::Balances) -> String {
+    format!(
+        "confirmed:     {} sat ({})\n\
+         unconfirmed:   {} sat ({})\n\
+         future locked: {} sat ({})\n\
+         maturing:      {} sat ({}; rewards spendable at 101 confirmations)",
+        b.confirmed_sats,
+        rtm(b.confirmed_sats),
+        b.unconfirmed_sats,
+        rtm(b.unconfirmed_sats),
+        b.future_locked_sats,
+        rtm(b.future_locked_sats),
+        b.maturing_sats,
+        rtm(b.maturing_sats)
+    )
 }
 
 /// Parse a human units string (`1.5`, `3`, `0.00000001`) into base units
@@ -5446,6 +5469,35 @@ mod tests {
         }
     }
 
+    /// P6-X36-R: `balance` with a reward still maturing: the text line and
+    /// the JSON keys carry the amount in its own bucket, apart from futures.
+    #[test]
+    fn balance_shows_a_non_zero_maturing_amount_in_text_and_json() {
+        let b = Balances {
+            confirmed_sats: 100_000,
+            unconfirmed_sats: 7,
+            future_locked_sats: 40_000,
+            maturing_sats: 60_000,
+        };
+        assert_eq!(
+            balance_text(&b),
+            "confirmed:     100000 sat (0.00100000)\n\
+             unconfirmed:   7 sat (0.00000007)\n\
+             future locked: 40000 sat (0.00040000)\n\
+             maturing:      60000 sat (0.00060000; rewards spendable at 101 confirmations)"
+        );
+        let v = balance_json(&b);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["confirmed_sats"], 100_000);
+        assert_eq!(v["unconfirmed_sats"], 7);
+        assert_eq!(v["future_locked_sats"], 40_000);
+        assert_eq!(v["maturing_sats"], 60_000);
+        assert_eq!(v["confirmed_rtm"], "0.00100000");
+        assert_eq!(v["future_locked_rtm"], "0.00040000");
+        assert_eq!(v["maturing_rtm"], "0.00060000");
+        assert_eq!(v.as_object().map(serde_json::Map::len), Some(9));
+    }
+
     #[test]
     fn rtm_formats_satoshis_to_eight_decimals() {
         assert_eq!(rtm(0), "0.00000000");
@@ -6025,6 +6077,26 @@ mod tests {
         assert_eq!(
             confirm_error_message(&CoreError::WrongPassword),
             CoreError::WrongPassword.to_string()
+        );
+    }
+
+    /// P6-X28 (Michael 11-25, Q1 = A): a broadcast reject says two network
+    /// peers refused it, nothing was recorded and the user can send again —
+    /// never "may still go through" — and `--help` tells a script that a
+    /// send exiting 3 with "broadcast rejected" is not retried blindly.
+    #[test]
+    fn a_broadcast_reject_says_two_peers_refused_it_and_help_warns_scripts() {
+        let m = confirm_error_message(&CoreError::BroadcastRejected("tx: bad-txns".into()));
+        assert_eq!(
+            m,
+            "broadcast rejected: two network peers refused it (tx: bad-txns). Nothing was \
+             recorded; you can send again"
+        );
+        assert!(!m.contains("may still go through"), "{m}");
+        assert!(
+            EXIT_CODES_EPILOGUE.contains("exits 3 with \"broadcast rejected\"")
+                && EXIT_CODES_EPILOGUE.contains("never retry it blindly"),
+            "{EXIT_CODES_EPILOGUE}"
         );
     }
 

@@ -363,6 +363,7 @@ fn check_balances(w: &World) {
     let rows = w.ledger.utxos().unwrap();
     let tip = w.ledger.chain().tip_height;
     let (mut avail, mut pend, mut inst, mut locked) = (0u64, 0u64, 0u64, 0u64);
+    let mut maturing = 0u64;
     for r in &rows {
         if r.spent_by.is_some() {
             continue;
@@ -397,10 +398,13 @@ fn check_balances(w: &World) {
                 _ => {}
             },
             Some(h) => {
+                // P6-X36: spendable at 101 confirmations (Core's wallet
+                // rule), one block past consensus maturity.
                 if matches!(kind, Kind::Coinbase)
-                    && tip.is_none_or(|t| t.saturating_sub(h) + 1 < COINBASE_MATURITY)
+                    && tip.is_none_or(|t| t.saturating_sub(h) + 1 < COINBASE_MATURITY + 1)
                 {
                     locked += r.amount_sat;
+                    maturing += r.amount_sat;
                     continue;
                 }
                 if matches!(kind, Kind::FutureLock)
@@ -434,6 +438,7 @@ fn check_balances(w: &World) {
     assert_eq!(b.pending, pend, "pending mismatch");
     assert_eq!(b.instant, inst, "instant mismatch");
     assert_eq!(b.locked, locked, "locked mismatch");
+    assert_eq!(b.maturing, maturing, "maturing mismatch");
     assert!(
         b.instant <= b.available,
         "instant must be a subtotal of available"
@@ -799,15 +804,26 @@ fn maturity_and_future_lock_fill_locked() {
     w.ledger.apply(&mined(&e, 5)).unwrap();
     w.ledger.apply(&mined(&f, 5)).unwrap();
     w.ledger.apply(&tip_ev(100, 100, None)).unwrap();
-    // 100-5+1 = 96 confirmations < 100 → E immature; tip+1-5 = 96 ≥ 2 → F0 free.
+    // 100-5+1 = 96 confirmations < 101 → E immature; tip+1-5 = 96 ≥ 2 → F0 free.
     let b = w.ledger.balances().unwrap();
     assert_eq!(b.locked, 10000, "immature coinbase is locked");
     assert_eq!(b.available, 2100, "future coin matured into available");
 
+    assert_eq!(
+        b.maturing, 10000,
+        "the immature coinbase is the Maturing part"
+    );
+
     w.ledger.apply(&tip_ev(104, 104, None)).unwrap();
-    // 104-5+1 = 100 confirmations → E matures.
+    // P6-X36: 104-5+1 = 100 confirmations — consensus would allow the spend,
+    // the wallet (Core's wallet rule) still waits one block.
     let b = w.ledger.balances().unwrap();
-    assert_eq!((b.available, b.locked), (12100, 0));
+    assert_eq!((b.available, b.locked, b.maturing), (2100, 10000, 10000));
+
+    w.ledger.apply(&tip_ev(105, 105, None)).unwrap();
+    // 105-5+1 = 101 confirmations → E matures.
+    let b = w.ledger.balances().unwrap();
+    assert_eq!((b.available, b.locked, b.maturing), (12100, 0, 0));
 
     // Back to shallow: reorg below both coins re-locks the coinbase by
     // dropping confirmations — maturity recomputes from the new heights.

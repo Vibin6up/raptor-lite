@@ -508,15 +508,21 @@ fn balance_field(dir: &str, field: &str) -> u64 {
         .unwrap_or_else(|| panic!("{field} missing from balance: {}", balance(dir)))
 }
 
-/// A's TOTAL holdings in sats: confirmed + unconfirmed + future-locked.
+/// A's TOTAL holdings in sats: confirmed, unconfirmed, future-locked and
+/// maturing (P6-X36: rewards under 101 confirmations, their own bucket).
 /// A self-sent future moves value between these buckets; only the fee
 /// may leave the wallet, so a fee-less special send keeps this exact.
 fn total_holding(dir: &str) -> u64 {
     let b = balance(dir);
-    ["confirmed_sats", "unconfirmed_sats", "future_locked_sats"]
-        .iter()
-        .map(|f| b[*f].as_u64().unwrap_or_else(|| panic!("{f} missing: {b}")))
-        .sum()
+    [
+        "confirmed_sats",
+        "unconfirmed_sats",
+        "future_locked_sats",
+        "maturing_sats",
+    ]
+    .iter()
+    .map(|f| b[*f].as_u64().unwrap_or_else(|| panic!("{f} missing: {b}")))
+    .sum()
 }
 
 /// The node's current tip height.

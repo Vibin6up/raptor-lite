@@ -3,7 +3,8 @@
 //! [`crate::api::Core::confirm`] (api.rs row 567) hands the signed tx to a
 //! [`Broadcaster`]: the tx goes to two peers, and success is an `inv` echo
 //! of its txid from a third peer (independent propagation) or an
-//! InstantSend lock; a peer `reject` is [`CoreError::BroadcastRejected`].
+//! InstantSend lock; rejects from every written peer, on two subnets
+//! (rl-spv's vote rule, P6-X28), are [`CoreError::BroadcastRejected`].
 //! Rebroadcast and the 48 h mempool drop land with B4-2.
 //!
 //! **Layering (PLAN §4.3).** The wire side lives in
@@ -32,32 +33,39 @@ pub use rl_spv::broadcast::SendNotes;
 /// within the budget.
 pub const UNCONFIRMED_WARNING: &str = "Sent — waiting for the network to confirm it";
 
-/// What the user is told after a peer rejected the send (P6-V40b, finding
-/// 040): a reject does not prove the tx is dead — another peer may have
-/// relayed it — so a retry could pay twice.
+/// What the user is told after a peer rejected a send that still went out
+/// (Unconfirmed, P6-V40b finding 040): that reject does not prove the tx is
+/// dead — another peer may have relayed it — so a retry could pay twice.
 pub const MAY_STILL_GO_THROUGH: &str =
     "This payment may still go through; check Activity before sending again";
 
-/// What the user is told when the network refused the send for its fee
-/// (P6-V06, finding 004, Michael 11-22) — in plain words, ahead of
-/// [`MAY_STILL_GO_THROUGH`], which still follows it.
-pub const FEE_TOO_LOW: &str = "The network refused the send: its fee was too low";
+/// What the user is told while an Unconfirmed send's coins stay held
+/// (P6-X28, a1F Q1): until it confirms, or until the 48 h mempool drop.
+pub const COINS_RESERVED: &str = "The coins stay reserved until it confirms (up to 48 h)";
 
-/// The reasons Core gives when it refuses a transaction for its fee
-/// (`REJECT_INSUFFICIENTFEE`, core-src `validation.cpp` @458a069: the
-/// relay floor, the mempool's raised floor, and a full mempool evicting
-/// it). rl-spv reports a peer's reject as `"{message}: {reason}"`.
-const FEE_REJECT_REASONS: [&str; 3] = [
-    "min relay fee not met",
-    "mempool min fee not met",
-    "mempool full",
-];
+/// What the user is told when the send failed with
+/// [`CoreError::BroadcastRejected`] (P6-X28, Michael 21:1x Q1 = A): two
+/// network peers on different subnets refused it (rl-spv's vote rule), so
+/// the send was undone — followed by the reason and [`NOTHING_RECORDED`].
+pub const REFUSED_BY_TWO_PEERS: &str = "Two network peers refused the send";
+
+/// What follows a refused send (P6-X28, Q1 = A): the wallet undid its
+/// record and freed the coins.
+pub const NOTHING_RECORDED: &str = "Nothing was recorded; you can send again";
+
+/// What the user is told when two network peers refused the send for its
+/// fee (P6-V06 finding 004, Michael 11-22; P6-X28 Q1 = A) — in plain words,
+/// followed by [`NOTHING_RECORDED`] and the GUI's Priority offer.
+pub const FEE_TOO_LOW: &str = "Two network peers refused the send: its fee was too low";
 
 /// The peer's reject reason says the fee was too low (P6-V06): one of
-/// Core's `REJECT_INSUFFICIENTFEE` reasons appears in it.
+/// Core's `REJECT_INSUFFICIENTFEE` reasons appears in it. rl-spv's
+/// [`rl_spv::broadcast::is_fee_reason`] holds the list, so the reject
+/// votes (which report a fee reason only when every reject was one,
+/// P6-X28) and this classifier agree.
 #[must_use]
 pub fn is_fee_too_low(reason: &str) -> bool {
-    FEE_REJECT_REASONS.iter().any(|r| reason.contains(r))
+    rl_spv::broadcast::is_fee_reason(reason)
 }
 
 /// The tx went out to one of the two senders only (P6-V40b).
@@ -71,10 +79,10 @@ pub fn send_warnings(notes: &SendNotes) -> Vec<CoreWarning> {
     if notes.unconfirmed {
         out.push(CoreWarning::Message(match &notes.reject_reason {
             Some(r) => format!(
-                "{UNCONFIRMED_WARNING}. A peer rejected it ({}). {MAY_STILL_GO_THROUGH}",
+                "{UNCONFIRMED_WARNING}. A peer rejected it ({}). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}",
                 shown_reason(r)
             ),
-            None => UNCONFIRMED_WARNING.to_owned(),
+            None => format!("{UNCONFIRMED_WARNING}. {COINS_RESERVED}"),
         }));
     }
     if notes.one_peer {
@@ -83,20 +91,14 @@ pub fn send_warnings(notes: &SendNotes) -> Vec<CoreWarning> {
     out
 }
 
-/// The longest reject reason shown: Core caps its reason at 111 bytes
-/// (`MAX_REJECT_MESSAGE_LENGTH`), plus the command prefix (`"tx: "`).
-const SHOWN_REASON_MAX: usize = 120;
-
 /// A peer's reject text as the user sees it: printable ASCII only, at most
-/// [`SHOWN_REASON_MAX`] characters — the text is the peer's, so a hostile
+/// [`rl_spv::broadcast::REASON_MAX`] characters — the text is the peer's, so a hostile
 /// one must not fill the line, nor reorder or hide part of it (P6-X06,
-/// finding 115: control, bidi-override, zero-width and other format
-/// characters are dropped; Core's reject reasons are ASCII).
+/// finding 115). rl-spv already cleans it where the frame is decoded; this
+/// applies the same rule ([`rl_spv::broadcast::clean_reason`], P6-X28) to
+/// whatever reaches the user, so the rule lives in one place.
 fn shown_reason(r: &str) -> String {
-    r.chars()
-        .filter(|c| c.is_ascii_graphic() || *c == ' ')
-        .take(SHOWN_REASON_MAX)
-        .collect()
+    rl_spv::broadcast::clean_reason(r)
 }
 
 /// Broadcasts signed transactions to the P2P network (PLAN §5.9).
@@ -112,7 +114,8 @@ pub trait Broadcaster: Send + Sync {
     /// The contract P6-X01 relies on: `Err` means the network did NOT take
     /// the tx — it was never written to a peer (too few peers, connect,
     /// handshake, write failure), or every peer it was written to rejected
-    /// it ([`CoreError::BroadcastRejected`]). The recorder then undoes the
+    /// it, from two subnets and never with a duplicate (0x12) code
+    /// ([`CoreError::BroadcastRejected`], P6-X28). The recorder then undoes the
     /// send's ledger record and frees its coins. An outcome the broadcaster
     /// cannot know (a timeout after a write) must be `Ok`, never `Err`.
     fn broadcast<'a>(
@@ -243,7 +246,10 @@ mod tests {
                 unconfirmed: true,
                 ..SendNotes::default()
             }),
-            vec![msg("Sent — waiting for the network to confirm it")]
+            vec![msg(
+                "Sent — waiting for the network to confirm it. The coins stay reserved \
+                 until it confirms (up to 48 h)"
+            )]
         );
         assert_eq!(
             send_warnings(&SendNotes {
@@ -264,7 +270,8 @@ mod tests {
                 msg(
                     "Sent — waiting for the network to confirm it. A peer rejected it \
                      (tx: bad-txns). This payment may still go through; check Activity \
-                     before sending again"
+                     before sending again. The coins stay reserved until it confirms (up \
+                     to 48 h)"
                 ),
                 msg("Sent to one peer only — the second peer did not take it"),
             ]
@@ -281,7 +288,14 @@ mod tests {
             panic!("one warning: {w:?}");
         };
         assert!(m.contains("(tx: abxxx"), "control chars dropped: {m}");
-        assert!(m.len() < 300, "capped: {} bytes", m.len());
+        let fixed = format!(
+            "{UNCONFIRMED_WARNING}. A peer rejected it (). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}"
+        );
+        assert!(
+            m.len() <= fixed.len() + rl_spv::broadcast::REASON_MAX,
+            "capped: {} bytes",
+            m.len()
+        );
     }
 
     /// P6-X06 (finding 115): a peer's reject text keeps printable ASCII
@@ -317,7 +331,7 @@ mod tests {
         assert!(is_fee_too_low(r));
         let e = rejected(format!("tx: {}", "x".repeat(500)));
         assert!(
-            matches!(&e, CoreError::BroadcastRejected(r) if r.len() == SHOWN_REASON_MAX),
+            matches!(&e, CoreError::BroadcastRejected(r) if r.len() == rl_spv::broadcast::REASON_MAX),
             "capped: {e:?}"
         );
     }

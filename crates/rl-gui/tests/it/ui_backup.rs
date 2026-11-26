@@ -1156,8 +1156,11 @@ fn toast_shows(app: &App, text: &str) -> bool {
 /// anything is written — Core's live wallet file is never replaced (same
 /// file, still a database); a new name there, one in a subfolder and one
 /// reached through a symlink (Linux) are never created — and the file line
-/// says why. A normal folder still saves. Red (guard off: `in_data_folder`
-/// answering `false`): the backup replaces the wallet file.
+/// says why. A normal folder still saves. Red (`rl_core::in_data_folder`
+/// answering `false`, which turns off the app's early check and Core's
+/// own): the backup replaces the wallet file. With only the app's early
+/// check gone the test stays green: since P6-X29 Core refuses the same
+/// target with the same line (P6-X43, fix-check a3 F5c).
 #[test]
 fn a_save_into_the_data_folder_is_refused() {
     let out = scratch("dg-out");

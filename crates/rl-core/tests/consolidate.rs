@@ -55,7 +55,7 @@ const PW: &str = "Consolidate-Test-1!";
 /// The canonical BIP39 test vector (all-zero entropy).
 const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-/// `TxType::Coinbase` on the wire (immature for 100 blocks).
+/// `TxType::Coinbase` on the wire (immature until 101 confirmations, P6-X36).
 const TX_TYPE_COINBASE: u16 = 5;
 /// Core's standard size limit (`MAX_STANDARD_TX_SIZE`).
 const STANDARD_LIMIT: usize = 100_000;
@@ -454,6 +454,17 @@ impl Fx {
             .unwrap();
     }
 
+    /// A new tip, nothing mined (P6-X36: walks a reward to its boundary).
+    fn tip(&mut self, height: u64) {
+        self.ledger()
+            .apply(&LedgerEvent::Tip {
+                height,
+                pow_verified_through: height,
+                chainlocked_height: None,
+            })
+            .unwrap();
+    }
+
     fn record(&mut self, tx: &RawTx) -> Vec<OutPoint> {
         let txid = tx.txid();
         (0..tx.outputs.len())
@@ -794,6 +805,46 @@ async fn coins_a_send_could_not_spend_or_over_the_threshold_stay_out() {
     assert_eq!(used, eligible.iter().copied().collect::<HashSet<_>>());
     for op in [big, frozen, asset, immature, pending, instant] {
         assert!(!used.contains(&op), "{op:?} must stay untouched");
+    }
+}
+
+/// P6-X36 (Michael 11-26): a reward (coinbase: mining or smartnode reward,
+/// operator fee) joins a round only at 101 confirmations, as Core's wallet
+/// spends it — at 100 it stays out — and a 0-conf regular coin, plain or
+/// InstantSend-locked, never joins, however long the reward waits.
+#[tokio::test]
+async fn a_reward_joins_at_101_confirmations_and_0_conf_coins_never() {
+    let mut fx = Fx::hd("reward-101").await;
+    let a = fx.addr().await;
+    let eligible = fx.fund(&a, &[RTM, 2 * RTM]);
+    let reward = fx.fund_immature(&a, 5 * RTM);
+    // `mine` puts the reward at 100 + seq and the tip there: 1 confirmation.
+    let mined = 100 + u64::from(fx.seq);
+    let pending = fx.fund_pending(&a, 6 * RTM);
+    let instant = fx.fund_instant(&a, 7 * RTM);
+
+    fx.tip(mined + 99); // 100 confirmations
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!(
+        (plan.coins, plan.total_in_sats),
+        (2, 3 * RTM),
+        "100 confirmations: the reward stays out"
+    );
+
+    fx.tip(mined + 100); // 101 confirmations
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!(
+        (plan.coins, plan.total_in_sats),
+        (3, 8 * RTM),
+        "101 confirmations: the reward joins"
+    );
+    fx.confirm(plan.id.unwrap()).await.unwrap();
+    let used = inputs_of(&fx.core().consolidation_signed_txs().await);
+    let mut want: HashSet<OutPoint> = eligible.iter().copied().collect();
+    want.insert(reward);
+    assert_eq!(used, want);
+    for op in [pending, instant] {
+        assert!(!used.contains(&op), "{op:?}: a 0-conf coin never joins");
     }
 }
 

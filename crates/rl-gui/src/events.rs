@@ -347,6 +347,7 @@ mod tests {
                 confirmed_sats: 7,
                 unconfirmed_sats: 0,
                 future_locked_sats: 0,
+                maturing_sats: 0,
             },
             sync: rl_core::api::SyncProgress {
                 phase: rl_core::api::SyncPhase::SteadyState,

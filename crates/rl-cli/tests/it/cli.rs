@@ -1210,7 +1210,7 @@ fn v1_balance_zero_for_fresh_dir() {
         String::from_utf8_lossy(&out.stderr)
     );
     let s = String::from_utf8_lossy(&out.stdout);
-    for needle in ["confirmed:", "unconfirmed:", "future locked:"] {
+    for needle in ["confirmed:", "unconfirmed:", "future locked:", "maturing:"] {
         assert!(s.contains(needle), "missing {needle:?} in {s:?}");
     }
     assert!(s.contains("0 sat"), "fresh dir balances are zero: {s:?}");
@@ -1226,10 +1226,20 @@ fn v1_balance_zero_for_fresh_dir() {
     assert!(out.status.success());
     let v = json_stdout(&out);
     assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
-    for k in ["confirmed_sats", "unconfirmed_sats", "future_locked_sats"] {
+    for k in [
+        "confirmed_sats",
+        "unconfirmed_sats",
+        "future_locked_sats",
+        "maturing_sats",
+    ] {
         assert_eq!(v.get(k), Some(&Value::from(0)), "{k}: {v}");
     }
-    for k in ["confirmed_rtm", "unconfirmed_rtm", "future_locked_rtm"] {
+    for k in [
+        "confirmed_rtm",
+        "unconfirmed_rtm",
+        "future_locked_rtm",
+        "maturing_rtm",
+    ] {
         assert_eq!(
             v.get(k),
             Some(&Value::String("0.00000000".into())),
@@ -2330,6 +2340,75 @@ stderr: {e}"
         Some(0),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// P6-X43 (fix-check a3 Fable F5a): the data-directory refusal comes
+/// before the password is read and before the wallet is looked for. A data
+/// directory with no wallet and a `--password-file` that is not there
+/// still answer exit 1 with the data-directory text: not the password
+/// file's error (also exit 1, another text) and not "no wallet" (exit 3).
+/// Red: the early check in `cmd_backup` removed (Core's own check then
+/// answers only after the password was read and the wallet opened).
+#[test]
+fn x43_backup_into_the_data_dir_is_refused_before_the_password_is_read() {
+    let dir = TmpDir::new("x43-early");
+    let no_pw = dir.path().join("no-such-password-file.txt");
+    let out_path = dir.path().join("x.rlbackup");
+    for extra in [&["--json"][..], &[][..]] {
+        let out = x09_backup(dir.path(), &no_pw, &out_path, extra);
+        let (o, e) = x09_text(&out);
+        let text = format!("{o}{e}");
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains("data directory"), "{text}");
+        assert!(!text.contains("password"), "the password was read: {text}");
+        assert!(!text.contains("no wallet"), "{text}");
+        assert!(!out_path.exists(), "nothing written");
+    }
+}
+
+/// P6-X43 (fix-check a3 GPT F6): what `backup --help` says about the two
+/// refusals. A file that exists inside the data directory (here the live
+/// wallet file) is refused as "in the data directory" (exit 1), not as
+/// "already exists" (exit 3); an existing file outside it is exit 3. The
+/// wallet file is not touched and no path shows. Red: the two checks in
+/// `cmd_backup` swapped (the wallet file answers exit 3).
+#[test]
+fn x43_an_existing_file_in_the_data_dir_exits_1_and_outside_it_3() {
+    let (dir, pw, _) = x09_wallet("x43-order");
+    let live = dir
+        .path()
+        .join("regtest")
+        .join("wallets")
+        .join("main.sqlite");
+    let live_bytes = std::fs::read(&live).unwrap();
+    let files = TmpDir::new("x43-order-files");
+    let outside = files.path().join("taken.rlbackup");
+    std::fs::write(&outside, b"keep me").unwrap();
+    for extra in [&["--json"][..], &[][..]] {
+        let out = x09_backup(dir.path(), &pw, &live, extra);
+        let (o, e) = x09_text(&out);
+        let text = format!("{o}{e}");
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains("data directory"), "{text}");
+        assert!(!text.contains(dir.path().to_str().unwrap()), "{text}");
+
+        let out = x09_backup(dir.path(), &pw, &outside, extra);
+        let (o, e) = x09_text(&out);
+        let text = format!("{o}{e}");
+        assert_eq!(out.status.code(), Some(3), "{text}");
+        assert!(!text.contains("data directory"), "{text}");
+        assert!(!text.contains(files.path().to_str().unwrap()), "{text}");
+    }
+    assert_eq!(std::fs::read(&live).unwrap(), live_bytes, "the wallet file");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+    // The help line says so.
+    let help = run(&["backup", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout).replace('\n', " ");
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("a path inside it is refused first (exit 1)"),
+        "{help}"
     );
 }
 

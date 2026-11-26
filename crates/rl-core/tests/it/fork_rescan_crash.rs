@@ -592,3 +592,68 @@ fn clean_fork_rescan_books_the_payment_and_persists_the_tip() {
     );
     assert_eq!(rt.tip().height, 44, "the tip is the new branch's");
 }
+
+/// P6-X27 (a4F F5, a4G F2; design T1): the side followed the fork at 40 in
+/// a round's header step (its note on disk, then the store on the new
+/// branch) and the process was killed before the round returned: nothing
+/// was booked. The restarted side reports no fork. The note makes the
+/// startup roll the ledger back to 40 and scan from 41: the orphaned row A
+/// goes back to Pending and the branch's payment B is booked. Before X27,
+/// A stayed Confirmed at a block that no longer exists, the scan started
+/// at 43 and B was missing.
+#[test]
+fn followed_fork_survives_a_kill_mid_round() {
+    let (_dir, chain_dir, h40, h42, a_txid, ledger_path, db_path, _payee_a) = a4f2_setup("killmid");
+    let (n42, n44) = branch_hashes(h40);
+
+    let payee_b = Hash160::from_stored([0x52; 20]);
+    let b_tx = pay_tx(&payee_b, 0x52);
+    let b_txid = b_tx.txid();
+    register_payee_b(&ledger_path, payee_b);
+
+    {
+        let rt = start_and_fork(
+            in_round_fork_side(h42, n44, b_tx.clone(), n42),
+            payee_b,
+            &chain_dir,
+            &ledger_path,
+            &db_path,
+        );
+        // The round's header step: the note first, then the truncation.
+        rl_store::WalletDb::open(&db_path)
+            .unwrap()
+            .settings_set(rl_spv::live::FORK_FOLLOWED_SETTING, "40")
+            .unwrap();
+        switch_store_to_branch(&chain_dir, h40, n42, n44);
+        drop(rt); // the kill: the round never returned
+    }
+
+    let side = postfork_side(n44, b_tx.clone(), n42);
+    let last_start = Arc::clone(&side.last_start);
+    let rt2 = start_and_fork(side, payee_b, &chain_dir, &ledger_path, &db_path);
+    drop(rt2);
+
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&a_txid).unwrap(),
+        Some(TxStatus::Pending),
+        "the orphaned row rolled back"
+    );
+    assert_eq!(
+        l.status_of(&b_txid).unwrap(),
+        Some(TxStatus::Confirmed),
+        "the branch payment is booked"
+    );
+    drop(l);
+    assert_eq!(
+        *last_start.lock().unwrap(),
+        Some(41),
+        "the scan starts above the fork"
+    );
+    assert_eq!(scanned_height(&db_path), Some(44));
+    let note = rl_store::WalletDb::open(&db_path)
+        .unwrap()
+        .settings_get(rl_spv::live::FORK_FOLLOWED_SETTING)
+        .unwrap();
+    assert_eq!(note.as_deref(), Some(""), "the note is cleared");
+}
