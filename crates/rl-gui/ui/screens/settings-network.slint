@@ -19,7 +19,7 @@ import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1
 /// The network & peers screen's view state (the VM writes; the callbacks
 /// fire).
 export global SettingsNetwork {
-    // The read-only peers line: "{connected}/{limit} peers · {n} network groups".
+    // The read-only peers line: "{connected}/{limit} Peers - {n} Subnets".
     in-out property<string> peers-text: "no peers reported yet";
     // P6-V15 (finding 022): the "Use a SOCKS5 proxy" switch (off by
     // default). Off: the box is disabled and Core connects directly.

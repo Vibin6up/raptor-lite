@@ -317,13 +317,13 @@ pub fn routine_round(
 /// - `None` (no peer report yet, the wallet is starting): `"Connecting…"` in
 ///   the `off` tone — never a red "0 peers" before the first pass.
 /// - 0 connected: `"No peers"`, `off` (the pill greys its text too).
-/// - Otherwise `"8 peers · 5 groups"` (singulars for 1). The tone comes from
+/// - Otherwise [`peers_text`], `"8/8 Peers - 5 Subnets"`. The tone comes from
 ///   the share of the limit, so a different `peer_limit` still colours
 ///   sensibly: ≥ 75 % `good`, ≥ 37 % `warn`, more than 0 `bad` — with the
 ///   limit 8 that is 6-8 / 3-5 / 1-2 (Michael's bands).
 ///
 /// Not colour alone: the words carry the count, and `label` is the
-/// accessible sentence ("8 of 8 peers connected, 5 network groups").
+/// accessible sentence ("8 of 8 peers connected, 5 subnets"; "1 subnet").
 #[must_use]
 pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     let Some(p) = peers else {
@@ -348,27 +348,34 @@ pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
     } else {
         StatusTone::Bad
     };
-    let peer_word = if p.connected == 1 { "peer" } else { "peers" };
-    let group_word = if p.distinct_subnets == 1 {
-        "group"
+    let subnet_word = if p.distinct_subnets == 1 {
+        "subnet"
     } else {
-        "groups"
-    };
-    let net_word = if p.distinct_subnets == 1 {
-        "network group"
-    } else {
-        "network groups"
+        "subnets"
     };
     (
-        format!(
-            "{} {peer_word} · {} {group_word}",
-            p.connected, p.distinct_subnets
-        ),
+        peers_text(p),
         tone,
         format!(
-            "{} of {} peers connected, {} {net_word}",
+            "{} of {} peers connected, {} {subnet_word}",
             p.connected, p.limit, p.distinct_subnets
         ),
+    )
+}
+
+/// The peers line Home's pill and Settings → Network show (P6-X38, Michael
+/// 11-26): `"8/8 Peers - 8 Subnets"`. "Peers" stays plural ("1/8 Peers");
+/// one subnet is "1 Subnet". A subnet is a /16 address range (§5.3 diversity).
+#[must_use]
+pub fn peers_text(p: PeerSummary) -> String {
+    let subnet_word = if p.distinct_subnets == 1 {
+        "Subnet"
+    } else {
+        "Subnets"
+    };
+    format!(
+        "{}/{} Peers - {} {subnet_word}",
+        p.connected, p.limit, p.distinct_subnets
     )
 }
 
@@ -1093,8 +1100,7 @@ mod tests {
     #[test]
     fn the_zone_name_agrees_with_the_offset_all_year() {
         let new_york = ny();
-        let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
-        for t in (start..start + 365 * 86_400).step_by(1800) {
+        for t in half_hours_of_2026() {
             let offset = new_york_2026(t).unwrap_or_default();
             let name = if offset == -14_400 { "EDT" } else { "EST" };
             let want = format!("{} {name}", absolute_time_at(t, offset));
@@ -1235,8 +1241,7 @@ mod tests {
     #[test]
     fn the_offset_follows_new_yorks_rule_every_half_hour() {
         let new_york = ny();
-        let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
-        for t in (start..start + 366 * 86_400).step_by(1800) {
+        for t in half_hours_of_2026() {
             assert_eq!(offset_at(t, &new_york), new_york_2026(t), "t = {t}");
         }
         assert_eq!(
@@ -1244,6 +1249,42 @@ mod tests {
             None,
             "out of range: no zone"
         );
+    }
+
+    /// Jan 1, 2026 and Jan 1, 2027, 00:00 UTC.
+    const START_2026: i64 = 1_767_225_600;
+    const START_2027: i64 = 1_798_761_600;
+
+    /// Every half hour of 2026 (UTC seconds), the two all-year tests'
+    /// samples: P6-X24 (delta a1G F8) ends them at Jan 1, 2027, exclusive
+    /// (the offset test ran 366 days, one day into 2027).
+    fn half_hours_of_2026() -> impl Iterator<Item = i64> {
+        (START_2026..START_2027).step_by(1800)
+    }
+
+    /// P6-X24: the samples are 2026's and only 2026's: 365 × 48 of them,
+    /// the last at Dec 31, 23:30 UTC. Red with the old 366-day end: 17,568.
+    #[test]
+    fn the_all_year_samples_cover_2026_and_nothing_more() {
+        let all: Vec<i64> = half_hours_of_2026().collect();
+        assert_eq!(all.len(), 365 * 48);
+        assert_eq!(all.first(), Some(&START_2026));
+        let last = *all.last().expect("samples");
+        assert_eq!(civil_from_days(last.div_euclid(86_400)), (2026, 12, 31));
+        assert_eq!(last.rem_euclid(86_400), 23 * 3_600 + 30 * 60, "23:30 UTC");
+    }
+
+    /// P6-X24 (delta a5N2 F1, judged): an instant past the tzdb's range
+    /// (jiff stops at year 9999), such as the "about <date>" of a Future of
+    /// i32::MAX blocks, falls back to the UTC day: no panic, never
+    /// Jan 1, 1970.
+    #[test]
+    fn local_days_past_the_tzdbs_range_is_the_utc_day() {
+        let far = 1_795_000_000 + i64::from(i32::MAX) * 120;
+        assert_eq!(offset_at(far, &ny()), None, "past jiff's range");
+        assert_eq!(local_days(far, &ny()), far.div_euclid(86_400));
+        let (year, _, _) = civil_from_days(local_days(far, &ny()));
+        assert!(year > 9_999, "year {year}");
     }
 
     /// P6-V30b: the activity/home `"Mon D"` fallback names the local day,

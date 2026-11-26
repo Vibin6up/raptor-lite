@@ -68,14 +68,14 @@ pub(crate) const OTHER_WORDS: &str =
 const ABOUT: &str = "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.";
 const WORDS_LINE: &str =
     "Your recovery words still open this wallet without a code. Keep them safe.";
-const KEEP_LINE: &str = "Without it you will need your original key or file to turn two-step unlock off if you lose your authenticator.";
+const KEEP_LINE: &str = "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
 const CARD: &str = "Add a second step to unlock? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.";
-const LINE: &str = "Two-step unlock is off.";
-const DISMISS: &str = "Dismiss the two-step unlock line";
+const LINE: &str = "Two-Factor Authentication (2FA) is off.";
+const DISMISS: &str = "Dismiss the 2FA line";
 const CODE_REQUIRED: &str = "Enter the code from your authenticator app.";
 const CODE_WRONG: &str = "That code is not right. Try again.";
-const TURN_ON: &str = "Turn on two-step unlock";
-const TURN_OFF: &str = "Turn off two-step unlock";
+const TURN_ON: &str = "Turn 2FA ON";
+const TURN_OFF: &str = "Turn 2FA OFF";
 
 // ── Core helpers ───────────────────────────────────────────────────────────
 
@@ -472,10 +472,7 @@ fn turn_on_needs_the_right_code_and_password() {
     let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
     open_security(&app, &vm);
     assert!(shows(&app, ABOUT), "the section's sentence is always shown");
-    assert_eq!(
-        sec(&app).get_two_step_state().as_str(),
-        "Two-step unlock is off."
-    );
+    assert_eq!(sec(&app).get_two_step_state().as_str(), "2FA is off.");
 
     open_setup(&app, &vm);
     assert!(
@@ -550,10 +547,7 @@ fn turn_on_needs_the_right_code_and_password() {
     let st = status(&handle);
     assert!(st.second_factor, "Core: two-step unlock is on");
     assert_eq!(st.reset_kind, ResetKind::Words);
-    assert_eq!(
-        sec(&app).get_two_step_state().as_str(),
-        "Two-step unlock is on."
-    );
+    assert_eq!(sec(&app).get_two_step_state().as_str(), "2FA is on.");
     assert_setup_empty(&app, &vm, "after Turn on");
 
     // The next unlock asks a code.
@@ -750,10 +744,7 @@ fn cancel_waits_for_a_running_turn_on() {
     pump_until(&vm, |v| v.route() == Screen::SettingsSecurity);
     assert!(status(&handle).second_factor, "Core: on");
     assert!(toast_says(&app, TURNED_ON), "the toast says it is on");
-    assert_eq!(
-        sec(&app).get_two_step_state().as_str(),
-        "Two-step unlock is on."
-    );
+    assert_eq!(sec(&app).get_two_step_state().as_str(), "2FA is on.");
     assert_setup_empty(&app, &vm, "after Turn on");
 
     drop(vm);
@@ -795,11 +786,7 @@ fn back_during_turn_on_shows_what_core_decided() {
     pump();
     assert_eq!(
         sec(&app).get_two_step_state().as_str(),
-        if on {
-            "Two-step unlock is on."
-        } else {
-            "Two-step unlock is off."
-        },
+        if on { "2FA is on." } else { "2FA is off." },
         "the section follows Core"
     );
     assert_eq!(
@@ -891,10 +878,7 @@ fn turn_off_needs_the_password_and_a_code() {
     let (key, step, _) = core_two_step(&handle);
     let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
     open_security(&app, &vm);
-    assert_eq!(
-        sec(&app).get_two_step_state().as_str(),
-        "Two-step unlock is on."
-    );
+    assert_eq!(sec(&app).get_two_step_state().as_str(), "2FA is on.");
     assert!(find(&app, TURN_ON, AccessibleRole::Button).is_none());
 
     click(&*app, &button(&app, TURN_OFF));
@@ -955,10 +939,7 @@ fn turn_off_needs_the_password_and_a_code() {
         "Core: two-step unlock is off"
     );
     pump_until(&vm, |v| !v.security().second_factor());
-    assert_eq!(
-        sec(&app).get_two_step_state().as_str(),
-        "Two-step unlock is off."
-    );
+    assert_eq!(sec(&app).get_two_step_state().as_str(), "2FA is off.");
     assert!(!sec(&app).get_off_prompt_open(), "the prompt closed");
     assert!(find(&app, TURN_ON, AccessibleRole::Button).is_some());
 

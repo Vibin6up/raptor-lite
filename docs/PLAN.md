@@ -530,7 +530,7 @@ impl Core {
 
     // queries
     pub async fn history(&self, q: HistoryQuery) -> Vec<TxSummary>;
-    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail>;
+    pub async fn tx_detail(&self, txid: Txid) -> Result<Option<TxDetail>, CoreError>; // P6-X24, below
     pub async fn assets(&self) -> Vec<AssetBalance>;
     pub async fn futures(&self) -> Vec<FutureLock>;
     pub async fn receive_address(&self, label: Option<String>) -> Address;
@@ -586,6 +586,13 @@ each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `Password
 `ClockOff` (066), `SpendingWindowClosed` (011) and `WalletFileChanged` (047). The additive Core calls to come, one
 card each: the receive address list (015), encrypted backup (065A), input consolidation (039), two-step unlock
 (066) with the spending window (011), and the single-instance lock (012).
+
+**`tx_detail` returns a typed error (P6-X24, from the P6-X23 review; frozen-API change).** It returned
+`Option<TxDetail>` and panicked on a stored row that no longer reads (an undecodable tx body, a database or
+ledger error), which broke AGENTS rule 5 (no panic on disk data). It now returns
+`Result<Option<TxDetail>, CoreError>`: no wallet is still `Ok(None)`, and a ledger error is passed up typed. The
+CSV export fails with that error through its normal error path; the transaction detail screen shows it as "not
+found", as it shows any failed fetch.
 
 **The lock and the spending window (P6-V17a; finding 011; Michael 11-22).** Additive: no existing signature
 changes.

@@ -166,10 +166,10 @@ pub const ASK_NOT_CHANGED: &str = "The switch was not changed.";
 
 /// P6-V21: the Turn off prompt's sentence.
 pub const TWO_STEP_OFF_PROMPT: &str =
-    "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+    "To turn off 2FA, enter your password and the code from your authenticator app.";
 
 /// P6-V21: the Turn off prompt's note after any refusal.
-pub const TWO_STEP_STILL_ON: &str = "Two-step unlock is still on.";
+pub const TWO_STEP_STILL_ON: &str = "2FA is still on.";
 
 /// P6-V21: the Turn off prompt's password line for a refusal that is not a
 /// two-step answer (no payload is interpolated — same rule as
@@ -202,7 +202,7 @@ pub fn reset_note_in(at: i64, kind: ResetKind, zone: &TimeZone) -> String {
         ResetKind::Code => "the reset code",
     };
     format!(
-        "Two-step unlock was turned off with {how} on {}",
+        "2FA was turned off with {how} on {}",
         crate::vm::send::about_date(at, 0, zone)
     )
 }
@@ -1072,9 +1072,9 @@ impl SettingsSecurityVm {
         if !self.two_step_known() {
             ""
         } else if self.second_factor {
-            "Two-step unlock is on."
+            "2FA is on."
         } else {
-            "Two-step unlock is off."
+            "2FA is off."
         }
     }
 
@@ -1684,7 +1684,7 @@ mod tests {
         v.apply_turn_off_at(Ok(unlocked(true, false)), t0);
         assert!(!v.second_factor() && !v.off_prompt_open());
         assert!(v.take_clear_off_fields());
-        assert_eq!(v.two_step_state_text(), "Two-step unlock is off.");
+        assert_eq!(v.two_step_state_text(), "2FA is off.");
     }
 
     /// P6-X22 (a2 GPT F3 = a2 Gemini F2): words that show fold the Turn off
@@ -1785,12 +1785,12 @@ mod tests {
         // here; still the 23rd in New York), never the machine's zone.
         assert_eq!(
             reset_note_in(1_795_478_400, ResetKind::Code, &TimeZone::UTC),
-            "Two-step unlock was turned off with the reset code on Nov 24, 2026"
+            "2FA was turned off with the reset code on Nov 24, 2026"
         );
         let new_york = crate::vm::format::zone_by_id("America/New_York").expect("tzdb");
         assert_eq!(
             reset_note_in(1_795_478_400, ResetKind::Code, &new_york),
-            "Two-step unlock was turned off with the reset code on Nov 23, 2026"
+            "2FA was turned off with the reset code on Nov 23, 2026"
         );
         assert_eq!(
             v.two_step_reset_note(),

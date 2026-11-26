@@ -841,12 +841,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                         padding-top: Theme.s4;
 
                         two-step-section := Text {
-                            text: "Two-step unlock (2FA)";
+                            text: "Two-Factor Authentication (2FA)";
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "Two-step unlock (2FA)";
+                            accessible-label: "Two-Factor Authentication (2FA)";
                         }
                     }
 
@@ -867,7 +867,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s3;
 
                         if !Security.two-step-on: two-step-on-btn := KitButton {
-                            text: "Turn on two-step unlock";
+                            text: "Turn 2FA ON";
                             disabled: !Security.two-step-known;
                             clicked => {
                                 Security.two-step-turn-on();
@@ -875,7 +875,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         if Security.two-step-on && !Security.off-prompt-open: two-step-off-btn := KitButton {
-                            text: "Turn off two-step unlock";
+                            text: "Turn 2FA OFF";
                             secondary: true;
                             disabled: !Security.two-step-known || Security.off-in-flight;
                             clicked => {
@@ -913,12 +913,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         off-prompt-t := Text {
-                            text: "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+                            text: "To turn off 2FA, enter your password and the code from your authenticator app.";
                             color: Theme.text;
                             font-size: Theme.t-body;
                             wrap: TextWrap.word-wrap;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+                            accessible-label: "To turn off 2FA, enter your password and the code from your authenticator app.";
                         }
 
                         off-pw-field := KitField {
@@ -974,7 +974,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             off-confirm-btn := KitButton {
-                                text: "Turn off two-step unlock";
+                                text: "Turn 2FA OFF";
                                 disabled: Security.off-in-flight || Security.off-waiting;
                                 clicked => {
                                     Security.off-confirm-requested();
