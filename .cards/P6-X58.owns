@@ -1,0 +1,2 @@
+# P6-X58 (mainnet-ro p2p_restore without RL_SCAN_TRACE: the per-line reader throttled the scan)
+tools/suites/mainnet-ro.sh

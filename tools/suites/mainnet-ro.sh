@@ -1944,9 +1944,13 @@ section_p2p_restore() {
     printf '%s: p2p_restore: rl-cli sync until steady (hang guard %s s; the time is recorded, not enforced)\n' \
         "$SUITE" "$PR_SYNC_TIMEOUT_S"
     PR_T0=$(date +%s%N)
-    # Phase trace (finding 017 item 4): RL_SCAN_TRACE=1 + a FIFO reader
-    # that timestamps every stderr line (the new_wallet pattern) — where
-    # the restore's scan time went.
+    # Phase table (finding 017 item 4): a FIFO reader that timestamps every
+    # stderr line (the new_wallet pattern) — where the restore's time went.
+    # NO RL_SCAN_TRACE here (P6-X58, 11-27): over a month-plus range the
+    # scanner prints ~165k TRACE lines per pass, this fork-per-line reader
+    # drains ~450/s, the pipe fills and the blocked writes throttle the whole
+    # scan (P6-G run 1: 24.8 min; without the trace 3.6 min on 11-27).
+    # The product (GUI, plain rl-cli sync) never sets the trace.
     PR_FIFO="$PR_DIR/sync.fifo"
     mkfifo "$PR_FIFO"
     (
@@ -1956,7 +1960,7 @@ section_p2p_restore() {
         done > "$PR_DIR/sync.trace"
     ) < "$PR_FIFO" &
     PR_READER=$!
-    RL_SCAN_TRACE=1 RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
+    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
         --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_FIFO"
     PR_ST=$?
     PR_MS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
