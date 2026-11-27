@@ -967,7 +967,7 @@ mod tests {
         assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &pass2));
         assert_eq!(
             vm.progress(),
-            "Pass 2: rescanning for newly found addresses"
+            "Pass 2: checking again for spent coins and new addresses"
         );
         assert_eq!(
             vm.blocks_line(),

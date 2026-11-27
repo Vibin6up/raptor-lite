@@ -991,7 +991,9 @@ pub struct RestoreLines {
     /// "Downloading headers" / "Scanning blocks" / "Starting" / "Finishing
     /// up", the runtime step text (first char uppercased), "Retrying in
     /// 45 s", or the pill's "incomplete: …" line; P6-X60: "Downloading
-    /// older headers" or "Pass 2: rescanning for newly found addresses".
+    /// older headers" or "Pass 2: checking again for spent coins and new
+    /// addresses" (a growth rescan: the first pass booked a coin, whose
+    /// spends need a second look, or found a new address).
     pub title: String,
     /// Bar fill fraction height / target (a header extension's fetched /
     /// total), clamped to 0..=1.
@@ -1099,9 +1101,11 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
             None => String::new(),
         }
     } else if let Some(pass) = ctx.pass {
-        // P6-X60: the scan found addresses past the first window and goes
-        // over the range again — said, not hidden (Michael 11-27).
-        format!("Pass {pass}: rescanning for newly found addresses")
+        // P6-X60: the watch set grew during the last pass (a new coin, whose
+        // spends need another look, or a new address), so the scan goes over
+        // the range again — said, not hidden (Michael 11-27). A WIF import
+        // has one address, so the words must cover both kinds of growth.
+        format!("Pass {pass}: checking again for spent coins and new addresses")
     } else if let Some(base) = p.uncovered_below {
         format!("incomplete: history below {base} not scanned yet")
     } else {
@@ -1790,7 +1794,10 @@ mod tests {
             ..ScanContext::default()
         };
         let l = scan_lines(&s, &pass);
-        assert_eq!(l.title, "Pass 2: rescanning for newly found addresses");
+        assert_eq!(
+            l.title,
+            "Pass 2: checking again for spent coins and new addresses"
+        );
         assert_eq!(l.blocks, "Block 40 of 100", "the pass's own X of Y");
         let both = ScanContext {
             step: Some("checking 2 withheld transactions".to_string()),
@@ -1882,7 +1889,7 @@ mod tests {
         assert!(!vm.sync_progress_in(&top, &pass), "the rescan still runs");
         assert_eq!(
             vm.progress_title(),
-            "Pass 2: rescanning for newly found addresses"
+            "Pass 2: checking again for spent coins and new addresses"
         );
         assert_eq!(vm.step(), Step::Restoring);
         assert!(vm.sync_progress_in(&top, &ScanContext::default()));

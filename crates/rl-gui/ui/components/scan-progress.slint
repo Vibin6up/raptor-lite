@@ -36,6 +36,9 @@ export component ScanProgress inherits VerticalLayout {
         color: Theme.text;
         font-size: Theme.t-subtitle;
         font-weight: 600;
+        // P6-X60 fix 1: the pass and "incomplete: …" titles are wider than
+        // the column at the 480×360 minimum window; wrap, never clip.
+        wrap: TextWrap.word-wrap;
         width: parent.width;
         accessible-role: AccessibleRole.text;
         accessible-label: root.title-label;
