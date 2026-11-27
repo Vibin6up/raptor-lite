@@ -69,7 +69,7 @@ const ABOUT: &str = "Asks for a code from your authenticator app when you unlock
 const WORDS_LINE: &str =
     "Your recovery words still open this wallet without a code. Keep them safe.";
 const KEEP_LINE: &str = "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
-const CARD: &str = "Add a second step to unlock? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.";
+const CARD: &str = "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.";
 const LINE: &str = "Two-Factor Authentication (2FA) is off.";
 const DISMISS: &str = "Dismiss the 2FA line";
 const CODE_REQUIRED: &str = "Enter the code from your authenticator app.";

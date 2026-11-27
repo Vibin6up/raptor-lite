@@ -1746,17 +1746,17 @@ fn a_draft_failure_toasts_through_the_queue_and_never_opens() {
         required_sats: 200_000_000,
         available_sats: 100_000_000,
     };
-    // The production closure posts the error-toast marker (it may not
-    // hold the Rc — it posts).
+    // The production closure posts the failure tagged with its Next's send
+    // count (it may not hold the Rc — it posts; the pump checks the count,
+    // P6-X47), then its event-loop body lands it (the testing backend
+    // never runs the hop).
+    let asked = send.lock().unwrap().send_epoch();
     let tx = app_vm.lock().unwrap().results_sender();
-    let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
-        &err,
-    )));
-    {
-        let mut sg = send.lock().unwrap();
-        let mut rg = review.lock().unwrap();
-        send::apply_plain_draft(&app, &mut sg, &mut rg, Err(err), true);
-    }
+    send::post_draft_failure(&tx, asked, &err);
+    assert!(
+        !send::land_plain_draft(&app, &send, &review, Some(&tx), asked, Err(err)),
+        "a failed draft is never on the sheet"
+    );
     assert!(
         app_vm.lock().unwrap().pump_results(),
         "the posted result pumped"
