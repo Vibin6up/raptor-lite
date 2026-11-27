@@ -221,30 +221,32 @@ The wallet backup (`Core::backup_wallet`, finding 065 A; PLAN §4.7) is a copy
 of `wallet.sqlite` in an envelope authenticated with the wallet password
 (format version 2, ADR-0005), so a file changed after it was made does not
 restore, and a version 1 file from an early test build is refused (P6-X02,
-finding 201). The envelope is authenticated, not encrypted. The vault inside stays encrypted
-under the wallet password, so no key can be read from the file without it. But
-the file also holds **plain wallet data**: every address, the labels and the
-address book, the transaction history and the account xpub. The xpub alone
-lists every past and future address of the account (finding 047). So whoever
-gets a copy learns the whole wallet's balance and history, and can try
-passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep the
-file as private as the words. On Linux (any Unix) it is created owner-only
+finding 201). The envelope is authenticated, not encrypted. The vault inside
+stays encrypted under the wallet password, so no key can be read from the file
+without it. But the file also holds **plain wallet data**: every address, the
+labels and the address book, the transaction history and the account xpub. The
+xpub alone lists every past and future address of the account (finding 047).
+So whoever gets a copy learns the whole wallet's balance and history, and can
+try passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep
+the file as private as the words. On Linux (any Unix) it is created owner-only
 (`0600`) from its first byte; on Windows it takes the permissions of the
 folder the user picks. The user picks the file in the system's Save dialog
 (P6-V48); for a file that is already there the dialog asks before replacing
 it, and the app writes the backup to a new owner-only file beside it and
 renames that into place, so the old file stays whole until the new one is
 complete. A target inside the app's data folder (the live wallet file,
-`gui.toml`, the logs) is refused before anything is written, and so is one
-whose folder can't be resolved (P6-X13). The app never logs the file's path
-(no path goes into an error, a log line or an event). Making it asks for the password, and the code when
-2FA is on, every time. **2FA does not protect the
-backup file**: anyone who has it needs only the wallet password. The file
-holds the 2FA secret inside the vault, so the restored wallet keeps
-2FA and asks the code at its unlock, but that is a rule of this
-app on this computer (§5.7), not of the file. A restore checks the envelope
-and the password before it places anything, and the restored wallet still
-meets the xpub check at its first unlock (§2, finding 047).
+`gui.toml`, the logs), or inside its wallets or chain folder, also when that
+folder is linked elsewhere (P6-X43, P6-X51), is refused before anything is
+written, and so is one whose folder can't be resolved (P6-X13); `rl-cli
+backup` refuses it before it reads the password. The app never logs the file's
+path (no path goes into an error, a log line or an event). Making it asks for
+the password, and the code when 2FA is on, every time. **2FA does not protect
+the backup file**: anyone who has it needs only the wallet password. The file
+holds the 2FA secret inside the vault, so the restored wallet keeps 2FA and
+asks the code at its unlock, but that is a rule of this app on this computer
+(§5.7), not of the file. A restore checks the envelope and the password before
+it places anything, and the restored wallet still meets the xpub check at its
+first unlock (§2, finding 047).
 
 ### 5.7 Two-Factor Authentication (2FA) and the sending window protect this app, not the file
 
