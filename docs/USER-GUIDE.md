@@ -413,7 +413,8 @@ restart, as Unconfirmed, and its coins stay held until it confirms, or until it 
 48 hours without a sign of it on the network. An unconfirmed send in a backup you restore comes
 back the same way (see [The encrypted backup file](#the-encrypted-backup-file)). While the scan
 is paused (Home says "Scan paused") or has not reached the newest block yet, the 48-hour rule
-waits: no send is dropped, its coins stay reserved and the wallet keeps sending it.
+waits: no send is dropped and its coins stay reserved; the wallet sends it again once it is in
+step with the network.
 
 While a payment is being sent, the button reads **Sending…**, and **Cancel** and **Lock now**
 are off. If you leave the sheet anyway (the wallet locks, or you press Escape or go Home), the
@@ -1045,7 +1046,8 @@ another name, switch the dialog's file type to **All files**. Then enter a
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
 2FA was on). It then catches up from where the backup was made. An unconfirmed send in the
 backup is not lost: it comes back as Unconfirmed, its coins stay held, and the wallet sends it
-again (see [Send](#send)). A wrong password
+again (see [Send](#send)). If you paid again after that send was dropped, check **Activity**
+after the restore: the restored wallet can send the old payment as well. A wrong password
 and a backup that is damaged at its start look the same to the app, so both say "Wrong password,
 or the backup file is damaged." A file that is not
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
