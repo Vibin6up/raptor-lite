@@ -1,0 +1,19 @@
+# P6-X47b (rl-gui follow-ups after X37/X48/X44: decimals notes, Activity load failed, assets retry, run-again warning)
+.cards/P6-X47b.owns
+CHANGELOG.md
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_decimals.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/ui/components/chip.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/tools.slint
+docs/USER-GUIDE.md

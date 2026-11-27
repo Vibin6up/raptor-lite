@@ -310,16 +310,16 @@ opens the window, and confirms inside it.
 A send fails, and the app undoes its record, frees its coins and says "you
 can send again", only when every peer it was written to refused it and
 those peers sit in at least two parts of the network (/16 address ranges,
-one vote per range; a refusal that means the peer already holds this
-payment or another spend of its coins never counts; PLAN §5.9,
-`crates/rl-spv/src/broadcast.rs`). A refusal carries no proof. Peers in two
-/16s run by one attacker, two hostnames of one operator (a hostname counts
-as its own range; it is not resolved), or a hostile proxy or local network
-that answers for every peer can fake a failed send while the payment still
-reaches the network. A record the network has already shown is never
-undone: that send says "This payment may still go through" instead. The
-first payment may still go through, so check Activity and the recipient
-before sending again.
+for IPv6 the first 32 bits, one vote per range; a refusal that means the
+peer already holds this payment or another spend of its coins never
+counts; PLAN §5.9, `crates/rl-spv/src/broadcast.rs`). A refusal carries no
+proof. Peers in two /16s run by one attacker, two hostnames of one operator
+(a hostname counts as its own range; it is not resolved), or a hostile
+proxy or local network that answers for every peer can fake a failed send
+while the payment still reaches the network. A record the network has
+already shown is never undone: that send says "This payment may still go
+through" instead. The first payment may still go through, so check
+Activity and the recipient before sending again.
 
 ## 6. Independent review
 

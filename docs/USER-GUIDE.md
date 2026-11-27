@@ -410,7 +410,11 @@ code." and you type the next code your app shows.
 When you confirm, the payment is saved in the wallet first, then sent. If it can't be saved,
 nothing is sent. If the app closes or crashes while sending, the payment is still there after a
 restart, as Unconfirmed, and its coins stay held until it confirms, or until it is dropped after
-48 hours without a sign of it on the network.
+48 hours without a sign of it on the network. An unconfirmed send in a backup you restore comes
+back the same way (see [The encrypted backup file](#the-encrypted-backup-file)). While the scan
+is paused (Home says "Scan paused") or has not reached the newest block yet, the 48-hour rule
+waits: no send is dropped and its coins stay reserved; the wallet sends it again once it is in
+step with the network.
 
 While a payment is being sent, the button reads **Sending…**, and **Cancel** and **Lock now**
 are off. If you leave the sheet anyway (the wallet locks, or you press Escape or go Home), the
@@ -424,7 +428,8 @@ echo. Until the network confirms it, the payment appears in **Activity** (below)
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
 for the network to confirm it. The coins stay reserved until it confirms (up to 48 h)". (The 48
 hours count from the last time a peer showed the payment, so a payment still being relayed keeps
-its coins longer.) If a peer rejected it, the warning also gives that peer's reason and "This
+its coins longer, and so does a wallet whose scan is paused or behind.) If a peer rejected it,
+the warning also gives that peer's reason and "This
 payment may still go through; check Activity before sending again". If only one of the two
 peers took the transaction and no extra peer took it later (below), the app also says "Sent to
 one peer only — the second peer did not take it". The warning with a peer's reason and the
@@ -522,7 +527,9 @@ rl-cli future list
 **Activity** is the wallet's transaction history: every payment in and out, searchable,
 filterable and paged. A row is titled by its label, or by its direction (**Received** or
 **Sent**); the transactions of an input consolidation read **Input consolidation** (see
-[Tools](#tools)).
+[Tools](#tools)). A page of the list that fails to load is asked again the next time you open
+Activity or change the filter; when nothing could be loaded, the list reads "Couldn't load
+activity. Open Activity page again to retry."
 
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
@@ -542,8 +549,8 @@ Each row carries a status word:
   **Unconfirmed** while the wallet does not know the chain's tip yet).
 - **Confirmed** — six confirmations deep, every header PoW-verified.
 - **Unverified** — one peer reported the payment and no second peer has relayed it yet.
-- **Dropped** — an unconfirmed send that no peer has shown for 48 hours; the coins it still held
-  are free again.
+- **Dropped** — an unconfirmed send that no peer has shown for 48 hours (never while the scan is
+  paused or behind); the coins it still held are free again.
 
 A send that lost to another spend of the same coins (a double-spend that reached a block first)
 stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
@@ -738,8 +745,9 @@ A block usually takes about 2 minutes; a very large run may need more than one b
 of its transactions are in. Running again before then is harmless: the new outputs are not
 confirmed yet, so the plan leaves them out, and the summary counts them ("5 inputs are not
 confirmed yet."). A run that was stopped, or that the network partly refused, shows the same
-message when it sent at least one transaction; a plan of one transaction, or a run that sent
-nothing, shows none. The wallet may lock while a run is sending; the run goes on, since its
+message when it sent at least one transaction. The message also shows after a one-round run
+while inputs under the threshold are still unconfirmed; a run that sent nothing shows none. The
+wallet may lock while a run is sending; the run goes on, since its
 transactions were signed at confirm. If the run ends while the wallet is locked, the message
 waits behind the lock screen and shows once you unlock.
 
@@ -812,10 +820,10 @@ at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is 
 way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
 "< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It
 covers Home (the balances and **Recent activity**), Activity, Futures and the received totals in
-Receive's address list; the fiat line under the balance is unchanged. Amounts stay exact
-wherever you act on them or check them: the send review and every other review or confirm
-sheet, fees, a transaction's detail, the amount box, the messages after a send, an input
-consolidation's summary, the CSV export and rl-cli.
+Receive's address list; the fiat line under the balance is unchanged. Amounts stay exact wherever
+you act on them or check them: the send review and every other review or confirm sheet, fees
+(the consolidation summary's too), a transaction's detail, the amount box, the CSV export and
+rl-cli.
 
 ### Network and peers
 
@@ -1036,7 +1044,10 @@ dialog lists backup files (**Raptor Lite backup**, the `.rlbackup` ending). If y
 another name, switch the dialog's file type to **All files**. Then enter a
 **Wallet name** and the **Backup password** (the wallet password the backup was made with) and
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
-2FA was on). It then catches up from where the backup was made. A wrong password
+2FA was on). It then catches up from where the backup was made. An unconfirmed send in the
+backup is not lost: it comes back as Unconfirmed, its coins stay held, and the wallet sends it
+again (see [Send](#send)). If you paid again after that send was dropped, check **Activity**
+after the restore: the restored wallet can send the old payment as well. A wrong password
 and a backup that is damaged at its start look the same to the app, so both say "Wrong password,
 or the backup file is damaged." A file that is not
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
@@ -1237,7 +1248,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine the inputs in a block (one confirmation or more) worth less than SATS into a few large ones (inputs worth less than the fee to move them stay, and one run makes at most 100 transactions), paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
+| `consolidate --below <SATS>` | Input consolidation: combine the inputs in a block (one confirmation or more) worth less than SATS into a few large ones (inputs worth less than the fee to move them stay, and one run makes at most 100 transactions), paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so. Then, and also after a one-round run while inputs under SATS are still unconfirmed, a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |

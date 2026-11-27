@@ -40,9 +40,11 @@ pub struct Row {
     pub instant_locked: bool,
     /// The counterparty title (the user label, or the network name).
     pub title: String,
-    /// The relative-time subtitle ([`format::relative_time`]).
+    /// The row's day and clock ("Today - 3:42 PM"; P6-X37,
+    /// [`format::TimeSettings::row_time`]).
     pub subtitle: String,
-    /// The signed net amount ([`format::net_amount`]).
+    /// The signed net amount at the decimals in force (P6-X37,
+    /// [`format::browse_net`]).
     pub trailing: String,
     /// P6-V28: the txid (display hex) the row opens.
     pub txid: String,

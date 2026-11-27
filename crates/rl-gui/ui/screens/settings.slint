@@ -447,6 +447,7 @@ export component SettingsScreen inherits Rectangle {
                     accessible-label: "RTM decimal places";
                     options: ["0", "1", "2", "3", "4"];
                     label-suffix: " decimal places";
+                    label-suffix-one: " decimal place";
                     selected-index: Settings.rtm-decimals-choice;
                     changed(idx) => {
                         Settings.rtm-decimals-choice = idx;

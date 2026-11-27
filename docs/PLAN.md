@@ -938,8 +938,9 @@ mode back automatically.
   aborted when the send returns, so no idle connections linger). Each observation carries the
   peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
   sender's `inv` is ignored); a reject needs every written sender, on at least two /16s (one vote
-  per /16, P6-X28), and the reason reported is a fee refusal only when every vote was one, else the
-  first non-fee reason (a listener echo after a reject still counts as success). A `0x12`
+  per /16, P6-X28; for IPv6 the range is the first 32 bits), and the reason reported is a fee
+  refusal only when every vote was one, else the first non-fee reason (a listener echo after a
+  reject still counts as success). A `0x12`
   (duplicate) reject never counts: that peer holds this tx or a competing spend, so the send can no
   longer end Rejected (it ends accepted on the echo, or Unconfirmed with that reason at the
   deadline). One /16 never decides alone (P6-X01, closing-review finding 110; Michael 11-25: a
@@ -988,8 +989,10 @@ mode back automatically.
   consolidation. A lock during the broadcast keeps the in-flight send's hold on its coins and
   change index (finding 104); drafts still awaiting confirmation are dropped by the lock as before.
   Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
-  unmined set is reloaded from the ledger at startup — a fresh process starts with an empty
-  registry); drop after 48 h if never seen (user is told).
+  unmined set is reloaded from the ledger at startup and after a restored backup's wallet is
+  attached while the app runs — a fresh process starts with an empty registry); drop after 48 h
+  if never seen (user is told), but never while the wallet's scan marker is below the header tip
+  (a paused, held or failed scan; no marker counts as behind — P6-X45b).
 
 ### 5.10 Reorgs
 

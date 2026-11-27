@@ -3943,6 +3943,12 @@ impl AppVm {
         for ctx in plan {
             self.issue_history(ctx, None);
         }
+        // P6-X48-d2 review C1: an asset whose first page failed while another
+        // asset has rows is asked again here; the list would ask only at its
+        // end, which a short list never reaches.
+        for ctx in self.activity.unloaded_asset_plan() {
+            self.issue_history(ctx, None);
+        }
         self.sync_activity();
     }
 
@@ -4952,6 +4958,9 @@ impl AppVm {
             self.sync_activity();
         }
         self.sync_futures();
+        // Receive rebuilds its address rows only when marked (P6-X37 review
+        // C1): mark them, so the next visit shows the new decimals.
+        self.receive.mark_rows_dirty();
         self.sync_receive();
         self.sync_settings();
     }

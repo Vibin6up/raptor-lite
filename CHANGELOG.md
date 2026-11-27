@@ -48,8 +48,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   back out of the wallet, so you can send again; if it can't be taken out (the network has
   already shown it), the app says the payment may still go through and keeps it, its coins held.
   An unconfirmed send keeps its coins reserved until it confirms, or until it is dropped after
-  48 h without a sign of it on the network; the wallet sends it again until then without
-  repeating its messages.
+  48 h without a sign of it on the network (never while the scan is paused or behind the newest
+  block); the wallet sends it again until then without repeating its messages. This holds after
+  a restart and for an unconfirmed send in a restored backup too: it comes back Unconfirmed,
+  its coins held, and is not lost.
 - The sending window: sending needs a 5-minute window that the code (Two-Factor Authentication
   (2FA) on) or the password opens; with **Ask again before sending** off (Settings → Security)
   there is no window.
@@ -77,9 +79,11 @@ needed — the wallet keeps working if the Electrum servers disappear.
   (**Unconfirmed n/6**, **Confirmed** and the rest) and a legend behind the *i* button; a
   transaction detail with the fee of your own sends, and explorer links (mainnet only, on by
   default) with a one-time notice. Reaching the end of the list loads the next page, also after
-  a fast scroll; later pages keep the chosen filter, and a page that fails to load is asked
-  again the next time you open Activity or change the filter. Rows on Home and in Activity show
-  their local time ("Today - 3:42 PM", "Yesterday - 3:42 PM", "Nov 10 - 3:42 PM").
+  a fast scroll; later pages keep the chosen filter, and a page that fails to load (an asset's
+  page on the Assets filter included) is asked again the next time you open Activity or change
+  the filter. When nothing could be loaded, the list reads "Couldn't load activity. Open
+  Activity page again to retry." Rows on Home and in Activity show their local time
+  ("Today - 3:42 PM", "Yesterday - 3:42 PM", "Nov 10 - 3:42 PM").
 - **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
   Save dialog and restored with **Restore from a backup file** on the welcome screen (also
   `rl-cli backup` and `rl-cli restore-backup`);
@@ -87,9 +91,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   shows; a range from the first transaction starts on the day the file's name shows); and
   **Input consolidation**, which combines many small inputs into a few large ones (also
   `rl-cli consolidate`). One run sends one round of transactions; when the new outputs will
-  still be under the threshold, the review says so before the run, and a run that sent anything
-  ends with a warning to wait for its transactions to confirm (usually 1 block) and run the tool
-  again. While a Tools sheet is open, the keyboard never lands on the page under it.
+  still be under the threshold, the review says so before the run; then, or while inputs under
+  the threshold are still unconfirmed, a run that sent anything ends with a warning to wait for
+  its transactions to confirm (usually 1 block) and run the tool again. While a Tools sheet is
+  open, the keyboard never lands on the page under it.
 - Settings: Network (the peer line, for example "8/8 Peers - 5 Subnets", **Show peers on
   Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
   idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup
