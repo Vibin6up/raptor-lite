@@ -493,12 +493,17 @@ impl SpvSide for LiveSide {
     /// P6-A2k (PLAN §4.6): a scan just completed — prune the store's
     /// headers below the keep floor (the net does the Regtest no-op and
     /// the staged, crash-safe prune). Best-effort: a failure is logged
-    /// and the prune simply runs again after the next completed scan.
+    /// and nothing asks again in this run (the runtime calls this once
+    /// per startup scan and once per pump-path extension, P6-X52b); the
+    /// store keeps the older headers until the next app start, whose
+    /// startup scan prunes (P6-X45b, X52b review C1).
     fn prune_after_scan(&self, min_wallet_tx: Option<u64>) {
         match self.net.prune_headers(min_wallet_tx) {
             Ok(0) => {}
             Ok(n) => eprintln!("live: pruned {n} pre-scan headers (PLAN §4.6)"),
-            Err(e) => eprintln!("live: header prune deferred: {e} (retried after the next scan)"),
+            Err(e) => eprintln!(
+                "live: header prune failed: {e} (not retried in this run; the next start prunes)"
+            ),
         }
     }
 

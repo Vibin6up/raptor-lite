@@ -1640,6 +1640,7 @@ async fn tnn_run(
             appended.lock().unwrap().push(batch.len());
             Ok(())
         },
+        &mut |through| Err(format!("no rewind expected (to {through})")),
     )
     .await;
     (res, appended.lock().unwrap().clone())

@@ -3230,6 +3230,11 @@ impl SpvRuntime {
         }
         self.uncovered_below = Some(base);
         self.pump_uncovered = true;
+        // P6-X45b (X52b review C2): the hold itself owes the header prune
+        // (see `prune_after_pump_scan`). A hold taken and released within
+        // one round (the side's header pass extends the store before its
+        // scan step) is never seen at a round's top or end.
+        self.prune_owed = true;
         self.uncovered_top = self.uncovered_top.max(top);
         let scanned = start.saturating_sub(1);
         self.emit_sync(SyncPhase::Scanning, scanned, top.max(scanned), None);
@@ -4601,11 +4606,6 @@ impl SpvRuntime {
             }
         }
         let prev_tip = self.tip.height;
-        // P6-X52b (X34 review C6): a hold an earlier round's coverage gate
-        // left means the side is extending its header store down. Noted
-        // here too (not only at the round's end) so a round that ended on
-        // an error still counts.
-        self.prune_owed |= self.pump_uncovered;
         // P6-X52a: a round that ended early left this set.
         self.appear_round = false;
         // P6-F012 (finding 012): the round's header pass (the live side's
@@ -5218,9 +5218,15 @@ impl SpvRuntime {
     /// keeps what the ledger's rows need (`min_tx_height`) and its own
     /// verification floors. A prune that came too early would lose
     /// nothing either: the coverage gate holds a scan below the new base
-    /// and the store is extended again. Best-effort, as at startup.
+    /// and the store is extended again.
+    ///
+    /// Best-effort, as at startup, and asked once: `prune_owed` is cleared
+    /// before the side's call, and the side reports no result. A prune
+    /// that fails there is logged and NOT tried again in this run (no
+    /// later round owes one, unless a new hold comes); the store keeps
+    /// the extended headers until the next app start, whose startup scan
+    /// prunes (P6-X45b, X52b review C1).
     fn prune_after_pump_scan(&mut self, wallet: &impl WalletWatch) {
-        self.prune_owed |= self.pump_uncovered;
         if !self.prune_owed
             || self.pump_uncovered
             || self.pending_rewind.is_some()
@@ -14404,6 +14410,7 @@ mod v41a_tests {
             (SyncPhase::SteadyState, 102, 102)
         );
     }
+
     // ---- P6-X52b: X50 review notes; the header prune after a pump-path extension ----
 
     /// P6-X52b (X50 review C2): `watch_gained` answers on the first element
@@ -15172,5 +15179,73 @@ mod v41a_tests {
         assert_eq!(after.len(), before.len() + 1, "now the prune runs");
         assert_eq!(after.last().and_then(|p| p.marker), Some(180));
         assert!(!spv.prune_owed);
+    }
+
+    /// P6-X45b item 10 (X52b review C2). A resume point below the stored
+    /// headers is held at the round's top, and the side's header pass
+    /// extends the store INSIDE that same round, before its scan step: the
+    /// hold is taken and released within one round, and the round's scan
+    /// reaches the tip. That round prunes, once. Before, the prune was
+    /// noted as owed only from a hold seen at a round's top or end, so
+    /// this extension was never pruned in this run.
+    #[test]
+    fn x45b_hold_taken_and_released_in_one_round_prunes_once() {
+        let fx = Fixture::new("x45b-prune-one-round");
+        let pay = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let pump_side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let side = Arc::new(PruneSide::new(pump_side.clone()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+        let at_start = side.prunes().len();
+
+        // The chain grows to 160 in a round without a scan step (this
+        // fake has no header store to ask, so a start past the known tip
+        // is let through: the tip must be known first).
+        pump_side
+            .txs
+            .lock()
+            .expect("txs lock")
+            .insert(120, vec![pay]);
+        pump_side.tip.store(160, Ordering::SeqCst);
+        pump_side
+            .tail
+            .lock()
+            .expect("tail lock")
+            .push(x52a_tip(160));
+        pump_side.no_scan.store(true, Ordering::SeqCst);
+        spv.pump(&watch).expect("the tip round completes");
+        pump_side.no_scan.store(false, Ordering::SeqCst);
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert!(!spv.pump_uncovered && !spv.prune_owed, "no hold so far");
+        assert_eq!(side.prunes().len(), at_start);
+
+        // The store's base sits above the resume point (101) when the
+        // next round starts, and the side extends the store down in its
+        // own round.
+        pump_side.store_base.store(110, Ordering::SeqCst);
+        pump_side.extend_in_round.store(true, Ordering::SeqCst);
+        spv.pump(&watch).expect("the extension round completes");
+        assert_eq!(
+            spv.uncovered_below, None,
+            "the hold did not outlive the round"
+        );
+        assert!(!spv.pump_uncovered);
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 1);
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(
+            side.prunes()[at_start..],
+            [PruneCall {
+                marker: Some(160),
+                booked: 1,
+                min_wallet_tx: None,
+            }],
+            "the round that extended the store and finished the scan prunes"
+        );
+        assert!(!spv.prune_owed);
+
+        spv.pump(&watch).expect("a quiet round");
+        assert_eq!(side.prunes().len(), at_start + 1, "not repeated");
     }
 }
