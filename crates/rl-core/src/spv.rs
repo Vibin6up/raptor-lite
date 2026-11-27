@@ -59,9 +59,12 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// OLD backup brought back. A restore writes `ask <T>` when the backup
 /// holds own sends made at or before `T` (the restore's time minus
 /// [`OWN_DROP_SECS`]); the steady rebroadcast does not send such a send
-/// (one whose record is that old) until the user answers. "Send again"
+/// (one whose record is that old) until the user answers, and while `ask`
+/// waits the 48 h drop keeps it too (X80 review C1: its coins stay
+/// reserved, so the question is still there to answer). "Send again"
 /// clears the setting; "Don't send" writes `keep <T>`, so the hold
-/// outlives a restart. Absent or empty: no hold.
+/// outlives a restart and the drop settles the sends. Absent or empty: no
+/// hold.
 pub(crate) const OLD_SENDS_HOLD_KEY: &str = "old_sends_hold";
 
 /// P6-X80: what [`OLD_SENDS_HOLD_KEY`] says.
@@ -5478,12 +5481,26 @@ impl SpvRuntime {
     /// dropped a reloaded send older than 48 h that peers still relay, and
     /// its coins were offered to a second payment. A startup looks
     /// (Scan, then Mempool) before its first tick.
+    ///
+    /// P6-X80 (X80 review C1): nor a send an old backup's hold still asks
+    /// about (`unanswered_hold`). Such a send is unseen for 48 h by
+    /// definition and nothing re-sends it while the question waits, so the
+    /// first tick after the attach dropped it, seconds after the restore:
+    /// the question was gone before the user could unlock, and an open
+    /// card's "Send again" sent nothing. It stays pending, its coins
+    /// reserved, until the answer: "Don't send" lets the next tick drop it,
+    /// "Send again" gives it a fresh 48 h clock.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
         if !due.is_empty() && (self.mempool_look_owed || self.scan_behind_tip()) {
             return Ok(Vec::new());
         }
+        let held_at = if due.is_empty() {
+            None
+        } else {
+            self.unanswered_hold()
+        };
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
@@ -5493,6 +5510,9 @@ impl SpvRuntime {
                 continue;
             }
             if self.hidden_protected(id) {
+                continue;
+            }
+            if held_at.is_some_and(|at| self.own.first_seen(*id).is_none_or(|t| t <= at)) {
                 continue;
             }
             if let Err(e) = self.apply_ledger(&LedgerEvent::Dropped { txid: *id }) {
@@ -5505,6 +5525,25 @@ impl SpvRuntime {
         match first_err {
             Some(e) => Err(e),
             None => Ok(dropped),
+        }
+    }
+
+    /// P6-X80 (X80 review C1): `Some(T)` while the wallet file carries an
+    /// old backup's hold the user has not answered (`ask T`): [`Self::tick`]
+    /// keeps the sends recorded at or before `T`. A failed read is
+    /// `Some(u64::MAX)`, which keeps every due send this tick (the drop
+    /// frees coins, so it fails closed; the next tick reads again). No
+    /// wallet file, no hold, an answered one (`keep T`) or an unparseable
+    /// value (no question can be asked about it; the rebroadcast still
+    /// holds everything) is `None`. Read only when a drop is due.
+    fn unanswered_hold(&self) -> Option<u64> {
+        let path = self.wallet_db.as_deref()?;
+        match self.with_settings(path, |c| settings_get_on(c, OLD_SENDS_HOLD_KEY)) {
+            Ok(v) => match parse_sends_hold(v.as_deref()) {
+                SendsHold::Before { at, asking: true } => Some(at),
+                SendsHold::None | SendsHold::Before { .. } | SendsHold::All => None,
+            },
+            Err(_) => Some(u64::MAX),
         }
     }
 

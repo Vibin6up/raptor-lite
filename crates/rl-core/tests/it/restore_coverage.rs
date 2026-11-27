@@ -3381,9 +3381,12 @@ fn x80_attach_and_rebroadcast(peers: &TakesAll, send: Txid) -> Vec<Txid> {
 /// restored copy re-sent it at its first steady round, and if its coins
 /// were still unspent it could confirm and pay twice. The restore now asks
 /// (`held_sends`: how many, and since when) and the rebroadcast holds the
-/// send until the answer. "Send again" needs the unlocked wallet; it
-/// re-sends at once, and the send gets a fresh 48 h clock (the next tick
-/// keeps it).
+/// send until the answer. The 48 h drop waits for the answer too (X80
+/// review C1): the send is due for it the moment it is reloaded, so the
+/// first tick after the attach rounds dropped it, seconds after the
+/// restore, and "Send again" then sent nothing. "Send again" needs the
+/// unlocked wallet; it re-sends at once, and the send gets a fresh 48 h
+/// clock (the next tick keeps it).
 #[test]
 fn an_old_backups_unconfirmed_send_is_not_sent_again_until_the_user_says_so() {
     let (dir, core, rt, peers, send) = x80_restored("x80-ask", X80_AGE);
@@ -3402,6 +3405,13 @@ fn an_old_backups_unconfirmed_send_is_not_sent_again_until_the_user_says_so() {
 
     let sent = x80_attach_and_rebroadcast(&peers, send);
     assert!(sent.is_empty(), "the held send is not sent again: {sent:?}");
+    // The driver's order: the round's tick. The scan is at the tip and the
+    // mempool was looked at; the send is unseen for 48 h.
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(
+        dropped.is_empty(),
+        "an unanswered held send is not dropped: {dropped:?}"
+    );
     assert_eq!(
         x45b_own_sends_and_held(&dir, "bk-1"),
         (vec!["Pending".to_string()], 1),
@@ -3451,13 +3461,28 @@ fn an_old_backups_unconfirmed_send_is_not_sent_again_until_the_user_says_so() {
 }
 
 /// Scenario 26 (P6-X80 item 1, the default): **"Don't send" keeps an old
-/// backup's send from going out, and the 48 h rule then drops it.** The
-/// answer works on the locked wallet and is kept in the wallet file (a
-/// restart does not ask again or re-send). The send stays unconfirmed until
-/// the drop, which frees its coin as for any send unseen for 48 h.
+/// backup's send from going out, and the 48 h rule then drops it.** Until
+/// the answer, the tick keeps the send and its coin (X80 review C1: the
+/// question must still be there when the user unlocks). The answer works
+/// on the locked wallet and is kept in the wallet file (a restart does not
+/// ask again or re-send). The send stays unconfirmed until the next tick's
+/// drop, which frees its coin as for any send unseen for 48 h.
 #[test]
 fn dont_send_keeps_an_old_backups_send_from_going_out() {
     let (dir, core, rt, peers, send) = x80_restored("x80-keep", X80_AGE);
+
+    let sent = x80_attach_and_rebroadcast(&peers, send);
+    assert!(sent.is_empty(), "the held send is not sent: {sent:?}");
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(
+        dropped.is_empty(),
+        "nothing is dropped before the answer: {dropped:?}"
+    );
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the question waits: the send stays pending, its coin held"
+    );
 
     rt.block_on(core.answer_held_sends(false))
         .expect("Don't send is taken on the locked wallet");
@@ -3472,9 +3497,7 @@ fn dont_send_keeps_an_old_backups_send_from_going_out() {
         "the answer is in the wallet file: {kept:?}"
     );
 
-    let sent = x80_attach_and_rebroadcast(&peers, send);
-    assert!(sent.is_empty(), "the old send is not sent again: {sent:?}");
-    // Ten minutes on: still nothing.
+    // Answered, ten minutes on: still nothing is sent.
     let later = std::time::Instant::now() + std::time::Duration::from_secs(11 * 60);
     rl_core::spv::spv_rebroadcast_if_due(later).expect("the rebroadcast runs");
     assert!(peers.sent.lock().unwrap().is_empty(), "never sent again");

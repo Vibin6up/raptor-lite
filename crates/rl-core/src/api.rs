@@ -2430,9 +2430,10 @@ impl Core {
     /// unconfirmed. They may have been dropped already on the copy the
     /// backup came from, and the user may have paid again since; until
     /// [`Self::answer_held_sends`] says "send again", the wallet does not
-    /// re-send them (the default). The 48 h rule still applies to them: one
-    /// no peer relays is dropped once the scan has caught up, and then the
-    /// question is gone. Younger sends in a backup are re-sent as before.
+    /// re-send them (the default), and the 48 h rule waits for the answer
+    /// too: they stay pending and their coins reserved, so the question is
+    /// still there when the user unlocks. Younger sends in a backup are
+    /// re-sent as before.
     /// `None` with nothing to ask; `NoWallet` without a wallet. Works while
     /// locked (no secret is read).
     pub async fn held_sends(&self) -> Result<Option<HeldSends>, CoreError> {
@@ -2443,7 +2444,8 @@ impl Core {
     /// are re-sent from the next steady round, each with a fresh 48 h clock
     /// (as a send made now); this needs an unlocked wallet (`WalletLocked`
     /// otherwise). `false`: they are never re-sent by this wallet, also after
-    /// a restart; the 48 h rule settles them. The question is gone either
+    /// a restart; the 48 h rule settles them (the next sweep drops one no
+    /// peer relays and frees its coins). The question is gone either
     /// way. With nothing asked this is `Ok(())` and changes nothing.
     pub async fn answer_held_sends(&self, send_again: bool) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| rt.answer_held_sends(send_again))
