@@ -80,11 +80,15 @@
 #      ~/.config/raptor-lite-tests/backups/rl-test-<stamp>.sqlite (chmod 600);
 #   8. prints one JSON line:
 #        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_mode":"fresh"|"resume"|"done","future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
-#      pending_s/confirmed_s = seconds since run start when the received tx
-#      first showed that status in the CLI history; final_s is null when
-#      Final wasn't seen; send_final_s/send_final_height carry the SEND tx's
-#      Final status and its event in the nightly profile (P6-W5b: set once
-#      the CLI shows `final` for the send; null in the normal profile);
+#      pending_s = seconds since run start when the received tx first showed
+#      `unconfirmed 0/6` in the CLI history, confirmed_s = when it was first
+#      seen in a block (`unconfirmed n/6` or `confirmed`), final_s = when the
+#      CLI first printed `confirmed` (rl-cli's Final word: six blocks deep, a
+#      ChainLock, or an InstantSend lock once in a block), null when unseen;
+#      send_final_s/send_final_height carry the SEND tx's depth-Final in the
+#      nightly profile (P6-W5b: set once the CLI shows `confirmed` for the
+#      send AND the node reports >= FINAL_CONFS confirmations; null in the
+#      normal profile);
 #      recv_success_s/send_success_s = seconds since run start when each tx
 #      succeeded (CLI success level + node >= 2 confs);
 #      future_* cover step 5 (the topup sats moved, the spork-22 special fee
@@ -127,9 +131,10 @@
 # wallet-wide faucet floor (P3-G-F3: label addresses hold nothing but the
 # wallet holds 50 RTM -> passes; wallet 5 RTM -> aborts), --dry-run before
 # any wallet RPC, a full receive+send happy path (success at 2
-# confirmations: the CLI at confirmed/instant/final plus the node's
-# gettransaction at >= 2; a CLI final is recorded, never waited for), the
-# CLI capped at confirmed so Final is never seen (PASS with final_s null),
+# confirmations: the CLI showing the tx in a block (`unconfirmed n/6` or
+# `confirmed`) plus the node's gettransaction at >= 2; a CLI `confirmed` is
+# recorded, never waited for), the CLI capped at `unconfirmed 5/6` so Final
+# is never seen (PASS with final_s null),
 # the node reporting 1 confirmation for the first polls then 2 (success
 # only after it reads 2), and a reuse-path run from a pre-seeded env file
 # (the password must reach the CLI as RL_VAULT_PASSWORD). P4-S1 adds: the
@@ -161,7 +166,7 @@
 # P6-W5b adds: the --nightly profile (scenario T: the send reaches 2
 # confirmations, then the run waits for its Final once and the JSON asserts
 # the Final status and its event via send_final_s/send_final_height;
-# scenario U: the CLI is capped at confirmed so the Final never comes —
+# scenario U: the CLI is capped at unconfirmed 5/6 so the Final never comes —
 # the run fails at the wait's cap, before the future step) and the
 # --dry-run's nightly step (scenario C). The normal profile is unchanged
 # (scenario D now pins send_final_s null).
@@ -519,9 +524,12 @@ selftest_w2() {
 
 # Scenario T (P6-W5b, Fable P5 028 item 4): the nightly profile — the send
 # reaches 2 confirmations, then the run waits for its Final once. The stub
-# CLI promotes a tx to final on its third history read, so the wait
-# resolves quickly; the JSON must carry the Final's event. Own function
-# for the same reason as Q.
+# CLI promotes a tx to `confirmed` on its third history read and the stub
+# node adds a confirmation on every call, so the wait resolves quickly once
+# the node reads FINAL_CONFS (depth-Final, Fable P6-X57 C1); the JSON must
+# carry the Final's event. A second run with the send InstantSend-locked
+# (the CLI prints `confirmed` at one block) must still wait for the node's
+# depth. Own function for the same reason as Q.
 selftest_t() {
     printf 'mainnet-spend: selftest — scenario T (P6-W5b: the nightly profile — after the send reaches 2 confirmations the run waits for its Final once; the JSON asserts the Final status and its event)\n'
     start_node "$WORK/node-T.pid" 18815 25 0 "$WORK/T-state" "$WORK/T-rpc.log"
@@ -556,7 +564,27 @@ selftest_t() {
         TRC=1
     fi
     check "T: the JSON asserts the Final status and its event (send_final_s/send_final_height)" "$TRC"
+    TN=$(sed -n 's/.*instant_locked false, node: \([0-9]*\) confirmations) — the nightly Final assert is met.*/\1/p' "$WORK/T.out" | head -n1)
+    if [ -n "$TN" ] && [ "$TN" -ge 6 ]; then TRC=0; else TRC=1; fi
+    check "T: the Final was met only at node depth >= 6 with instant_locked false logged (node: ${TN:-none})" "$TRC"
     stop_node "$WORK/node-T.pid"
+    # T2 (Fable P6-X57 C1): the send InstantSend-locked — the CLI prints
+    # `confirmed` at one block, but the nightly Final still needs the depth.
+    start_node "$WORK/node-T2.pid" 18817 25 0 "$WORK/T2-state" "$WORK/T2-rpc.log"
+    wait_port 18817 || fail_top "stub node (port 18817) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/T2-state" \
+        RL_RPC_URL="http://127.0.0.1:18817" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/T2-data" \
+        RL_SPEND_ENV_FILE="$WORK/T2-env" STUB_CLI_LOG="$WORK/T2-cli.log" \
+        STUB_CLI_SEND_INSTANT=1 \
+        sh "$SUITE_ABS" --nightly > "$WORK/T2.out" 2> "$WORK/T2.err"
+    RC=$?
+    if [ "$RC" -eq 0 ]; then TRC=0; else TRC=1; fi
+    check "T2: the nightly run with an InstantSend-locked send exits 0 (rc=$RC)" "$TRC"
+    TN=$(sed -n 's/.*instant_locked true, node: \([0-9]*\) confirmations) — the nightly Final assert is met.*/\1/p' "$WORK/T2.out" | head -n1)
+    if [ -n "$TN" ] && [ "$TN" -ge 6 ]; then TRC=0; else TRC=1; fi
+    check "T2: an IS-locked confirmed send met the Final only at node depth >= 6 (node: ${TN:-none})" "$TRC"
+    stop_node "$WORK/node-T2.pid"
 }
 
 # Scenario U (P6-W5b): the nightly profile's timeout — the CLI is capped at
@@ -1117,8 +1145,9 @@ def main():
                             continue
                         if rec.get("asset_id", "").lower() != want.lower():
                             continue
-                        rows.append({"txid": rec["txid"], "height": None,
+                        rows.append({"txid": rec["txid"], "height": 104,
                                      "timestamp": 0, "status": "confirmed",
+                                     "instant_locked": False,
                                      "net_sats": net, "label": None})
             emit({"ok": True, "transactions": rows})
             return
@@ -1152,6 +1181,7 @@ def main():
         rows.append({"txid": RECV_TXID,
                      "height": height_for(recv_status, 100),
                      "timestamp": 0, "status": recv_status,
+                     "instant_locked": False,
                      "net_sats": 100000000, "label": None})
         if st["sent"]:
             m = st["send_history_calls"]
@@ -1159,6 +1189,7 @@ def main():
             rows.append({"txid": SEND_TXID,
                          "height": height_for(send_status, 101),
                          "timestamp": 0, "status": send_status,
+                         "instant_locked": os.environ.get("STUB_CLI_SEND_INSTANT") == "1",
                          "net_sats": -(50000000 + MINER_FEE_SATS), "label": None})
         if topup_seen:
             t = st.get("topup_history_calls", 1)
@@ -1166,6 +1197,7 @@ def main():
             rows.append({"txid": TOPUP_TXID,
                          "height": height_for(topup_status, 102),
                          "timestamp": 0, "status": topup_status,
+                         "instant_locked": False,
                          "net_sats": 10200000000, "label": None})
         if st.get("fut_sent"):
             f = st.get("fut_history_calls", 1)
@@ -1173,6 +1205,7 @@ def main():
             rows.append({"txid": FUTSPEND_TXID,
                          "height": height_for(fut_status, 103),
                          "timestamp": 0, "status": fut_status,
+                         "instant_locked": False,
                          "net_sats": -(200000000 + MINER_FEE_SATS), "label": None})
         # S2 run 5 (scenarios R/S): an earlier run's lock, long confirmed
         # (the suite reads its height; the lock pays the wallet itself, so
@@ -1180,7 +1213,7 @@ def main():
         done_lock = os.environ.get("STUB_CLI_DONE_LOCK", "")
         if done_lock:
             rows.append({"txid": done_lock, "height": 98, "timestamp": 0,
-                         "status": "confirmed",
+                         "status": "confirmed", "instant_locked": False,
                          "net_sats": -(FUTURE_SPECIAL_FEE_SATS + MINER_FEE_SATS),
                          "label": None})
         # no asset txs here: the base view skips them (see --asset above)
@@ -2045,13 +2078,13 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
     printf '%s: dry-run — no wallet RPC, no sends, nothing created\n' "$SUITE"
     printf '%s:   would: ensure test wallet %s at %s (env %s)\n' "$SUITE" "$WALLET_NAME" "$DATA_DIR" "$ENV_FILE"
-    printf '%s:   would: receive %s sats from the node faucet, until the CLI shows confirmed/instant/final and the node reports >= %s confirmations\n' \
+    printf '%s:   would: receive %s sats from the node faucet, until the CLI shows it in a block (unconfirmed n/6 or confirmed) and the node reports >= %s confirmations\n' \
         "$SUITE" "$RECV_SATS" "$SUCCESS_CONFS"
     printf '%s:   would: send %s sats to a fresh node address, same success rule (plus the %s-sat receipt check)\n' \
         "$SUITE" "$SEND_SATS" "$SEND_SATS"
     if [ "$NIGHTLY" -eq 1 ]; then
-        printf '%s:   would: (nightly) after the send reaches %s confirmations, keep polling until the CLI shows final for it (cap %s s; a cap hit fails the run) — the Final status and its height are asserted in the JSON line\n' \
-            "$SUITE" "$SUCCESS_CONFS" "$FINAL_WAIT_S"
+        printf '%s:   would: (nightly) after the send reaches %s confirmations, keep polling until the CLI shows confirmed for it and the node reports >= %s confirmations (cap %s s; a cap hit fails the run) — the Final status and its height are asserted in the JSON line\n' \
+            "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS" "$FINAL_WAIT_S"
     fi
     printf '%s:   planned move %s sats (budget %s sats per run, %s-second run budget)\n' \
         "$SUITE" "$((RECV_SATS + SEND_SATS))" "$MAX_MOVED_SATS" "$RUN_DEADLINE_S"
@@ -2269,8 +2302,8 @@ sync_once() {
 
 # Wait until $1 succeeds (P3-G-F5; Michael 11-02: 2 confirmations is a
 # success for testing purposes and time management): the CLI history shows
-# the tx as confirmed/instant/final AND the node's gettransaction reports
-# >= SUCCESS_CONFS confirmations. Both txs are in the node wallet (the
+# the tx in a block (`unconfirmed n/6` or `confirmed`) AND the node's
+# gettransaction reports >= SUCCESS_CONFS confirmations. Both txs are in the node wallet (the
 # receive is the node's own send; the send pays a node address), so the node
 # is asked only once the CLI first shows one of those statuses. $2 (optional)
 # = the SIGNED sats the node's gettransaction must show for $1: Core signs
@@ -2278,8 +2311,8 @@ sync_once() {
 # a node address (the send's receipt check: +$SEND_SATS, the future spend:
 # +$FUTSPEND_AMOUNT) and negative when the node wallet is the sender (the
 # topup: -$TOPUP_SATS — S2's real run saw Core report -10200000000 there);
-# a different amount is a hard error. If the CLI shows final,
-# its time is recorded — never waited for. $3 (optional) = an asset id: the
+# a different amount is a hard error. If the CLI shows `confirmed` (its
+# Final word), its time is recorded — never waited for. $3 (optional) = an asset id: the
 # CLI history is then read with --asset, because rl-core's history (queries.rs)
 # shows a tx that touches an asset only under that asset's filter, never in
 # the base view (S2 run 6 waited 90 minutes for an asset receipt there).
@@ -2386,7 +2419,9 @@ wait_success() {
 # ChainLocks dead, depth-Final (FINAL_CONFS PoW-verified confirmations) is
 # the only Final mainnet has, and only regtest covers it — so the nightly
 # profile waits once for $1 (the SEND tx, already succeeded at 2
-# confirmations) to show `final` in the CLI history. Poll = sync + history,
+# confirmations) to show `confirmed` in the CLI history AND reach
+# FINAL_CONFS on the node (Fable P6-X57 C1: an InstantSend-locked tx reads
+# `confirmed` at one block, which is not depth-Final). Poll = sync + history,
 # like every other wait. Cap FINAL_WAIT_S from the wait's start: a cap hit
 # fails the run (the assert), and conflicted/dropped are hard errors. On
 # success records SEND_FINAL_S (seconds since run start — the Final's
@@ -2422,13 +2457,19 @@ wait_final() {
             # deep, a ChainLock, or an InstantSend lock once in a block —
             # instant_locked is logged so the report can tell them apart.
             confirmed)
-                SEND_FINAL_S=$NOW
-                SEND_FINAL_HEIGHT=$HEIGHT
                 WF_IS=$(printf '%s' "$(cat "$WORK/history.json")" \
-                    | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .instant_locked] | first // null')
-                printf '%s: %s reached final in the CLI history at %s s (height %s, CLI: confirmed, instant_locked %s) — the nightly Final assert is met\n' \
-                    "$SUITE" "$WF_TX" "$NOW" "$HEIGHT" "$WF_IS"
-                return 0
+                    | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .instant_locked] | first')
+                RESP=$(rpc_call gettransaction "$(jq -n -c --arg t "$WF_TX" '[$t]')")
+                WF_CONF=$(printf '%s' "$RESP" | jq -r '.result.confirmations // empty')
+                if [ -n "$WF_CONF" ] && [ "$WF_CONF" -ge "$FINAL_CONFS" ]; then
+                    SEND_FINAL_S=$NOW
+                    SEND_FINAL_HEIGHT=$HEIGHT
+                    printf '%s: %s reached final in the CLI history at %s s (height %s, CLI: confirmed, instant_locked %s, node: %s confirmations) — the nightly Final assert is met\n' \
+                        "$SUITE" "$WF_TX" "$NOW" "$HEIGHT" "$WF_IS" "$WF_CONF"
+                    return 0
+                fi
+                printf '%s: waiting: %s shows confirmed in the CLI (instant_locked %s) but the node reports %s confirmation(s), < %s (depth-Final) (elapsed %s s, cap %s s)\n' \
+                    "$SUITE" "$WF_TX" "$WF_IS" "${WF_CONF:-no}" "$FINAL_CONFS" "$NOW" "$FINAL_WAIT_S"
                 ;;
             absent | unverified | unconfirmed | "unconfirmed "[0-5]/6)
                 printf '%s: waiting: %s is %s — Final not reached yet (elapsed %s s, cap %s s)\n' \
@@ -3156,8 +3197,8 @@ send_test
 # P6-W5b (Fable P5 028 item 4): the nightly profile waits once for the
 # send's Final. The normal profile stops at 2 confirmations above (Michael
 # 11-02); with mainnet ChainLocks dead, depth-Final is the only Final
-# mainnet has, so the nightly run keeps polling until the CLI shows `final`
-# (cap FINAL_WAIT_S). No new coins move: the send already succeeded at 2
+# mainnet has, so the nightly run keeps polling until the CLI shows
+# `confirmed` and the node reports FINAL_CONFS (cap FINAL_WAIT_S). No new coins move: the send already succeeded at 2
 # confirmations.
 if [ "$NIGHTLY" -eq 1 ]; then
     printf '%s: nightly: the send reached %s confirmations — waiting for its Final (cap %s s)\n' \
