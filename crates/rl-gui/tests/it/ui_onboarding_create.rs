@@ -517,6 +517,74 @@ fn words_grid_shows_all_24_at_the_minimum_window() {
     slint::platform::update_timers_and_animations();
     assert_24_words_fit(360.0, &app);
 }
+
+/// P6-X59 (rc.1 polish item 2, `onboarding-create/restore/import-*-480x360`):
+/// the Vault password box's placeholder ends before its "Show" toggle at the
+/// 480x360 minimum — rc.1 drew "Choose a strong password" under "Show". The
+/// fix is in the shared KitField, so the three screens that open on the box
+/// are checked. Red before: the placeholder had no width, and its right edge
+/// passed the toggle's left edge.
+fn assert_vault_placeholder_clears_show(screen: Screen) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        screen,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    for _ in 0..6 {
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(app.get_route_mirror(), screen.discriminant());
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    let show = ElementHandle::find_by_accessible_label(app.as_ref(), "Show password")
+        .next()
+        .expect("the Vault password box's Show toggle");
+    let (sx, sy, _, sh) = rect(&show);
+    // The placeholder on the toggle's row, left of it: the Vault password's.
+    let beside: Vec<_> = ElementHandle::find_by_element_id(app.as_ref(), "KitField::placeholder-t")
+        .map(|p| rect(&p))
+        .filter(|&(x, y, _, h)| x < sx && y < sy + sh && y + h > sy)
+        .collect();
+    assert_eq!(
+        beside.len(),
+        1,
+        "{screen:?}: one placeholder beside Show ({beside:?})"
+    );
+    let (x, _, w, _) = beside[0];
+    assert!(
+        x + w <= sx + 0.5,
+        "{screen:?}: the placeholder ends at {:.1}, past Show's left edge {sx:.1}",
+        x + w
+    );
+}
+
+#[test]
+fn vault_placeholder_clears_show_at_the_minimum_window_on_create() {
+    assert_vault_placeholder_clears_show(Screen::OnboardingCreate);
+}
+
+#[test]
+fn vault_placeholder_clears_show_at_the_minimum_window_on_restore() {
+    assert_vault_placeholder_clears_show(Screen::OnboardingRestore);
+}
+
+#[test]
+fn vault_placeholder_clears_show_at_the_minimum_window_on_import() {
+    assert_vault_placeholder_clears_show(Screen::OnboardingImport);
+}
 /// P6-UI2f: "Show the words again" is a SECONDARY action — surface fill (not
 /// the accent) and a text (not on-accent) label — so it reads as "no" next to
 /// the Verify primary. The screen pushes the button's rendered colours into

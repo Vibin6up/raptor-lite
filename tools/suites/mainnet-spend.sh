@@ -119,9 +119,11 @@
 # covers it — so under --nightly, once the send has reached 2 confirmations
 # the run keeps polling (sync + history) until the CLI shows its Final word,
 # `confirmed` (P6-BADGE-2: six blocks deep, a ChainLock, or an InstantSend
-# lock once in a block; the result logs `instant_locked`), for the
+# lock once in a block; the met line and the waiting lines log
+# `instant_locked`) AND the node reports FINAL_CONFS confirmations, for the
 # send tx (cap FINAL_WAIT_S = 30 minutes from the wait's start; a cap hit
-# fails the run) and records the Final status and its event in the JSON line
+# fails the run, naming the last status and the node's last depth) and
+# records the Final status and its event in the JSON line
 # (send_final_s / send_final_height — null in the normal profile). No new
 # coins move: the send already succeeded at 2 confirmations.
 #
@@ -256,8 +258,9 @@ SYNC_CATCHUP_S=600             # the one long catch-up sync per run (P5-G-PF2, 1
 SYNC_FUTURE_STEP_S=600         # the future wait's per-`sync` cap: the hidden-tx catch-up that books a
                                # future runs only after steady state (rl-cli steady_round), and on
                                # mainnet a 20 s one-shot sync can end before it (S2 run 3, 11-05)
-FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the suite no longer
-                               # waits for it
+FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the normal profile
+                               # records it if seen and never waits for it; --nightly waits once for the
+                               # send to reach it on the node (depth-Final, cap FINAL_WAIT_S)
 SUCCESS_CONFS=2                # success at 2 confirmations (Michael 11-02: for testing purposes and time
                                # management)
 FINAL_WAIT_S="${RL_SPEND_FINAL_WAIT_S:-1800}"   # the nightly Final wait's cap: 30 minutes (P6-W5b, Fable P5
@@ -567,6 +570,11 @@ selftest_t() {
     TN=$(sed -n 's/.*instant_locked false, node: \([0-9]*\) confirmations) — the nightly Final assert is met.*/\1/p' "$WORK/T.out" | head -n1)
     if [ -n "$TN" ] && [ "$TN" -ge 6 ]; then TRC=0; else TRC=1; fi
     check "T: the Final was met only at node depth >= 6 with instant_locked false logged (node: ${TN:-none})" "$TRC"
+    # P6-X67 (P6-X57 review C2): the run banner tells a nightly run that
+    # the send's Final IS waited for — never "never waited for".
+    if grep -q "success at 2 confirmations; --nightly: then the send's Final is waited for (the CLI shows confirmed and the node reports >= 6 confirmations, cap 1800 s)" "$WORK/T.out" \
+        && ! grep -q 'never waited for' "$WORK/T.out"; then TRC=0; else TRC=1; fi
+    check "T: the nightly banner says the send's Final is waited for (depth 6, cap 1800 s), not \"never waited for\"" "$TRC"
     stop_node "$WORK/node-T.pid"
     # T2 (Fable P6-X57 C1): the send InstantSend-locked — the CLI prints
     # `confirmed` at one block, but the nightly Final still needs the depth.
@@ -584,6 +592,18 @@ selftest_t() {
     TN=$(sed -n 's/.*instant_locked true, node: \([0-9]*\) confirmations) — the nightly Final assert is met.*/\1/p' "$WORK/T2.out" | head -n1)
     if [ -n "$TN" ] && [ "$TN" -ge 6 ]; then TRC=0; else TRC=1; fi
     check "T2: an IS-locked confirmed send met the Final only at node depth >= 6 (node: ${TN:-none})" "$TRC"
+    # P6-X67 (P6-X57 review C1): T2 models the IS shape — the CLI reads
+    # the send `confirmed` from its first block, so the node was first
+    # asked while the CLI already showed confirmed (T's send reads
+    # `unconfirmed 2/6` there) ...
+    T2_SEND=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2  # the stub's SEND_TXID
+    if grep -q "$T2_SEND: the CLI shows confirmed — asking the node for confirmations" "$WORK/T2.out"; then TRC=0; else TRC=1; fi
+    check "T2: the CLI showed the IS-locked send confirmed from its first block (before the node had any depth)" "$TRC"
+    # ... and the nightly wait saw `confirmed` (instant_locked true) while
+    # the node read < 6, and kept waiting instead of passing.
+    TW=$(sed -n 's/.*shows confirmed in the CLI (instant_locked true) but the node reports \([0-9]*\) confirmation(s), < 6 (depth-Final).*/\1/p' "$WORK/T2.out" | head -n1)
+    if [ -n "$TW" ] && [ "$TW" -lt 6 ]; then TRC=0; else TRC=1; fi
+    check "T2: the nightly wait saw confirmed (instant_locked true) at node depth < 6 and kept waiting (first: ${TW:-none})" "$TRC"
     stop_node "$WORK/node-T2.pid"
 }
 
@@ -612,7 +632,95 @@ selftest_u() {
     check "U: exactly one sendtoaddress (the 1 RTM receive; nothing moved after the abort)" "$URC"
     if grep -q '^future send$' "$WORK/U-cli.log"; then URC=1; else URC=0; fi
     check "U: no future send (the abort is before the future step)" "$URC"
+    # P6-X67: the CLI never showed confirmed in this wait, so the node's
+    # depth was never read — the cap message says so.
+    if grep -q 'did not reach final within 3 s (last status: unconfirmed 5/6, last node depth: not read' "$WORK/U.err"; then URC=0; else URC=1; fi
+    check "U: the cap message names the last status and that the node depth was not read" "$URC"
     stop_node "$WORK/node-U.pid"
+}
+
+# Scenario V (P6-X67, P6-X57 review C3 + its missing test): the nightly
+# `confirmed` arm fails closed when the node stops giving the send's depth
+# after its success — an RPC error (-5) or a reply without `confirmations`
+# — and when the depth stalls below FINAL_CONFS: each run ends at the cap
+# (3 s), never in a pass, before the future step, and the cap message names
+# the node's last depth. The stub node switches mode once it has reported
+# the send's 2 confirmations (STUB_NODE_SEND_AFTER_SUCCESS).
+selftest_v_one() {
+    # $1 = tag, $2 = port, $3 = stub node mode, $4 = the cap message's depth text
+    VT=$1
+    STUB_NODE_SEND_AFTER_SUCCESS=$3 start_node "$WORK/node-V$VT.pid" "$2" 25 0 "$WORK/V$VT-state" "$WORK/V$VT-rpc.log"
+    wait_port "$2" || fail_top "stub node (port $2) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/V$VT-state" \
+        RL_RPC_URL="http://127.0.0.1:$2" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/V$VT-data" \
+        RL_SPEND_ENV_FILE="$WORK/V$VT-env" STUB_CLI_LOG="$WORK/V$VT-cli.log" \
+        RL_SPEND_FINAL_WAIT_S=3 \
+        sh "$SUITE_ABS" --nightly > "$WORK/V$VT.out" 2> "$WORK/V$VT.err"
+    RC=$?
+    if [ "$RC" -ne 0 ]; then VRC=0; else VRC=1; fi
+    check "V$VT ($3): the nightly run exits non-zero (rc=$RC)" "$VRC"
+    if grep -q 'nightly: the send reached 2 confirmations' "$WORK/V$VT.out"; then VRC=0; else VRC=1; fi
+    check "V$VT ($3): the send succeeded at 2 confirmations first (the node answered until then)" "$VRC"
+    if grep -qF "did not reach final within 3 s (last status: confirmed, last node depth: $4" "$WORK/V$VT.err"; then VRC=0; else VRC=1; fi
+    check "V$VT ($3): the run failed at the cap with the CLI at confirmed and the node's last depth named ($4)" "$VRC"
+    if grep -q 'the nightly Final assert is met' "$WORK/V$VT.out" || grep -q '^{\"recv_txid\":' "$WORK/V$VT.out"; then VRC=1; else VRC=0; fi
+    check "V$VT ($3): no Final met and no result line" "$VRC"
+    if grep -q '^future send$' "$WORK/V$VT-cli.log"; then VRC=1; else VRC=0; fi
+    check "V$VT ($3): no future send (the abort is before the future step)" "$VRC"
+    stop_node "$WORK/node-V$VT.pid"
+}
+
+selftest_v() {
+    printf 'mainnet-spend: selftest — scenario V (P6-X67: the nightly confirmed arm fails closed — the node errors, gives no confirmations, or stalls below 6 after the send'\''s success; each run ends at the cap, naming the last node depth)\n'
+    selftest_v_one 1 18818 error 'no answer'
+    selftest_v_one 2 18819 noconf 'no answer'
+    selftest_v_one 3 18820 stall '2 confirmation(s), < 6'
+}
+
+# Scenario X (P6-X67): the stub CLI's status words are rl-cli's real words.
+# P6-G run 1 went red when the stub and the suite kept words the real CLI
+# no longer printed (P6-BADGE-2 → P6-X57). (1) The literal words of
+# status_word in crates/rl-cli/src/cli.rs must be exactly the set this
+# suite's waits handle, and the depth in them is FINAL_CONFS (rl-wallet's
+# FINALITY_DEPTH, which rl-core's api.rs FINALITY_DEPTH re-exports and
+# cli.rs's FINAL_DEPTH names: all three links are read); (2) every status word
+# the stub printed in this selftest (STUB_CLI_WORDS_LOG, all scenarios)
+# must be one of the real words. A change to the real words fails (1): the
+# waits' case arms and this stub then need the same change.
+selftest_x() {
+    printf 'mainnet-spend: selftest — scenario X (P6-X67: the stub CLI'\''s status words are the words of rl-cli'\''s status_word in crates/rl-cli/src/cli.rs)\n'
+    XROOT=$(dirname -- "$SUITE_ABS")/../..
+    XCLI="$XROOT/crates/rl-cli/src/cli.rs"
+    XLEDGER="$XROOT/crates/rl-wallet/src/ledger/mod.rs"
+    XAPI="$XROOT/crates/rl-core/src/api.rs"
+    if [ ! -f "$XCLI" ] || [ ! -f "$XLEDGER" ] || [ ! -f "$XAPI" ]; then
+        check "X: crates/rl-cli/src/cli.rs, crates/rl-core/src/api.rs and crates/rl-wallet/src/ledger/mod.rs are readable (run the selftest from the repo)" 1
+        return
+    fi
+    # The string literals in status_word's body, sorted, '|'-joined.
+    XWORDS=$(sed -n '/^fn status_word(/,/^}/p' "$XCLI" | grep -o '"[^"]*"' | tr -d '"' | LC_ALL=C sort -u | tr '\n' '|')
+    XWANT='confirmed|conflicted|dropped|unconfirmed|unconfirmed 0/6|unconfirmed {c}/{FINAL_DEPTH}|unverified|'
+    if [ "$XWORDS" = "$XWANT" ]; then XRC=0; else XRC=1; fi
+    check "X: rl-cli's status_word prints exactly the words this suite handles (got: ${XWORDS:-none})" "$XRC"
+    XDEPTH=$(sed -n 's/^pub const FINALITY_DEPTH: u64 = \([0-9][0-9]*\);.*/\1/p' "$XLEDGER" | head -n1)
+    if [ "${XDEPTH:-}" = "$FINAL_CONFS" ] \
+        && grep -q '^pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;' "$XAPI" \
+        && grep -q '^const FINAL_DEPTH: u64 = rl_core::api::FINALITY_DEPTH;' "$XCLI"; then XRC=0; else XRC=1; fi
+    check "X: the depth in the words (cli.rs FINAL_DEPTH = rl-core api.rs FINALITY_DEPTH = rl-wallet FINALITY_DEPTH = ${XDEPTH:-?}) is FINAL_CONFS ($FINAL_CONFS)" "$XRC"
+    XBAD=""
+    XN=0
+    if [ -s "$STUB_CLI_WORDS_LOG" ]; then
+        while IFS= read -r XW; do
+            XN=$((XN + 1))
+            case "$XW" in
+                confirmed | conflicted | dropped | unconfirmed | unverified | "unconfirmed "[0-5]/6) : ;;
+                *) XBAD="$XBAD '$XW'" ;;
+            esac
+        done < "$STUB_CLI_WORDS_LOG"
+    fi
+    if [ "$XN" -gt 0 ] && [ -z "$XBAD" ]; then XRC=0; else XRC=1; fi
+    check "X: every status word the stub printed ($XN rows, all scenarios) is a real rl-cli word${XBAD:+ — not real:$XBAD}" "$XRC"
 }
 
 selftest() {
@@ -635,6 +743,10 @@ selftest() {
         rm -rf "$WORK"
     }
     trap cleanup_selftest EXIT INT TERM
+    # P6-X67 (scenario X): every stub CLI run of every scenario logs the
+    # status words it printed here; selftest_x checks them at the end.
+    STUB_CLI_WORDS_LOG="$WORK/stub-words.log"
+    export STUB_CLI_WORDS_LOG
 
     # --- stub node: one JSON-RPC HTTP server, scripted faucet balance ------
     cat > "$WORK/stub_node.py" <<'STUB_NODE_PY'
@@ -922,7 +1034,26 @@ def result(method, params, block, state_dir):
                     "confirmations": confs, "blockhash": "cc" * 32}
         if txid == SEND_TXID:
             # the node RECEIVED the 0.5 RTM from the test wallet: positive.
-            return get_tx(SEND_TXID, 0.5, "sent", block, state_dir)
+            r = get_tx(SEND_TXID, 0.5, "sent", block, state_dir)
+            # Scenario V (P6-X67): once the node has reported the send's 2
+            # confirmations (the suite's success), later reads fail the
+            # nightly confirmed arm's way: "error" = an RPC error (-5),
+            # "noconf" = a reply without `confirmations`, "stall" = the
+            # depth stays at 2. Unset = the normal growing depth.
+            mode = os.environ.get("STUB_NODE_SEND_AFTER_SUCCESS", "")
+            if mode and "error" not in r:
+                mark = os.path.join(state_dir, "send_success_seen")
+                if os.path.exists(mark):
+                    if mode == "error":
+                        return err(-5, "Invalid or non-wallet transaction id")
+                    if mode == "noconf":
+                        del r["confirmations"]
+                    elif mode == "stall":
+                        r["confirmations"] = 2
+                elif r["confirmations"] >= 2:
+                    with open(mark, "w") as fh:
+                        fh.write("1")
+            return r
         if txid == TOPUP_TXID:
             # the faucet SENT the 102 RTM topup: negative (S2 saw Core
             # report -10200000000), the fee separate and negative too.
@@ -983,6 +1114,16 @@ def log_cmd(sub):
     if path:
         with open(path, "a") as fh:
             fh.write(sub + "\n")
+
+def log_words(rows):
+    # P6-X67 (scenario X): every status word this stub prints, one per
+    # line, across every scenario; the selftest checks each against
+    # rl-cli's status_word in crates/rl-cli/src/cli.rs.
+    path = os.environ.get("STUB_CLI_WORDS_LOG")
+    if path:
+        with open(path, "a") as fh:
+            for row in rows:
+                fh.write("%s\n" % row.get("status"))
 
 def emit(obj, code=0):
     print(json.dumps(obj))
@@ -1149,6 +1290,7 @@ def main():
                                      "timestamp": 0, "status": "confirmed",
                                      "instant_locked": False,
                                      "net_sats": net, "label": None})
+            log_words(rows)
             emit({"ok": True, "transactions": rows})
             return
         topup_seen = bool(ns) and os.path.exists(os.path.join(ns, "topup"))
@@ -1186,10 +1328,18 @@ def main():
         if st["sent"]:
             m = st["send_history_calls"]
             send_status = status_for(m)
+            send_is = os.environ.get("STUB_CLI_SEND_INSTANT") == "1"
+            # Scenario T2 (P6-X67, P6-X57 review C1): rl-cli's status_word
+            # reads an InstantSend-locked tx `confirmed` from its first
+            # block (`locked && in_block`), so the IS send skips the n/6
+            # words: `confirmed` from its first read in a block, while the
+            # node's depth is still 0.
+            if send_is and send_status != "unconfirmed 0/6":
+                send_status = "confirmed"
             rows.append({"txid": SEND_TXID,
                          "height": height_for(send_status, 101),
                          "timestamp": 0, "status": send_status,
-                         "instant_locked": os.environ.get("STUB_CLI_SEND_INSTANT") == "1",
+                         "instant_locked": send_is,
                          "net_sats": -(50000000 + MINER_FEE_SATS), "label": None})
         if topup_seen:
             t = st.get("topup_history_calls", 1)
@@ -1217,6 +1367,7 @@ def main():
                          "net_sats": -(FUTURE_SPECIAL_FEE_SATS + MINER_FEE_SATS),
                          "label": None})
         # no asset txs here: the base view skips them (see --asset above)
+        log_words(rows)
         emit({"ok": True, "transactions": rows})
         return
     if sub == "balance":
@@ -2036,6 +2187,10 @@ LDB
 
     selftest_t
     selftest_u
+    selftest_v
+
+    # last: it reads the status words every scenario above made the stub print
+    selftest_x
 
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
@@ -2109,10 +2264,17 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 # The success rule for this run (P3-G-F5): SUCCESS_CONFS confirmations on
-# the node plus a CLI success level; the CLI's Final rule (FINAL_CONFS) is
-# recorded if seen, never waited for.
-printf "%s: success at %s confirmations (the CLI's Final rule is %s confirmations; never waited for)\n" \
-    "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS"
+# the node plus a CLI success level. The normal profile records the CLI's
+# Final rule (FINAL_CONFS) if seen and never waits for it; --nightly then
+# waits once for the send's depth-Final (P6-X67: the banner said "never
+# waited for" under --nightly too, P6-X57 review C2).
+if [ "$NIGHTLY" -eq 1 ]; then
+    printf "%s: success at %s confirmations; --nightly: then the send's Final is waited for (the CLI shows confirmed and the node reports >= %s confirmations, cap %s s)\n" \
+        "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS" "$FINAL_WAIT_S"
+else
+    printf "%s: success at %s confirmations (the CLI's Final rule is %s confirmations; never waited for)\n" \
+        "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS"
+fi
 
 # --- required tooling -------------------------------------------------------
 for tool in curl jq timeout mktemp python3; do
@@ -2426,7 +2588,9 @@ wait_success() {
 # fails the run (the assert), and conflicted/dropped are hard errors. On
 # success records SEND_FINAL_S (seconds since run start — the Final's
 # event) and SEND_FINAL_HEIGHT (the row's height); both ride the result
-# JSON line (null in the normal profile).
+# JSON line (null in the normal profile). The cap message names the last
+# CLI status and the node's last depth (P6-X67, P6-X57 review C3: "last
+# status: confirmed" alone read as a contradiction when the depth stalled).
 wait_final() {
     WF_TX="$1"
     if ! is_txid "$WF_TX"; then
@@ -2434,9 +2598,10 @@ wait_final() {
     fi
     WF_DEADLINE=$(( $(date +%s) + FINAL_WAIT_S ))
     WF_LAST=""
+    WF_DEPTH="not read (the CLI never showed confirmed in this wait)"
     while :; do
         if [ "$(date +%s)" -ge "$WF_DEADLINE" ]; then
-            fail_top "nightly: $WF_TX did not reach final within ${FINAL_WAIT_S} s (last status: ${WF_LAST:-absent})"
+            fail_top "nightly: $WF_TX did not reach final within ${FINAL_WAIT_S} s (last status: ${WF_LAST:-absent}, last node depth: ${WF_DEPTH})"
         fi
         sync_once
         cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
@@ -2461,6 +2626,11 @@ wait_final() {
                     | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .instant_locked] | first')
                 RESP=$(rpc_call gettransaction "$(jq -n -c --arg t "$WF_TX" '[$t]')")
                 WF_CONF=$(printf '%s' "$RESP" | jq -r '.result.confirmations // empty')
+                if [ -n "$WF_CONF" ]; then
+                    WF_DEPTH="$WF_CONF confirmation(s), < $FINAL_CONFS"
+                else
+                    WF_DEPTH="no answer (the node's reply had no confirmations)"
+                fi
                 if [ -n "$WF_CONF" ] && [ "$WF_CONF" -ge "$FINAL_CONFS" ]; then
                     SEND_FINAL_S=$NOW
                     SEND_FINAL_HEIGHT=$HEIGHT

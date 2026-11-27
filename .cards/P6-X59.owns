@@ -1,0 +1,18 @@
+# P6-X59 (rc.1 UI polish: home error pill words + elide, password placeholder vs Show, welcome scroll, tools review sheet scrollbar, no 0 RTM future-fee warning)
+.cards/P6-X59.owns
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/shots/home_error.rs
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/status-pill.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+crates/rl-gui/tests/it/ui_tools.rs

@@ -185,6 +185,15 @@ impl HomeVm {
             self.balances = b;
         }
         if let Some(ref s) = flush.sync {
+            // P6-X59 (rc.1 polish item 1): the pill shows a retry error in
+            // user words (format::sync_error_detail); Core's raw text goes
+            // to the log only (stderr, which a release build writes to
+            // rl-gui.log), once per new error — not on every countdown.
+            if let Some(raw) = s.last_error.as_deref()
+                && self.sync.as_ref().and_then(|p| p.last_error.as_deref()) != Some(raw)
+            {
+                eprintln!("sync: retrying after: {raw}");
+            }
             self.sync = Some(s.clone());
         }
         if let Some(t) = flush.tip {
