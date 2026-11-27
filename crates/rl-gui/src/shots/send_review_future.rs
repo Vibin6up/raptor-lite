@@ -48,7 +48,7 @@ pub fn render(
         let faucet = ctx.rt_faucet_address()?;
         println!("send-review-future: faucet address {faucet}");
         // Fill + Next → the plain sheet opens (route 10).
-        ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+        ctx.rt_plain_send(&faucet, 0.5, "shots", 0)?;
         // Future expander → 144-block lock → build (route 11 is set by the
         // product when the future draft lands).
         ctx.rt_future_build(144)
@@ -75,7 +75,7 @@ pub fn render(
             let re = (|| {
                 ctx.rt_sheet_cancel()?;
                 let faucet = ctx.rt_faucet_address()?;
-                ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+                ctx.rt_plain_send(&faucet, 0.5, "shots", 0)?;
                 ctx.rt_future_build(144)
             })();
             if let Err(e) = re {

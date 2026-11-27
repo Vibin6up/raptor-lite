@@ -3,7 +3,7 @@
 //!
 //! The plain review sheet (`send-review`) shows the draft at its default fee;
 //! this scene shows the CHANGED case: the send form's fee-preset chip switched
-//! off its default (Normal → Priority) before Next, so the sheet's miner-fee
+//! off its default (Minimum → Priority, P6-V06) before Next, so the sheet's miner-fee
 //! line shows the changed rate instead of the "Wallet default" wording. The flow
 //! is the same real one: close whatever sheet the previous scene left open (the
 //! product's own cancel) → clear + fill the form (address + amount + label,
@@ -37,9 +37,11 @@ pub fn render(
     // Close the plain sheet the `send-review` scene left open.
     ctx.rt_sheet_cancel()?;
     let faucet = ctx.rt_faucet_address()?;
-    // Preset 2 = Priority (0 economy · 1 normal · 2 priority · 3 custom): the
-    // fee line moves off its default.
-    ctx.rt_plain_send(&faucet, 0.5, "shots", 2)?;
+    // Preset 1 = Priority (the form's row since P6-V06: 0 Minimum · 1 Priority ·
+    // 2 Custom): the fee line moves off its default. P6-X55: this was 2 (the
+    // pre-V06 "priority"), which now picks Custom with an empty rate, so Next
+    // only showed the rate error and no draft was made.
+    ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
     ctx.pump_ticks(10);
     let px = ctx.draw(window, dark, width, height)?;
     // Restore the closed-sheet state for the downstream scenes.

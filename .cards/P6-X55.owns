@@ -1,0 +1,12 @@
+# P6-X55 (ui-shots: fee preset args follow the V06 form row; send-review-changed + send-review-future render again)
+.cards/P6-X55.owns
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/send_review_changed.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/src/shots/send_all.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/src/shots/activity_legend.rs
+crates/rl-gui/src/shots/activity_long.rs
+crates/rl-gui/src/shots/tools.rs

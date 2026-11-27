@@ -51,7 +51,7 @@ pub fn render(
     // P6-W6a-R2 note 2: the field shows its text through the value-property path
     // (rt_fill_form sets the property AND the callback — callbacks alone left the
     // field drawing its placeholder while the VM was filled).
-    ctx.rt_fill_form(&faucet, 0.5, "shots", 1)?;
+    ctx.rt_fill_form(&faucet, 0.5, "shots", 0)?;
     println!("send: step settle+draw");
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)

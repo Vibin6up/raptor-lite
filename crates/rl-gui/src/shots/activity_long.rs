@@ -109,7 +109,7 @@ pub fn render(
         } else {
             format!("row-{i}")
         };
-        ctx.rt_plain_send(&faucet, 0.25, &label, 1)?;
+        ctx.rt_plain_send(&faucet, 0.25, &label, 0)?;
         let txid = ctx.rt_sheet_confirm()?;
         ctx.rt_mine_settle(&txid)?;
     }

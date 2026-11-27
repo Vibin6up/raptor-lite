@@ -31,7 +31,7 @@ pub fn render(
     ctx.pump_ticks(30);
     ctx.rt_sheet_cancel()?;
     let faucet = ctx.rt_faucet_address()?;
-    ctx.rt_fill_form(&faucet, 0.5, "shots", 1)?;
+    ctx.rt_fill_form(&faucet, 0.5, "shots", 0)?;
     println!("send-all: step send all on");
     ctx.rt_send_all(true)?;
     ctx.pump_ticks(10);
