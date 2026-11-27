@@ -2105,6 +2105,11 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             format!("Wait {seconds} {unit}, then enter a new code.")
         }
         CoreError::ClockOff => "Check this computer's date and time.".to_owned(),
+        // P6-X53 (review C1): two peers refused the send but the record was
+        // kept (rl-core's `RecordingBroadcaster`): Core's own two sentences,
+        // as they are. No "Send failed:" in front: the payment may still go
+        // through, and the toast stays until dismissed (`is_send_caveat`).
+        CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => m.clone(),
         other => format!("Send failed: {other}"),
     }
 }
@@ -2782,6 +2787,13 @@ impl ReviewVm {
         self.building
     }
 
+    /// P6-X53 (fix-check T6a, a5 Fable F1): what the lock line adds while
+    /// the held draft is a future and "Make this a Future" is off — why
+    /// Confirm is off ([`Self::terms_unbuilt`]) and how to go on. Owner's
+    /// OK 11-26 17:3x; one const so a wording change is one line.
+    pub const FUTURE_SWITCH_OFF_NOTE: &'static str = "This draft is still a Future. Turn the \
+        switch back on to send it, or Cancel and press Next for a plain send.";
+
     /// The decision-2 sentence for the CURRENT state: the draft's future
     /// params when the draft is a future, else the expander's values (while
     /// open). `""` when neither applies.
@@ -2789,6 +2801,10 @@ impl ReviewVm {
     /// P5-FX-009: the "about `<date>`" estimate reads the wall clock HERE
     /// (when the line is computed), not at app start — an estimate frozen
     /// at startup goes stale while the sheet stays open.
+    ///
+    /// P6-X53: a future draft under the switch turned off keeps its own
+    /// terms on the line (they are what Confirm would sign) and gets
+    /// [`Self::FUTURE_SWITCH_OFF_NOTE`] appended.
     #[must_use]
     pub fn lock_line_text(&self) -> String {
         // The pinned test clock wins and reads in UTC (the same text on
@@ -2811,7 +2827,14 @@ impl ReviewVm {
                 }
                 None => (None, None, None),
             };
-            return lock_line(p.maturity, d, h, m, now_secs, zone);
+            let line = lock_line(p.maturity, d, h, m, now_secs, zone);
+            if self.future_open {
+                return line;
+            }
+            if line.is_empty() {
+                return Self::FUTURE_SWITCH_OFF_NOTE.to_owned();
+            }
+            return format!("{line} {}", Self::FUTURE_SWITCH_OFF_NOTE);
         }
         if !self.future_open {
             return String::new();
@@ -2987,8 +3010,17 @@ impl ReviewVm {
     /// fields hold lock terms the held draft does not carry — typed and not
     /// built yet, or left by a failed rebuild. Confirm signs the held draft
     /// (plain, or the future as last built), so it waits until the shown
-    /// terms are the draft's again: Build, the switch off, or the terms put
-    /// back.
+    /// terms are the draft's again: Build, or the terms put back. Over a
+    /// plain draft the switch off is a way back too (no terms shown, the
+    /// plain draft is what Confirm signs).
+    ///
+    /// P6-X53 (fix-check T6a, a5 Fable F1): over a FUTURE draft the switch
+    /// off is not a way back. It reads as "a plain send", but the held draft
+    /// is still the future (Confirm would lock the recipient's coins and pay
+    /// the future fee), so Confirm waits until the switch is back on with
+    /// the draft's own terms; the lock line says so
+    /// ([`Self::FUTURE_SWITCH_OFF_NOTE`]). A plain send needs Cancel and
+    /// Next (a plain re-draft on switch-off is left for v1.1).
     ///
     /// P6-X31 (fix-check a2 GPT F1): text that holds no valid value (a
     /// field error such as "Digits only", or days, hours and minutes that
@@ -3000,7 +3032,7 @@ impl ReviewVm {
     #[must_use]
     pub fn terms_unbuilt(&self) -> bool {
         if !self.future_open {
-            return false;
+            return self.future.is_some();
         }
         if self.expander_error().is_some() {
             return true;
@@ -5855,9 +5887,10 @@ mod tests {
     /// carry — typed and not built yet, or left behind by a failed rebuild.
     /// A plain draft under typed terms shows their lock line; the old future
     /// under edited terms would go out with its old terms. Confirm comes back
-    /// when the shown terms are the draft's again (switch off, terms put
-    /// back) or a rebuilt draft lands. Red before P6-X21: `can_confirm` was
-    /// true at every "Confirm stays off" step.
+    /// when the shown terms are the draft's again (switch off over a plain
+    /// draft, terms put back) or a rebuilt draft lands. Red before P6-X21:
+    /// `can_confirm` was true at every "Confirm stays off" step. P6-X53: the
+    /// switch off over a future draft keeps Confirm off.
     #[test]
     fn confirm_waits_while_the_shown_terms_are_not_the_drafts() {
         // A plain draft; terms typed, a rebuild that fails.
@@ -5882,6 +5915,9 @@ mod tests {
         // A future draft (100 blocks); its terms edited, a rebuild that
         // fails.
         let mut vm = review_vm();
+        // A fixed clock: the lock line carries "(about <date> …)", and the
+        // two reads below must not straddle a midnight (P6-X53 review C4).
+        vm.set_now(1_700_000_000);
         vm.set_blocks("100");
         assert!(vm.begin_future_build().is_some());
         vm.set_draft(fake_draft(
@@ -5892,11 +5928,46 @@ mod tests {
         ));
         assert!(vm.is_future());
         assert!(vm.can_confirm(), "the built future, its own terms shown");
+        // P6-X53 (fix-check T6a, a5 Fable F1): the switch off over the built
+        // future does not make it a plain send. Confirm waits; the line keeps
+        // the future's own terms and says why. Red before P6-X53:
+        // `can_confirm` was true here, and Confirm sent the future.
+        let terms = vm.lock_line_text();
+        assert!(!terms.is_empty(), "the future's own lock line");
+        vm.set_future_open(false);
+        assert!(vm.is_future(), "the held draft is still the future");
+        assert!(
+            !vm.can_confirm(),
+            "the switch off over a future: Confirm stays off"
+        );
+        assert_eq!(
+            vm.lock_line_text(),
+            format!("{terms} {}", ReviewVm::FUTURE_SWITCH_OFF_NOTE),
+            "the real terms stay, the note is appended"
+        );
+        vm.set_future_open(true);
+        assert!(
+            vm.can_confirm(),
+            "the switch back on: the built future again"
+        );
+        assert_eq!(vm.lock_line_text(), terms);
         vm.set_blocks("200");
         assert!(!vm.can_confirm(), "edited, not built: Confirm stays off");
         assert!(vm.begin_future_build().is_some());
         vm.future_build_error(&CoreError::WalletLocked);
         assert!(!vm.can_confirm(), "a failed rebuild: Confirm stays off");
+        // P6-X53: nor does the switch off after a failed rebuild send the old
+        // future.
+        vm.set_future_open(false);
+        assert!(
+            !vm.can_confirm(),
+            "the switch off: the old future stays held"
+        );
+        vm.set_future_open(true);
+        assert!(
+            !vm.can_confirm(),
+            "the edited terms are back, still unbuilt"
+        );
         vm.set_blocks("100");
         assert!(vm.can_confirm(), "the draft's own terms again");
         // A time trigger built from days round-trips too.
