@@ -430,7 +430,8 @@ peers took the transaction and no extra peer took it later (below), the app also
 one peer only — the second peer did not take it". The warning with a peer's reason and the
 one-peer message stay on screen until you close them (Escape, or a click on the message); newer
 messages wait behind them. They come once, for the send itself: until the payment is in a block
-the wallet sends it to the network again every 10 minutes, and those repeats show no message.
+the wallet sends it to the network again every 10 minutes, and those repeats do not show these
+messages again (a repeat that fails can show its own short error).
 
 Once a peer has taken it, the send fails only when *every* peer it was written to rejects it,
 and those are always at least two peers in different parts of the network. A reject that means
