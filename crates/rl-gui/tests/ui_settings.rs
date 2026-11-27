@@ -240,6 +240,19 @@ fn peers_line_shows_count_and_groups() {
         ..Default::default()
     });
     assert_eq!(network().get_peers_text().as_str(), "5/8 Peers - 4 Subnets");
+    // P6-X47 (P6-X38 review C2): a screen reader hears the sentence Home's
+    // pill reads, not "5 slash 8 Peers dash 4 Subnets". Red before: the
+    // line's accessible label was its visible text.
+    let line = by_label(
+        app.as_ref(),
+        "5 of 8 peers connected, 4 subnets",
+        AccessibleRole::ContentInfo,
+    );
+    assert_eq!(
+        line.id().as_deref(),
+        Some("SettingsNetworkScreen::peers-line"),
+        "the Settings → Network peers line"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
