@@ -283,6 +283,9 @@ fn run_extension(
     let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
         headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())
     };
+    let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
+        headers_dat::rewind_extension_records(&dir, through - A + 1).map_err(|e| e.to_string())
+    };
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -304,6 +307,7 @@ fn run_extension(
             deadline,
             bans,
             &mut persist,
+            &mut rewind,
         ))
 }
 
@@ -598,4 +602,298 @@ fn expected_final_bytes(prefix: &[BlockHeader], current: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(current);
     out
+}
+
+// ---- P6-X45b item 11 (X52b review C3): a poisoned segment is taken back ----
+
+/// The row inside the extended range `[A..X45B_TOP)`: the segment
+/// `A+1..=X45B_MID` is held against its hash.
+const X45B_MID: u64 = 8;
+/// The store's base in these tests (also a row).
+const X45B_TOP: u64 = 12;
+/// Headers per `getheaders` reply, so a segment takes several batches
+/// (mainnet: 2000 per batch, rows 10,000 apart).
+const X45B_PER_CALL: usize = 2;
+
+/// A second chain that shares the fixture chain through A and differs
+/// above it: well linked, the same bits (it passes the diffbits gate),
+/// other hashes.
+fn x45b_forged(honest: &[BlockHeader]) -> Vec<BlockHeader> {
+    let mut out = honest[..=A as usize].to_vec();
+    let mut prev = honest[A as usize].hash();
+    for (h, src) in honest.iter().enumerate().skip(A as usize + 1) {
+        let hdr = BlockHeader {
+            prev_block: prev,
+            nonce: 1_000 + h as u32,
+            ..*src
+        };
+        prev = hdr.hash();
+        out.push(hdr);
+    }
+    out
+}
+
+fn x45b_rows(chain: &[BlockHeader]) -> CheckpointTable {
+    let mut entries = vec![
+        checkpoint(A, &chain[A as usize]),
+        checkpoint(X45B_MID, &chain[X45B_MID as usize]),
+        checkpoint(X45B_TOP, &chain[X45B_TOP as usize]),
+    ];
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    CheckpointTable::load(&entries).expect("synthetic checkpoint table loads")
+}
+
+/// Peers that answer `getheaders` by its locator, as Core does: the
+/// headers after the locator on the peer's own chain, or from height 1
+/// when the peer does not know the locator. One peer (`forger`) is on
+/// the forged chain.
+#[derive(Clone)]
+struct X45bFetcher {
+    honest: Arc<Vec<BlockHeader>>,
+    forged: Arc<Vec<BlockHeader>>,
+    forger: String,
+    /// `(endpoint, first height served, headers)` per reply.
+    calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
+}
+
+impl SegmentFetcher for X45bFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        _start_height: u64,
+        max: usize,
+        _stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let who = format!("{}:{}", endpoint.host, endpoint.port);
+        let chain = if who == self.forger {
+            Arc::clone(&self.forged)
+        } else {
+            Arc::clone(&self.honest)
+        };
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            let first = chain
+                .iter()
+                .position(|h| h.hash() == locator)
+                .map_or(1, |i| i + 1);
+            let out: Vec<BlockHeader> = chain
+                .iter()
+                .skip(first)
+                .take(max.min(X45B_PER_CALL))
+                .copied()
+                .collect();
+            calls
+                .lock()
+                .unwrap()
+                .push((who, first as u64, out.len() as u64));
+            Ok(out)
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let chain = Arc::clone(&self.honest);
+        Box::pin(async move {
+            chain
+                .iter()
+                .find(|h| h.hash() == hash)
+                .copied()
+                .ok_or_else(|| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "stub chain has no such header".to_string(),
+                })
+        })
+    }
+}
+
+/// The extension core over `[A..X45B_TOP)` with the production hooks:
+/// verified batches are appended to the temp file, a rewind cuts it.
+#[allow(clippy::too_many_arguments)] // the extension core's context
+fn x45b_run(
+    fetcher: &X45bFetcher,
+    peers: &[Endpoint],
+    dir: &std::path::Path,
+    rows: &[Checkpoint],
+    start: u64,
+    window: Vec<HeaderMeta>,
+    cursor: BlockHash,
+    policy: &PowPolicy,
+    bans: &RecordBans,
+) -> Result<u64, SyncError> {
+    let dir = dir.to_path_buf();
+    let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
+        headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())
+    };
+    let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
+        headers_dat::rewind_extension_records(&dir, through - A + 1).map_err(|e| e.to_string())
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(extend_headers(
+            fetcher,
+            peers,
+            rows,
+            A,
+            X45B_TOP,
+            start,
+            window,
+            cursor,
+            16,
+            &MAINNET,
+            policy,
+            Params::MAINNET.genesis_hash,
+            deadline,
+            bans,
+            &mut persist,
+            &mut rewind,
+        ))
+}
+
+/// The temp file's bytes.
+fn x45b_temp(dir: &std::path::Path) -> Vec<u8> {
+    std::fs::read(dir.join(headers_dat::EXTEND_TMP_FILE)).unwrap()
+}
+
+fn x45b_bytes(headers: &[BlockHeader]) -> Vec<u8> {
+    expected_final_bytes(headers, &[])
+}
+
+/// P6-X45b item 11 (X52b review C3). The first peer serves a forged,
+/// well-linked chain above A. Its first batch (A+1, A+2) passes linkage
+/// and the diffbits gate and is persisted; its second reaches the row at
+/// `X45B_MID` with another hash. The persisted part of the segment is
+/// taken back to A, and the next (honest) peer completes the extension.
+/// Before, the forged batch stayed in the temp file, the cursor stayed on
+/// the forged chain, every honest peer failed linkage on its first header
+/// and the extension could never complete (also not after a restart).
+#[test]
+fn x45b_a_forged_segment_is_taken_back_and_an_honest_peer_completes() {
+    let chain = build_chain(16);
+    let forged = x45b_forged(&chain);
+    let table = x45b_rows(&chain);
+    let dir = tmp_dir("x45b-forged");
+    let bans = RecordBans::new();
+    let pol = policy(&bans);
+    let fetcher = X45bFetcher {
+        honest: Arc::new(chain.clone()),
+        forged: Arc::new(forged),
+        forger: PEERS[0].to_string(),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let local = x45b_run(
+        &fetcher,
+        &endpoints(),
+        &dir,
+        table.as_slice(),
+        A,
+        Vec::new(),
+        BlockHash::ZERO,
+        &pol,
+        &bans,
+    )
+    .expect("the honest peer completes the extension");
+    assert_eq!(local, X45B_TOP - 1);
+    assert_eq!(
+        x45b_temp(&dir),
+        x45b_bytes(&chain[A as usize..X45B_TOP as usize]),
+        "the temp file holds the honest records A..TOP, each once"
+    );
+    let calls = fetcher.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[..3],
+        [
+            (PEERS[0].to_string(), A + 1, 2),
+            (PEERS[0].to_string(), A + 3, 2),
+            (PEERS[1].to_string(), A + 1, 2),
+        ],
+        "the forger's two batches, then the honest peer is asked from the row at A"
+    );
+    assert!(
+        calls[2..].iter().all(|c| c.0 == PEERS[1]),
+        "the honest peer serves the rest: {calls:?}"
+    );
+}
+
+/// P6-X45b item 11, the restart case. A temp file a previous run left
+/// holds the anchor and two forged records (a forging peer that stopped
+/// before the row, so nothing was ever held against a hash). The resumed
+/// fetch asks an honest peer with the forged cursor; the peer does not
+/// know it and answers from its own chain, so its first header does not
+/// link. The cursor is the suspect: the temp file is cut back to the row
+/// at A, the same peer is asked again (not banned, not rotated away) and
+/// the extension completes. Before, every honest peer failed like this
+/// on every attempt.
+#[test]
+fn x45b_a_poisoned_temp_file_is_cut_back_on_resume() {
+    let chain = build_chain(16);
+    let forged = x45b_forged(&chain);
+    let table = x45b_rows(&chain);
+    let dir = tmp_dir("x45b-resume");
+    let bans = RecordBans::new();
+    let pol = policy(&bans);
+    headers_dat::append_extension_records(&dir, &forged[A as usize..=(A + 2) as usize]).unwrap();
+    let (start, window_hdrs, cursor) =
+        headers_dat::read_extension_progress(&dir, A, chain[A as usize].hash())
+            .unwrap()
+            .expect("the temp file is resumed");
+    assert_eq!(start, A + 3);
+    assert_eq!(cursor, forged[(A + 2) as usize].hash());
+    let window: Vec<HeaderMeta> = window_hdrs
+        .iter()
+        .enumerate()
+        .map(|(i, h)| HeaderMeta {
+            height: A + i as u64,
+            time: h.time,
+            bits: h.bits,
+        })
+        .collect();
+    let fetcher = X45bFetcher {
+        honest: Arc::new(chain.clone()),
+        forged: Arc::new(forged),
+        forger: "none".to_string(),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let local = x45b_run(
+        &fetcher,
+        &endpoints(),
+        &dir,
+        table.as_slice(),
+        start,
+        window,
+        cursor,
+        &pol,
+        &bans,
+    )
+    .expect("the honest peer completes the extension");
+    assert_eq!(local, X45B_TOP - 1);
+    assert_eq!(
+        x45b_temp(&dir),
+        x45b_bytes(&chain[A as usize..X45B_TOP as usize]),
+        "the forged records are gone; the honest records A..TOP remain"
+    );
+    let calls = fetcher.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[..2],
+        [
+            (PEERS[0].to_string(), 1, 2),
+            (PEERS[0].to_string(), A + 1, 2)
+        ],
+        "the unknown cursor is answered from height 1; the same peer is then asked from A"
+    );
+    assert!(calls.iter().all(|c| c.0 == PEERS[0]), "{calls:?}");
+    assert!(bans.taken().is_empty(), "nobody is banned for our cursor");
 }

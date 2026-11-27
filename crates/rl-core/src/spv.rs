@@ -532,9 +532,15 @@ fn min_height(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 enum Recheck {
     /// Nothing is owed (no floor, or the re-check finished and cleared it).
     Done,
-    /// The floor stays set: paused, no watch yet, or still growing at the
-    /// pass cap.
+    /// The floor stays set: no watch yet, paused mid-pass, or still growing
+    /// at the pass cap.
     Held,
+    /// P6-X45b (X52a review C2): the floor stays set because the scan is
+    /// paused, on ground the header store covers, before the re-check ran.
+    /// As `Held`, except that a steady round keeps an "incomplete" state
+    /// that stands (`pump_uncovered`): the store may have come to cover
+    /// the floor while the user was paused, but nothing was re-checked yet.
+    Paused,
     /// The header store does not cover the re-check's first height.
     Uncovered(u64),
     /// P6-X50 (a4 fix-check, GPT F3): the side's scan failed (peers). The
@@ -1795,7 +1801,18 @@ impl SpvRuntime {
                     if let Recheck::ScanFailed(e) = rechecked {
                         return Err(e);
                     }
-                    if let Recheck::Uncovered(from) = rechecked {
+                    // P6-X45b (X52a review C1): not while the scan is paused.
+                    // A failed startup cannot extend the store (the retry
+                    // resumes at this phase, and the header passes that
+                    // extend it are the Headers phase and the pump's
+                    // rounds), so a paused start with a floor below the
+                    // base sat "incomplete" with no tip until a restart.
+                    // Paused, the start finishes as it did before P6-X52a;
+                    // the pump's first round holds the re-check, says
+                    // "incomplete" and asks for the headers.
+                    if let Recheck::Uncovered(from) = rechecked
+                        && !rl_spv::scan::scanner::scan_paused()
+                    {
                         self.side.cover_from(from);
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
@@ -3138,7 +3155,11 @@ impl SpvRuntime {
             return Ok(Recheck::Uncovered(from));
         }
         if rl_spv::scan::scanner::scan_paused() {
-            return Ok(Recheck::Held);
+            // P6-X45b (X52a review C2; Michael 11-26 17:46, "don't report
+            // synced until it is synced"): covered, but the re-check has
+            // not run. The round keeps a standing "incomplete" state until
+            // it has (after Resume), see `Recheck::Paused`.
+            return Ok(Recheck::Paused);
         }
         set_sync_step(Some(
             "checking earlier blocks for newly covered addresses".to_owned(),
@@ -3156,8 +3177,11 @@ impl SpvRuntime {
     /// for the wallet's cover (its next header pass extends the store
     /// down), `uncovered_below` carries the store's base to the pill and
     /// the CLI line ("incomplete: history below N not scanned yet" —
-    /// nothing reports synced), and the caller must not scan. A start
-    /// past the tip reads no chain, so it is never held.
+    /// nothing reports synced), and the caller must not scan. A start at
+    /// or above the store's base is never held. A start past the tip is
+    /// let through only when there is no store to ask (a standalone
+    /// runtime): with a known base, a start below it is held even when it
+    /// is past the tip (P6-X52a, see [`Self::hold_uncovered_under`]).
     fn hold_uncovered(&mut self, start: u64) -> bool {
         self.hold_uncovered_under(start, self.tip.height.max(self.uncovered_top))
     }
@@ -3206,6 +3230,11 @@ impl SpvRuntime {
         }
         self.uncovered_below = Some(base);
         self.pump_uncovered = true;
+        // P6-X45b (X52b review C2): the hold itself owes the header prune
+        // (see `prune_after_pump_scan`). A hold taken and released within
+        // one round (the side's header pass extends the store before its
+        // scan step) is never seen at a round's top or end.
+        self.prune_owed = true;
         self.uncovered_top = self.uncovered_top.max(top);
         let scanned = start.saturating_sub(1);
         self.emit_sync(SyncPhase::Scanning, scanned, top.max(scanned), None);
@@ -3493,8 +3522,75 @@ impl SpvRuntime {
                 self.ledger = None;
                 return Err(e);
             }
+            // P6-X45b (X45 review, outside note 1): a wallet file that
+            // arrives with unmined own sends (a backup restored while the
+            // app runs) puts them back into the rebroadcast registry now,
+            // as a startup does; before, they waited for a restart and
+            // were neither rebroadcast nor dropped by the 48 h rule. A
+            // read error drops the ledger like a failed hand-over, so the
+            // next attach reads again (the reload skips what it tracks).
+            if let Err(e) = self.reload_own_unmined() {
+                self.ledger = None;
+                return Err(e);
+            }
+            // P6-X45b review C5: the attach is complete; say once what the
+            // wallet holds.
+            self.announce_attached();
         }
         Ok(())
+    }
+
+    /// P6-X45b (review C5): the wallet's ledger was just attached. Emit
+    /// its `BalanceChanged` once, then one `TxChanged` per unmined own send
+    /// that has a row. A send recorded on the wallet db while no ledger was
+    /// attached ([`spv_record_own`]'s db branch) got no event of its own
+    /// ([`Self::announce_own`] reads no summary without a ledger), and the
+    /// attach emitted none either (an appear scan that books nothing emits
+    /// nothing), so Home and the history stayed stale until some other
+    /// event. Best-effort, as every event read is: a failed read emits
+    /// nothing for its part and never fails the attach.
+    fn announce_attached(&mut self) {
+        let ids: Vec<Txid> = self.own.entries.keys().copied().collect();
+        if let Some(batch) = &mut self.scan_batch {
+            // An open scan batch emits at its close (one balance, then
+            // the rows), like `announce_own`.
+            batch.extend(ids);
+            return;
+        }
+        let Some(l) = &self.ledger else {
+            return;
+        };
+        // (d1 review C1) The tip hand-over just before this emitted the
+        // same balance; this one stays for a runtime with no tip yet
+        // (`tip.height == 0`), where the hand-over applies nothing.
+        match l.balances() {
+            Ok(b) => self.emit(Event::BalanceChanged(map_balances(b))),
+            Err(e) => {
+                eprintln!("spv: balance read after the wallet attach failed: {e}");
+                return;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        // (d1 review C3) A failed summary read is said, as `announce_own`
+        // and `flush_scan_batch` say it; an id without a row says nothing.
+        let warn = |e: CoreError| {
+            self.emit(Event::Warning(CoreWarning::Message(format!(
+                "event summary read: {e}"
+            ))))
+        };
+        match crate::queries::summaries_for(l, &ids) {
+            Ok(slots) => {
+                for slot in slots.into_iter().flatten() {
+                    match slot {
+                        Ok(s) => self.emit(Event::TxChanged(s)),
+                        Err(e) => warn(e),
+                    }
+                }
+            }
+            Err(e) => warn(e),
+        }
     }
 
     /// P6-X45: give the ledger [`Self::attach_appeared_wallet`] just opened
@@ -4566,11 +4662,6 @@ impl SpvRuntime {
             }
         }
         let prev_tip = self.tip.height;
-        // P6-X52b (X34 review C6): a hold an earlier round's coverage gate
-        // left means the side is extending its header store down. Noted
-        // here too (not only at the round's end) so a round that ended on
-        // an error still counts.
-        self.prune_owed |= self.pump_uncovered;
         // P6-X52a: a round that ended early left this set.
         self.appear_round = false;
         // P6-F012 (finding 012): the round's header pass (the live side's
@@ -4622,6 +4713,10 @@ impl SpvRuntime {
             Recheck::Uncovered(from) => Some(*from),
             _ => None,
         };
+        // P6-X45b (X52a review C2; Michael 11-26 17:46): a re-check that
+        // waits for Resume on covered ground does not end an "incomplete"
+        // state that stands. It ends in the round whose re-check has run.
+        let recheck_paused = matches!(recheck, Recheck::Paused) && self.pump_uncovered;
         let recheck_failed = match recheck {
             Recheck::ScanFailed(e) => Some(e),
             _ => None,
@@ -4648,7 +4743,7 @@ impl SpvRuntime {
         // its batches come from the real start: book them now. Dropping
         // them made the next round scan the whole range a second time.
         let start_held = start_held && round_start.is_some_and(|s| !self.side.covers(s));
-        let mut round_uncovered = recheck_held || start_held;
+        let mut round_uncovered = recheck_held || start_held || recheck_paused;
         // P6-X52a (X34 review A-C3): see `appear_round`. A wallet that
         // cannot be read here changes nothing: the appear step below reads
         // it again, after the head events, and returns the error.
@@ -4903,6 +4998,17 @@ impl SpvRuntime {
                         // until a restore). The batch loops do exactly this:
                         // `apply_scan_batch` then `persist_scanned_height`.
                         self.persist_scanned_height(resume);
+                        // P6-X45b (X52a review C3): a hold that cleared in
+                        // this round said `Scanning` (the side's scan step
+                        // had not reached the tip), and this rescan has now
+                        // moved the marker there. Say so here: no batch of
+                        // a later round moves the marker again before the
+                        // next block.
+                        let tip = self.tip.height;
+                        if self.scan_sync_owed && resume >= tip {
+                            self.scan_sync_owed = false;
+                            self.emit_sync(SyncPhase::SteadyState, tip, tip, None);
+                        }
                     }
                     Err(e) => eprintln!(
                         "spv: mid-round fork rescan from {from} failed: {e} (the capped resume point stays — the next round re-asks)"
@@ -5060,6 +5166,12 @@ impl SpvRuntime {
                         });
                         self.emit_sync(SyncPhase::Scanning, sc.scanned, self.tip.height, eta);
                         if sc.done {
+                            // P6-X45b: the appear scan reached its end and
+                            // reported it itself; the Sync its `Tip` put on
+                            // the tab (`scan_sync_owed`) is not owed.
+                            if appear_start.is_some() {
+                                self.scan_sync_owed = false;
+                            }
                             break;
                         }
                         cursor = sc.scanned + 1;
@@ -5162,9 +5274,15 @@ impl SpvRuntime {
     /// keeps what the ledger's rows need (`min_tx_height`) and its own
     /// verification floors. A prune that came too early would lose
     /// nothing either: the coverage gate holds a scan below the new base
-    /// and the store is extended again. Best-effort, as at startup.
+    /// and the store is extended again.
+    ///
+    /// Best-effort, as at startup, and asked once: `prune_owed` is cleared
+    /// before the side's call, and the side reports no result. A prune
+    /// that fails there is logged and NOT tried again in this run (no
+    /// later round owes one, unless a new hold comes); the store keeps
+    /// the extended headers until the next app start, whose startup scan
+    /// prunes (P6-X45b, X52b review C1).
     fn prune_after_pump_scan(&mut self, wallet: &impl WalletWatch) {
-        self.prune_owed |= self.pump_uncovered;
         if !self.prune_owed
             || self.pump_uncovered
             || self.pending_rewind.is_some()
@@ -5234,9 +5352,22 @@ impl SpvRuntime {
     /// `UnknownTx` for it, and the sweep stopped there on every tick. An id
     /// the ledger refuses no longer stops the rest of the due list either:
     /// the first error is returned after the whole list ran.
+    ///
+    /// P6-X45b (review C4): nothing is dropped while the wallet's scan is
+    /// behind the tip (`scan_behind_tip`). "Unseen for 48 h" only
+    /// means "not mined" for the blocks the scan has read. A backup
+    /// restored while the app runs brings its unmined own sends with their
+    /// old times (the attach reloads them), and when that round's scan was
+    /// held, paused or failed, this sweep ran before the scan could find
+    /// such a send mined: its inputs were freed and offered to the next
+    /// send, though a block may already spend them. The sweep waits; the
+    /// first tick after the scan reaches the tip applies the rule again.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
+        if !due.is_empty() && self.scan_behind_tip() {
+            return Ok(Vec::new());
+        }
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
@@ -5259,6 +5390,25 @@ impl SpvRuntime {
             Some(e) => Err(e),
             None => Ok(dropped),
         }
+    }
+
+    /// P6-X45b (review C4): whether the attached wallet's scan resume point
+    /// (`scanned_height`) is below the header tip, so blocks that may hold
+    /// an own send are still unread. No marker at all (a wallet never
+    /// scanned to the end) or an unreadable one counts as behind: the drop
+    /// frees coins, so it fails closed. A runtime without a wallet db (no
+    /// wallet, or a standalone test runtime) has no scan marker and is
+    /// never behind. Read only when a drop is due (one settings read).
+    fn scan_behind_tip(&self) -> bool {
+        if self.ledger.is_none() {
+            return false;
+        }
+        let Some(path) = self.wallet_db.as_deref() else {
+            return false;
+        };
+        self.read_setting(path, "scanned_height")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_none_or(|h| h < self.tip.height)
     }
 
     /// P5-FX-011 (Fable 011): publish the live side's peer facts — the
@@ -6306,6 +6456,11 @@ impl SpvRuntime {
                 if self.appear_round {
                     // P6-X52a (X34 review A-C3): the appeared wallet's
                     // scan (or its hold) speaks after this event.
+                    // P6-X45b (X52a review C3): when its first batch fails
+                    // or is paused, the side's scan step finishes the scan
+                    // in a later round and sends no Sync of its own, so
+                    // that round owes one (see `scan_sync_owed`).
+                    self.scan_sync_owed = true;
                     self.emit_sync(SyncPhase::Scanning, 0, height, None);
                 } else {
                     self.emit_sync(SyncPhase::SteadyState, height, height, None);
@@ -6316,6 +6471,14 @@ impl SpvRuntime {
                 if fork_height < self.tip.height {
                     self.tip.height = fork_height;
                 }
+                // P6-X45b (X45 review C3): the PoW frontier comes down with
+                // the tip, as the ledger's own reorg rule lowers its copy.
+                // `finality_recovered` writes this field back to the ledger
+                // and no new `Tip` comes before the next block, so a
+                // frontier left above the fork could return there. (The
+                // hand-over's `.min` in `hand_tip_to_attached_ledger` stays,
+                // harmless: it also covers a tip state set any other way.)
+                self.tip.pow_verified_through = self.tip.pow_verified_through.min(fork_height);
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                 self.emit_rolled(&rolled, &|_| true);
             }
@@ -7883,6 +8046,12 @@ pub fn spv_pump() -> Result<(), CoreError> {
 /// SPV): the queue waits, and the rebroadcast it would gate cannot run.
 fn settle_pending_undone(rt: &mut CoreRuntime) {
     let Some(spv) = rt.spv.as_mut() else { return };
+    // P6-X45b: a wallet whose ledger this runtime has not attached yet: the
+    // runtime cannot undo or read the row, so the queue waits for the attach
+    // (settling now would only forget the id and leave the row behind).
+    if spv.ledger.is_none() && rt.db.is_some() {
+        return;
+    }
     for id in std::mem::take(&mut rt.pending_undone) {
         if let Err(e) = spv.settle_undone(id) {
             eprintln!("spv: an own send's undo failed again (retried at the next put-back): {e}");
@@ -8462,17 +8631,31 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
         let was_undone = rt.pending_undone.contains(&id);
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
-            let new = rt
+            // P6-X45b (X45 review C1, money): the runtime records the send
+            // only when it has the wallet's ledger, or when there is no
+            // wallet at all. A wallet in the slot whose ledger the runtime
+            // has not attached (a restore or a backup made while the app
+            // runs, until the next round's attach; for as long as that
+            // attach keeps failing) made `record_own` see "no wallet": it
+            // wrote no row and no hold on the inputs, said "new", and the
+            // payment went out. Such a send takes the db branch below.
+            let wallet_present = rt.db.is_some();
+            let spv = rt
                 .spv
                 .as_mut()
-                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?
-                .record_own(tx)?;
-            rt.pending_undone.retain(|q| *q != id);
-            return Ok(mark_in_flight(rt, id, new || was_undone));
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            if spv.ledger.is_some() || !wallet_present {
+                let new = spv.record_own(tx)?;
+                rt.pending_undone.retain(|q| *q != id);
+                return Ok(mark_in_flight(rt, id, new || was_undone));
+            }
         }
         // The runtime is checked out (Fable 013, P6-W4: a driver holds it
-        // for a network sequence) or no SPV side is wired (offline `send`):
-        // the durable fact needs only the db + params.
+        // for a network sequence), no SPV side is wired (offline `send`),
+        // or (P6-X45b) the runtime has not attached this wallet's ledger:
+        // the durable fact needs only the db + params. The rebroadcast
+        // registry learns the tx from `spv_announce_own` after the
+        // broadcast, as for every record made here.
         let Some(db) = rt.db.as_ref() else {
             return Ok(OwnRecord::NoWallet);
         };
@@ -8527,6 +8710,28 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
     }
 }
 
+/// The db-store half of [`spv_undo_own`] (the runtime is checked out, never
+/// wired, or has not attached this wallet's ledger): undo the provisional
+/// record on the wallet db and report whether the row is provably gone,
+/// read from that same store. Emits `BalanceChanged` when it is. No wallet:
+/// `false`.
+fn undo_own_on_db(rt: &CoreRuntime, id: Txid) -> Result<bool, CoreError> {
+    let Some(db) = rt.db.as_ref() else {
+        return Ok(false);
+    };
+    let mut ledger = open_ledger(db.path(), rt.params)
+        .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: id })
+        .map_err(map_ledger)?;
+    let gone = ledger.status_of(&id).map_err(map_ledger)?.is_none();
+    if gone {
+        let b = ledger.balances().map_err(map_ledger)?;
+        rt.events.emit(Event::BalanceChanged(map_balances(b)));
+    }
+    Ok(gone)
+}
+
 /// P6-X01: the broadcast of a send this call chain had just recorded
 /// ([`OwnRecord::New`]) failed in a way that proves the network did not
 /// take it. Undo the record so the coins are spendable again (a rejected
@@ -8554,35 +8759,57 @@ pub(crate) fn spv_undo_own(tx: &RawTx) -> bool {
             return Ok(false);
         }
         rt.pending_own.retain(|q| q.txid() != id);
+        // P6-X45b (review C1, money): the undo uses the store the record
+        // used ([`spv_record_own`], the same test). A wallet in the slot
+        // whose ledger the runtime has not attached was recorded on the db:
+        // the runtime path would write nothing, answer `Ok`, and leave the
+        // Pending row and the hold behind for the attach's reload to send
+        // again. Such an undo takes the db store below.
+        let mut unattached = false;
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
+            let wallet_present = rt.db.is_some();
             let spv = rt
                 .spv
                 .as_mut()
                 .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-            let res = spv.undo_own(id).map(|()| spv.own_row_gone(&id));
-            if res.is_err() && !rt.pending_undone.contains(&id) {
-                rt.pending_undone.push(id);
+            if spv.ledger.is_some() || !wallet_present {
+                let res = spv.undo_own(id).map(|()| spv.own_row_gone(&id));
+                if res.is_err() && !rt.pending_undone.contains(&id) {
+                    rt.pending_undone.push(id);
+                }
+                return res;
             }
-            return res;
-        }
-        if rt.spv_side.is_some() && !rt.pending_undone.contains(&id) {
+            unattached = true;
+        } else if rt.spv_side.is_some() && !rt.pending_undone.contains(&id) {
             rt.pending_undone.push(id);
         }
-        let Some(db) = rt.db.as_ref() else {
-            return Ok(false);
-        };
-        let mut ledger = open_ledger(db.path(), rt.params)
-            .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
-        ledger
-            .apply(&LedgerEvent::OwnBroadcastUndone { txid: id })
-            .map_err(map_ledger)?;
-        let gone = ledger.status_of(&id).map_err(map_ledger)?.is_none();
-        if gone {
-            let b = ledger.balances().map_err(map_ledger)?;
-            rt.events.emit(Event::BalanceChanged(map_balances(b)));
+        // `gone` is read from the store the undo wrote to (X53 review C3).
+        let res = undo_own_on_db(rt, id);
+        if unattached {
+            match res {
+                // The row is gone: the send leaves the runtime's registry
+                // too (an announce of an earlier attempt may have put it
+                // there), so nothing rebroadcasts it.
+                Ok(true) => {
+                    if let Some(spv) = rt.spv.as_mut() {
+                        spv.own.drop(id);
+                        spv.hidden_start.remove(&id);
+                    }
+                }
+                // The ledger kept the row (the network knows it): the
+                // attach's reload registers it for the rebroadcast.
+                Ok(false) => {}
+                // A failed write is tried again after the attach
+                // ([`settle_pending_undone`] waits for the ledger).
+                Err(_) => {
+                    if !rt.pending_undone.contains(&id) {
+                        rt.pending_undone.push(id);
+                    }
+                }
+            }
         }
-        Ok(gone)
+        res
     }) {
         Ok(gone) => gone,
         Err(e) => {
@@ -14180,6 +14407,192 @@ mod v41a_tests {
         assert_eq!(spv.uncovered_below, None);
     }
 
+    // ---- P6-X45b ----
+    // The lows of the P6-X45 and P6-X52a delta reviews.
+
+    /// Item 2 (X45 review C3). A `Reorg` with no `Tip` after it lowers the
+    /// PoW frontier with the tip. `finality_recovered` writes the runtime's
+    /// frontier back to the ledger, and no new `Tip` comes before the next
+    /// block: before, that put the ledger's frontier back above the fork
+    /// (rows of the new branch could then read Final by depth too early).
+    #[test]
+    fn x45b_reorg_lowers_the_pow_frontier_with_the_tip() {
+        let fx = Fixture::new("x45b-reorg-frontier");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let (mut spv, _rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(spv.tip.pow_verified_through, 100);
+        let stored = |fx: &Fixture| {
+            fx.db()
+                .settings_get("ledger.pow_verified_through")
+                .expect("settings read")
+        };
+        assert_eq!(stored(&fx), Some("100".into()));
+
+        *side.reorg.lock().expect("reorg lock") = Some(95);
+        spv.pump(&watch).expect("the fork round completes");
+        assert_eq!(
+            (spv.tip.height, spv.tip.pow_verified_through),
+            (95, 95),
+            "the Reorg lowered the tip and the frontier"
+        );
+        assert_eq!(stored(&fx), Some("95".into()), "the ledger's own clamp");
+
+        // The finality chain recovers before the next block.
+        spv.finality_recovered(ClPhase {
+            chainlocked_height: None,
+            live: false,
+        })
+        .expect("the recovery books its tip");
+        assert_eq!(
+            stored(&fx),
+            Some("95".into()),
+            "the recovery does not put the frontier back above the fork"
+        );
+    }
+
+    /// Item 7a (X52a review C3). The hold clears in a round that also
+    /// brings a fork, and whose scan step fell short: the clear says
+    /// `Scanning`, then the fork rescan moves the marker to the tip. That
+    /// round says `SteadyState` itself. Before, nothing was sent after the
+    /// `Scanning` until the next block (no later batch moves the marker).
+    #[test]
+    fn x45b_hold_cleared_in_a_fork_round_reports_the_rescan() {
+        let fx = Fixture::new("x45b-fork-clear");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&watch).expect("the startup completes");
+
+        // As in `x52a_hold_clear_with_a_short_scan_reports_the_catch_up`:
+        // the chain grows to 160 and the store's base moves above the
+        // resume point.
+        side.tip.store(160, Ordering::SeqCst);
+        side.tail.lock().expect("tail lock").push(x52a_tip(160));
+        side.store_base.store(110, Ordering::SeqCst);
+        side.no_scan.store(true, Ordering::SeqCst);
+        spv.pump(&watch).expect("the tip round completes");
+        side.no_scan.store(false, Ordering::SeqCst);
+        spv.pump(&watch).expect("the held round completes");
+        assert!(spv.uncovered_below.is_some());
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        // Covered, in a round with a fork at 150 and no scan batch.
+        side.store_base.store(0, Ordering::SeqCst);
+        side.no_scan.store(true, Ordering::SeqCst);
+        side.tip.store(150, Ordering::SeqCst);
+        *side.reorg.lock().expect("reorg lock") = Some(150);
+        x52a_syncs(&mut rx);
+        spv.pump(&watch).expect("the clearing fork round completes");
+        assert_eq!(spv.tip.height, 150);
+        assert_eq!(fx.scanned_height(), Some(150), "the fork rescan ran");
+        assert_eq!(spv.uncovered_below, None);
+        let syncs = x52a_syncs(&mut rx);
+        assert!(
+            syncs.iter().any(|p| p.phase == SyncPhase::Scanning
+                && (p.height, p.target_height) == (100, 150)
+                && p.uncovered_below.is_none()),
+            "the clear says the scan is behind: {syncs:?}"
+        );
+        let last = syncs.last().expect("the round sends a Sync");
+        assert_eq!(
+            (
+                last.phase,
+                last.height,
+                last.target_height,
+                last.uncovered_below
+            ),
+            (SyncPhase::SteadyState, 150, 150, None),
+            "the fork rescan says it caught up: {syncs:?}"
+        );
+        assert!(!spv.scan_sync_owed, "paid");
+
+        // And only once: a quiet round sends nothing.
+        side.no_scan.store(false, Ordering::SeqCst);
+        spv.pump(&watch).expect("a quiet round completes");
+        assert!(x52a_syncs(&mut rx).is_empty());
+    }
+
+    /// Item 7b (X52a review C3). A wallet appears in a round that brings a
+    /// `Tip` (which says `Scanning 0/tip`), and the appear scan's first
+    /// batch fails. The side's scan step finishes the scan in the next
+    /// round; that round says `SteadyState` once. Before, it sent nothing
+    /// and the pill stayed on "scanning" until the next block.
+    #[test]
+    fn x45b_appeared_wallet_whose_first_batch_fails_reports_the_catch_up() {
+        let fx = Fixture::new("x45b-appear-fail");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let wallet = X52aLateWallet::new(&fx);
+        let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&wallet)
+            .expect("the wallet-less startup completes");
+        assert_eq!(fx.scanned_height(), None);
+
+        wallet.open.store(true, Ordering::SeqCst);
+        side.tip.store(101, Ordering::SeqCst);
+        side.head.lock().expect("head lock").push(x52a_tip(101));
+        side.fail_scans.store(1, Ordering::SeqCst);
+        x52a_syncs(&mut rx);
+        spv.pump(&wallet)
+            .expect_err("the appear scan's first batch fails");
+        let syncs = x52a_syncs(&mut rx);
+        let last = syncs.last().expect("the Tip sends a Sync");
+        assert_eq!(
+            (last.phase, last.height, last.target_height),
+            (SyncPhase::Scanning, 0, 101),
+            "the failed round leaves the Tip's scan report: {syncs:?}"
+        );
+        assert!(
+            fx.scanned_height().is_some_and(|h| h < 101),
+            "the scan has a marker to go on from"
+        );
+
+        // The side's scan step finishes the scan: one Sync says so.
+        spv.pump(&wallet).expect("the catch-up round completes");
+        assert_eq!(fx.scanned_height(), Some(101));
+        let syncs = x52a_syncs(&mut rx);
+        assert_eq!(syncs.len(), 1, "one Sync: {syncs:?}");
+        assert_eq!(
+            (syncs[0].phase, syncs[0].height, syncs[0].target_height),
+            (SyncPhase::SteadyState, 101, 101)
+        );
+
+        // And only once: a quiet round sends nothing.
+        spv.pump(&wallet).expect("a quiet round completes");
+        assert!(x52a_syncs(&mut rx).is_empty());
+    }
+
+    /// Item 7b, the other side: an appear scan that reaches its end in the
+    /// `Tip`'s own round has reported it itself, and owes no Sync (a later
+    /// round would send a second `SteadyState`).
+    #[test]
+    fn x45b_appeared_wallet_whose_scan_ends_owes_no_sync() {
+        let fx = Fixture::new("x45b-appear-done");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let wallet = X52aLateWallet::new(&fx);
+        let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&wallet)
+            .expect("the wallet-less startup completes");
+        wallet.open.store(true, Ordering::SeqCst);
+        side.tip.store(101, Ordering::SeqCst);
+        side.head.lock().expect("head lock").push(x52a_tip(101));
+        spv.pump(&wallet).expect("the appear round completes");
+        assert_eq!(fx.scanned_height(), Some(101));
+        assert!(!spv.scan_sync_owed, "the appear scan spoke for itself");
+
+        side.tip.store(102, Ordering::SeqCst);
+        side.head.lock().expect("head lock").push(x52a_tip(102));
+        x52a_syncs(&mut rx);
+        spv.pump(&wallet).expect("the next round completes");
+        let syncs = x52a_syncs(&mut rx);
+        assert_eq!(syncs.len(), 1, "the Tip's Sync only: {syncs:?}");
+        assert_eq!(
+            (syncs[0].phase, syncs[0].height, syncs[0].target_height),
+            (SyncPhase::SteadyState, 102, 102)
+        );
+    }
+
     // ---- P6-X52b: X50 review notes; the header prune after a pump-path extension ----
 
     /// P6-X52b (X50 review C2): `watch_gained` answers on the first element
@@ -14948,5 +15361,73 @@ mod v41a_tests {
         assert_eq!(after.len(), before.len() + 1, "now the prune runs");
         assert_eq!(after.last().and_then(|p| p.marker), Some(180));
         assert!(!spv.prune_owed);
+    }
+
+    /// P6-X45b item 10 (X52b review C2). A resume point below the stored
+    /// headers is held at the round's top, and the side's header pass
+    /// extends the store INSIDE that same round, before its scan step: the
+    /// hold is taken and released within one round, and the round's scan
+    /// reaches the tip. That round prunes, once. Before, the prune was
+    /// noted as owed only from a hold seen at a round's top or end, so
+    /// this extension was never pruned in this run.
+    #[test]
+    fn x45b_hold_taken_and_released_in_one_round_prunes_once() {
+        let fx = Fixture::new("x45b-prune-one-round");
+        let pay = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let pump_side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let side = Arc::new(PruneSide::new(pump_side.clone()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+        let at_start = side.prunes().len();
+
+        // The chain grows to 160 in a round without a scan step (this
+        // fake has no header store to ask, so a start past the known tip
+        // is let through: the tip must be known first).
+        pump_side
+            .txs
+            .lock()
+            .expect("txs lock")
+            .insert(120, vec![pay]);
+        pump_side.tip.store(160, Ordering::SeqCst);
+        pump_side
+            .tail
+            .lock()
+            .expect("tail lock")
+            .push(x52a_tip(160));
+        pump_side.no_scan.store(true, Ordering::SeqCst);
+        spv.pump(&watch).expect("the tip round completes");
+        pump_side.no_scan.store(false, Ordering::SeqCst);
+        assert_eq!(fx.scanned_height(), Some(100));
+        assert!(!spv.pump_uncovered && !spv.prune_owed, "no hold so far");
+        assert_eq!(side.prunes().len(), at_start);
+
+        // The store's base sits above the resume point (101) when the
+        // next round starts, and the side extends the store down in its
+        // own round.
+        pump_side.store_base.store(110, Ordering::SeqCst);
+        pump_side.extend_in_round.store(true, Ordering::SeqCst);
+        spv.pump(&watch).expect("the extension round completes");
+        assert_eq!(
+            spv.uncovered_below, None,
+            "the hold did not outlive the round"
+        );
+        assert!(!spv.pump_uncovered);
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 1);
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(
+            side.prunes()[at_start..],
+            [PruneCall {
+                marker: Some(160),
+                booked: 1,
+                min_wallet_tx: None,
+            }],
+            "the round that extended the store and finished the scan prunes"
+        );
+        assert!(!spv.prune_owed);
+
+        spv.pump(&watch).expect("a quiet round");
+        assert_eq!(side.prunes().len(), at_start + 1, "not repeated");
     }
 }

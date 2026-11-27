@@ -1,5 +1,7 @@
 //! P6-X52a (X34 review L-C2): a scan PAUSED while a growth re-check is
-//! held below the stored headers.
+//! held below the stored headers. P6-X45b (X52a review C1, C2): a paused
+//! start with such a floor, and a store that comes to cover the floor
+//! while the user is still paused.
 //!
 //! Its own test binary, like `growth_pause.rs`: the scan pause token is
 //! process-wide (`rl_spv::scan::scanner::set_scan_pause`), so a pause held
@@ -133,6 +135,60 @@ impl SpvSide for BaseSide {
     }
 }
 
+/// The pause token is one per process: the tests of this binary run one
+/// at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// A wallet whose resume point is the tip, with a growth floor an earlier,
+/// cut pass left at [`FLOOR`]; a runtime on it over a [`BaseSide`]. Returns
+/// the runtime, its event stream, the wallet db's path, the side's base and
+/// the starts its `scan_batch` saw.
+#[allow(clippy::type_complexity)]
+fn floor_fixture(
+    tag: &str,
+    base_at: u64,
+) -> (
+    SpvRuntime,
+    broadcast::Receiver<Event>,
+    PathBuf,
+    Arc<AtomicU64>,
+    Arc<Mutex<Vec<u64>>>,
+) {
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "rl-{tag}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    let db = rl_store::WalletDb::create(&db_path).unwrap();
+    db.settings_set("scanned_height", &TIP.to_string()).unwrap();
+    db.settings_set("scan_growth_floor", &FLOOR.to_string())
+        .unwrap();
+    drop(db);
+    let ledger = Ledger::create(dir.join("ledger.sqlite"), Params::REGTEST).unwrap();
+    let base = Arc::new(AtomicU64::new(base_at));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let side = BaseSide {
+        base: base.clone(),
+        starts: starts.clone(),
+    };
+    let (ev_tx, rx) = broadcast::channel::<Event>(256);
+    let rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    (rt, rx, db_path, base, starts)
+}
+
 /// Every `Sync` sent since the last call.
 fn syncs(rx: &mut broadcast::Receiver<Event>) -> Vec<SyncProgress> {
     let mut out = Vec::new();
@@ -149,45 +205,19 @@ fn syncs(rx: &mut broadcast::Receiver<Event>) -> Vec<SyncProgress> {
 /// nothing below the base was re-checked, paused or not. Before, a paused
 /// re-check answered `Held` without looking at the coverage, the round's
 /// gate saw no uncovered start and dropped `uncovered_below`, and the pill
-/// read synced until Resume. The state ends only with Resume AND coverage:
-/// then the re-check runs from the floor and the floor is settled.
+/// read synced until Resume.
+///
+/// P6-X45b (X52a review C2; Michael 11-26 17:46, "don't report synced
+/// until it is synced"): the state ends only once the re-check has RUN,
+/// which takes coverage and Resume. Coverage alone, while the user is
+/// still paused, does not end it (the header said so before, the code
+/// ended it on coverage): the "paused, then covered" leg pins that.
 #[test]
 fn x52a_pause_during_a_recheck_hold_keeps_the_incomplete_state() {
-    let dir: PathBuf = std::env::temp_dir().join(format!(
-        "rl-x52a-recheck-pause-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db_path = dir.join("wallet.sqlite");
-    let db = rl_store::WalletDb::create(&db_path).unwrap();
-    db.settings_set("scanned_height", &TIP.to_string()).unwrap();
-    db.settings_set("scan_growth_floor", &FLOOR.to_string())
-        .unwrap();
-    drop(db);
-    let ledger = Ledger::create(dir.join("ledger.sqlite"), Params::REGTEST).unwrap();
-
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let pause = Arc::new(AtomicBool::new(true));
     rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
-    let base = Arc::new(AtomicU64::new(0));
-    let starts = Arc::new(Mutex::new(Vec::new()));
-    let side = BaseSide {
-        base: base.clone(),
-        starts: starts.clone(),
-    };
-    let (ev_tx, mut rx) = broadcast::channel::<Event>(256);
-    let mut rt = SpvRuntime::new(
-        Chain::Regtest,
-        Arc::new(side),
-        None,
-        ev_tx,
-        Box::new(|| 1_700_000_000u64),
-        Some(ledger),
-    )
-    .with_wallet_db(Some(db_path.clone()));
+    let (mut rt, mut rx, db_path, base, starts) = floor_fixture("x52a-recheck-pause", 0);
     let wallet = OneWallet(Hash160::from_stored([0xA1; 20]));
 
     // A paused start on covered ground: the re-check waits, the floor stays.
@@ -229,8 +259,85 @@ fn x52a_pause_during_a_recheck_hold_keeps_the_incomplete_state() {
     rt.pump(&wallet).expect("the resumed held round completes");
     incomplete(&syncs(&mut rx), "resumed, uncovered");
 
-    // Resume plus coverage: the re-check runs from the floor.
+    // P6-X45b: paused, then covered. The store comes to cover the floor
+    // while the user is paused again. Nothing was re-checked, so no round
+    // says synced: the "incomplete" state of the rounds above stands.
+    pause.store(true, Ordering::SeqCst);
     base.store(0, Ordering::SeqCst);
+    for round in 1..=2 {
+        rt.pump(&wallet)
+            .expect("the paused, covered round completes");
+        let sent = syncs(&mut rx);
+        assert!(
+            sent.iter()
+                .all(|p| p.phase == SyncPhase::Scanning && p.uncovered_below.is_some()),
+            "paused, covered, round {round}: nothing says synced before the re-check ran: {sent:?}"
+        );
+        assert!(
+            starts.lock().unwrap().is_empty(),
+            "paused, covered: no re-check ran"
+        );
+        assert_eq!(
+            setting(&db_path, "scan_growth_floor"),
+            Some("50".into()),
+            "paused, covered: the floor stays"
+        );
+    }
+
+    // Resume on covered ground: the re-check runs from the floor.
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the covered round completes");
+    assert_eq!(*starts.lock().unwrap(), vec![FLOOR + 1]);
+    assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+    let round = syncs(&mut rx);
+    let last = round.last().expect("the round says the hold is over");
+    assert_eq!(
+        (last.phase, last.uncovered_below),
+        (SyncPhase::SteadyState, None)
+    );
+
+    rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+/// P6-X45b (X52a review C1): **a paused start with a re-check floor below
+/// the stored headers finishes its startup.** Since P6-X52a the re-check
+/// looks at the coverage before the pause, and the startup failed on
+/// `Uncovered`; a failed startup cannot extend the store (its retry resumes
+/// at the scan phase, and the pump waits for the steady state), so the
+/// wallet sat "incomplete" with no tip and no mempool until a restart.
+/// Paused, the start completes; the pump's first round holds the re-check
+/// and says "incomplete", and its header passes can extend the store. The
+/// re-check runs once the floor is covered and the user has resumed.
+#[test]
+fn x45b_paused_startup_with_an_uncovered_floor_finishes_then_the_pump_holds_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pause = Arc::new(AtomicBool::new(true));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let (mut rt, mut rx, db_path, base, starts) = floor_fixture("x45b-paused-start", BASE);
+    let wallet = OneWallet(Hash160::from_stored([0xA1; 20]));
+
+    rt.startup(&wallet)
+        .expect("a paused startup with a floor below the base is not an error");
+    assert_eq!(setting(&db_path, "scan_growth_floor"), Some("50".into()));
+    assert!(starts.lock().unwrap().is_empty(), "nothing was re-checked");
+
+    // The pump's first round (still paused) holds it and says so.
+    syncs(&mut rx);
+    rt.pump(&wallet).expect("the held round completes");
+    let round = syncs(&mut rx);
+    assert!(!round.is_empty(), "the held round sends a Sync");
+    assert!(
+        round
+            .iter()
+            .all(|p| p.phase == SyncPhase::Scanning && p.uncovered_below.is_some()),
+        "the first round says incomplete: {round:?}"
+    );
+    assert!(starts.lock().unwrap().is_empty(), "no re-check ran");
+    assert_eq!(setting(&db_path, "scan_growth_floor"), Some("50".into()));
+
+    // Covered and resumed: the re-check runs and the state ends.
+    base.store(0, Ordering::SeqCst);
+    pause.store(false, Ordering::SeqCst);
     rt.pump(&wallet).expect("the covered round completes");
     assert_eq!(*starts.lock().unwrap(), vec![FLOOR + 1]);
     assert_eq!(setting(&db_path, "scan_growth_floor"), None);

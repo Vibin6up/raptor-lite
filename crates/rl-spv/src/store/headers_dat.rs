@@ -657,6 +657,38 @@ pub fn append_extension_records(dir: &Path, records: &[BlockHeader]) -> Result<(
     Ok(())
 }
 
+/// P6-X45b (X52b review C3): cut the extension temp file back to its
+/// first `keep` records (fsynced) and return the last ≤ 61 of them in
+/// stored order. The records past `keep` passed linkage and the diffbits
+/// gate only; the fetch found them not to lead to the next checkpoint
+/// row (`live::extend_headers`). `keep` is at least 1 (the anchor) and
+/// at most the file's whole records: anything else is a typed error and
+/// the file is left alone.
+pub fn rewind_extension_records(dir: &Path, keep: u64) -> Result<Vec<BlockHeader>, StoreError> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(extend_tmp_path(dir))
+        .map_err(StoreError::Io)?;
+    let whole = f.metadata().map_err(StoreError::Io)?.len() / RECORD_SIZE;
+    if keep == 0 || keep > whole {
+        return Err(StoreError::CorruptRecord {
+            height: keep,
+            reason: "extension temp file does not hold the rewind point",
+        });
+    }
+    f.set_len(keep * RECORD_SIZE).map_err(StoreError::Io)?;
+    f.sync_data().map_err(StoreError::Io)?;
+    let from = keep.saturating_sub(61);
+    f.seek(SeekFrom::Start(from * RECORD_SIZE))
+        .map_err(StoreError::Io)?;
+    let mut data = vec![0u8; ((keep - from) * RECORD_SIZE) as usize];
+    f.read_exact(&mut data).map_err(StoreError::Io)?;
+    data.chunks_exact(RECORD_SIZE as usize)
+        .map(decode_header_bytes)
+        .collect()
+}
+
 /// Read an in-flight extension's progress from its temp file.
 ///
 /// The temp file holds verified records `[a..start)` (`a` the anchor —

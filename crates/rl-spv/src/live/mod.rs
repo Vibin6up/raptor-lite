@@ -1753,7 +1753,28 @@ pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
 /// Returns the furthest verified height (`b − 1` when
 /// the range completed); `Deadline` leaves a partial temp file for the
 /// next attempt.
-#[allow(clippy::too_many_arguments)] // 15 params — mirrors the driver's segment-loop context
+///
+/// P6-X45b (X52b review C3): a segment between two rows is up to 10,000
+/// headers, five batches. The first four are persisted on linkage and
+/// the diffbits gate alone (nothing below the tip window is PoW-checked);
+/// only the batch that reaches the row is held against the row's hash.
+/// A peer can so leave forged, well-linked batches in the temp file, and
+/// every honest peer then fails: it does not know the cursor, answers
+/// from its own chain, and its first header does not link. That state
+/// survived restarts (the temp file is resumed). Now the part of the
+/// segment already persisted is taken back, to the last row at or below
+/// the progress (`a` itself when there is none), when
+/// - the batch that reaches the row ends on another hash, or
+/// - a batch's first header does not link to the cursor (the cursor is
+///   then the suspect, so that peer is neither banned nor rotated away:
+///   it is asked again from the row's hash).
+///
+/// `on_rewind(h)` cuts the caller's temp file back to the records
+/// through height `h` and returns its last ≤ 61 records (oldest first,
+/// the record at `h` last); the fetch goes on from there. At most one
+/// segment is fetched again per rewind, and a rewind needs persisted
+/// progress first, so the stall count still bounds the loop.
+#[allow(clippy::too_many_arguments)] // 16 params — mirrors the driver's segment-loop context
 pub async fn extend_headers<F: SegmentFetcher>(
     fetcher: &F,
     peers: &[Endpoint],
@@ -1770,6 +1791,7 @@ pub async fn extend_headers<F: SegmentFetcher>(
     deadline: Instant,
     ban: &dyn PeerBanHook,
     on_batch: &mut dyn FnMut(&[BlockHeader]) -> Result<(), String>,
+    on_rewind: &mut dyn FnMut(u64) -> Result<Vec<BlockHeader>, String>,
 ) -> Result<u64, SyncError> {
     let mut order: Vec<Endpoint> = peers.to_vec();
     let mut head = 0usize;
@@ -2052,11 +2074,67 @@ pub async fn extend_headers<F: SegmentFetcher>(
                                 SyncError::Gate { reason: r, .. }
                                     if r.contains("time-too-new")
                             );
-                            if fail_height >= ban_zone_top && !time_too_new {
+                            // P6-X45b (X52b review C3): see the fn doc.
+                            // The segment's start: the last row at or
+                            // below the progress.
+                            let seg_start = rows
+                                .iter()
+                                .map(|c| c.height)
+                                .filter(|h| (a..=local).contains(h))
+                                .max()
+                                .unwrap_or(a);
+                            let cursor_suspect = local > seg_start
+                                && matches!(
+                                    &e,
+                                    SyncError::Linkage { height, .. } if *height == local + 1
+                                );
+                            let rewind = local > seg_start
+                                && (cursor_suspect
+                                    || matches!(&e, SyncError::SegmentMismatch { .. }));
+                            if fail_height >= ban_zone_top && !time_too_new && !cursor_suspect {
                                 ban.ban(&ep.to_string(), fail_height);
                             }
-                            eprintln!("extend: bad batch from {ep}: {e} — next peer");
-                            rotate(&mut head, order.len());
+                            if rewind {
+                                eprintln!(
+                                    "extend: bad batch from {ep}: {e} — the segment's persisted \
+                                     part ({} headers above {seg_start}) is fetched again",
+                                    local - seg_start
+                                );
+                                let kept = on_rewind(seg_start).map_err(SyncError::Store)?;
+                                let Some(last) = kept.last() else {
+                                    return Err(SyncError::Store(format!(
+                                        "extension rewind to {seg_start} returned no records"
+                                    )));
+                                };
+                                let row_hash = rows
+                                    .iter()
+                                    .find(|c| c.height == seg_start)
+                                    .map(|c| c.hash)
+                                    .or((seg_start == 0).then_some(genesis));
+                                if row_hash.is_some_and(|h| h != last.hash()) {
+                                    return Err(SyncError::Store(format!(
+                                        "extension rewind to {seg_start}: the kept record is not \
+                                         the checkpoint row"
+                                    )));
+                                }
+                                // The window below `a` (fetched by the
+                                // caller) stays; the rest comes from the
+                                // kept records.
+                                window.retain(|m| m.height < a);
+                                let first = (seg_start + 1).saturating_sub(kept.len() as u64);
+                                window.extend(kept.iter().enumerate().map(|(i, h)| HeaderMeta {
+                                    height: first + i as u64,
+                                    time: h.time,
+                                    bits: h.bits,
+                                }));
+                                cursor = last.hash();
+                                local = seg_start;
+                            } else {
+                                eprintln!("extend: bad batch from {ep}: {e} — next peer");
+                            }
+                            if !cursor_suspect {
+                                rotate(&mut head, order.len());
+                            }
                             stalls += 1;
                             if stalls >= stall_cap {
                                 return Err(e);
@@ -2838,6 +2916,12 @@ impl LiveNet {
             }
             Ok(())
         };
+        // P6-X45b (X52b review C3): a segment whose persisted part proved
+        // bad is cut back to its checkpoint row (see `extend_headers`).
+        let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
+            headers_dat::rewind_extension_records(&dir, through.saturating_sub(a) + 1)
+                .map_err(|e| e.to_string())
+        };
         let policy = self.policy()?;
         let local = extend_headers(
             fetcher,
@@ -2855,6 +2939,7 @@ impl LiveNet {
             deadline,
             &*rec,
             &mut persist,
+            &mut rewind,
         )
         .await
         .map_err(|e| LiveError::Sync(e.to_string()))?;
