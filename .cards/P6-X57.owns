@@ -1,0 +1,2 @@
+# P6-X57 (mainnet-spend.sh reads rl-cli's P6-BADGE-2 status words; P6-G 11-27 failed on "unconfirmed 3/6")
+tools/suites/mainnet-spend.sh
