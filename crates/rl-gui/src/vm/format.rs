@@ -645,6 +645,31 @@ pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) ->
     format!("{date} - {clock}")
 }
 
+/// P6-X80: Home's question when a restored backup holds own unconfirmed
+/// sends older than 48 h (`Core::held_sends`): how many, and the local day
+/// of the oldest — `"Nov 10"` this year, `"Nov 10, 2025"` an earlier one.
+/// One send reads in the singular.
+#[must_use]
+pub fn held_sends_question(count: u32, since: i64, now: i64, zone: &TimeZone) -> String {
+    let (y, m, d) = civil_from_days(local_days(since, zone));
+    let date = if y == civil_from_days(local_days(now, zone)).0 {
+        format!("{} {d}", month_name(m))
+    } else {
+        format!("{} {d}, {y}", month_name(m))
+    };
+    if count == 1 {
+        format!(
+            "This backup has 1 unconfirmed payment from {date}. It may have been dropped \
+             already, and you may have paid again since. Send it again?"
+        )
+    } else {
+        format!(
+            "This backup has {count} unconfirmed payments from {date}. They may have been \
+             dropped already, and you may have paid again since. Send them again?"
+        )
+    }
+}
+
 /// Absolute time for the tx detail's timestamp (P5-B1-3): `Jan 12, 2026,
 /// 14:30` on the user's clock (the mined time / first-seen time, Unix
 /// seconds). The day part reuses `civil_from_days`; non-positive timestamps
@@ -2369,6 +2394,32 @@ mod x37_tests {
 
     /// The year shows only for an earlier year, so it is never ambiguous;
     /// "Yesterday" still wins across New Year.
+    /// P6-X80: the old-backup question, singular and plural, with the
+    /// oldest send's local day (the year only when it is not this year's).
+    #[test]
+    fn held_sends_question_names_the_count_and_the_day() {
+        let utc = TimeZone::UTC;
+        // 2026-11-10 12:00 UTC, asked on 2026-11-27.
+        let since = 1_794_312_000;
+        let now = 1_795_780_800;
+        assert_eq!(
+            held_sends_question(2, since, now, &utc),
+            "This backup has 2 unconfirmed payments from Nov 10. They may have been dropped \
+             already, and you may have paid again since. Send them again?"
+        );
+        assert_eq!(
+            held_sends_question(1, since, now, &utc),
+            "This backup has 1 unconfirmed payment from Nov 10. It may have been dropped \
+             already, and you may have paid again since. Send it again?"
+        );
+        // An earlier year names it.
+        assert_eq!(
+            held_sends_question(3, since - 365 * 86_400, now, &utc),
+            "This backup has 3 unconfirmed payments from Nov 10, 2025. They may have been \
+             dropped already, and you may have paid again since. Send them again?"
+        );
+    }
+
     #[test]
     fn row_time_names_an_earlier_year() {
         let utc = TimeZone::UTC;

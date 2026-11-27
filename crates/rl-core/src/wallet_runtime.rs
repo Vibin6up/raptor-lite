@@ -161,6 +161,10 @@ pub(crate) struct CoreRuntime {
     /// steady rebroadcast skips them, so that attempt alone decides whether
     /// the record stands or is undone.
     pub(crate) own_in_flight: Vec<rl_primitives::tx::Txid>,
+    /// P6-X80: a "Send again" for an old backup's held sends (those
+    /// recorded at or before this time) answered while `spv_out`; the
+    /// put-back gives them their fresh 48 h clock before the round's tick.
+    pub(crate) held_released: Option<u64>,
     /// P6-V41a (finding 057 item 1): bumped by [`Self::watch_changed`]
     /// wherever the watch set's inputs change in memory — a new or dropped
     /// watch-only xpub, the imported keys, the wallet db. The sync driver's
@@ -249,6 +253,7 @@ impl CoreRuntime {
             pending_used: Vec::new(),
             pending_undone: Vec::new(),
             own_in_flight: Vec::new(),
+            held_released: None,
             watch_rev: 0,
             watch_cache: None,
         };

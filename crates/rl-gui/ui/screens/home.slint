@@ -91,6 +91,65 @@ export global Home {
     // the VM queues `LiveDriver::resume_scan` on the command thread (it
     // never takes the slot locks `restart` holds — requirement 4).
     callback resume-scan-requested;
+    // P6-X80: a restored OLD backup holds unconfirmed own sends older than
+    // 48 h; Core does not send them again until the user answers. The VM
+    // writes the question (src/vm/format.rs held_sends_question) and shows
+    // the card; `busy` while an answer is out.
+    in property<bool> held-sends-shown: false;
+    in property<string> held-sends-text: "";
+    in property<bool> held-sends-busy: false;
+    // The card's answers: true = "Send again", false = "Don't send" (the
+    // default: nothing is sent).
+    callback held-sends-answered(bool);
+}
+
+/// P6-X80: the old-backup question on Home (the TwoStepNudgeCard layout):
+/// the question, then "Don't send" (primary: the default) and "Send again".
+component HeldSendsCard inherits Rectangle {
+    horizontal-stretch: 1;
+    border-radius: Theme.r-lg;
+    background: Theme.surface;
+    border-color: Theme.warning;
+    border-width: Theme.s1 / 2;
+    // Content-sized (the AvailableCard pattern).
+    height: self.preferred-height;
+
+    VerticalLayout {
+        width: parent.width;
+        padding: Theme.s4;
+        spacing: Theme.s3;
+
+        held-t := Text {
+            text: Home.held-sends-text;
+            color: Theme.text;
+            font-size: Theme.t-body;
+            wrap: TextWrap.word-wrap;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Home.held-sends-text;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s3;
+
+            dont-send := KitButton {
+                text: "Don't send";
+                disabled: Home.held-sends-busy;
+                clicked => {
+                    Home.held-sends-answered(false);
+                }
+            }
+
+            send-again := KitButton {
+                text: "Send again";
+                secondary: true;
+                disabled: Home.held-sends-busy;
+                clicked => {
+                    Home.held-sends-answered(true);
+                }
+            }
+        }
+    }
 }
 
 // P6-X39: the fiat line under Available — the figure ("≈ $12.00") or, while
@@ -571,6 +630,9 @@ export component HomeScreen inherits Rectangle {
                         }
                     }
                 }
+
+                // P6-X80: the old-backup question, until it is answered.
+                if Home.held-sends-shown : held-sends := HeldSendsCard { }
 
                 // P6-V21 (finding 066 "First run"): the two-step nudge card
                 // once after onboarding, or the one line "Later" leaves.
