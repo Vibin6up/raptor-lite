@@ -1947,3 +1947,247 @@ fn x45c_a_failed_swap_in_the_window_layout_keeps_the_temp_file() {
     assert!(!dir.join(headers_dat::EXTEND_TMP_FILE).exists());
     assert!(!dir.join(headers_dat::EXTEND_FINAL_FILE).exists());
 }
+
+// ---- P6-X45d (X45c-d1 review C4 + C1): the swap commits its base last ----
+
+/// Puts a non-empty directory where `headers.dat` was, so a rename over
+/// it fails; returns the dat's bytes for [`x45d_unblock_the_dat`].
+fn x45d_block_the_dat(dir: &std::path::Path) -> Vec<u8> {
+    let dat = dir.join("headers.dat");
+    let before = std::fs::read(&dat).unwrap();
+    std::fs::remove_file(&dat).unwrap();
+    std::fs::create_dir(&dat).unwrap();
+    std::fs::write(dat.join("in-the-way"), b"x").unwrap();
+    before
+}
+
+fn x45d_unblock_the_dat(dir: &std::path::Path, bytes: &[u8]) {
+    let dat = dir.join("headers.dat");
+    std::fs::remove_dir_all(&dat).unwrap();
+    std::fs::write(&dat, bytes).unwrap();
+}
+
+/// The store is based at `base`, ends at `tip`, and every record sits at
+/// its chain height.
+fn x45d_assert_heights(store: &mut Store, chain: &[BlockHeader], base: u64, tip: u64) {
+    assert_eq!(store.dat.base_height(), base, "base");
+    assert_eq!(store.dat.tip_height(), Some(tip), "tip");
+    for h in base..=tip {
+        assert_eq!(
+            store.dat.read_at(h).as_ref(),
+            Some(&chain[h as usize]),
+            "record {h} sits at its height"
+        );
+    }
+}
+
+/// The meta rows a crash inside the swap leaves (raw SQL: the test plays
+/// the process that died): `base_height` and the pending marker.
+fn x45d_crash_meta(store: &Store, base: u64, pending: &str) {
+    store
+        .db()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'base_height'",
+            [base.to_string()],
+        )
+        .unwrap();
+    store
+        .db()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [headers_dat::EXTEND_PENDING_KEY, pending],
+        )
+        .unwrap();
+}
+
+fn x45d_pending(store: &Store) -> bool {
+    store
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = ?1",
+            [headers_dat::EXTEND_PENDING_KEY],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        > 0
+}
+
+/// P6-X45d (X45c-d1 review C4). The window layout committed the new base
+/// BEFORE the rename: a rename that failed left the meta at `A − 1` over
+/// the old dat, so a reopen put the old record 0 (the header at
+/// `X45B_TOP`) at height `A − 1`. Every height was shifted, and the
+/// extension was never retried (the base no longer sat above the cover).
+/// The X45c test above retries with the held store, so it never saw
+/// this. Now the base is committed after the rename: a REOPEN keeps the
+/// old heights, the temp file still resumes, and the next attempt
+/// finishes.
+#[test]
+fn x45d_a_failed_swap_then_a_reopen_keeps_the_heights() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-swap-reopen");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    let window = &chain[(A - 1) as usize..A as usize];
+    let dat_before = x45d_block_the_dat(&dir);
+    let err =
+        headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A - 1, window)
+            .expect_err("the rename over a directory fails");
+    assert!(matches!(err, rl_spv::store::StoreError::Io(_)), "{err:?}");
+    assert!(!x45d_pending(&store), "a failed rename leaves no marker");
+    drop(store);
+    x45d_unblock_the_dat(&dir, &dat_before);
+
+    let mut store = Store::open(&dir).expect("the store reopens after a failed swap");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    let (start, _, _) = headers_dat::read_extension_progress(&dir, A, chain[A as usize].hash())
+        .unwrap()
+        .expect("the fetched prefix resumes");
+    assert_eq!(start, X45B_TOP, "the next pass has nothing left to fetch");
+
+    // The next attempt, from the reopened store, finishes.
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A - 1, window).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).expect("the finished store reopens");
+    x45d_assert_heights(&mut store, &chain, A - 1, 16);
+    assert!(!dir.join(headers_dat::EXTEND_TMP_FILE).exists());
+    assert!(!dir.join(headers_dat::EXTEND_FINAL_FILE).exists());
+}
+
+/// P6-X45d (X45c-d1 review C4), the legacy layout (no window: the temp
+/// file itself is renamed over the dat). Same order, same result.
+#[test]
+fn x45d_a_failed_swap_in_the_legacy_layout_then_a_reopen_keeps_the_heights() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-legacy-reopen");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    let dat_before = x45d_block_the_dat(&dir);
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A, &[])
+        .expect_err("the rename over a directory fails");
+    drop(store);
+    x45d_unblock_the_dat(&dir, &dat_before);
+
+    let mut store = Store::open(&dir).expect("the store reopens after a failed swap");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A, &[]).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).expect("the finished store reopens");
+    x45d_assert_heights(&mut store, &chain, A, 16);
+}
+
+/// P6-X45d (X45c-d1 review C4). A crash after the pending marker and
+/// before the rename leaves the marker, the staging file and the old dat
+/// under the old base. The open keeps the old base (the rename's source
+/// is still there) and drops the marker; the next attempt finishes.
+#[test]
+fn x45d_a_crash_before_the_rename_reopens_at_the_old_base() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-crash-before");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    let window = &chain[(A - 1) as usize..A as usize];
+    // A failed rename writes the staging file; the marker it removed
+    // is put back, as a process that died right after writing it.
+    let dat_before = x45d_block_the_dat(&dir);
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A - 1, window)
+        .expect_err("the rename over a directory fails");
+    x45d_unblock_the_dat(&dir, &dat_before);
+    assert!(dir.join(headers_dat::EXTEND_FINAL_FILE).exists());
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!("{} {}", A - 1, headers_dat::EXTEND_FINAL_FILE),
+    );
+    drop(store);
+
+    let mut store = Store::open(&dir).expect("the store reopens after the crash");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    assert!(!x45d_pending(&store), "the open resolves the marker");
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A - 1, window).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).unwrap();
+    x45d_assert_heights(&mut store, &chain, A - 1, 16);
+}
+
+/// P6-X45d (X45c-d1 review C4). A crash after the rename and before the
+/// base commit leaves the new dat, the temp file and the marker under
+/// the old base. The open commits the marker's base (the rename's
+/// source is gone): the heights are right, and the store is finished.
+#[test]
+fn x45d_a_crash_after_the_rename_reopens_at_the_new_base() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-crash-after");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    let temp = x45b_temp(&dir);
+    let window = &chain[(A - 1) as usize..A as usize];
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A - 1, window).unwrap();
+    // Wind back what the swap did after its rename.
+    std::fs::write(dir.join(headers_dat::EXTEND_TMP_FILE), &temp).unwrap();
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!("{} {}", A - 1, headers_dat::EXTEND_FINAL_FILE),
+    );
+    drop(store);
+
+    let mut store = Store::open(&dir).expect("the store reopens after the crash");
+    x45d_assert_heights(&mut store, &chain, A - 1, 16);
+    assert!(!x45d_pending(&store), "the open resolves the marker");
+    drop(store);
+    let mut store = Store::open(&dir).unwrap();
+    x45d_assert_heights(&mut store, &chain, A - 1, 16);
+}
+
+/// P6-X45d: a marker that does not parse, or names a file other than the
+/// two swap sources, is a typed error; disk data never picks the file
+/// the open looks at.
+#[test]
+fn x45d_a_marker_naming_another_file_is_a_typed_error() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-bad-marker");
+    let store = x45c_top_store(&dir, &chain);
+    for bad in [
+        "3 headers.dat",
+        "3 ../elsewhere",
+        "x headers.dat.extend-final",
+        "3",
+    ] {
+        x45d_crash_meta(&store, X45B_TOP, bad);
+        let err = Store::open(&dir).expect_err("a bad marker fails the open");
+        assert!(
+            matches!(err, rl_spv::store::StoreError::MissingMeta { key } if key == headers_dat::EXTEND_PENDING_KEY),
+            "{bad}: {err:?}"
+        );
+    }
+}
+
+/// P6-X45d (X45c-d1 review C1). Once the swap has landed and its base
+/// is committed, a temp file that cannot be removed (here a directory
+/// stands at its path) no longer reports the finish as failed: the
+/// removal is tidying, and a leftover is handled by the next extension.
+#[test]
+fn x45d_a_temp_file_that_cannot_be_removed_does_not_fail_a_landed_swap() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x45d-remove-fails");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    let tmp = dir.join(headers_dat::EXTEND_TMP_FILE);
+    std::fs::create_dir(&tmp).unwrap();
+    std::fs::write(tmp.join("in-the-way"), b"x").unwrap();
+    // A pure window rebuild (no prefix): the temp path is only removed.
+    let window = &chain[(X45B_TOP - 1) as usize..X45B_TOP as usize];
+    headers_dat::finish_extension(&dir, store.db(), &current, 0, X45B_TOP - 1, window)
+        .expect("a landed swap is a finished one");
+    drop(store);
+    let mut store = Store::open(&dir).unwrap();
+    x45d_assert_heights(&mut store, &chain, X45B_TOP - 1, 16);
+}

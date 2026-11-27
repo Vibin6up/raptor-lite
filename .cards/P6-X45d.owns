@@ -1,0 +1,6 @@
+# P6-X45d (header-extension finish order: base committed after the rename, pending marker resolved on open (X45c-d1 review C4); best-effort tidy after a landed swap (C1))
+.cards/P6-X45d.owns
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/it/header_backfill.rs

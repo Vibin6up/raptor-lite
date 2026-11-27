@@ -64,6 +64,11 @@ impl Store {
             .parse::<u64>()
             .map_err(|_| StoreError::MissingMeta { key: "base_height" })?;
 
+        // P6-X45d (X45c-d1 review C4): resolve a downward-extension swap
+        // a crash stopped between its rename and its base commit — the
+        // dat's layout decides the base, before the dat is read.
+        let base = crate::store::headers_dat::recover_pending_extension(dir, &conn, base)?;
+
         // P6-A2k: resolve a pending header prune left by a crash before the
         // dat is read — it decides which base the on-disk layout uses.
         let base = crate::store::prune::recover_pending_prune(dir, &conn, base)?;
@@ -96,6 +101,9 @@ impl Store {
         }
         let table =
             CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&conn)?)?;
+        // P6-X45d: a cold start sets the base itself, so no extension
+        // swap's pending marker may outlive it and move the base later.
+        crate::store::headers_dat::del_meta(&conn, crate::store::headers_dat::EXTEND_PENDING_KEY)?;
         crate::store::headers_dat::set_meta(&conn, "base_height", &base_height.to_string())?;
 
         let dat = HeadersDat::open(dir, base_height, 1_024)?;
