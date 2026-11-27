@@ -36,7 +36,7 @@ pub fn render(
         // One real outgoing send gives the "Sent" row (the incoming funded payment
         // already provides a "Received" row).
         let faucet = ctx.rt_faucet_address()?;
-        ctx.rt_plain_send(&faucet, 1.0, "shots", 1)?;
+        ctx.rt_plain_send(&faucet, 1.0, "shots", 0)?;
         let txid = ctx.rt_sheet_confirm()?;
         ctx.rt_mine_settle(&txid)?;
         ctx.rail(Screen::Activity)?;

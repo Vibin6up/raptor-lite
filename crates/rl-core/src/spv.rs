@@ -3533,8 +3533,64 @@ impl SpvRuntime {
                 self.ledger = None;
                 return Err(e);
             }
+            // P6-X45b review C5: the attach is complete; say once what the
+            // wallet holds.
+            self.announce_attached();
         }
         Ok(())
+    }
+
+    /// P6-X45b (review C5): the wallet's ledger was just attached. Emit
+    /// its `BalanceChanged` once, then one `TxChanged` per unmined own send
+    /// that has a row. A send recorded on the wallet db while no ledger was
+    /// attached ([`spv_record_own`]'s db branch) got no event of its own
+    /// ([`Self::announce_own`] reads no summary without a ledger), and the
+    /// attach emitted none either (an appear scan that books nothing emits
+    /// nothing), so Home and the history stayed stale until some other
+    /// event. Best-effort, as every event read is: a failed read emits
+    /// nothing for its part and never fails the attach.
+    fn announce_attached(&mut self) {
+        let ids: Vec<Txid> = self.own.entries.keys().copied().collect();
+        if let Some(batch) = &mut self.scan_batch {
+            // An open scan batch emits at its close (one balance, then
+            // the rows), like `announce_own`.
+            batch.extend(ids);
+            return;
+        }
+        let Some(l) = &self.ledger else {
+            return;
+        };
+        // (d1 review C1) The tip hand-over just before this emitted the
+        // same balance; this one stays for a runtime with no tip yet
+        // (`tip.height == 0`), where the hand-over applies nothing.
+        match l.balances() {
+            Ok(b) => self.emit(Event::BalanceChanged(map_balances(b))),
+            Err(e) => {
+                eprintln!("spv: balance read after the wallet attach failed: {e}");
+                return;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        // (d1 review C3) A failed summary read is said, as `announce_own`
+        // and `flush_scan_batch` say it; an id without a row says nothing.
+        let warn = |e: CoreError| {
+            self.emit(Event::Warning(CoreWarning::Message(format!(
+                "event summary read: {e}"
+            ))))
+        };
+        match crate::queries::summaries_for(l, &ids) {
+            Ok(slots) => {
+                for slot in slots.into_iter().flatten() {
+                    match slot {
+                        Ok(s) => self.emit(Event::TxChanged(s)),
+                        Err(e) => warn(e),
+                    }
+                }
+            }
+            Err(e) => warn(e),
+        }
     }
 
     /// P6-X45: give the ledger [`Self::attach_appeared_wallet`] just opened
@@ -5296,9 +5352,22 @@ impl SpvRuntime {
     /// `UnknownTx` for it, and the sweep stopped there on every tick. An id
     /// the ledger refuses no longer stops the rest of the due list either:
     /// the first error is returned after the whole list ran.
+    ///
+    /// P6-X45b (review C4): nothing is dropped while the wallet's scan is
+    /// behind the tip (`scan_behind_tip`). "Unseen for 48 h" only
+    /// means "not mined" for the blocks the scan has read. A backup
+    /// restored while the app runs brings its unmined own sends with their
+    /// old times (the attach reloads them), and when that round's scan was
+    /// held, paused or failed, this sweep ran before the scan could find
+    /// such a send mined: its inputs were freed and offered to the next
+    /// send, though a block may already spend them. The sweep waits; the
+    /// first tick after the scan reaches the tip applies the rule again.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
+        if !due.is_empty() && self.scan_behind_tip() {
+            return Ok(Vec::new());
+        }
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
@@ -5321,6 +5390,25 @@ impl SpvRuntime {
             Some(e) => Err(e),
             None => Ok(dropped),
         }
+    }
+
+    /// P6-X45b (review C4): whether the attached wallet's scan resume point
+    /// (`scanned_height`) is below the header tip, so blocks that may hold
+    /// an own send are still unread. No marker at all (a wallet never
+    /// scanned to the end) or an unreadable one counts as behind: the drop
+    /// frees coins, so it fails closed. A runtime without a wallet db (no
+    /// wallet, or a standalone test runtime) has no scan marker and is
+    /// never behind. Read only when a drop is due (one settings read).
+    fn scan_behind_tip(&self) -> bool {
+        if self.ledger.is_none() {
+            return false;
+        }
+        let Some(path) = self.wallet_db.as_deref() else {
+            return false;
+        };
+        self.read_setting(path, "scanned_height")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_none_or(|h| h < self.tip.height)
     }
 
     /// P5-FX-011 (Fable 011): publish the live side's peer facts — the
@@ -7958,6 +8046,12 @@ pub fn spv_pump() -> Result<(), CoreError> {
 /// SPV): the queue waits, and the rebroadcast it would gate cannot run.
 fn settle_pending_undone(rt: &mut CoreRuntime) {
     let Some(spv) = rt.spv.as_mut() else { return };
+    // P6-X45b: a wallet whose ledger this runtime has not attached yet: the
+    // runtime cannot undo or read the row, so the queue waits for the attach
+    // (settling now would only forget the id and leave the row behind).
+    if spv.ledger.is_none() && rt.db.is_some() {
+        return;
+    }
     for id in std::mem::take(&mut rt.pending_undone) {
         if let Err(e) = spv.settle_undone(id) {
             eprintln!("spv: an own send's undo failed again (retried at the next put-back): {e}");
@@ -8528,7 +8622,13 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
         }
         // P6-X26: this attempt's record replaces an undo of the same txid
         // still queued for the put-back, which must not delete the new row.
-        rt.pending_undone.retain(|q| *q != id);
+        //
+        // P6-X53 (review C2): the queued undo is dropped only AFTER this
+        // record succeeded (a failed record leaves it for the put-back), and
+        // the attempt is then `New` even when the old row was still there
+        // (the undo's write had failed): it owns the undo again, so a second
+        // refusal removes the row instead of leaving it, held, for 48 h.
+        let was_undone = rt.pending_undone.contains(&id);
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
             // P6-X45b (X45 review C1, money): the runtime records the send
@@ -8546,7 +8646,8 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
                 .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
             if spv.ledger.is_some() || !wallet_present {
                 let new = spv.record_own(tx)?;
-                return Ok(mark_in_flight(rt, id, new));
+                rt.pending_undone.retain(|q| *q != id);
+                return Ok(mark_in_flight(rt, id, new || was_undone));
             }
         }
         // The runtime is checked out (Fable 013, P6-W4: a driver holds it
@@ -8560,7 +8661,8 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
         };
         let queued = rt.pending_own.iter().any(|q| q.txid() == id);
         let new = record_own_on_db(db.path(), rt.params, tx)? && !queued;
-        Ok(mark_in_flight(rt, id, new))
+        rt.pending_undone.retain(|q| *q != id);
+        Ok(mark_in_flight(rt, id, new || was_undone))
     });
     match recorded {
         // No Core in the slot: no wallet to protect (as before P6-X01).
@@ -8608,6 +8710,28 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
     }
 }
 
+/// The db-store half of [`spv_undo_own`] (the runtime is checked out, never
+/// wired, or has not attached this wallet's ledger): undo the provisional
+/// record on the wallet db and report whether the row is provably gone,
+/// read from that same store. Emits `BalanceChanged` when it is. No wallet:
+/// `false`.
+fn undo_own_on_db(rt: &CoreRuntime, id: Txid) -> Result<bool, CoreError> {
+    let Some(db) = rt.db.as_ref() else {
+        return Ok(false);
+    };
+    let mut ledger = open_ledger(db.path(), rt.params)
+        .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: id })
+        .map_err(map_ledger)?;
+    let gone = ledger.status_of(&id).map_err(map_ledger)?.is_none();
+    if gone {
+        let b = ledger.balances().map_err(map_ledger)?;
+        rt.events.emit(Event::BalanceChanged(map_balances(b)));
+    }
+    Ok(gone)
+}
+
 /// P6-X01: the broadcast of a send this call chain had just recorded
 /// ([`OwnRecord::New`]) failed in a way that proves the network did not
 /// take it. Undo the record so the coins are spendable again (a rejected
@@ -8622,44 +8746,76 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
 /// registry follows the ledger). A failed write, in either branch, stays
 /// queued and is tried again at the next put-back; the rebroadcast skips a
 /// queued id meanwhile. The db-only undo emits `BalanceChanged` itself.
-pub(crate) fn spv_undo_own(tx: &RawTx) {
+///
+/// P6-X53 (fix-check T1): returns whether the row is provably gone, so the
+/// caller tells the user "nothing was recorded" only when that is true. A
+/// row the ledger kept, a write or read error, a stale thread or no wallet
+/// all count as not gone (fail closed: the caution text, not the all-clear).
+pub(crate) fn spv_undo_own(tx: &RawTx) -> bool {
     let id = tx.txid();
-    if let Err(e) = crate::core::with_runtime(|rt| {
+    match crate::core::with_runtime(|rt| {
         // P6-V24b: never write into the next Core's wallet.
         if stale_driver_thread() {
-            return Ok(());
+            return Ok(false);
         }
         rt.pending_own.retain(|q| q.txid() != id);
+        // P6-X45b (review C1, money): the undo uses the store the record
+        // used ([`spv_record_own`], the same test). A wallet in the slot
+        // whose ledger the runtime has not attached was recorded on the db:
+        // the runtime path would write nothing, answer `Ok`, and leave the
+        // Pending row and the hold behind for the attach's reload to send
+        // again. Such an undo takes the db store below.
+        let mut unattached = false;
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
-            let res = rt
+            let wallet_present = rt.db.is_some();
+            let spv = rt
                 .spv
                 .as_mut()
-                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?
-                .undo_own(id);
-            if res.is_err() && !rt.pending_undone.contains(&id) {
-                rt.pending_undone.push(id);
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            if spv.ledger.is_some() || !wallet_present {
+                let res = spv.undo_own(id).map(|()| spv.own_row_gone(&id));
+                if res.is_err() && !rt.pending_undone.contains(&id) {
+                    rt.pending_undone.push(id);
+                }
+                return res;
             }
-            return res;
-        }
-        if rt.spv_side.is_some() && !rt.pending_undone.contains(&id) {
+            unattached = true;
+        } else if rt.spv_side.is_some() && !rt.pending_undone.contains(&id) {
             rt.pending_undone.push(id);
         }
-        let Some(db) = rt.db.as_ref() else {
-            return Ok(());
-        };
-        let mut ledger = open_ledger(db.path(), rt.params)
-            .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
-        ledger
-            .apply(&LedgerEvent::OwnBroadcastUndone { txid: id })
-            .map_err(map_ledger)?;
-        if ledger.status_of(&id).map_err(map_ledger)?.is_none() {
-            let b = ledger.balances().map_err(map_ledger)?;
-            rt.events.emit(Event::BalanceChanged(map_balances(b)));
+        // `gone` is read from the store the undo wrote to (X53 review C3).
+        let res = undo_own_on_db(rt, id);
+        if unattached {
+            match res {
+                // The row is gone: the send leaves the runtime's registry
+                // too (an announce of an earlier attempt may have put it
+                // there), so nothing rebroadcasts it.
+                Ok(true) => {
+                    if let Some(spv) = rt.spv.as_mut() {
+                        spv.own.drop(id);
+                        spv.hidden_start.remove(&id);
+                    }
+                }
+                // The ledger kept the row (the network knows it): the
+                // attach's reload registers it for the rebroadcast.
+                Ok(false) => {}
+                // A failed write is tried again after the attach
+                // ([`settle_pending_undone`] waits for the ledger).
+                Err(_) => {
+                    if !rt.pending_undone.contains(&id) {
+                        rt.pending_undone.push(id);
+                    }
+                }
+            }
         }
-        Ok(())
+        res
     }) {
-        eprintln!("spv_undo_own: {e}");
+        Ok(gone) => gone,
+        Err(e) => {
+            eprintln!("spv_undo_own: {e}");
+            false
+        }
     }
 }
 
@@ -8669,18 +8825,20 @@ pub(crate) fn spv_undo_own(tx: &RawTx) {
 /// "this payment may still go through" when one rejected it), and "Sent to
 /// one peer only". They ride the existing warning-style event
 /// (`CoreWarning::Message`), which the GUI toast pump and the CLI surface
-/// verbatim; no new event variant is introduced. Soft-fails like
-/// [`spv_register_own`] when the SPV side is unwired (offline send).
+/// verbatim; no new event variant is introduced.
+///
+/// P6-X53 (fix-check T3, a1 Gemini F2): the warnings go on the Core's own
+/// bus (`rt.events`, the bus the SPV runtime is built with and the one
+/// [`spv_undo_own`] uses), never through `rt.spv`: that is `None` while a
+/// pump round or the startup has the runtime checked out, and the caveats
+/// were dropped then. Soft-fails only when there is no Core in the slot.
 fn emit_broadcast_warnings(warnings: Vec<CoreWarning>) {
     if warnings.is_empty() {
         return;
     }
     let _ = crate::core::with_runtime(|rt| {
-        let Some(spv) = rt.spv.as_ref() else {
-            return Ok(()); // No SPV wiring (offline side): no bus to warn on.
-        };
         for w in warnings {
-            send_ev(spv.bus.as_ref(), &spv.events, Event::Warning(w));
+            rt.events.emit(Event::Warning(w));
         }
         Ok(())
     });
@@ -8895,7 +9053,10 @@ impl WalletWatch for RuntimeWatch {
 ///   the tx (never written to a peer, or rejected by every peer it was
 ///   written to), so a record this call wrote is undone
 ///   (`spv_undo_own`) and the coins are spendable again. A record that
-///   was already there (a rebroadcast) is never undone;
+///   was already there (a rebroadcast) is never undone. P6-X53: a refusal
+///   whose row the undo did not remove (kept by the ledger, or a failed
+///   write) comes back as `CoreError::Other` ("... may still go through"),
+///   never as `BroadcastRejected` ("nothing was recorded");
 /// - the future is dropped, or the process dies: the record stays, and the
 ///   restart's reload, the rebroadcast and the 48 h rule settle it.
 ///
@@ -8965,10 +9126,25 @@ impl Broadcaster for RecordingBroadcaster {
             let id = match self.inner.broadcast(tx).await {
                 Ok(id) => id,
                 Err(e) => {
-                    if recorded == OwnRecord::New {
-                        spv_undo_own(tx);
+                    if recorded != OwnRecord::New {
+                        return Err(e);
                     }
-                    return Err(e);
+                    let gone = spv_undo_own(tx);
+                    // P6-X53 (fix-check T1): "nothing was recorded" (what the
+                    // GUI and CLI append to a refusal, with the Priority offer
+                    // for a fee one) holds only when the undo removed the row.
+                    // A row the ledger kept (the network showed it) or an undo
+                    // that could not be written leaves the send in Activity,
+                    // its coins held: say it may still go through instead,
+                    // from the two approved sentences (owner OK 11-26 17:3x).
+                    return Err(match e {
+                        CoreError::BroadcastRejected(reason) if !gone => CoreError::Other(format!(
+                            "{} ({reason}). {}.",
+                            crate::broadcast::REFUSED_BY_TWO_PEERS,
+                            crate::broadcast::MAY_STILL_GO_THROUGH
+                        )),
+                        other => other,
+                    });
                 }
             };
             // P6-F002: a send that reached a peer but was never echoed within
@@ -8986,7 +9162,13 @@ impl Broadcaster for RecordingBroadcaster {
                 OwnRecord::New => spv_announce_own(tx),
                 OwnRecord::Known | OwnRecord::NoWallet => spv_register_own(tx),
             }
-            emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
+            // P6-X53 (fix-check T3, a1 Fable F4): a steady rebroadcast of a
+            // send the wallet already knew is silent on success; the first
+            // send's caveats ("waiting for the network", "one peer only")
+            // were shown once. The notes are still consumed above.
+            if recorded != OwnRecord::Known {
+                emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
+            }
             Ok(id)
         })
     }

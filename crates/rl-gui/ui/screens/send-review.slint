@@ -509,7 +509,10 @@ export component SendReviewSheet inherits Rectangle {
                 if SendReview.lock-line != "": Text {
                     accessible-role: AccessibleRole.text;
                     accessible-label: SendReview.lock-line;
-                    height: Theme.s7;
+                    // P6-X53: at least two lines' height, and taller when it wraps
+                    // further (the switch-off note doubles the line; a fixed
+                    // height drew it over the switch below).
+                    min-height: Theme.s7;
                     // Wraps like the warning banner (same 480 px overflow):
                     // the layout's cross-axis stretch sizes it — an explicit
                     // width is a binding loop in 1.18.1 (activity.slint).
@@ -763,6 +766,16 @@ export component SendReviewSheet inherits Rectangle {
                 // error line is off (its border still turns red), which also
                 // keeps the footer 20 px shorter.
                 show-error-line: false;
+                // P6-X53 (fix-check T6a, a1 Gemini F5): no typing while the confirm
+                // is out — the result wipes the box, so text typed then was lost.
+                // The box takes the focus back when it opens again (as P6-X24's
+                // Tools sheet).
+                disabled: SendReview.confirming;
+                changed disabled => {
+                    if (!self.disabled && root.shown) {
+                        self.focus();
+                    }
+                }
                 // P6-W31: focus-current() on arrival (route 10 / 11). An ask can
                 // reach this box when it is already going away (Core's spend
                 // status landed in the same pass: the window is open), so it
@@ -801,6 +814,13 @@ export component SendReviewSheet inherits Rectangle {
                 error: SendReview.confirm-error;
                 placeholder: "6-digit code";
                 show-error-line: false;
+                // P6-X53: as the password box (no typing while the confirm is out).
+                disabled: SendReview.confirming;
+                changed disabled => {
+                    if (!self.disabled && root.shown) {
+                        self.focus();
+                    }
+                }
                 // P6-W31: as the password box (the ask, and a box made late).
                 property<int> asked: root.focus-ask;
                 changed asked => {

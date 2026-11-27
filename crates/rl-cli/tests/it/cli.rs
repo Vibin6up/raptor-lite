@@ -2466,6 +2466,85 @@ fn x51_backup_into_a_linked_wallets_folder_exits_1_before_the_password() {
     );
 }
 
+/// P6-X51b (P6-X51-R "Tests"): two more linked layouts for `backup
+/// --out`. (a) The chain folder is a link to another disk: a new name in
+/// it or in its wallets folder, and the live wallet file by its real
+/// path, exit 1 with the data-directory text before the password is read
+/// (a missing password file is never looked at), naming no path.
+/// (b) The wallet file itself is a link to a third folder: its real path
+/// and its sidecars there exit 1 the same way (not exit 3, "already
+/// exists"); a new name beside it that starts with the file's
+/// (`main.sqlite.rlbackup`) is saved. Red: the shared rule root-only
+/// (`rl_core::in_data_folder` comparing the data folder alone): the new
+/// names read the password first and the live files answer exit 3.
+#[cfg(unix)]
+#[test]
+fn x51b_backup_beside_a_linked_chain_folder_or_wallet_file_exits_1_before_the_password() {
+    let refused = |dir: &Path, pw: &Path, out_path: &Path, disk: &Path| {
+        let no_pw = dir.join("no-such-password-file.txt");
+        for p in [pw, no_pw.as_path()] {
+            for extra in [&["--json"][..], &[][..]] {
+                let out = x09_backup(dir, p, out_path, extra);
+                let (o, e) = x09_text(&out);
+                let text = format!("{o}{e}");
+                assert_eq!(out.status.code(), Some(1), "{}: {text}", out_path.display());
+                assert!(text.contains("data directory"), "{text}");
+                assert!(!text.contains("password"), "the password was read: {text}");
+                for d in [dir, disk] {
+                    assert!(!text.contains(d.to_str().unwrap()), "a path: {text}");
+                }
+            }
+        }
+    };
+
+    // (a) The chain folder on another disk.
+    let (dir, pw, _) = x09_wallet("x51b-chain");
+    let disk = TmpDir::new("x51b-chain-disk");
+    let real = disk.path().join("regtest");
+    std::fs::rename(dir.path().join("regtest"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("regtest")).unwrap();
+    let live = real.join("wallets").join("main.sqlite");
+    let live_bytes = std::fs::read(&live).unwrap();
+    let new_names = [
+        real.join("x.rlbackup"),
+        real.join("wallets").join("copy.sqlite"),
+    ];
+    for out_path in new_names.iter().chain([&live]) {
+        refused(dir.path(), &pw, out_path, disk.path());
+    }
+    for p in &new_names {
+        assert!(!p.exists(), "nothing written: {}", p.display());
+    }
+    assert_eq!(std::fs::read(&live).unwrap(), live_bytes, "the wallet file");
+
+    // (b) The wallet file on another disk, linked back.
+    let (dir, pw, _) = x09_wallet("x51b-file");
+    let disk = TmpDir::new("x51b-file-disk");
+    let wallets = dir.path().join("regtest").join("wallets");
+    for e in std::fs::read_dir(&wallets).unwrap() {
+        let name = e.unwrap().file_name();
+        if name.to_string_lossy().starts_with("main.sqlite") {
+            std::fs::rename(wallets.join(&name), disk.path().join(&name)).unwrap();
+        }
+    }
+    let real = disk.path().join("main.sqlite");
+    std::os::unix::fs::symlink(&real, wallets.join("main.sqlite")).unwrap();
+    let live_bytes = std::fs::read(&real).unwrap();
+    for name in [
+        "main.sqlite",
+        "main.sqlite-wal",
+        "main.sqlite-shm",
+        "main.sqlite-journal",
+    ] {
+        refused(dir.path(), &pw, &disk.path().join(name), disk.path());
+    }
+    assert_eq!(std::fs::read(&real).unwrap(), live_bytes, "the wallet file");
+    let beside = disk.path().join("main.sqlite.rlbackup");
+    let out = x09_backup(dir.path(), &pw, &beside, &["--json"]);
+    assert_eq!(out.status.code(), Some(0), "beside: {}", x09_text(&out).1);
+    assert!(beside.is_file(), "a new name beside the real file is saved");
+}
+
 /// Finding 209 (and P6-X02): a backup file changed after it was made is
 /// refused (exit 4, the damaged-file text); nothing is restored.
 #[test]

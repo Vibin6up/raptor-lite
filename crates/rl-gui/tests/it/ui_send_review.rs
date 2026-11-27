@@ -1746,17 +1746,17 @@ fn a_draft_failure_toasts_through_the_queue_and_never_opens() {
         required_sats: 200_000_000,
         available_sats: 100_000_000,
     };
-    // The production closure posts the error-toast marker (it may not
-    // hold the Rc — it posts).
+    // The production closure posts the failure tagged with its Next's send
+    // count (it may not hold the Rc — it posts; the pump checks the count,
+    // P6-X47), then its event-loop body lands it (the testing backend
+    // never runs the hop).
+    let asked = send.lock().unwrap().send_epoch();
     let tx = app_vm.lock().unwrap().results_sender();
-    let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
-        &err,
-    )));
-    {
-        let mut sg = send.lock().unwrap();
-        let mut rg = review.lock().unwrap();
-        send::apply_plain_draft(&app, &mut sg, &mut rg, Err(err), true);
-    }
+    send::post_draft_failure(&tx, asked, &err);
+    assert!(
+        !send::land_plain_draft(&app, &send, &review, Some(&tx), asked, Err(err)),
+        "a failed draft is never on the sheet"
+    );
     assert!(
         app_vm.lock().unwrap().pump_results(),
         "the posted result pumped"
@@ -2796,6 +2796,66 @@ fn a_rejected_send_says_two_peers_refused_it_and_nothing_was_recorded() {
     );
 }
 
+/// P6-X53 (review C1): two peers refused the send but the record was KEPT
+/// (a third peer relayed it back, or the undo failed): Core answers with
+/// its own two sentences in a `CoreError::Other`. The form shows exactly
+/// that text (no "Send failed:" in front of "may still go through"), the
+/// toast stays until the user dismisses it (a re-send could pay twice), and
+/// there is no Priority offer. Red before: "Send failed: …", gone after 4 s.
+#[test]
+fn x53_a_refusal_with_the_record_kept_stays_on_screen_as_cores_own_text() {
+    const KEPT: &str = "Two network peers refused the send (tx: bad-txns). This payment \
+                        may still go through; check Activity before sending again.";
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_by_click(&app, &send, &review, &door, &app_vm);
+    vm::wire(&app, &app_vm);
+    confirm_by_hand(&app, &door);
+
+    // The text as rl-core builds it (spv.rs, `RecordingBroadcaster`).
+    let res: Result<Txid, CoreError> = Err(CoreError::Other(format!(
+        "{} (tx: bad-txns). {}.",
+        rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+        rl_core::broadcast::MAY_STILL_GO_THROUGH
+    )));
+    assert!(
+        send::priority_retry_request(&review.lock().unwrap(), &res).is_none(),
+        "no Priority re-draft: the first send may still go through"
+    );
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    if let Err(e) = &res {
+        let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(e)));
+    }
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert!(app.get_toast_visible(), "the message is on screen");
+    assert_eq!(app.get_toast_message().to_string(), KEPT);
+    // Sticky: it outlives the 4 s dwell and goes on Escape.
+    for _ in 0..30 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+        flush();
+    }
+    assert!(app.get_toast_visible(), "it stays past 4 s");
+    assert_eq!(app.get_toast_message().to_string(), KEPT, "it stays");
+    assert!(!app.global::<SendForm>().get_priority_offer());
+    assert!(!send.lock().unwrap().priority_offer_shown());
+    absent(&app, PRIORITY_BUTTON);
+    assert!(door.redrafts().is_empty(), "no Priority re-draft asked");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Escape);
+    flush();
+    assert!(!app.get_toast_visible(), "Escape dismisses it");
+    assert_eq!(door.drafts().len(), 1, "no other send started meanwhile");
+}
+
 /// P6-V40b item 3: a send written to one peer only, never echoed, with one
 /// sender's reject: `confirm` returns Ok (the send went out — Home, recorded
 /// like a success, never the failure path), and the warnings show one after
@@ -2878,4 +2938,199 @@ fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
         ]
     );
     assert_eq!(door.drafts().len(), 1, "no other send started meanwhile");
+}
+
+// ── P6-X53 (fix-check T6a): the future switch and the boxes while confirming ──
+
+/// P6-X53 (a5 Fable F1, v1-blocking): "Make this a Future" switched off over
+/// a BUILT future reads as a plain send, but the held draft is still the
+/// future. Confirm stays off and a click starts no Core confirm; the lock line
+/// keeps the future's own terms and says why. The switch back on arms the
+/// future again. Red before P6-X53: Confirm was enabled with the switch off,
+/// and its click confirmed the future (locked coins, the future fee).
+#[test]
+fn x53_the_switch_off_over_a_built_future_keeps_confirm_off() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    review.lock().unwrap().set_now(1_700_000_000);
+    open_expander(&app);
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "100");
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    flush();
+    assert_eq!(last_future(&door).maturity, Some(100), "the rebuild fired");
+    let mut built = fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), Vec::new());
+    built.id = DraftId(8);
+    {
+        let mut rg = review.lock().unwrap();
+        send::apply_draft_result(&app, &mut rg, Ok(built), false);
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 11, "the future review");
+    let terms = app.global::<SendReview>().get_lock_line().to_string();
+    assert!(
+        terms.starts_with("Locked until 100 blocks after the transaction confirms"),
+        "{terms}"
+    );
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the built future is armed"
+    );
+
+    // The switch off (a real click): the held draft is still the future.
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    flush();
+    assert_eq!(
+        find(&app, "Make this a Future").accessible_checked(),
+        Some(false),
+        "the switch is off"
+    );
+    let line = format!("{terms} {}", ReviewVm::FUTURE_SWITCH_OFF_NOTE);
+    assert_eq!(
+        app.global::<SendReview>().get_lock_line().as_str(),
+        line,
+        "the future's own terms stay, the note says why Confirm is off"
+    );
+    assert!(find(&app, &line).is_valid(), "the line is on the sheet");
+    click_disabled(app.as_ref(), &find(&app, "Confirm and send"));
+    assert!(door.confirms().0.is_empty(), "the click started no confirm");
+    // Belt: the gate the Confirm handler checks first (behind every way to
+    // press) refuses too.
+    assert!(
+        !review.lock().unwrap().can_confirm(),
+        "the VM gate refuses the switch-off future"
+    );
+
+    // The switch back on: the future's own terms, Confirm armed again.
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    flush();
+    assert_eq!(app.global::<SendReview>().get_lock_line().as_str(), terms);
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(
+        door.confirms().0,
+        [DraftId(8)],
+        "with the switch on, Confirm sends the future the sheet shows"
+    );
+}
+
+/// P6-X53: at the minimum width the lock line with the switch-off note runs
+/// to about four lines. The line grows to hold them (it was fixed at two
+/// lines' height, `Theme.s7`, so the note was drawn over the "Make this a
+/// Future" switch below it), and the switch sits under the whole line. Red
+/// with the fixed height: the line stays 40 px tall.
+#[test]
+fn x53_the_switch_off_note_fits_its_line_at_the_minimum_width() {
+    let (app, _send, review, _door) = setup_sized(480.0, 900.0);
+    {
+        let mut rg = review.lock().unwrap();
+        rg.set_now(1_700_000_000);
+        rg.set_blocks("100");
+        rg.begin_future_build();
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), Vec::new());
+        send::apply_draft_result(&app, &mut rg, Ok(draft), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    for _ in 0..3 {
+        flush();
+    }
+    let text = app.global::<SendReview>().get_lock_line().to_string();
+    assert!(
+        text.ends_with(ReviewVm::FUTURE_SWITCH_OFF_NOTE),
+        "the note is on the line: {text}"
+    );
+    let line = find(&app, &text);
+    let toggle = find(&app, "Make this a Future");
+    let (ly, lh) = (line.absolute_position().y, line.size().height);
+    assert!(
+        lh > 40.0,
+        "the line grows past two lines' height for its ~4 lines (h={lh})"
+    );
+    assert!(
+        toggle.absolute_position().y >= ly + lh,
+        "the switch sits under the whole line (line y={ly} h={lh}, switch y={})",
+        toggle.absolute_position().y
+    );
+}
+
+/// P6-X53 (a1 Gemini F5): while the confirm is out, the sheet's box is shut
+/// (keys typed then go nowhere: the result wipes the box, so they were lost),
+/// and a refusal that keeps the sheet gives the box back, empty, with the
+/// focus in it for the retry. The same rule P6-X24 gave the Tools sheet.
+/// Red before P6-X53: the box stayed enabled and took the keys.
+fn x53_the_box_is_shut_while_confirming(
+    label: &str,
+    code: bool,
+    refusal: CoreError,
+    typed: fn(&App) -> String,
+) {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    if code {
+        // Core's lock status, as the app VM hands it: two-step unlock on and
+        // the sending window shut, so the sheet asks for the code.
+        let mut rg = review.lock().unwrap();
+        rg.set_auth(rl_gui::vm::spend_window::SheetAuth::Code, true);
+        send::sync_review(&app, &mut rg);
+    }
+    flush();
+    type_into(app.as_ref(), &find(&app, label), "123456");
+    flush();
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    flush();
+    assert!(review.lock().unwrap().confirming(), "{label}: confirming");
+    assert!(door.drafts().is_empty(), "{label}: no other draft");
+    assert_eq!(
+        find(&app, label).accessible_enabled(),
+        Some(false),
+        "{label}: the box is shut while confirming"
+    );
+    type_keys_focused(app.as_ref(), "99");
+    assert_eq!(typed(&app), "", "{label}: the keys went nowhere");
+
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(refusal), false);
+    }
+    flush();
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        10,
+        "{label}: the sheet stays"
+    );
+    assert_ne!(
+        find(&app, label).accessible_enabled(),
+        Some(false),
+        "{label}: the box is back"
+    );
+    assert_eq!(typed(&app), "", "{label}: the box is empty");
+    type_keys_focused(app.as_ref(), "42");
+    assert_eq!(
+        typed(&app),
+        "42",
+        "{label}: the focus is back in the box for the retry"
+    );
+}
+
+#[test]
+fn x53_the_password_box_is_shut_while_confirming() {
+    x53_the_box_is_shut_while_confirming("Password", false, CoreError::WrongPassword, |app| {
+        app.global::<SendReview>().get_password().to_string()
+    });
+}
+
+#[test]
+fn x53_the_code_box_is_shut_while_confirming() {
+    x53_the_box_is_shut_while_confirming("Code", true, CoreError::SecondFactorWrong, |app| {
+        app.global::<SendReview>().get_code().to_string()
+    });
 }
