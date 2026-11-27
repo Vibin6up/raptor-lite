@@ -31,7 +31,9 @@ use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::RawTx;
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
-use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, WatchOnly};
+use rl_wallet::keys::{
+    GapPolicy, ImportedAccount, KeyError, Keychain, MAX_DERIVATION_INDEX, Mnemonic, WatchOnly,
+};
 use zeroize::Zeroizing;
 
 use crate::api::{
@@ -949,8 +951,11 @@ impl CoreRuntime {
                 let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
                 // P6-X17 round 2: a real index is a normal child number,
                 // as in `receive_addresses` (2^31 and up was an `Other`
-                // key error).
+                // key error). P6-X62: and below the derivation cap.
                 ChildNumber::from_normal_idx(index).map_err(|_| CoreError::WalletFileChanged)?;
+                if index >= MAX_DERIVATION_INDEX {
+                    return Err(CoreError::WalletFileChanged);
+                }
                 if self.derive_external(index)? != stored {
                     return Err(CoreError::WalletFileChanged);
                 }
@@ -977,7 +982,7 @@ impl CoreRuntime {
             self.wif_receive()?
         } else {
             let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-            let index = next_external_index(db)?;
+            let index = allocatable(next_external_index(db)?)?;
             let a = self.derive_external(index)?;
             self.persist_external(index, &a)?;
             a
@@ -1014,7 +1019,7 @@ impl CoreRuntime {
         // next. `first_unpaid_external` found no unpaid address, so the
         // unused run is empty and this cannot hit the 20-address brake.
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let index = next_external_index(db)?;
+        let index = allocatable(next_external_index(db)?)?;
         let addr = self.derive_external(index)?;
         self.persist_external(index, &addr)?;
         Ok(addr)
@@ -1038,7 +1043,7 @@ impl CoreRuntime {
         if unused >= MAX_UNUSED_EXTERNAL {
             return Err(CoreError::TooManyUnused { count: unused });
         }
-        let index = next_external_index(db)?;
+        let index = allocatable(next_external_index(db)?)?;
         let addr = self.derive_external(index)?;
         self.persist_external(index, &addr)?;
         Ok(addr)
@@ -1227,9 +1232,13 @@ impl CoreRuntime {
             let address =
                 Address::parse(&a, &self.params).map_err(|_| CoreError::WalletFileChanged)?;
             // A real index is a normal BIP32 child number (below 2^31).
+            // P6-X62: and below the derivation cap, as the next index is.
             let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
             let child =
                 ChildNumber::from_normal_idx(index).map_err(|_| CoreError::WalletFileChanged)?;
+            if index >= MAX_DERIVATION_INDEX {
+                return Err(CoreError::WalletFileChanged);
+            }
             let derived = match &unlocked_chain {
                 Some(chain) => chain_address(chain, child, &secp)?,
                 None => self.derive_external(index)?,
@@ -2029,12 +2038,11 @@ pub(crate) fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
 /// The next unused external index for the default account: the persisted
 /// counter and the highest stored address row must both be honoured (a
 /// restored scan range may sit far ahead of any stored address).
+///
+/// P6-X62: checked against [`MAX_DERIVATION_INDEX`] ([`checked_next_index`]):
+/// a counter or row past it is `WalletFileChanged`.
 pub(crate) fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
-    let counter = db
-        .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/external"))
-        .map_err(map_store)?
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
+    let counter = stored_counter(db, "external")?;
     let max_index: Option<i64> = db
         .conn()
         .query_row(
@@ -2043,11 +2051,59 @@ pub(crate) fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
             |r| r.get(0),
         )
         .map_err(|e| map_store(StoreError::Db(e)))?;
-    let next = std::cmp::max(
-        counter,
-        max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
-    );
-    Ok(next)
+    checked_next_index(counter, max_index)
+}
+
+/// One chain's stored allocation counter (`counter/0/{side}`, the next
+/// unused index). A value that is no non-negative integer counts as 0, as
+/// before. P6-X62: read as a `u64`, so a value past `u32` is a counter past
+/// the cap (it was read as 0) for [`checked_next_index`].
+fn stored_counter(db: &WalletDb, side: &str) -> Result<u64, CoreError> {
+    Ok(db
+        .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/{side}"))
+        .map_err(map_store)?
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0))
+}
+
+/// P6-X62 (X17-R item 8): a chain's next unused index,
+/// `max(counter, highest row + 1)`, checked against
+/// [`MAX_DERIVATION_INDEX`]. The wallet stores rows below the cap and a
+/// counter at most at it; anything else (a counter past the cap, a row at
+/// or past it, a negative row) can only come from a changed wallet file and
+/// is `WalletFileChanged`. Before the cap such a value seeded the gap
+/// window at open, and the watch set and the send key map derived every
+/// address up to it (a hang, then out of memory); a negative row wrapped
+/// (`as u32`). Real wallets sit far below the cap, so their index is as
+/// before.
+fn checked_next_index(counter: u64, max_index: Option<i64>) -> Result<u32, CoreError> {
+    let cap = u64::from(MAX_DERIVATION_INDEX);
+    let after_rows = match max_index {
+        None => 0,
+        Some(m) => match u64::try_from(m) {
+            Ok(m) if m < cap => m + 1,
+            _ => return Err(CoreError::WalletFileChanged),
+        },
+    };
+    if counter > cap {
+        return Err(CoreError::WalletFileChanged);
+    }
+    // Both are at most the cap (2^20), so the value fits a u32.
+    u32::try_from(counter.max(after_rows)).map_err(|_| CoreError::WalletFileChanged)
+}
+
+/// P6-X62: the index a new address takes, `next` from
+/// [`next_external_index`] / [`next_internal_index`]: it must be one the
+/// wallet derives (below [`MAX_DERIVATION_INDEX`]). A real chain never
+/// fills (each address past the 20-unused brake needs a payment or a send,
+/// over a million of them), so a stored state that says it is full is
+/// refused like a changed file, and nothing is derived or stored.
+pub(crate) fn allocatable(next: u32) -> Result<u32, CoreError> {
+    if next < MAX_DERIVATION_INDEX {
+        Ok(next)
+    } else {
+        Err(CoreError::WalletFileChanged)
+    }
 }
 
 /// Next internal (change) index for account 0: `max(counter, max_index + 1)`.
@@ -2058,11 +2114,7 @@ pub(crate) fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
 /// never stored, and a rescan or restored wallet cannot record change paid
 /// there — P3-B4-11 item 3). Mirrors [`next_external_index`].
 pub(crate) fn next_internal_index(db: &WalletDb) -> Result<u32, CoreError> {
-    let counter = db
-        .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/internal"))
-        .map_err(map_store)?
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
+    let counter = stored_counter(db, "internal")?;
     let max_index: Option<i64> = db
         .conn()
         .query_row(
@@ -2071,11 +2123,7 @@ pub(crate) fn next_internal_index(db: &WalletDb) -> Result<u32, CoreError> {
             |r| r.get(0),
         )
         .map_err(|e| map_store(StoreError::Db(e)))?;
-    let next = std::cmp::max(
-        counter,
-        max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
-    );
-    Ok(next)
+    checked_next_index(counter, max_index)
 }
 
 /// The number of ALLOCATED external addresses (account 0, chain 0) that have
@@ -2287,6 +2335,35 @@ mod tests {
             .expect("query")
             .collect::<Result<Vec<_>, _>>()
             .expect("rows")
+    }
+
+    /// P6-X62: the next-index check at the cap's edges. A counter may sit
+    /// at the cap (a full chain), a row must sit below it; one past either,
+    /// or a negative row, is a changed file (the row was cast `as u32`).
+    /// A new address never takes the cap itself. Real values are unchanged.
+    #[test]
+    fn next_index_stops_at_the_derivation_cap() {
+        let cap = MAX_DERIVATION_INDEX;
+        assert_eq!(checked_next_index(0, None), Ok(0));
+        assert_eq!(checked_next_index(3, Some(1)), Ok(3));
+        assert_eq!(checked_next_index(1000, Some(1059)), Ok(1060));
+        assert_eq!(checked_next_index(u64::from(cap), None), Ok(cap));
+        assert_eq!(checked_next_index(0, Some(i64::from(cap) - 1)), Ok(cap));
+        for (counter, row) in [
+            (u64::from(cap) + 1, None),
+            (u64::from(u32::MAX) + 1, None),
+            (0, Some(i64::from(cap))),
+            (0, Some(i64::from(u32::MAX))),
+            (0, Some(-1)),
+        ] {
+            assert_eq!(
+                checked_next_index(counter, row),
+                Err(CoreError::WalletFileChanged),
+                "counter {counter}, row {row:?}"
+            );
+        }
+        assert_eq!(allocatable(cap - 1), Ok(cap - 1));
+        assert_eq!(allocatable(cap), Err(CoreError::WalletFileChanged));
     }
 
     // ----------------------------------------------------------------

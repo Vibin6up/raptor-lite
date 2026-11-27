@@ -30,7 +30,7 @@ use rl_primitives::address::wif_encode;
 use rl_store::WalletDb;
 
 use crate::core_guard::CoreOnly;
-use rl_wallet::keys::{Keychain, Mnemonic};
+use rl_wallet::keys::{Keychain, MAX_DERIVATION_INDEX, Mnemonic};
 
 /// The canonical BIP39 test vector (all-zero entropy). Test data: it stands
 /// in for "someone else's wallet" whose account key gets planted.
@@ -704,9 +704,14 @@ fn delete_address_row(dir: &Path, address: &str) {
     assert_eq!(n, 1, "one address row to delete");
 }
 
-/// Far indexes a planted row may carry: a mid value and the last normal
-/// child number.
-const FAR: [u32; 2] = [5_000_000, (1 << 31) - 1];
+/// Far indexes a planted row may carry below the derivation cap: a mid
+/// value and the last index under the cap (P6-X62; before the cap these
+/// were 5,000,000 and 2^31 - 1, which are now past it).
+const FAR: [u32; 2] = [500_000, MAX_DERIVATION_INDEX - 1];
+
+/// P6-X62: indexes past the derivation cap a planted row or counter may
+/// carry: the cap itself, a mid value and the last normal child number.
+const PAST_CAP: [u32; 3] = [MAX_DERIVATION_INDEX, 5_000_000, (1 << 31) - 1];
 
 /// The bound one locked check must meet in a debug build. Before P6-X17
 /// round 2 a locked check derived (and kept) every address below the row's
@@ -768,8 +773,9 @@ async fn a_locked_list_checks_a_far_index_at_once() {
 
 /// P6-X17 round 2: the Receive screen's current address (the lowest unpaid
 /// row) is checked the same way while locked. "New address" after a row at
-/// the last normal index fails at once (the next index is no child number)
-/// and stores nothing, instead of deriving every address up to it.
+/// the last index under the derivation cap fails at once (P6-X62: the next
+/// index is past the cap; before, the last normal child number) and stores
+/// nothing, instead of deriving every address up to it.
 #[tokio::test]
 async fn a_locked_current_address_checks_a_far_index_at_once() {
     let _g = lock().await;
@@ -800,7 +806,11 @@ async fn a_locked_current_address_checks_a_far_index_at_once() {
         assert_eq!(got.display(&params()), theirs);
         if far == FAR[1] {
             let t = std::time::Instant::now();
-            assert!(core.new_receive_address().await.is_err(), "no index 2^31");
+            assert_eq!(
+                core.new_receive_address().await.unwrap_err(),
+                CoreError::WalletFileChanged,
+                "no index past the cap"
+            );
             assert_quick(t, "a new address after the last index");
             assert_eq!(
                 core.receive_addresses(0, 100).await.unwrap().len(),
@@ -821,6 +831,173 @@ async fn a_locked_current_address_checks_a_far_index_at_once() {
         "index 2^31"
     );
     assert_quick(t, "index 2^31");
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Read one plain wallet setting (the core stopped).
+fn get_setting(dir: &Path, key: &str) -> Option<String> {
+    WalletDb::open(wallet_path(dir))
+        .unwrap()
+        .settings_get(key)
+        .unwrap()
+}
+
+/// Set one plain wallet setting, or remove it with `None` (the core
+/// stopped), the way someone with write access to the wallet file would.
+fn set_setting(dir: &Path, key: &str, value: Option<&str>) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    match value {
+        Some(v) => db.settings_set(key, v).unwrap(),
+        None => {
+            db.conn()
+                .execute(
+                    "DELETE FROM settings WHERE key = ?1",
+                    rusqlite::params![key],
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// P6-X62: opening the wallet must refuse the changed file with
+/// `WalletFileChanged`, at once (no gap window seeded up to the planted
+/// index, so nothing derives up to it).
+fn assert_start_refused(dir: &Path, what: &str) {
+    let t = std::time::Instant::now();
+    match Core::start(cfg(dir)) {
+        Err(CoreError::WalletFileChanged) => {}
+        Ok(core) => {
+            CoreOnly::new(core).stop();
+            panic!("{what}: the core opened the wallet");
+        }
+        Err(e) => panic!("{what}: expected WalletFileChanged, got {e:?}"),
+    }
+    assert_quick(t, what);
+}
+
+/// P6-X62 (X17-R item 8): a planted allocation counter past the derivation
+/// cap (a plain setting; no address row needed) is a changed file when the
+/// wallet opens. Before the cap it seeded the gap window, and the watch set
+/// and the send key map then derived every address up to it: a silent hang,
+/// then out of memory. Ascending, so a red run stops at the first value. Put
+/// back, the wallet opens as before.
+#[tokio::test]
+async fn a_counter_past_the_derivation_cap_is_a_changed_file() {
+    let _g = lock().await;
+    let dir = fresh_dir("counter-cap");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+    core.stop();
+    for side in ["external", "internal"] {
+        let key = format!("counter/0/{side}");
+        let saved = get_setting(&dir, &key);
+        for planted in [
+            u64::from(MAX_DERIVATION_INDEX) + 1,
+            5_000_000,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+        ] {
+            set_setting(&dir, &key, Some(&planted.to_string()));
+            assert_start_refused(&dir, &format!("{key} = {planted}"));
+        }
+        set_setting(&dir, &key, saved.as_deref());
+    }
+    let core = start(&dir);
+    let rows: Vec<String> = core
+        .receive_addresses(0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.address.display(&params()))
+        .collect();
+    assert_eq!(rows, vec![own[2].clone(), own[1].clone(), own[0].clone()]);
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X62 (X17-R item 8): a row at or past the derivation cap, even with
+/// that index's own address, is a changed file: the list and the current
+/// address refuse it (locked and unlocked), "New address" stores nothing
+/// past it, and the wallet refuses to open with it. Before the cap the row
+/// was listed, "New address" took the index after it, and the watch window
+/// grew to it (minutes of derivation, hundreds of MB; out of memory near
+/// 2^31). Put back, everything works again.
+#[tokio::test]
+async fn a_row_past_the_derivation_cap_is_a_changed_file() {
+    let _g = lock().await;
+    let dir = fresh_dir("row-cap");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+    // Only address 2's row is left, so it is the lowest unpaid one too.
+    delete_address_row(&dir, &own[0]);
+    delete_address_row(&dir, &own[1]);
+    for past in PAST_CAP {
+        let theirs = external_address_at(OWN_WORDS, past);
+        set_address_index(&dir, &own[2], i64::from(past));
+        swap_address_text(&dir, &own[2], &theirs);
+        for locked in [false, true] {
+            let what = format!("row at {past}, its own text, locked {locked}");
+            let t = std::time::Instant::now();
+            assert_list_refused(&core, &[], &what).await;
+            assert_eq!(
+                core.current_receive_address().await.unwrap_err(),
+                CoreError::WalletFileChanged,
+                "current address, {what}"
+            );
+            assert_eq!(
+                core.new_receive_address().await.unwrap_err(),
+                CoreError::WalletFileChanged,
+                "new address, {what}"
+            );
+            assert_quick(t, &what);
+            if locked {
+                core.unlock(pw()).await.unwrap();
+            } else {
+                core.lock().await;
+            }
+        }
+        swap_address_text(&dir, &theirs, &own[2]);
+        set_address_index(&dir, &own[2], 2);
+    }
+    // Nothing was stored past the cap, and the row put back lists again.
+    let rows = core.receive_addresses(0, 100).await.unwrap();
+    assert_eq!(rows.len(), 1, "nothing stored");
+    assert_eq!(rows[0].index, 2);
+    core.stop();
+
+    // At open: an external row, and an internal (change) row, past the cap.
+    let int_past =
+        Keychain::from_mnemonic(&Mnemonic::from_words(OWN_WORDS).unwrap(), "", &params())
+            .unwrap()
+            .address(0, true, MAX_DERIVATION_INDEX, &params())
+            .unwrap();
+    for past in PAST_CAP {
+        let theirs = external_address_at(OWN_WORDS, past);
+        set_address_index(&dir, &own[2], i64::from(past));
+        swap_address_text(&dir, &own[2], &theirs);
+        assert_start_refused(&dir, &format!("external row at {past}"));
+        swap_address_text(&dir, &theirs, &own[2]);
+        set_address_index(&dir, &own[2], 2);
+    }
+    {
+        let db = WalletDb::open(wallet_path(&dir)).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)
+                 VALUES (0, 1, ?1, ?2)",
+                rusqlite::params![i64::from(MAX_DERIVATION_INDEX), int_past],
+            )
+            .unwrap();
+    }
+    assert_start_refused(&dir, "internal row at the cap");
+    delete_address_row(&dir, &int_past);
+    let core = start(&dir);
+    assert_eq!(core.receive_addresses(0, 100).await.unwrap().len(), 1);
     core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
