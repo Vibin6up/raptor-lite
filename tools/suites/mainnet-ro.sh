@@ -87,8 +87,14 @@
 #                  the restored history's txid set equals the section-8
 #                  fast_restore set (both difference sets printed),
 #                  uncovered_below is unset in the final sync object, and no
-#                  "predates the stored chain" line appears (a clamped scan
-#                  — finding 016, gated by P5-FX-016b). The wall time is
+#                  scan started below the stored headers (finding 016, gated
+#                  by P5-FX-016b; since P6-X34 rl-spv refuses such a start
+#                  — "scan start S is below the stored headers (base B):
+#                  history below B is not scanned yet" — instead of
+#                  clamping it; the coverage gate's own hold line, the same
+#                  words plus "the store is being extended down first", is
+#                  counted, not a failure). The restore and the sync run
+#                  with RL_SCAN_TRACE unset (P6-X58). The wall time is
 #                  recorded only; correctness is enforced.
 #   11. new_wallet  the product path nobody measured (P6-A2p): `rl-cli
 #                  create` + `rl-cli sync` in a fresh data dir (a brand-new
@@ -1801,9 +1807,9 @@ section_new_wallet() {
 # full-block catch-up (RESTORE-Rb F1); a hidden txid the restore did find
 # is not an error. Both remaining difference sets are printed, and the
 # dropped count is one line, (2) uncovered_below is unset in the final
-# sync object, (3) no "predates the stored chain" line appears (a clamped
-# scan — finding 016). The wall time is recorded only; correctness is
-# enforced.
+# sync object, (3) no scan started below the stored headers (finding 016;
+# the rl-spv refusal line, see the check below). The wall time is recorded
+# only; correctness is enforced.
 
 # The p2p_restore birthday month: a month before the wallet's first payment,
 # from P3-B5-1's env (RL_TEST_BIRTH: the node height at wallet creation — the
@@ -1925,7 +1931,10 @@ section_p2p_restore() {
     printf '%s: p2p_restore: rl-cli restore --xpub <test wallet xpub> --birthday %s (no --fast; fresh data dir, hang guard %s s)\n' \
         "$SUITE" "$PR_BDAY" "$PR_RESTORE_TIMEOUT_S"
     PR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_RESTORE_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore \
+    # env -u RL_SCAN_TRACE (P6-X67, P6-X58 review C2): a trace exported in
+    # the caller's shell must not reach the product here (see the sync
+    # below). The password stays a prefix assignment: environment, not argv.
+    RL_VAULT_PASSWORD="$PR_PW" env -u RL_SCAN_TRACE timeout "$PR_RESTORE_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore \
         --xpub "$PR_XPUB" --birthday "$PR_BDAY" --data-dir "$PR_DIR" --json \
         > "$PR_BASE/restore.out" 2> "$PR_BASE/restore.err"
     PR_RST=$?
@@ -1950,7 +1959,9 @@ section_p2p_restore() {
     # scanner prints ~165k TRACE lines per pass, this fork-per-line reader
     # drains ~450/s, the pipe fills and the blocked writes throttle the whole
     # scan (P6-G run 1: 24.8 min; without the trace 3.6 min on 11-27).
-    # The product (GUI, plain rl-cli sync) never sets the trace.
+    # The product (GUI, plain rl-cli sync) never sets the trace, and the
+    # sync runs under env -u RL_SCAN_TRACE so a trace exported in the
+    # caller's shell cannot bring the slowdown back (P6-X67, X58 review C2).
     PR_FIFO="$PR_DIR/sync.fifo"
     mkfifo "$PR_FIFO"
     (
@@ -1960,7 +1971,7 @@ section_p2p_restore() {
         done > "$PR_DIR/sync.trace"
     ) < "$PR_FIFO" &
     PR_READER=$!
-    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
+    RL_VAULT_PASSWORD="$PR_PW" env -u RL_SCAN_TRACE timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
         --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_FIFO"
     PR_ST=$?
     PR_MS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
@@ -2014,13 +2025,27 @@ section_p2p_restore() {
             "$SUITE" "$PR_NHID"
     fi
 
-    # The clamped-scan signature (finding 016): a live scan that starts below
-    # the header store's base logs this line and silently skips the range
-    # below it. With the coverage gate (P5-FX-016b) the store extends down
-    # before any scan runs, so the line must never appear in either process.
-    PR_CLAMP=$(grep -h "predates the stored chain" "$PR_BASE/restore.err" "$PR_DIR/sync.trace" 2>/dev/null)
+    # The below-the-store signature (finding 016). A live scan that started
+    # below the header store's base used to clamp and silently skip the
+    # range below it. Since P6-X34 rl-spv refuses such a start instead
+    # (crates/rl-spv/src/live/mod.rs refuse_below_base: "scan start S is
+    # below the stored headers (base B): history below B is not scanned
+    # yet"), and rl-core's coverage gate (P5-FX-016b) holds the scan while
+    # the store is extended down, logging the same words plus "the store is
+    # being extended down first" (crates/rl-core/src/spv.rs). The hold is
+    # the gate working: counted, not a failure. The refusal means a scan got
+    # past the gate, so it must never appear in either process. (P6-X67:
+    # this grepped "predates the stored chain", which the product no longer
+    # printed, so the check could never fire — P6-X58 review C1.)
+    PR_BELOW=$(grep -h "is below the stored headers" "$PR_BASE/restore.err" "$PR_DIR/sync.trace" 2>/dev/null)
+    PR_CLAMP=$(printf '%s\n' "$PR_BELOW" | grep -v "extended down first" | sed '/^$/d')
+    PR_HOLDS=$(printf '%s\n' "$PR_BELOW" | grep -c "extended down first")
     PR_CLAMPED=false
     [ -n "$PR_CLAMP" ] && PR_CLAMPED=true
+    if [ "$PR_HOLDS" -gt 0 ]; then
+        printf '%s: p2p_restore: the coverage gate held the scan %s time(s) while the store was extended down (expected when the birthday is below the stored headers; not a failure)\n' \
+            "$SUITE" "$PR_HOLDS"
+    fi
 
     PR_OK=1
     [ "$PR_SYNCED" = "true" ] || PR_OK=0
@@ -2051,7 +2076,7 @@ section_p2p_restore() {
             printf '%s\n' "$PR_EXTRA" | sed 's/^/    /' >&2
         fi
         if [ "$PR_CLAMPED" = true ]; then
-            printf '  a clamped scan ran (finding 016) — the line(s):\n' >&2
+            printf '  a scan started below the stored headers (finding 016; refused, not clamped, since P6-X34) — the line(s):\n' >&2
             printf '%s\n' "$PR_CLAMP" | sed 's/^/    /' >&2
         fi
         PR_MISS_JSON=$(printf '%s\n' "$PR_MISSING" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
@@ -2135,6 +2160,14 @@ import sys
 import time
 
 a = sys.argv[1:]
+# P6-X67 (P6-X58 review C2): with STUB_TRACE_SEEN set, every restore or
+# sync that sees RL_SCAN_TRACE in its environment is written down there;
+# the p2p_restore selftest exports the trace and asserts nothing was.
+if os.environ.get("STUB_TRACE_SEEN") and "RL_SCAN_TRACE" in os.environ:
+    for _sub in ("restore", "sync"):
+        if _sub in a:
+            with open(os.environ["STUB_TRACE_SEEN"], "a") as _fh:
+                _fh.write(_sub + "\n")
 # P6-X32: the real rl-cli (rl-core, P6-V09) refuses a create or restore
 # whose RL_VAULT_PASSWORD breaks the new-password rule (12+ characters with
 # upper case, lower case, a digit and a special character). The stub
@@ -2237,6 +2270,10 @@ elif "sync" in a:
             "live mempool: settled after 6.0s, 0 events",
         ):
             print(_l, file=sys.stderr)
+    # P6-X67: p2p_restore's below-the-store cases print one product line
+    # (the rl-spv refusal or the rl-core gate hold) on stderr.
+    if os.environ.get("STUB_SYNC_STDERR"):
+        print(os.environ["STUB_SYNC_STDERR"], file=sys.stderr)
     print(json.dumps({"ok": True, "synced": True, "phase": "SteadyState",
                       "height": 1465000, "target_height": 1465000, "peers": 3,
                       "eta_secs": None, "uncovered_below": None,
@@ -2493,7 +2530,10 @@ STUB
 # history's txid set equals the fast_restore set -> PASS; a missing txid ->
 # FAIL. P5-FX-016h (RESTORE-Rb F1) adds a third: the reference holds a
 # hidden-type txid (v3 type>5) the restore lacks -> PASS with the
-# expected-missing line. The stub rl-cli (built by selftest_fast_restore
+# expected-missing line. P6-X67 adds four: a caller's RL_SCAN_TRACE never
+# reaches the restore/sync; rl-spv's below-the-store refusal -> FAIL; the
+# coverage gate's hold line -> PASS (counted); and both product texts are
+# pinned in the sources. The stub rl-cli (built by selftest_fast_restore
 # above) answers sync/history from STUB_* env; PR_BDAY presets the birthday
 # month so the section needs no node RPC.
 selftest_p2p_restore() {
@@ -2596,6 +2636,77 @@ selftest_p2p_restore() {
     stp_grep "hidden-type tx expected missing -> PASS" '"status":"PASS"' "$STP/c3.out"
     stp_grep "hidden-type tx expected missing -> PASS" \
         'hidden-type tx(s) (v3 type>5) expected missing' "$STP/c3.out"
+
+    # Case 4 (P6-X67, P6-X58 review C2): an RL_SCAN_TRACE exported by the
+    # caller never reaches the restore or the sync (env -u). First a control
+    # that the stub does write it down when the trace reaches it, so the
+    # empty file below is not vacuous.
+    rm -f "$STP/trace-ctl" "$STP/trace-seen"
+    RL_SCAN_TRACE=1 STUB_TRACE_SEEN="$STP/trace-ctl" "$ST/rl-cli" sync --json > /dev/null 2>&1
+    if ! grep -qx 'sync' "$STP/trace-ctl" 2>/dev/null; then
+        printf '%s: selftest p2p_restore: caller trace -> not passed on — control: the stub did not record a trace it saw\n' "$SUITE" >&2
+        PR_FAILS=$((PR_FAILS+1))
+    fi
+    RL_SCAN_TRACE=1
+    STUB_TRACE_SEEN="$STP/trace-seen"
+    export RL_SCAN_TRACE STUB_TRACE_SEEN
+    PR_WORK="$STP/c4"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref.txt" "$PR_WORK/fast-restore.txids"
+    section_p2p_restore > "$STP/c4.out" 2>&1
+    RC=$?
+    unset RL_SCAN_TRACE STUB_TRACE_SEEN
+    stp_ok "caller trace -> not passed on" "$RC" 0
+    if [ -s "$STP/trace-seen" ]; then
+        printf '%s: selftest p2p_restore: caller trace -> not passed on — RL_SCAN_TRACE reached: %s\n' \
+            "$SUITE" "$(tr '\n' ' ' < "$STP/trace-seen")" >&2
+        PR_FAILS=$((PR_FAILS+1))
+    fi
+
+    # Case 5 (P6-X67, P6-X58 review C1): rl-spv's refusal of a scan start
+    # below the stored headers (the finding-016 class since P6-X34) in the
+    # sync's stderr -> FAIL, "clamped":true, the line printed.
+    STUB_SYNC_STDERR="live scan: scan: scan start 1440000 is below the stored headers (base 1460000): history below 1460000 is not scanned yet"
+    export STUB_SYNC_STDERR
+    PR_WORK="$STP/c5"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref.txt" "$PR_WORK/fast-restore.txids"
+    section_p2p_restore > "$STP/c5.out" 2>&1
+    RC=$?
+    stp_ok "scan refused below the stored headers -> FAIL" "$RC" 1
+    stp_grep "scan refused below the stored headers -> FAIL" \
+        'a scan started below the stored headers (finding 016' "$STP/c5.out"
+    stp_grep "scan refused below the stored headers -> FAIL" '"clamped":true' "$STP/c5.out"
+
+    # Case 6 (P6-X67): the coverage gate's hold line (the store is being
+    # extended down first) is the gate working -> PASS, counted.
+    STUB_SYNC_STDERR="spv: scan start 1440000 is below the stored headers (base 1460000): the store is being extended down first — history below 1460000 is not scanned yet"
+    export STUB_SYNC_STDERR
+    PR_WORK="$STP/c6"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref.txt" "$PR_WORK/fast-restore.txids"
+    section_p2p_restore > "$STP/c6.out" 2>&1
+    RC=$?
+    unset STUB_SYNC_STDERR
+    stp_ok "coverage-gate hold -> PASS" "$RC" 0
+    stp_grep "coverage-gate hold -> PASS" '"status":"PASS"' "$STP/c6.out"
+    stp_grep "coverage-gate hold -> PASS" 'the coverage gate held the scan 1 time(s)' "$STP/c6.out"
+
+    # Case 7 (P6-X67): the two product texts cases 5-6 stand for are still
+    # the product's words, so the check cannot go blind again the way
+    # "predates the stored chain" did (P6-X58 review C1: pin the string).
+    STP_SPV_LIVE="crates/rl-spv/src/live/mod.rs"
+    STP_CORE_SPV="crates/rl-core/src/spv.rs"
+    if grep 'scan start {start} is below the stored headers (base {base}): ' "$STP_SPV_LIVE" 2>/dev/null \
+            | grep -qv 'extended down first' \
+        && grep -q 'history below {base} is not scanned yet' "$STP_SPV_LIVE" 2>/dev/null \
+        && grep -q 'is below the stored headers (base {base}): the store is being extended down first' "$STP_CORE_SPV" 2>/dev/null; then
+        :
+    else
+        printf '%s: selftest p2p_restore: product texts pinned — %s no longer prints the refusal "scan start {start} is below the stored headers (base {base}): … history below {base} is not scanned yet", or %s no longer marks its hold "the store is being extended down first": update the below-the-store check in section_p2p_restore\n' \
+            "$SUITE" "$STP_SPV_LIVE" "$STP_CORE_SPV" >&2
+        PR_FAILS=$((PR_FAILS+1))
+    fi
 
     if [ "$PR_FAILS" -gt 0 ]; then
         printf '%s: selftest: p2p_restore scenarios FAILED (%s case(s))\n' "$SUITE" "$PR_FAILS" >&2
