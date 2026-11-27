@@ -335,7 +335,8 @@ impl ExplorerTarget {
 /// so every platform's command is unit-testable on any host).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
-    /// Windows: `rundll32 url.dll,FileProtocolHandler` (no shell).
+    /// Windows: `explorer.exe <url>`, so the Windows shell opens the URL with
+    /// the user's default browser (P6-X75; no command shell).
     Windows,
     /// macOS: `open`.
     MacOs,
@@ -377,37 +378,50 @@ impl std::fmt::Display for RefusedUrl {
     }
 }
 
+/// The base58 alphabet an address's display form is drawn from (no `0`,
+/// `O`, `I` or `l`).
+const BASE58_ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// Whether `url` is an explorer link this app builds (P6-X75): the https
+/// explorer base + `/transaction/` + a [`Txid`]'s display form (exactly 64
+/// lowercase hex characters), or + `/address/` + an address's display form
+/// (26 to 35 base58 characters).
+fn explorer_link_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix(MAINNET_EXPLORER_BASE) else {
+        return false;
+    };
+    if let Some(id) = rest.strip_prefix("/transaction/") {
+        id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    } else if let Some(id) = rest.strip_prefix("/address/") {
+        (26..=35).contains(&id.len()) && id.bytes().all(|b| BASE58_ALPHABET.contains(&b))
+    } else {
+        false
+    }
+}
+
 /// The browser command for `url` on `platform` (finding 019 split b). The
-/// URL must be the explorer base + `/transaction/` or `/address/` + an id of
-/// ASCII letters and digits only (a txid's hex, an address's base58), so
-/// nothing a shell or `rundll32` could read as syntax can ever get through;
-/// anything else is refused. Windows runs `rundll32.exe` from
-/// `<system_root>\System32` (the full path: no PATH search) with
-/// `url.dll,FileProtocolHandler` — no `cmd.exe`, so `&`, `|`, `^` and `%`
-/// are never parsed.
+/// URL must pass `explorer_link_ok` (a txid's 64 hex characters or an
+/// address's base58 characters after the https explorer base), so nothing a
+/// shell could read as syntax can ever get through; anything else is
+/// refused. Windows (P6-X75, Michael 11-27: the old `rundll32` URL handler
+/// opened Edge on Windows 11 with Firefox as the default) runs
+/// `<system_root>\explorer.exe` (the full path: no PATH search) with the URL
+/// as its only argument: the Windows shell opens an https URL with the
+/// user's default browser (Settings > Default apps), and no browser is
+/// named here. No `cmd.exe`, so `&`, `|`, `^` and `%` are never parsed.
 pub fn browser_command(
     platform: Platform,
     url: &str,
     system_root: &str,
 ) -> Result<BrowserCommand, RefusedUrl> {
-    let id = url
-        .strip_prefix(MAINNET_EXPLORER_BASE)
-        .and_then(|rest| {
-            rest.strip_prefix("/transaction/")
-                .or_else(|| rest.strip_prefix("/address/"))
-        })
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()));
-    if id.is_none() {
+    if !explorer_link_ok(url) {
         return Err(RefusedUrl(url.to_owned()));
     }
     let url = url.to_owned();
     Ok(match platform {
         Platform::Windows => BrowserCommand {
-            program: format!(
-                "{}\\System32\\rundll32.exe",
-                system_root.trim_end_matches('\\')
-            ),
-            args: vec!["url.dll,FileProtocolHandler".to_owned(), url],
+            program: format!("{}\\explorer.exe", system_root.trim_end_matches('\\')),
+            args: vec![url],
         },
         Platform::MacOs => BrowserCommand {
             program: "open".to_owned(),
@@ -1297,8 +1311,8 @@ mod tests {
         assert_eq!(
             browser_command(Platform::Windows, &url, "C:\\Windows").expect("allowed"),
             BrowserCommand {
-                program: "C:\\Windows\\System32\\rundll32.exe".to_owned(),
-                args: vec!["url.dll,FileProtocolHandler".to_owned(), url.clone()],
+                program: "C:\\Windows\\explorer.exe".to_owned(),
+                args: vec![url.clone()],
             }
         );
         assert_eq!(
@@ -1356,6 +1370,133 @@ mod tests {
         });
         assert!(r.is_err());
         assert!(!spawned, "nothing started");
+    }
+
+    // ── P6-X75 (Michael 11-27): links open in the user's default browser ──
+
+    /// Words that name a browser, a shell, or the legacy URL handler that
+    /// opened Edge on Michael's Windows 11 with Firefox as the default.
+    const NAMED_LAUNCHERS: [&str; 10] = [
+        "msedge",
+        "microsoft-edge",
+        "iexplore",
+        "firefox",
+        "chrome",
+        "url.dll",
+        "fileprotocolhandler",
+        "rundll32",
+        "cmd",
+        "powershell",
+    ];
+
+    /// The Windows launch hands the URL, alone, to the Windows shell
+    /// (`explorer.exe <url>`), which opens it with the user's default https
+    /// handler: no browser is named, and the URL is the only argument.
+    #[test]
+    fn windows_opens_the_default_browser_and_names_none() {
+        let url = format!("https://explorer.raptoreum.com/transaction/{}", txid(1));
+        for root in ["C:\\Windows", "C:\\Windows\\"] {
+            let c = browser_command(Platform::Windows, &url, root).expect("allowed");
+            assert_eq!(
+                c,
+                BrowserCommand {
+                    program: "C:\\Windows\\explorer.exe".to_owned(),
+                    args: vec![url.clone()],
+                }
+            );
+            let all = format!("{} {}", c.program, c.args.join(" ")).to_ascii_lowercase();
+            for named in NAMED_LAUNCHERS {
+                assert!(!all.contains(named), "names {named:?}: {all}");
+            }
+        }
+    }
+
+    /// A code-level check: no production code in rl-gui names a browser or
+    /// the legacy URL handler, so no launch path can skip the user's default
+    /// browser. Each file is read up to its first `#[cfg(test)]` (the test
+    /// modules, this list's among them, are skipped).
+    #[test]
+    fn no_gui_code_names_a_browser() {
+        fn scan(dir: &std::path::Path, hits: &mut Vec<String>) {
+            let entries = std::fs::read_dir(dir).expect("read the source dir");
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    scan(&path, hits);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("read a source file");
+                    let code = text.split("#[cfg(test)]").next().unwrap_or("");
+                    let code = code.to_ascii_lowercase();
+                    for named in [
+                        "msedge",
+                        "microsoft-edge",
+                        "iexplore",
+                        "url.dll",
+                        "fileprotocolhandler",
+                    ] {
+                        if code.contains(named) {
+                            hits.push(format!("{}: {named}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut hits = Vec::new();
+        scan(&src, &mut hits);
+        assert!(hits.is_empty(), "a launch path names a browser: {hits:?}");
+    }
+
+    /// The URL builder: every link is https; a txid link carries exactly a
+    /// [`Txid`]'s display form (64 lowercase hex characters) and an address
+    /// link only base58 characters at an address's length (26 to 35).
+    #[test]
+    fn a_txid_link_needs_64_hex_characters() {
+        let t = Txid::from_stored([0xab; 32]);
+        let hex64 = t.to_string();
+        assert_eq!(hex64.len(), 64);
+        let ok_tx = format!("{MAINNET_EXPLORER_BASE}/transaction/{hex64}");
+        assert_eq!(ExplorerTarget::Tx(t).url(Chain::Mainnet), ok_tx);
+        let a = Address::parse(PAYEE_TEST_ADDR, &Params::MAINNET).expect("test address");
+        let ok_addr = format!("{MAINNET_EXPLORER_BASE}/address/{PAYEE_TEST_ADDR}");
+        assert_eq!(ExplorerTarget::Address(a).url(Chain::Mainnet), ok_addr);
+        let bad_tx = [
+            "ab".to_owned(),
+            hex64[1..].to_owned(),
+            format!("{hex64}a"),
+            hex64.to_ascii_uppercase(),
+            format!("g{}", &hex64[1..]),
+            PAYEE_TEST_ADDR.to_owned(),
+        ];
+        let bad_addr = [
+            "R".to_owned(),
+            format!("R{}", "0".repeat(33)),
+            PAYEE_TEST_ADDR.replace('K', "l"),
+            PAYEE_TEST_ADDR.replace('K', "I"),
+            format!("{PAYEE_TEST_ADDR}{PAYEE_TEST_ADDR}"),
+            hex64.clone(),
+        ];
+        for p in [Platform::Windows, Platform::MacOs, Platform::Other] {
+            for ok in [&ok_tx, &ok_addr] {
+                let c = browser_command(p, ok, "C:\\Windows").expect("allowed");
+                assert_eq!(c.args.last(), Some(ok), "the URL goes as is on {p:?}");
+                assert!(ok.starts_with("https://"));
+            }
+            for id in &bad_tx {
+                let url = format!("{MAINNET_EXPLORER_BASE}/transaction/{id}");
+                assert!(
+                    browser_command(p, &url, "C:\\Windows").is_err(),
+                    "{url:?} must be refused on {p:?}"
+                );
+            }
+            for id in &bad_addr {
+                let url = format!("{MAINNET_EXPLORER_BASE}/address/{id}");
+                assert!(
+                    browser_command(p, &url, "C:\\Windows").is_err(),
+                    "{url:?} must be refused on {p:?}"
+                );
+            }
+        }
     }
 
     /// The recorded launches (the opener seam).
