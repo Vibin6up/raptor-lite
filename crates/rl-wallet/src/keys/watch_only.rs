@@ -30,6 +30,7 @@ use secp256k1::Secp256k1;
 use crate::keys::errors::KeyError;
 
 use super::derivation::network_kind;
+use super::gap::MAX_DERIVATION_INDEX;
 use bitcoin::bip32::{ChildNumber, DerivationPath, Xpub};
 
 /// P6-F016 (Fable finding 016): the derived-address index for one
@@ -114,9 +115,14 @@ impl AddrIndex {
     ///
     /// # Errors
     ///
-    /// [`KeyError::XKey`] if an index overflows BIP32's normal-child
-    /// range or produces a degenerate key (typed, never panicked).
+    /// [`KeyError::IndexLimit`] if `end` is past [`MAX_DERIVATION_INDEX`]
+    /// (P6-X62: checked before any derivation, so a far index costs nothing
+    /// and the index is left as it was). [`KeyError::XKey`] if a step
+    /// produces a degenerate key (typed, never panicked).
     pub fn extend_to(&mut self, internal: bool, end: u32) -> Result<(), KeyError> {
+        if end > MAX_DERIVATION_INDEX {
+            return Err(KeyError::IndexLimit);
+        }
         let secp = Secp256k1::new();
         let (chain, hashes) = if internal {
             (&self.int_chain, &mut self.int)
@@ -336,8 +342,9 @@ impl WatchOnly {
     ///
     /// # Errors
     ///
-    /// [`KeyError::XKey`] if a derivation step fails (typed, never
-    /// panicked).
+    /// [`KeyError::IndexLimit`] if `end` is past [`MAX_DERIVATION_INDEX`]
+    /// (P6-X62); [`KeyError::XKey`] if a derivation step fails (typed,
+    /// never panicked).
     pub fn extend_window(&self, internal: bool, end: u32) -> Result<(), KeyError> {
         self.cache.borrow_mut().extend_to(internal, end)
     }
@@ -709,6 +716,51 @@ mod tests {
              (~{:.3}/read); 10k mark_paid lookups {lookups:?} (~{:.2}/lookup)",
             warm.as_secs_f64() * 1000.0,
             lookups.as_secs_f64() * 1_000_000.0 / 10_000.0
+        );
+    }
+
+    /// P6-X62 (X17-R item 8): an index past [`MAX_DERIVATION_INDEX`] is a
+    /// typed refusal before any derivation, and the index is left as it
+    /// was. Before the cap `extend_window` derived (and kept) every address
+    /// up to the asked end: minutes, then out of memory, for a far one.
+    #[test]
+    fn an_index_past_the_cap_is_refused_at_once() {
+        let kc = keychain_mainnet();
+        let wo = WatchOnly::from_xpub(
+            &kc.xpub_for_account(0).expect("xpub").to_string(),
+            0,
+            &Params::MAINNET,
+        )
+        .expect("import");
+        wo.extend_window(false, 5).expect("a real window extends");
+        let before = wo.index_extent();
+        let t = std::time::Instant::now();
+        for end in [MAX_DERIVATION_INDEX + 1, 5_000_000, u32::MAX] {
+            for internal in [false, true] {
+                assert_eq!(
+                    wo.extend_window(internal, end),
+                    Err(KeyError::IndexLimit),
+                    "end {end}, internal {internal}"
+                );
+            }
+        }
+        // One address past the cap goes the same way (`address` extends to
+        // `index + 1` first).
+        assert_eq!(
+            wo.address(false, MAX_DERIVATION_INDEX, &Params::MAINNET),
+            Err(KeyError::IndexLimit)
+        );
+        assert_eq!(wo.index_extent(), before, "nothing derived");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "refused at once, took {:?}",
+            t.elapsed()
+        );
+        // Below the cap nothing changed: the same address as the keychain.
+        assert_eq!(
+            wo.address(false, 4, &Params::MAINNET).expect("index 4"),
+            kc.address(0, false, 4, &Params::MAINNET)
+                .expect("keychain 4")
         );
     }
 }
