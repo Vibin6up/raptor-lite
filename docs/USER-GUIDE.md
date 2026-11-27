@@ -130,8 +130,10 @@ the other. To use a different one, set the environment variable `RL_DATA_DIR` to
 you start either program, on Windows too (PowerShell: `$env:RL_DATA_DIR = 'D:\folder'`, then
 start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`, or
 `& 'D:\your folder\rl-gui.exe'` if you installed to another folder). The variable lasts only for
-that window: started from the Start menu, the app uses the default folder again. `rl-cli` also takes `--data-dir <PATH>`, which wins over the
-variable; the app has no such option.
+that window: started from the Start menu, the app uses the default folder again. `rl-cli` also
+takes `--data-dir <PATH>`, which wins over the variable; the app has no such option. Inside the
+data directory, each network has its own folder (the chain folder, `main` on mainnet), and the
+wallet file sits in that folder's `wallets` folder.
 
 ---
 
@@ -240,6 +242,12 @@ Press **Restore wallet** to start. The restore shows its progress; you can close
 and it picks up where it left off when you open the wallet again. If the app closes or fails
 while it is storing a block's payments, it scans that block again next time, so no payment is
 skipped.
+
+When a restore or an import reaches back before the block headers the app has already stored, it
+first downloads and checks the older headers, then scans that history. Until it is scanned, the
+sync line (on the restore screen, on Home and in `rl-cli sync`) names the height,
+for example "incomplete: history below 1458000 not scanned yet", and never reads Synced. For a
+full-history restore this can last tens of minutes.
 
 **The old-futures note.** Under the **Private** choice the app warns:
 
@@ -514,11 +522,15 @@ The amounts follow **Decimal places** in Settings.
 
 Each row carries a status word:
 
-- **Unconfirmed n/6** — the payment's confirmation count, growing toward six.
+- **Unconfirmed n/6** — the payment's confirmation count, growing toward six (plain
+  **Unconfirmed** while the wallet does not know the chain's tip yet).
 - **Confirmed** — six confirmations deep, every header PoW-verified.
 - **Unverified** — one peer reported the payment and no second peer has relayed it yet.
-- **Conflicted** — a double-spend of the same coins was seen.
-- **Dropped** — an unconfirmed send that never reached a block (48 h).
+- **Dropped** — an unconfirmed send that never reached a block (48 h); its coins are free again.
+
+A send that lost to another spend of the same coins (a double-spend that reached a block first)
+stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
+that the other spend did not take are free again.
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
@@ -650,7 +662,9 @@ the wallet.
   that is in a block (one confirmation or more) and that a normal send could spend is combined.
   Inputs that are locked in a future, and mining and smartnode rewards younger than 101 blocks
   (Home's **Maturing** amount), are left as they are. Inputs still unconfirmed and inputs worth
-  less than the fee to move them are left too, and the summary counts them.
+  less than the fee to move them are left too; the summary counts the inputs too small to move
+  and the unconfirmed ones under the threshold, payments you received and a run's own new
+  outputs included (a payment still **Unverified** is counted once a second peer relays it).
 - **Send the combined inputs to** — **Your first address** to start (the wallet's first
   receiving address; in a wallet imported from a private key, the imported address), or another
   of this wallet's used or labelled addresses. The box says which address it is: its label, or
@@ -691,8 +705,8 @@ confirm (usually 1 block), then run the consolidation tool again."
 *One run, one round.* One transaction combines at most 600 inputs, so many inputs need several
 transactions; a run sends them all right away, one after the other, and then it is finished.
 It waits for no block. Each transaction makes one output, and when there is more than one,
-some of them may still be under your threshold. The network takes a transaction only once the
-inputs it spends are in a block, so a run never combines its own new outputs. When some are
+some of them may still be under your threshold. Raptor Lite combines only inputs that are in a
+block, so a run never combines its own new outputs. When some are
 left under the threshold, the run ends with this message, and **OK** (or Enter or Escape)
 closes it:
 
@@ -777,11 +791,11 @@ as `rtm_decimals`. Amounts are always rounded down, never up, so the app never s
 at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is cut the same
 way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
 "< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It
-covers Home (the balances and **Recent activity**), Activity, Futures, the received totals in
-Receive's address list and the coin total in an input consolidation's summary; the fiat line
-under the balance is unchanged. Amounts stay exact wherever you act on them or check them: the
-send review and every other review or confirm sheet, fees, a transaction's detail, the amount
-box, the messages after a send, the CSV export and rl-cli.
+covers Home (the balances and **Recent activity**), Activity, Futures and the received totals in
+Receive's address list; the fiat line under the balance is unchanged. Amounts stay exact
+wherever you act on them or check them: the send review and every other review or confirm
+sheet, fees, a transaction's detail, the amount box, the messages after a send, an input
+consolidation's summary, the CSV export and rl-cli.
 
 ### Network and peers
 
@@ -968,14 +982,13 @@ path to its log, and the line that says the backup was saved names the file, not
 *Where it can't go.* A backup can't be saved inside Raptor Lite's data folder (the wallet
 itself lives there, so a copy beside it protects little), or inside its wallets or chain
 folder (also when that folder is linked elsewhere): the app says "Choose a folder outside
-Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses it too; a file inside
-the data folder itself is refused before it reads the password. If the wallet locks while
-the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
-while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
-portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
-is available. Install xdg-desktop-portal or zenity, then try again." The same rules hold for
-**Export transactions** (see [Tools](#tools)), except that it checks only the data folder
-itself, not a wallets or chain folder linked elsewhere.
+Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses it too, before it reads
+the password. If the wallet locks while the Save dialog is open, nothing is saved; after you
+unlock, the app says "The wallet locked while the Save dialog was open. Nothing was saved." On
+Linux the dialog comes from the desktop portal (`xdg-desktop-portal`) or `zenity`; with
+neither installed the app says "No file dialog is available. Install xdg-desktop-portal or
+zenity, then try again." The same rules hold for **Export transactions** (see
+[Tools](#tools)), linked wallets and chain folders included.
 
 What the file holds: the wallet's vault, locked with your password — the keys from the words
 *and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,
@@ -1185,7 +1198,7 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
-| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. One inside the data directory itself exits before the password is read. Keep the file private. `--json`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. It exits before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
@@ -1198,7 +1211,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every input in a block (one confirmation or more) worth less than SATS into a few large ones, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |

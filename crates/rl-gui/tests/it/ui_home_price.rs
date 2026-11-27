@@ -206,7 +206,7 @@ fn app_on_home(handle: &CoreHandle, prices: &Prices) -> (Rc<rl_gui::App>, Rc<Mut
     app.show().expect("app shows");
     app.window().set_size(WindowSize::Logical(LogicalSize {
         width: 1024.0,
-        height: 1600.0,
+        height: 2400.0,
     }));
     for _ in 0..8 {
         pump();
@@ -417,7 +417,7 @@ fn c_no_price_shows_the_placeholder_and_tip_and_d_a_retry_replaces_it() {
     assert!(tip_showing(&app), "the tip shows on hover");
     // Under the line, inside the window (one line, no wrap) at the design
     // width and at the 480 px minimum.
-    for (w, h) in [(1024.0, 1600.0), (480.0, 360.0)] {
+    for (w, h) in [(1024.0, 2400.0), (480.0, 360.0)] {
         app.window().set_size(WindowSize::Logical(LogicalSize {
             width: w,
             height: h,
@@ -442,7 +442,7 @@ fn c_no_price_shows_the_placeholder_and_tip_and_d_a_retry_replaces_it() {
     }
     app.window().set_size(WindowSize::Logical(LogicalSize {
         width: 1024.0,
-        height: 1600.0,
+        height: 2400.0,
     }));
     pump();
 

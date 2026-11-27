@@ -29,11 +29,15 @@ needed — the wallet keeps working if the Electrum servers disappear.
   new addresses and then stops before it is done (the app closes or the scan pauses), it scans
   those blocks again for them when it goes on. New blocks keep arriving while that
   re-scan waits for peers, and if the wallet can't read where the re-scan starts, the scan stops
-  instead of skipping it.
+  instead of skipping it. A restore or import that reaches back before the block headers the app
+  has stored downloads and checks the older headers first, then scans that history; until it is
+  scanned, the sync line says "incomplete: history below N not scanned yet" and never Synced.
 - Receiving: the next unused receive address, with optional labels.
 - Sending: RTM spends with the **Minimum** (1 sat/vB, the default) and **Priority** (2 sat/vB)
-  fee presets or a custom sat/vB rate, **Send all**, **Fee included**, a fiat-amount mode, the
-  address book on the Send form, a review sheet, and broadcast over P2P with a relay echo.
+  fee presets or a custom sat/vB rate, **Send all**, **Fee included**, a fiat-amount mode (an
+  amount typed in fiat is cleared if the price goes away or the currency changes, so it is never
+  sent as an RTM amount), the address book on the Send form, a review sheet, and broadcast over
+  P2P with a relay echo.
   **Send again at Priority (2 sat/vB)** after the network refuses a send for its fee.
 - A payment is saved in the wallet before it is sent, so a crash or a closed app during the
   send can't forget it or free its coins. One peer's reject never fails a send on its own: it
@@ -57,17 +61,24 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - An address book: named contacts you can add, edit and delete.
 - Balances: available (with an optional fiat value), locked (futures), maturing and pending, on
   Home and in `rl-cli balance`. Maturing holds new mining and smartnode rewards: they can be
-  spent at 101 confirmations (about 3½ hours), as Raptoreum Core's wallet spends them.
+  spent at 101 confirmations (about 3½ hours), as Raptoreum Core's wallet spends them. In
+  `rl-cli balance --json`, `future_locked_sats` counts futures only and maturing rewards have
+  their own `maturing_sats`. A wallet restored or imported while the app runs shows its rewards
+  as available or maturing at once, never as locked. While no price can be had, the fiat line
+  shows `≈ —` with a short note, and it comes back by itself; a new currency shows as soon as
+  its price arrives.
 - Activity: a searchable, filterable, paged transaction history with plain status words
   (**Unconfirmed n/6**, **Confirmed** and the rest) and a legend behind the *i* button; a
   transaction detail with the fee of your own sends, and explorer links (mainnet only, on by
   default) with a one-time notice. Reaching the end of the list loads the next page, also after
-  a fast scroll.
+  a fast scroll; later pages keep the chosen filter, and a page that fails to load is asked
+  again the next time you open Activity or change the filter. Rows on Home and in Activity show
+  their local time ("Today - 3:42 PM", "Yesterday - 3:42 PM", "Nov 10 - 3:42 PM").
 - **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
   Save dialog and restored with **Restore from a backup file** on the welcome screen (also
   `rl-cli backup` and `rl-cli restore-backup`);
   **Export transactions** (a CSV file of a date range, its dates in the time zone the app
-  shows); and **Input consolidation**, which combines many small coins into a few large ones
+  shows); and **Input consolidation**, which combines many small inputs into a few large ones
   (also `rl-cli consolidate`). One run sends one round of transactions; when the new outputs
   will still be under the threshold, the review says so before the run, and a run that sent
   anything ends with a warning to wait for its transactions to confirm (usually 1 block) and
@@ -76,8 +87,15 @@ needed — the wallet keeps working if the Electrum servers disappear.
   Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
   idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup
   words, Two-Factor Authentication (2FA)), Services (RTM price, update check, IPFS previews),
-  currency, explorer links, theme, colour scheme, and Time (a 12-hour or 24-hour clock and a
-  manual time zone; times are local, and a transaction's time shows the zone's short name).
+  currency, explorer links, theme, colour scheme, Time (a 12-hour or 24-hour clock and a
+  manual time zone; times are local, and a transaction's time shows the zone's short name; a
+  saved zone this version does not know falls back to the computer's zone and keeps the other
+  settings) and **Decimal places** (0 to 8, 2 by default: RTM amounts you browse are rounded
+  down, never up, while review and confirm sheets, fees, a transaction's detail, the CSV export
+  and `rl-cli` stay exact).
+- Messages you must read (a wallet file changed outside Raptor Lite, an Electrum disagreement, a
+  send that only one peer took or that a peer rejected) stay on screen until you close them
+  (Escape); newer messages wait behind them.
 - Electrum certificates are pinned on first use (the curated servers ship with theirs), and a
   changed one is refused until you press **Trust the new certificate**.
 - A lock screen and auto-lock after a set number of idle minutes; the padlock in the top bar
@@ -104,7 +122,11 @@ needed — the wallet keeps working if the Electrum servers disappear.
   whole vault, imported keys included, and is sealed with the wallet password (format version
   2): a changed file is refused, and backups from early test builds can't be restored. A backup
   can't be saved inside the wallet's data folder, or inside its wallets or chain folder, also
-  when that folder is linked elsewhere (the app and `rl-cli backup` both refuse it).
+  when that folder is linked elsewhere (the app and `rl-cli backup` both refuse it; the CLI
+  before it reads the password). The CSV export refuses the same folders.
+- Every receive address is checked against the wallet's keys before it is shown: if the wallet
+  file was changed outside Raptor Lite (an address that does not match, or can't be read), the
+  app refuses the address list and says so until you close the message.
 - The **Lost your authenticator?** form on the lock screen closes itself and empties its boxes
   after 5 minutes without input.
 - Self-verifying sync: headers are checked against GhostRider proof-of-work, embedded
