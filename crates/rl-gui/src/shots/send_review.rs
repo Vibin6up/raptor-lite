@@ -44,7 +44,7 @@ pub fn render(
     println!("send-review: faucet address {faucet}");
     // Fill + Next → the draft builds against the funded wallet → the sheet
     // opens (route 10 is pushed by the product).
-    ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+    ctx.rt_plain_send(&faucet, 0.5, "shots", 0)?;
     ctx.pump_ticks(10);
     // Recheck the route immediately before the draw: a late queued result
     // (e.g. the confirmed send above) landing during the settle window would
@@ -55,7 +55,7 @@ pub fn render(
         println!("send-review: recheck route={route:?} sheet={open} — rebuilding once more");
         ctx.rt_sheet_cancel()?;
         let faucet = ctx.rt_faucet_address()?;
-        ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+        ctx.rt_plain_send(&faucet, 0.5, "shots", 0)?;
         ctx.pump_ticks(10);
     }
     println!(

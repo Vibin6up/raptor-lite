@@ -208,6 +208,8 @@ fn drag_by(
     pos: LogicalPosition,
     dy: f32,
 ) -> Result<(), super::ShotError> {
+    // P6-X55: a toast chip over the press point would take the press (P6-X54).
+    ctx.hide_toast_before_press()?;
     let app = ctx.app()?.clone();
     let win = app.window();
     let button = PointerEventButton::Left;
