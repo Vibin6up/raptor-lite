@@ -425,16 +425,21 @@ fn mined_winner_spend_survives_the_loser_release() {
         "the mined winner must take the mark over the unmined hold"
     );
 
-    // The conflict settles B; its release must not wipe the winner's mark.
-    ledger
-        .apply(&LedgerEvent::Conflict {
-            txid: b.txid(),
-            by: c.txid(),
-        })
-        .unwrap();
+    // P6-X79: the same Mined apply settles B (Conflicted); its release must
+    // not wipe the winner's mark. A re-delivered conflict is refused and
+    // changes nothing.
     assert_eq!(
         ledger.status_of(&b.txid()).unwrap(),
         Some(TxStatus::Conflicted)
+    );
+    assert!(
+        ledger
+            .apply(&LedgerEvent::Conflict {
+                txid: b.txid(),
+                by: c.txid(),
+            })
+            .is_err(),
+        "a second conflict of a Conflicted row is refused"
     );
     assert_eq!(
         spent_by_of(&ledger, &a),
@@ -467,8 +472,9 @@ fn mined_spend_survives_the_dropped_losers_release() {
         "precondition: our broadcast holds the coin"
     );
 
-    // A competitor spends the same input and is mined — no conflict
-    // event ever arrives for B, it simply ages out (48 h sweep).
+    // A competitor spends the same input and is mined. P6-X79: B is
+    // Conflicted by that apply, so it no longer waits for the 48 h sweep;
+    // a late drop of it is refused.
     let c = competitor(&a);
     ledger.apply(&mined(&c, 101)).unwrap();
     ledger.apply(&tip(101, 101, None)).unwrap();
@@ -478,12 +484,15 @@ fn mined_spend_survives_the_dropped_losers_release() {
         "the mined winner must take the mark over the unmined hold"
     );
 
-    ledger
-        .apply(&LedgerEvent::Dropped { txid: b.txid() })
-        .unwrap();
+    assert!(
+        ledger
+            .apply(&LedgerEvent::Dropped { txid: b.txid() })
+            .is_err(),
+        "a Conflicted row is not dropped"
+    );
     assert_eq!(
         ledger.status_of(&b.txid()).unwrap(),
-        Some(TxStatus::Dropped)
+        Some(TxStatus::Conflicted)
     );
     assert_eq!(
         spent_by_of(&ledger, &a),
@@ -532,10 +541,18 @@ fn reorg_competitor_mined_dropped_releases_winner_mark() {
         "the MINED winner's spend must be recorded over the rolled-back hold"
     );
 
-    // S ages out (48 h sweep) -> Dropped.
-    ledger
-        .apply(&LedgerEvent::Dropped { txid: s.txid() })
-        .unwrap();
+    // P6-X79: S lost to C in the new branch: Conflicted by the same apply
+    // (no 48 h wait), and a late drop is refused.
+    assert_eq!(
+        ledger.status_of(&s.txid()).unwrap(),
+        Some(TxStatus::Conflicted)
+    );
+    assert!(
+        ledger
+            .apply(&LedgerEvent::Dropped { txid: s.txid() })
+            .is_err(),
+        "a Conflicted row is not dropped"
+    );
     assert_eq!(
         spent_by_of(&ledger, &a),
         Some((c.txid(), 0)),
@@ -858,4 +875,271 @@ fn p6_x01_undo_keeps_a_row_the_network_knows() {
         .apply(&LedgerEvent::OwnBroadcastUndone { txid: b.txid() })
         .unwrap();
     assert_eq!(ledger.balances().unwrap().available, 5000);
+}
+
+// ── P6-X79: a send that lost a double spend ───────────────────────────────
+//
+// A competing spend of one input of our own unmined send is mined. Before
+// P6-X79 nothing marked the loser: it stayed Pending, kept its other inputs
+// held and its change listed, for 48 h. Now the `Mined` apply marks it
+// Conflicted at once (the refuter's shape: inside the ledger, in the same
+// savepoint).
+
+/// A second incoming coin: pays our external address 3000 sat.
+fn incoming_tx2() -> RawTx {
+    tx(
+        vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::from_stored([0xac; 32]),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        vec![TxOut {
+            value: 3000,
+            script: p2pkh_script(ext_hash()),
+        }],
+    )
+}
+
+/// Our send over BOTH coins: pays a friend 6000, change 1900 (fee 100).
+fn spend_both(a: &RawTx, a2: &RawTx) -> RawTx {
+    let input = |t: &RawTx| TxIn {
+        prev_out: OutPoint {
+            txid: t.txid(),
+            vout: 0,
+        },
+        script_sig: Vec::new(),
+        sequence: 0xffff_ffff,
+    };
+    tx(
+        vec![input(a), input(a2)],
+        vec![
+            TxOut {
+                value: 6000,
+                script: p2pkh_script(friend_hash()),
+            },
+            TxOut {
+                value: 1900,
+                script: p2pkh_script(chg_hash()),
+            },
+        ],
+    )
+}
+
+/// The coin `(txid, vout)`'s spend state: `None` = unspent.
+fn spent_by_coin(ledger: &Ledger, txid: Txid, vout: u32) -> Option<(Txid, u32)> {
+    ledger
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.txid == txid && v.vout == vout)
+        .expect("coin row")
+        .spent_by
+}
+
+fn selectable(ledger: &Ledger, txid: Txid, vout: u32) -> bool {
+    ledger
+        .selectable_utxos()
+        .unwrap()
+        .iter()
+        .any(|v| v.txid == txid && v.vout == vout)
+}
+
+fn memo_of(ledger: &Ledger, txid: Txid) -> Option<String> {
+    ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT memo FROM transactions WHERE txid = ?1",
+            rusqlite::params![txid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Funds A (5000) and A2 (3000), records our send T over both, and returns
+/// (A, A2, T). Available = T's own change 1900.
+fn fund_two_and_send(ledger: &mut Ledger) -> (RawTx, RawTx, RawTx) {
+    let a = fund(ledger);
+    let a2 = incoming_tx2();
+    ledger.apply(&mined(&a2, 100)).unwrap();
+    let t = spend_both(&a, &a2);
+    ledger.apply(&own_broadcast(&t)).unwrap();
+    assert_eq!(spent_by_coin(ledger, a.txid(), 0), Some((t.txid(), 0)));
+    assert_eq!(spent_by_coin(ledger, a2.txid(), 0), Some((t.txid(), 1)));
+    assert_eq!(ledger.balances().unwrap().available, 1900);
+    (a, a2, t)
+}
+
+/// Item 1: the mined competitor of ONE input settles our send at once:
+/// Conflicted (by the winner), its other input free and selectable, its
+/// change out of the balances and the selectable list. Red before P6-X79:
+/// T stays Pending, A2 stays held by T, the change stays Available.
+#[test]
+fn x79_a_mined_competitor_marks_the_loser_conflicted_at_once() {
+    let (_dir, mut ledger) = make_ledger("x79-conflict");
+    let (a, a2, t) = fund_two_and_send(&mut ledger);
+    let c = competitor(&a);
+    assert_eq!(
+        ledger.unmined_holders(&c).unwrap(),
+        vec![t.txid()],
+        "the competitor's input is held by our send"
+    );
+
+    ledger.apply(&mined(&c, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+
+    assert_eq!(
+        ledger.status_of(&t.txid()).unwrap(),
+        Some(TxStatus::Conflicted),
+        "the loser is Conflicted by the Mined apply itself"
+    );
+    assert_eq!(
+        memo_of(&ledger, t.txid()),
+        Some(format!("conflicted-by:{}", c.txid().to_display_hex()))
+    );
+    assert_eq!(
+        spent_by_coin(&ledger, a.txid(), 0),
+        Some((c.txid(), 0)),
+        "the winner keeps the coin it spent"
+    );
+    assert_eq!(
+        spent_by_coin(&ledger, a2.txid(), 0),
+        None,
+        "the loser's other input is free at once, not after 48 h"
+    );
+    assert!(selectable(&ledger, a2.txid(), 0), "and selectable");
+    assert!(
+        !selectable(&ledger, t.txid(), 1),
+        "the loser's change is never offered"
+    );
+    assert_eq!(
+        ledger.balances().unwrap(),
+        Balances {
+            available: 3000,
+            pending: 0,
+            instant: 0,
+            locked: 0,
+            maturing: 0
+        },
+        "only A2 is spendable; the loser's change counts nowhere"
+    );
+    assert!(
+        ledger.unmined_holders(&c).unwrap().is_empty(),
+        "nothing holds the winner's input any more"
+    );
+
+    // A reorg that unmines the winner leaves the loser Conflicted (terminal)
+    // and the winner Pending, still holding its coin.
+    ledger
+        .apply(&LedgerEvent::Reorg { fork_height: 100 })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&t.txid()).unwrap(),
+        Some(TxStatus::Conflicted)
+    );
+    assert_eq!(
+        ledger.status_of(&c.txid()).unwrap(),
+        Some(TxStatus::Pending)
+    );
+    assert_eq!(spent_by_coin(&ledger, a.txid(), 0), Some((c.txid(), 0)));
+    assert_eq!(spent_by_coin(&ledger, a2.txid(), 0), None);
+}
+
+/// Item 1, the normal path untouched: our own send mined conflicts nothing,
+/// and keeps both its inputs and its change.
+#[test]
+fn x79_a_normal_mined_send_conflicts_nothing() {
+    let (_dir, mut ledger) = make_ledger("x79-normal");
+    let (a, a2, t) = fund_two_and_send(&mut ledger);
+    assert!(ledger.unmined_holders(&t).unwrap().is_empty());
+    ledger.apply(&mined(&t, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert_eq!(
+        ledger.status_of(&t.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(spent_by_coin(&ledger, a.txid(), 0), Some((t.txid(), 0)));
+    assert_eq!(spent_by_coin(&ledger, a2.txid(), 0), Some((t.txid(), 1)));
+    assert_eq!(ledger.balances().unwrap().available, 1900);
+    assert!(selectable(&ledger, t.txid(), 1));
+}
+
+/// Item 3: while a send a peer reported as a double spend stays Pending, its
+/// own change is not offered to new sends. The send and its holds stay (a
+/// peer's word never undoes it); the mark survives a reopen; the send mined
+/// makes the change spendable again, and a reorg back to Pending does not
+/// hide it again. Red before P6-X79: `selectable_utxos` keeps every Pending
+/// own change.
+#[test]
+fn x79_the_change_of_a_reported_double_spend_is_not_selectable() {
+    let (dir, mut ledger) = make_ledger("x79-reported");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert!(selectable(&ledger, b.txid(), 1), "precondition: own change");
+
+    assert!(ledger.note_conflict_reported(&b.txid()).unwrap());
+    assert!(ledger.conflict_reported(&b.txid()).unwrap());
+    assert!(
+        !selectable(&ledger, b.txid(), 1),
+        "the change of a reported double spend is not offered"
+    );
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Pending),
+        "the send stays"
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((b.txid(), 0)),
+        "its hold stays"
+    );
+
+    // The mark is on disk.
+    drop(ledger);
+    let mut ledger = Ledger::open(dir.join("wallet.sqlite"), NET).unwrap();
+    assert!(!selectable(&ledger, b.txid(), 1), "after a reopen too");
+
+    // The send confirms after all: its change is spendable.
+    ledger.apply(&mined(&b, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert!(selectable(&ledger, b.txid(), 1), "a mined send's change");
+    assert!(!ledger.conflict_reported(&b.txid()).unwrap());
+    ledger
+        .apply(&LedgerEvent::Reorg { fork_height: 100 })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Pending)
+    );
+    assert!(
+        selectable(&ledger, b.txid(), 1),
+        "proven mined once: the mark is gone"
+    );
+}
+
+/// Item 3: only an own, unmined, Pending send takes the mark: never a
+/// peer's tx, a mined one or an unknown txid.
+#[test]
+fn x79_only_an_own_pending_send_takes_the_reported_mark() {
+    let (_dir, mut ledger) = make_ledger("x79-mark-scope");
+    let a = fund(&mut ledger);
+    assert!(
+        !ledger.note_conflict_reported(&a.txid()).unwrap(),
+        "a mined incoming tx"
+    );
+    let b = spend_tx(&a);
+    assert!(
+        !ledger.note_conflict_reported(&b.txid()).unwrap(),
+        "an unknown txid"
+    );
+    ledger.apply(&seen(&b, 2)).unwrap();
+    assert!(
+        !ledger.note_conflict_reported(&b.txid()).unwrap(),
+        "a peer's Pending tx"
+    );
+    assert!(!ledger.conflict_reported(&b.txid()).unwrap());
 }

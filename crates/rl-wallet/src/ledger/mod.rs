@@ -13,7 +13,9 @@
 //!   it, so the inputs it consumes are marked `spent_by` at broadcast
 //!   (Fable F7), not at mining.
 //! - [`LedgerEvent::Mined`] — the tx was seen in a block; it becomes
-//!   `Confirmed(height)` (an `Instant` tx joins it there, §6.3).
+//!   `Confirmed(height)` (an `Instant` tx joins it there, §6.3). An unmined
+//!   tx that held one of its inputs lost that double spend: it becomes
+//!   `Conflicted` in the same apply (P6-X79).
 //! - [`LedgerEvent::Tip`] — new chain tip with the PoW-verified frontier and
 //!   ChainLock height. Drives the Final rule (below) and chain context, which
 //!   is persisted so close/reopen keeps everything.
@@ -186,7 +188,10 @@ pub enum LedgerEvent {
     SeenUnconfirmed { tx: RawTx, peers: u32 },
     /// We broadcast `tx` ourselves. Counts as a second confirmation source.
     OwnBroadcast { tx: RawTx },
-    /// `tx` was mined in the block `block_hash` at `height`.
+    /// `tx` was mined in the block `block_hash` at `height`. P6-X79: an
+    /// unmined tx that held one of `tx`'s inputs lost that double spend and
+    /// becomes `Conflicted` (by `tx`) in the same apply
+    /// ([`Ledger::unmined_holders`] lists them beforehand).
     Mined {
         tx: RawTx,
         height: u64,
@@ -1208,6 +1213,60 @@ impl Ledger {
         }
     }
 
+    /// P6-X79: the unmined txs (`Unverified`, `Pending` or `Instant`, no
+    /// height) other than `tx` that hold one of `tx`'s inputs. When `tx` is
+    /// mined, these are exactly the txs [`LedgerEvent::Mined`] marks
+    /// `Conflicted` (the chain proved the other spend landed). rl-core reads
+    /// them before the apply, to take them out of its rebroadcast registry
+    /// and announce their new state afterwards.
+    pub fn unmined_holders(&self, tx: &RawTx) -> Result<Vec<Txid>, LedgerError> {
+        unmined_holders_on(self.db.conn(), tx)
+    }
+
+    /// P6-X79: a peer answered our own send with a double-spend reject
+    /// (`txn-mempool-conflict`: another spend of one of its coins is
+    /// already in that peer's mempool). The send is kept and its coins stay
+    /// held (P6-X28: a peer's word never undoes a send), but it will probably
+    /// not confirm, so its own change is no longer offered to new sends
+    /// ([`Self::selectable_utxos`]) while the send stays `Pending`. Once it
+    /// is mined the change is spendable as usual; once the other spend is
+    /// mined it is `Conflicted`; after 48 h unseen it is `Dropped`.
+    ///
+    /// Marks only an own, unmined, `Pending` row; returns whether it did.
+    /// The mark is the row's internal `memo` (no user text lives there;
+    /// `Conflict` and `Dropped` overwrite it with their own notes), so it
+    /// survives a restart. A mark bumps the change counter in the same
+    /// savepoint (the selectable set changed), like [`Self::apply`].
+    pub fn note_conflict_reported(&mut self, txid: &Txid) -> Result<bool, LedgerError> {
+        let conn = self.db.conn();
+        conn.prepare_cached("SAVEPOINT ledger_mark")?.execute([])?;
+        let outcome = conn
+            .execute_cached(
+                "UPDATE transactions SET memo = ?2
+                 WHERE txid = ?1 AND is_own = 1 AND status = 'Pending' AND height IS NULL",
+                params![txid.as_bytes().to_vec(), CONFLICT_REPORTED_MEMO],
+            )
+            .map_err(LedgerError::Sql)
+            .and_then(|n| {
+                if n > 0 {
+                    bump_change_counter(conn)?;
+                }
+                conn.prepare_cached("RELEASE ledger_mark")
+                    .and_then(|mut s| s.execute([]))
+                    .map_err(LedgerError::Sql)?;
+                Ok(n > 0)
+            });
+        if outcome.is_err() {
+            let _ = conn.execute_batch("ROLLBACK TO ledger_mark; RELEASE ledger_mark");
+        }
+        outcome
+    }
+
+    /// P6-X79: whether [`Self::note_conflict_reported`] marked this row.
+    pub fn conflict_reported(&self, txid: &Txid) -> Result<bool, LedgerError> {
+        conflict_reported_on(self.db.conn(), txid)
+    }
+
     /// Confirmations of a mined tx: `tip - height + 1`, `None` if unmined
     /// (or unknown). A tx mined at `height` already implies a tip at least
     /// that deep, so before the first `Tip` event its count is 1.
@@ -1294,7 +1353,10 @@ impl Ledger {
     /// - `Unverified` — never: one peer's word;
     /// - `Pending` — only when it is our own change. A foreign pending coin
     ///   is a peer-delivered unsigned spend: every send built on one is
-    ///   rejected by the network and burns a change index;
+    ///   rejected by the network and burns a change index. P6-X79: not the
+    ///   change of a send a peer reported as a double spend
+    ///   ([`Self::note_conflict_reported`]) — a send built on it could not
+    ///   confirm either;
     /// - `Instant` — kept: its lock is quorum-verified;
     /// - `Confirmed`/`Final` — as now;
     /// - `Conflicted`/`Dropped` — never: terminal.
@@ -1322,7 +1384,11 @@ impl Ledger {
             }
             let keep = match row.status {
                 TxStatus::Unverified => false,
-                TxStatus::Pending => self.is_own_change(&row, conn)?,
+                // P6-X79: not the change of a send a peer reported as a
+                // double spend — it will probably never exist.
+                TxStatus::Pending => {
+                    self.is_own_change(&row, conn)? && !conflict_reported_on(conn, &row.txid)?
+                }
                 TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final => true,
                 TxStatus::Conflicted | TxStatus::Dropped => false,
             };
@@ -1772,6 +1838,11 @@ impl Ledger {
             Some(_) => {}
         }
 
+        // P6-X79: the unmined txs that hold one of this tx's inputs, read
+        // before the override below takes the marks over. They lost a
+        // double spend the chain has now settled.
+        let losers = unmined_holders_on(conn, tx)?;
+
         // Mark our coins as spent by this tx. A mined spend is the final
         // record, so it OVERRIDES any unmined hold: a tx still Unverified,
         // Pending or Instant (height NULL) holds its inputs on faith, and
@@ -1801,6 +1872,22 @@ impl Ledger {
                 ],
             )?;
         }
+        // P6-X79 (delta fix-a1, the refuter's shape): each loser is
+        // `Conflicted` now, in this same savepoint — not after the 48 h
+        // drop, and not by a second apply that a crash could lose (after the
+        // override no read finds the loser any more). `on_conflict` releases
+        // the inputs it still holds (the winner's marks stay), and its
+        // change counts nowhere. Children of the loser's change are not
+        // cascaded: they drop after 48 h as before.
+        for loser in &losers {
+            self.on_conflict(loser, &txid, conn)?;
+        }
+        // A mined send is no longer a reported double spend (a reorg that
+        // rolls it back to Pending must not hide its change).
+        conn.execute_cached(
+            "UPDATE transactions SET memo = NULL WHERE txid = ?1 AND memo = ?2",
+            params![spent, CONFLICT_REPORTED_MEMO],
+        )?;
         upsert_mined_utxos(conn, &self.params, tx, height)?;
         refresh_coinbase_flags(conn, self.chain.tip_height)?;
         Ok(())
@@ -2305,6 +2392,51 @@ fn relevant_on(conn: &Connection, params: &Params, tx: &RawTx) -> Result<bool, L
         }
     }
     Ok(false)
+}
+
+/// P6-X79: the `transactions.memo` of an own send a peer reported as a
+/// double spend ([`Ledger::note_conflict_reported`]).
+const CONFLICT_REPORTED_MEMO: &str = "conflict-reported";
+
+/// P6-X79: [`Ledger::conflict_reported`] on a connection.
+fn conflict_reported_on(conn: &Connection, txid: &Txid) -> Result<bool, LedgerError> {
+    Ok(conn.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM transactions
+                       WHERE txid = ?1 AND memo = ?2 AND status = 'Pending')",
+        params![txid.as_bytes().to_vec(), CONFLICT_REPORTED_MEMO],
+        |r| r.get(0),
+    )?)
+}
+
+/// P6-X79: [`Ledger::unmined_holders`] on a connection — for each input of
+/// `tx`, the tx other than `tx` whose hold (`spent_by_txid`) is on that
+/// coin, when that tx is unmined (`Unverified`, `Pending` or `Instant`,
+/// height NULL). A coin held by a mined tx is the reorg case `on_reorg`
+/// owns, so it is not listed. Distinct, in input order.
+fn unmined_holders_on(conn: &Connection, tx: &RawTx) -> Result<Vec<Txid>, LedgerError> {
+    let me = tx.txid().as_bytes().to_vec();
+    let mut out: Vec<Txid> = Vec::new();
+    for input in &tx.inputs {
+        let po = input.prev_out;
+        let holder: Option<Vec<u8>> = conn
+            .query_row_cached(
+                "SELECT u.spent_by_txid FROM utxos u
+                 JOIN transactions t ON t.txid = u.spent_by_txid
+                 WHERE u.txid = ?1 AND u.vout = ?2 AND u.spent_by_txid != ?3
+                   AND t.height IS NULL
+                   AND t.status IN ('Unverified', 'Pending', 'Instant')",
+                params![po.txid.as_bytes().to_vec(), po.vout as i64, me],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(b) = holder {
+            let id = hash_from_bytes(b, "utxos.spent_by_txid")?;
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn hash_from_bytes(b: Vec<u8>, what: &str) -> Result<Txid, LedgerError> {

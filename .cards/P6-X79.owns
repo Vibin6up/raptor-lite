@@ -1,0 +1,9 @@
+# P6-X79 (a send that lost a double spend becomes Conflicted at once in on_mined; a peer's 0x12 txn-mempool-conflict raises the drafted warning and keeps the send's own change out of coin selection)
+.cards/P6-X79.owns
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/driver.rs
+crates/rl-core/tests/it/runtime.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/it/ledger_own_broadcast.rs
