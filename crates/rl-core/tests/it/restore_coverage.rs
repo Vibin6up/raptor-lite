@@ -3303,3 +3303,7 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
 
     core.stop();
 }
+
+// P6-X63a: the fast path for every import source (WIF, dumpwallet file,
+// xpub), on this module's scripted side and fake Electrum.
+mod fast_import;

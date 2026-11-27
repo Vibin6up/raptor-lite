@@ -7,6 +7,7 @@
 
 mod cli;
 mod consolidate;
+mod fast_import;
 mod secrets;
 mod socks5_services;
 mod startup_stderr;
