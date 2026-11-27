@@ -68,6 +68,8 @@ fn init_platform() {
 struct Calls {
     status_reads: usize,
     drafts: usize,
+    /// P6-X47: the amount each `draft_send` asked for.
+    draft_amounts: Vec<rl_core::api::SendAmount>,
     confirm: Vec<(DraftId, bool)>,
     unlocked: Vec<DraftId>,
     with_code: Vec<(DraftId, bool)>,
@@ -94,8 +96,11 @@ impl FakeDoor {
 }
 
 impl ReviewDoor for FakeDoor {
-    fn draft_send(&self, _req: SendRequest, on_done: DraftDone) {
-        self.calls().drafts += 1;
+    fn draft_send(&self, req: SendRequest, on_done: DraftDone) {
+        let mut calls = self.calls();
+        calls.drafts += 1;
+        calls.draft_amounts.push(req.amount);
+        drop(calls);
         *self.draft_done.lock().unwrap() = Some(on_done);
     }
     fn draft_asset_send(
@@ -698,6 +703,207 @@ fn a_lock_while_the_send_broadcasts_keeps_next_off_until_it_lands() {
         !s.send.lock().unwrap().draft_in_flight(),
         "the form is free"
     );
+}
+
+// ── P6-X47 (P6-X31-d2 tests): a Next draft out when the wallet locks ──
+
+/// Next A is out (filled form, a real click) when the top strip's lock is
+/// pressed. A lands behind the lock screen with `late`, the way the event
+/// loop would deliver it: the door's callback (the production closure),
+/// then its event-loop body (`land_plain_draft` with the send count A's
+/// Next read). The lock moved the count on (`show_lock` → `on_lock`), so A
+/// is stale. After the unlock, back on the Send form: no sheet, nothing on
+/// it, no toast and no "Open Input Consolidation" for A (P6-X31-d2 C2), Next
+/// is on, and a new Next drafts.
+fn a_next_draft_out_at_a_lock(late: &Result<Draft, CoreError>) {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "1");
+    click(&s.app, "Next");
+    let asked = {
+        let sg = s.send.lock().unwrap();
+        assert!(sg.draft_in_flight(), "draft A is out");
+        sg.send_epoch()
+    };
+    assert_eq!(s.door.calls().drafts, 1, "one draft asked for");
+
+    s.vm.lock().unwrap().lock_pressed();
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+
+    let done = s
+        .door
+        .draft_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("A's callback");
+    done(late.clone());
+    let tx = s.tx();
+    assert!(
+        !send::land_plain_draft(&s.app, &s.send, &s.review, Some(&tx), asked, late.clone()),
+        "A is stale after the lock: dropped"
+    );
+    s.pump();
+    assert_eq!(s.route(), 0, "still the lock screen");
+
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the Send form, no sheet");
+    assert!(
+        !s.review.lock().unwrap().has_draft(),
+        "nothing on the sheet"
+    );
+    assert!(
+        !s.app.get_toast_visible(),
+        "no message for A: {:?}",
+        s.app.get_toast_message()
+    );
+    assert!(
+        !s.send.lock().unwrap().offer_consolidation(),
+        "no consolidation offer for A"
+    );
+    assert!(next_enabled(&s), "Next is on");
+    click(&s.app, "Next");
+    assert_eq!(s.door.calls().drafts, 2, "a new Next drafts");
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the new draft is out"
+    );
+}
+
+/// A's draft is ready behind the lock screen: it never opens the sheet.
+#[test]
+fn a_next_draft_that_lands_behind_the_lock_screen_opens_nothing() {
+    a_next_draft_out_at_a_lock(&Ok(draft()));
+}
+
+/// A comes back `WalletLocked` (Core dropped it at the lock): no "wallet
+/// is locked" toast after the unlock. Red before P6-X47: the closure posted
+/// the toast on the command thread, before the count check.
+#[test]
+fn a_next_draft_refused_behind_the_lock_screen_shows_no_message() {
+    a_next_draft_out_at_a_lock(&Err(CoreError::WalletLocked));
+}
+
+/// A comes back too large: no toast and no consolidation offer for a
+/// request the lock ended. Red before P6-X47 (as above, and
+/// `SendTooManyCoins` was posted too).
+#[test]
+fn a_too_large_next_draft_behind_the_lock_screen_offers_nothing() {
+    a_next_draft_out_at_a_lock(&Err(CoreError::TxTooLarge { coins: 3_000 }));
+}
+
+// ── P6-X47 (P6-X39-d1 C2, money): the Fiat switch turned off by hand ──
+
+/// "250" typed in Fiat mode at $100 per RTM, then the Fiat switch clicked
+/// off: the box (now "Amount (RTM)") holds 2.5, the RTM amount $250 stood
+/// for, never "250", and the request Next builds is 2.5 RTM. Red before
+/// P6-X47: "250" stayed in the box under "Amount (RTM)", read as 250 RTM.
+#[test]
+fn fiat_off_by_hand_puts_the_rtm_figure_in_the_box() {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    let _ = s.tx().send(VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply {
+            known: true,
+            lookups_on: true,
+            price: Some(rl_core::api::FiatPrice {
+                price: 100.0,
+                currency: "usd".into(),
+            }),
+        },
+    });
+    s.pump();
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    flush();
+    let form = s.app.global::<rl_gui::SendForm>();
+    assert!(form.get_fiat_available(), "a price: Fiat is on offer");
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    click(&s.app, "Fiat");
+    assert!(form.get_fiat_mode(), "Fiat mode");
+    type_in(&s.app, "Amount (fiat)", "250");
+    assert_eq!(s.send.lock().unwrap().amount(), "250", "$250 typed");
+
+    click(&s.app, "Fiat");
+    assert!(!form.get_fiat_mode(), "the switch is off: RTM");
+    let in_box = find(&s.app, "Amount (RTM)")
+        .accessible_value()
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    assert_ne!(in_box, "250", "the fiat number is never an RTM amount");
+    assert_eq!(in_box, "2.5", "the box holds the RTM amount $250 stood for");
+    assert_eq!(form.get_amount_value().as_str(), "2.5");
+    assert!(next_enabled(&s), "2.5 of 10 RTM: Next is on");
+    click(&s.app, "Next");
+    assert_eq!(
+        s.door.calls().draft_amounts,
+        [rl_core::api::SendAmount::Sats(250_000_000)],
+        "Next asks Core for 2.5 RTM"
+    );
+}
+
+/// P6-X47 review C1 (money): "250" typed as RTM at $100 per RTM, then the
+/// Fiat switch clicked on and off. The RTM number is never read as $250 and
+/// never comes back as "2.5": Fiat on empties the box, so Fiat off leaves it
+/// empty and Next stays off. Red before: the box read "2.5" with Next on.
+#[test]
+fn an_rtm_amount_is_never_rewritten_by_fiat_on_and_off() {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    let _ = s.tx().send(VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply {
+            known: true,
+            lookups_on: true,
+            price: Some(rl_core::api::FiatPrice {
+                price: 100.0,
+                currency: "usd".into(),
+            }),
+        },
+    });
+    s.pump();
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    flush();
+    let form = s.app.global::<rl_gui::SendForm>();
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "250");
+    assert_eq!(s.send.lock().unwrap().amount(), "250", "250 RTM typed");
+
+    click(&s.app, "Fiat");
+    assert!(form.get_fiat_mode(), "Fiat mode");
+    assert_eq!(
+        form.get_amount_value().as_str(),
+        "",
+        "the RTM number is not read as fiat"
+    );
+    click(&s.app, "Fiat");
+    assert!(!form.get_fiat_mode(), "the switch is off: RTM");
+    let in_box = find(&s.app, "Amount (RTM)")
+        .accessible_value()
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    assert_eq!(
+        in_box, "",
+        "never 2.5: nothing came back as a different number"
+    );
+    assert_eq!(form.get_amount_value().as_str(), "");
+    assert!(!next_enabled(&s), "no amount: Next is off");
 }
 
 /// The same hole without a lock (found by P6-X21): the top strip's Home
