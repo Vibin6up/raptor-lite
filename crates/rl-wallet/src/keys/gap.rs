@@ -11,6 +11,17 @@
 /// looking `50` unused addresses past the last known-used one).
 pub const DEFAULT_GAP: u32 = 50;
 
+/// P6-X62 (X17-R item 8): the wallet derives indices `0..MAX_DERIVATION_INDEX`
+/// on each chain and never one further (2^20 = 1,048,576 addresses a chain).
+///
+/// A real wallet stays far below it: "New address" stops at 20 unused
+/// addresses in a row, and each further index needs a payment or a send. A
+/// stored counter or address row at or past it can only come from a changed
+/// wallet file, and the callers refuse it as one (`WalletFileChanged` in
+/// rl-core). Without the cap such a value made the watch set and the send key
+/// map derive every address up to it: a hang, then out of memory, at open.
+pub const MAX_DERIVATION_INDEX: u32 = 1 << 20;
+
 /// Per-account gap state: which indices on each chain are known-used, and
 /// the resulting scan window.
 #[derive(Debug, Clone)]
@@ -84,13 +95,18 @@ impl GapPolicy {
     /// Next address index to scan up to (exclusive) on a chain:
     /// `max(gap, max_used + gap)`. With the default gap and a used index of
     /// 60 this is 110 (spec 13 / card truth).
+    ///
+    /// P6-X62: never past [`MAX_DERIVATION_INDEX`], the end of what the
+    /// wallet derives (real wallets sit far below it, so their window is
+    /// unchanged).
     #[inline]
     pub fn next_address_index(&self, internal: bool) -> u32 {
         let m = self.max_used(internal);
-        match m {
+        let end = match m {
             Some(m) => m.saturating_add(self.gap),
             None => self.gap,
-        }
+        };
+        end.min(MAX_DERIVATION_INDEX)
     }
 
     /// The scan window on a chain: `0..next_address_index`.
@@ -161,6 +177,22 @@ mod tests {
         p.mark_used(false, 42);
         assert_eq!(p.max_used(false), Some(42));
         assert_eq!(p.next_address_index(false), 92);
+    }
+
+    #[test]
+    fn window_never_passes_the_derivation_cap() {
+        // P6-X62: a used index near or past the cap (only a changed wallet
+        // file can seed one) ends the window at the cap, not at
+        // `index + gap` (or u32::MAX, which the watch set then derived up to).
+        let mut p = GapPolicy::new();
+        p.mark_used(false, MAX_DERIVATION_INDEX - 10);
+        assert_eq!(p.window(false), 0..MAX_DERIVATION_INDEX);
+        p.mark_used(true, u32::MAX - 1);
+        assert_eq!(p.next_address_index(true), MAX_DERIVATION_INDEX);
+        // Below the cap nothing changes: index + gap, as before.
+        let mut q = GapPolicy::new();
+        q.mark_used(false, MAX_DERIVATION_INDEX - DEFAULT_GAP - 1);
+        assert_eq!(q.next_address_index(false), MAX_DERIVATION_INDEX - 1);
     }
 
     #[test]

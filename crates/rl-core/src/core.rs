@@ -298,8 +298,14 @@ pub(crate) fn map_store(e: StoreError) -> CoreError {
 }
 
 /// `rl-wallet` keys → `CoreError` (B2's errors carry no key material).
+///
+/// P6-X62: an index past the derivation cap only ever comes from a changed
+/// wallet file (a stored counter or row), so it reads as one.
 pub(crate) fn map_key(e: rl_wallet::keys::KeyError) -> CoreError {
-    CoreError::Other(e.to_string())
+    match e {
+        rl_wallet::keys::KeyError::IndexLimit => CoreError::WalletFileChanged,
+        other => CoreError::Other(other.to_string()),
+    }
 }
 
 /// `rl-wallet` import → `CoreError` (B3's errors carry line numbers, no
