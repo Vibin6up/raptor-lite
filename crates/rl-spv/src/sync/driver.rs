@@ -59,7 +59,8 @@
 //! headers at or below the newest checkpoint count as verified. Audits the
 //! drain left unfinished pin the mark below their lowest height; the next
 //! run requeues the stored headers above the mark (its step 3b) and the
-//! mark advances.
+//! mark advances. A header whose audit already settled, but is not yet
+//! collected, is not queued again (P6-X66).
 //!
 //! **Tip-height semantics** (operator note 2026-10-29; Michael's 11-08
 //! decision): `SyncContext.tip_height` is the best-known *network* height —
@@ -991,7 +992,9 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // unfinished: its persisted mark (meta `pow_audited_through`) sits
         // below the lowest of them. Re-audit every stored header above the
         // mark, up to the store tip from before this run's download, that
-        // the pool does not already hold (P3-H3-F1) — at or below the store
+        // the pool does not already hold (P3-H3-F1) or hold a settled
+        // verdict for (same bytes, not yet collected: P6-X66) — at or below
+        // the store
         // base nothing is stored, and at or below the newest checkpoint the
         // coverage is the checkpoint table's job (never unverified).
         // P4F-19 widened this from `local.min(window_hi)`: a run under a
@@ -1032,8 +1035,27 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             // (50 ms per queued header). Skip what the pool still holds;
             // count only the new items toward the deadline.
             let live: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
+            // P6-X66 (P6-G report D3): skip what has already SETTLED but is
+            // not collected yet, too. A long startup leaves its backlog
+            // hashing past the drain cap; on a shared pool (LiveNet's steady
+            // rounds) the next pass finds much of it settled and waiting for
+            // the drain, and requeuing it audited ~50k mainnet headers twice
+            // (a 1-2 min CPU burst). A header is skipped only when a settled
+            // verdict exists for its exact stored bytes (height, 80-byte
+            // preimage, bits): the same input gives the same verdict. The
+            // lookup is read-only, so the drain below still collects that
+            // verdict: a pass feeds step 7's mark, a failure bans and rolls
+            // back, exactly as before (and a run that errors first leaves it
+            // in the pool for the next pass). Taken after the live snapshot
+            // on purpose: a batch leaves `live` and joins the settled list
+            // under one pool lock, so a batch that settles in between is in
+            // this lookup. The guarantee is unchanged: every stored header
+            // above the mark gets one settled audit before the mark passes
+            // it.
+            let settled = self.policy.settled_items(lo + 1, upper);
             let mut requeue: Vec<AuditItem> = Vec::new();
             let mut skipped_live = 0usize;
+            let mut skipped_settled = 0usize;
             for h in (lo + 1)..=upper {
                 if live.contains(&h) {
                     skipped_live += 1;
@@ -1046,6 +1068,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                     height: h,
                     reason: e.to_string(),
                 })?;
+                if settled.contains(&(h, bytes, hdr.bits)) {
+                    skipped_settled += 1;
+                    continue; // settled, waiting for the drain's collect (P6-X66)
+                }
                 requeue.push(AuditItem {
                     height: h,
                     header: bytes,
@@ -1065,8 +1091,8 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 eprintln!(
                     "sync: requeuing {n} stored header(s) above the audited mark \
                      ({old_mark}) up to the pre-download tip (≤ {upper}) for background PoW \
-                     ({} still live in the pool, skipped)",
-                    skipped_live
+                     ({skipped_live} still live in the pool, {skipped_settled} already \
+                     settled; skipped)"
                 );
             }
         }
