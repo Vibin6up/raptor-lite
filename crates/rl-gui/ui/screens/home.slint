@@ -515,6 +515,13 @@ export component HomeScreen inherits Rectangle {
                             // backoff error / the incomplete fact); "" = one line.
                             detail: Home.sync-detail;
                             syncing: Home.syncing;
+                            // P6-X59 (rc.1 polish item 1): at most the room the
+                            // row leaves beside the title (the column's padding,
+                            // the title, the two gaps), so at 480x360 the pill
+                            // elides its words instead of running off the window
+                            // edge and pushing the peers pill out with it.
+                            max-pill-width: page-col.width - 2 * Theme.s4
+                                - title-t.preferred-width - 2 * Theme.s3;
                         }
 
                         if Home.peers-visible : peers-pill := KitStatusPill {

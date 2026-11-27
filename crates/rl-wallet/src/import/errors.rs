@@ -103,6 +103,12 @@ impl From<crate::keys::errors::KeyError> for ImportError {
                     detail: format!("version prefix for '{chain}' is {got}, wallet wants {want}"),
                 }
             }
+            // P6-X62: no importer derives that far; folded like the other
+            // extended-key failures, with the key layer's own text.
+            e @ crate::keys::errors::KeyError::IndexLimit => ImportError::XKey {
+                line: 0,
+                detail: e.to_string(),
+            },
         }
     }
 }

@@ -8,8 +8,9 @@
 // One primary action per screen (PLAN §7.1): Create is the single primary
 // button; Restore and Import are secondary.
 import { Theme } from "../theme.slint";
-import { KitButton } from "../components/kit.slint";
+import { KitButton, KitScrollbar } from "../components/kit.slint";
 import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
+import { AutoLock } from "../components/auto-lock.slint";
 
 /// The welcome screen's view state (the VM wires the callbacks to router
 /// pushes — there is nothing else to show: the choice IS the screen).
@@ -26,89 +27,117 @@ export global OnboardingWelcome {
 export component OnboardingWelcomeScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // P6-X59 (rc.1 polish item 3): the content scrolls. At the 480x360 minimum the
+    // mark, the title, the sentence and the four choices are taller than the window
+    // (rc.1 cut "Restore from a backup file" off at the bottom, no scrollbar), so they
+    // sit in a Flickable with the kit scrollbar beside it (cookbook pattern 30). The
+    // column is at least the viewport's height, so where it fits (1024x700) it stays
+    // centred as before and the bar hides.
+    welcome-flick := Flickable {
+        // A wheel or drag scroll by the user is input (P6-V34).
+        flicked => { AutoLock.activity(); }
         width: parent.width;
         height: parent.height;
-        alignment: center;
-        cross-axis-alignment: stretch;
-        padding: Theme.s5;
-        spacing: Theme.s4;
+        // No horizontal scroll: the viewport width is the content width.
+        content-width: self.width;
+        content-height: welcome-col.height;
 
-        // P6-BRAND (Michael 11-22): the mark, centred above the title.
-        HorizontalLayout {
+        welcome-col := VerticalLayout {
+            // By name: inside a Flickable `parent` is its viewport (1.18.1).
+            width: welcome-flick.width;
+            height: max(self.preferred-height, welcome-flick.height);
+            y: 0;
             alignment: center;
+            cross-axis-alignment: stretch;
+            padding: Theme.s5;
+            spacing: Theme.s4;
 
-            mark := KitMark {
-                width: Theme.s8 + Theme.s4;
-                height: Theme.s8 + Theme.s4;
-            }
-        }
+            // P6-BRAND (Michael 11-22): the mark, centred above the title.
+            HorizontalLayout {
+                alignment: center;
 
-        title-t := Text {
-            text: "Welcome to Raptor Lite";
-            color: Theme.text;
-            font-size: Theme.t-page;
-            font-weight: 600;
-            horizontal-alignment: center;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Welcome to Raptor Lite";
-        }
-
-        sub-t := Text {
-            text: "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.";
-            color: Theme.muted;
-            font-size: Theme.t-body;
-            font-weight: 400;
-            wrap: TextWrap.word-wrap;
-            horizontal-alignment: center;
-            accessible-role: AccessibleRole.content-info;
-            accessible-label: sub-t.text;
-        }
-
-        choices := VerticalLayout {
-            // Explicit width = the content area (the layout's s5 padding does
-            // not apply to explicitly-sized children in 1.18.1 — the
-            // onboarding-create step insets do the same thing by hand):
-            // stretch distribution is unreliable there too (P5-B1-2).
-            width: parent.width - Theme.s5 * 2;
-            spacing: Theme.s3;
-            height: self.preferred-height;
-            // Centre the content-sized KitButtons (button.slint: an explicit
-            // width defeats stretch) — the same look as the create /
-            // restore flows (their button columns centre too).
-            cross-axis-alignment: center;
-
-            create-btn := KitButton {
-                text: "Create a new wallet";
-                clicked => {
-                    OnboardingWelcome.create-selected();
+                mark := KitMark {
+                    width: Theme.s8 + Theme.s4;
+                    height: Theme.s8 + Theme.s4;
                 }
             }
 
-            restore-btn := KitButton {
-                text: "Restore from words";
-                secondary: true;
-                clicked => {
-                    OnboardingWelcome.restore-selected();
-                }
+            title-t := Text {
+                text: "Welcome to Raptor Lite";
+                color: Theme.text;
+                font-size: Theme.t-page;
+                font-weight: 600;
+                horizontal-alignment: center;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Welcome to Raptor Lite";
             }
 
-            import-btn := KitButton {
-                text: "Import a private key";
-                secondary: true;
-                clicked => {
-                    OnboardingWelcome.import-selected();
-                }
+            sub-t := Text {
+                text: "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                font-weight: 400;
+                wrap: TextWrap.word-wrap;
+                horizontal-alignment: center;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: sub-t.text;
             }
 
-            // P6-V26b (065 A): the encrypted backup file Tools makes.
-            restore-backup-btn := KitButton {
-                text: "Restore from a backup file";
-                secondary: true;
-                clicked => {
-                    OnboardingWelcome.restore-backup-selected();
+            choices := VerticalLayout {
+                // Explicit width = the content area (the layout's s5 padding does
+                // not apply to explicitly-sized children in 1.18.1 — the
+                // onboarding-create step insets do the same thing by hand):
+                // stretch distribution is unreliable there too (P5-B1-2).
+                width: parent.width - Theme.s5 * 2;
+                spacing: Theme.s3;
+                height: self.preferred-height;
+                // Centre the content-sized KitButtons (button.slint: an explicit
+                // width defeats stretch) — the same look as the create /
+                // restore flows (their button columns centre too).
+                cross-axis-alignment: center;
+
+                create-btn := KitButton {
+                    text: "Create a new wallet";
+                    clicked => {
+                        OnboardingWelcome.create-selected();
+                    }
+                }
+
+                restore-btn := KitButton {
+                    text: "Restore from words";
+                    secondary: true;
+                    clicked => {
+                        OnboardingWelcome.restore-selected();
+                    }
+                }
+
+                import-btn := KitButton {
+                    text: "Import a private key";
+                    secondary: true;
+                    clicked => {
+                        OnboardingWelcome.import-selected();
+                    }
+                }
+
+                // P6-V26b (065 A): the encrypted backup file Tools makes.
+                restore-backup-btn := KitButton {
+                    text: "Restore from a backup file";
+                    secondary: true;
+                    clicked => {
+                        OnboardingWelcome.restore-backup-selected();
+                    }
                 }
             }
         }
+    }
+
+    // P6-X59: the kit scrollbar at the screen's right edge, level with the viewport,
+    // shown only while the column is taller than it.
+    welcome-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: welcome-flick.y;
+        viewport-height: welcome-flick.height;
+        content-height: welcome-flick.content-height;
+        viewport-y <=> welcome-flick.content-y;
     }
 }
