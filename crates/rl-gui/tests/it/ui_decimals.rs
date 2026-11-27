@@ -164,12 +164,29 @@ fn rail(app: &rl_gui::App, label: &str, want: Screen) {
     assert_eq!(app.get_route_mirror(), want.discriminant());
 }
 
-/// Open a screen the way its button does (Receive has no rail row: Home's
-/// Receive button opens it, and the rail is hidden on Receive).
+/// Open a screen the way a user does (click-rule 2): its rail row, or for
+/// Receive (no rail row) Home's Receive button. The rail is hidden on
+/// Receive, so leaving it goes back first (Escape pops the stack, as in
+/// ui_home).
 fn go(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, to: Screen) {
-    vm.lock().expect("vm lock").navigate(to);
-    pump();
-    assert_eq!(app.get_route_mirror(), to.discriminant());
+    if app.get_route_mirror() == Screen::Receive.discriminant() {
+        vm.lock().expect("vm lock").escape();
+        pump();
+    }
+    match to {
+        Screen::Receive => {
+            rail(app, "Home", Screen::Home);
+            ElementHandle::find_by_accessible_label(app, "Receive")
+                .next()
+                .expect("Home's Receive button")
+                .mock_single_click(PointerEventButton::Left);
+            pump();
+            assert_eq!(app.get_route_mirror(), to.discriminant());
+        }
+        Screen::Futures => rail(app, "Futures", to),
+        Screen::Settings => rail(app, "Settings", to),
+        _ => panic!("go: no click path for this screen"),
+    }
 }
 
 /// A decimals chip's name ("4 decimal places"; P6-X37 review C2: "1
@@ -516,13 +533,14 @@ fn receive_totals(app: &rl_gui::App) -> Vec<String> {
 fn the_chip_changes_the_futures_list_and_the_receive_totals() {
     let _reset = ResetDisplay;
     let dir = temp_dir("futures-receive");
-    let (app, vm) = app_on(Screen::Receive, GuiConfig::defaults(dir.clone()));
+    let (app, vm) = app_on(Screen::Home, GuiConfig::defaults(dir.clone()));
     {
         let mut v = vm.lock().expect("vm lock");
         v.apply_futures(vec![future(LOCKED)], 120);
         v.apply_receive_list(Ok(vec![received(BIG)]), 100, false);
     }
     pump();
+    go(&app, &vm, Screen::Receive);
     assert_eq!(receive_totals(&app), ["Received 1,234.56 RTM"]);
     go(&app, &vm, Screen::Futures);
     assert_eq!(futures_amounts(&app), ["456,400.00 RTM"]);
