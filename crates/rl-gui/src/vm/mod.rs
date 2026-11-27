@@ -281,10 +281,20 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// through …" and "Sent to one peer only …". The user must not miss them
 /// (a re-send could pay twice), so their toast stays until dismissed, like
 /// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
-/// after 4 s. The texts stay Core's.
+/// after 4 s. The texts stay Core's. P6-X61 (X53-d1 N2): the caution
+/// sentence must END the message, in Core's two forms — the refusal that
+/// kept its record ("… {MAY_STILL_GO_THROUGH}.") and the Unconfirmed
+/// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
+/// only quotes it (a peer's reason, say) is not one.
 fn is_send_caveat(message: &str) -> bool {
-    message == rl_core::broadcast::ONE_PEER_WARNING
-        || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
+    use rl_core::broadcast::{COINS_RESERVED, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING};
+    let caution_ends = |m: &str| m.ends_with(MAY_STILL_GO_THROUGH);
+    message == ONE_PEER_WARNING
+        || message.strip_suffix('.').is_some_and(caution_ends)
+        || message
+            .strip_suffix(COINS_RESERVED)
+            .and_then(|m| m.strip_suffix(". "))
+            .is_some_and(caution_ends)
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -8025,5 +8035,31 @@ mod tests {
         });
         assert_eq!(plain_unconfirmed.len(), 1);
         assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
+    }
+
+    /// P6-X61 (X53-d1 N2): a message is a send caveat only when it ENDS
+    /// with the caution sentence, in Core's two forms (the refusal that
+    /// kept its record, the Unconfirmed warning), or is the one-peer line;
+    /// a text that only quotes the sentence is not. Red with `contains`:
+    /// the quoting texts were sticky caveats.
+    #[test]
+    fn a_send_caveat_ends_with_the_caution() {
+        use rl_core::broadcast::{
+            COINS_RESERVED, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING, REFUSED_BY_TWO_PEERS,
+        };
+        let kept = format!("{REFUSED_BY_TWO_PEERS} (tx: bad-txns). {MAY_STILL_GO_THROUGH}.");
+        let unconfirmed =
+            format!("Sent. A peer rejected it (x). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}");
+        for caveat in [kept.as_str(), unconfirmed.as_str(), ONE_PEER_WARNING] {
+            assert!(is_send_caveat(caveat), "{caveat:?}");
+        }
+        for other in [
+            format!("A peer said ({MAY_STILL_GO_THROUGH}.) and more"),
+            format!("{MAY_STILL_GO_THROUGH}. Something else."),
+            format!("{MAY_STILL_GO_THROUGH} (quoted)"),
+            format!("{MAY_STILL_GO_THROUGH}. {COINS_RESERVED} later"),
+        ] {
+            assert!(!is_send_caveat(&other), "{other:?}");
+        }
     }
 }

@@ -93,6 +93,12 @@ struct Fake {
     two_rounds: AtomicBool,
     /// P6-X47b: the plans' `skipped_unconfirmed` (below 1,000 RTM).
     unconfirmed: AtomicU32,
+    /// P6-X61: the plans' `remaining_under_threshold` and
+    /// `left_for_next_run` (below 1,000 RTM).
+    under: AtomicU32,
+    left: AtomicU32,
+    /// P6-X61: while set, `plan` answers this error.
+    plan_err: Mutex<Option<CoreError>>,
     confirms: Mutex<Vec<(PlanId, String)>>,
     /// P6-V47: each confirm's proof kind ("Unlocked", "Code", "Password").
     kinds: Mutex<Vec<String>>,
@@ -132,6 +138,9 @@ impl Fake {
             next_id: AtomicU64::new(0),
             two_rounds: AtomicBool::new(false),
             unconfirmed: AtomicU32::new(0),
+            under: AtomicU32::new(0),
+            left: AtomicU32::new(0),
+            plan_err: Mutex::new(None),
             confirms: Mutex::new(Vec::new()),
             kinds: Mutex::new(Vec::new()),
             confirm_answers: Mutex::new(VecDeque::new()),
@@ -243,8 +252,8 @@ impl Fake {
             },
             skipped_uneconomic: if big { 12 } else { 4 },
             skipped_unconfirmed: self.unconfirmed.load(Ordering::SeqCst),
-            left_for_next_run: 0,
-            remaining_under_threshold: 0,
+            left_for_next_run: self.left.load(Ordering::SeqCst),
+            remaining_under_threshold: self.under.load(Ordering::SeqCst),
             empty: None,
         }
     }
@@ -262,6 +271,10 @@ impl ToolsDoor for Fake {
             .lock()
             .unwrap()
             .push((threshold_sats, destination.clone(), fee_rate));
+        if let Some(e) = self.plan_err.lock().unwrap().clone() {
+            done(Err(e));
+            return;
+        }
         done(Ok(self.make_plan(threshold_sats, destination, fee_rate)));
     }
 
@@ -340,7 +353,9 @@ fn status(
             not_accepted: n(&|s| s == S::NotAccepted),
             not_sent: n(&|s| s == S::NotSent),
             coins_combined: 0,
-            coins_unchanged: 0,
+            // P6-X61: each refused or unsent transaction's 600 inputs (the
+            // end texts name them only when some are known unchanged).
+            coins_unchanged: 600 * n(&|s| matches!(s, S::NotAccepted | S::NotSent)),
             next_block_eta_unix: eta,
             end,
             fee_too_low: false,
@@ -1724,6 +1739,190 @@ fn a_lock_during_the_confirm_keeps_the_unconfirmed_count() {
         "the notice still comes (title {:?})",
         title(&app)
     );
+}
+
+/// P6-X61 C1: after a one-round run, a lone unconfirmed input worth moving
+/// is nothing to combine, so no notice; with this run's output still under
+/// the threshold it makes two inputs for a next run, and the notice comes.
+/// Red: the notice keyed on any unconfirmed count above zero.
+#[test]
+fn a_lone_unconfirmed_input_is_no_reason_to_run_again() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.unconfirmed.store(1, Ordering::SeqCst);
+    open_tools(&app);
+    assert!(
+        says(
+            &app,
+            &format!("{SUMMARY_200} 1 input is not confirmed yet.")
+        ),
+        "the plan counts it: {:?}",
+        app.global::<Tools>().get_summary()
+    );
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert!(says(&app, "Done"), "the run ended");
+    assert!(
+        !says(&app, RUN_AGAIN),
+        "a lone unconfirmed input: no notice"
+    );
+    press(&app, "Done");
+    tick(3);
+
+    // The same input and one output of this run under the threshold.
+    fake.under.store(1, Ordering::SeqCst);
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert!(says(&app, "Done"), "the second run ended");
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "two inputs for a next run: the notice (title {:?})",
+        title(&app)
+    );
+}
+
+/// P6-X61 C2: a one-round plan capped at 100 transactions leaves inputs for
+/// the next run; its end says so in the summary's words, with no "run
+/// again" notice (those inputs are confirmed already). Red: the end said
+/// nothing of them.
+#[test]
+fn inputs_left_past_the_cap_are_named_at_the_end() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.left.store(2_500, Ordering::SeqCst);
+    open_tools(&app);
+    assert!(
+        says(
+            &app,
+            &format!("{SUMMARY_200} 2,500 inputs are left for the next run.")
+        ),
+        "the plan counts them: {:?}",
+        app.global::<Tools>().get_summary()
+    );
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert_eq!(
+        title(&app),
+        "5 transactions sent. They appear in Activity as transfers to yourself. 2,500 inputs are left for the next run."
+    );
+    assert!(!says(&app, RUN_AGAIN), "no wait is needed: no notice");
+    press(&app, "Done");
+    tick(3);
+
+    // A partly refused run: the end's own words, then the same sentence.
+    fake.set_status(status(
+        1,
+        &[
+            (1, S::Sent),
+            (1, S::Sent),
+            (1, S::Sent),
+            (1, S::Sent),
+            (1, S::NotAccepted),
+        ],
+        Some(ConsolidationEnd::Partial),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert_eq!(
+        title(&app),
+        "4 of 5 combined; 1 transaction was not accepted: its 600 inputs are unchanged. 2,500 inputs are left for the next run."
+    );
+}
+
+/// P6-X61 (X53-d1 N1): a run whose one transaction was refused on a retry
+/// (Core: not sent, no input known unchanged, the caution as the reason)
+/// ends with no "unchanged" claim, and the reason line ends with the whole
+/// caution sentence (the peer's part is capped instead). Red: "… The rest
+/// were not sent; their inputs are unchanged", and the caution cut off.
+#[test]
+fn a_refused_retry_ends_without_an_unchanged_claim() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    open_tools(&app);
+    let mut st = status(1, &[(1, S::NotSent)], Some(ConsolidationEnd::Failed), None);
+    st.progress.coins_unchanged = 0;
+    let caution = format!(
+        "{} (tx: txn-already-known). {}.",
+        rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+        rl_core::broadcast::MAY_STILL_GO_THROUGH
+    );
+    st.last_reason = Some(caution);
+    fake.set_status(st);
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert_eq!(
+        title(&app),
+        "The run stopped: 0 of 1 transactions went out. The rest were not sent"
+    );
+    let reason = app.global::<Tools>().get_progress_reason().to_string();
+    assert!(
+        reason.starts_with(rl_core::broadcast::REFUSED_BY_TWO_PEERS)
+            && reason.ends_with(&format!(" {}.", rl_core::broadcast::MAY_STILL_GO_THROUGH)),
+        "the caution is the reason line, whole: {reason:?}"
+    );
+    assert!(says(&app, &reason), "the line is on screen");
+}
+
+/// P6-X61 (Michael 11-27): while Core refuses to plan because the wallet
+/// is still syncing, the card says to wait, "Input Consolidation" stays
+/// disabled and no summary shows; the page asks again every 5 s, and once
+/// Core plans the notice goes and the button is enabled. Red: the generic
+/// "Couldn't plan" text, and no new plan until an input changed.
+#[test]
+fn the_card_waits_while_the_wallet_is_still_syncing() {
+    let (app, _vm, fake) = setup();
+    *fake.plan_err.lock().unwrap() = Some(CoreError::StillSyncing);
+    open_tools(&app);
+    assert!(
+        says(
+            &app,
+            "The wallet is still syncing. Consolidation can start once it is synced"
+        ),
+        "the wait notice: {:?}",
+        app.global::<Tools>().get_notice()
+    );
+    assert!(!enabled(&app, "Input Consolidation"), "nothing to start");
+    assert_eq!(app.global::<Tools>().get_summary(), "");
+    let asked = fake.plans().len();
+    tick(26);
+    assert_eq!(fake.plans().len(), asked + 1, "asked again after 5 s");
+    assert!(says(
+        &app,
+        "The wallet is still syncing. Consolidation can start once it is synced"
+    ));
+
+    *fake.plan_err.lock().unwrap() = None;
+    tick(26);
+    assert!(
+        says(&app, SUMMARY_200),
+        "synced: the plan: {:?}",
+        app.global::<Tools>().get_summary()
+    );
+    assert_eq!(app.global::<Tools>().get_notice(), "");
+    assert!(enabled(&app, "Input Consolidation"));
+    let planned = fake.plans().len();
+    tick(30);
+    assert_eq!(fake.plans().len(), planned, "no more asking once planned");
 }
 
 /// P6-X37 review missing case 2: at 0 decimal places (whole RTM wherever

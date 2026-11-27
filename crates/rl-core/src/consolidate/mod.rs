@@ -707,6 +707,93 @@ mod tests {
         core.shutdown().await;
     }
 
+    /// P6-X61 (Michael 11-27): no plan while the wallet's scan has not
+    /// settled (the onboarding gate: the latest sync below its target, or a
+    /// range below the store base not covered, in any phase), and nothing
+    /// is stored. A settled steady state plans; so does a scan at its
+    /// target with nothing uncovered (an appear scan's last batch says
+    /// `Scanning` and no steady state follows it), and `Idle` at 0/0 (no
+    /// sync in this process: the CLI's one-shot `consolidate`). Red without
+    /// the guard: every case plans.
+    #[tokio::test]
+    async fn no_plan_while_the_scan_has_not_settled() {
+        use crate::api::{Event, SyncPhase, SyncProgress};
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
+        let core = wallet_of_601_coins().await;
+        let sync = |phase, height, target_height, uncovered_below| {
+            crate::core::with_runtime(|rt| {
+                rt.events.emit(Event::Sync(SyncProgress {
+                    phase,
+                    height,
+                    target_height,
+                    peers: 1,
+                    eta_secs: None,
+                    last_error: None,
+                    next_retry_secs: None,
+                    uncovered_below,
+                }));
+                Ok(())
+            })
+            .unwrap();
+        };
+        for (phase, height, target, uncovered, what) in [
+            (SyncPhase::Headers, 40, 100, None, "headers below the tip"),
+            (SyncPhase::Scanning, 50, 100, None, "the scan"),
+            (
+                SyncPhase::Scanning,
+                100,
+                100,
+                Some(10),
+                "the scan at its target with an uncovered range",
+            ),
+            (
+                SyncPhase::SteadyState,
+                99,
+                100,
+                None,
+                "a steady state below its target",
+            ),
+            (
+                SyncPhase::SteadyState,
+                100,
+                100,
+                Some(10),
+                "an uncovered range",
+            ),
+        ] {
+            sync(phase, height, target, uncovered);
+            let e = core
+                .plan_consolidation(THRESHOLD, None, Some(1))
+                .await
+                .expect_err(what);
+            assert_eq!(e, CoreError::StillSyncing, "{what}");
+            crate::core::with_runtime(|rt| {
+                assert!(rt.consolidation.plan.is_none(), "{what}: nothing stored");
+                Ok(())
+            })
+            .unwrap();
+        }
+        sync(SyncPhase::SteadyState, 100, 100, None);
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("settled: {e}"));
+        assert_eq!(plan.coins, n32(COINS));
+        sync(SyncPhase::Scanning, 100, 100, None);
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("a scan at its target: {e}"));
+        assert_eq!(plan.coins, n32(COINS));
+        sync(SyncPhase::Idle, 0, 0, None);
+        let plan = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("idle: {e}"));
+        assert_eq!(plan.coins, n32(COINS));
+        core.shutdown().await;
+    }
+
     /// No run, no signing hold, no coin held, no pending plan.
     fn nothing_held(what: &str) {
         crate::core::with_runtime(|rt| {

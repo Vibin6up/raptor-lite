@@ -96,6 +96,10 @@ pub(super) struct RunTx {
     failures: u8,
     /// After a failed broadcast: not again before this time.
     retry_at: Option<i64>,
+    /// P6-X61 (X53-d1 N1): a broadcast of it may have reached the network —
+    /// a refusal that left its record in place (the caution text), or a
+    /// refusal on a retry — so its coins are never reported unchanged.
+    doubt: bool,
 }
 
 impl RunTx {
@@ -120,6 +124,7 @@ impl RunTx {
             sent_at: None,
             failures: 0,
             retry_at: None,
+            doubt: false,
         }
     }
 }
@@ -330,11 +335,21 @@ impl RunState {
     /// (P6-X06, finding 101: the Priority offer at the run's end). Any
     /// other error is tried again twice, 5 s apart, then `NotSent` (at once
     /// after a Stop).
+    ///
+    /// P6-X61 (X53-d1 N1): a rejection on a retry (an earlier attempt
+    /// failed) ⇒ `NotSent`, never "not accepted, inputs unchanged": the
+    /// earlier attempt may have reached the network (the broadcaster kept
+    /// its record and said so: the caution text), and the retry found that
+    /// record and was refused. The reason is the caution text, and its
+    /// coins are not counted unchanged; nor are those of a transaction
+    /// whose refusal came with the caution text. A caution stays the run's
+    /// reason over a later plain one ([`Self::note_reason`]).
     pub(super) fn record(&mut self, i: usize, result: Result<Txid, CoreError>, now: i64) {
         if self.in_flight == Some(i) {
             self.in_flight = None;
         }
         let stopped = self.stopped;
+        let mut reason = None;
         if let Some(t) = self.txs.get_mut(i).filter(|t| t.state == S::Queued) {
             match result {
                 Ok(_) => {
@@ -343,16 +358,26 @@ impl RunState {
                     t.retry_at = None;
                     self.last_broadcast = Some(now);
                 }
-                Err(CoreError::BroadcastRejected(reason)) => {
+                Err(CoreError::BroadcastRejected(r)) if t.failures > 0 => {
+                    // P6-X61 (X53-d1 N1): the send may still go through,
+                    // so no fee offer either.
+                    t.state = S::NotSent;
+                    t.retry_at = None;
+                    t.doubt = true;
+                    reason = Some(if is_caution(&r) { r } else { caution(&r) });
+                }
+                Err(CoreError::BroadcastRejected(r)) => {
                     // P6-X06 (finding 101): the broadcaster reports every
                     // peer reject as `BroadcastRejected` (nothing builds
                     // `CoreError::FeeTooLow`), so the fee refusal is read
                     // from the reason, as the plain send does (V06).
                     t.state = S::NotAccepted;
-                    self.fee_too_low |= crate::broadcast::is_fee_too_low(&reason);
-                    self.last_reason = Some(reason);
+                    self.fee_too_low |= crate::broadcast::is_fee_too_low(&r);
+                    reason = Some(r);
                 }
                 Err(e) => {
+                    let text = e.to_string();
+                    t.doubt |= is_caution(&text);
                     t.failures = t.failures.saturating_add(1);
                     if stopped || t.failures > RETRIES {
                         t.state = S::NotSent;
@@ -360,13 +385,26 @@ impl RunState {
                     } else {
                         t.retry_at = Some(now.saturating_add(RETRY_SECS));
                     }
-                    self.last_reason = Some(e.to_string());
+                    reason = Some(text);
                 }
             }
+        }
+        if let Some(r) = reason {
+            self.note_reason(r);
         }
         if self.stopped && self.in_flight.is_none() && self.end.is_none() {
             self.finish();
         }
+    }
+
+    /// The run's last reason is now `reason`, except that a caution (the
+    /// send may still go through: check Activity) is not replaced by a
+    /// later plain reason, so the end never loses it (P6-X61).
+    fn note_reason(&mut self, reason: String) {
+        if self.last_reason.as_deref().is_some_and(is_caution) && !is_caution(&reason) {
+            return;
+        }
+        self.last_reason = Some(reason);
     }
 
     /// Stop: every `Queued` transaction becomes `NotSent`, except the one
@@ -438,6 +476,14 @@ impl RunState {
                 .filter(|t| f(t.state))
                 .fold(0u32, |a, t| a.saturating_add(t.coins))
         };
+        // P6-X61 (X53-d1 N1): a transaction that may have reached the
+        // network does not leave its coins unchanged as far as the run can
+        // tell (the caution text says to check Activity).
+        let unchanged = self
+            .txs
+            .iter()
+            .filter(|t| unsent(t.state) && !t.doubt)
+            .fold(0u32, |a, t| a.saturating_add(t.coins));
         let round = self
             .txs
             .iter()
@@ -453,7 +499,7 @@ impl RunState {
             not_accepted: self.count(|s| s == S::NotAccepted),
             not_sent: self.count(|s| s == S::NotSent),
             coins_combined: coins(&is_sent),
-            coins_unchanged: coins(&unsent),
+            coins_unchanged: unchanged,
             next_block_eta_unix: self.eta,
             end: self.end,
             fee_too_low: self.fee_too_low,
@@ -493,6 +539,27 @@ impl RunState {
 /// Sent, whatever came after (the coins it spends are combined).
 fn is_sent(s: S) -> bool {
     matches!(s, S::Sent | S::Confirmed | S::TimedOut)
+}
+
+/// A reason that ends with the caution sentence: the send may still go
+/// through (the broadcaster's text for a refusal that kept its record,
+/// P6-X53 T1).
+fn is_caution(reason: &str) -> bool {
+    reason
+        .strip_suffix('.')
+        .is_some_and(|r| r.ends_with(crate::broadcast::MAY_STILL_GO_THROUGH))
+}
+
+/// The caution text for a refusal on a retry, from the broadcaster's own
+/// two approved sentences (P6-X53 T1): "Two network peers refused the send
+/// ({reason}). This payment may still go through; check Activity before
+/// sending again."
+fn caution(reason: &str) -> String {
+    format!(
+        "{} ({reason}). {}.",
+        crate::broadcast::REFUSED_BY_TWO_PEERS,
+        crate::broadcast::MAY_STILL_GO_THROUGH
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,6 +1178,106 @@ mod tests {
         assert!(r.status().last_reason.unwrap().contains("connection reset"));
     }
 
+    /// The broadcaster's text for a refusal that kept the record (P6-X53
+    /// T1): the send may still go through.
+    fn kept(reason: &str) -> CoreError {
+        CoreError::Other(caution(reason))
+    }
+
+    /// P6-X61 (X53-d1 N1): the first attempt was refused but the record
+    /// stayed (the caution text: tried again); the retry finds the record
+    /// and two peers refuse it. Not sent — never "not accepted, inputs
+    /// unchanged" — the reason is the caution text around the retry's
+    /// refusal, and its two coins are not counted unchanged. Red before the fix: `NotAccepted`, 2 coins
+    /// unchanged, the retry's bare reason.
+    #[test]
+    fn a_refusal_on_a_retry_is_not_sent_with_the_caution() {
+        let mut r = build(2, &[]);
+        assert_eq!(r.step(T0, &none), Step::Broadcast(0));
+        r.record(0, Err(kept("txn-mempool-conflict")), T0);
+        assert_eq!(r.txs[0].state, S::Queued, "tried again");
+        assert_eq!(r.step(T0, &none), Step::Broadcast(1));
+        r.record(1, Ok(r.txs[1].txid), T0);
+        assert_eq!(r.step(T0 + 1, &none), Step::Wait, "the retry is not due");
+        assert_eq!(r.step(T0 + RETRY_SECS, &none), Step::Broadcast(0));
+        r.record(
+            0,
+            Err(CoreError::BroadcastRejected("tx: txn-already-known".into())),
+            T0 + RETRY_SECS,
+        );
+        assert_eq!(states(&r), [S::NotSent, S::Sent]);
+        assert_eq!(r.step(T0 + RETRY_SECS, &none), Step::Done);
+        let p = r.progress();
+        assert_eq!(p.end, Some(ConsolidationEnd::Partial));
+        assert_eq!((p.sent, p.not_accepted, p.not_sent), (1, 0, 1));
+        assert_eq!((p.coins_combined, p.coins_unchanged), (2, 0));
+        assert_eq!(
+            r.status().last_reason,
+            Some(caution("tx: txn-already-known")),
+            "the retry's refusal, in the caution text"
+        );
+        assert!(!p.fee_too_low);
+    }
+
+    /// P6-X61 (X53-d1 N1): a transport error, then a refusal on the retry
+    /// (even for the fee): the first attempt may have reached a peer, so
+    /// the retry's refusal is not sent with the caution text around its
+    /// reason, no fee offer, and no coin counted unchanged. Red before the
+    /// fix: `NotAccepted`, "inputs unchanged", the Priority offer.
+    #[test]
+    fn a_transport_error_then_a_refusal_is_not_sent_with_the_caution() {
+        let mut r = build(1, &[]);
+        assert_eq!(r.step(T0, &none), Step::Broadcast(0));
+        r.record(0, Err(CoreError::Io("connection reset".into())), T0);
+        assert_eq!(r.step(T0 + RETRY_SECS, &none), Step::Broadcast(0));
+        let fee = "tx: min relay fee not met";
+        r.record(
+            0,
+            Err(CoreError::BroadcastRejected(fee.into())),
+            T0 + RETRY_SECS,
+        );
+        assert_eq!(states(&r), [S::NotSent]);
+        assert_eq!(r.step(T0 + RETRY_SECS, &none), Step::Done);
+        let p = r.progress();
+        assert_eq!(p.end, Some(ConsolidationEnd::Failed));
+        assert_eq!((p.not_accepted, p.not_sent, p.coins_unchanged), (0, 1, 0));
+        assert!(!p.fee_too_low, "it may still go through: no fee offer");
+        let why = r.status().last_reason.unwrap();
+        assert_eq!(why, caution(fee));
+        assert!(is_caution(&why));
+    }
+
+    /// P6-X61: a refusal that kept the record, then transport errors until
+    /// the retries run out: not sent, the caution stays the reason (a
+    /// later plain error does not replace it), its coins are not counted
+    /// unchanged; another transaction's plain refusal keeps its own coins
+    /// counted. Red before the fix: the reason is "connection reset" and 4
+    /// coins are counted unchanged.
+    #[test]
+    fn a_caution_stays_the_reason_and_its_coins_are_not_unchanged() {
+        let mut r = build(2, &[]);
+        assert_eq!(r.step(T0, &none), Step::Broadcast(0));
+        r.record(0, Err(kept("bad-txns-inputs-missingorspent")), T0);
+        assert_eq!(r.step(T0, &none), Step::Broadcast(1));
+        r.record(1, Err(CoreError::BroadcastRejected("dust".into())), T0);
+        assert_eq!(r.txs[1].state, S::NotAccepted, "a first refusal");
+        for k in 1..=RETRIES {
+            let at = T0 + RETRY_SECS * i64::from(k);
+            assert_eq!(r.step(at, &none), Step::Broadcast(0));
+            r.record(0, Err(CoreError::Io("connection reset".into())), at);
+        }
+        assert_eq!(states(&r), [S::NotSent, S::NotAccepted]);
+        let p = r.progress();
+        assert_eq!(p.coins_unchanged, 2, "the plain refusal's two coins only");
+        assert_eq!(
+            r.status().last_reason,
+            Some(caution("bad-txns-inputs-missingorspent"))
+        );
+        assert!(!is_caution(
+            "This payment may still go through; check Activity before sending again (x)."
+        ));
+    }
+
     /// Rule 6: a one-round run ends after its last broadcast, without
     /// waiting for a block.
     #[test]
@@ -1182,8 +1349,9 @@ mod tests {
         }
     }
 
-    /// A world where every broadcast is accepted and every wait brings a
-    /// block with every transaction sent so far.
+    /// A world where every broadcast is accepted (unless `answers` holds a
+    /// scripted answer for it) and every wait brings a block with every
+    /// transaction sent so far.
     struct Script {
         slot: ConsolidationSlot,
         generation: u64,
@@ -1195,6 +1363,8 @@ mod tests {
         turns: u32,
         /// Runs once, after the first broadcast.
         after_send: Option<AfterSend>,
+        /// P6-X61: the broadcaster's next answers, in order (then `Ok`).
+        answers: std::collections::VecDeque<Result<(), CoreError>>,
     }
 
     type AfterSend = Box<dyn FnOnce(&mut Script)>;
@@ -1214,6 +1384,7 @@ mod tests {
                 emitted: Vec::new(),
                 turns: 0,
                 after_send: None,
+                answers: std::collections::VecDeque::new(),
             }
         }
     }
@@ -1237,6 +1408,9 @@ mod tests {
         }
 
         fn broadcast(&mut self, _b: &dyn Broadcaster, tx: &RawTx) -> Result<Txid, CoreError> {
+            if let Some(Err(e)) = self.answers.pop_front() {
+                return Err(e);
+            }
             self.sent.push(tx.txid());
             if let Some(f) = self.after_send.take() {
                 f(self);
@@ -1255,6 +1429,36 @@ mod tests {
         fn now(&mut self) -> i64 {
             self.now
         }
+    }
+
+    /// P6-X61 (X53-d1 N1), through the loop: the broadcaster refuses the
+    /// one transaction but keeps its record (the caution text), the loop
+    /// tries again 5 s later, and the retry is refused (the record is
+    /// known). The run ends `Failed` with it `NotSent`, no coin counted
+    /// unchanged, and the caution as the reason; the last event says the
+    /// same. Red before the fix: `NotAccepted` with 2 coins unchanged.
+    #[test]
+    fn the_loop_ends_a_refused_retry_not_sent_with_the_caution() {
+        let mut w = Script::new(build(1, &[]));
+        w.answers.push_back(Err(kept("txn-mempool-conflict")));
+        w.answers.push_back(Err(CoreError::BroadcastRejected(
+            "tx: txn-already-in-mempool".into(),
+        )));
+        drive(&mut w, RunId(1), 7);
+        let r = w.slot.run.as_ref().unwrap();
+        assert_eq!(states(r), [S::NotSent]);
+        assert_eq!(r.end, Some(ConsolidationEnd::Failed));
+        assert_eq!(w.now, T0 + RETRY_SECS, "one retry, 5 s later");
+        let last = w.emitted.last().unwrap();
+        assert_eq!(last.end, Some(ConsolidationEnd::Failed));
+        assert_eq!(
+            (last.not_accepted, last.not_sent, last.coins_unchanged),
+            (0, 1, 0)
+        );
+        assert_eq!(
+            r.status().last_reason,
+            Some(caution("tx: txn-already-in-mempool"))
+        );
     }
 
     /// The loop sends round 1, waits for the block, sends round 2, ends
