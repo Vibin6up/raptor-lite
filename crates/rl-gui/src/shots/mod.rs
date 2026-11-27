@@ -501,7 +501,7 @@ pub const SCREENS: &[Shot] = &[
     },
     Shot {
         // P6-W6b security state: the review sheet WITH A CHANGE — the form's fee
-        // preset switched off its default (Normal → Priority) before Next, so the
+        // preset switched off its default (Minimum → Priority) before Next, so the
         // sheet's miner-fee line shows the changed rate (not "Wallet default").
         name: "send-review-changed",
         phase: Phase::Unlocked,
@@ -1249,6 +1249,22 @@ impl ShotCtx {
     /// DOWN when true; the last three steps are 2 px), release, and pump until two
     /// consecutive frames are identical (so any momentum fling settles at its clamped
     /// edge). Returns the number of steps whose frame changed.
+    /// P6-X55: hides an on-screen toast before a coordinate press. Headless, a toast
+    /// never times out (no clock), and since P6-X54 the chip takes a click (it closes
+    /// the toast), so a chip over the press point would swallow it. The app's own
+    /// `toast-hide()` clears it (the frame then shows no stale toast either).
+    pub fn hide_toast_before_press(&self) -> Result<(), ShotError> {
+        let app = self.app()?;
+        if app.get_toast_visible() {
+            println!(
+                "ui-shots: toast {:?} hidden before a press",
+                app.get_toast_message().as_str()
+            );
+            app.invoke_toast_hide();
+        }
+        Ok(())
+    }
+
     fn drag_pass(
         &self,
         window: &Rc<MinimalSoftwareWindow>,
@@ -1258,6 +1274,7 @@ impl ShotCtx {
         pos: LogicalPosition,
         toward_top: bool,
     ) -> Result<u32, ShotError> {
+        self.hide_toast_before_press()?;
         let app = self.app()?;
         let win = app.window();
         let button = PointerEventButton::Left;
@@ -2146,8 +2163,7 @@ impl World {
     /// `cancel-pressed` path (the draft is dropped and the route returns to the
     /// Send form), which is what lets a later scene start a fresh send (P6-FSHOTS:
     /// `activity-long`'s second send used to no-op against the `activity`
-    /// scene's completed sheet). `preset` 0 economy · 1 normal (default) ·
-    /// 2 priority · 3 custom.
+    /// scene's completed sheet). `preset` as in [`Self::rt_fill_form`].
     fn rt_plain_send(
         &mut self,
         to: &str,
@@ -2169,7 +2185,11 @@ impl World {
         }
         self.rt_fill_form(to, rtm, label, preset)?;
         let app = self.app()?;
-        app.global::<rl_gui::SendForm>().invoke_next_pressed();
+        let f = app.global::<rl_gui::SendForm>();
+        // P6-X55: the toast still on screen from an earlier scene (e.g. the
+        // last "Sent …" of `activity-long`) is not this draft's result.
+        let toast_before = app.get_toast_message().to_string();
+        f.invoke_next_pressed();
         let s = app.global::<rl_gui::SendReview>();
         // A failed draft surfaces as a toast (the sheet never opens): sample the
         // toast line while waiting so the timeout carries the Core error text.
@@ -2181,12 +2201,16 @@ impl World {
                 return Ok(());
             }
             let t = app.get_toast_message().to_string();
-            if !t.is_empty() {
+            if !t.is_empty() && t != toast_before {
                 last_toast = t;
             }
             if Instant::now() > deadline {
+                // P6-X55: a Next the form refused fires no draft and no toast;
+                // its reason is the form's own error line.
                 return Err(format!(
-                    "draft sheet open: state not reached within 90s (last toast: {last_toast:?})"
+                    "draft sheet open: state not reached within 90s (new toast: {last_toast:?}; toast before Next: {toast_before:?}; form next-enabled={}, custom-error={:?})",
+                    f.get_next_enabled(),
+                    f.get_custom_error().as_str()
                 )
                 .into());
             }
@@ -2201,8 +2225,12 @@ impl World {
     /// `accessible-action-set-value` action takes, so the field SHOWS the text;
     /// callbacks alone left the VM filled while the fields drew their
     /// placeholders) and the product's edit callback (the VM's own validation).
-    /// `preset` picks the fee-preset chip (0 economy · 1 normal · 2 priority ·
-    /// 3 custom); a non-default choice reaches the draft's miner-fee line.
+    /// `preset` picks the fee-preset chip by the form's own row index
+    /// (`SendForm.preset-index`, P6-V06): 0 Minimum (the default) · 1 Priority;
+    /// a non-default choice reaches the draft's miner-fee line. 2 (Custom) needs
+    /// a typed rate this helper does not fill: Next would only show the rate
+    /// error. The chip is set on every fill (P6-X55), so a scene never inherits
+    /// the chip an earlier scene left.
     fn rt_fill_form(
         &mut self,
         to: &str,
@@ -2229,9 +2257,7 @@ impl World {
         f.invoke_address_edited(to.into());
         f.invoke_amount_edited(amt.into());
         f.invoke_label_edited(label.into());
-        if preset != 1 {
-            f.invoke_preset_changed(preset as i32);
-        }
+        f.invoke_preset_changed(preset as i32);
         self.pump("send form ready", 60, |_| f.get_next_enabled())
     }
 
@@ -2328,10 +2354,28 @@ impl World {
         }
         s.invoke_future_toggled(true);
         self.pump("future fields open", 30, |_| s.get_future_open())?;
+        // Both ways, like `rt_fill_form` (P6-X55): the field's two-way value AND
+        // the edit callback. Since P6-V01 the VM no longer echoes a typed text
+        // back into the global, and Build pulls the field texts from the global
+        // (the belt in `on_build_future_pressed`): a callback alone left the
+        // blocks box empty there, so Build found the terms not ready and did
+        // nothing (no draft, no error line, no toast).
+        s.set_blocks_text(blocks.to_string().into());
         s.invoke_blocks_edited(blocks.to_string().into());
         self.pump("future ready", 30, |_| s.get_future_ready())?;
         s.invoke_build_future_pressed();
-        self.pump("future draft built", 60, |_| s.get_has_future())?;
+        // P6-X55: a refused rebuild shows only on the sheet's error line (or a
+        // toast): carry both in the timeout so the shot log says why.
+        let probe = app.global::<rl_gui::SendReview>();
+        self.pump("future draft built", 60, |_| s.get_has_future())
+            .map_err(|e| -> ShotError {
+                format!(
+                    "{e} (future-error: {:?}, toast: {:?})",
+                    probe.get_future_error().as_str(),
+                    app.get_toast_message().as_str()
+                )
+                .into()
+            })?;
         Ok(())
     }
 
