@@ -86,7 +86,10 @@ EXIT CODES
   5  sync timed out before reaching steady state
 
 A send that exits 3 with \"broadcast rejected\" was refused by two network
-peers and nothing was recorded: read the reason first; never retry it blindly.";
+peers and nothing was recorded: read the reason first; never retry it blindly.
+
+A send that exits 3 with \"may still go through\" kept its payment:
+check history first.";
 
 /// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
 /// GUI form's limit. A `--fee-rate` above it is a usage error (exit 1)
@@ -6136,6 +6139,22 @@ mod tests {
                 "  2  vault / wrong password / Two-Factor Authentication (2FA) code / closed\n     \
                  sending window (at restore-backup, a wrong password and a backup\n     \
                  damaged in its header look the same)\n"
+            ),
+            "{EXIT_CODES_EPILOGUE}"
+        );
+        // P6-X12c3e: exit 1 names a backup --out inside the data folder, and
+        // a send that may still go through tells a script to check history.
+        assert!(
+            EXIT_CODES_EPILOGUE.contains(
+                "  1  usage error (bad arguments, missing input, a backup --out inside the\n     \
+                 data folder, a new password the rule refuses)\n"
+            ),
+            "{EXIT_CODES_EPILOGUE}"
+        );
+        assert!(
+            EXIT_CODES_EPILOGUE.ends_with(
+                "\n\nA send that exits 3 with \"may still go through\" kept its payment:\n\
+                 check history first."
             ),
             "{EXIT_CODES_EPILOGUE}"
         );

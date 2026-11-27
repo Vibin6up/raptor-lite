@@ -1257,7 +1257,7 @@ const UNECONOMIC_NOTE: (&str, &str) = (
 /// One transaction: "Combines 500 inputs (each under 200 RTM) into 1
 /// output, in 1 transaction. Fee Estimate: 0.00074046 RTM."; several:
 /// "Combines 1,500 inputs (each under 200 RTM) into 1 output, repeatedly in
-/// 3 transactions. Fee Estimate: 0.00214046 RTM." — the threshold is the
+/// 3 transactions. Fee Estimate: 0.00222138 RTM." — the threshold is the
 /// one the plan was built with (so the sentence and the plan never
 /// disagree). "into 1 output" is fixed: each transaction makes one. Then
 /// the inputs left out: "12 inputs are worth less than the fee to move

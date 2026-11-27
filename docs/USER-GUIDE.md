@@ -410,7 +410,10 @@ code." and you type the next code your app shows.
 When you confirm, the payment is saved in the wallet first, then sent. If it can't be saved,
 nothing is sent. If the app closes or crashes while sending, the payment is still there after a
 restart, as Unconfirmed, and its coins stay held until it confirms, or until it is dropped after
-48 hours without a sign of it on the network.
+48 hours without a sign of it on the network. An unconfirmed send in a backup you restore comes
+back the same way (see [The encrypted backup file](#the-encrypted-backup-file)). While the scan
+is paused (Home says "Scan paused") or has not reached the newest block yet, the 48-hour rule
+waits: no send is dropped, its coins stay reserved and the wallet keeps sending it.
 
 While a payment is being sent, the button reads **Sending…**, and **Cancel** and **Lock now**
 are off. If you leave the sheet anyway (the wallet locks, or you press Escape or go Home), the
@@ -424,7 +427,8 @@ echo. Until the network confirms it, the payment appears in **Activity** (below)
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
 for the network to confirm it. The coins stay reserved until it confirms (up to 48 h)". (The 48
 hours count from the last time a peer showed the payment, so a payment still being relayed keeps
-its coins longer.) If a peer rejected it, the warning also gives that peer's reason and "This
+its coins longer, and so does a wallet whose scan is paused or behind.) If a peer rejected it,
+the warning also gives that peer's reason and "This
 payment may still go through; check Activity before sending again". If only one of the two
 peers took the transaction and no extra peer took it later (below), the app also says "Sent to
 one peer only — the second peer did not take it". The warning with a peer's reason and the
@@ -522,7 +526,9 @@ rl-cli future list
 **Activity** is the wallet's transaction history: every payment in and out, searchable,
 filterable and paged. A row is titled by its label, or by its direction (**Received** or
 **Sent**); the transactions of an input consolidation read **Input consolidation** (see
-[Tools](#tools)).
+[Tools](#tools)). A page of the list that fails to load is asked again the next time you open
+Activity or change the filter; when nothing could be loaded, the list reads "Couldn't load
+activity. Open Activity page again to retry."
 
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
@@ -542,8 +548,8 @@ Each row carries a status word:
   **Unconfirmed** while the wallet does not know the chain's tip yet).
 - **Confirmed** — six confirmations deep, every header PoW-verified.
 - **Unverified** — one peer reported the payment and no second peer has relayed it yet.
-- **Dropped** — an unconfirmed send that no peer has shown for 48 hours; the coins it still held
-  are free again.
+- **Dropped** — an unconfirmed send that no peer has shown for 48 hours (never while the scan is
+  paused or behind); the coins it still held are free again.
 
 A send that lost to another spend of the same coins (a double-spend that reached a block first)
 stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
@@ -1037,7 +1043,9 @@ dialog lists backup files (**Raptor Lite backup**, the `.rlbackup` ending). If y
 another name, switch the dialog's file type to **All files**. Then enter a
 **Wallet name** and the **Backup password** (the wallet password the backup was made with) and
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
-2FA was on). It then catches up from where the backup was made. A wrong password
+2FA was on). It then catches up from where the backup was made. An unconfirmed send in the
+backup is not lost: it comes back as Unconfirmed, its coins stay held, and the wallet sends it
+again (see [Send](#send)). A wrong password
 and a backup that is damaged at its start look the same to the app, so both say "Wrong password,
 or the backup file is damaged." A file that is not
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
