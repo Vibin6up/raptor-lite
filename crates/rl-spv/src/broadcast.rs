@@ -635,7 +635,7 @@ async fn send_and_watch(
                     // One written sender only (no second-opinion peer took
                     // the write): the one-peer note (P6-V40b).
                     if one_peer(&written) {
-                        note(txid, |n| n.one_peer = true);
+                        mark_one_peer(txid);
                     }
                     return Ok(txid);
                 }
@@ -970,6 +970,14 @@ fn note(txid: Hash256, edit: impl FnOnce(&mut SendNotes)) {
 /// (`rl-core`) and its tests drive the same flag the broadcaster sets.
 pub fn mark_unconfirmed(txid: Hash256) {
     note(txid, |n| n.unconfirmed = true);
+}
+
+/// Flag `txid` as written to one sender only (P6-V40b); the recorder
+/// surfaces "sent to one peer only" for it. Set by [`broadcast_tx`]; `pub`
+/// for the same reason as [`mark_unconfirmed`] (P6-X56: the recording
+/// layer's tests drive the flag the broadcaster sets).
+pub fn mark_one_peer(txid: Hash256) {
+    note(txid, |n| n.one_peer = true);
 }
 
 /// Consume every note of `txid` (default = a plain Accepted send). The

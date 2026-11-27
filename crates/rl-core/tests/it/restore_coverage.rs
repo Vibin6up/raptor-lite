@@ -2969,6 +2969,9 @@ struct RefusesAll {
     relayed_on: Option<PathBuf>,
     locks: Option<PathBuf>,
     lock: Mutex<Option<rusqlite::Connection>>,
+    /// P6-X56: while the broadcast is out, run this many pump rounds (the
+    /// rounds that attach the wallet's ledger).
+    pumps_first: u32,
 }
 
 impl Broadcaster for RefusesAll {
@@ -2997,6 +3000,17 @@ impl Broadcaster for RefusesAll {
                 .expect("the second connection takes the write lock");
             *self.lock.lock().unwrap() = Some(conn);
         }
+        if self.pumps_first > 0 {
+            // Its own thread: the pump builds a runtime of its own.
+            let rounds = self.pumps_first;
+            std::thread::spawn(move || {
+                for round in 1..=rounds {
+                    spv_pump().unwrap_or_else(|e| panic!("in-flight round {round}: {e}"));
+                }
+            })
+            .join()
+            .expect("the pump rounds ran");
+        }
         Box::pin(async { Err(CoreError::BroadcastRejected("tx: bad-txns".into())) })
     }
 }
@@ -3005,9 +3019,22 @@ impl Broadcaster for RefusesAll {
 /// would attach its ledger failed (the wallet db was write-locked, as in
 /// scenarios 15 and 19): the wallet `bk-1` is in the slot, unlocked, and the
 /// runtime has no ledger for it.
-fn x45b_unattached(tag: &str) -> (PathBuf, CoreOnly, tokio::runtime::Runtime) {
+///
+/// P6-X56 (X45b-d2 review C2): the peers are wired BEFORE the startup, as
+/// `LiveDriver::start_prepared` wires them (a `RecordingBroadcaster` over
+/// the P2P layer; `peers` builds that layer from the wallet db's path). The
+/// runtime is built at the startup and keeps the broadcaster it finds then:
+/// wired later, the runtime held none, `spv_rebroadcast_if_due` could send
+/// nothing, and "nothing is sent again" could not fail.
+fn x45b_unattached(
+    tag: &str,
+    peers: impl FnOnce(PathBuf) -> RefusesAll,
+) -> (PathBuf, CoreOnly, tokio::runtime::Runtime, Arc<RefusesAll>) {
     let (backup, _) = x45b_backup(tag, false);
     let (dir, core, _side) = hand_over_app(&format!("{tag}-run"), None, TIP);
+    let peers = Arc::new(peers(dir.join("main").join("wallets").join("bk-1.sqlite")));
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
+        .expect("the broadcaster wires");
     spv_startup().expect("the wallet-less startup reaches its steady state");
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -3026,7 +3053,7 @@ fn x45b_unattached(tag: &str) -> (PathBuf, CoreOnly, tokio::runtime::Runtime) {
     drop(blocker);
     rt.block_on(core.unlock(x45b_password()))
         .expect("the wallet unlocks");
-    (dir, core, rt)
+    (dir, core, rt, peers)
 }
 
 /// Scenario 22 (P6-X45b review C1, money; X53 review C3): **a send the
@@ -3043,10 +3070,7 @@ fn x45b_unattached(tag: &str) -> (PathBuf, CoreOnly, tokio::runtime::Runtime) {
 /// Priority offer to that one only), since the row is provably gone.
 #[test]
 fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_again() {
-    let (dir, core, rt) = x45b_unattached("x45b-refused");
-    let peers = Arc::new(RefusesAll::default());
-    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
-        .expect("the broadcaster wires");
+    let (dir, core, rt, peers) = x45b_unattached("x45b-refused", |_| RefusesAll::default());
 
     let draft = rt
         .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
@@ -3106,13 +3130,10 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
 /// the hold on its coin stay. The attach then tracks it for the rebroadcast.
 #[test]
 fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so() {
-    let (dir, core, rt) = x45b_unattached("x45b-kept");
-    let peers = Arc::new(RefusesAll {
-        relayed_on: Some(dir.join("main").join("wallets").join("bk-1.sqlite")),
+    let (dir, core, rt, peers) = x45b_unattached("x45b-kept", |db| RefusesAll {
+        relayed_on: Some(db),
         ..RefusesAll::default()
     });
-    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
-        .expect("the broadcaster wires");
 
     let draft = rt
         .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
@@ -3149,6 +3170,72 @@ fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so
     );
     assert!(spv_own_tracked(txid), "the attach tracks the kept send");
 
+    // P6-X56 (C2), the positive control for scenarios 22 and 24: the
+    // rebroadcast timer does reach these peers. The kept send goes out
+    // again (and is refused again, which changes nothing).
+    assert_eq!(peers.tried.lock().unwrap().len(), 1, "one broadcast so far");
+    let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
+        .expect("the rebroadcast runs");
+    assert_eq!(resent, 0, "the peers refuse it again");
+    let tried = peers.tried.lock().unwrap().clone();
+    assert_eq!(tried.len(), 2, "the rebroadcast re-sent the kept send");
+    assert_eq!(tried[1].txid(), txid);
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "a refused rebroadcast leaves the row and the hold"
+    );
+
+    core.stop();
+}
+
+/// Scenario 23b (P6-X56, X45b-d2 review C3): **a send refused right after
+/// the attach leaves no row in Activity.** The ledger is attached while the
+/// send's first broadcast is out; the attach's reload puts the send into the
+/// registry, and the attach used to announce it (`TxChanged`, Pending).
+/// Two peers then refuse it and the undo removes the row, with only a
+/// `BalanceChanged` to follow: the screens kept a Pending row for a send
+/// that was gone. A send in flight is not announced by the attach.
+#[test]
+fn a_send_refused_right_after_the_attach_is_never_announced() {
+    let (dir, core, rt, peers) = x45b_unattached("x56-inflight", |_| RefusesAll {
+        pumps_first: 3,
+        ..RefusesAll::default()
+    });
+    let mut rx = core.subscribe();
+
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
+    assert!(
+        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        "the row is gone, so the refusal says the send was not recorded: {refused:?}"
+    );
+    assert_tip_handed_over(&dir, "bk-1");
+    let txid = peers.tried.lock().unwrap()[0].txid();
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (Vec::<String>::new(), 0),
+        "no own row, no held coin"
+    );
+    assert!(!spv_own_tracked(txid), "the send is not tracked");
+
+    let mut balances = 0;
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            Event::BalanceChanged(_) => balances += 1,
+            Event::TxChanged(t) if t.txid == txid => announced.push(t.status),
+            _ => {}
+        }
+    }
+    assert!(balances > 0, "the attach and the undo report the balance");
+    assert!(
+        announced.is_empty(),
+        "a send that was undone is never announced: {announced:?}"
+    );
+
     core.stop();
 }
 
@@ -3163,13 +3250,10 @@ fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so
 /// transaction again). After the attach the queued undo removes the row.
 #[test]
 fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
-    let (dir, core, rt) = x45b_unattached("x45b-busy");
-    let peers = Arc::new(RefusesAll {
-        locks: Some(dir.join("main").join("wallets").join("bk-1.sqlite")),
+    let (dir, core, rt, peers) = x45b_unattached("x45b-busy", |db| RefusesAll {
+        locks: Some(db),
         ..RefusesAll::default()
     });
-    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
-        .expect("the broadcaster wires");
 
     let draft = rt
         .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))

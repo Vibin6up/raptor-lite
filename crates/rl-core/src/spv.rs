@@ -3534,8 +3534,21 @@ impl SpvRuntime {
                 return Err(e);
             }
             // P6-X45b review C5: the attach is complete; say once what the
-            // wallet holds.
-            self.announce_attached();
+            // wallet holds. P6-X56 (X45b-d2 review C3): a send whose first
+            // broadcast is still out, or whose undo is queued, is left out:
+            // if it is refused and undone, only a `BalanceChanged` follows,
+            // and Activity would keep a Pending row for a send that is
+            // gone. A send that goes out is announced by its own broadcast.
+            let unsettled: Vec<Txid> = crate::core::with_runtime(|rt| {
+                Ok(rt
+                    .own_in_flight
+                    .iter()
+                    .chain(&rt.pending_undone)
+                    .copied()
+                    .collect())
+            })
+            .unwrap_or_default();
+            self.announce_attached(&unsettled);
         }
         Ok(())
     }
@@ -3549,8 +3562,17 @@ impl SpvRuntime {
     /// nothing), so Home and the history stayed stale until some other
     /// event. Best-effort, as every event read is: a failed read emits
     /// nothing for its part and never fails the attach.
-    fn announce_attached(&mut self) {
-        let ids: Vec<Txid> = self.own.entries.keys().copied().collect();
+    ///
+    /// P6-X56: the ids in `unsettled` (first broadcast still out, or undo
+    /// queued) get no `TxChanged` here.
+    fn announce_attached(&mut self, unsettled: &[Txid]) {
+        let ids: Vec<Txid> = self
+            .own
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| !unsettled.contains(id))
+            .collect();
         if let Some(batch) = &mut self.scan_batch {
             // An open scan batch emits at its close (one balance, then
             // the rows), like `announce_own`.
@@ -7218,12 +7240,24 @@ pub fn spv_own_tracked(txid: Txid) -> bool {
     .unwrap_or(false)
 }
 
+/// P6-X56: the broadcaster `Core::confirm` would hand a signed tx to right
+/// now (the slot's, after any wrap by `ensure_spv`); `None` when none is
+/// wired or no Core runs. Test support for "the production broadcaster stack
+/// records and announces a send once"; it sends nothing itself.
+pub fn spv_wired_broadcaster() -> Option<Arc<dyn Broadcaster>> {
+    crate::core::with_runtime(|rt| Ok(rt.broadcaster.clone()))
+        .ok()
+        .flatten()
+}
+
 /// Build the runtime inside the slot if `set_spv_side` was called and
 /// none exists yet (opens the wallet's ledger when a wallet is open).
 ///
 /// The wired broadcaster is wrapped in [`RecordingBroadcaster`] so an own
 /// broadcast made through `Core::confirm` (frozen api.rs) flows into the
-/// registry + ledger `OwnBroadcast` fact without a surface change. The
+/// registry + ledger `OwnBroadcast` fact without a surface change. A
+/// broadcaster that is that layer already (what the driver's start wires,
+/// [`Broadcaster::records_own_sends`]) is kept as it is (P6-X56). The
 /// wrap happens **exactly once** per Core: the build below (and its wrap)
 /// runs only while `rt.spv` is `None` AND the runtime is not checked out
 /// (`rt.spv_out` false) — `rt.spv` is `None` *only* while a driver has it
@@ -7257,11 +7291,18 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         None => None,
     };
     // Wrap the broadcaster exactly once so confirm's broadcasts register.
+    // P6-X56: `LiveDriver::start_prepared` wires a `RecordingBroadcaster`
+    // already; a second layer here lost every send caveat (the inner layer
+    // found the outer one's record, took the notes and stayed silent).
     let broadcaster = match rt.broadcaster.take() {
-        Some(raw) => {
-            let wrapped: Arc<dyn Broadcaster> = Arc::new(RecordingBroadcaster::new(raw));
-            rt.broadcaster = Some(wrapped.clone());
-            Some(wrapped)
+        Some(wired) => {
+            let recording: Arc<dyn Broadcaster> = if wired.records_own_sends() {
+                wired
+            } else {
+                Arc::new(RecordingBroadcaster::new(wired))
+            };
+            rt.broadcaster = Some(recording.clone());
+            Some(recording)
         }
         None => None,
     };
@@ -8713,8 +8754,9 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
 /// The db-store half of [`spv_undo_own`] (the runtime is checked out, never
 /// wired, or has not attached this wallet's ledger): undo the provisional
 /// record on the wallet db and report whether the row is provably gone,
-/// read from that same store. Emits `BalanceChanged` when it is. No wallet:
-/// `false`.
+/// read from that same store. Emits `BalanceChanged` when it is (best
+/// effort: a failed balance read is logged, the answer stays `true`). No
+/// wallet: `false`.
 fn undo_own_on_db(rt: &CoreRuntime, id: Txid) -> Result<bool, CoreError> {
     let Some(db) = rt.db.as_ref() else {
         return Ok(false);
@@ -8726,8 +8768,13 @@ fn undo_own_on_db(rt: &CoreRuntime, id: Txid) -> Result<bool, CoreError> {
         .map_err(map_ledger)?;
     let gone = ledger.status_of(&id).map_err(map_ledger)?.is_none();
     if gone {
-        let b = ledger.balances().map_err(map_ledger)?;
-        rt.events.emit(Event::BalanceChanged(map_balances(b)));
+        // P6-X56 (X45b-d2 review C4): the row is gone whatever this read
+        // says. A failed read only costs the `BalanceChanged`; it must not
+        // turn "undone" into "may still go through".
+        match ledger.balances() {
+            Ok(b) => rt.events.emit(Event::BalanceChanged(map_balances(b))),
+            Err(e) => eprintln!("spv: balance read after an undone send failed: {e}"),
+        }
     }
     Ok(gone)
 }
@@ -9171,6 +9218,10 @@ impl Broadcaster for RecordingBroadcaster {
             }
             Ok(id)
         })
+    }
+
+    fn records_own_sends(&self) -> bool {
+        true
     }
 }
 

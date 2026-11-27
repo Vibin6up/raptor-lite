@@ -1,0 +1,16 @@
+# P6-X56 (wrap the broadcaster once + X45b-d2 small fixes; stacked on P6-X45b, whose files it carries)
+.cards/P6-X45b.owns
+.cards/P6-X52a.owns
+.cards/P6-X56.owns
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/driver.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/it/header_backfill.rs
+crates/rl-spv/tests/it/pow_policy.rs
+crates/rl-spv/tests/it/warm_window.rs
