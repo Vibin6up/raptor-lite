@@ -122,6 +122,17 @@ pub trait Broadcaster: Send + Sync {
         &'a self,
         tx: &'a RawTx,
     ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>>;
+
+    /// P6-X56: `true` only for the recording layer
+    /// ([`crate::spv::RecordingBroadcaster`]), which records an own send,
+    /// announces it and raises its caveats. The SPV runtime adds that layer
+    /// to the wired broadcaster only when this says `false`, so the stack
+    /// holds exactly one, whoever wired it. Two layers lose every caveat:
+    /// the inner one finds the outer one's record, takes the send notes and
+    /// stays silent.
+    fn records_own_sends(&self) -> bool {
+        false
+    }
 }
 
 /// The production broadcaster: two sender peers + a third echo listener via

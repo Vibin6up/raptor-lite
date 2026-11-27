@@ -1948,6 +1948,8 @@ struct GatedBroadcaster {
     later_ok: Arc<AtomicBool>,
     reject: Arc<Mutex<Option<String>>>,
     unconfirmed: Arc<AtomicBool>,
+    /// P6-X56: a success first notes the txid "one peer only".
+    one_peer: Arc<AtomicBool>,
 }
 
 impl GatedBroadcaster {
@@ -1986,6 +1988,9 @@ impl Broadcaster for GatedBroadcaster {
             if ok {
                 if self.unconfirmed.load(Ordering::SeqCst) {
                     rl_spv::broadcast::mark_unconfirmed(id);
+                }
+                if self.one_peer.load(Ordering::SeqCst) {
+                    rl_spv::broadcast::mark_one_peer(id);
                 }
                 Ok(id)
             } else if let Some(reason) = self.reject.lock().unwrap().clone() {
@@ -2598,6 +2603,191 @@ fn x53_a_refused_send_that_was_undone_stays_broadcast_rejected() {
         other => panic!("an undone refusal stays BroadcastRejected: {other:?}"),
     }
     assert_eq!(x26_row(&path, txid), None, "the record is undone");
+    assert!(!rl_core::spv::spv_own_tracked(txid));
+    guard.stop();
+}
+
+// ---------------------------------------------------------------------------
+// P6-X56 (P6-X45b-d2 review C1): the production broadcaster stack records and
+// announces a send once. `start_prepared` wires `RecordingBroadcaster(P2p)`
+// and `ensure_spv` wrapped whatever was wired again: the inner layer saw the
+// outer one's record (`Known`), consumed the send notes and stayed silent,
+// and the outer layer found no notes. No caveat reached the GUI or the CLI
+// for a live send.
+
+/// P6-X56: a steady core wired as `LiveDriver::start_prepared` wires it, a
+/// `RecordingBroadcaster` over the P2P layer, with `fake` as that layer.
+fn x56_core(tag: &str, fake: &GatedBroadcaster) -> (CoreStop, FakeSide, PathBuf) {
+    let stack = rl_core::RecordingBroadcaster::new(Arc::new(fake.clone()));
+    x26_core(tag, Arc::new(stack))
+}
+
+/// P6-X56: hand `tx` to the broadcaster `Core::confirm` would use.
+fn x56_send(tx: &RawTx) -> Result<Txid, CoreError> {
+    let wired = rl_core::spv::spv_wired_broadcaster().expect("a broadcaster is wired");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+        .block_on(wired.broadcast(tx))
+}
+
+/// P6-X56: a fake P2P layer whose every send goes out.
+fn x56_accepting() -> GatedBroadcaster {
+    let gated = GatedBroadcaster::default();
+    gated.first_ok.store(true, Ordering::SeqCst);
+    gated.later_ok.store(true, Ordering::SeqCst);
+    gated.open.store(true, Ordering::SeqCst);
+    gated
+}
+
+/// P6-X56 (C1): a send through the production stack that comes back
+/// Unconfirmed raises "Sent — waiting for the network to confirm it" exactly
+/// once, goes to the network once, and its rebroadcast repeats no caveat.
+/// Red on 9d757c28: no caveat arrives (two recording layers).
+#[test]
+fn x56_the_production_stack_raises_the_unconfirmed_caveat_once() {
+    let gated = x56_accepting();
+    gated.unconfirmed.store(true, Ordering::SeqCst);
+    let (guard, _side, path) = x56_core("x56-unconfirmed", &gated);
+    let tx = own_tx(81);
+    let txid = tx.txid();
+
+    let mut rx = guard.core().subscribe();
+    assert_eq!(x56_send(&tx).expect("sent"), txid);
+    let caveat = x53_unconfirmed_caveat();
+    let warnings = x53_warnings(&mut rx);
+    assert_eq!(
+        warnings.iter().filter(|w| **w == caveat).count(),
+        1,
+        "the caveat arrives exactly once: {warnings:?}"
+    );
+    assert_eq!(gated.count(txid), 1, "one broadcast");
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+    assert!(rl_core::spv::spv_own_tracked(txid));
+
+    guard.drv().steady_round(None);
+    assert!(gated.count(txid) >= 2, "the rebroadcast re-sent it");
+    let again = x53_warnings(&mut rx);
+    assert!(
+        !again.contains(&caveat),
+        "a rebroadcast repeats no caveat: {again:?}"
+    );
+    guard.stop();
+}
+
+/// P6-X56 (C1): a send through the production stack that only one peer took
+/// raises "Sent to one peer only" exactly once. Red on 9d757c28: no caveat.
+#[test]
+fn x56_the_production_stack_raises_the_one_peer_caveat_once() {
+    let gated = x56_accepting();
+    gated.one_peer.store(true, Ordering::SeqCst);
+    let (guard, _side, path) = x56_core("x56-one-peer", &gated);
+    let tx = own_tx(82);
+    let txid = tx.txid();
+
+    let mut rx = guard.core().subscribe();
+    assert_eq!(x56_send(&tx).expect("sent"), txid);
+    let warnings = x53_warnings(&mut rx);
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| *w == rl_core::broadcast::ONE_PEER_WARNING)
+            .count(),
+        1,
+        "the caveat arrives exactly once: {warnings:?}"
+    );
+    assert_eq!(gated.count(txid), 1, "one broadcast");
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+    guard.stop();
+}
+
+/// P6-X56 (C1): a refusal through the production stack is undone once: the
+/// row is gone, the registry dropped the send, the error is the refusal
+/// (`BroadcastRejected`, "nothing was recorded"), and a plain accepted send
+/// raises no warning at all.
+#[test]
+fn x56_the_production_stack_undoes_a_refusal_and_is_quiet_on_success() {
+    let gated = GatedBroadcaster::default();
+    gated.open.store(true, Ordering::SeqCst);
+    gated.later_ok.store(true, Ordering::SeqCst);
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, _side, path) = x56_core("x56-refused", &gated);
+    let tx = own_tx(83);
+    let txid = tx.txid();
+
+    let mut rx = guard.core().subscribe();
+    let refused = x56_send(&tx);
+    assert!(
+        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        "the refusal comes back as it is: {refused:?}"
+    );
+    assert_eq!(x26_row(&path, txid), None, "the record is undone");
+    assert!(!rl_core::spv::spv_own_tracked(txid));
+    let mut balances = 0;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, Event::BalanceChanged(_)) {
+            balances += 1;
+        }
+    }
+    assert!(balances > 0, "the undo announces the freed coins");
+
+    // Every later call of the fake succeeds, with no note: a plain send.
+    let plain = own_tx(84);
+    assert_eq!(x56_send(&plain).expect("sent"), plain.txid());
+    let warnings = x53_warnings(&mut rx);
+    assert!(
+        warnings.is_empty(),
+        "a plain send warns nothing: {warnings:?}"
+    );
+    assert_eq!(x26_row(&path, plain.txid()), Some(TxStatus::Pending));
+    guard.stop();
+}
+
+/// P6-X56 (X45b-d2 review C4): an undo on the wallet db whose balance read
+/// fails after the row was deleted still answers "gone". The refusal comes
+/// back as `BroadcastRejected` ("nothing was recorded"), not as "may still
+/// go through", and nothing stays queued or tracked. The balance read is
+/// made to fail by renaming the table only it reads, while the broadcast is
+/// out. Red before: the read's error became the undo's answer.
+#[test]
+fn x56_a_failed_balance_read_does_not_hide_an_undone_send() {
+    let gated = GatedBroadcaster::default();
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, side, path) = x26_core("x56-balance-read", Arc::new(gated.clone()));
+    let tx = own_tx(85);
+    let txid = tx.txid();
+
+    // The runtime is checked out, so the record and the undo use the db.
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+
+    let other = rusqlite::Connection::open(&path).expect("a second connection");
+    other
+        .execute_batch("ALTER TABLE addresses RENAME TO addresses_x56")
+        .expect("the table the balance read needs is moved away");
+    gated.open.store(true, Ordering::SeqCst);
+    let refused = send.join().expect("the send joins");
+    other
+        .execute_batch("ALTER TABLE addresses_x56 RENAME TO addresses")
+        .expect("the table is back");
+    drop(other);
+    assert!(
+        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        "the row is gone, so the refusal says so: {refused:?}"
+    );
+    assert_eq!(x26_row(&path, txid), None, "the record is undone");
+
+    side.release();
+    pump.join().expect("the pump round joins");
     assert!(!rl_core::spv::spv_own_tracked(txid));
     guard.stop();
 }
