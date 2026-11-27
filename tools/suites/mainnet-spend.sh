@@ -22,10 +22,12 @@
 #      reuses the env file and never rewrites the words;
 #   3. receive test: the node sends 1 RTM to the test wallet (sendtoaddress);
 #      the CLI is polled (`sync` then `history`, sync is one-shot) until the
-#      tx shows confirmed/instant/final in the CLI history AND the node's
+#      tx is in a block in the CLI history (rl-cli's P6-BADGE-2 words:
+#      `unconfirmed n/6` with n >= 1, or `confirmed`) AND the node's
 #      gettransaction reports >= SUCCESS_CONFS (2) confirmations — success
 #      at 2 confirmations (Michael 11-02, for testing purposes and time
-#      management); a CLI `final` is recorded if seen, never waited for;
+#      management); the CLI's Final (`confirmed`) is recorded if seen, never
+#      waited for;
 #   4. send test: the test wallet sends 0.5 RTM to a fresh node address
 #      (rl-cli send); the same success rule applies, and the node's
 #      gettransaction must show the 0.5 RTM receipt (amount check);
@@ -111,7 +113,9 @@
 # and time management). With mainnet ChainLocks dead, depth-Final (FINAL_CONFS
 # PoW-verified confirmations) is the only Final mainnet has, and only regtest
 # covers it — so under --nightly, once the send has reached 2 confirmations
-# the run keeps polling (sync + history) until the CLI shows `final` for the
+# the run keeps polling (sync + history) until the CLI shows its Final word,
+# `confirmed` (P6-BADGE-2: six blocks deep, a ChainLock, or an InstantSend
+# lock once in a block; the result logs `instant_locked`), for the
 # send tx (cap FINAL_WAIT_S = 30 minutes from the wait's start; a cap hit
 # fails the run) and records the Final status and its event in the JSON line
 # (send_final_s / send_final_height — null in the normal profile). No new
@@ -556,7 +560,7 @@ selftest_t() {
 }
 
 # Scenario U (P6-W5b): the nightly profile's timeout — the CLI is capped at
-# confirmed (never final), so the send's Final never comes and the run must
+# unconfirmed 5/6 (never confirmed, its Final), so the send's Final never comes and the run must
 # fail at the wait's cap (3 s in the selftest), before the future step. Own
 # function for the same reason as Q.
 selftest_u() {
@@ -567,7 +571,7 @@ selftest_u() {
         RL_RPC_URL="http://127.0.0.1:18816" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/U-data" \
         RL_SPEND_ENV_FILE="$WORK/U-env" STUB_CLI_LOG="$WORK/U-cli.log" \
-        STUB_CLI_MAX_STATUS=confirmed RL_SPEND_FINAL_WAIT_S=3 \
+        STUB_CLI_MAX_STATUS="unconfirmed 5/6" RL_SPEND_FINAL_WAIT_S=3 \
         sh "$SUITE_ABS" --nightly > "$WORK/U.out" 2> "$WORK/U.err"
     RC=$?
     if [ "$RC" -ne 0 ]; then URC=0; else URC=1; fi
@@ -1130,39 +1134,44 @@ def main():
         log_cmd("history")
         rows = []
         n = st["history_calls"]
-        # Scenario H caps the CLI at confirmed (never final): the suite must
-        # succeed at 2 confirmations without ever seeing Final.
-        top = os.environ.get("STUB_CLI_MAX_STATUS", "final")
+        # rl-cli's words since P6-BADGE-2 (cli.rs status_word): unconfirmed
+        # 0/6 (not in a block), unconfirmed n/6 (in a block, n < 6),
+        # confirmed (Final). Scenario H caps the CLI below confirmed (never
+        # Final): the suite must succeed at 2 confirmations without ever
+        # seeing Final.
+        top = os.environ.get("STUB_CLI_MAX_STATUS", "confirmed")
         def status_for(calls):
             if calls <= 1:
-                return "pending"
+                return "unconfirmed 0/6"
             if calls == 2:
-                return "confirmed"
+                return "unconfirmed 2/6"
             return top
+        def height_for(status, h):
+            return None if status == "unconfirmed 0/6" else h
         recv_status = status_for(n)
         rows.append({"txid": RECV_TXID,
-                     "height": 100 if recv_status == "final" else None,
+                     "height": height_for(recv_status, 100),
                      "timestamp": 0, "status": recv_status,
                      "net_sats": 100000000, "label": None})
         if st["sent"]:
             m = st["send_history_calls"]
             send_status = status_for(m)
             rows.append({"txid": SEND_TXID,
-                         "height": 101 if send_status == "final" else None,
+                         "height": height_for(send_status, 101),
                          "timestamp": 0, "status": send_status,
                          "net_sats": -(50000000 + MINER_FEE_SATS), "label": None})
         if topup_seen:
             t = st.get("topup_history_calls", 1)
             topup_status = status_for(t)
             rows.append({"txid": TOPUP_TXID,
-                         "height": 102 if topup_status == "final" else None,
+                         "height": height_for(topup_status, 102),
                          "timestamp": 0, "status": topup_status,
                          "net_sats": 10200000000, "label": None})
         if st.get("fut_sent"):
             f = st.get("fut_history_calls", 1)
             fut_status = status_for(f)
             rows.append({"txid": FUTSPEND_TXID,
-                         "height": 103 if fut_status == "final" else None,
+                         "height": height_for(fut_status, 103),
                          "timestamp": 0, "status": fut_status,
                          "net_sats": -(200000000 + MINER_FEE_SATS), "label": None})
         # S2 run 5 (scenarios R/S): an earlier run's lock, long confirmed
@@ -1171,7 +1180,7 @@ def main():
         done_lock = os.environ.get("STUB_CLI_DONE_LOCK", "")
         if done_lock:
             rows.append({"txid": done_lock, "height": 98, "timestamp": 0,
-                         "status": "final",
+                         "status": "confirmed",
                          "net_sats": -(FUTURE_SPECIAL_FEE_SATS + MINER_FEE_SATS),
                          "label": None})
         # no asset txs here: the base view skips them (see --asset above)
@@ -1643,11 +1652,11 @@ STUB_CLI_PY
     [ ! -e "$WORK/G-env" ]; check "G: no env file created" $?
     stop_node "$WORK/node-G.pid"
 
-    printf 'mainnet-spend: selftest — scenario H (P3-G-F5: success at 2 confirmations — CLI capped at confirmed, node >= 2, never final -> PASS with final_s null)\n'
+    printf 'mainnet-spend: selftest — scenario H (P3-G-F5: success at 2 confirmations — CLI capped at unconfirmed 5/6, node >= 2, never final -> PASS with final_s null)\n'
     start_node "$WORK/node-H.pid" 18799 25 0 "$WORK/H-state" "$WORK/H-rpc.log"
     wait_port 18799 || fail_top "stub node (port 18799) did not come up"
     env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/H-state" \
-        STUB_CLI_MAX_STATUS=confirmed \
+        STUB_CLI_MAX_STATUS="unconfirmed 5/6" \
         RL_RPC_URL="http://127.0.0.1:18799" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/H-data" \
         RL_SPEND_ENV_FILE="$WORK/H-env" STUB_CLI_LOG="$WORK/H-cli.log" \
@@ -1661,8 +1670,8 @@ STUB_CLI_PY
              and (.recv_success_s >= .confirmed_s)
              and (.send_success_s >= .confirmed_s)' >/dev/null 2>&1
         check "H: PASS with final_s null and both success times present" $?
-        grep -q 'reached 2 confirmations at .* (CLI: confirmed, node: [0-9]*)' "$WORK/H.out"; \
-            check "H: success logged at CLI confirmed plus node confs" $?
+        grep -q 'reached 2 confirmations at .* (CLI: unconfirmed [1-5]/6, node: [0-9]*)' "$WORK/H.out"; \
+            check "H: success logged at CLI unconfirmed n/6 plus node confs" $?
         grep -q 'reached final' "$WORK/H.out"; \
             check "H: Final was never seen and never waited for" $((1 - $?))
     else
@@ -1685,7 +1694,7 @@ STUB_CLI_PY
     if [ "$RC" -eq 0 ]; then
         grep -q 'has 1 confirmation(s) on the node' "$WORK/I.out"; \
             check "I: the 1-confirmation polls were seen and waited out" $?
-        grep -q 'reached 2 confirmations at .* (CLI: [a-z]*, node: 2)' "$WORK/I.out"; \
+        grep -q 'reached 2 confirmations at .* (CLI: [a-z0-9/ ]*, node: 2)' "$WORK/I.out"; \
             check "I: success only once the node read 2 confirmations" $?
         if [ "$(grep -c '^gettransaction$' "$WORK/I-rpc.log")" -ge 3 ]; then RC=0; else RC=1; fi
         check "I: the node was re-polled until it read 2 (>= 3 gettransaction calls)" $RC
@@ -2312,19 +2321,23 @@ wait_success() {
             absent | unverified)
                 printf '%s: waiting: %s not visible/pending yet (elapsed %s s)\n' "$SUITE" "$WS_TX" "$NOW"
                 ;;
-            pending)
+            # rl-cli's words since P6-BADGE-2 (cli.rs status_word, the GUI's
+            # badge words): `unconfirmed 0/6` = not in a block yet (pending).
+            "unconfirmed 0/6")
                 [ -n "$T_PENDING" ] || T_PENDING=$NOW
                 printf '%s: waiting: %s pending (elapsed %s s)\n' "$SUITE" "$WS_TX" "$NOW"
                 ;;
-            # instant = InstantSend-locked: at least confirmed for timing
-            # purposes. confirmed/instant/final are the success level: from
-            # here on the node's confirmation count decides.
-            confirmed | instant | final)
+            # In a block: `unconfirmed n/6` (1 <= n < 6; the bare word when
+            # the CLI has no usable tip) or `confirmed` (the CLI's Final: six
+            # blocks deep, a ChainLock, or an InstantSend lock once in a
+            # block). That is the success level: from here on the node's
+            # confirmation count decides. T_CONFIRMED = first seen in a block.
+            unconfirmed | "unconfirmed "[1-5]/6 | confirmed)
                 [ -n "$T_PENDING" ] || T_PENDING=$NOW
                 [ -n "$T_CONFIRMED" ] || T_CONFIRMED=$NOW
-                if [ "$STATUS" = "final" ] && [ -z "$T_FINAL" ]; then
+                if [ "$STATUS" = "confirmed" ] && [ -z "$T_FINAL" ]; then
                     T_FINAL=$NOW
-                    printf '%s: %s reached final in the CLI history at %s s (pending %s s, confirmed %s s)\n' \
+                    printf '%s: %s reached final in the CLI history at %s s — the CLI shows confirmed (pending %s s, in a block %s s)\n' \
                         "$SUITE" "$WS_TX" "$NOW" "${T_PENDING:-?}" "${T_CONFIRMED:-?}"
                 fi
                 if [ "$WS_ASKED" -eq 0 ]; then
@@ -2405,14 +2418,19 @@ wait_final() {
         NOW=$(( $(date +%s) - RUN_START ))
         WF_LAST="$STATUS"
         case "$STATUS" in
-            final)
+            # `confirmed` is the CLI's Final word (P6-BADGE-2): six blocks
+            # deep, a ChainLock, or an InstantSend lock once in a block —
+            # instant_locked is logged so the report can tell them apart.
+            confirmed)
                 SEND_FINAL_S=$NOW
                 SEND_FINAL_HEIGHT=$HEIGHT
-                printf '%s: %s reached final in the CLI history at %s s (height %s) — the nightly Final assert is met\n' \
-                    "$SUITE" "$WF_TX" "$NOW" "$HEIGHT"
+                WF_IS=$(printf '%s' "$(cat "$WORK/history.json")" \
+                    | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .instant_locked] | first // null')
+                printf '%s: %s reached final in the CLI history at %s s (height %s, CLI: confirmed, instant_locked %s) — the nightly Final assert is met\n' \
+                    "$SUITE" "$WF_TX" "$NOW" "$HEIGHT" "$WF_IS"
                 return 0
                 ;;
-            absent | unverified | pending | confirmed | instant)
+            absent | unverified | unconfirmed | "unconfirmed "[0-5]/6)
                 printf '%s: waiting: %s is %s — Final not reached yet (elapsed %s s, cap %s s)\n' \
                     "$SUITE" "$WF_TX" "$STATUS" "$NOW" "$FINAL_WAIT_S"
                 ;;
