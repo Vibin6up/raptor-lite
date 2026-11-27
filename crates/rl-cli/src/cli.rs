@@ -75,10 +75,11 @@ pub const EXIT_NOT_SYNCED: i32 = 5;
 const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
-  1  usage error (bad arguments, missing input, a new password the rule refuses)
-  2  vault / wrong password / Two-Factor Authentication (2FA) code
-     (at restore-backup, a wrong password and a backup damaged in its
-     header look the same)
+  1  usage error (bad arguments, missing input, a backup --out inside the
+     data folder, a new password the rule refuses)
+  2  vault / wrong password / Two-Factor Authentication (2FA) code / closed
+     sending window (at restore-backup, a wrong password and a backup
+     damaged in its header look the same)
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
      damaged, or from an early test build or a newer version)

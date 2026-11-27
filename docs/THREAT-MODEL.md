@@ -18,14 +18,14 @@ names the PLAN section or the code it rests on.
 
 | Adversary | What it can attempt |
 |---|---|
-| One lying peer | Withhold txs, serve junk or a fake chain, inflate a tip announcement (PLAN §5.12) |
+| One lying peer | Withhold txs, serve junk or a fake chain, inflate a tip announcement (PLAN §5.12); together with a peer in another part of the network (/16), refuse a send so the app undoes it and frees its coins (§5.8, PLAN §5.9) |
 | Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
 | Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12). An attacker on the path can no longer swap a server's TLS certificate after the wallet's first connection to it (keys pinned, P6-V31); that first connection is still trusted (the curated servers ship their pins). A key the app ships for a curated server stays accepted even after the user trusts a new one, so a shipped key is retired only by a new release (P6-X08) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
 | The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
 | The online services, while they are on (the RTM price and the update check are on by default; IPFS previews ask first) | Learn your IP address and when the wallet runs: the price source (CoinGecko) at each price fetch, GitHub at the update check (once a day), and the IPFS gateway (`https://ipfs.io` by default) when you open an asset preview. Each request also names the app and its version (the user agent); the price request names the currency, and the gateway learns which preview you opened. None of them learns your addresses or balance. With "Use a SOCKS5 proxy" on they go through the proxy; Settings → Services (or `rl-cli services set`) turns each one off (PLAN §6.10, finding 332; `crates/rl-services/src/lib.rs`) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
-| Someone at the keyboard while the wallet is unlocked (a colleague, a visitor, a remote-desktop session) | See balances, history, addresses and labels. Send while the 5-minute sending window is open: an unlock opens it, and so does a send confirmed with the code (Two-Factor Authentication (2FA) on) or the password (off); sends inside it need nothing more, and nothing extends it. With "Ask again before sending" off there is no window: they can send everything until the wallet locks (auto-lock after 1–60 idle minutes, §5.5). With 2FA on, a closed window opens with the code alone, so someone who also holds the owner's phone can send. Not without the password (and the code when 2FA is on): show the words, change the password, make a backup file, turn the switch off, turn 2FA off. The window, the switch and 2FA are mitigations, not guarantees: physical access to an unlocked machine stays out of scope ([SECURITY.md](../SECURITY.md)). The padlock and "Lock now" end the session, close the window and drop every draft at once (findings 011 and 066, PLAN §4.7, §5.7 below) |
+| Someone at the keyboard while the wallet is unlocked (a colleague, a visitor, a remote-desktop session) | See balances, history, addresses and labels. Send while the 5-minute sending window is open: an unlock opens it, and so does a send confirmed with the code (Two-Factor Authentication (2FA) on) or the password (off); sends inside it need nothing more, and nothing extends it. With "Ask again before sending" off there is no window: they can send everything until the wallet locks (auto-lock after 1–60 idle minutes, §5.5). With 2FA on, a closed window opens with the code alone, so someone who also holds the owner's phone can send. Not without the password (and the code when 2FA is on): show the words, change the password, make a backup file, turn the switch off, turn 2FA off. The window, the switch and 2FA are mitigations, not guarantees: physical access to an unlocked machine stays out of scope ([SECURITY.md](../SECURITY.md)). The padlock and "Lock now" end the session, close the window and drop every draft still awaiting confirmation at once (a send already broadcasting keeps its coins held; findings 011, 066 and 104, PLAN §4.7, §5.7 below) |
 | Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`; the lock screen says the file "was changed outside Raptor Lite"); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked (`rl-cli receive` on a locked wallet prints a note saying so). They cannot turn off "Ask again before sending" or 2FA: both live inside the vault. They can reset the plain wrong-code counter and last-used code step (PLAN §6.2), but the password is checked before any code, and with the password they could open a copy anyway |
 | Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |
 | Our own build process | Code written by LLMs under gate control (PLAN §8.1, §13) |
@@ -206,7 +206,8 @@ means no key press, click or edit; moving the mouse or hovering does not
 count (`crates/rl-gui/src/vm/mod.rs`, `crates/rl-gui/src/config.rs`;
 finding 011). The padlock in the top strip and "Lock now" lock at once.
 Each lock wipes the keys, closes the sending window and drops every draft
-(§5.7). Also: zeroization at the vault boundary and on lock (P6-W1), and v1
+still awaiting confirmation (a send already broadcasting keeps its coins
+held; §5.7). Also: zeroization at the vault boundary and on lock (P6-W1), and v1
 never copies a seed or WIF — there is no copy button for them (PLAN §6.2).
 The GUI toolkit's strings are not zeroized: a typed password or code lives
 in the GUI process "until the field is cleared" (freed, not wiped). Every
@@ -303,6 +304,22 @@ wallet sends with no further check until it locks. Core enforces the rule
 for the GUI, the CLI and input consolidation alike (`confirm_unlocked`;
 `crates/rl-core/src/lock_state.rs`). Each `rl-cli` command unlocks, which
 opens the window, and confirms inside it.
+
+### 5.8 A failed send is decided by peer refusals, which carry no proof
+
+A send fails, and the app undoes its record, frees its coins and says "you
+can send again", only when every peer it was written to refused it and
+those peers sit in at least two parts of the network (/16 address ranges,
+one vote per range; a refusal that means the peer already holds this
+payment or another spend of its coins never counts; PLAN §5.9,
+`crates/rl-spv/src/broadcast.rs`). A refusal carries no proof. Peers in two
+/16s run by one attacker, two hostnames of one operator (a hostname counts
+as its own range; it is not resolved), or a hostile proxy or local network
+that answers for every peer can fake a failed send while the payment still
+reaches the network. A record the network has already shown is never
+undone: that send says "This payment may still go through" instead. The
+first payment may still go through, so check Activity and the recipient
+before sending again.
 
 ## 6. Independent review
 

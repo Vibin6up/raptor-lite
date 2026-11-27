@@ -69,7 +69,10 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   The script pins the whole release public key (`RELEASE_KEY`, the key line of
   `packaging/minisign.pub`; a test checks they match), not only its id, and verifies release
   signatures against that pinned line. It refuses a key file inside `<dir>`. A new release key
-  means changing both in one commit.
+  means changing, in one commit, both of those (and the script's `RELEASE_KEY_ID`), the key line
+  and id in `README.md` and `docs/USER-GUIDE.md`, and the id in `xtask/src/dist.rs`'s off-box
+  steps (`committed_release_key_is_real_and_its_id_is_the_documented_one` checks they match);
+  `--allow-other-key` is for test builds signed with a test key only.
 
 ## Checklist for a tag
 
@@ -92,3 +95,5 @@ card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `
   `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux` (the GUI smoke needs the
   display) and `cargo xtask dist windows`, signing on the key's box, and
   `tools/verify-release.sh <dir>` passes on the folder of signed files (not on `dist/`).
+- [ ] The release notes and the announcement both carry the key id and the whole public key line
+  (User Guide, *Verify your download*).
