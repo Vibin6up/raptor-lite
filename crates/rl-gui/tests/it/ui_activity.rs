@@ -2199,3 +2199,163 @@ fn a_failed_page_toasts_frees_the_list_and_the_next_visit_lands_it() {
     assert!(!activity(&app).get_loading_more(), "page 2 landed");
     assert_eq!(activity(&app).get_rows().row_count(), 400);
 }
+
+/// The screen's line when a page failed and nothing shows (P6-X48 review
+/// C2, Michael 11-26).
+const LOAD_FAILED: &str = "Couldn't load activity. Open Activity page again to retry.";
+
+/// One history page answered with an error through the app's result
+/// channel, under `generation` (`None` = the current question's).
+fn fail_page(vm: &Rc<Mutex<AppVm>>, generation: Option<u64>, asset_id: Option<&str>) {
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let generation = generation.unwrap_or_else(|| v.activity().generation());
+        v.results_sender()
+            .send(vm::VmResult::ActivityPageError {
+                generation,
+                asset_id: asset_id.map(str::to_owned),
+            })
+            .expect("result channel");
+        let _ = v.pump_results();
+    }
+    settle();
+}
+
+/// Whether an element with this accessible label (a Text's text) renders.
+fn shows(app: &rl_gui::App, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .is_some()
+}
+
+/// P6-X48 review C2 (Michael 11-26): page 1 fails, so the list is empty.
+/// The screen says the load failed and how to retry, not "No activity yet"
+/// (the toast still shows, but it goes away). Entering Activity again
+/// clears the line with the retry, and the page lands.
+#[test]
+fn a_failed_first_page_says_the_load_failed_until_the_next_visit() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").note_activity_page_in_flight();
+    settle();
+    assert!(shows(&app, "Loading activity…"), "page 1 is in flight");
+
+    fail_page(&vm, None, None);
+    assert!(activity(&app).get_load_failed());
+    assert!(shows(&app, LOAD_FAILED), "the failure line shows");
+    assert!(
+        !shows(&app, "No activity yet"),
+        "not the empty wallet's line"
+    );
+    assert!(app.get_toast_visible(), "the toast shows too");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to load activity history"
+    );
+
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    settle();
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    assert!(!activity(&app).get_load_failed(), "the visit retries");
+    assert!(!shows(&app, LOAD_FAILED));
+    vm.lock().expect("vm lock").note_activity_page_in_flight();
+    settle();
+    assert!(shows(&app, "Loading activity…"), "the retry is in flight");
+    let wallet = wallet_rows(450);
+    let first = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
+    settle();
+    assert_eq!(activity(&app).get_rows().row_count(), 200, "page 1 landed");
+    assert!(!shows(&app, LOAD_FAILED));
+}
+
+/// P6-X48 review (missing case 1): on the Assets chip both assets' first
+/// pages are in flight and Coin B's fails. The in-flight count goes 2 -> 1,
+/// so "Loading activity…" stays on for Coin A, the screen does not say the
+/// load failed, and once Coin A's full page lands only Coin A pages on, from
+/// its own last row.
+#[test]
+fn one_failing_asset_leaves_the_other_loading_and_paging() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").apply_aux(
+        Vec::new(),
+        vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
+    );
+    click(&app, "Assets filter");
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.note_activity_page_in_flight();
+        v.note_activity_page_in_flight();
+        assert_eq!(v.activity().outstanding(), 2, "one page 1 per asset");
+    }
+    settle();
+
+    fail_page(&vm, None, Some("bbbb2222"));
+    assert_eq!(vm.lock().expect("vm lock").activity().outstanding(), 1);
+    assert!(activity(&app).get_loading_more(), "Coin A is still loading");
+    assert!(!activity(&app).get_load_failed());
+    assert!(shows(&app, "Loading activity…"));
+    assert!(!shows(&app, LOAD_FAILED));
+
+    let wallet = wallet_rows(450);
+    let page = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(Some("aaaa1111".into()), &page);
+    settle();
+    assert!(!activity(&app).get_loading_more());
+    assert_eq!(activity(&app).get_rows().row_count(), 200, "Coin A's page");
+    assert!(!shows(&app, LOAD_FAILED));
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+    let plan: Vec<_> = plan
+        .into_iter()
+        .map(|(ctx, before)| (ctx.map(|a| a.asset_id), before))
+        .collect();
+    assert_eq!(
+        plan,
+        vec![(Some("aaaa1111".to_owned()), cursor_of(&page))],
+        "only Coin A pages on, from its own last row"
+    );
+}
+
+/// P6-X48 review (missing case 2): All's page 1 is in flight when the user
+/// taps Received, then All's request fails. The failure belongs to the old
+/// question, so it shows no toast and no failure line, and Received's page
+/// stays in flight. A failure of Received's own page does both.
+#[test]
+fn a_failure_of_the_previous_chip_shows_nothing() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").note_activity_page_in_flight();
+    let old = vm.lock().expect("vm lock").activity().generation();
+    click(&app, "Received filter");
+    vm.lock().expect("vm lock").note_activity_page_in_flight();
+    settle();
+    assert!(!app.get_toast_visible(), "no toast before the failure");
+
+    fail_page(&vm, Some(old), None);
+    assert!(
+        !app.get_toast_visible(),
+        "the old question's failure is quiet"
+    );
+    assert!(!activity(&app).get_load_failed());
+    assert!(!shows(&app, LOAD_FAILED));
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().outstanding(),
+        1,
+        "Received's page is still in flight"
+    );
+    assert!(shows(&app, "Loading activity…"));
+
+    fail_page(&vm, None, None);
+    assert!(
+        app.get_toast_visible(),
+        "the current question's failure toasts"
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to load activity history"
+    );
+    assert!(shows(&app, LOAD_FAILED));
+}

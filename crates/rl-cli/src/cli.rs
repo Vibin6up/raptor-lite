@@ -3863,8 +3863,9 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 const CONSOLIDATION_POLL: Duration = Duration::from_millis(250);
 
 /// P6-X44 (Michael 11-26): the line after a run that sent at least one
-/// transaction of round 1 while its plan had more rounds (P6-X44 C4: a
-/// stopped or partly refused run too). The GUI's popup says the same words.
+/// transaction of round 1 while its plan had more rounds or (P6-X47b) counted
+/// inputs that are not confirmed yet (P6-X44 C4: a stopped or partly refused
+/// run too). The GUI's popup says the same words.
 const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation \
      threshold. If you want to complete consolidation, you must wait for these transactions to \
      confirm (usually 1 block) and then run the consolidation process again.";
@@ -4094,6 +4095,9 @@ fn consolidate_flow(
     // (a later run plans, and is bounded, on its own).
     let round1 = plan.rounds.first().copied();
     let more_rounds = plan.rounds.len() > 1;
+    // P6-X47b (P6-X44-d1 F4): the plan's count of inputs not confirmed yet
+    // also asks for the "run again" warning after a run that sent anything.
+    let unconfirmed = plan.skipped_unconfirmed;
     if let Err(m) = check_fee_bound(round1.map_or(0, |r| r.fee_sats), req.allow_high_fee) {
         return report_error(&m, json, EXIT_USAGE);
     }
@@ -4153,17 +4157,19 @@ fn consolidate_flow(
             ),
         );
     }
-    follow_run(calls, json, more_rounds, out)
+    follow_run(calls, json, more_rounds, unconfirmed, out)
 }
 
 /// Follow a confirmed run to its end: one line per progress change, Stop
 /// on the first Ctrl-C, the end line, then [`consolidation_exit_code`].
-/// `more_rounds`: the plan had more than one round (P6-X44: a run that sent
-/// anything then ends with [`RUN_AGAIN_WARNING`]).
+/// `more_rounds`: the plan had more than one round; `unconfirmed`: the
+/// plan's `skipped_unconfirmed` (P6-X44, P6-X47b: with either, a run that
+/// sent anything ends with [`RUN_AGAIN_WARNING`]).
 fn follow_run(
     calls: &dyn ConsolidationCalls,
     json: bool,
     more_rounds: bool,
+    unconfirmed: u32,
     out: &mut dyn Write,
 ) -> i32 {
     let mut last: Option<ConsolidationProgress> = None;
@@ -4178,7 +4184,7 @@ fn follow_run(
             );
         };
         if let Some(end) = status.progress.end {
-            print_end(out, &status, end, more_rounds, json);
+            print_end(out, &status, end, more_rounds, unconfirmed, json);
             return consolidation_exit_code(end);
         }
         if last != Some(status.progress) {
@@ -4403,15 +4409,18 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
 /// rounds and this run sent at least one transaction, whatever its end
 /// (P6-X44 C4: a stopped or partly refused run leaves outputs under the
 /// threshold too) (`--json`: the end object's `warning`, else `null`).
+/// P6-X47b (Michael 11-26, P6-X44-d1 F4): also after a one-round run while
+/// the plan counted inputs that are not confirmed yet (`unconfirmed`).
 fn print_end(
     out: &mut dyn Write,
     s: &ConsolidationStatus,
     end: ConsolidationEnd,
     more_rounds: bool,
+    unconfirmed: u32,
     json: bool,
 ) {
     let p = &s.progress;
-    let warning = (more_rounds && p.sent > 0).then_some(RUN_AGAIN_WARNING);
+    let warning = ((more_rounds || unconfirmed > 0) && p.sent > 0).then_some(RUN_AGAIN_WARNING);
     if json {
         let txs: Vec<Value> = s
             .txs
@@ -6726,6 +6735,48 @@ mod tests {
         let (code, out) = flow(&s, &req(true, false, false));
         assert_eq!(code, EXIT_OK);
         assert!(!out.contains("Warning:"), "{out}");
+    }
+
+    /// P6-X47b (Michael 11-26 16:3x, P6-X44-d1 F4): a one-round run also
+    /// ends with the warning when its plan counted inputs that are not
+    /// confirmed yet and it sent something (an earlier run's outputs still
+    /// wait for a block), in both modes; with none counted, or after a
+    /// Failed run (nothing sent), there is none. Red: the warning keyed on
+    /// the plan's rounds alone.
+    #[test]
+    fn a_one_round_run_warns_while_the_plan_counted_unconfirmed_inputs() {
+        let one_round = |unconfirmed: u32| {
+            let mut p = plan_of(&[(1, 3, 500)]);
+            p.skipped_unconfirmed = unconfirmed;
+            p
+        };
+        for end in [ConsolidationEnd::Completed, ConsolidationEnd::Partial] {
+            let s = Scripted::new(one_round(3), vec![st(1, Some(end))]);
+            let (_, out) = flow(&s, &req(true, false, false));
+            assert_eq!(
+                out.lines().last(),
+                Some(WARNING),
+                "{end:?}: the warning is the last line:\n{out}"
+            );
+            assert_eq!(out.matches("Warning:").count(), 1, "exactly once:\n{out}");
+        }
+        let s = Scripted::new(one_round(3), vec![st(1, Some(ConsolidationEnd::Completed))]);
+        let (_, lines) = flow(&s, &req(true, true, false));
+        let end: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        assert_eq!(end["warning"], WARNING, "{lines}");
+
+        let s = Scripted::new(one_round(0), vec![st(1, Some(ConsolidationEnd::Completed))]);
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_OK);
+        assert!(
+            !out.contains("Warning:"),
+            "none unconfirmed: no warning:\n{out}"
+        );
+
+        let s = Scripted::new(one_round(3), vec![st(0, Some(ConsolidationEnd::Failed))]);
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_STORE, "{out}");
+        assert!(!out.contains("Warning:"), "Failed: no warning:\n{out}");
     }
 
     /// Michael's words (11-26), as the GUI's popup says them.

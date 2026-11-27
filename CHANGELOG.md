@@ -87,9 +87,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   shows; a range from the first transaction starts on the day the file's name shows); and
   **Input consolidation**, which combines many small inputs into a few large ones (also
   `rl-cli consolidate`). One run sends one round of transactions; when the new outputs will
-  still be under the threshold, the review says so before the run, and a run that sent anything
-  ends with a warning to wait for its transactions to confirm (usually 1 block) and run the tool
-  again. While a Tools sheet is open, the keyboard never lands on the page under it.
+  still be under the threshold, the review says so before the run; then, or while inputs under
+  the threshold are still unconfirmed, a run that sent anything ends with a warning to wait for
+  its transactions to confirm (usually 1 block) and run the tool again. While a Tools sheet is
+  open, the keyboard never lands on the page under it.
 - Settings: Network (the peer line, for example "8/8 Peers - 5 Subnets", **Show peers on
   Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
   idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup

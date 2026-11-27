@@ -91,6 +91,8 @@ struct Fake {
     plans: Mutex<Vec<PlanCall>>,
     next_id: AtomicU64,
     two_rounds: AtomicBool,
+    /// P6-X47b: the plans' `skipped_unconfirmed` (below 1,000 RTM).
+    unconfirmed: AtomicU32,
     confirms: Mutex<Vec<(PlanId, String)>>,
     /// P6-V47: each confirm's proof kind ("Unlocked", "Code", "Password").
     kinds: Mutex<Vec<String>>,
@@ -129,6 +131,7 @@ impl Fake {
             plans: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(0),
             two_rounds: AtomicBool::new(false),
+            unconfirmed: AtomicU32::new(0),
             confirms: Mutex::new(Vec::new()),
             kinds: Mutex::new(Vec::new()),
             confirm_answers: Mutex::new(VecDeque::new()),
@@ -239,7 +242,7 @@ impl Fake {
                 (false, false) => 3,
             },
             skipped_uneconomic: if big { 12 } else { 4 },
-            skipped_unconfirmed: 0,
+            skipped_unconfirmed: self.unconfirmed.load(Ordering::SeqCst),
             left_for_next_run: 0,
             remaining_under_threshold: 0,
             empty: None,
@@ -1566,6 +1569,159 @@ fn a_lock_during_the_confirm_keeps_the_run_again_notice() {
         "the notice still comes (title {:?})",
         title(&app)
     );
+}
+
+/// P6-X47b (Michael 11-26 16:3x, P6-X44-d1 F4): a ONE-round plan that
+/// counted inputs not confirmed yet (an earlier run's outputs still wait
+/// for a block) ends with the notice too when its run sent something
+/// (Completed, or partly refused); a Failed run (nothing sent) shows none,
+/// and so does the same plan with none counted. Red: the notice keyed on the
+/// plan's rounds alone.
+#[test]
+fn a_one_round_run_warns_while_the_plan_counted_unconfirmed_inputs() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.unconfirmed.store(3, Ordering::SeqCst);
+    open_tools(&app);
+    assert!(
+        says(
+            &app,
+            &format!("{SUMMARY_200} 3 inputs are not confirmed yet.")
+        ),
+        "the plan counts them: {:?}",
+        app.global::<Tools>().get_summary()
+    );
+    for (states, end, notice) in [
+        ([S::Sent; 5], ConsolidationEnd::Completed, true),
+        (
+            [S::Sent, S::Sent, S::Sent, S::Sent, S::NotAccepted],
+            ConsolidationEnd::Partial,
+            true,
+        ),
+        ([S::NotSent; 5], ConsolidationEnd::Failed, false),
+    ] {
+        let txs: Vec<(u32, S)> = states.iter().map(|s| (1, *s)).collect();
+        fake.set_status(status(1, &txs, Some(end), None));
+        confirm_with(&app, "pw-test");
+        tick(1);
+        assert!(says(&app, "Done"), "{end:?}: the run ended");
+        assert_eq!(
+            shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+            notice,
+            "{end:?}: the notice shows exactly when the run sent some"
+        );
+        if notice {
+            press_key(app.as_ref(), Key::Return);
+            tick(1);
+            assert!(!says(&app, RUN_AGAIN), "{end:?}: Enter closes it");
+        }
+        press(&app, "Done");
+        tick(3);
+    }
+
+    // The same one-round plan with nothing unconfirmed: no notice.
+    fake.unconfirmed.store(0, Ordering::SeqCst);
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "200");
+    tick(6);
+    assert!(
+        says(&app, SUMMARY_200),
+        "re-planned with none unconfirmed: {:?}",
+        app.global::<Tools>().get_summary()
+    );
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    confirm_with(&app, "pw-test");
+    tick(1);
+    assert!(says(&app, "Done"), "the run ended");
+    assert!(!says(&app, RUN_AGAIN), "none unconfirmed: no notice");
+}
+
+/// P6-X47b: the unconfirmed count is taken at "Confirm and send" with the
+/// rest of the run's shape (P6-X44 C5), so a lock that drops the plan while
+/// the confirm is in flight keeps the notice of a one-round plan too. Red:
+/// the count read from the plan after the lock had dropped it.
+#[test]
+fn a_lock_during_the_confirm_keeps_the_unconfirmed_count() {
+    let (app, vm, fake) = setup();
+    use ConsolidationTxState as S;
+    fake.unconfirmed.store(3, Ordering::SeqCst);
+    fake.set_status(status(
+        1,
+        &[(1, S::Sent); 5],
+        Some(ConsolidationEnd::Completed),
+        None,
+    ));
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    type_into(
+        app.as_ref(),
+        &get(&app, "Password", AccessibleRole::TextInput),
+        "pw-test",
+    );
+    press(&app, "Confirm and send");
+    lock_and_unlock(&app, &vm, || {
+        tick(6);
+        assert!(
+            app.global::<Tools>().get_done_shown(),
+            "the run started and ended while locked"
+        );
+    });
+    tick(1);
+    assert!(
+        shown(&app, RUN_AGAIN, AccessibleRole::Text).is_some(),
+        "the notice still comes (title {:?})",
+        title(&app)
+    );
+}
+
+/// P6-X37 review missing case 2: at 0 decimal places (whole RTM wherever
+/// amounts are browsed) the review sheet still shows the exact total in,
+/// fee and total. The plan's amounts have 8 decimals, so the default 2
+/// places would change them too: nothing rests on fixture luck. The pick is
+/// set where the Settings chip sets it (`format::set_rtm_decimals`; this
+/// app has no gui.toml to save it in): the chip itself is ui_decimals.rs's.
+#[test]
+fn the_review_sheet_stays_exact_at_0_decimal_places() {
+    struct ResetDecimals;
+    impl Drop for ResetDecimals {
+        fn drop(&mut self) {
+            rl_gui::vm::format::reset_rtm_decimals();
+        }
+    }
+    let (app, _vm, _fake) = setup();
+    let _reset = ResetDecimals;
+    rl_gui::vm::format::set_rtm_decimals(0);
+    open_tools(&app);
+    let field = get(
+        &app,
+        "Combine inputs smaller than",
+        AccessibleRole::TextInput,
+    );
+    type_into(app.as_ref(), &field, "1500");
+    tick(6);
+    assert!(
+        says(&app, SUMMARY_1500),
+        "the summary's fee stays exact too"
+    );
+    press(&app, "Input Consolidation");
+    tick(1);
+    for line in [
+        "Total in 456,400.00623425 RTM",
+        "Total fee 0.00074046 RTM",
+        "Total leaving your wallet: 0.00074046 RTM (fees only)",
+    ] {
+        assert!(says(&app, line), "the sheet shows {line:?}");
+    }
 }
 
 /// Closing the window while a transaction is still Queued warns first:
