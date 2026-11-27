@@ -2957,3 +2957,265 @@ fn an_old_backups_unmined_send_is_not_dropped_before_the_scan_has_run() {
 
     core.stop();
 }
+
+/// Two peers that refuse every transaction (`BroadcastRejected`). With
+/// `relayed_on`, a peer is seen relaying the tx first: the wallet file's row
+/// gets a relay count while the broadcast is out, as the X53 driver tests
+/// write it. With `locks`, another connection takes the wallet file's write
+/// lock while the broadcast is out and keeps it in `lock`.
+#[derive(Default)]
+struct RefusesAll {
+    tried: Mutex<Vec<RawTx>>,
+    relayed_on: Option<PathBuf>,
+    locks: Option<PathBuf>,
+    lock: Mutex<Option<rusqlite::Connection>>,
+}
+
+impl Broadcaster for RefusesAll {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+    {
+        self.tried.lock().unwrap().push(tx.clone());
+        if let Some(db) = &self.relayed_on {
+            let rows = rusqlite::Connection::open(db)
+                .expect("a second connection")
+                .execute(
+                    "UPDATE transactions SET relay_peer_count = 1 WHERE txid = ?1",
+                    [tx.txid().as_bytes().to_vec()],
+                )
+                .expect("the relay count is written");
+            assert_eq!(
+                rows, 1,
+                "the send's row is on the wallet db before it goes out"
+            );
+        }
+        if let Some(db) = &self.locks {
+            let conn = rusqlite::Connection::open(db).expect("a second connection");
+            conn.execute_batch("BEGIN IMMEDIATE")
+                .expect("the second connection takes the write lock");
+            *self.lock.lock().unwrap() = Some(conn);
+        }
+        Box::pin(async { Err(CoreError::BroadcastRejected("tx: bad-txns".into())) })
+    }
+}
+
+/// A backup with one coin restored while the app runs, and the round that
+/// would attach its ledger failed (the wallet db was write-locked, as in
+/// scenarios 15 and 19): the wallet `bk-1` is in the slot, unlocked, and the
+/// runtime has no ledger for it.
+fn x45b_unattached(tag: &str) -> (PathBuf, CoreOnly, tokio::runtime::Runtime) {
+    let (backup, _) = x45b_backup(tag, false);
+    let (dir, core, _side) = hand_over_app(&format!("{tag}-run"), None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    let db = dir.join("main").join("wallets").join("bk-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+    rt.block_on(core.unlock(x45b_password()))
+        .expect("the wallet unlocks");
+    (dir, core, rt)
+}
+
+/// Scenario 22 (P6-X45b review C1, money; X53 review C3): **a send the
+/// network refused while the ledger was not attached leaves nothing
+/// behind.** The record of such a send is on the wallet db (scenario 19),
+/// but the undo still went to the runtime, which has no ledger: it wrote
+/// nothing and said "done". The Pending row and the hold on the coin
+/// stayed, the user was told the send failed, and the next good attach put
+/// the row into the rebroadcast registry and sent it again (a double
+/// payment if the user had paid again meanwhile). The undo must use the
+/// store the record used: no row, the coin free, nothing tracked, nothing
+/// sent again after the attach, and the refusal comes back as
+/// `BroadcastRejected` (the screens add "Nothing was recorded" and the
+/// Priority offer to that one only), since the row is provably gone.
+#[test]
+fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_again() {
+    let (dir, core, rt) = x45b_unattached("x45b-refused");
+    let peers = Arc::new(RefusesAll::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
+        .expect("the broadcaster wires");
+
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
+    assert!(
+        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        "the row is gone, so the refusal says the send was not recorded: {refused:?}"
+    );
+    let tried = peers.tried.lock().unwrap().clone();
+    assert_eq!(tried.len(), 1, "one broadcast");
+    let txid = tried[0].txid();
+    let nothing_left = |when: &str| {
+        assert_eq!(
+            x45b_own_sends_and_held(&dir, "bk-1"),
+            (Vec::<String>::new(), 0),
+            "{when}: no own row, no held coin"
+        );
+        assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "{when}: the coin is free");
+        assert!(!spv_own_tracked(txid), "{when}: the send is not tracked");
+    };
+    nothing_left("after the refusal");
+
+    // The next good attach and the rebroadcast timer: nothing goes out.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_tip_handed_over(&dir, "bk-1");
+    let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
+        .expect("the rebroadcast runs");
+    assert_eq!(resent, 0, "nothing to rebroadcast");
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        1,
+        "nothing is sent again"
+    );
+    nothing_left("after the attach");
+    assert_eq!(
+        rt.block_on(core.history(HistoryQuery::default())).len(),
+        1,
+        "the coin only"
+    );
+    // The coin can be spent again.
+    rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)))
+        .expect("the freed coin drafts a new send");
+
+    core.stop();
+}
+
+/// Scenario 23 (P6-X45b fix round item 2, a7 G1 / X53 T1 on the db store):
+/// **a refused send the network had already shown, ledger not attached,
+/// says it may still go through.** A peer relayed the transaction while the
+/// broadcast was out, then two peers refused it. The ledger keeps such a
+/// row, so the db-store undo must answer "not gone": the error is the
+/// "may still go through" text, not `BroadcastRejected` (to which the
+/// screens add "Nothing was recorded; you can send again"), and the row and
+/// the hold on its coin stay. The attach then tracks it for the rebroadcast.
+#[test]
+fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so() {
+    let (dir, core, rt) = x45b_unattached("x45b-kept");
+    let peers = Arc::new(RefusesAll {
+        relayed_on: Some(dir.join("main").join("wallets").join("bk-1.sqlite")),
+        ..RefusesAll::default()
+    });
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
+        .expect("the broadcaster wires");
+
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    match rt.block_on(core.confirm(draft.id, x45b_password())) {
+        Err(CoreError::Other(m)) => assert_eq!(
+            m,
+            format!(
+                "{} (tx: bad-txns). {}.",
+                rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+                rl_core::broadcast::MAY_STILL_GO_THROUGH
+            )
+        ),
+        other => panic!("a kept row is not reported as undone: {other:?}"),
+    }
+    let txid = peers.tried.lock().unwrap()[0].txid();
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the row a peer relayed stays, its coin held"
+    );
+    let again = rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)));
+    assert!(again.is_err(), "the held coin is not offered: {again:?}");
+
+    // The attach: one row, tracked for the rebroadcast and the 48 h rule.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_tip_handed_over(&dir, "bk-1");
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the attach keeps the row and the hold"
+    );
+    assert!(spv_own_tracked(txid), "the attach tracks the kept send");
+
+    core.stop();
+}
+
+/// Scenario 24 (P6-X45b review C1, the failed-write leg): **an undo that
+/// could not be written while the ledger was not attached is tried again
+/// after the attach.** Two peers refuse the send and the wallet file is
+/// write-locked, so the db-store undo fails: the row and the hold stay and
+/// the refusal says the payment may still go through. The undo stays
+/// queued. A put-back on a runtime that still has no ledger must not
+/// settle it (that runtime can neither undo nor read the row; it would
+/// only forget the id, and the attach's reload would then send the
+/// transaction again). After the attach the queued undo removes the row.
+#[test]
+fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
+    let (dir, core, rt) = x45b_unattached("x45b-busy");
+    let peers = Arc::new(RefusesAll {
+        locks: Some(dir.join("main").join("wallets").join("bk-1.sqlite")),
+        ..RefusesAll::default()
+    });
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
+        .expect("the broadcaster wires");
+
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    match rt.block_on(core.confirm(draft.id, x45b_password())) {
+        Err(CoreError::Other(m)) => assert!(
+            m.ends_with(&format!("{}.", rl_core::broadcast::MAY_STILL_GO_THROUGH)),
+            "a failed undo is not reported as undone: {m}"
+        ),
+        other => panic!("a failed undo is not reported as undone: {other:?}"),
+    }
+    let txid = peers.tried.lock().unwrap()[0].txid();
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the undo's write failed: the record is still there"
+    );
+
+    // A round whose attach fails again (the file is still locked): its
+    // put-back leaves the queued undo alone.
+    spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    let lock = peers.lock.lock().unwrap().take().expect("the lock is held");
+    lock.execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(lock);
+
+    // The attach, then its put-back: the row is undone and nothing goes out.
+    for round in 3..=5 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_tip_handed_over(&dir, "bk-1");
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (Vec::<String>::new(), 0),
+        "the queued undo removed the row and the hold"
+    );
+    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin is free");
+    assert!(!spv_own_tracked(txid), "the send is not tracked");
+    let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
+        .expect("the rebroadcast runs");
+    assert_eq!(resent, 0, "nothing to rebroadcast");
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        1,
+        "nothing is sent again"
+    );
+
+    core.stop();
+}
