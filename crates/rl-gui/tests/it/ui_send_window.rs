@@ -257,10 +257,7 @@ fn open_sheet(s: &Setup) {
     // P6-X54 (T6b): a plain sheet opens only over its form (route 9), as in
     // production; a test that starts at Home goes to the form first.
     if s.route() != 9 {
-        s.vm.lock().unwrap().navigate(Screen::Send);
-        s.pump();
-        flush();
-        assert_eq!(s.route(), 9, "the Send form");
+        go_to_send(s);
     }
     let _ = s.tx().send(VmResult::SendSheetOpen { future: false });
     {
@@ -994,8 +991,20 @@ fn a_send_that_lands_on_the_security_page_wipes_the_shown_words() {
     s.vm.lock().unwrap().home_pressed();
     s.pump();
     assert_eq!(s.route(), 5, "Home");
-    s.vm.lock().unwrap().navigate(Screen::SettingsSecurity);
-    s.pump();
+    // The user's path: the rail's Settings row, then its Security row.
+    for row in ["Settings", "Security"] {
+        let item = ElementHandle::find_by_accessible_label(s.app.as_ref(), row)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+            .unwrap_or_else(|| panic!("no list item labelled {row:?}"));
+        input::click(s.app.as_ref(), &item);
+        flush();
+        s.pump();
+    }
+    assert_eq!(
+        s.route(),
+        Screen::SettingsSecurity.discriminant(),
+        "Settings > Security"
+    );
     // The words land (public BIP39 vector words, the export's result arm).
     let words: Vec<String> = ["abandon"; 11]
         .iter()

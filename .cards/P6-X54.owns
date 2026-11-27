@@ -18,3 +18,4 @@ crates/rl-gui/ui/app.slint
 crates/rl-gui/ui/components/toast.slint
 crates/rl-gui/ui/screens/settings-security.slint
 crates/rl-gui/ui/screens/tools.slint
+xtask/rl-gui-invoke-rule.allowlist
