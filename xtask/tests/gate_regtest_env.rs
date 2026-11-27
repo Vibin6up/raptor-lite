@@ -19,9 +19,13 @@
 //! gate_enforcement.rs (temp repo + baseline commit + `owned-check`): a
 //! `.gitignore` carrying `regtest-env.json`, then the probes below.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::fresh_dir;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -34,14 +38,14 @@ fn ok<T>(r: std::result::Result<T, impl std::fmt::Debug + std::fmt::Display>) ->
     }
 }
 
+/// An empty scratch folder; one an old run left at the name (a reused
+/// pid) is cleared first (P6-X51b, the `gate_harden` fix).
 fn temp_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
+    fresh_dir(std::env::temp_dir().join(format!(
         "p2gatef-{tag}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
-    ok(std::fs::create_dir_all(&d));
-    d
+    )))
 }
 
 fn write(path: &Path, contents: &str) {

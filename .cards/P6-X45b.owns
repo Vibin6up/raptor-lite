@@ -1,0 +1,12 @@
+# P6-X45b (own sends while a restored wallet ledger is not attached; the P6-X45-d1 and P6-X52a review lows)
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/recheck_pause.rs
+.cards/P6-X52a.owns
+.cards/P6-X45b.owns
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/it/header_backfill.rs
+crates/rl-spv/tests/it/pow_policy.rs
+crates/rl-spv/tests/it/warm_window.rs

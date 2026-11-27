@@ -190,6 +190,9 @@ export component ToolsScreen inherits Rectangle {
         }
     }
 
+    // An opaque sheet (the export sheet or the review sheet) covers the page.
+    property<bool> page-covered: ToolsExport.open || Tools.review-open;
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
@@ -200,15 +203,19 @@ export component ToolsScreen inherits Rectangle {
         padding: Theme.s4;
         spacing: Theme.s3;
 
+        // P6-X54 (a1 T8b): the header (its Back) hides under either sheet too, so
+        // Tab never lands on a control the opaque sheet covers.
         header := KitPageHeader {
+            visible: !root.page-covered;
             title: "Tools";
         }
 
         tools-flick := Flickable {
             flicked => { AutoLock.activity(); }
             // P6-W36 (delta review a5 F5): the page under the export sheet leaves the
-            // Tab order while the sheet covers it (the sheet is opaque).
-            visible: !ToolsExport.open;
+            // Tab order while the sheet covers it (the sheet is opaque). P6-X54 (a1
+            // T8b): the consolidation review sheet the same.
+            visible: !root.page-covered;
             vertical-stretch: 1;
             width: parent.width - 2 * Theme.s4;
 

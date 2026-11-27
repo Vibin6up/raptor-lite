@@ -1035,7 +1035,10 @@ struct SaveSpec {
     sheet: u64,
     /// The zone of the rows' local times and of the range.
     zone: Arc<dyn ExportZone>,
-    /// The range the suggested name described.
+    /// The range the suggested name describes, both ends set when the name
+    /// has dates: the default From ("First transaction") is captured as
+    /// the first transaction's day, the default To as today (P6-X54, a5
+    /// GPT1 F5). Only a wallet with no transaction yet keeps an open From.
     range: TsRange,
 }
 
@@ -1481,10 +1484,12 @@ impl AppVm {
     }
 
     /// "Export transactions…": the sheet opens on the default range (all
-    /// time) and counts it. Off while locked.
+    /// time) and counts it. Off while locked, and while the consolidation
+    /// review sheet covers the page (P6-X54, a5 GPT F7: a stale key or an
+    /// assistive default action never opens Export over the review).
     fn export_open_pressed(&mut self) {
         self.note_activity();
-        if !self.lock.is_unlocked() || self.export.open {
+        if !self.lock.is_unlocked() || self.export.open || self.tools.review_open() {
             return;
         }
         // P6-X23 (delta a5 Fable F6 / GPT F1): a save an earlier sheet
@@ -1603,7 +1608,16 @@ impl AppVm {
         }
         let zone = self.export_zone();
         let name = self.export.suggested_name(&*zone, today);
-        let range = self.export.ts_range(&*zone, today);
+        let mut range = self.export.ts_range(&*zone, today);
+        // P6-X54 (a5 GPT1 F5, T7): "First transaction" starts on the day the
+        // name prints, captured here too: an older transaction found while
+        // the dialog is open goes into the next export, not into a file
+        // whose name starts later.
+        if range.from.is_none()
+            && let Some(first) = self.export.first_ts
+        {
+            range.from = Some(zone.day_start(zone.local_day(first)));
+        }
         self.export.pending = Some(SaveSpec {
             sheet: self.export.sheet,
             zone,

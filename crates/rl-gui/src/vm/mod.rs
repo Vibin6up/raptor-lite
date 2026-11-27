@@ -141,7 +141,8 @@ pub struct Toast {
 /// waits behind it instead of replacing it (P5-FX-007's rule dropped it
 /// with the next "Few peers" line). A sticky toast raised again collapses
 /// wherever its first copy is, and the cap never drops a waiting one while
-/// an ordinary toast can go instead.
+/// an ordinary toast can go instead (P6-X54: the incoming ordinary toast
+/// included).
 #[derive(Default)]
 pub struct ToastQueue {
     current: Option<Toast>,
@@ -162,8 +163,10 @@ impl ToastQueue {
     ///   queued one is dropped too;
     /// - otherwise queued behind the on-screen one (a sticky one on screen
     ///   included: it stays until dismissed), and the waiting line is kept
-    ///   at `TOAST_QUEUE_CAP` by dropping the oldest ordinary toast (the
-    ///   oldest of all when every waiting one is sticky).
+    ///   at `TOAST_QUEUE_CAP` by dropping the oldest ordinary toast. When
+    ///   every waiting one is sticky, an incoming ordinary toast is the one
+    ///   dropped (P6-X54, a5 GPT F6: a routine line never evicts a toast the
+    ///   user must read); an incoming sticky one drops the oldest.
     pub fn push(&mut self, toast: Toast) {
         if self.current.as_ref() == Some(&toast) {
             return; // identical to the on-screen toast: collapse
@@ -176,8 +179,16 @@ impl ToastQueue {
         }
         if self.queued.len() >= TOAST_QUEUE_CAP {
             // Keep the newest `TOAST_QUEUE_CAP`, sticky ones first.
-            let oldest_plain = self.queued.iter().position(|t| !t.sticky);
-            let _ = self.queued.remove(oldest_plain.unwrap_or(0));
+            match self.queued.iter().position(|t| !t.sticky) {
+                Some(i) => {
+                    let _ = self.queued.remove(i);
+                }
+                // Only sticky toasts wait: a routine one never evicts them.
+                None if !toast.sticky => return,
+                None => {
+                    let _ = self.queued.pop_front();
+                }
+            }
         }
         self.queued.push_back(toast);
     }
@@ -1608,6 +1619,13 @@ impl AppVm {
         if self.router.can_go_back() {
             let _ = self.router.go_back();
             self.sync_all();
+            // P6-X54 (a5 Gemini F3): back on the lock screen (from "Lost
+            // your authenticator?" by Escape or Back), the password box
+            // takes the focus again; app.slint's route join skips route 0,
+            // so the focus stayed on the hidden reset form.
+            if self.router.current() == Screen::Lock {
+                self.app.invoke_focus_lock_field();
+            }
         }
     }
 
@@ -1768,7 +1786,8 @@ impl AppVm {
         }
     }
 
-    /// The on-screen toast dismissed itself (the KitToast timer ran out).
+    /// The on-screen toast dismissed itself (the KitToast timer ran out), or
+    /// the user clicked it away (P6-X54: any toast, sticky ones included).
     ///
     /// P5-FX-007 (Fable 007): the auto-dismissal is not user activity — the
     /// old `note_activity` here reset the idle clock on every toast that
@@ -2027,6 +2046,10 @@ impl AppVm {
                 // the prompt closes.
                 self.security.on_lock();
                 self.clear_security_boxes();
+                // P6-X54 (a5 Gemini F1): the revealed words too, whatever
+                // moved the route (a send's reset to Home included), so the
+                // VM copy and the Slint model never outlive the page.
+                self.security.clear_words();
                 self.sync_security();
             }
             Screen::OnboardingCreate => {
@@ -3219,11 +3242,17 @@ impl AppVm {
                     // show a draft Core built as a Future with no lock line,
                     // over wherever the user is. `apply_draft_result` drops
                     // the draft itself (the review VM is no longer building).
+                    //
+                    // P6-X54 (a5 Fable F2, T6b): the same for a plain draft
+                    // (Next, or the Priority review), which opens only over
+                    // its form: one that lands after the user left route 9
+                    // (Home, Escape, another route) is dropped like a stale
+                    // one: no sheet, the form's guard ends.
                     let sheet_on_top = matches!(
                         self.router.current(),
                         Screen::SendReview | Screen::SendReviewFuture
                     );
-                    if self.lock_screen_up() {
+                    if self.lock_screen_up() || (!future && self.router.current() != Screen::Send) {
                         self.drop_late_send_sheet();
                     } else if future && !(sheet_on_top && self.review_holds_future_draft()) {
                         // P6-W36 + P6-X31 (fix-check a2 Fable F1): the sheet
@@ -6046,8 +6075,15 @@ impl AppVm {
         // first send would have the retyped password sign this one. Only
         // the asset form's own guard ends (C2: not while a left send is
         // out); the sheet is not cancelled (that would clear its
-        // `confirming`).
-        if opened && (!rg.is_asset() || rg.confirming() || rg.building() || self.left_while_sending)
+        // `confirming`). P6-X54 (a5 Fable F2, T6b): the user left the asset
+        // detail before the draft landed (Back to Assets, Home): the sheet
+        // opens only over its form.
+        if opened
+            && (!rg.is_asset()
+                || rg.confirming()
+                || rg.building()
+                || self.left_while_sending
+                || self.router.current() != Screen::AssetDetail)
         {
             drop(rg);
             if !self.left_while_sending {
@@ -6309,7 +6345,13 @@ impl AppVm {
     /// route behind — the stack resets to `[Home]` and Home re-seeds (the
     /// broadcast changed the ledger). The "Sent …" toast is queued by the
     /// result handler that calls this.
+    ///
+    /// P6-X54 (a5 Gemini F1): the user may have left the sheet while the
+    /// broadcast ran. A label typed on Receive is saved first (the reset
+    /// skips `navigate`'s save), and the route change wipes the left
+    /// screen's secrets (`wipe_left_route_secrets`, words included).
     pub fn send_confirmed(&mut self) {
+        self.commit_receive_label_on_leave();
         self.router.reset_root(Screen::Home);
         self.enter_home();
     }
@@ -7907,6 +7949,48 @@ mod tests {
             Some(format!("burst {first_kept}")),
             "the newest ordinary toasts are kept"
         );
+    }
+
+    fn sticky(message: &str) -> Toast {
+        Toast {
+            kind: ToastKind::Warning,
+            message: message.to_owned(),
+            sticky: true,
+        }
+    }
+
+    /// P6-X54 (a5 GPT part 1 F6): at the cap, with only sticky toasts
+    /// waiting, a routine toast is the one dropped; it never evicts a
+    /// sticky one. An incoming sticky toast still drops the oldest. Red
+    /// before: "Copied" evicted S1 and was queued last.
+    #[test]
+    fn a_routine_toast_never_evicts_a_waiting_sticky_one() {
+        let mut q = ToastQueue::new();
+        q.push(sticky("A"));
+        let _ = q.promote();
+        for i in 1..=TOAST_QUEUE_CAP {
+            q.push(sticky(&format!("S{i}")));
+        }
+        q.push(plain("Copied"));
+        assert_eq!(q.len(), 1 + TOAST_QUEUE_CAP, "the cap holds");
+        let mut seen = Vec::new();
+        while let Some(t) = q.dismiss() {
+            seen.push(t.message);
+        }
+        let want: Vec<String> = std::iter::once("A".to_owned())
+            .chain((1..=TOAST_QUEUE_CAP).map(|i| format!("S{i}")))
+            .collect();
+        assert_eq!(seen, want, "every sticky toast shows; 'Copied' never");
+
+        // A sticky newcomer at the same cap drops the oldest sticky one.
+        q.push(sticky("A"));
+        let _ = q.promote();
+        for i in 1..=TOAST_QUEUE_CAP {
+            q.push(sticky(&format!("S{i}")));
+        }
+        q.push(sticky("late"));
+        let _ = q.dismiss();
+        assert_eq!(q.current(), Some(&sticky("S2")), "S1, the oldest, went");
     }
 
     /// P6-X24 (Michael 11-25, Q1 = A; delta a5NW Q1): the lone-peer caveats

@@ -69,7 +69,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::headers_dat::set_meta;
+use super::headers_dat::{set_meta, sync_dir};
 use super::{RECORD_SIZE, Store, StoreError};
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder};
@@ -313,21 +313,6 @@ fn write_fs_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     fs::rename(&tmp, path).map_err(StoreError::Io)?;
     sync_dir(path.parent().unwrap_or_else(|| Path::new(".")))?;
     Ok(())
-}
-
-/// Fsync a directory (entries renamed into it are durable).
-fn sync_dir(dir: &Path) -> Result<(), StoreError> {
-    #[cfg(unix)]
-    {
-        let d = File::open(dir).map_err(StoreError::Io)?;
-        d.sync_data().map_err(StoreError::Io)?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
 }
 
 /// The prune staging/pending files under `dir` (for tests and operators).

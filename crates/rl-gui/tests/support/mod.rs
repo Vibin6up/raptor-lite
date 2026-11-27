@@ -21,6 +21,9 @@
 //! click through the controls, never around them); the `it` binary includes it for those.
 //! P6-V02 adds `input::click_disabled` (a user's click on a control that
 //! must be off) and `input::paste_into` (Ctrl+V, the way a URI arrives).
+//! P6-X54 adds `input::clear_toasts_over` and `input::user_click` (a toast
+//! chip over a control takes its click: the live tests click it away
+//! first); `ui_onboarding_live` and `bootstrap` include the module for those.
 //!
 //! The including binary's crate-root `#![allow(clippy::expect_used,
 //! clippy::unwrap_used)]` covers this module (it is part of that crate), so
@@ -759,6 +762,57 @@ pub mod input {
     pub fn click<C: ComponentHandle>(c: &C, el: &ElementHandle) {
         assert_actionable(c, el);
         el.mock_single_click(PointerEventButton::Left);
+    }
+
+    /// P6-X54: a click on the toast chip closes the toast and goes nowhere
+    /// else, and the testing backend runs no clock, so a toast raised in a
+    /// live flow never times out (the app's 4 s dwell). "Few peers connected
+    /// (2)" (the harness has two peers) sat over "Confirm and send" at
+    /// 1024x900 and took the click: the confirm never ran ("plain confirm:
+    /// no result within 60s", the X54 gate red). Before a click the test
+    /// does what a user does: it clicks away each toast whose chip covers
+    /// the control's centre (a no-op when none does).
+    pub fn clear_toasts_over(app: &rl_gui::App, el: &ElementHandle, what: &str) {
+        use i_slint_backend_testing::AccessibleRole;
+        let pos = el.absolute_position();
+        let size = el.size();
+        let (cx, cy) = (pos.x + size.width / 2.0, pos.y + size.height / 2.0);
+        for _ in 0..16 {
+            if !app.get_toast_visible() {
+                return;
+            }
+            let msg = app.get_toast_message().to_string();
+            let m = msg.clone();
+            let Some(chip) = app
+                .root_element()
+                .query_descendants()
+                .match_predicate(move |e| {
+                    e.accessible_role() == Some(AccessibleRole::ContentInfo)
+                        && e.accessible_label().is_some_and(|l| l.as_str() == m)
+                })
+                .find_first()
+            else {
+                return;
+            };
+            let (p, z) = (chip.absolute_position(), chip.size());
+            if !(cx >= p.x && cx <= p.x + z.width && cy >= p.y && cy <= p.y + z.height) {
+                return;
+            }
+            super::mark(&format!(
+                "{what}: the toast {msg:?} covers it: clicked away"
+            ));
+            click(app, &chip);
+            slint::platform::update_timers_and_animations();
+        }
+        panic!("{what}: toasts keep covering it");
+    }
+
+    /// A user click on the control with this label (the first element that
+    /// carries it), any toast over it clicked away first (P6-X54).
+    pub fn user_click(app: &rl_gui::App, label: &str) {
+        let el = super::find(app, label);
+        clear_toasts_over(app, &el, label);
+        click(app, &el);
     }
 
     /// One key press + release through the window (into the focus item).

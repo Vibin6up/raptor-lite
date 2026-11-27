@@ -1077,6 +1077,83 @@ fn escape_hides_the_words_first_then_goes_back() {
     );
 }
 
+/// P6-X54 (a5 Gemini F11): the words landing hide the password box that
+/// had the focus (the user typed the password, then clicked "Show words":
+/// a kit button's click leaves the focus where it was). The route-18 join
+/// hands the focus to the root, so Escape keeps working: the first hides
+/// the words, the next (after "Hide words") goes back. Red before: the
+/// focus stayed in the hidden box, Slint dropped it with the Escape key,
+/// and the words stayed shown until a click or Tab.
+#[test]
+fn escape_works_after_show_words_and_hide_words_take_the_focused_button() {
+    use crate::support::input::{click, press_key};
+    use slint::platform::Key;
+    let dir = temp_dir("x54-security-focus");
+    let (app, vm) = app_on(Screen::Settings, None, GuiConfig::defaults(dir));
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::SettingsSecurity);
+    pump();
+
+    // The password typed into its box (a click puts the focus in it).
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Your password", AccessibleRole::TextInput),
+    );
+    press_key(app.as_ref(), "x");
+    pump();
+    assert_eq!(
+        app.global::<rl_gui::Security>()
+            .get_words_password()
+            .as_str(),
+        "x",
+        "the focus is in the password box"
+    );
+    // Show words (the click leaves the focus in the box), then the words
+    // land and the box hides.
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Show words", AccessibleRole::Button),
+    );
+    pump();
+    reveal_through_the_vm(&vm);
+    pump();
+    assert!(
+        app.get_root_focused(),
+        "the root holds the focus once the box hides"
+    );
+    press_key(app.as_ref(), Key::Escape);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant(),
+        "the first Escape stays on Security"
+    );
+    assert_words_hidden(app.as_ref(), &vm);
+
+    // Hide words (clicked: the focus stays on the root while the box comes
+    // back), then Escape goes back.
+    reveal_through_the_vm(&vm);
+    pump();
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Hide words", AccessibleRole::Button),
+    );
+    pump();
+    assert_words_hidden(app.as_ref(), &vm);
+    assert!(
+        app.get_root_focused(),
+        "the root holds the focus once Hide words goes"
+    );
+    press_key(app.as_ref(), Key::Escape);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "Escape goes back"
+    );
+}
+
 // ── P6-V14 (finding 021): current, new, repeat in one column ────────────
 
 fn assert_change_fields_stacked(w: f32, h: f32) {

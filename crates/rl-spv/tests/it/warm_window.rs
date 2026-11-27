@@ -332,6 +332,9 @@ fn run_extension(
     let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
         headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())
     };
+    let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
+        headers_dat::rewind_extension_records(&dir, through - A + 1).map_err(|e| e.to_string())
+    };
     block_on(extend_headers(
         fetcher,
         &endpoints(),
@@ -348,6 +351,7 @@ fn run_extension(
         deadline(),
         &NoopHook,
         &mut persist,
+        &mut rewind,
     ))
 }
 

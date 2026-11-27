@@ -76,7 +76,7 @@ export global Router {
 /// The toast queue's event surface (the VM owns the queue — src/vm/mod.rs).
 export global Toasts {
     // Fired when the on-screen toast dismisses itself (the KitToast timer runs
-    // out) so the VM can advance the queue.
+    // out) or is clicked away (P6-X54), so the VM can advance the queue.
     callback dismissed;
 }
 
@@ -197,7 +197,7 @@ export component App inherits Window {
 
     // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
     // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses
-    // — only Escape clears it; P6-X24: a newer toast waits behind it).
+    // — only Escape or a click clears it; P6-X24: a newer toast waits behind it).
     in property<int> toast-ticks: 20;
 
     // Public functions: the Rust entry points into the UI (pattern 13's note —
@@ -269,6 +269,15 @@ export component App inherits Window {
     changed send-box-seen => {
         if ((Router.route == 10 && (root.send-box-seen == 0 || scope.has-focus || send-review-screen.auth-focused))
                 || (Router.route == 11 && (root.send-box-seen == 0 || scope.has-focus || send-review-future-screen.auth-focused))) {
+            root.focus-current();
+        }
+    }
+    // P6-X54 (a5 Gemini F11): the same join for Settings > Security (route 18 has no
+    // target, so the root takes the focus: Escape works, no ring). Show words, Hide
+    // words and the Turn off / Ask-again prompts each took the focused control away.
+    property<int> settings-security-seen: settings-security-screen.section-seen;
+    changed settings-security-seen => {
+        if (Router.route == 18) {
             root.focus-current();
         }
     }

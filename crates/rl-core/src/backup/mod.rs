@@ -26,6 +26,7 @@
 //!
 //! No path appears in an error, a log line or an event (finding 065).
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -257,15 +258,23 @@ fn place_new(mut temp: Leftover, dest: &Path) -> Result<(), CoreError> {
 
 /// Resolve `p` to a canonical absolute path when it may not exist yet: the
 /// longest existing ancestor canonicalized (symlinks resolved), the rest
-/// appended; a dangling symlink is followed by hand. `None` when a part
-/// can't be read (permission, a loop): the caller then refuses.
+/// appended; a dangling symlink is followed by hand. A part under a file
+/// is appended like a missing one (nothing can be made there: a stray
+/// file named `main` must not hide the folders beside it, P6-X51b).
+/// `None` when a part can't be read (permission, a loop): the caller then
+/// refuses.
 fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
     if depth > 40 {
         return None;
     }
     match std::fs::canonicalize(p) {
         Ok(c) => Some(c),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
             let parent = match p.parent() {
                 Some(q) if !q.as_os_str().is_empty() => q,
                 _ => Path::new("."),
@@ -310,78 +319,145 @@ fn win_parts(p: &Path) -> Vec<String> {
 }
 
 /// Whether a file written to `target` (it may not exist yet) would land
-/// inside the data folder `data_dir`, or the wallets / chain folder of
-/// `network`, also when linked elsewhere: the live `<wallet>.sqlite` and
-/// its -wal/-shm, a second `*.sqlite` that stops every later start,
+/// inside the data folder `data_dir`, or a chain's folder or wallets
+/// folder there, also when linked elsewhere: the live `<wallet>.sqlite`
+/// and its -wal/-shm, a second `*.sqlite` that stops every later start,
 /// gui.toml, the logs. The wallets folder and its parent chain folder are
 /// compared on their own (either may be a link to another disk, P6-X43),
-/// and so is a wallet file that is itself a link: its real path and the
-/// -wal/-shm beside it (P6-X51). All sides are compared canonical
-/// (symlinks resolved, a dangling one followed; on Windows
-/// case-insensitive and `\\?\`-tolerant). Fail closed: a side that can't
-/// be resolved, or a wallets folder that can't be listed, counts as
-/// inside. [`Core::backup_wallet`](crate::api::Core::backup_wallet)
-/// refuses such a target (`BackupInDataFolder`); the app's Save dialogs
-/// (backup and CSV export) and the CLI's `backup` check it too, before
-/// Core is asked (P6-X13; one rule, kept here since P6-X29; one helper for
-/// all three since P6-X51).
+/// and so is a wallet file that is itself a link: its real path and its
+/// -wal/-shm/-journal (P6-X51). Every chain's folders count, not only
+/// `_network`'s: the other chain's may be linked away too, and its wallet
+/// file is as live when the app next starts on it (P6-X51b; the
+/// parameter stays for the callers). Both the target's real path and its
+/// landing path (its folder resolved, its own name kept) are compared: a
+/// target that is itself a link, `<data>/gui.toml -> /out/gui.toml`, is
+/// replaced where it is by the final rename (P6-X51b). All sides are
+/// compared canonical (symlinks resolved, a dangling one followed; on
+/// Windows case-insensitive and `\\?\`-tolerant). Fail closed: a side
+/// that can't be resolved, a wallets folder that can't be listed, or an
+/// entry there that can't be resolved and is named like a wallet file,
+/// counts as inside (`on_linked_wallet_file`).
+/// [`Core::backup_wallet`](crate::api::Core::backup_wallet) refuses such
+/// a target (`BackupInDataFolder`); the app's Save dialogs (backup and
+/// CSV export) and the CLI's `backup` check it too, before Core is asked
+/// (P6-X13; one rule, kept here since P6-X29; one helper for all three
+/// since P6-X51).
 #[must_use]
-pub fn in_data_folder(target: &Path, data_dir: &Path, network: Chain) -> bool {
-    let Some(t) = resolve(target, 0) else {
+pub fn in_data_folder(target: &Path, data_dir: &Path, _network: Chain) -> bool {
+    let (Some(t), Some(landing)) = (resolve(target, 0), landing(target)) else {
         return true;
     };
     let windows = cfg!(windows);
-    let chain = data_dir.join(network.name());
-    let wallets = chain.join("wallets");
-    [data_dir, chain.as_path(), wallets.as_path()]
-        .into_iter()
-        .any(|d| resolve(d, 0).is_none_or(|d| within(&t, &d, windows)))
-        || on_linked_wallet_file(&t, &wallets, windows)
+    let sides = [t.as_path(), landing.as_path()];
+    let wallets = |c: &Chain| data_dir.join(c.name()).join("wallets");
+    let folders = Chain::ALL
+        .iter()
+        .flat_map(|c| [data_dir.join(c.name()), wallets(c)]);
+    std::iter::once(data_dir.to_path_buf())
+        .chain(folders)
+        .any(|d| resolve(&d, 0).is_none_or(|d| sides.iter().any(|s| within(s, &d, windows))))
+        || Chain::ALL
+            .iter()
+            .any(|c| on_linked_wallet_file(&sides, &wallets(c), windows))
 }
 
-/// `t` (canonical) is a linked entry of the wallets folder `wallets` at
-/// its real place (or inside it, for a linked folder), or a sidecar there
-/// whose name starts with the entry's (`-wal`, `-shm`, `-journal`). A
-/// plain entry is inside the wallets folder already. A folder that isn't
-/// there has no entries; one that can't be listed refuses (fail closed).
-fn on_linked_wallet_file(t: &Path, wallets: &Path, windows: bool) -> bool {
+/// Where a rename to `target` lands: its folder resolved, its own name
+/// kept (a link there is replaced, not followed); `target` resolved when
+/// it has no name of its own (`/`, `..`). `None` when the folder can't be
+/// resolved.
+fn landing(target: &Path) -> Option<PathBuf> {
+    let Some(name) = target.file_name() else {
+        return resolve(target, 0);
+    };
+    let parent = match target.parent() {
+        Some(q) if !q.as_os_str().is_empty() => q,
+        _ => Path::new("."),
+    };
+    Some(resolve(parent, 0)?.join(name))
+}
+
+/// The suffixes SQLite adds to a database file's name for its sidecars.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// One of `sides` (canonical) is a linked entry of the wallets folder
+/// `wallets` at its real place (or inside it, for a linked folder), or a
+/// sidecar there ([`is_sidecar`]). A plain entry is inside the wallets
+/// folder already. A folder that isn't there, or a `wallets` that is a
+/// file, has no entries; one that can't be listed refuses (fail closed).
+/// An entry that can't be read or resolved refuses only when it is named
+/// like a wallet file or its sidecar (Core counts it, [`wallet_named`]);
+/// any other is passed over, so one broken link can't block every backup
+/// and export (P6-X51b).
+fn on_linked_wallet_file(sides: &[&Path], wallets: &Path, windows: bool) -> bool {
     let entries = match std::fs::read_dir(wallets) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return false;
+        }
         Err(_) => return true,
     };
     for entry in entries {
         let Ok(entry) = entry else { return true };
-        match entry.file_type() {
+        let real = match entry.file_type() {
             Ok(k) if !k.is_symlink() => continue,
-            Ok(_) => {}
-            Err(_) => return true,
-        }
-        let Some(real) = resolve(&entry.path(), 0) else {
-            return true;
+            Ok(_) => resolve(&entry.path(), 0),
+            Err(_) => None,
         };
-        if within(t, &real, windows) || is_sidecar(t, &real, windows) {
+        let Some(real) = real else {
+            if wallet_named(&entry.file_name()) {
+                return true;
+            }
+            continue;
+        };
+        if sides
+            .iter()
+            .any(|t| within(t, &real, windows) || is_sidecar(t, &real, windows))
+        {
             return true;
         }
     }
     false
 }
 
-/// `t` sits in `file`'s folder with a name that starts with `file`'s
-/// (both canonical; on Windows without case or `\\?\`).
+/// A wallets-folder entry named like a wallet file (`*.sqlite`) or one of
+/// its sidecars, without case (the stricter reading on every host).
+fn wallet_named(name: &OsStr) -> bool {
+    let n = name.to_string_lossy().to_lowercase();
+    n.ends_with(".sqlite")
+        || SIDECARS
+            .iter()
+            .any(|s| n.strip_suffix(s).is_some_and(|f| f.ends_with(".sqlite")))
+}
+
+/// `t` sits in `file`'s folder, named `file`'s name plus one of the three
+/// [`SIDECARS`] suffixes (both canonical; on Windows without case or
+/// `\\?\`). Any other name there (`alpha.sqlite.rlbackup`) is a new file.
 fn is_sidecar(t: &Path, file: &Path, windows: bool) -> bool {
     if windows {
         let (tp, fp) = (win_parts(t), win_parts(file));
         return match (tp.split_last(), fp.split_last()) {
             (Some((tn, td)), Some((fname, fd))) => {
-                !fd.is_empty() && td == fd && tn.starts_with(fname.as_str())
+                !fd.is_empty()
+                    && td == fd
+                    && tn
+                        .strip_prefix(fname.as_str())
+                        .is_some_and(|rest| SIDECARS.contains(&rest))
             }
             _ => false,
         };
     }
     match (t.parent(), file.parent(), t.file_name(), file.file_name()) {
         (Some(td), Some(fd), Some(tn), Some(fname)) => {
-            td == fd && tn.as_encoded_bytes().starts_with(fname.as_encoded_bytes())
+            td == fd
+                && tn
+                    .as_encoded_bytes()
+                    .strip_prefix(fname.as_encoded_bytes())
+                    .is_some_and(|rest| SIDECARS.iter().any(|s| rest == s.as_bytes()))
         }
         _ => false,
     }
