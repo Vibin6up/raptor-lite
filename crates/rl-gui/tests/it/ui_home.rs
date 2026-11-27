@@ -379,8 +379,8 @@ fn sync_pill_backoff_counts_down_with_the_error() {
     assert!(home().get_syncing(), "the dot stays instant while retrying");
     assert_eq!(
         home().get_sync_detail().as_str(),
-        "peers unreachable",
-        "the user-safe error rides the detail line"
+        "No peers connected",
+        "the error rides the detail line in user words (P6-X59)"
     );
 }
 
@@ -1222,6 +1222,141 @@ fn home_peers_pill_on_by_default_then_under_the_sync_pill() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X59 (rc.1 polish item 1, `home-error-*`): an offline wallet's backoff
+/// shows user words, never Core's raw error — rc.1 showed "headers: spv phase
+/// `headers` failed: no peer completed a handshake", backticks and all. A
+/// no-peer error reads "No peers connected" (the peers pill's own sentence).
+/// At the 480x360 minimum the sync pill stays beside the title and inside
+/// the window — eliding its words when they are wider than the room — and
+/// the "No peers" pill keeps its full width inside the window (rc.1: the
+/// pill ran off the right edge and pushed the chip out to its dot). Red
+/// before: the detail was the raw text and the pills ended past x = 480.
+#[test]
+fn home_offline_backoff_says_no_peers_and_fits_the_minimum_window() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let (w, h) = (480.0_f32, 360.0_f32);
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: w,
+            height: h,
+        }));
+    let progress = |last_error: Option<&str>, uncovered_below: Option<u64>| SyncProgress {
+        phase: SyncPhase::Headers,
+        height: 0,
+        target_height: 0,
+        peers: 0,
+        eta_secs: None,
+        last_error: last_error.map(str::to_owned),
+        next_retry_secs: last_error.map(|_| 8),
+        uncovered_below,
+    };
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(progress(
+            Some("headers: spv phase `headers` failed: no peer completed a handshake"),
+            None,
+        )),
+        peers: Some(PeerSummary {
+            connected: 0,
+            limit: 8,
+            distinct_subnets: 0,
+        }),
+        ..Default::default()
+    });
+    settle();
+    assert_eq!(home().get_sync_text().as_str(), "Retrying in 8 s");
+    assert_eq!(
+        home().get_sync_detail().as_str(),
+        "No peers connected",
+        "user words on the detail line, not the raw error"
+    );
+
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    let check = |what: &str| {
+        let sync = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::pill")
+            .next()
+            .expect("the sync pill");
+        let title = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::title-t")
+            .next()
+            .expect("the title");
+        let label = sync.accessible_label().unwrap_or_default();
+        assert!(
+            !label.contains('`') && !label.contains("spv phase"),
+            "{what}: no raw error in the pill ({label:?})"
+        );
+        let (sx, _, sw, _) = rect(&sync);
+        let (tx, _, tw, _) = rect(&title);
+        assert!(
+            sx + sw <= w + 0.5,
+            "{what}: the sync pill ends inside the window ({:.1})",
+            sx + sw
+        );
+        assert!(tx + tw < sx, "{what}: the sync pill stays beside the title");
+        // The detail line is hidden (not queryable) while the VM sets none.
+        let mut ids = vec!["KitStatusPill::text-t"];
+        if !home().get_sync_detail().is_empty() {
+            ids.push("KitStatusPill::detail-t");
+        }
+        for id in ids {
+            let t = sync
+                .query_descendants()
+                .match_id(id)
+                .find_first()
+                .unwrap_or_else(|| panic!("{what}: the sync pill's {id}"));
+            let (x, _, tw, _) = rect(&t);
+            assert!(
+                x + tw <= sx + sw + 0.5,
+                "{what}: the pill's {id} stays inside the pill ({:.1} vs {:.1})",
+                x + tw,
+                sx + sw
+            );
+        }
+    };
+    check("offline backoff");
+
+    // The "No peers" pill: inside the window at its full width — its words
+    // whole inside it, never shrunk to the dot.
+    let peers = ElementHandle::find_by_accessible_label(app.as_ref(), "No peers connected")
+        .next()
+        .expect("the No peers pill is on screen");
+    let (px, _, pw, _) = rect(&peers);
+    assert!(
+        px + pw <= w + 0.5,
+        "the No peers pill ends inside the window ({:.1})",
+        px + pw
+    );
+    let words = peers
+        .query_descendants()
+        .match_id("KitStatusPill::text-t")
+        .find_first()
+        .expect("the No peers pill's words");
+    let (wx, _, ww, _) = rect(&words);
+    assert!(
+        ww > 0.0 && wx + ww <= px + pw + 0.5,
+        "the pill's words fit inside it ({wx:.1}+{ww:.1} vs {px:.1}+{pw:.1})"
+    );
+
+    // The longest phase text the pill shows (the incomplete range) fits too.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(progress(None, Some(1_458_817))),
+        ..Default::default()
+    });
+    settle();
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "incomplete: history below 1458817 not scanned yet"
+    );
+    check("incomplete range");
 }
 
 /// P6-V15 (finding 024): every dot tone the pill can show is ≥ 3:1 against

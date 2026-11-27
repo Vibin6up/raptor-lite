@@ -1,0 +1,5 @@
+# P6-X67 (mainnet-spend / mainnet-ro suite lows: nightly banner, cap depth, T2 IS shape, confirmed-arm node failure, status words tied to cli.rs, p2p_restore below-the-store check + env -u RL_SCAN_TRACE)
+tools/suites/mainnet-spend.sh
+tools/suites/mainnet-ro.sh
+.cards/P6-X67.*
+.cards/P6-X67.owns

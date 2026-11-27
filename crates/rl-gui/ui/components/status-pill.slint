@@ -18,6 +18,11 @@ export component KitStatusPill inherits Rectangle {
     in property<StatusTone> dot: StatusTone.good;
     // The accessible sentence; "" = the text (+ " — " + detail).
     in property<string> label: "";
+    // P6-X59 (rc.1 polish item 1): the widest the pill may grow — Home passes the
+    // room its header row leaves beside the title. Past it the pill stops growing and
+    // its words elide ("…") instead of running off the window edge (rc.1 at 480x360).
+    // The default never caps.
+    in property<length> max-pill-width: 100000px;
 
     // Test mirrors.
     out property<color> dot-color: dot-r.background;
@@ -26,8 +31,14 @@ export component KitStatusPill inherits Rectangle {
     out property<string> pill-detail: detail-t.text;
     out property<color> pill-text-color: text-t.color;
 
-    width: (root.detail == "" ? text-t.width : max(text-t.width, detail-t.width))
+    // The words' own width plus the padding (dot inset, dot, gap, right inset) —
+    // the pill's width while it fits under the cap. `preferred-width`: the texts'
+    // `width` follows the pill's.
+    property<length> natural-width: (root.detail == "" ? text-t.preferred-width
+            : max(text-t.preferred-width, detail-t.preferred-width))
         + Theme.s3 * 3 + Theme.s2;
+    // Never narrower than the dot and the paddings.
+    width: max(min(root.natural-width, root.max-pill-width), Theme.s3 * 3 + Theme.s2);
     height: root.detail == "" ? Theme.s5 : Theme.s5 + Theme.s3;
     border-radius: self.height / 2;
     background: Theme.surface;
@@ -55,6 +66,9 @@ export component KitStatusPill inherits Rectangle {
         accessible-role: none;
         x: dot-r.x + dot-r.width + Theme.s2;
         y: Theme.s1;
+        // P6-X59: the room inside the pill; a capped pill elides its words.
+        width: root.width - self.x - Theme.s3;
+        overflow: elide;
         text: root.text;
         // The `off` tone greys the words too (no peers, still connecting).
         color: root.dot == StatusTone.off ? Theme.muted : Theme.text;
@@ -69,6 +83,8 @@ export component KitStatusPill inherits Rectangle {
         accessible-role: none;
         x: text-t.x;
         y: Theme.s1 + Theme.t-caption + Theme.s1;
+        width: text-t.width;
+        overflow: elide;
         text: root.detail;
         color: Theme.muted;
         font-size: Theme.t-caption;

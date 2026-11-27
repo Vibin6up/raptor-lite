@@ -3,8 +3,9 @@
 //!
 //! The offline world's Core dials a dead loopback endpoint, so every sync attempt
 //! fails and the product enters its backoff: the sync pill shows the "Retrying in
-//! N s" line with the user-safe dial error on the detail line (format::sync_pill —
-//! the retry countdown beats the plain percentage). That is exactly what an
+//! N s" line with "No peers connected" on the detail line (format::sync_pill —
+//! the retry countdown beats the plain percentage; P6-X59: the dial error in user
+//! words, the raw text in the log only). That is exactly what an
 //! offline wallet sees. The scene waits for the retry report to land (the VM's
 //! `HomeVm::sync().next_retry_secs` becomes `Some`) so the draw shows the backoff
 //! line, not the initial "Syncing 0 %" startup line.

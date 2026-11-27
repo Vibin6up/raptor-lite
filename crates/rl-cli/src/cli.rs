@@ -342,6 +342,23 @@ pub struct ImportArgs {
     /// token is the WIF.
     #[arg(value_name = "WIF_FILE")]
     pub wif_file: PathBuf,
+    /// Fast import (P6-X63a), as `restore --fast`: after importing, drive
+    /// startup-to-steady with the verified-Electrum fast path — the scan
+    /// takes the key's txs from an Electrum server's proven history instead
+    /// of a full P2P range scan, and falls back to the P2P scan when the
+    /// server can't prove them (nothing the server said is then kept).
+    #[arg(long)]
+    pub fast: bool,
+    /// Override the curated Electrum servers for `--fast`: comma-separated
+    /// `host:port` (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -1335,6 +1352,24 @@ fn parse_electrum_server(raw: &str) -> Result<String, String> {
 /// 023): the one list lives in rl-core, shared with the GUI's prefilled box.
 use rl_core::CURATED_ELECTRUM_SERVERS;
 
+/// The Electrum servers `--fast` turns on (P4-A1-3 decision 4): the curated
+/// list, or the `--electrum` overrides when given. Empty without `--fast`
+/// (`--electrum` alone changes nothing). P6-X63a: `restore --fast` and
+/// `import --fast` both take their servers from here, so the two can't
+/// drift apart.
+fn fast_electrum_servers(fast: bool, overrides: &[String]) -> Vec<String> {
+    if !fast {
+        Vec::new()
+    } else if overrides.is_empty() {
+        CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        overrides.to_vec()
+    }
+}
+
 /// Start a `Core` for `data_dir`/`network` (frozen `Core::start(cfg)`) and,
 /// where the chain can carry a live side, its [`LiveDriver`] (P5-A0-2):
 /// `LiveDriver::start` picks the broadcaster endpoints exactly as before
@@ -1367,8 +1402,9 @@ fn start_core(
         network: chain,
         peer_limit: 8,
         socks5: socks5.map(str::to_string),
-        // P4-A1-3: `restore --fast` turns the verified-Electrum fast
-        // restore on with its servers; every other command leaves it off.
+        // P4-A1-3: `restore --fast` (and, P6-X63a, `import --fast`) turns
+        // the verified-Electrum fast restore on with its servers; every
+        // other command leaves it off.
         electrum_enabled: electrum.is_some_and(|s| !s.is_empty()),
         electrum_servers: electrum.map(<[String]>::to_vec).unwrap_or_default(),
         paranoid: false,
@@ -1732,11 +1768,15 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             );
         }
     };
+    // P6-X63a: `--fast` mirrors `restore --fast` — the same servers (the
+    // curated list or `--electrum`), the live side driven, `--socks5`
+    // riding along, and the same drive to steady state below.
+    let electrum_servers = fast_electrum_servers(a.fast, &a.electrum);
     let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        a.fast, // only `--fast` drives the live side (like `restore --fast`)
+        a.fast.then_some(electrum_servers.as_slice()),
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
         cli.connect.clone(),
     ) {
@@ -1761,7 +1801,14 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
     {
         Ok(info) => {
             print_wallet_result("imported", &info, a.json);
-            EXIT_OK
+            // P6-X63a: as `restore --fast` — keep driving until steady
+            // state; the scan phase runs the Electrum fast path (with the
+            // P2P fallback) and persists the verified resume point.
+            if a.fast {
+                drive_to_steady(&guard, a.json, None, true)
+            } else {
+                EXIT_OK
+            }
         }
         Err(e) => report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     }
@@ -2161,18 +2208,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     // restore with the curated servers (or the `--electrum` overrides),
     // routes the connections through `--socks5`, and drives the live side
     // so the scan phase (and its Electrum fast path) actually runs.
-    let electrum_servers: Vec<String> = if a.fast {
-        if a.electrum.is_empty() {
-            CURATED_ELECTRUM_SERVERS
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        } else {
-            a.electrum.clone()
-        }
-    } else {
-        Vec::new()
-    };
+    let electrum_servers = fast_electrum_servers(a.fast, &a.electrum);
     let (core, driver) = match start_core(
         &data_dir,
         cli.network,
@@ -5725,6 +5761,68 @@ mod tests {
         args.extend_from_slice(&["--after-blocks", "2147483647"]);
         let a = parse(&args).unwrap();
         assert_eq!(a, Some(i32::MAX as u32));
+    }
+
+    /// P6-X63a: `import` takes `--fast` and `--electrum` as `restore` does,
+    /// and both commands pick their servers through the one helper: the
+    /// curated list by default, the `--electrum` list when given, nothing
+    /// without `--fast`.
+    #[test]
+    fn import_fast_takes_the_servers_restore_fast_takes() {
+        fn parse(args: &[&str]) -> (bool, Vec<String>) {
+            let cli = Cli::try_parse_from(std::iter::once("rl-cli").chain(args.iter().copied()))
+                .expect("the command line parses");
+            match cli.cmd {
+                Cmd::Import(a) => (a.fast, a.electrum),
+                Cmd::Restore(a) => (a.fast, a.electrum),
+                _ => panic!("not import or restore"),
+            }
+        }
+        let own = vec!["a.example:50002".to_string(), "b.example:50001".to_string()];
+        let curated: Vec<String> = CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(!curated.is_empty(), "the curated list is set");
+
+        let (fast, servers) = parse(&["import", "--fast", "w.txt"]);
+        assert!(fast);
+        assert_eq!(fast_electrum_servers(fast, &servers), curated);
+        let (fast, servers) = parse(&[
+            "import",
+            "--fast",
+            "--electrum",
+            "a.example:50002,b.example:50001",
+            "w.txt",
+        ]);
+        assert!(fast);
+        assert_eq!(servers, own);
+        assert_eq!(fast_electrum_servers(fast, &servers), own);
+        // `--electrum` without `--fast` turns nothing on (as for restore).
+        let (fast, servers) = parse(&["import", "--electrum", "a.example:50002", "w.txt"]);
+        assert!(!fast);
+        assert!(fast_electrum_servers(fast, &servers).is_empty());
+        let (fast, servers) = parse(&["import", "w.txt"]);
+        assert!(!fast && servers.is_empty());
+
+        // The same lines on `restore` give the same servers.
+        let (fast, servers) = parse(&["restore", "--fast", "--xpub", "x"]);
+        assert_eq!(fast_electrum_servers(fast, &servers), curated);
+        let (fast, servers) = parse(&[
+            "restore",
+            "--fast",
+            "--electrum",
+            "a.example:50002,b.example:50001",
+            "--xpub",
+            "x",
+        ]);
+        assert_eq!(fast_electrum_servers(fast, &servers), own);
+
+        // A bad server entry is a usage error on `import` too.
+        let e = Cli::try_parse_from(["rl-cli", "import", "--fast", "--electrum", "nope", "w.txt"])
+            .err()
+            .expect("a server without a port is refused");
+        assert!(matches!(e.kind(), ErrorKind::ValueValidation), "{e:?}");
     }
 
     /// `fmt_duration_h` humanizes the unlock-rule duration (P4F-1): the
