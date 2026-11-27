@@ -1767,13 +1767,33 @@ pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
 /// - the batch that reaches the row ends on another hash, or
 /// - a batch's first header does not link to the cursor (the cursor is
 ///   then the suspect, so that peer is neither banned nor rotated away:
-///   it is asked again from the row's hash).
+///   it is asked again from the row's hash). P6-X45c: a peer is excused
+///   like this ONCE per call. Its second unlinked first header is its
+///   own fault as on main: it is banned (above the window zone) and
+///   rotated away, and nothing is rewound (if the cursor is bad after
+///   all, the next peer's one excuse takes it back).
 ///
 /// `on_rewind(h)` cuts the caller's temp file back to the records
 /// through height `h` and returns its last ≤ 61 records (oldest first,
-/// the record at `h` last); the fetch goes on from there. At most one
-/// segment is fetched again per rewind, and a rewind needs persisted
-/// progress first, so the stall count still bounds the loop.
+/// the record at `h` last); the fetch goes on from there.
+///
+/// What bounds the loop (P6-X45c, X45b review C2; the X45b text here
+/// claimed the stall count did, and it did not: every verified batch
+/// reset it, so a peer that alternated one good batch and one unlinked
+/// first header was asked for ever):
+/// - the deadline is checked before every request, not only between
+///   segments;
+/// - a verified batch resets the stall count only when it takes the
+///   fetch ABOVE the furthest height this call has reached. Headers
+///   fetched again after a rewind earn nothing, so between two real
+///   advances at most `2 × peers` requests can fail, and there are at
+///   most `b − start` real advances.
+///
+/// The last stretch (P6-X45c, X45b review C3): above the last row below
+/// `b` no row commits to the headers. The caller adds the hash that the
+/// store's record `b` names as its parent as a row at `b − 1`
+/// ([`rows_with_base_link`]), and that stretch is then held against it
+/// like any other segment.
 #[allow(clippy::too_many_arguments)] // 16 params — mirrors the driver's segment-loop context
 pub async fn extend_headers<F: SegmentFetcher>(
     fetcher: &F,
@@ -1817,6 +1837,12 @@ pub async fn extend_headers<F: SegmentFetcher>(
     };
 
     let mut local = start.saturating_sub(1);
+    // P6-X45c (X45b review C2), see the fn doc: the furthest height this
+    // call has reached (only a batch that passes it resets the stall
+    // count), and the peers already excused once for a first header
+    // that did not link.
+    let mut best = local;
+    let mut excused: HashSet<String> = HashSet::new();
 
     // Fresh start: fetch and verify the anchor (the checkpoint row at
     // `a`, or genesis) before any batch — the same check the driver's
@@ -1876,6 +1902,7 @@ pub async fn extend_headers<F: SegmentFetcher>(
                     });
                     cursor = h;
                     local = a;
+                    best = a;
                     break;
                 }
                 Ok(Err(e)) => {
@@ -1905,6 +1932,12 @@ pub async fn extend_headers<F: SegmentFetcher>(
         let seg_end = boundary.map(|c| c.height).unwrap_or(end);
         let seg_end_hash = boundary.map(|c| c.hash).unwrap_or(BlockHash::ZERO);
         while local < seg_end {
+            // P6-X45c (X45b review C2): also here. Rewinds keep this
+            // loop inside one segment, where the outer check is not
+            // reached.
+            if deadline < Instant::now() {
+                return Err(SyncError::Deadline);
+            }
             let remaining = seg_end - local;
             let max = (remaining as usize).min(EXT_MAX_HEADERS);
             let ep = order[head].clone();
@@ -2049,12 +2082,18 @@ pub async fn extend_headers<F: SegmentFetcher>(
                         Ok(()) => {
                             // Verified: persist (the caller's temp-file
                             // append, fsynced), then advance. A verified
-                            // batch resets the stall count.
+                            // batch resets the stall count when it is real
+                            // progress: above everything this call reached
+                            // before (P6-X45c; not headers fetched again
+                            // after a rewind).
                             on_batch(&batch).map_err(SyncError::Store)?;
                             window.extend_from_slice(&prefix);
                             local += batch.len() as u64;
                             cursor = batch.last().map_or(cursor, |h| h.hash());
-                            stalls = 0;
+                            if local > best {
+                                best = local;
+                                stalls = 0;
+                            }
                         }
                         Err(e) => {
                             // Gate failures inside the incomplete-window
@@ -2083,11 +2122,17 @@ pub async fn extend_headers<F: SegmentFetcher>(
                                 .filter(|h| (a..=local).contains(h))
                                 .max()
                                 .unwrap_or(a);
+                            // P6-X45c (X45b review C2): the cursor is
+                            // the suspect once per peer per call. A
+                            // peer whose first header fails to link a
+                            // second time is treated as on main (ban,
+                            // rotate, no rewind).
                             let cursor_suspect = local > seg_start
                                 && matches!(
                                     &e,
                                     SyncError::Linkage { height, .. } if *height == local + 1
-                                );
+                                )
+                                && excused.insert(ep.to_string());
                             let rewind = local > seg_start
                                 && (cursor_suspect
                                     || matches!(&e, SyncError::SegmentMismatch { .. }));
@@ -2146,6 +2191,43 @@ pub async fn extend_headers<F: SegmentFetcher>(
         }
     }
     Ok(local)
+}
+
+/// P6-X45c (X45b review C3): the rows [`extend_headers`] is given for
+/// a store based at `b`, whose record `b` names `base_prev` as its
+/// parent. From the last checkpoint row below `b` up to `b − 1` no row
+/// commits to the fetched headers, so a peer could serve a forged,
+/// well-linked stretch there. This adds the one hash that is known for
+/// it, the header at `b − 1`, as a row; the fetch then holds the
+/// stretch against it with the rules of every other segment (the batch
+/// that reaches it must end on that hash, else the peer is banned and
+/// rotated away and the stretch is taken back to the last real row).
+/// Only `height` and `hash` of the added row mean anything. Nothing is
+/// added when `b − 1` is not above `a` or the table has a row there.
+#[must_use]
+pub fn rows_with_base_link(
+    rows: &[Checkpoint],
+    a: u64,
+    b: u64,
+    base_prev: BlockHash,
+) -> Vec<Checkpoint> {
+    let mut out = rows.to_vec();
+    let at = b.saturating_sub(1);
+    if at > a && !out.iter().any(|c| c.height == at) {
+        let pos = out.partition_point(|c| c.height < at);
+        out.insert(
+            pos,
+            Checkpoint {
+                height: at,
+                hash: base_prev,
+                nbits: 0,
+                time: 0,
+                chainwork: U256::from_limbs([0; 4]),
+                merkle_root: base_prev,
+            },
+        );
+    }
+    out
 }
 
 /// P5-FX-016f (PLAN §3.3/§5.4): the 60-header DGW window below a
@@ -2827,6 +2909,13 @@ impl LiveNet {
     /// the swap happened (the caller re-takes the store), `false` when
     /// nothing was needed. A partial attempt leaves its temp file; the
     /// next pass resumes from it without re-fetching.
+    ///
+    /// P6-X45c (X45b review C3): the fetched prefix must link to the
+    /// store's record `b`. The fetch holds the last stretch against that
+    /// record's parent hash ([`rows_with_base_link`]); a finished temp
+    /// file that still does not link (one an older build completed) is
+    /// cut back to the last checkpoint row below `b` instead of being
+    /// swapped in, and the next pass fetches the stretch again.
     async fn extend_down(
         &self,
         store: &mut Store,
@@ -2908,25 +2997,56 @@ impl LiveNet {
         let rec = Arc::clone(&self.ban_hook);
         let dir = store.dir.clone();
         let progressed = &self.extension_progressed;
+        // P6-X45c (X45b review C2 side note): a pass has progressed when
+        // its temp file holds more records than the fewest it held
+        // during the pass. Records a rewind took back do not count; a
+        // pass that only persisted batches it then lost reports `false`.
+        let have = AtomicU64::new(start.saturating_sub(a));
+        let floor = AtomicU64::new(start.saturating_sub(a));
         let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
             headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())?;
             // P6-X52b: the pass got somewhere (`LiveTip::extension_progressed`).
-            if !batch.is_empty() {
-                progressed.store(true, Ordering::Release);
-            }
+            let now = have.fetch_add(batch.len() as u64, Ordering::AcqRel) + batch.len() as u64;
+            progressed.store(now > floor.load(Ordering::Acquire), Ordering::Release);
             Ok(())
         };
         // P6-X45b (X52b review C3): a segment whose persisted part proved
         // bad is cut back to its checkpoint row (see `extend_headers`).
+        // P6-X45c (X45b review C8): the record kept last is checked
+        // against the row BEFORE the cut; a temp file that does not hold
+        // the row there is deleted (the next pass starts again at `a`)
+        // instead of being left cut with a cursor no peer links to.
+        let genesis = self.params.genesis_hash;
         let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
-            headers_dat::rewind_extension_records(&dir, through.saturating_sub(a) + 1)
-                .map_err(|e| e.to_string())
+            let keep = through.saturating_sub(a) + 1;
+            let row_hash = rows
+                .iter()
+                .find(|c| c.height == through)
+                .map(|c| c.hash)
+                .or((through == 0).then_some(genesis));
+            let kept = match row_hash {
+                Some(h) => headers_dat::rewind_extension_to_row(&dir, keep, h),
+                None => headers_dat::rewind_extension_records(&dir, keep),
+            };
+            let now = if kept.is_ok() { keep } else { 0 };
+            have.store(now, Ordering::Release);
+            floor.fetch_min(now, Ordering::AcqRel);
+            progressed.store(false, Ordering::Release);
+            kept.map_err(|e| e.to_string())
         };
         let policy = self.policy()?;
+        // P6-X45c (X45b review C3): the last stretch is held against the
+        // parent hash the store's own record `b` names.
+        let base_prev = store
+            .dat
+            .read_at(b)
+            .ok_or_else(|| LiveError::Store(format!("no base record at {b}")))?
+            .prev_block;
+        let linked_rows = rows_with_base_link(rows, a, b, base_prev);
         let local = extend_headers(
             fetcher,
             peers,
-            rows,
+            &linked_rows,
             a,
             b,
             start,
@@ -2953,6 +3073,25 @@ impl LiveNet {
         // + the store's current records (record 0 = the old base).
         // Commit the new base, swap the dat.
         let current = store.dat.raw_records().to_vec();
+        // P6-X45c (X45b review C3): a complete temp file that does not
+        // link to record `b` is not swapped in. This pass's own fetch
+        // cannot end here (the row at `b − 1` above); a temp file
+        // completed before that check existed can. Cut it back to the
+        // last real row; the next pass fetches the stretch again.
+        if !headers_dat::extension_prefix_links(&store.dir, &current, b - a)
+            .map_err(|e| LiveError::Store(e.to_string()))?
+        {
+            let row = rows
+                .iter()
+                .map(|c| c.height)
+                .filter(|h| (a..b).contains(h))
+                .max()
+                .unwrap_or(a);
+            rewind(row).map_err(LiveError::Store)?;
+            return Err(LiveError::Sync(format!(
+                "the extension's headers above {row} do not link to the store's base {b}: taken back, fetched again next pass"
+            )));
+        }
         let new_base = a.saturating_sub(fetched_window.len() as u64);
         headers_dat::finish_extension(
             &store.dir,
