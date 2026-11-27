@@ -5354,7 +5354,7 @@ impl SpvRuntime {
     /// the first error is returned after the whole list ran.
     ///
     /// P6-X45b (review C4): nothing is dropped while the wallet's scan is
-    /// behind the tip ([`Self::scan_behind_tip`]). "Unseen for 48 h" only
+    /// behind the tip (`scan_behind_tip`). "Unseen for 48 h" only
     /// means "not mined" for the blocks the scan has read. A backup
     /// restored while the app runs brings its unmined own sends with their
     /// old times (the attach reloads them), and when that round's scan was
