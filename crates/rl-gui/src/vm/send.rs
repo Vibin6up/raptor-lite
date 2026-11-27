@@ -749,16 +749,52 @@ impl SendVm {
     /// Toggle the amount mode. Fiat engages only while a price exists;
     /// without one the mode stays (or returns) RTM and the field says why.
     /// Returns the mode after the attempt.
+    ///
+    /// P6-X47 (P6-X39-d1 C2, money): leaving Fiat (the switch turned off by
+    /// hand) never leaves a fiat number in the box under "Amount (RTM)",
+    /// where it would be read as that many RTM ("250" EUR sent as 250 RTM).
+    /// It becomes the RTM amount it stood for at the form's current price
+    /// (the sats Fiat mode would have sent), or the box empties when it
+    /// cannot be converted; [`sync`] pushes the new text into the box once.
+    ///
+    /// P6-X47 review C1 (money): turning Fiat on empties a typed RTM number,
+    /// so it is never read as fiat, and so never converted back as one ("250"
+    /// RTM must not come back as "2.5" after Fiat on and off).
     #[must_use]
     pub fn set_mode(&mut self, mode: AmountMode) -> AmountMode {
-        if mode == AmountMode::Fiat && self.price.is_none() {
-            self.mode = AmountMode::Rtm;
+        let refused = mode == AmountMode::Fiat && self.price.is_none();
+        let next = if refused { AmountMode::Rtm } else { mode };
+        if self.mode == AmountMode::Fiat && next == AmountMode::Rtm {
+            self.fiat_text_to_rtm();
+        } else if self.mode == AmountMode::Rtm
+            && next == AmountMode::Fiat
+            && !self.amount.trim().is_empty()
+        {
+            self.amount.clear();
+            self.push_amount = true;
+        }
+        self.mode = next;
+        if refused {
             self.amount_error = "No price available".into();
         } else {
-            self.mode = mode;
             self.revalidate_amount();
         }
         self.mode
+    }
+
+    /// The typed fiat number as the RTM box text at the form's price ("" when
+    /// there is no price or the text is not an amount). See [`Self::set_mode`].
+    fn fiat_text_to_rtm(&mut self) {
+        let text = self.amount.trim();
+        if text.is_empty() {
+            return;
+        }
+        let price = self.price.as_ref().map(|p| p.price);
+        self.amount = price
+            .and_then(|p| fiat_to_sats(text, p))
+            .map(format_rtm)
+            .unwrap_or_default();
+        self.push_amount = true;
     }
 
     /// The RTM equivalent of the current fiat text, shown under the field
@@ -944,6 +980,19 @@ impl SendVm {
     /// (`show_lock` cancels an open sheet before this runs).
     pub fn on_lock(&mut self) {
         self.priority_offer = None;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
+        self.end_late_draft();
+    }
+
+    /// P6-X47 (P6-X31-d2 C1): the asset form's Send was pressed — a later
+    /// send than any Next draft still out. The count moves on, so that
+    /// draft lands stale ([`land_plain_draft`] drops it): the asset sheet's
+    /// Cancel clears the sheet's asset context, and without the move the
+    /// old Next draft would then open the plain sheet unasked. Its guard
+    /// ends here as on a lock (a left send keeps the form). A Priority
+    /// offer that has landed stays (the asset send does not replace it); a
+    /// Priority re-draft still out lands stale with the count and is dropped.
+    pub fn asset_send_started(&mut self) {
         self.send_epoch = self.send_epoch.wrapping_add(1);
         self.end_late_draft();
     }
@@ -4408,20 +4457,14 @@ pub fn start_review(
             // P5-FX-010: the sheet's navigation and toasts ride the result
             // channel — a landed draft pushes the sheet route on top of
             // the form's (`SendSheetOpen`, posted by `land_plain_draft`
-            // once the draft is on the sheet: P6-X31-R C1); a failed
-            // draft's message queues (`SendErrorToast`) — the direct
-            // writes in `apply_plain_draft` are skipped (via_channel) so
-            // neither shows twice.
-            if let Err(e) = &res
-                && let Some(tx) = &stx
-            {
-                let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
-                // P6-V26 (finding 026 part b): too many small coins
-                // for one transaction — the form offers "Open Input
-                // Consolidation".
-                if matches!(e, CoreError::TxTooLarge { .. }) {
-                    let _ = tx.send(super::VmResult::SendTooManyCoins);
-                }
+            // after its send-count check, P6-X31-R C1), a failed draft's
+            // message queues; the direct writes in `apply_plain_draft` are
+            // skipped (via_channel) so neither shows twice. P6-X47
+            // (P6-X31-d2 C2): the failure carries this Next's send count
+            // and the pump checks it on the UI thread before it shows, so
+            // a stale draft opens nothing and says nothing.
+            if let (Err(e), Some(tx)) = (&res, stx.as_ref()) {
+                post_draft_failure(tx, epoch, e);
             }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(a) = weak.upgrade() else {
@@ -4574,6 +4617,9 @@ pub fn start_priority_review(
 /// last: it is dropped (Core's draft expires unused) and nothing else
 /// changes. The guard belongs to the later send, which ends it; a lock and
 /// a completed send have already ended it.
+///
+/// A failed draft's message is not posted here: the door's callback posts
+/// it with the same count ([`post_draft_failure`]) and the pump checks it.
 pub fn land_plain_draft(
     app: &App,
     send_vm: &Mutex<SendVm>,
@@ -4600,6 +4646,26 @@ pub fn land_plain_draft(
         sync(app, &mut sg);
     }
     applied
+}
+
+/// P6-X47 (P6-X31-d2 C2): post a failed Next draft's message, tagged with
+/// the send count its Next read (`epoch`). [`super::AppVm::pump_results`]
+/// shows it only while the form's count still matches: a draft the form
+/// has moved past (a later Next, a lock, an asset send, a finished send)
+/// shows no toast and, when it was too large, offers no "Open Input
+/// Consolidation" (P6-V26) for a request the user replaced. The check runs
+/// on the UI thread, where the toast would show, so a lock that lands
+/// between this post and the pump still drops it.
+pub fn post_draft_failure(
+    tx: &std::sync::mpsc::Sender<super::VmResult>,
+    epoch: u64,
+    e: &CoreError,
+) {
+    let _ = tx.send(super::VmResult::SendDraftFailed {
+        epoch,
+        message: confirm_error_message(e),
+        too_large: matches!(e, CoreError::TxTooLarge { .. }),
+    });
 }
 
 /// Apply a plain (Next) `Core::draft_send` result on the UI thread —
@@ -5124,6 +5190,124 @@ mod tests {
         assert_eq!(vm.amount(), "2", "an RTM amount stays");
         assert!(!vm.push_amount);
         assert_eq!(vm.amount_error(), "");
+    }
+
+    /// P6-X47 review C1 (money): an RTM number typed first is never read as
+    /// fiat. Fiat on empties the box (sync pushes it once), so Fiat off has
+    /// nothing to convert and the amount can never come back as a different
+    /// number ("250" RTM as "2.5" at $100, or "0.5" as "1000" at $0.0005).
+    /// Red before: Fiat on kept "250" and Fiat off rewrote it as "2.5".
+    #[test]
+    fn an_rtm_amount_never_comes_back_changed_after_fiat_on_and_off() {
+        for (p, typed) in [(100.0, "250"), (0.0005, "0.5")] {
+            let mut vm = SendVm::new(Chain::Regtest);
+            vm.set_address(valid_addr(Chain::Regtest));
+            vm.set_spendable(10 * 100_000_000);
+            vm.apply_price(Some(FiatPrice {
+                price: p,
+                currency: "usd".into(),
+            }));
+            vm.set_amount(typed);
+            vm.push_amount = false;
+            assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+            assert_eq!(vm.amount(), "", "Fiat on empties the RTM number");
+            assert!(vm.push_amount, "sync writes the empty box once");
+            assert!(vm.build_request().is_none(), "nothing to send");
+            vm.push_amount = false;
+            assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+            assert_eq!(vm.amount(), "", "nothing came back as RTM");
+            assert!(vm.build_request().is_none());
+        }
+        // An empty box toggles with no push (the existing Fiat-on paths).
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_price(Some(FiatPrice {
+            price: 100.0,
+            currency: "usd".into(),
+        }));
+        vm.push_amount = false;
+        assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+        assert!(!vm.push_amount, "an empty box is left alone");
+    }
+
+    /// P6-X47 (P6-X39-d1 C2, money): the Fiat switch turned off BY HAND
+    /// with a fiat number typed. The number becomes the RTM amount it stood
+    /// for at the form's current price (the same sats Fiat mode would have
+    /// sent), or the box empties when it cannot be converted; `sync` pushes
+    /// the new text into the box once. "250" is never read as 250 RTM. Red
+    /// before: the text stayed "250" under "Amount (RTM)".
+    #[test]
+    fn turning_fiat_off_by_hand_converts_or_clears_the_typed_amount() {
+        let price = |p: f64| {
+            Some(FiatPrice {
+                price: p,
+                currency: "usd".into(),
+            })
+        };
+        let in_fiat = |text: &str| {
+            let mut vm = SendVm::new(Chain::Regtest);
+            vm.set_address(valid_addr(Chain::Regtest));
+            vm.set_spendable(10 * 100_000_000);
+            vm.apply_price(price(100.0));
+            assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+            vm.set_amount(text);
+            vm.push_amount = false;
+            vm
+        };
+
+        // $250 at $100 per RTM: 2.5 RTM, the same sats Fiat mode asked for.
+        let mut vm = in_fiat("250");
+        let fiat_req = vm.build_request().expect("fiat request").amount;
+        assert_eq!(fiat_req, SendAmount::Sats(250_000_000));
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "2.5", "the RTM amount $250 stood for");
+        assert!(vm.push_amount, "sync writes it into the box once");
+        assert_eq!(vm.amount_error(), "");
+        assert_eq!(vm.build_request().expect("rtm request").amount, fiat_req);
+
+        // A many-decimal price: exact to the sat (half up, as Fiat mode).
+        let mut vm = in_fiat("1");
+        vm.apply_price(price(0.00001234));
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(
+            parse_rtm_to_sats(vm.amount()),
+            Ok(8_103_727_714_749),
+            "{}",
+            vm.amount()
+        );
+
+        // Text that is not an amount: the box empties.
+        let mut vm = in_fiat("12,5");
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "", "nothing to convert: the box empties");
+        assert!(vm.push_amount);
+        assert!(vm.build_request().is_none());
+
+        // No price at that moment (defensive: `apply_price(None)` already
+        // leaves Fiat mode): the box empties.
+        let mut vm = in_fiat("250");
+        vm.price = None;
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "", "no price: the box empties");
+        assert!(vm.push_amount);
+
+        // Send all on: the typed text is converted too (the box shows the
+        // sweep until Send all goes off and hands the text back).
+        let mut vm = in_fiat("250");
+        vm.set_max(true);
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "2.5");
+        vm.set_max(false);
+        assert_eq!(vm.shown_amount(), "2.5", "Send all off: the RTM amount");
+
+        // An empty box stays empty; RTM → RTM leaves an RTM amount alone.
+        let mut vm = in_fiat("");
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "");
+        assert!(!vm.push_amount, "nothing to push");
+        vm.set_amount("3");
+        assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "3", "already RTM: unchanged");
+        assert!(!vm.push_amount);
     }
 
     #[test]
@@ -6141,6 +6325,8 @@ mod tests {
         assert_eq!(
             uses,
             [
+                // P6-X47: the typed fiat number as the RTM box text.
+                ".map(format_rtm)",
                 "self.sweep_amount_sats().map(format_rtm).unwrap_or_default()",
                 "pub fn format_rtm(sats: u64) -> String {",
             ],

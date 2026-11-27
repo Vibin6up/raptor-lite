@@ -483,9 +483,11 @@ pub struct Balances {
     pub unconfirmed_sats: u64,
     /// Reserved in futures (type-7 lock outputs whose triggers have not
     /// fired). P6-X36: futures only — maturing rewards moved to
-    /// [`Self::maturing_sats`].
+    /// [`Self::maturing_sats`], so the locked total before P6-X36 is
+    /// `future_locked_sats + maturing_sats`.
     pub future_locked_sats: u64,
-    /// P6-X36 (contract change, additive; Michael 11-26): maturing rewards —
+    /// P6-X36 (contract change, Michael 11-26: a new field, and
+    /// [`Self::future_locked_sats`] narrowed to futures): maturing rewards —
     /// coinbase coins (mining and smartnode rewards, operator fees) with
     /// fewer than 101 confirmations, the wallet's spend rule
     /// (`rl_wallet::ledger::COINBASE_SPENDABLE_CONFIRMATIONS`). They become

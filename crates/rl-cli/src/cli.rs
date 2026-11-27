@@ -3862,8 +3862,9 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 const CONSOLIDATION_POLL: Duration = Duration::from_millis(250);
 
 /// P6-X44 (Michael 11-26): the line after a run that sent at least one
-/// transaction while its plan had more rounds or (P6-X47b) counted inputs
-/// that are not confirmed yet. The GUI's popup says the same words.
+/// transaction of round 1 while its plan had more rounds or (P6-X47b) counted
+/// inputs that are not confirmed yet (P6-X44 C4: a stopped or partly refused
+/// run too). The GUI's popup says the same words.
 const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation \
      threshold. If you want to complete consolidation, you must wait for these transactions to \
      confirm (usually 1 block) and then run the consolidation process again.";

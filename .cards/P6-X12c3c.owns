@@ -1,0 +1,9 @@
+# P6-X12c3c (closing-review docs, part 3c pass A: X12 guide-lines part 3c (C1, C2, X44-d1 F2/F3 + PLAN, a1/a5 Conflicted + future_locked_sats doc, X51 lines), docs for X24 X34 X35/X44 X37 X39 X45 X48 X51 X52a, CHANGELOG, guide quote check)
+.cards/P6-X12c3c.owns
+docs/USER-GUIDE.md
+docs/PLAN.md
+docs/THREAT-MODEL.md
+CHANGELOG.md
+crates/rl-cli/src/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-gui/ui/screens/tools.slint

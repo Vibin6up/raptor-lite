@@ -142,7 +142,20 @@ pub struct LiveSide {
     /// only because a downward extension is pending
     /// ([`LiveNet::extension_pending`]).
     extension_pacing: Mutex<ExtensionPacing>,
+    /// Test seam (P6-X52b): the result of the round's next header passes,
+    /// in place of [`LiveNet::headers`] (which needs real peers).
+    #[cfg(test)]
+    scripted_passes: Mutex<Option<ScriptedPasses>>,
+    /// Test seam (P6-X52b): how often a round's scan step asked the net
+    /// for a batch.
+    #[cfg(test)]
+    scan_asks: std::sync::atomic::AtomicUsize,
 }
+
+/// The header passes a test scripts ([`LiveSide::header_pass`]).
+#[cfg(test)]
+type ScriptedPasses =
+    Box<dyn FnMut() -> Result<rl_spv::live::LiveTip, rl_spv::live::LiveError> + Send>;
 
 /// P6-X34: the least time between two steady-round header passes that run
 /// only for a pending downward extension, measured from the END of the
@@ -158,8 +171,8 @@ const EXTENSION_PASS_GAP_MAX: Duration = Duration::from_secs(300);
 /// The wait counts from the moment the last pass RETURNED (a pass can run
 /// for minutes; counted from its start, a long extension ran passes back
 /// to back), and doubles after each failed pass up to
-/// [`EXTENSION_PASS_GAP_MAX`]; a pass that returns without an error sets
-/// it back to [`EXTENSION_PASS_GAP`].
+/// [`EXTENSION_PASS_GAP_MAX`]; a good pass sets it back to
+/// [`EXTENSION_PASS_GAP`]. What counts as failed: [`extension_pass_ok`].
 #[derive(Clone, Copy, Debug)]
 struct ExtensionPacing {
     /// When the last extension-only pass returned.
@@ -182,7 +195,7 @@ impl ExtensionPacing {
             .is_none_or(|t| now.saturating_duration_since(t) >= self.gap)
     }
 
-    /// A pass returned at `now`; `ok` is whether it ran without an error.
+    /// A pass returned at `now`; `ok` is [`extension_pass_ok`]'s verdict.
     fn finished(&mut self, now: Instant, ok: bool) {
         self.gap = if ok {
             EXTENSION_PASS_GAP
@@ -191,6 +204,23 @@ impl ExtensionPacing {
         };
         self.ended = Some(now);
     }
+}
+
+/// P6-X52b (X34 review C4): whether an extension-only header pass counts
+/// as good for the pacing. A pass that returns an error does not. Nor does
+/// a SOFT failure: the extension failing inside the pass is only logged
+/// there and the pass returns `Ok`, so the pass says so itself
+/// ([`rl_spv::live::LiveTip::extension_pending`]). Before this the gap
+/// stayed at 20 s for as long as the extension kept failing that way: a
+/// full header pass (peer dials) every 20 s.
+///
+/// A pass that leaves the extension pending but stored more of it
+/// (`extension_progressed`: a long extension cut by the pass's time
+/// budget, which the next pass resumes) is good: backing off would only
+/// stretch a restore that is working.
+fn extension_pass_ok(pass: &Result<rl_spv::live::LiveTip, rl_spv::live::LiveError>) -> bool {
+    pass.as_ref()
+        .is_ok_and(|t| !t.extension_pending || t.extension_progressed)
 }
 
 impl LiveSide {
@@ -205,7 +235,25 @@ impl LiveSide {
             startup_mempool_at: Mutex::new(None),
             startup_mempool_watch: Mutex::new(WatchSet::default()),
             extension_pacing: Mutex::new(ExtensionPacing::new()),
+            #[cfg(test)]
+            scripted_passes: Mutex::new(None),
+            #[cfg(test)]
+            scan_asks: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The steady round's header pass ([`LiveNet::headers`]).
+    fn header_pass(&self) -> Result<rl_spv::live::LiveTip, rl_spv::live::LiveError> {
+        #[cfg(test)]
+        if let Some(script) = self
+            .scripted_passes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            return script();
+        }
+        self.net.headers()
     }
 
     /// The `WatchSet` most recently scanned (B4-8 hook; empty before the
@@ -629,6 +677,8 @@ impl SpvSide for LiveSide {
         // (no peers, refused) retries every `EXTENSION_PASS_GAP`, not
         // every round. Review C4: the gap counts from the end of the
         // last such pass and grows while they fail (`ExtensionPacing`).
+        // P6-X52b: an extension that failed INSIDE a pass that returned
+        // `Ok` counts as failed too (`extension_pass_ok`).
         let extension_pass = !plan.header_pass
             && self.net.extension_pending()
             && self
@@ -637,12 +687,12 @@ impl SpvSide for LiveSide {
                 .unwrap_or_else(|p| p.into_inner())
                 .due(Instant::now());
         if plan.header_pass || extension_pass {
-            let pass = self.net.headers();
+            let pass = self.header_pass();
             if extension_pass {
                 self.extension_pacing
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .finished(Instant::now(), pass.is_ok());
+                    .finished(Instant::now(), extension_pass_ok(&pass));
             }
             match pass {
                 Ok(t) => {
@@ -711,6 +761,8 @@ impl SpvSide for LiveSide {
             let mut cursor = scanned + 1;
             let mut lowest_withheld: Option<u64> = None;
             loop {
+                #[cfg(test)]
+                self.scan_asks.fetch_add(1, Ordering::SeqCst);
                 match self.net.scan_batch(&watch, cursor) {
                     Ok(batch) => {
                         // P3-H7 (F20): a payment the peers withheld
@@ -1140,5 +1192,256 @@ mod tests {
             matches!(out.last(), Some(SpvEvent::SeenByOnePeer { .. })),
             "the reason trails the round's events: {out:?}"
         );
+    }
+
+    // ---- P6-X52b (X34 review C4): the extension pacing through pump_round ----
+
+    use rl_spv::live::{LiveError, LiveTip};
+
+    /// An offline mainnet side whose header store starts at the newest
+    /// checkpoint (three fixture headers) and whose cover asks for full
+    /// history: a downward extension is pending. Its one endpoint is the
+    /// limited-broadcast address, which the kernel refuses for TCP at once
+    /// (no packet leaves the machine, nothing local can answer). The
+    /// startup header pass counts as done, so a round forces no pass of
+    /// its own.
+    fn pending_side(tag: &str) -> (LiveSide, std::path::PathBuf) {
+        use rl_primitives::block::{BlockHash, BlockHeader};
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-x52b-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let base = rl_spv::params::MAINNET.newest_checkpoint_height;
+        let mut store = rl_spv::store::Store::open_cold(&dir, base).unwrap();
+        let mut prev = BlockHash::ZERO;
+        for _ in 0..3 {
+            let hdr = BlockHeader {
+                version: 0x04,
+                prev_block: prev,
+                merkle_root: BlockHash::ZERO,
+                time: 1_700_000_000,
+                bits: 0x2000_ffff,
+                nonce: 0,
+            };
+            prev = hdr.hash();
+            store.append(&hdr).unwrap();
+        }
+        store.close().unwrap();
+        let net = LiveNet::new(
+            Chain::Mainnet,
+            &dir,
+            vec![("255.255.255.255".to_string(), 10226)],
+            None,
+        )
+        .unwrap();
+        net.set_cover_from(1);
+        assert!(net.extension_pending(), "full history is below the base");
+        let side = LiveSide::new(net);
+        *side.startup_headers_at.lock().unwrap() = Some(Instant::now());
+        (side, dir)
+    }
+
+    /// The tip a scripted pass returns.
+    fn scripted_tip(pending: bool, progressed: bool) -> Result<LiveTip, LiveError> {
+        Ok(LiveTip {
+            height: rl_spv::params::MAINNET.newest_checkpoint_height + 2,
+            hash: Hash256::of(&[0x52; 32]),
+            pow_verified_through: rl_spv::params::MAINNET.newest_checkpoint_height,
+            forked_at: None,
+            peers: 8,
+            agreed: true,
+            extension_pending: pending,
+            extension_progressed: progressed,
+        })
+    }
+
+    /// Script the side's header passes: each pass takes the next result
+    /// (the last one repeats) and is counted. `Some((pending,
+    /// progressed))` is a pass that returns `Ok` with those two facts;
+    /// `None` is a pass that returns an error.
+    fn script_passes(
+        side: &LiveSide,
+        results: Vec<Option<(bool, bool)>>,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        *side.scripted_passes.lock().unwrap() = Some(Box::new(move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            match results[n.min(results.len() - 1)] {
+                Some((pending, progressed)) => scripted_tip(pending, progressed),
+                None => Err(LiveError::NoPeers),
+            }
+        }));
+        count
+    }
+
+    /// Make the pacing's wait run out without sleeping: move the end of
+    /// the last pass `gap` into the past.
+    fn let_the_gap_pass(side: &LiveSide) {
+        let mut p = side.extension_pacing.lock().unwrap();
+        let ended = p.ended.expect("a pass ran");
+        p.ended = Some(ended.checked_sub(p.gap).expect("the clock is past the gap"));
+    }
+
+    fn gap(side: &LiveSide) -> Duration {
+        side.extension_pacing.lock().unwrap().gap
+    }
+
+    /// P6-X52b (X34 review C4): what a pass means for the pacing.
+    #[test]
+    fn extension_pass_ok_counts_a_soft_failure_as_failed() {
+        assert!(extension_pass_ok(&scripted_tip(false, false)), "done");
+        assert!(extension_pass_ok(&scripted_tip(false, true)), "done now");
+        assert!(
+            extension_pass_ok(&scripted_tip(true, true)),
+            "under way: the next pass resumes"
+        );
+        assert!(
+            !extension_pass_ok(&scripted_tip(true, false)),
+            "pending and nothing stored: the extension failed inside the pass"
+        );
+        assert!(
+            !extension_pass_ok(&Err(LiveError::NoPeers)),
+            "a hard failure"
+        );
+    }
+
+    /// P6-X52b (X34 review C4 + the A-review's missing wiring test), through
+    /// `pump_round` itself: with a downward extension pending, a quiet
+    /// round runs a header pass only for it; a pass that returns `Ok` with
+    /// the extension still pending and nothing stored (the soft failure,
+    /// only a log line inside the pass) doubles the wait like a hard one,
+    /// up to the cap; a pass that stores part of the extension or finishes
+    /// it sets the wait back. Before P6-X52b the soft failure kept the
+    /// 20 s gap: a full header pass every 20 s for as long as it failed.
+    #[test]
+    fn pump_round_backs_off_a_soft_failed_extension_and_resets_on_success() {
+        let (side, dir) = pending_side("pacing");
+        let passes = script_passes(
+            &side,
+            vec![
+                Some((true, false)), // soft failure
+                Some((true, false)), // soft failure
+                None,                // hard failure
+                Some((true, true)),  // under way
+                Some((true, false)), // soft failure
+                Some((false, true)), // done
+            ],
+        );
+        let n = || passes.load(Ordering::SeqCst);
+
+        // Round 1: nothing announced, the startup pass is done — the pass
+        // runs only because the extension is pending. It fails softly.
+        let round = side.pump_round();
+        assert_eq!(n(), 1, "the extension-only pass ran");
+        assert!(
+            round.head.iter().any(|e| matches!(e, SpvEvent::Tip { .. })),
+            "an Ok pass still reports its tip"
+        );
+        assert_eq!(gap(&side), EXTENSION_PASS_GAP * 2, "soft failure: doubled");
+
+        // Round 2, right behind it: not due.
+        side.pump_round();
+        assert_eq!(n(), 1, "no pass inside the wait");
+        // The plain 20 s are not enough any more.
+        {
+            let mut p = side.extension_pacing.lock().unwrap();
+            let ended = p.ended.expect("a pass ran");
+            p.ended = Some(ended.checked_sub(EXTENSION_PASS_GAP).expect("clock"));
+        }
+        side.pump_round();
+        assert_eq!(n(), 1, "20 s after a soft failure: still waiting");
+
+        // After the doubled wait the next pass runs; it fails softly again.
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!(n(), 2);
+        assert_eq!(gap(&side), EXTENSION_PASS_GAP * 4);
+
+        // A hard failure doubles the same way.
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!(n(), 3);
+        assert_eq!(gap(&side), EXTENSION_PASS_GAP * 8);
+
+        // A pass that stored part of the extension: back to the short gap.
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!(n(), 4);
+        assert_eq!(gap(&side), EXTENSION_PASS_GAP, "progress resets the wait");
+
+        // Soft again, then done: reset again.
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!((n(), gap(&side)), (5, EXTENSION_PASS_GAP * 2));
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!((n(), gap(&side)), (6, EXTENSION_PASS_GAP), "done resets");
+
+        // The cap.
+        *side.scripted_passes.lock().unwrap() = None;
+        let passes = script_passes(&side, vec![Some((true, false))]);
+        for _ in 0..8 {
+            let_the_gap_pass(&side);
+            side.pump_round();
+        }
+        assert_eq!(passes.load(Ordering::SeqCst), 8);
+        assert_eq!(gap(&side), EXTENSION_PASS_GAP_MAX, "capped at 300 s");
+
+        // No extension pending (the cover is at the base): a due round
+        // runs no pass at all.
+        side.net
+            .set_cover_from(rl_spv::params::MAINNET.newest_checkpoint_height + 1);
+        assert!(!side.net.extension_pending());
+        let_the_gap_pass(&side);
+        side.pump_round();
+        assert_eq!(passes.load(Ordering::SeqCst), 8, "nothing to extend");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X52b (the A-review's missing wiring test), through `pump_round`:
+    /// a resume point below the store's base is not even asked of the scan
+    /// (P6-X34 review C3: the scan would refuse it, with two log lines per
+    /// round); one at or above the base is asked.
+    #[test]
+    fn pump_round_skips_the_scan_step_below_the_store_base() {
+        let (side, dir) = pending_side("below-base");
+        script_passes(&side, vec![Some((true, true))]);
+        let base = rl_spv::params::MAINNET.newest_checkpoint_height;
+        let wallets = dir.join("wallets");
+        std::fs::create_dir_all(&wallets).unwrap();
+        let db = WalletDb::create(wallets.join("w.sqlite")).unwrap();
+        *side.last_watch.lock().unwrap() = WatchSet {
+            hash160s: vec![rl_primitives::hash::Hash160::of(&[7u8; 20])],
+            outpoints: Vec::new(),
+        };
+
+        // Scanned through base - 10: the next start is below the base.
+        db.settings_set("scanned_height", &(base - 10).to_string())
+            .unwrap();
+        assert!(side.net.below_base(base - 9));
+        let round = side.pump_round();
+        assert_eq!(
+            side.scan_asks.load(Ordering::SeqCst),
+            0,
+            "a start below the base is not asked"
+        );
+        assert!(round.scan.is_empty());
+
+        // Scanned through the base: the next start is covered.
+        db.settings_set("scanned_height", &base.to_string())
+            .unwrap();
+        assert!(!side.net.below_base(base + 1));
+        side.pump_round();
+        assert_eq!(
+            side.scan_asks.load(Ordering::SeqCst),
+            1,
+            "a covered start is asked (offline, the ask fails; the round goes on)"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

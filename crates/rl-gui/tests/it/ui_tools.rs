@@ -1905,8 +1905,9 @@ impl ReviewDoor for TooLarge {
 
 /// Finding 026 part b: Send all refused as too large offers "Open Input
 /// Consolidation", which opens Tools with the card ready (a plan asked
-/// for); Back returns to the Send form. Red: without the
-/// `SendTooManyCoins` result the button never shows.
+/// for); Back returns to the Send form. Red: without the too-large
+/// `SendDraftFailed` result (`SendTooManyCoins` before P6-X47) the button
+/// never shows.
 #[test]
 fn send_all_too_large_opens_input_consolidation() {
     let app = new_app();

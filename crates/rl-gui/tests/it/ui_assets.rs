@@ -1393,6 +1393,66 @@ fn an_older_plain_draft_never_lands_after_a_second_next() {
     );
 }
 
+/// P6-X47 (P6-X31-d2 C1, left-open a): Next A (1 RTM) stays out; an asset
+/// Send's sheet is opened and cancelled, and the user presses no second
+/// Next. A lands: it is older than the asset send (the asset Send press
+/// moved the plain form's send count on), so it is dropped — no sheet opens
+/// over the asset detail and nothing is put on the sheet. The press also
+/// ended the plain form's draft guard. Red without the press's count move:
+/// A still matched its count, the Cancel had cleared the sheet's asset
+/// context, so `apply_plain_draft` took A and the plain sheet opened
+/// unasked (old amount, no request behind it).
+#[test]
+fn a_plain_draft_out_before_an_asset_send_never_opens_the_sheet() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    // Next A: its draft stays out.
+    let asked_a = plain_next_pressed(&app, &vm, &send_vm);
+
+    // An asset Send: a later send than A.
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    asset_send_pressed(app.as_ref(), &fake);
+    // Its sheet, Cancel.
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the asset sheet is open"
+    );
+    click(app.as_ref(), &find(&app, "Cancel"));
+    flush();
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "back on the asset detail"
+    );
+
+    // A lands: dropped.
+    assert!(
+        !land_plain(&app, &vm, &send_vm, &review, asked_a, Ok(plain_draft(7))),
+        "the older draft opens no sheet"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "still the asset detail"
+    );
+    assert!(
+        !review.lock().unwrap().has_draft(),
+        "nothing is on the sheet"
+    );
+    let sg = send_vm.lock().unwrap();
+    assert_ne!(
+        sg.send_epoch(),
+        asked_a,
+        "the asset Send moved the count on"
+    );
+    assert!(!sg.draft_in_flight(), "the plain form is free");
+}
+
 /// P6-X31-d1 (C2), the asset twin: an asset Send whose draft X stays out; a
 /// plain send is confirmed and its sheet left by Home; the plain send
 /// lands. The asset form stays frozen, because X is still out: freed here,

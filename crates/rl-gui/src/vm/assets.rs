@@ -1249,6 +1249,15 @@ pub fn wire_asset_send(
                     // (the review sheet renders the output unit from it).
                     let display = guard.assets.asset_display();
                     guard.assets.begin_send(); // the double-send guard
+                    // P6-X47 (P6-X31-d2 C1): a Next draft still out is
+                    // older than this send — it lands stale, never on the
+                    // sheet once this one is cancelled.
+                    if let Some(send_vm) = &guard.send_vm {
+                        send_vm
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .asset_send_started();
+                    }
                     Some((req, display))
                 }
                 None => {
