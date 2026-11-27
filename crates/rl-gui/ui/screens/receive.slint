@@ -7,7 +7,9 @@
 //    payment link" (062 item 9: the link is exactly what the QR holds), the
 //    Amount and Label fields (the label SAVES: Enter or leaving the field calls
 //    Core::set_label for this address, with a "Label saved" line) and
-//    "New address".
+//    "New address" (P6-X74: in a wallet holding imported keys a press may open
+//    a panel instead — the once-per-wallet warning, or "this wallet can't
+//    make new addresses").
 // 2. "Your addresses": the wallet's receiving addresses, newest first, each a
 //    KitAddressRow (the Address book's row) with a status chip, an edit-label
 //    icon and a copy icon; a click on a row shows that address in part 1.
@@ -81,6 +83,12 @@ export global Receive {
     in property<string> label-note: "";
     // The "New address" brake line (the 20-unused limit; "" = none).
     in property<string> new-address-error: "";
+    // P6-X74: the panel a "New address" press opened instead of an address
+    // ("" = none; "warning" = the wallet holds an imported key beside its own
+    // keys, not yet acknowledged; "none" = imported keys only, so no new
+    // addresses). `panel-words`: the warning offers "Show words".
+    in property<string> panel: "";
+    in property<bool> panel-words: false;
     // "Your addresses" (newest first), whether another page exists, and the
     // empty / loading line ("" = rows are showing).
     in property<[ReceiveRow]> rows;
@@ -93,6 +101,12 @@ export global Receive {
     // "Copy payment link" (the QR's URI).
     callback link-copy-requested;
     callback new-address-requested;
+    // P6-X74: the panel's buttons — "I understand, make a new address", its
+    // Cancel / OK, and the backup buttons (true = the words in Settings →
+    // Security, false = the encrypted wallet file in Tools).
+    callback panel-confirm;
+    callback panel-close;
+    callback panel-backup(bool);
     callback amount-edited(text: string);
     callback label-edited(text: string);
     // Enter in the label field, or the field lost focus: save the label.
@@ -245,9 +259,164 @@ export component ReceiveScreen inherits Rectangle {
                 new-address-b := KitButton {
                     text: "New address";
                     secondary: true;
-                    disabled: Receive.busy;
+                    // P6-X74: also off while its panel asks.
+                    disabled: Receive.busy || Receive.panel != "";
                     clicked => {
                         Receive.new-address-requested();
+                    }
+                }
+            }
+
+            // P6-X74 (Michael 11-27): the wallet holds a private key the user
+            // imported beside its own keys. Before the first new address, say
+            // plainly that new addresses are NOT that key's and offer the
+            // existing backups (the words in Settings → Security, the
+            // encrypted wallet file in Tools). Shown once per wallet: "I
+            // understand" is recorded in the wallet file. An in-screen panel
+            // (the send-review / asset-detail pattern: a PopupWindow would be
+            // missing from every shot).
+            if Receive.panel == "warning": warn-card := Rectangle {
+                width: column-width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+                border-color: Theme.danger;
+                border-width: Theme.s1 / 2;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    warn-title-t := Text {
+                        text: "Before you make a new address";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    warn-body-t := Text {
+                        text: "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back.";
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    warn-loss-t := Text {
+                        text: "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost.";
+                        color: Theme.danger;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    warn-backup-t := Text {
+                        text: "Back up first:";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: start;
+
+                        if Receive.panel-words: warn-words-b := KitButton {
+                            text: "Show words";
+                            secondary: true;
+                            clicked => {
+                                Receive.panel-backup(true);
+                            }
+                        }
+
+                        warn-file-b := KitButton {
+                            text: "Back up the wallet file";
+                            secondary: true;
+                            clicked => {
+                                Receive.panel-backup(false);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: start;
+
+                        warn-confirm-b := KitButton {
+                            text: "I understand, make a new address";
+                            clicked => {
+                                Receive.panel-confirm();
+                            }
+                        }
+
+                        warn-cancel-b := KitButton {
+                            text: "Cancel";
+                            secondary: true;
+                            clicked => {
+                                Receive.panel-close();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // P6-X74: the wallet holds imported keys only (a WIF import), so it
+            // has no keys of its own to make new addresses from: say why, and
+            // name the safe path, instead of showing the same address again.
+            if Receive.panel == "none": none-card := Rectangle {
+                width: column-width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    none-title-t := Text {
+                        text: "This wallet can't make new addresses";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    none-body-t := Text {
+                        text: "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above.";
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    none-path-t := Text {
+                        text: "To use a new address for each payment, create a new wallet with recovery words and send your coins to it.";
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+
+                        none-ok-b := KitButton {
+                            text: "OK";
+                            clicked => {
+                                Receive.panel-close();
+                            }
+                        }
                     }
                 }
             }

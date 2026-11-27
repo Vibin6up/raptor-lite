@@ -35,8 +35,8 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, 
 use zeroize::Zeroizing;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, ReceiveAddress, RestoreSource, RestoreWallet,
-    SecretString, WalletInfo, WordError,
+    AddressSource, CoreConfig, CoreError, CreateWallet, DraftId, ReceiveAddress, RestoreSource,
+    RestoreWallet, SecretString, WalletInfo, WordError,
 };
 use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
@@ -50,6 +50,10 @@ pub(crate) const DEFAULT_ACCOUNT: u32 = 0;
 /// sees them, and the account-agnostic readers (`relevant_on`, …) treat
 /// a row as ours exactly like a derived address.
 pub(crate) const IMPORTED_ACCOUNT: u32 = 0x7FFF_FFFF;
+/// Settings key (P6-X74): "1" once the user acknowledged that new addresses
+/// in a wallet holding imported keys come from the wallet's own chain, not
+/// from an imported key. Per wallet: it lives in the wallet's own file.
+pub(crate) const IMPORTED_WARNING_KEY: &str = "ui/imported_key_warning_seen";
 /// `keys.chain` / `addresses.chain` value for the external (receive) chain.
 pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
@@ -1042,6 +1046,58 @@ impl CoreRuntime {
         let addr = self.derive_external(index)?;
         self.persist_external(index, &addr)?;
         Ok(addr)
+    }
+
+    /// Where this wallet's new addresses come from (P6-X74): the GUI reads
+    /// it before "New address". Read-only — no key is used, nothing is
+    /// written.
+    ///
+    /// - `hd_chain`: the account xpub row exists — the same row the
+    ///   watch-only cache [`Self::new_receive_address`] derives from is
+    ///   built from (no row = the WIF-only branch, [`Self::wif_receive`]).
+    /// - `imported_keys`: an [`IMPORTED_ACCOUNT`] address row exists (the
+    ///   restore writes them and every unlock re-writes them), or the
+    ///   unlocked imported account holds a key.
+    /// - `words`: the keychain is loaded (it is built from the vault's
+    ///   words, so only an unlocked words-holding wallet has one).
+    /// - `imported_warning_seen`: [`IMPORTED_WARNING_KEY`] is set.
+    pub(crate) fn address_source(&self) -> Result<AddressSource, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let hd_chain = Self::read_xpub_row(db)?.is_some();
+        let imported_rows: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM addresses WHERE account = ?1)",
+                rusqlite::params![IMPORTED_ACCOUNT as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let imported_keys = imported_rows
+            || self
+                .imported
+                .as_ref()
+                .is_some_and(|a| a.keys().next().is_some());
+        let imported_warning_seen = db
+            .settings_get(IMPORTED_WARNING_KEY)
+            .map_err(map_store)?
+            .as_deref()
+            == Some("1");
+        Ok(AddressSource {
+            hd_chain,
+            imported_keys,
+            words: self.keychain.is_some(),
+            imported_warning_seen,
+        })
+    }
+
+    /// Record that the imported-key warning was acknowledged (P6-X74): one
+    /// settings row in this wallet's own file, so the warning shows once
+    /// per wallet and travels with the file. No key, address or counter is
+    /// touched.
+    pub(crate) fn acknowledge_imported_key_warning(&mut self) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        db.settings_set(IMPORTED_WARNING_KEY, "1")
+            .map_err(map_store)
     }
 
     /// Set or delete the address book label for `address` (P5-C1-1
@@ -2591,6 +2647,108 @@ mod tests {
         })
         .expect("check");
 
+        shutdown();
+        test_reset();
+    }
+
+    /// P6-X74 (Michael 11-27): "New address" asks Core where new addresses
+    /// come from. A WIF import has no key chain of its own (only the
+    /// imported key); a dumpwallet file with an HD section has both (its
+    /// words AND imported keys); a created wallet has its chain and no
+    /// imported key. The imported-key warning's acknowledgement is per
+    /// wallet: it lives in the wallet's own file and survives a restart.
+    #[test]
+    fn address_source_tells_imported_keys_from_the_wallets_own_chain() {
+        let _g = guard();
+        let src = || with_runtime(|rt| rt.address_source()).expect("address_source");
+
+        // WIF import: imported key only, no chain, no words.
+        let dir = new_dir("x74-wif");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "wif".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::Wif(wif_encode(&[1u8; 32], true, &Params::REGTEST)),
+            birthday: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore wif");
+        assert_eq!(
+            src(),
+            AddressSource {
+                hd_chain: false,
+                imported_keys: true,
+                words: false,
+                imported_warning_seen: false,
+            },
+            "a WIF wallet has no chain to make new addresses from"
+        );
+        // Locked, the imported key is still known (its address row).
+        with_runtime(|rt| {
+            rt.lock();
+            Ok(())
+        })
+        .expect("lock");
+        assert!(src().imported_keys && !src().hd_chain, "locked WIF wallet");
+        shutdown();
+        test_reset();
+
+        // Dumpwallet with an HD section: the chain, its words, and an
+        // imported key. The acknowledgement persists across a restart.
+        let dir = new_dir("x74-dump");
+        let dump_path = dir.join("dump.txt");
+        std::fs::write(&dump_path, dump_fixture()).expect("write fixture");
+        start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "dump".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::DumpFile(dump_path),
+            birthday: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore dump");
+        assert_eq!(
+            src(),
+            AddressSource {
+                hd_chain: true,
+                imported_keys: true,
+                words: true,
+                imported_warning_seen: false,
+            },
+            "a dump with an HD section has its own chain beside the imported key"
+        );
+        with_runtime(|rt| rt.acknowledge_imported_key_warning()).expect("acknowledge");
+        assert!(
+            src().imported_warning_seen,
+            "the acknowledgement is recorded"
+        );
+        shutdown();
+        start(cfg(dir, Chain::Mainnet)).expect("restart");
+        assert!(
+            src().imported_warning_seen,
+            "the acknowledgement survives a restart (it is in the wallet file)"
+        );
+        with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())).expect("unlock");
+        let s = src();
+        assert!(
+            s.hd_chain && s.imported_keys && s.words,
+            "after unlock: {s:?}"
+        );
+        shutdown();
+        test_reset();
+
+        // A created wallet: its chain and words, no imported key.
+        let dir = new_dir("x74-create");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("made"))).expect("create");
+        assert_eq!(
+            src(),
+            AddressSource {
+                hd_chain: true,
+                imported_keys: false,
+                words: true,
+                imported_warning_seen: false,
+            },
+            "a created wallet has no imported key"
+        );
         shutdown();
         test_reset();
     }

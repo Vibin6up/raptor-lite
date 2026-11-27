@@ -21,7 +21,10 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_core::Chain;
-use rl_core::api::{CoreConfig, CoreError, CreateWallet, ReceiveAddress, SecretString, WalletInfo};
+use rl_core::api::{
+    CoreConfig, CoreError, CreateWallet, ReceiveAddress, RestoreSource, RestoreWallet,
+    SecretString, WalletInfo,
+};
 use rl_core::driver::LiveDriver;
 use rl_core::{Address, Params};
 use rl_gui::clipboard::{Clipboard, ClipboardError};
@@ -1103,6 +1106,279 @@ fn receive_list_labels_and_new_address_with_a_real_core() {
         r().get_new_address_error().as_str(),
         "You already have 20 unused addresses: share one of those, or wait for a payment."
     );
+    drop(vm);
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-X74: "New address" in a wallet made by importing a key ─────────────
+
+// Published regtest test vectors (test-vectors/keys/regtest_derivation.json,
+// the ones ui_onboarding_import uses) — the only key material here.
+const X74_MNEMONIC: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice \
+                            cage absurd amount doctor acoustic avoid letter advice cage absurd \
+                            amount doctor acoustic bless";
+const X74_HD_SEED: &str = "848bbe19cad445e46f35fd3d1a89463583ac2b60b5eb4cfcf955731775a5d9e17a81a71613fed83f1ae27b408478fdec2bbc75b5161d1937aa7cdf4ad686ef5f";
+const X74_XPRV: &str = "tprv8ZgxMBicQKsPeXXuG5CcUJUZVh5Job2CUhj4N2ymjPfJtMEQcC1nLmWuSnz1f6NGosH9wMa2o7Uocw1Wdmhnv4VQdW5N2u7zqbJvkWjJYmP";
+const X74_XPUB: &str = "tpubD6NzVbkrYhZ4XzZh9isCsi8g4ibExvD741KqeZ259fThiqVBEaqNXG8mctMKZ2iGSDi8c5KamcAogBkbKi9JQxLjjjbFrBJDXfVuzYhQDiu";
+const X74_WIF: &str = "cR3XHCh9BeyBZdqNKr6E8MGxfCMNxsWt77nQ7G2caCx8BEbcjZvo";
+const X74_WIF_ADDR: &str = "yLMQFeatLD6TbHJW7v7yvsHigPwMLvx6Gc";
+
+/// The warning's title and its key sentence, as the screen shows them.
+const X74_WARN_TITLE: &str = "Before you make a new address";
+const X74_WARN_LOSS: &str = "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost.";
+/// The no-new-addresses explanation's title and its safe path.
+const X74_NONE_TITLE: &str = "This wallet can't make new addresses";
+const X74_NONE_PATH: &str = "To use a new address for each payment, create a new wallet with recovery words and send your coins to it.";
+
+/// A dumpwallet file with an HD section and one imported key line (the
+/// shape Core writes: header, HD section, counters, a key line, end).
+fn x74_dump_text() -> String {
+    format!(
+        "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+         # * Created on 2026-10-29T16:15:19Z\n\
+         # * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),\n\
+         #   mined on 2021-02-26T20:00:00Z\n\
+         \n\
+         # mnemonic: {X74_MNEMONIC}\n\
+         # mnemonic passphrase: \n\
+         \n\
+         # HD seed: {X74_HD_SEED}\n\
+         \n\
+         # extended private masterkey: {X74_XPRV}\n\
+         # extended public masterkey: {X74_XPUB}\n\
+         \n\
+         # external chain counter: 0\n\
+         # internal chain counter: 0\n\
+         \n\
+         {X74_WIF} 2026-10-29T03:05:27Z label=OldKey # addr={X74_WIF_ADDR}\n\
+         \n\
+         # End of dump\n"
+    )
+}
+
+/// One real node-less Core on a fresh regtest dir whose wallet was IMPORTED
+/// (`source` gets the dir, for a dump file), unlocked as a restore leaves it.
+fn restored_core(
+    tag: &str,
+    source: impl FnOnce(&std::path::Path) -> RestoreSource,
+) -> (CoreHandle, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rl-gui-ui-receive-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let source = source(&dir);
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    };
+    let (core, driver) = LiveDriver::start(cfg, Some(vec![("127.0.0.1".to_string(), 1)]))
+        .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let (ctx, crx) = std::sync::mpsc::channel::<Result<WalletInfo, CoreError>>();
+    handle.call(
+        move |core, rt| {
+            rt.block_on(core.restore_wallet(RestoreWallet {
+                name: "imported".into(),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_owned()),
+                source,
+                birthday: None,
+            }))
+        },
+        move |res| {
+            let _ = ctx.send(res.and_then(|r| r));
+        },
+    );
+    crx.recv_timeout(Duration::from_secs(60))
+        .expect("restore_wallet returns")
+        .expect("the wallet is imported");
+    (handle, dir)
+}
+
+/// The app on Home, tall enough that the whole Receive page (with its
+/// panel) is on screen, wired to `handle`.
+fn x74_app(handle: CoreHandle, dir: &std::path::Path) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1600.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle),
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        let mut cfg = GuiConfig::defaults(dir.to_path_buf());
+        cfg.network = Chain::Regtest;
+        v.apply_gui_config(cfg);
+        // As `main` does: addresses display in the wallet chain's form.
+        v.set_gui_settings(Chain::Regtest, true);
+    }
+    vm::wire(&app, &vm);
+    (app, vm)
+}
+
+/// Whether a text with exactly this accessible name is on screen.
+fn has_text(app: &Rc<rl_gui::App>, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+}
+
+/// Whether a button with exactly this accessible name is on screen.
+fn has_button(app: &Rc<rl_gui::App>, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .any(|e| e.accessible_role() == Some(AccessibleRole::Button))
+}
+
+/// P6-X74 (Michael 11-27, rc.1 notes): a wallet imported from a dumpwallet
+/// file with an HD section holds an imported key AND its own key chain.
+/// Through the real controls: the first "New address" shows the warning and
+/// makes no address; Cancel closes it; the next press warns again, and its
+/// backup button opens Tools; back on Receive, "I understand, make a new
+/// address" derives one; every later press makes one at once (the warning
+/// shows once per wallet). Red on main: the first press derived at once,
+/// with no warning.
+#[test]
+fn new_address_in_an_imported_wallet_warns_once_then_derives() {
+    let (handle, dir) = restored_core("x74-dump", |d| {
+        let p = d.join("dumpwallet.txt");
+        std::fs::write(&p, x74_dump_text()).expect("the dump file writes");
+        RestoreSource::DumpFile(p)
+    });
+    let guard = StopOnDrop(Some(handle.clone()));
+    let (app, vm) = x74_app(handle, &dir);
+    let r = || app.global::<rl_gui::Receive>();
+
+    vm.lock().expect("vm lock").navigate(Screen::Receive);
+    pump_until(&vm, "the first list", |_| r().get_rows().row_count() == 1);
+    let first = r().get_address_text().to_string();
+    assert!(!has_text(&app, X74_WARN_TITLE), "no warning before a press");
+
+    // First press: the warning, and no new address.
+    click(&app, "New address");
+    pump_until(&vm, "the first press lands", |v| !v.receive().in_flight());
+    assert!(has_text(&app, X74_WARN_TITLE), "the warning shows");
+    assert!(has_text(&app, X74_WARN_LOSS), "it says what is lost");
+    assert!(has_button(&app, "Show words"), "the words are offered");
+    assert!(
+        has_button(&app, "Back up the wallet file"),
+        "the backup is offered"
+    );
+    assert_eq!(r().get_address_text().as_str(), first, "no new address yet");
+    assert_eq!(r().get_rows().row_count(), 1, "no new row yet");
+
+    // Cancel: closed, still no new address.
+    click(&app, "Cancel");
+    mock_elapsed_time(Duration::from_millis(10));
+    assert!(!has_text(&app, X74_WARN_TITLE), "Cancel closes the warning");
+    pump_results(&vm);
+    assert_eq!(r().get_rows().row_count(), 1, "Cancel made no address");
+
+    // Not acknowledged: the next press warns again; its backup button
+    // opens Tools (the backup section is the page's first).
+    click(&app, "New address");
+    pump_until(&vm, "the second press lands", |v| !v.receive().in_flight());
+    assert!(has_text(&app, X74_WARN_TITLE), "the warning shows again");
+    click(&app, "Back up the wallet file");
+    mock_elapsed_time(Duration::from_millis(10));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Tools.discriminant(),
+        "Tools opens"
+    );
+
+    // Back on Receive: the warning is closed until the next press.
+    vm.lock().expect("vm lock").navigate(Screen::Receive);
+    pump_until(&vm, "back on Receive", |_| {
+        r().get_rows().row_count() == 1 && r().get_address_text().as_str() == first
+    });
+    assert!(!has_text(&app, X74_WARN_TITLE), "closed on return");
+    click(&app, "New address");
+    pump_until(&vm, "the third press lands", |v| !v.receive().in_flight());
+    assert!(has_text(&app, X74_WARN_TITLE), "still not acknowledged");
+    click(&app, "I understand, make a new address");
+    pump_until(&vm, "the new address", |_| r().get_rows().row_count() == 2);
+    assert_ne!(
+        r().get_address_text().as_str(),
+        first,
+        "a new address shows"
+    );
+    assert_eq!(
+        rows(&app)[0].address_full.as_str(),
+        r().get_address_text().as_str(),
+        "the new address tops the list"
+    );
+    assert!(!has_text(&app, X74_WARN_TITLE), "the warning is gone");
+
+    // Acknowledged: the next press makes an address at once.
+    click(&app, "New address");
+    pump_until(&vm, "another new address", |_| {
+        r().get_rows().row_count() == 3
+    });
+    assert!(
+        !has_text(&app, X74_WARN_TITLE),
+        "no warning the second time"
+    );
+    drop(vm);
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X74: a wallet made from one imported private key (WIF) has no key
+/// chain of its own, so it cannot make new addresses. "New address" says so
+/// and names the safe path, every time it is pressed. Red on main: the press
+/// silently showed the same imported address again.
+#[test]
+fn new_address_in_a_wif_wallet_explains_there_are_none() {
+    let (handle, dir) = restored_core("x74-wif", |_| RestoreSource::Wif(X74_WIF.to_owned()));
+    let guard = StopOnDrop(Some(handle.clone()));
+    let (app, vm) = x74_app(handle, &dir);
+    let r = || app.global::<rl_gui::Receive>();
+
+    vm.lock().expect("vm lock").navigate(Screen::Receive);
+    pump_until(&vm, "the imported address", |_| {
+        !r().get_address_text().is_empty() || app.get_toast_visible()
+    });
+    assert_eq!(
+        r().get_address_text().as_str(),
+        X74_WIF_ADDR,
+        "the imported key's address shows (toast: {:?})",
+        app.get_toast_message()
+    );
+    assert!(!has_text(&app, X74_NONE_TITLE), "nothing before a press");
+
+    for press in 1..=2 {
+        click(&app, "New address");
+        pump_until(&vm, "the press lands", |v| !v.receive().in_flight());
+        assert!(has_text(&app, X74_NONE_TITLE), "press {press}: it explains");
+        assert!(
+            has_text(&app, X74_NONE_PATH),
+            "press {press}: the safe path"
+        );
+        assert!(
+            !has_text(&app, X74_WARN_TITLE),
+            "not the imported-key warning"
+        );
+        assert_eq!(
+            r().get_address_text().as_str(),
+            X74_WIF_ADDR,
+            "the imported address stays"
+        );
+        click(&app, "OK");
+        mock_elapsed_time(Duration::from_millis(10));
+        assert!(!has_text(&app, X74_NONE_TITLE), "OK closes it");
+    }
     drop(vm);
     drop(guard);
     let _ = std::fs::remove_dir_all(&dir);
