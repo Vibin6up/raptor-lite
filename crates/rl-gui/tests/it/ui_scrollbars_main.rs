@@ -811,6 +811,46 @@ fn address_book_fits_the_design_window_without_the_bar() {
     assert_fits_without_bar(&app, &ADDRESS_BOOK, &last);
 }
 
+// ── P6-X59 (rc.1 polish item 3): Welcome ────────────────────────────────────
+
+const WELCOME: Page = Page {
+    flick: "OnboardingWelcomeScreen::welcome-flick",
+    bar: "OnboardingWelcomeScreen::welcome-bar",
+};
+
+/// Welcome's last choice (the fourth button).
+fn welcome_last() -> Last {
+    Last::Label("Restore from a backup file".into())
+}
+
+/// P6-X59 (rc.1 polish item 3, `app-*` / `onboarding-welcome-*-480x360`): at
+/// the 480x360 minimum Welcome's content is taller than the window, so the
+/// bar shows and a pointer scroll brings the fourth choice, "Restore from a
+/// backup file", fully into view. Red before: no Flickable and no bar (rc.1
+/// cut the button off at the bottom).
+#[test]
+fn welcome_shows_the_bar_and_scrolls_to_the_backup_file_choice_at_the_minimum_window() {
+    let (app, _vm) = app_on(Screen::OnboardingWelcome, MIN);
+    assert_bar_and_last_reachable(&app, &WELCOME, &welcome_last(), MIN);
+}
+
+/// P6-X59: at 1024x700 Welcome fits — no bar, all four choices in view — and
+/// stays centred in the window as before (the gap above the mark equals the
+/// gap below the last choice).
+#[test]
+fn welcome_fits_the_design_window_without_the_bar_and_stays_centred() {
+    let (app, _vm) = app_on(Screen::OnboardingWelcome, DESIGN);
+    assert_fits_without_bar(&app, &WELCOME, &welcome_last());
+    let flick = Rect::of(&by_id(&app, WELCOME.flick).expect("the Flickable"));
+    let mark = Rect::of(&by_id(&app, "OnboardingWelcomeScreen::mark").expect("the mark"));
+    let last = Rect::of(&welcome_last().find(&app).expect("the last choice"));
+    let (above, below) = (mark.y - flick.y, flick.bottom() - last.bottom());
+    assert!(
+        above > 0.0 && (above - below).abs() <= 1.0,
+        "centred: {above:.1} px above the mark, {below:.1} px below the last choice"
+    );
+}
+
 // ── M7 at the design size: 11 inputs still scroll, Back in view on open ─────
 
 #[test]

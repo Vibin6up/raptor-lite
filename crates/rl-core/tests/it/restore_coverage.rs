@@ -3583,3 +3583,7 @@ fn a_reloaded_old_send_is_not_dropped_before_a_mempool_look() {
 
     core.stop();
 }
+
+// P6-X63a: the fast path for every import source (WIF, dumpwallet file,
+// xpub), on this module's scripted side and fake Electrum.
+mod fast_import;
