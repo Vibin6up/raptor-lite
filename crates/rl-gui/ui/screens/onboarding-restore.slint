@@ -17,6 +17,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
 import { KitFocusRing } from "../components/kit.slint"; // P6-W31: the mode cards' ring
+import { ScanProgress } from "../components/scan-progress.slint"; // P6-X60
 import { ListView } from "std-widgets.slint";
 
 /// The restore screen's view state (the VM writes; the form reads).
@@ -613,107 +614,23 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                     // P6-UI2g (fable-findings Part 2): the progress block — a
                     // centred `content-max-sheet` column (the footer's pattern
-                    // below): the phase title, a bar (track + fill drawn here),
-                    // the blocks line, the ETA + peers lines, the close note
-                    // and Cancel. One group: `s4` between the rows.
-                    restore-col := VerticalLayout {
+                    // below). P6-X60: the column is the shared `ScanProgress`
+                    // (the import screen shows the same block).
+                    restore-col := ScanProgress {
                         width: Math.min(parent.width, Theme.content-max-sheet);
                         height: self.preferred-height;
                         x: (parent.width - self.width) / 2;
-                        spacing: Theme.s4;
-
-                        restore-title-t := Text {
-                            text: OnboardingRestore.progress-title;
-                            color: Theme.text;
-                            font-size: Theme.t-subtitle;
-                            font-weight: 600;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Restore progress";
-                            accessible-value: self.text;
-                        }
-
-                        // The bar: a `border` track with an `accent` fill at
-                        // `bar-fraction` (the VM clamps height/target to
-                        // 0..=1). Down (zero height) while the target is
-                        // unknown — 1.18.1 keeps layout space for
-                        // visible:false items, so the height collapses too.
-                        restore-bar := Rectangle {
-                            width: parent.width;
-                            height: OnboardingRestore.bar-visible ? Theme.s2 : 0;
-                            background: Theme.border;
-                            border-radius: Theme.s2 / 2;
-                            visible: OnboardingRestore.bar-visible;
-                            accessible-role: AccessibleRole.progress-indicator;
-                            accessible-label: "Restore progress bar";
-
-                            restore-bar-fill := Rectangle {
-                                width: parent.width * OnboardingRestore.bar-fraction;
-                                height: parent.height;
-                                background: Theme.accent;
-                                border-radius: Theme.s2 / 2;
-                                accessible-role: none;
-                            }
-                        }
-
-                        restore-blocks-t := Text {
-                            text: OnboardingRestore.blocks-line;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Blocks line";
-                            accessible-value: self.text;
-                        }
-
-                        restore-eta-t := Text {
-                            text: OnboardingRestore.eta-line;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            width: parent.width;
-                            visible: OnboardingRestore.eta-line != "";
-                            height: OnboardingRestore.eta-line != "" ? self.preferred-height : 0;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "ETA line";
-                            accessible-value: self.text;
-                        }
-
-                        restore-peers-t := Text {
-                            text: OnboardingRestore.peers-line;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Peers line";
-                            accessible-value: self.text;
-                        }
-
-                        restore-close-note-t := Text {
-                            text: "You can close the window. The restore picks up where it left off when you open the wallet again.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Close window note";
-                            accessible-value: self.text;
-                        }
-
-                        // Cancel stays as it is (the row is centred, so the
-                        // button sits where it did before the block widened).
-                        cancel-row := HorizontalLayout {
-                            width: parent.width;
-                            cross-axis-alignment: center;
-
-                            cancel-btn := KitButton {
-                                text: "Cancel";
-                                // Non-primary action (P5-V F3): surface fill,
-                                // border outline, text label.
-                                secondary: true;
-                                clicked => {
-                                    OnboardingRestore.cancel-requested();
-                                }
-                            }
+                        title: OnboardingRestore.progress-title;
+                        title-label: "Restore progress";
+                        bar-label: "Restore progress bar";
+                        bar-visible: OnboardingRestore.bar-visible;
+                        bar-fraction: OnboardingRestore.bar-fraction;
+                        blocks-line: OnboardingRestore.blocks-line;
+                        eta-line: OnboardingRestore.eta-line;
+                        peers-line: OnboardingRestore.peers-line;
+                        close-note: "You can close the window. The restore picks up where it left off when you open the wallet again.";
+                        cancel => {
+                            OnboardingRestore.cancel-requested();
                         }
                     }
                 }

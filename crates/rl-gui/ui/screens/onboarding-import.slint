@@ -4,7 +4,7 @@
 //           a dumpwallet file path (a plain path field — Slint 1.18.1 has
 //           no file dialog, decision 1), a WIF private key, or an account
 //           xpub (watch-only: the UI says it can't send)
-//   step 1  importing: "Importing… <phase>" from Sync events + Cancel
+//   step 1  importing: the restore screen's progress block (P6-X60) + Cancel
 //   done    the services screen (P5-A2-3 decision 2)
 //
 // The WIF / passphrase / vault password never leave the SecretString lane:
@@ -17,6 +17,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
 import { KitTextButton } from "../components/kit.slint"; // P6-V28
+import { ScanProgress } from "../components/scan-progress.slint"; // P6-X60
 
 /// The import screen's view state (the VM writes; the form reads).
 export global OnboardingImport {
@@ -43,6 +44,14 @@ export global OnboardingImport {
     in property<bool> import-in-flight: false;
     in property<string> error: "";
     in property<string> progress: "";
+    // P6-X60: the importing step's lines (the restore screen's P6-UI2g
+    // set, mapped by the same VM code): the title is also `progress`.
+    in property<string> progress-title: "";
+    in property<float> bar-fraction: 0.0;
+    in property<bool> bar-visible: false;
+    in property<string> blocks-line: "";
+    in property<string> eta-line: "";
+    in property<string> peers-line: "";
     in property<bool> created: false;
     // P5-FX-021: the xpub field's placeholder, derived from the chain by the
     // VM (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'` — the HD path depends
@@ -320,30 +329,29 @@ export component OnboardingImportScreen inherits FocusScope {
                 importing := Rectangle {
                     width: parent.width - Theme.s8;
                     visible: OnboardingImport.step == 1;
-                    height: OnboardingImport.step == 1 ? self.preferred-height : 0;
+                    // The column's preferred height (a plain Rectangle's own
+                    // is 0 — the restore screen's P6-UI2g note).
+                    height: OnboardingImport.step == 1 ? import-col.preferred-height : 0;
 
-                    VerticalLayout {
-                        width: parent.width;
-                        spacing: Theme.s4;
-                        cross-axis-alignment: center;
-
-                        progress-t := Text {
-                            text: OnboardingImport.progress;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
-                            width: parent.width;
-                            accessible-label: "Import progress";
-                        }
-
-                        cancel-btn := KitButton {
-                            text: "Cancel";
-                            // Non-primary action (P5-V F3): surface fill,
-                            // border outline, text label.
-                            secondary: true;
-                            clicked => {
-                                OnboardingImport.cancel-requested();
-                            }
+                    // P6-X60: the restore screen's progress block (P6-UI2g),
+                    // shared — the phase title, the bar, the blocks / ETA /
+                    // peers lines, the close note and Cancel, in a centred
+                    // `content-max-sheet` column.
+                    import-col := ScanProgress {
+                        width: Math.min(parent.width, Theme.content-max-sheet);
+                        height: self.preferred-height;
+                        x: (parent.width - self.width) / 2;
+                        title: OnboardingImport.progress-title;
+                        title-label: "Import progress";
+                        bar-label: "Import progress bar";
+                        bar-visible: OnboardingImport.bar-visible;
+                        bar-fraction: OnboardingImport.bar-fraction;
+                        blocks-line: OnboardingImport.blocks-line;
+                        eta-line: OnboardingImport.eta-line;
+                        peers-line: OnboardingImport.peers-line;
+                        close-note: "You can close the window. The import picks up where it left off when you open the wallet again.";
+                        cancel => {
+                            OnboardingImport.cancel-requested();
                         }
                     }
                 }

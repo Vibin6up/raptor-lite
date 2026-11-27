@@ -868,6 +868,10 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     // P6-G10: the peer facts' /16 count comes from the handshaken peers
     // (`LiveNet::last_handshaken`), not this dial list.
     crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
+    // P6-X60: a header extension moves no sync numbers for minutes; each
+    // step of it re-sends the cached progress so the screens read
+    // `spv_header_extension` again.
+    rl_spv::live::set_extension_observer(Some(Arc::new(crate::spv::nudge_sync_progress)));
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())

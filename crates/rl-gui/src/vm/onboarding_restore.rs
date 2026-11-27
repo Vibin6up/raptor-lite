@@ -745,19 +745,7 @@ impl OnboardingRestoreVm {
     /// The lines shown between the restore click and the first real
     /// `Sync` (P6-UI2g): the idle title, no bar, zero lines.
     fn placeholder_lines() -> RestoreLines {
-        restore_lines(
-            &SyncProgress {
-                phase: SyncPhase::Idle,
-                height: 0,
-                target_height: 0,
-                peers: 0,
-                eta_secs: None,
-                last_error: None,
-                next_retry_secs: None,
-                uncovered_below: None,
-            },
-            None,
-        )
+        idle_lines()
     }
 
     /// Apply one mapped line-set to the mirrors (P6-UI2g).
@@ -790,12 +778,19 @@ impl OnboardingRestoreVm {
     /// scan and the screen routes on once it settles — returns `true` on
     /// that tick (the AppVm routes Home… services; P5-FX-004b item 2).
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
+        self.sync_progress_in(p, &ScanContext::read())
+    }
+
+    /// [`Self::sync_progress`] with what Core is doing beside the numbers
+    /// given (P6-X60; the seam for tests — the live path reads rl-core's
+    /// slots). The screen settles only on [`first_scan_settled`]: never
+    /// during a growth rescan, a step or a header extension.
+    pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Restoring {
             return false;
         }
-        let step = rl_core::spv::spv_sync_step();
-        self.apply_lines(restore_lines(p, step.as_deref()));
-        if self.scan_in_progress && scan_settled(p) {
+        self.apply_lines(scan_lines(p, ctx));
+        if self.scan_in_progress && first_scan_settled(p, ctx) {
             self.scan_in_progress = false;
             self.step = Step::Done;
             self.clear_progress_lines();
@@ -951,34 +946,39 @@ impl fmt::Debug for OnboardingRestoreVm {
     }
 }
 
-/// The restore/import screen's progress line from a real
-/// `SyncProgress` (P5-FX-020c numbers, P5-FX-004b item 2): the phase
-/// label, the scanned height against the target (grouped), and the ETA
-/// once Core has a rate (`humanize_secs` carries its "in …" prefix).
-#[must_use]
-pub fn progress_line(prefix: &str, p: &SyncProgress) -> String {
-    let base = match p.phase {
-        SyncPhase::Idle => format!("{prefix} starting"),
-        SyncPhase::Headers => format!(
-            "{prefix} syncing headers — {} of {}",
-            super::format::group_digits(u64::from(p.height)),
-            super::format::group_digits(u64::from(p.target_height)),
-        ),
-        SyncPhase::Scanning => format!(
-            "{prefix} scanning for your history — {} of {}",
-            super::format::group_digits(u64::from(p.height)),
-            super::format::group_digits(u64::from(p.target_height)),
-        ),
-        SyncPhase::SteadyState => format!("{prefix} finishing up"),
-    };
-    match p.eta_secs {
-        Some(secs) if p.phase == SyncPhase::Scanning => {
-            format!(
-                "{base} · {}",
-                super::format::humanize_secs(i64::try_from(secs).unwrap_or(0))
-            )
+/// What Core is doing beside the `SyncProgress` numbers (P6-X60), read
+/// from rl-core's process slots when a `Sync` lands: the long-step label
+/// (P6-F014b), the growth rescan's pass (2 and up) and a running header
+/// extension's `(fetched, total)` headers. Both first-scan screens (restore
+/// and import) map it with the numbers ([`scan_lines`]) and hold their
+/// settle while any of it is going on ([`first_scan_settled`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanContext {
+    /// The step slot ("checking 3 withheld transactions", …).
+    pub step: Option<String>,
+    /// The growth rescan's pass number (2 and up) while one runs.
+    pub pass: Option<u32>,
+    /// The header extension's `(fetched, total)` headers while one runs.
+    pub extension: Option<(u64, u64)>,
+}
+
+impl ScanContext {
+    /// The live slots (rl-core's `spv_sync_step` / `spv_scan_pass` /
+    /// `spv_header_extension`).
+    #[must_use]
+    pub fn read() -> Self {
+        Self {
+            step: rl_core::spv::spv_sync_step(),
+            pass: rl_core::spv::spv_scan_pass(),
+            extension: rl_core::spv::spv_header_extension(),
         }
-        _ => base,
+    }
+
+    /// Core is in the middle of something the numbers do not show.
+    fn busy(&self) -> bool {
+        self.step.as_deref().is_some_and(|s| !s.is_empty())
+            || self.pass.is_some()
+            || self.extension.is_some()
     }
 }
 
@@ -990,14 +990,17 @@ pub fn progress_line(prefix: &str, p: &SyncProgress) -> String {
 pub struct RestoreLines {
     /// "Downloading headers" / "Scanning blocks" / "Starting" / "Finishing
     /// up", the runtime step text (first char uppercased), "Retrying in
-    /// 45 s", or the pill's "incomplete: …" line.
+    /// 45 s", or the pill's "incomplete: …" line; P6-X60: "Downloading
+    /// older headers" or "Pass 2: rescanning for newly found addresses".
     pub title: String,
-    /// Bar fill fraction height / target, clamped to 0..=1.
+    /// Bar fill fraction height / target (a header extension's fetched /
+    /// total), clamped to 0..=1.
     pub bar_fraction: f64,
-    /// The bar is up while the target height is known (target > 0).
+    /// The bar is up while the target height is known (target > 0) or a
+    /// header extension runs.
     pub bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; "Block 412,000" while
-    /// the target is 0).
+    /// the target is 0); "Header 12,000 of 400,000" during an extension.
     pub blocks: String,
     /// The ETA line (`humanize_secs`, carries "in …"); "" while `None`.
     pub eta: String,
@@ -1005,21 +1008,56 @@ pub struct RestoreLines {
     pub peers: String,
 }
 
+/// The lines shown between the submit and the first real `Sync` (P6-UI2g;
+/// shared with the import screen, P6-X60): the idle title, no bar, zero
+/// lines.
+#[must_use]
+pub(crate) fn idle_lines() -> RestoreLines {
+    restore_lines(
+        &SyncProgress {
+            phase: SyncPhase::Idle,
+            height: 0,
+            target_height: 0,
+            peers: 0,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        },
+        None,
+    )
+}
+
 /// Map one `SyncProgress` (+ the runtime step text, P6-F014b) into the
-/// restoring step's lines (P6-UI2g). Title priority mirrors
-/// `format::sync_pill`: a retry is urgent, then the step ("Verifying the
-/// last 720 blocks"), then an uncovered range, then the phase.
+/// restoring step's lines (P6-UI2g) — [`scan_lines`] with only the step.
 #[must_use]
 pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
+    scan_lines(
+        p,
+        &ScanContext {
+            step: step.map(str::to_owned),
+            ..ScanContext::default()
+        },
+    )
+}
+
+/// Map one `SyncProgress` and what Core is doing beside it (P6-X60) into
+/// the first-scan screens' lines (P6-UI2g). Title priority mirrors
+/// `format::sync_pill`: a retry is urgent, then a header extension (its
+/// own bar and count: the scan numbers cannot move meanwhile), then the
+/// step ("Verifying the last 720 blocks"), then the growth rescan's pass,
+/// then an uncovered range, then the phase.
+#[must_use]
+pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     let height = u64::from(p.height);
     let target = u64::from(p.target_height);
-    let bar_visible = target > 0;
-    let bar_fraction = if bar_visible {
+    let mut bar_visible = target > 0;
+    let mut bar_fraction = if bar_visible {
         (height as f64 / target as f64).min(1.0)
     } else {
         0.0
     };
-    let blocks = if bar_visible {
+    let mut blocks = if bar_visible {
         format!(
             "Block {} of {}",
             super::format::group_digits(height),
@@ -1028,7 +1066,7 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
     } else {
         format!("Block {}", super::format::group_digits(height))
     };
-    let eta = match p.eta_secs {
+    let mut eta = match p.eta_secs {
         Some(secs) => super::format::humanize_secs(i64::try_from(secs).unwrap_or(0)),
         None => String::new(),
     };
@@ -1037,14 +1075,33 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
     } else {
         format!("{} peers", p.peers)
     };
+    // P6-X60: a header extension owns the bar and the count while it runs
+    // (the store goes down to the wallet's start before the scan can).
+    let extension = ctx.extension.filter(|&(_, total)| total > 0);
+    if let Some((done, total)) = extension {
+        bar_visible = true;
+        bar_fraction = (done as f64 / total as f64).min(1.0);
+        blocks = format!(
+            "Header {} of {}",
+            super::format::group_digits(done.min(total)),
+            super::format::group_digits(total)
+        );
+        eta = String::new();
+    }
     let title = if let Some(secs) = p.next_retry_secs {
         format!("Retrying in {secs} s")
-    } else if let Some(step) = step.filter(|s| !s.is_empty()) {
+    } else if extension.is_some() {
+        "Downloading older headers".to_string()
+    } else if let Some(step) = ctx.step.as_deref().filter(|s| !s.is_empty()) {
         let mut chars = step.chars();
         match chars.next() {
             Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
             None => String::new(),
         }
+    } else if let Some(pass) = ctx.pass {
+        // P6-X60: the scan found addresses past the first window and goes
+        // over the range again — said, not hidden (Michael 11-27).
+        format!("Pass {pass}: rescanning for newly found addresses")
     } else if let Some(base) = p.uncovered_below {
         format!("incomplete: history below {base} not scanned yet")
     } else {
@@ -1075,6 +1132,19 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
 #[must_use]
 pub fn scan_settled(p: &SyncProgress) -> bool {
     p.uncovered_below.is_none() && p.height >= p.target_height
+}
+
+/// The first-scan screens' settle (P6-X60, Michael: "never report synced
+/// until it is synced"): [`scan_settled`] on a scan line (a `Headers` or
+/// `Idle` line at `0 of 0` is not a finished scan), with nothing going on
+/// beside the numbers — no step, no growth rescan pass, no header
+/// extension. Each of those ends with a re-sent line, so the settle comes
+/// on the line after.
+#[must_use]
+pub fn first_scan_settled(p: &SyncProgress, ctx: &ScanContext) -> bool {
+    matches!(p.phase, SyncPhase::Scanning | SyncPhase::SteadyState)
+        && scan_settled(p)
+        && !ctx.busy()
 }
 
 #[cfg(test)]
@@ -1685,6 +1755,138 @@ mod tests {
         );
         // An empty step falls through to the phase.
         assert_eq!(restore_lines(&p, Some("")).title, "Scanning blocks");
+    }
+
+    /// P6-X60: the extension and the second pass have their own titles;
+    /// a retry still wins (the network is the news), the extension owns
+    /// the bar and the count, a step outranks the pass line.
+    #[test]
+    fn x60_scan_lines_extension_and_pass_titles() {
+        let p = sp(SyncPhase::Headers, 0, 0, 2, Some(60), None, None);
+        let ext = ScanContext {
+            extension: Some((250, 1_000)),
+            ..ScanContext::default()
+        };
+        let l = scan_lines(&p, &ext);
+        assert_eq!(l.title, "Downloading older headers");
+        assert!(l.bar_visible);
+        assert!((l.bar_fraction - 0.25).abs() < 1e-12);
+        assert_eq!(l.blocks, "Header 250 of 1,000");
+        assert_eq!(l.eta, "", "the scan ETA does not describe the extension");
+        assert_eq!(l.peers, "2 peers");
+        let ext0 = ScanContext {
+            extension: Some((0, 0)),
+            ..ScanContext::default()
+        };
+        assert_eq!(
+            scan_lines(&p, &ext0).title,
+            "Downloading headers",
+            "an empty count is no extension"
+        );
+
+        let s = sp(SyncPhase::Scanning, 40, 100, 3, None, None, None);
+        let pass = ScanContext {
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        let l = scan_lines(&s, &pass);
+        assert_eq!(l.title, "Pass 2: rescanning for newly found addresses");
+        assert_eq!(l.blocks, "Block 40 of 100", "the pass's own X of Y");
+        let both = ScanContext {
+            step: Some("checking 2 withheld transactions".to_string()),
+            pass: Some(2),
+            extension: None,
+        };
+        assert_eq!(
+            scan_lines(&s, &both).title,
+            "Checking 2 withheld transactions"
+        );
+        let retry = sp(SyncPhase::Scanning, 40, 100, 0, None, Some(45), None);
+        assert_eq!(scan_lines(&retry, &ext).title, "Retrying in 45 s");
+    }
+
+    /// P6-X60: the first-scan screens settle on a finished scan only — a
+    /// Headers line at 0 of 0 (the old gate's 0 >= 0) is not one, and
+    /// nothing settles while Core is still busy beside the numbers.
+    #[test]
+    fn x60_first_scan_settled_needs_a_finished_idle_scan() {
+        let none = ScanContext::default();
+        assert!(
+            scan_settled(&sp(SyncPhase::Headers, 0, 0, 2, None, None, None)),
+            "the old gate"
+        );
+        assert!(!first_scan_settled(
+            &sp(SyncPhase::Headers, 0, 0, 2, None, None, None),
+            &none
+        ));
+        assert!(!first_scan_settled(
+            &sp(SyncPhase::Idle, 0, 0, 0, None, None, None),
+            &none
+        ));
+        let top = sp(SyncPhase::Scanning, 100, 100, 3, None, None, None);
+        assert!(first_scan_settled(&top, &none));
+        assert!(first_scan_settled(
+            &sp(SyncPhase::SteadyState, 100, 100, 3, None, None, None),
+            &none
+        ));
+        for busy in [
+            ScanContext {
+                pass: Some(2),
+                ..ScanContext::default()
+            },
+            ScanContext {
+                step: Some("verifying".to_string()),
+                ..ScanContext::default()
+            },
+            ScanContext {
+                extension: Some((1, 2)),
+                ..ScanContext::default()
+            },
+        ] {
+            assert!(!first_scan_settled(&top, &busy), "{busy:?}");
+        }
+        let blank_step = ScanContext {
+            step: Some(String::new()),
+            ..ScanContext::default()
+        };
+        assert!(
+            first_scan_settled(&top, &blank_step),
+            "an empty step is no step"
+        );
+    }
+
+    /// P6-X60: the restore screen stays (no route-on) through a growth
+    /// rescan and says it is a second pass; it settles on the line after.
+    #[test]
+    fn x60_restore_finishes_only_after_the_growth_rescan() {
+        let mut vm = vm_with_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        );
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+            .expect("submit");
+        let info = WalletInfo {
+            name: "m".to_string(),
+            created_at: 0,
+            words: None,
+            xpub: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+        let pass = ScanContext {
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        let top = sp(SyncPhase::Scanning, 120_000, 120_000, 3, None, None, None);
+        assert!(!vm.sync_progress_in(&top, &pass), "the rescan still runs");
+        assert_eq!(
+            vm.progress_title(),
+            "Pass 2: rescanning for newly found addresses"
+        );
+        assert_eq!(vm.step(), Step::Restoring);
+        assert!(vm.sync_progress_in(&top, &ScanContext::default()));
+        assert_eq!(vm.step(), Step::Done);
     }
 
     #[test]
