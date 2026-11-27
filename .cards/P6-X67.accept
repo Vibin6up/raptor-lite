@@ -1,0 +1,2 @@
+# P6-X67 acceptance: both suites' selftests (stub node + stub rl-cli only: no network, no mainnet, no real spend).
+sh tools/suites/mainnet-spend.sh --selftest && sh tools/suites/mainnet-ro.sh --selftest

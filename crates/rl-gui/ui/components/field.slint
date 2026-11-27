@@ -230,6 +230,11 @@ export component KitField inherits FocusScope {
         accessible-role: none;
         x: input.x;
         y: input.y;
+        // P6-X59 (rc.1 polish item 2): the input's own width (it stops before the
+        // Show/Hide toggle), eliding past it — at 480x360 "Choose a strong password"
+        // ran under "Show" on the create, restore and import screens.
+        width: input.width;
+        overflow: elide;
         text: root.placeholder;
         color: Theme.muted;
         font-size: Theme.t-body;

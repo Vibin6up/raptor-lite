@@ -17,13 +17,14 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_spv::params::{MAINNET, NetworkParams};
-use rl_spv::pow::pool::AuditPool;
-use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy};
+use rl_spv::pow::pool::{AuditItem, AuditPool};
+use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy, header_bytes};
 use rl_spv::pow::{HeaderMeta, PowParams, next_work_required};
 use rl_spv::store::{Checkpoint, CheckpointTable, MAINNET as CORE_CPS, Store, U256};
 use rl_spv::sync::{PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError, SyncMode};
@@ -606,4 +607,228 @@ fn two_runs_a_lower_target_cannot_trust_unaudited_gap() {
     let r3 = run_pass_cfg(&dir, &policy_c, &chain, &table, None, B_TARGET, A_TARGET);
     assert_eq!(r3.audit.queued, 0, "no stored header needs re-audit");
     assert_eq!(r3.pow_audited_through, B_TARGET);
+}
+
+/// P6-X66: counts every PoW hash per nonce (= height in this fixture) and
+/// sleeps `delay` for nonces below `slow_below` — a long startup's backlog
+/// that is still hashing when the first pass's drain ends.
+#[derive(Clone)]
+struct CountingSlow {
+    slow_below: u64,
+    delay: Duration,
+    counts: Arc<Vec<AtomicU32>>,
+}
+
+impl CountingSlow {
+    fn new(tip: u64, slow_below: u64, delay: Duration) -> Self {
+        Self {
+            slow_below,
+            delay,
+            counts: Arc::new((0..=tip).map(|_| AtomicU32::new(0)).collect()),
+        }
+    }
+
+    fn count(&self, height: u64) -> u32 {
+        self.counts[height as usize].load(Ordering::SeqCst)
+    }
+
+    fn all(&self) -> Vec<u32> {
+        self.counts
+            .iter()
+            .map(|c| c.load(Ordering::SeqCst))
+            .collect()
+    }
+}
+
+impl PowHasher for CountingSlow {
+    fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
+        let nonce = u32::from_le_bytes(header[76..80].try_into().unwrap()) as u64;
+        if let Some(c) = self.counts.get(nonce as usize) {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+        if nonce < self.slow_below {
+            std::thread::sleep(self.delay);
+        }
+        [0u8; 32]
+    }
+}
+
+/// P6-X66 (P6-G report D3): a long startup leaves its Audit-class backlog
+/// hashing in the shared pool after the first pass's drain gives up; by
+/// the next pass (LiveNet's steady round: same pool) the backlog has
+/// settled but nobody has collected it. Step 3b skips a stored header whose
+/// exact bytes already carry a settled verdict, so only what is still
+/// unaudited goes back to the pool: every stored Audit-class header is
+/// PoW-hashed exactly once across the passes, and the drain still collects
+/// every settled verdict. Before the fix the second pass requeued the whole
+/// settled backlog (~50k headers on mainnet, a 1-2 min CPU burst). The mark
+/// advances as before: to the tip on the second pass, held on the third.
+#[test]
+fn a_settled_backlog_is_not_reaudited() {
+    let dir = tmp_dir("collect-first");
+    let chain = Arc::new(chain(0, TIP));
+    let table = cps(&chain, 0);
+    // Audit class is 1..=WINDOW_BASE (≤ TIP − 720). One worker × 5 ms per
+    // backlog item: a 64-header batch needs 320 ms, so a zero drain floor
+    // collects none of it in pass 1; the window headers hash instantly.
+    let hasher = CountingSlow::new(TIP, WINDOW_BASE + 1, Duration::from_millis(5));
+    let pool = AuditPool::with_threads(1, Arc::new(hasher.clone())).expect("audit pool builds");
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+
+    // Pass 1 — the long startup: synced on the tip window, the backlog
+    // still hashing when the drain ends, the mark below the window base.
+    let r1 = run_pass(&dir, &policy, &chain, &table, Some(Duration::ZERO));
+    assert!(r1.decision.synced, "synced waits for the tip window only");
+    assert_eq!(
+        r1.audit.queued, WINDOW_BASE,
+        "every Audit-class header queued once"
+    );
+    assert!(
+        r1.audit.unfinished > 0,
+        "the backlog is still in the pool at pass 1's return ({} passed)",
+        r1.audit.passed
+    );
+    assert!(
+        r1.pow_audited_through < WINDOW_BASE,
+        "the mark sits below the unfinished backlog ({})",
+        r1.pow_audited_through
+    );
+
+    // Between passes the shared pool keeps hashing: the whole backlog
+    // settles, uncollected.
+    assert!(
+        policy.wait_idle(Some(Duration::from_secs(60))),
+        "the backlog settles between the passes"
+    );
+
+    // Pass 2 — the steady round on the same pool.
+    let r2 = run_pass(&dir, &policy, &chain, &table, Some(Duration::from_secs(60)));
+    assert!(
+        policy.wait_idle(Some(Duration::from_secs(60))),
+        "pass 2's audits settle"
+    );
+    let again: Vec<u64> = (1..=WINDOW_BASE)
+        .filter(|&h| hasher.count(h) != 1)
+        .collect();
+    assert!(
+        again.is_empty(),
+        "each stored Audit-class header is PoW-hashed exactly once across the \
+         passes; {} were not (first: height {:?}, hashed {:?} times)",
+        again.len(),
+        again.first(),
+        again.first().map(|&h| hasher.count(h))
+    );
+    assert_eq!(
+        r2.audit.queued,
+        TIP - WINDOW_BASE,
+        "pass 2 requeues only the prior pass's tip window (gated, never audited \
+         — P4F-19), not the settled backlog"
+    );
+    assert_eq!(r2.audit.failed, 0);
+    assert_eq!(r2.audit.unfinished, 0, "the requeue settles in the drain");
+    assert_eq!(
+        r1.audit.passed + r2.audit.passed,
+        TIP,
+        "every audited height is counted once across the two passes"
+    );
+    assert_eq!(
+        r2.pow_audited_through, TIP,
+        "the mark reaches the tip from the settled backlog and the requeue"
+    );
+
+    // Pass 3 — caught up: nothing requeued, nothing hashed, the mark held.
+    let before = hasher.all();
+    let r3 = run_pass(&dir, &policy, &chain, &table, Some(Duration::from_secs(60)));
+    assert!(policy.wait_idle(Some(Duration::from_secs(60))));
+    assert_eq!(r3.audit.queued, 0, "no stored header needs re-audit");
+    assert_eq!(r3.pow_audited_through, TIP);
+    assert_eq!(hasher.all(), before, "a caught-up pass hashes nothing");
+}
+
+/// P6-X66: the skip is keyed on exact bytes. A settled verdict for OTHER
+/// bytes at a stored height (an audit of a header since replaced) never
+/// stands in for the stored header: step 3b still requeues every stored
+/// header above the mark, and each is PoW-hashed once.
+#[test]
+fn a_settled_verdict_for_other_bytes_does_not_stand_in() {
+    let dir = tmp_dir("other-bytes");
+    let chain = Arc::new(chain(0, TIP));
+    let table = cps(&chain, 0);
+
+    // Pass 1 on its own pool: a slow backlog and a zero drain floor leave
+    // the mark below the Audit class. That pool then retires (a restart).
+    let slow = CountingSlow::new(TIP, WINDOW_BASE + 1, Duration::from_millis(5));
+    let first = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(1, Arc::new(slow)).expect("audit pool builds"),
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let r1 = run_pass(&dir, &first, &chain, &table, Some(Duration::ZERO));
+    let mark = r1.pow_audited_through;
+    assert!(
+        mark < WINDOW_BASE,
+        "the mark sits below the backlog ({mark})"
+    );
+    assert!(first.wait_idle(Some(Duration::from_secs(60))));
+
+    // The next pool holds a settled, uncollected verdict for every stored
+    // height above the mark, each for other bytes (the nonce moved past
+    // the counted range).
+    let hasher = CountingSlow::new(TIP, 0, Duration::ZERO);
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(2, Arc::new(hasher.clone())).expect("audit pool builds"),
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let stale: Vec<AuditItem> = ((mark + 1)..=TIP)
+        .map(|h| {
+            let hdr = chain[h as usize];
+            let mut header = header_bytes(&hdr).unwrap();
+            header[76..80].copy_from_slice(&((h + 10_000) as u32).to_le_bytes());
+            AuditItem {
+                height: h,
+                header,
+                bits: hdr.bits,
+                peer: PEERS[0].to_string(),
+            }
+        })
+        .collect();
+    for (id, chunk) in (policy.next_audit_id()..).zip(stale.chunks(64)) {
+        assert!(policy.audit(id, chunk.to_vec()), "stale batch {id} queued");
+    }
+    assert!(
+        policy.wait_idle(Some(Duration::from_secs(60))),
+        "the stale verdicts settle"
+    );
+    assert!(
+        hasher.all().iter().all(|&c| c == 0),
+        "the stale bytes sit outside the counted nonces"
+    );
+
+    // Pass 2: nothing to download, and no stale verdict may skip a header.
+    let r2 = run_pass(&dir, &policy, &chain, &table, Some(Duration::from_secs(60)));
+    assert!(policy.wait_idle(Some(Duration::from_secs(60))));
+    assert_eq!(
+        r2.audit.queued,
+        TIP - mark,
+        "every stored header above the mark is requeued"
+    );
+    let not_once: Vec<u64> = ((mark + 1)..=TIP)
+        .filter(|&h| hasher.count(h) != 1)
+        .collect();
+    assert!(
+        not_once.is_empty(),
+        "every stored header above the mark is PoW-hashed once; {} were not (first: {:?})",
+        not_once.len(),
+        not_once.first()
+    );
+    assert_eq!(r2.audit.failed, 0);
+    assert_eq!(r2.audit.unfinished, 0, "the requeue settles in the drain");
 }

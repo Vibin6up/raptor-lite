@@ -1125,6 +1125,69 @@ fn the_review_sheet_hides_the_page_and_keeps_export_shut() {
     assert!(says(&app, "Review input consolidation"), "the review stays");
 }
 
+/// P6-X59 (rc.1 polish item 4, `tools-review-*-480x360`): at the 480x360
+/// minimum the review sheet's rows are taller than the space above its
+/// footer, so the kit scrollbar shows beside them (as tall as their
+/// viewport); the sheet opens with its title in view below the top bar, and
+/// a pointer scroll brings the last line (the privacy note) fully into view.
+/// Red before: no bar — rc.1 scrolled the title and the Inputs / Total rows
+/// out of view with nothing to say the sheet scrolls.
+#[test]
+fn the_review_sheet_shows_its_scrollbar_at_the_minimum_window() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    tick(2);
+    let by_id = |id: &str| ElementHandle::find_by_element_id(app.as_ref(), id).next();
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    let flick = by_id("ToolsScreen::review-flick").expect("the sheet's rows");
+    let (_, fy, _, fh) = rect(&flick);
+    let bar = by_id("ToolsScreen::review-bar").expect("the sheet's bar shows at 480x360");
+    let (bx, by, bw, bh) = rect(&bar);
+    assert!(
+        (by - fy).abs() < 1.0 && (bh - fh).abs() < 1.0 && bh > 0.0,
+        "the bar spans the rows' viewport (bar y {by:.1} h {bh:.1}, rows y {fy:.1} h {fh:.1})"
+    );
+    assert!(bx + bw <= 480.5, "the bar sits inside the window");
+    let strip = by_id("App::topbar").expect("the top bar");
+    let (_, sy, _, sh) = rect(&strip);
+    let heading = get(&app, "Review input consolidation", AccessibleRole::Text);
+    let (_, ty, _, th) = rect(&heading);
+    assert!(
+        ty >= sy + sh - 0.5 && ty >= fy - 0.5 && ty + th <= fy + fh + 0.5,
+        "the title opens in view below the top bar (title y {ty:.1}, bar bottom {:.1}, rows {fy:.1}..{:.1})",
+        sy + sh,
+        fy + fh
+    );
+    let in_view = |label: &str| {
+        shown_any(&app, label).is_some_and(|e| {
+            let (_, y, _, h) = rect(&e);
+            y >= fy - 0.5 && y + h <= fy + fh + 0.5
+        })
+    };
+    assert!(!in_view(PRIVACY), "the privacy note starts below the fold");
+    for _ in 0..30 {
+        if in_view(PRIVACY) {
+            break;
+        }
+        flick.scroll(0.0, -120.0);
+        mock_elapsed_time(Duration::from_millis(250));
+    }
+    assert!(
+        in_view(PRIVACY),
+        "a pointer scroll brings the privacy note into view"
+    );
+}
+
 /// A wrong password keeps the sheet and the plan: the same PlanId goes to
 /// Core again, nothing re-plans, the box is empty. Red: treating
 /// WrongPassword like other refusals (closing the sheet) fails here.
