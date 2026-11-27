@@ -54,7 +54,7 @@ use bitcoin::bip32::{Xpriv, Xpub};
 use secp256k1::{Secp256k1, SecretKey};
 use zeroize::Zeroizing;
 
-use crate::keys::{ImportedAccount, Keychain, Mnemonic};
+use crate::keys::{ImportedAccount, Keychain, MAX_DERIVATION_INDEX, Mnemonic};
 use rl_primitives::address::{Address, wif_parse};
 use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::Params;
@@ -805,8 +805,17 @@ fn parse_u32(s: &str, line_no: usize, what: &str) -> Result<u32, ImportError> {
 
 /// Counter value for a chain-counter line (typed error variant carries the
 /// line number).
+///
+/// P6-X62: a counter past [`MAX_DERIVATION_INDEX`] is out of range, the
+/// same refusal as one past `u32`. The restored wallet seeds its scan range
+/// from the counter, and the wallet never derives that far (a Core keypool
+/// is 1,000 keys); before the cap the watch set derived every address up to
+/// it.
 fn counter_value(s: &str, line_no: usize) -> Result<u32, ImportError> {
     let v = parse_u32(s, line_no, "chain counter")?;
+    if v > MAX_DERIVATION_INDEX {
+        return Err(bad(line_no, "chain counter: out of range"));
+    }
     Ok(v)
 }
 
@@ -1625,6 +1634,51 @@ mod tests {
             parse_dumpwallet(dump.as_bytes()),
             Err(ImportError::MalformedLine { line, .. }) if line >= 1
         ));
+    }
+
+    /// P6-X62: a chain counter past the derivation cap is out of range (the
+    /// restored wallet would seed its scan range from it); the cap itself
+    /// and a real keypool's counters still restore.
+    #[test]
+    fn a_chain_counter_past_the_derivation_cap_is_out_of_range() {
+        let base = hd_dump();
+        let line = base
+            .lines()
+            .position(|l| l.starts_with("# external chain counter:"))
+            .unwrap()
+            + 1;
+        for (ext, int) in [(MAX_DERIVATION_INDEX + 1, 1), (6, MAX_DERIVATION_INDEX + 1)] {
+            let dump = base
+                .replace(
+                    "# external chain counter: 6\n",
+                    &format!("# external chain counter: {ext}\n"),
+                )
+                .replace(
+                    "# internal chain counter: 1\n",
+                    &format!("# internal chain counter: {int}\n"),
+                );
+            match parse_dumpwallet(dump.as_bytes()) {
+                Err(ImportError::MalformedLine { line: l, detail }) => {
+                    let want = if ext > 6 { line } else { line + 1 };
+                    assert_eq!(l, want, "the counter's own line");
+                    assert_eq!(detail, "chain counter: out of range");
+                }
+                Err(e) => panic!("({ext}, {int}): unexpected error {e}"),
+                Ok(_) => panic!("({ext}, {int}): parsed"),
+            }
+        }
+        let at_cap = base.replace(
+            "# external chain counter: 6\n",
+            &format!("# external chain counter: {MAX_DERIVATION_INDEX}\n"),
+        );
+        let r = import_dump(at_cap.as_bytes(), &Params::MAINNET).expect("import");
+        assert_eq!(
+            r.scan_ranges,
+            vec![DumpCounters {
+                external: MAX_DERIVATION_INDEX,
+                internal: 1
+            }]
+        );
     }
 
     #[test]
