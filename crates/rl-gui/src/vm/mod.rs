@@ -3257,11 +3257,15 @@ impl AppVm {
                 VmResult::SendErrorToast(m) => {
                     // P5-FX-010: a draft / broadcast failure's message —
                     // the queue shows it (a direct write could be hidden
-                    // early by a later sync_all).
+                    // early by a later sync_all). P6-X53 (review C1): a
+                    // refusal whose record was kept says "may still go
+                    // through", so it stays until dismissed like the
+                    // warning-path caveats (a re-send could pay twice).
+                    let sticky = is_send_caveat(&m);
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
                         message: m,
-                        sticky: false,
+                        sticky,
                     });
                 }
                 VmResult::SendSentToast { txid } => {
