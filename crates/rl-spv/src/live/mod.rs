@@ -1730,7 +1730,10 @@ pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
 /// - batches of ≤ `EXT_MAX_HEADERS` ride `getheaders` from the
 ///   cursor, peer-by-peer with the driver's rotation/demotion and
 ///   stall-cap mechanics (a batch that fails its gate or its linkage
-///   bans the serving peer and re-requests from the next one);
+///   bans the serving peer and re-requests from the next one; P6-X45c
+///   fix round, X45c review C7: for a gate failure that was not so
+///   before, the error left this function at once, the peer was neither
+///   banned nor rotated away and it was first again on the next pass);
 /// - each batch passes the SAME synchronous gate the driver's download
 ///   loop uses ([`PowPolicy::verify_batch_sync`]: linkage to the
 ///   cursor, the bad-diffbits check with the running difficulty window
@@ -1766,12 +1769,18 @@ pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
 /// the progress (`a` itself when there is none), when
 /// - the batch that reaches the row ends on another hash, or
 /// - a batch's first header does not link to the cursor (the cursor is
-///   then the suspect, so that peer is neither banned nor rotated away:
-///   it is asked again from the row's hash). P6-X45c: a peer is excused
-///   like this ONCE per call. Its second unlinked first header is its
-///   own fault as on main: it is banned (above the window zone) and
-///   rotated away, and nothing is rewound (if the cursor is bad after
-///   all, the next peer's one excuse takes it back).
+///   then the suspect, so that peer is not banned, and the first time
+///   not rotated away either: it is asked again from the row's hash).
+///   P6-X45c: a peer is asked again like this ONCE per call. On its
+///   second unlinked first header the segment is taken back again and
+///   the peer is rotated away, still without a ban (fix round, X45c
+///   review C2: another peer can poison the cursor twice in one call,
+///   and the honest peer that then fails to link twice did nothing
+///   wrong; before, it was banned and nothing was taken back). A peer
+///   whose first header does not link to a ROW's hash (nothing
+///   persisted above the row) is banned as before; that, the stall
+///   count and the deadline bound a peer that sends unlinked headers on
+///   purpose.
 ///
 /// `on_rewind(h)` cuts the caller's temp file back to the records
 /// through height `h` and returns its last ≤ 61 records (oldest first,
@@ -1839,8 +1848,8 @@ pub async fn extend_headers<F: SegmentFetcher>(
     let mut local = start.saturating_sub(1);
     // P6-X45c (X45b review C2), see the fn doc: the furthest height this
     // call has reached (only a batch that passes it resets the stall
-    // count), and the peers already excused once for a first header
-    // that did not link.
+    // count), and the peers already asked again once after a first
+    // header that did not link.
     let mut best = local;
     let mut excused: HashSet<String> = HashSet::new();
 
@@ -2049,13 +2058,17 @@ pub async fn extend_headers<F: SegmentFetcher>(
                                     },
                                 })
                                 .collect();
-                            let classes =
+                            // P6-X45c fix round (X45c review C7): bound,
+                            // not `?`. A gate failure must reach the
+                            // `Err` arm below (ban above the window zone,
+                            // rotate, stall count) like a linkage failure.
+                            let gate =
                                 policy
                                     .verify_batch_sync(&items)
                                     .map_err(|e| SyncError::Gate {
                                         height: e.height().unwrap_or(local + 1),
                                         reason: format!("{e}"),
-                                    })?;
+                                    });
                             let mismatch = if local + batch.len() as u64 == seg_end
                                 && seg_end_hash != BlockHash::ZERO
                             {
@@ -2066,15 +2079,17 @@ pub async fn extend_headers<F: SegmentFetcher>(
                             } else {
                                 false
                             };
-                            if mismatch {
-                                let last_hash = batch.last().map_or(BlockHash::ZERO, |h| h.hash());
-                                Err(SyncError::SegmentMismatch {
-                                    expected: format!("{seg_end_hash}"),
-                                    actual: format!("{last_hash}"),
-                                })
-                            } else {
-                                drop(classes);
-                                Ok(())
+                            match gate {
+                                Err(e) => Err(e),
+                                Ok(_) if mismatch => {
+                                    let last_hash =
+                                        batch.last().map_or(BlockHash::ZERO, |h| h.hash());
+                                    Err(SyncError::SegmentMismatch {
+                                        expected: format!("{seg_end_hash}"),
+                                        actual: format!("{last_hash}"),
+                                    })
+                                }
+                                Ok(_) => Ok(()),
                             }
                         }
                     };
@@ -2122,17 +2137,19 @@ pub async fn extend_headers<F: SegmentFetcher>(
                                 .filter(|h| (a..=local).contains(h))
                                 .max()
                                 .unwrap_or(a);
-                            // P6-X45c (X45b review C2): the cursor is
-                            // the suspect once per peer per call. A
-                            // peer whose first header fails to link a
-                            // second time is treated as on main (ban,
-                            // rotate, no rewind).
+                            // P6-X45c (X45b review C2; fix round, X45c
+                            // review C2): a first header that does not
+                            // link above the row makes the cursor the
+                            // suspect, every time: no ban, the segment
+                            // is taken back. The peer is asked again
+                            // only the first time (`ask_again`); after
+                            // that it is rotated away.
                             let cursor_suspect = local > seg_start
                                 && matches!(
                                     &e,
                                     SyncError::Linkage { height, .. } if *height == local + 1
-                                )
-                                && excused.insert(ep.to_string());
+                                );
+                            let ask_again = cursor_suspect && excused.insert(ep.to_string());
                             let rewind = local > seg_start
                                 && (cursor_suspect
                                     || matches!(&e, SyncError::SegmentMismatch { .. }));
@@ -2177,7 +2194,7 @@ pub async fn extend_headers<F: SegmentFetcher>(
                             } else {
                                 eprintln!("extend: bad batch from {ep}: {e} — next peer");
                             }
-                            if !cursor_suspect {
+                            if !ask_again {
                                 rotate(&mut head, order.len());
                             }
                             stalls += 1;
@@ -2191,6 +2208,48 @@ pub async fn extend_headers<F: SegmentFetcher>(
         }
     }
     Ok(local)
+}
+
+/// The record count of one `extend_down` pass's temp file, and the
+/// pass's [`LiveTip::extension_progressed`] flag (P6-X45c, X45b review
+/// C2 side note; fix round, X45c review C3).
+///
+/// A pass has progressed when its temp file holds more records than it
+/// ever held before in this pass, the count it opened with included.
+/// Records fetched again after a rewind earn nothing until they pass
+/// that peak. (Before the fix round the count was held against the
+/// FEWEST records of the pass: a pass that resumed at 2001 records, was
+/// taken back to 1 and fetched the same 2000 headers again reported
+/// progress, and the pacing never backed off.)
+struct ExtensionCount<'a> {
+    have: AtomicU64,
+    peak: AtomicU64,
+    progressed: &'a AtomicBool,
+}
+
+impl<'a> ExtensionCount<'a> {
+    /// `opening`: the records the temp file holds when the pass starts.
+    fn new(opening: u64, progressed: &'a AtomicBool) -> Self {
+        Self {
+            have: AtomicU64::new(opening),
+            peak: AtomicU64::new(opening),
+            progressed,
+        }
+    }
+
+    /// `n` verified records were appended.
+    fn appended(&self, n: u64) {
+        let now = self.have.fetch_add(n, Ordering::AcqRel) + n;
+        if now > self.peak.fetch_max(now, Ordering::AcqRel) {
+            self.progressed.store(true, Ordering::Release);
+        }
+    }
+
+    /// A rewind left `now` records (0: the temp file was deleted).
+    fn rewound(&self, now: u64) {
+        self.have.store(now, Ordering::Release);
+        self.progressed.store(false, Ordering::Release);
+    }
 }
 
 /// P6-X45c (X45b review C3): the rows [`extend_headers`] is given for
@@ -2944,7 +3003,10 @@ impl LiveNet {
         };
         // Resume from a temp file a previous attempt left (a crash or a
         // deadline): the reader truncates a partial record and re-verifies
-        // record 0 against the row's hash.
+        // record 0 against the row's hash. A temp file anchored on
+        // another row (the cover moved while an extension was
+        // unfinished) is deleted there and this pass starts fresh at `a`
+        // (P6-X45c fix round, X45c review C9).
         let (start, window_hdrs, cursor) =
             match headers_dat::read_extension_progress(&store.dir, a, anchor_hash)
                 .map_err(|e| LiveError::Store(e.to_string()))?
@@ -2997,17 +3059,12 @@ impl LiveNet {
         let rec = Arc::clone(&self.ban_hook);
         let dir = store.dir.clone();
         let progressed = &self.extension_progressed;
-        // P6-X45c (X45b review C2 side note): a pass has progressed when
-        // its temp file holds more records than the fewest it held
-        // during the pass. Records a rewind took back do not count; a
-        // pass that only persisted batches it then lost reports `false`.
-        let have = AtomicU64::new(start.saturating_sub(a));
-        let floor = AtomicU64::new(start.saturating_sub(a));
+        // P6-X52b: has the pass got somewhere
+        // (`LiveTip::extension_progressed`)? See [`ExtensionCount`].
+        let count = ExtensionCount::new(start.saturating_sub(a), progressed);
         let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
             headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())?;
-            // P6-X52b: the pass got somewhere (`LiveTip::extension_progressed`).
-            let now = have.fetch_add(batch.len() as u64, Ordering::AcqRel) + batch.len() as u64;
-            progressed.store(now > floor.load(Ordering::Acquire), Ordering::Release);
+            count.appended(batch.len() as u64);
             Ok(())
         };
         // P6-X45b (X52b review C3): a segment whose persisted part proved
@@ -3028,10 +3085,7 @@ impl LiveNet {
                 Some(h) => headers_dat::rewind_extension_to_row(&dir, keep, h),
                 None => headers_dat::rewind_extension_records(&dir, keep),
             };
-            let now = if kept.is_ok() { keep } else { 0 };
-            have.store(now, Ordering::Release);
-            floor.fetch_min(now, Ordering::AcqRel);
-            progressed.store(false, Ordering::Release);
+            count.rewound(if kept.is_ok() { keep } else { 0 });
             kept.map_err(|e| e.to_string())
         };
         let policy = self.policy()?;
@@ -6093,6 +6147,43 @@ mod tests {
     use super::*;
     use rl_primitives::block::BlockHash;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    /// P6-X45c fix round (X45c review C3). A pass resumes at 2001
+    /// records with only hostile peers: an unlinked first header takes
+    /// it back to 1, a good batch brings the same 2000 headers again,
+    /// then the stall cap ends it. The pass ends where it started, so it
+    /// reports no progress. Before, the count was held against the
+    /// fewest records of the pass (1), the re-fetch counted, and the
+    /// pacing stayed at its short interval.
+    #[test]
+    fn x45c_headers_fetched_again_after_a_rewind_are_no_progress() {
+        let flag = AtomicBool::new(false);
+        let count = ExtensionCount::new(2001, &flag);
+        count.rewound(1);
+        assert!(!flag.load(Ordering::Acquire));
+        count.appended(2000);
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "2001 records again: where the pass started"
+        );
+        // The next batch passes the opening count: progress.
+        count.appended(2000);
+        assert!(flag.load(Ordering::Acquire));
+        // Taken back and fetched again up to the peak: none, until a
+        // batch passes it.
+        count.rewound(1);
+        assert!(!flag.load(Ordering::Acquire), "a rewind clears it");
+        count.appended(2000);
+        count.appended(2000);
+        assert!(!flag.load(Ordering::Acquire), "4001 again: the old peak");
+        count.appended(1);
+        assert!(flag.load(Ordering::Acquire));
+        // A plain pass (no rewind) progresses with its first batch.
+        let flag = AtomicBool::new(false);
+        let count = ExtensionCount::new(0, &flag);
+        count.appended(1);
+        assert!(flag.load(Ordering::Acquire));
+    }
 
     /// P3-G-F1 regression: a fresh mainnet store cold-opens at the newest
     /// checkpoint (base ≈ 1,459,940) while mainnet's live ChainLock sits

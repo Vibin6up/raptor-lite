@@ -11,3 +11,4 @@ crates/rl-spv/tests/it/header_backfill.rs
 crates/rl-spv/tests/it/pow_policy.rs
 crates/rl-spv/tests/it/warm_window.rs
 .cards/P6-X45c.owns
+crates/rl-spv/src/store/prune.rs
