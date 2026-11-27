@@ -30,9 +30,13 @@
 //! as xtask/src/checks.rs and gate_enforcement.rs do) so it cannot trip its
 //! own ignore/todo drift check.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::fresh_dir;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -66,21 +70,6 @@ fn temp_dir(tag: &str) -> PathBuf {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     )))
-}
-
-/// An empty folder at `d`. Whatever an old run left at this name (its pid
-/// reused, the same counter) goes first: an old git repo there turned r3
-/// and r4 red (P6-X51).
-fn fresh_dir(d: PathBuf) -> PathBuf {
-    if let Ok(m) = std::fs::symlink_metadata(&d) {
-        if m.is_dir() {
-            ok(std::fs::remove_dir_all(&d));
-        } else {
-            ok(std::fs::remove_file(&d));
-        }
-    }
-    ok(std::fs::create_dir_all(&d));
-    d
 }
 
 // ---------------------------------------------------------------------------
