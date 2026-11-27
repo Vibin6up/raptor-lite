@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-11-27
+
 Raptor Lite is a fast, light (SPV), self-verifying desktop wallet for the Raptoreum (RTM)
 network: a Rust core, a Slint UI, and light-client sync over P2P with GhostRider
 proof-of-work verification, smartnode-list and ChainLock/InstantSend checks. No full node is
