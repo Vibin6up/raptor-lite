@@ -234,6 +234,13 @@ pub struct SendVm {
     /// the inputs it was refused for, so the "Open Input Consolidation"
     /// offer goes away as soon as the form changes.
     too_many_coins: Option<(SweepInputs, bool, String)>,
+    /// P6-X76a (Michael's rc.1 notes): the form sends a future — the
+    /// Futures page's "Send a future" opened it (the app VM sets this on
+    /// every entry to Send). Send all and Fee included stay off (Core
+    /// builds no future with the fee taken out of the amount, and the
+    /// sheet hides "Make this a Future" then), and the review sheet opens
+    /// with "Make this a Future" on ([`apply_plain_draft`]).
+    future_mode: bool,
 }
 
 /// P6-V06 (finding 004, Michael 11-22): a landed Priority re-draft — the
@@ -316,7 +323,28 @@ impl SendVm {
             push_book: true,
             priority_offer: None,
             too_many_coins: None,
+            future_mode: false,
         }
+    }
+
+    /// P6-X76a: open the form as a future send (`true`, the Futures page's
+    /// "Send a future") or as the plain form (`false`, every other entry).
+    /// A future send turns Send all and Fee included off.
+    pub fn set_future_mode(&mut self, on: bool) {
+        self.future_mode = on;
+        if on {
+            if self.max {
+                self.set_max(false);
+            }
+            self.fee_included = false;
+            self.revalidate_amount();
+        }
+    }
+
+    /// P6-X76a: the form sends a future ([`Self::set_future_mode`]).
+    #[must_use]
+    pub fn future_mode(&self) -> bool {
+        self.future_mode
     }
 
     /// P6-V26 (finding 026 part b): Core refused the form's send (Send all
@@ -826,6 +854,10 @@ impl SendVm {
     /// (Fable 003): it shows on while Send all is on and returns to that
     /// choice when Send all goes off.
     pub fn set_max(&mut self, on: bool) {
+        // P6-X76a: no Send all for a future send (its switch is off).
+        if on && self.future_mode {
+            return;
+        }
         // The box last showed the sweep amount (or "…" while the preview
         // was pending) — hand it the amount the next request will use, so
         // the box and the request never disagree.
@@ -849,7 +881,8 @@ impl SendVm {
     /// the amount) — a toggle event then changes nothing, and Send all
     /// stays on.
     pub fn set_fee_included(&mut self, on: bool) {
-        if self.max {
+        // P6-X76a: nor Fee included for a future send (its switch is off).
+        if self.max || (on && self.future_mode) {
             return;
         }
         self.fee_included = on;
@@ -1181,6 +1214,8 @@ impl SendVm {
     pub fn offer_send_all(&self) -> bool {
         self.amount_exceeds_balance
             && !self.max
+            // P6-X76a: a future send has no Send all to offer.
+            && !self.future_mode
             && self
                 .sweep_fee_sats()
                 .and_then(|fee| self.spendable.and_then(|s| s.checked_sub(fee)))
@@ -1541,6 +1576,8 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // Max is two-way with the toggle, but the VM flips it too (P5-FX-009:
     // a pasted URI carrying an amount turns Max off) — push it.
     g.set_max(vm.is_max());
+    // P6-X76a: the form sends a future (title, line, switches off).
+    g.set_future_mode(vm.future_mode());
     // P6-M4c: two-way with its switch (off after a confirmed send).
     // P6-V05 (Fable 003): the switch SHOWS on — and is locked — while
     // Send all is on; off again, it shows the user's own choice.
@@ -1848,11 +1885,17 @@ const TEN_YEAR_BLOCKS: i32 = 2_628_000;
 /// Seconds per block at the 2-minute target — the "about `<date>`" estimate.
 const SECONDS_PER_BLOCK: i64 = 120;
 
-/// Parse one expander field (blocks / days / hours / minutes).
-///
-/// Empty means the trigger is unset (`Ok(None)`). Digits only: `0`, signs
-/// (negative) and i32 overflow are refused (decision 2).
-pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
+/// The line for a trigger that is only zeros (decision 2; P6-X76a: said
+/// only when NO trigger is set — a 0 beside another value is "not this
+/// one").
+const MUST_BE_MORE_THAN_ZERO: &str = "Must be more than zero";
+
+/// Parse one expander box as typed (P6-X76a): empty = `Ok(None)`, digits
+/// = the value, `0` included. Signs (a negative value) and i32 overflow
+/// are refused. The expander reads a 0 as "not this trigger" (a 0 in the
+/// blocks box, or days, hours and minutes that add up to nothing), so
+/// clearing a box by typing 0 is the same as emptying it.
+pub fn parse_duration_part(text: &str) -> Result<Option<i32>, String> {
     let t = text.trim();
     if t.is_empty() {
         return Ok(None);
@@ -1865,13 +1908,20 @@ pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
     let v: i64 = t
         .parse()
         .map_err(|_| messages::NUMBER_TOO_LARGE.to_owned())?;
-    if v == 0 {
-        return Err("Must be more than zero".into());
-    }
     if v > i32::MAX as i64 {
         return Err(messages::NUMBER_TOO_LARGE.to_owned());
     }
     Ok(Some(v as i32))
+}
+
+/// Parse one trigger value on its own (blocks / days / hours / minutes):
+/// [`parse_duration_part`] with `0` refused too — a lone zero sets no
+/// trigger (decision 2). Empty means the trigger is unset (`Ok(None)`).
+pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
+    match parse_duration_part(text)? {
+        Some(0) => Err(MUST_BE_MORE_THAN_ZERO.into()),
+        v => Ok(v),
+    }
 }
 
 /// Total seconds for D days H hours M minutes (i64-checked; must fit i32).
@@ -1981,9 +2031,11 @@ pub fn seconds_to_dhd(secs: i64) -> (i32, i32, i32) {
 
 /// The decision-2 sentence: "Locked until N blocks / D days after the
 /// transaction confirms (about `<date>` if confirmed now). Can't be spent
-/// before." With BOTH triggers: "N blocks or D days" — the date estimate
-/// comes from the EARLIER trigger (either one unlocks). `""` when neither
-/// trigger is set.
+/// before." With BOTH triggers: "N blocks or D days after the transaction
+/// confirms, whichever comes first" (P6-X76a: Core 458a069
+/// `validateFutureCoin`, consensus/tx_verify.cpp:109-111, `canSpend =
+/// isBlockMature || isTimeMature`) — the date estimate comes from the
+/// EARLIER trigger. `""` when neither trigger is set.
 #[must_use]
 pub fn lock_line(
     blocks: Option<i32>,
@@ -2008,6 +2060,7 @@ pub fn lock_line(
     let time_text = time_secs
         .map(|_| duration_text(days, hours, minutes))
         .filter(|t| !t.is_empty());
+    let both = blocks.is_some() && time_secs.is_some();
     let (when, est) = match (blocks.map(|b| i64::from(b) * SECONDS_PER_BLOCK), time_secs) {
         (Some(b), Some(t)) => (
             match (block_text, time_text.as_deref()) {
@@ -2032,7 +2085,11 @@ pub fn lock_line(
             )
         })
         .unwrap_or_default();
-    format!("Locked until {when} after the transaction confirms{about}. Can't be spent before.")
+    // P6-X76a: either trigger unlocks it — the line says so.
+    let first = if both { ", whichever comes first" } else { "" };
+    format!(
+        "Locked until {when} after the transaction confirms{first}{about}. Can't be spent before."
+    )
 }
 
 /// The [`FutureParams`] the expander builds: both triggers optional (Core
@@ -2270,6 +2327,12 @@ pub struct ReviewVm {
     // ── "Make this a Future" expander (decision 2: durations only) ──
     /// The expander is open.
     future_open: bool,
+    /// P6-X76a: the sheet was opened from "Send a future"
+    /// ([`Self::want_future`]): while "Make this a Future" is on, Confirm
+    /// waits for built terms — there is no plain send to confirm then.
+    /// Turned off, the switch still makes it a plain send. Cleared with the
+    /// expander (a new plain draft, Cancel).
+    future_wanted: bool,
     /// Raw field texts ("" = trigger unset).
     blocks: String,
     days: String,
@@ -2350,6 +2413,7 @@ impl ReviewVm {
             future: None,
             pending_future: None,
             future_open: false,
+            future_wanted: false,
             blocks: String::new(),
             days: String::new(),
             hours: String::new(),
@@ -2692,6 +2756,21 @@ impl ReviewVm {
     #[must_use]
     pub fn future_open(&self) -> bool {
         self.future_open
+    }
+
+    /// P6-X76a (Michael's rc.1 notes): the form sends a future ("Send a
+    /// future" on the Futures page), so its plain draft opens with "Make
+    /// this a Future" already on and Confirm waiting for the terms
+    /// ([`Self::terms_unbuilt`]). Call after [`Self::set_draft`] (a plain
+    /// draft resets the expander). Nothing on a sheet that hides the
+    /// switch (an asset send, a Fee included total, a same-coins re-draft).
+    pub fn want_future(&mut self) {
+        if self.is_asset() || self.same_coins || self.fee_included() {
+            return;
+        }
+        self.future_wanted = true;
+        self.future_open = true;
+        self.revalidate_future();
     }
 
     /// Set the "Unlock after N blocks" field and revalidate.
@@ -3051,6 +3130,11 @@ impl ReviewVm {
         let shown = v
             .has_trigger()
             .then(|| future_params(v.blocks, v.seconds, v.tier));
+        // P6-X76a: from "Send a future", the switch on with no terms is no
+        // plain send.
+        if shown.is_none() && self.future_wanted {
+            return true;
+        }
         shown != self.future
     }
 
@@ -3105,12 +3189,16 @@ impl ReviewVm {
 
     // ── internals ──
 
-    /// Parse the expander fields (empty = trigger unset).
+    /// Parse the expander fields (empty = trigger unset). P6-X76a: a 0 is
+    /// "not this one" too, so a 0 in the blocks box sets no block trigger
+    /// and a zero day, hour or minute adds nothing (the time trigger needs
+    /// a total above zero).
     fn parse_expander(&self) -> DurationValues {
-        let blocks = parse_duration_field(&self.blocks).ok().flatten();
-        let days = parse_duration_field(&self.days).ok().flatten();
-        let hours = parse_duration_field(&self.hours).ok().flatten();
-        let minutes = parse_duration_field(&self.minutes).ok().flatten();
+        let part = |t: &str| parse_duration_part(t).ok().flatten().filter(|&v| v > 0);
+        let blocks = part(&self.blocks);
+        let days = part(&self.days);
+        let hours = part(&self.hours);
+        let minutes = part(&self.minutes);
         let seconds = if days.is_none() && hours.is_none() && minutes.is_none() {
             None
         } else {
@@ -3127,41 +3215,47 @@ impl ReviewVm {
     }
 
     /// The expander text that holds no valid value: the first field parse
-    /// error (0 / signs / overflow, named by its field), else days, hours
-    /// and minutes that each parse but add up past the limit (P6-X31,
+    /// error (signs / overflow, named by its field), else days, hours and
+    /// minutes that each parse but add up past the limit (P6-X31,
     /// fix-check a2 GPT F1: that sum used to drop out silently — no
-    /// trigger, no error line). `None` = every typed field is a value.
+    /// trigger, no error line), else (P6-X76a) typed boxes that hold only
+    /// zeros, so neither trigger is set: the first of them says "Must be
+    /// more than zero". A 0 beside a set trigger is no error ("5 blocks,
+    /// 0 hours" is blocks only — Michael's rc.1 notes). `None` = every
+    /// typed field is a value.
     fn expander_error(&self) -> Option<String> {
-        let field_err = [
+        let fields = [
             ("Blocks", self.blocks.as_str()),
             ("Days", self.days.as_str()),
             ("Hours", self.hours.as_str()),
             ("Minutes", self.minutes.as_str()),
-        ]
-        .into_iter()
-        .find_map(|(name, text)| {
-            let t = text.trim();
-            if t.is_empty() {
-                return None;
-            }
-            match parse_duration_field(t) {
+        ];
+        let field_err = fields
+            .iter()
+            .find_map(|(name, text)| match parse_duration_part(text) {
                 Ok(_) => None,
                 Err(msg) => Some(format!("{name}: {msg}")),
-            }
-        });
+            });
         if field_err.is_some() {
             return field_err;
         }
         let v = self.parse_expander();
-        if v.days.is_none() && v.hours.is_none() && v.minutes.is_none() {
+        if (v.days.is_some() || v.hours.is_some() || v.minutes.is_some())
+            && let Err(e) = dhd_to_seconds(
+                v.days.unwrap_or(0),
+                v.hours.unwrap_or(0),
+                v.minutes.unwrap_or(0),
+            )
+        {
+            return Some(e);
+        }
+        if v.has_trigger() {
             return None;
         }
-        dhd_to_seconds(
-            v.days.unwrap_or(0),
-            v.hours.unwrap_or(0),
-            v.minutes.unwrap_or(0),
-        )
-        .err()
+        fields
+            .iter()
+            .find(|(_, text)| !text.trim().is_empty())
+            .map(|(name, _)| format!("{name}: {MUST_BE_MORE_THAN_ZERO}"))
     }
 
     /// Revalidate after an edit / an ack change: the error line follows
@@ -3227,6 +3321,7 @@ impl ReviewVm {
     /// Reset the expander to its closed, empty state.
     fn reset_expander(&mut self) {
         self.future_open = false;
+        self.future_wanted = false; // P6-X76a
         self.blocks.clear();
         self.days.clear();
         self.hours.clear();
@@ -4749,6 +4844,11 @@ pub fn apply_plain_draft(
                 return false;
             }
             review.set_draft(draft);
+            // P6-X76a: "Send a future" — the sheet opens with "Make this a
+            // Future" on (the plain draft just reset the expander).
+            if send_vm.future_mode() {
+                review.want_future();
+            }
             sync_review(app, review);
             if !via_channel {
                 app.global::<crate::Router>().set_route(10); // Screen::SendReview
@@ -6136,6 +6236,168 @@ mod tests {
             set(&mut vm, "");
             assert!(vm.can_confirm(), "{text:?} cleared: Confirm is back");
         }
+    }
+
+    /// P6-X76a (Michael's rc.1 notes: "if I want to go back to just 5
+    /// blocks and no time, it gets stuck telling me Hours: must be more
+    /// than zero"): a 0 beside a set trigger is "not this one", never an
+    /// error — blocks only, time only, a zero day beside an hour. Only
+    /// boxes that hold nothing but zeros (no trigger at all) or a negative
+    /// value are errors. Red before: "5 blocks, 0 hours" said "Hours: Must
+    /// be more than zero" and built nothing.
+    #[test]
+    fn a_zero_beside_a_set_trigger_is_not_this_one() {
+        let terms = |vm: &ReviewVm| vm.build_future().map(|p| (p.maturity, p.lock_time));
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+
+        vm.set_blocks("5");
+        vm.set_hours("1");
+        assert_eq!(terms(&vm), Some((Some(5), Some(3_600))), "both");
+        vm.set_hours("0");
+        assert_eq!(vm.future_error(), "", "5 blocks, 0 hours: no line");
+        assert!(vm.can_build(), "5 blocks, 0 hours: Build is on");
+        assert_eq!(terms(&vm), Some((Some(5), None)), "blocks only");
+        vm.set_hours("");
+        assert_eq!(vm.future_error(), "");
+        assert_eq!(terms(&vm), Some((Some(5), None)), "hours cleared");
+
+        // The reverse: a 0 in blocks beside a time.
+        vm.set_blocks("0");
+        vm.set_hours("1");
+        assert_eq!(vm.future_error(), "", "0 blocks, 1 hour: no line");
+        assert_eq!(terms(&vm), Some((None, Some(3_600))), "time only");
+        vm.set_days("0");
+        assert_eq!(
+            terms(&vm),
+            Some((None, Some(3_600))),
+            "a zero day adds nothing"
+        );
+        vm.set_days("1");
+        vm.set_hours("0");
+        assert_eq!(terms(&vm), Some((None, Some(86_400))), "1 day, 0 hours");
+
+        // Zeros only: no trigger — the first typed box says why.
+        vm.set_days("0");
+        assert_eq!(vm.future_error(), "Blocks: Must be more than zero");
+        assert!(!vm.can_build(), "zeros only: Build off");
+        assert!(!vm.can_confirm(), "zeros only: Confirm off");
+        vm.set_blocks("");
+        assert_eq!(vm.future_error(), "Days: Must be more than zero");
+
+        // A negative value stays an error, even beside a set trigger.
+        vm.set_days("");
+        vm.set_blocks("5");
+        vm.set_hours("-1");
+        assert_eq!(vm.future_error(), "Hours: Digits only");
+        assert!(!vm.can_build(), "a negative value: Build off");
+
+        // Every box empty again: no trigger, no line (the held draft).
+        vm.set_blocks("");
+        vm.set_hours("");
+        assert_eq!(vm.future_error(), "");
+        assert!(vm.can_confirm(), "open and empty: the held draft confirms");
+    }
+
+    /// P6-X76a: Core 458a069 unlocks a future at WHICHEVER trigger comes
+    /// first (`validateFutureCoin`, consensus/tx_verify.cpp:109-111,
+    /// `canSpend = isBlockMature || isTimeMature`); the lock line says so
+    /// when both are set, and a zero box never shows as "0 hours". Red
+    /// before: the both-triggers line had no "whichever comes first".
+    #[test]
+    fn the_lock_line_says_whichever_comes_first() {
+        let now = 1_700_000_000i64; // 2023-11-14 22:13:20 UTC
+        let mut vm = review_vm();
+        vm.set_now(now);
+        vm.set_future_open(true);
+        vm.set_days("2");
+        assert_eq!(
+            vm.lock_line_text(),
+            "Locked until 2 days after the transaction confirms \
+             (about Nov 16, 2023 if confirmed now). Can't be spent before."
+        );
+        vm.set_blocks("5");
+        vm.set_hours("0");
+        assert_eq!(
+            vm.lock_line_text(),
+            "Locked until 5 blocks or 2 days after the transaction confirms, \
+             whichever comes first (about Nov 14, 2023 if confirmed now). \
+             Can't be spent before."
+        );
+    }
+
+    /// P6-X76a: a sheet from "Send a future" opens with "Make this a
+    /// Future" on, and Confirm waits for built terms (no plain send while
+    /// the switch is on); switched off, the held plain draft confirms. A
+    /// new plain draft (or Cancel) ends it: the X31 rule (open and empty
+    /// confirms the held draft) holds again. Red before: no `want_future`.
+    #[test]
+    fn a_sheet_from_send_a_future_waits_for_terms() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.want_future();
+        assert!(vm.future_open(), "the switch is on");
+        assert_eq!(vm.future_error(), "", "empty boxes: no line yet");
+        assert!(vm.terms_unbuilt(), "no terms: no plain send");
+        assert!(!vm.can_confirm(), "Confirm waits for terms");
+        vm.set_blocks("5");
+        assert!(vm.can_build(), "5 blocks: Build is on");
+        assert!(!vm.can_confirm(), "terms typed, not built");
+        vm.set_blocks("");
+
+        vm.set_future_open(false);
+        assert!(vm.can_confirm(), "switch off: the plain draft confirms");
+        vm.set_future_open(true);
+        assert!(!vm.can_confirm(), "switch on again: still a future send");
+
+        // A new plain draft resets the sheet: open and empty confirms.
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        assert!(vm.can_confirm(), "a plain sheet again");
+    }
+
+    /// P6-X76a: the form as a future send turns Send all and Fee included
+    /// off and keeps them off (Core builds no future with the fee taken out
+    /// of the amount), offers no "Send all instead", and the plain form
+    /// has them back. Red before: no `set_future_mode`.
+    #[test]
+    fn a_future_send_form_has_no_send_all_or_fee_included() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        vm.set_amount("1");
+        vm.set_max(true);
+
+        vm.set_future_mode(true);
+        assert!(vm.future_mode());
+        assert!(!vm.is_max(), "Send all goes off");
+        assert_eq!(vm.amount(), "1", "the typed amount is back");
+        vm.set_max(true);
+        assert!(!vm.is_max(), "no Send all for a future send");
+        vm.set_fee_included(true);
+        assert!(!vm.is_fee_included(), "no Fee included for a future send");
+        vm.set_amount("5.00000384");
+        assert!(!vm.amount_error().is_empty(), "over the balance");
+        assert!(!vm.offer_send_all(), "no Send all to offer");
+
+        vm.set_future_mode(false);
+        assert!(vm.offer_send_all(), "the plain form offers it again");
+        vm.set_fee_included(true);
+        assert!(vm.is_fee_included(), "the plain form has Fee included");
+        vm.set_fee_included(false);
+        vm.set_max(true);
+        assert!(vm.is_max(), "the plain form has Send all");
+
+        // Fee included on, then the future send: it goes off.
+        vm.set_max(false);
+        vm.set_amount("1");
+        vm.set_fee_included(true);
+        vm.set_future_mode(true);
+        assert!(!vm.is_fee_included(), "Fee included goes off");
     }
 
     /// P6-X21-R (delta wave 4, a1 Gemini F5): a sheet with no base request

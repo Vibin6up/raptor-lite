@@ -812,6 +812,10 @@ pub struct AppVm {
     /// is entered ([`Self::enter_send`] — the form pre-fills its address
     /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
+    /// P6-X76a: the next entry to Send is the Futures page's "Send a
+    /// future" ([`Self::send_future`]); [`Self::enter_send`] consumes it.
+    /// Every other entry to Send opens the plain form.
+    send_as_future: bool,
     /// The last price lookup was issued at (P5-FX-012 item 2): Home / Send
     /// look again only when this is older than [`PRICE_REFRESH`] after a
     /// price — Core already caches the price for 5 min, so a faster cadence
@@ -1200,6 +1204,7 @@ impl AppVm {
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
+            send_as_future: false,
             price_fetch_at: None,
             price_failed: false,
             price_epoch: 0,
@@ -5749,15 +5754,33 @@ impl AppVm {
         self.issue_price();
         // P6-V19b: the sheet's mode is read ahead of its Confirm.
         self.spend_sheet_opened();
+        // P6-X76a: "Send a future" opens the form as a future send; every
+        // other entry opens the plain form (back navigation onto the form,
+        // from the sheet or the lock screen, is no entry and keeps it).
+        let future = std::mem::take(&mut self.send_as_future);
         let Some(send_vm) = &self.send_vm else {
             return;
         };
-        let Some(recipient) = self.send_recipient.take().map(|r| r.address) else {
-            return; // no pick pending — leave the draft untouched
-        };
         let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-        g.apply_picked(&recipient);
-        send::sync(&self.app, &mut g);
+        let mut changed = g.future_mode() != future;
+        g.set_future_mode(future);
+        if let Some(recipient) = self.send_recipient.take().map(|r| r.address) {
+            g.apply_picked(&recipient);
+            changed = true;
+        }
+        // No pick and no mode change: the draft stays untouched.
+        if changed {
+            send::sync(&self.app, &mut g);
+        }
+    }
+
+    /// P6-X76a (Michael's rc.1 notes): the Futures page's "Send a future"
+    /// opens Send as a future send (a forward push, as Home's Send: Back
+    /// returns to Futures). The form says so and its review sheet opens
+    /// with "Make this a Future" on ([`send::SendVm::set_future_mode`]).
+    pub fn send_future(&mut self) {
+        self.send_as_future = true;
+        self.navigate(Screen::Send);
     }
 
     /// A row's Send — pick-for-Send (decision 2): record the contact as the
@@ -7318,6 +7341,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // P6-X76a: the page's one "Send a future" opens Send as a future send.
+    let v = vm.clone();
+    app.global::<FuturesGlobal>()
+        .on_send_future_pressed(move || {
+            with_vm(&v, |vm| vm.send_future());
+        });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
