@@ -2513,6 +2513,75 @@ fn x53_a_refused_send_whose_undo_failed_is_not_reported_as_undone() {
     guard.stop();
 }
 
+/// P6-X53 (review C2): the same transaction again after a refusal whose
+/// undo could not be written (what the consolidation runner's 5 s retry
+/// does with the kept-row refusal, which is not `BroadcastRejected`). The
+/// queued undo is the only thing that will remove the row, so:
+/// - a retry whose record fails leaves it queued;
+/// - a retry whose record succeeds owns the undo again (`New`), and a second
+///   refusal undoes the row.
+///
+/// Red before: the retry dropped the queued undo first and came back
+/// `Known`, so the Pending row and the hold on its inputs outlived the
+/// put-back (until the 48 h rule).
+#[test]
+fn x53_a_retry_after_a_failed_undo_owns_the_undo_again() {
+    let gated = GatedBroadcaster::default();
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, side, path) = x26_core("x53-retry-undo", Arc::new(gated.clone()));
+    let tx = own_tx(76);
+    let txid = tx.txid();
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+
+    // 1. Refused, and the undo's write fails (busy): the row stays, the
+    //    undo is queued for the put-back.
+    let lock = rusqlite::Connection::open(&path).expect("a second connection");
+    lock.execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock");
+    gated.open.store(true, Ordering::SeqCst);
+    match send.join().expect("the send joins") {
+        Err(CoreError::Other(m)) => assert_eq!(m, x53_kept_refusal("tx: bad-txns")),
+        other => panic!("a failed undo is not reported as undone: {other:?}"),
+    }
+
+    // 2. The same tx again while the db is still busy: the record fails, so
+    //    nothing goes out, and the queued undo must stay queued.
+    let again = x26_send(&gated, &tx).join().expect("the retry joins");
+    assert!(again.is_err(), "the record failed: {again:?}");
+    assert_eq!(gated.count(txid), 1, "a failed record sends nothing");
+    lock.execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    drop(lock);
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+
+    // 3. And again with the db free: the old row is still there, yet this
+    //    attempt owns the undo, so the second refusal removes the row and
+    //    says so (`BroadcastRejected` = undone, nothing recorded).
+    match x26_send(&gated, &tx).join().expect("the retry joins") {
+        Err(CoreError::BroadcastRejected(r)) => assert_eq!(r, "tx: bad-txns"),
+        other => panic!("the retry's refusal undoes the row: {other:?}"),
+    }
+    assert_eq!(gated.count(txid), 2, "the retry went out once");
+
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert_eq!(
+        x26_row(&path, txid),
+        None,
+        "the row is gone after the put-back"
+    );
+    assert!(!rl_core::spv::spv_own_tracked(txid));
+    guard.stop();
+}
+
 /// P6-X53 (T1 c, green guard): with no relay and a working db the refused
 /// send is undone and stays `BroadcastRejected` (the approved "Nothing was
 /// recorded" text and, for a fee reason, the Priority offer).

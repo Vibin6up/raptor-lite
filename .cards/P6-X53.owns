@@ -1,6 +1,7 @@
 # P6-X53 (money fixes from the a1/a5 fix-check: T1, T3, T6a; Claude Opus 5.5)
 crates/rl-core/src/spv.rs
 crates/rl-core/tests/it/driver.rs
+crates/rl-gui/src/vm/mod.rs
 crates/rl-gui/src/vm/send.rs
 crates/rl-gui/tests/it/ui_send_review.rs
 crates/rl-gui/ui/screens/send-review.slint

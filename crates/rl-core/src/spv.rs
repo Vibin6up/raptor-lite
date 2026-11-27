@@ -8453,7 +8453,13 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
         }
         // P6-X26: this attempt's record replaces an undo of the same txid
         // still queued for the put-back, which must not delete the new row.
-        rt.pending_undone.retain(|q| *q != id);
+        //
+        // P6-X53 (review C2): the queued undo is dropped only AFTER this
+        // record succeeded (a failed record leaves it for the put-back), and
+        // the attempt is then `New` even when the old row was still there
+        // (the undo's write had failed): it owns the undo again, so a second
+        // refusal removes the row instead of leaving it, held, for 48 h.
+        let was_undone = rt.pending_undone.contains(&id);
         if rt.spv_side.is_some() && !rt.spv_out {
             ensure_spv(rt)?;
             let new = rt
@@ -8461,7 +8467,8 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
                 .as_mut()
                 .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?
                 .record_own(tx)?;
-            return Ok(mark_in_flight(rt, id, new));
+            rt.pending_undone.retain(|q| *q != id);
+            return Ok(mark_in_flight(rt, id, new || was_undone));
         }
         // The runtime is checked out (Fable 013, P6-W4: a driver holds it
         // for a network sequence) or no SPV side is wired (offline `send`):
@@ -8471,7 +8478,8 @@ pub(crate) fn spv_record_own(tx: &RawTx) -> Result<OwnRecord, CoreError> {
         };
         let queued = rt.pending_own.iter().any(|q| q.txid() == id);
         let new = record_own_on_db(db.path(), rt.params, tx)? && !queued;
-        Ok(mark_in_flight(rt, id, new))
+        rt.pending_undone.retain(|q| *q != id);
+        Ok(mark_in_flight(rt, id, new || was_undone))
     });
     match recorded {
         // No Core in the slot: no wallet to protect (as before P6-X01).

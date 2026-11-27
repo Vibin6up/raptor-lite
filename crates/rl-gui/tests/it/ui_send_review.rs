@@ -2796,6 +2796,66 @@ fn a_rejected_send_says_two_peers_refused_it_and_nothing_was_recorded() {
     );
 }
 
+/// P6-X53 (review C1): two peers refused the send but the record was KEPT
+/// (a third peer relayed it back, or the undo failed): Core answers with
+/// its own two sentences in a `CoreError::Other`. The form shows exactly
+/// that text (no "Send failed:" in front of "may still go through"), the
+/// toast stays until the user dismisses it (a re-send could pay twice), and
+/// there is no Priority offer. Red before: "Send failed: …", gone after 4 s.
+#[test]
+fn x53_a_refusal_with_the_record_kept_stays_on_screen_as_cores_own_text() {
+    const KEPT: &str = "Two network peers refused the send (tx: bad-txns). This payment \
+                        may still go through; check Activity before sending again.";
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_by_click(&app, &send, &review, &door, &app_vm);
+    vm::wire(&app, &app_vm);
+    confirm_by_hand(&app, &door);
+
+    // The text as rl-core builds it (spv.rs, `RecordingBroadcaster`).
+    let res: Result<Txid, CoreError> = Err(CoreError::Other(format!(
+        "{} (tx: bad-txns). {}.",
+        rl_core::broadcast::REFUSED_BY_TWO_PEERS,
+        rl_core::broadcast::MAY_STILL_GO_THROUGH
+    )));
+    assert!(
+        send::priority_retry_request(&review.lock().unwrap(), &res).is_none(),
+        "no Priority re-draft: the first send may still go through"
+    );
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    if let Err(e) = &res {
+        let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(e)));
+    }
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert!(app.get_toast_visible(), "the message is on screen");
+    assert_eq!(app.get_toast_message().to_string(), KEPT);
+    // Sticky: it outlives the 4 s dwell and goes on Escape.
+    for _ in 0..30 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+        flush();
+    }
+    assert!(app.get_toast_visible(), "it stays past 4 s");
+    assert_eq!(app.get_toast_message().to_string(), KEPT, "it stays");
+    assert!(!app.global::<SendForm>().get_priority_offer());
+    assert!(!send.lock().unwrap().priority_offer_shown());
+    absent(&app, PRIORITY_BUTTON);
+    assert!(door.redrafts().is_empty(), "no Priority re-draft asked");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Escape);
+    flush();
+    assert!(!app.get_toast_visible(), "Escape dismisses it");
+    assert_eq!(door.drafts().len(), 1, "no other send started meanwhile");
+}
+
 /// P6-V40b item 3: a send written to one peer only, never echoed, with one
 /// sender's reject: `confirm` returns Ok (the send went out — Home, recorded
 /// like a success, never the failure path), and the warnings show one after

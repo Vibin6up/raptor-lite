@@ -2056,6 +2056,11 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             format!("Wait {seconds} {unit}, then enter a new code.")
         }
         CoreError::ClockOff => "Check this computer's date and time.".to_owned(),
+        // P6-X53 (review C1): two peers refused the send but the record was
+        // kept (rl-core's `RecordingBroadcaster`): Core's own two sentences,
+        // as they are. No "Send failed:" in front: the payment may still go
+        // through, and the toast stays until dismissed (`is_send_caveat`).
+        CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => m.clone(),
         other => format!("Send failed: {other}"),
     }
 }
@@ -5726,6 +5731,9 @@ mod tests {
         // A future draft (100 blocks); its terms edited, a rebuild that
         // fails.
         let mut vm = review_vm();
+        // A fixed clock: the lock line carries "(about <date> …)", and the
+        // two reads below must not straddle a midnight (P6-X53 review C4).
+        vm.set_now(1_700_000_000);
         vm.set_blocks("100");
         assert!(vm.begin_future_build().is_some());
         vm.set_draft(fake_draft(
