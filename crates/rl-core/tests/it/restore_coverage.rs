@@ -2706,6 +2706,28 @@ fn x45b_backup(tag: &str, unmined_send: bool) -> (PathBuf, Option<Txid>) {
     (backup, send)
 }
 
+/// How many `BalanceChanged`, and how many `TxChanged` for `txid`, arrived
+/// since `rx` was taken; the first `TxChanged` must follow a balance.
+fn x45b_attach_events(
+    rx: &mut tokio::sync::broadcast::Receiver<Event>,
+    txid: Txid,
+) -> (usize, usize) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let (mut balances, mut changes) = (0, 0);
+    loop {
+        match rx.try_recv() {
+            Ok(Event::BalanceChanged(_)) => balances += 1,
+            Ok(Event::TxChanged(t)) if t.txid == txid => {
+                assert!(balances >= 1, "the balance comes before the row");
+                changes += 1;
+            }
+            Ok(_) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return (balances, changes),
+            Err(TryRecvError::Lagged(n)) => panic!("the event stream dropped {n} events"),
+        }
+    }
+}
+
 /// Scenario 19 (P6-X45b, X45 review C1): **a send made while the wallet is
 /// there but the runtime has not attached its ledger is recorded like any
 /// other.** A backup with a coin is restored while the app runs, and the
@@ -2779,10 +2801,17 @@ fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
 
     // (b) The next good attach: one row, and a repeat of the same
     // transaction is known.
+    let mut rx = core.subscribe();
     for round in 2..=4 {
         spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
     assert_tip_handed_over(&dir, "bk-1");
+    // Review C5: the send was recorded with no ledger attached, so no
+    // event told the screens about it; the attach reports the balance and
+    // the row (the scripted side delivers nothing, so no scan event does).
+    let (balances, changes) = x45b_attach_events(&mut rx, txid);
+    assert!(balances >= 1, "the attach reports the balance");
+    assert_eq!(changes, 1, "the attach reports the send's row once");
     assert_eq!(rows(&core).len(), 1, "one row after the attach");
     assert!(spv_own_tracked(txid));
     let wrapper = rl_core::RecordingBroadcaster::new(peers.clone());
@@ -2827,6 +2856,104 @@ fn a_backup_attached_while_the_app_runs_brings_its_unmined_own_sends() {
         spv_own_tracked(send),
         "the attach put the unmined own send back into the rebroadcast registry"
     );
+
+    core.stop();
+}
+
+/// The status of the wallet file's own sends, and how many coins a send
+/// holds (`spent_by_txid` set).
+fn x45b_own_sends_and_held(dir: &Path, name: &str) -> (Vec<String>, i64) {
+    let db = dir
+        .join("main")
+        .join("wallets")
+        .join(format!("{name}.sqlite"));
+    let conn = rusqlite::Connection::open(db).expect("the wallet file opens");
+    let status = conn
+        .prepare("SELECT status FROM transactions WHERE is_own = 1")
+        .expect("the status query prepares")
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("the status query runs")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the status rows read");
+    let held = conn
+        .query_row(
+            "SELECT COUNT(*) FROM utxos WHERE spent_by_txid IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the held count reads");
+    (status, held)
+}
+
+/// Scenario 21 (P6-X45b review C4): **the 48 h drop does not free a
+/// restored backup's unmined send before the scan has read the blocks
+/// since the backup.** The backup holds an unmined own send older than
+/// 48 h and a resume point below the stored headers, so the round that
+/// attaches it holds its scan. The attach reloads the send with its old
+/// time, and the same round's tick (the driver runs pump, then tick) took
+/// it for unseen for 48 h: the row went to Dropped and its coin was free
+/// for the next send, though a block the scan had not read yet may spend
+/// it. The drop must wait until the scan has reached the tip; then the
+/// rule applies again (the scripted chain never mined the send).
+#[test]
+fn an_old_backups_unmined_send_is_not_dropped_before_the_scan_has_run() {
+    let (backup, send) = x45b_backup("x45b-old", true);
+    let send = send.expect("the backup holds an unmined own send");
+    let (dir, core, side) = running_app_without_a_wallet("x45b-old-run", None, false);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    // An old backup: the send was made three days ago, and the file's
+    // resume point is below this machine's stored headers.
+    let db = dir.join("main").join("wallets").join("bk-1.sqlite");
+    let aged = rusqlite::Connection::open(&db)
+        .expect("the wallet file opens")
+        .execute(
+            "UPDATE transactions SET time = time - 259200 WHERE is_own = 1",
+            [],
+        )
+        .expect("the send's time is moved back");
+    assert_eq!(aged, 1, "one own send");
+    let marker = COIN_HEIGHT - 1;
+    set_wallet_setting(&dir, "bk-1", "scanned_height", &marker.to_string());
+
+    // The attach rounds: the scan is held, and the tick drops nothing.
+    for round in 1..=2 {
+        spv_pump().unwrap_or_else(|e| panic!("held round {round}: {e}"));
+        assert_eq!(core.snapshot().sync.uncovered_below, Some(OLD_BASE));
+        assert!(side.scan_starts.lock().unwrap().is_empty(), "no scan yet");
+        assert!(spv_own_tracked(send), "the attach reloaded the send");
+        let dropped = rl_core::spv_tick().expect("the tick runs");
+        assert!(
+            dropped.is_empty(),
+            "held round {round}: nothing is dropped before the scan: {dropped:?}"
+        );
+        assert_eq!(
+            x45b_own_sends_and_held(&dir, "bk-1"),
+            (vec!["Pending".to_string()], 1),
+            "held round {round}: the send stays pending and its coin held"
+        );
+        assert!(spv_own_tracked(send));
+    }
+
+    // The headers arrive and the scan reaches the tip: the rule is back.
+    side.extend_ok.store(true, Ordering::SeqCst);
+    for round in 3..=5 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_eq!(
+        wallet_setting(&dir, "bk-1", "scanned_height"),
+        Some(TIP.to_string()),
+        "the scan has run"
+    );
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert_eq!(dropped, vec![send], "unseen for 48 h and not mined");
+    let (status, held) = x45b_own_sends_and_held(&dir, "bk-1");
+    assert_eq!(status, vec!["Dropped".to_string()]);
+    assert_eq!(held, 0, "the drop released the coin");
+    assert!(!spv_own_tracked(send));
 
     core.stop();
 }

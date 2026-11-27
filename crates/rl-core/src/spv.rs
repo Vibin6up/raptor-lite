@@ -3533,8 +3533,51 @@ impl SpvRuntime {
                 self.ledger = None;
                 return Err(e);
             }
+            // P6-X45b review C5: the attach is complete; say once what the
+            // wallet holds.
+            self.announce_attached();
         }
         Ok(())
+    }
+
+    /// P6-X45b (review C5): the wallet's ledger was just attached. Emit
+    /// its `BalanceChanged` once, then one `TxChanged` per unmined own send
+    /// that has a row. A send recorded on the wallet db while no ledger was
+    /// attached ([`spv_record_own`]'s db branch) got no event of its own
+    /// ([`Self::announce_own`] reads no summary without a ledger), and the
+    /// attach emitted none either (an appear scan that books nothing emits
+    /// nothing), so Home and the history stayed stale until some other
+    /// event. Best-effort, as every event read is: a failed read emits
+    /// nothing for its part and never fails the attach.
+    fn announce_attached(&mut self) {
+        let ids: Vec<Txid> = self.own.entries.keys().copied().collect();
+        if let Some(batch) = &mut self.scan_batch {
+            // An open scan batch emits at its close (one balance, then
+            // the rows), like `announce_own`.
+            batch.extend(ids);
+            return;
+        }
+        let Some(l) = &self.ledger else {
+            return;
+        };
+        match l.balances() {
+            Ok(b) => self.emit(Event::BalanceChanged(map_balances(b))),
+            Err(e) => {
+                eprintln!("spv: balance read after the wallet attach failed: {e}");
+                return;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        match crate::queries::summaries_for(l, &ids) {
+            Ok(slots) => {
+                for s in slots.into_iter().flatten().flatten() {
+                    self.emit(Event::TxChanged(s));
+                }
+            }
+            Err(e) => eprintln!("spv: summary read after the wallet attach failed: {e}"),
+        }
     }
 
     /// P6-X45: give the ledger [`Self::attach_appeared_wallet`] just opened
@@ -5296,9 +5339,22 @@ impl SpvRuntime {
     /// `UnknownTx` for it, and the sweep stopped there on every tick. An id
     /// the ledger refuses no longer stops the rest of the due list either:
     /// the first error is returned after the whole list ran.
+    ///
+    /// P6-X45b (review C4): nothing is dropped while the wallet's scan is
+    /// behind the tip ([`Self::scan_behind_tip`]). "Unseen for 48 h" only
+    /// means "not mined" for the blocks the scan has read. A backup
+    /// restored while the app runs brings its unmined own sends with their
+    /// old times (the attach reloads them), and when that round's scan was
+    /// held, paused or failed, this sweep ran before the scan could find
+    /// such a send mined: its inputs were freed and offered to the next
+    /// send, though a block may already spend them. The sweep waits; the
+    /// first tick after the scan reaches the tip applies the rule again.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
+        if !due.is_empty() && self.scan_behind_tip() {
+            return Ok(Vec::new());
+        }
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
@@ -5321,6 +5377,25 @@ impl SpvRuntime {
             Some(e) => Err(e),
             None => Ok(dropped),
         }
+    }
+
+    /// P6-X45b (review C4): whether the attached wallet's scan resume point
+    /// (`scanned_height`) is below the header tip, so blocks that may hold
+    /// an own send are still unread. No marker at all (a wallet never
+    /// scanned to the end) or an unreadable one counts as behind: the drop
+    /// frees coins, so it fails closed. A runtime without a wallet db (no
+    /// wallet, or a standalone test runtime) has no scan marker and is
+    /// never behind. Read only when a drop is due (one settings read).
+    fn scan_behind_tip(&self) -> bool {
+        if self.ledger.is_none() {
+            return false;
+        }
+        let Some(path) = self.wallet_db.as_deref() else {
+            return false;
+        };
+        self.read_setting(path, "scanned_height")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_none_or(|h| h < self.tip.height)
     }
 
     /// P5-FX-011 (Fable 011): publish the live side's peer facts — the
