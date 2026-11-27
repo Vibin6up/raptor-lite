@@ -21,6 +21,9 @@ import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1
 export global SettingsNetwork {
     // The read-only peers line: "{connected}/{limit} Peers - {n} Subnets".
     in-out property<string> peers-text: "no peers reported yet";
+    // P6-X47 (P6-X38 review C2): the line's accessible sentence, the one
+    // Home's pill reads: "8 of 8 peers connected, 5 subnets".
+    in-out property<string> peers-label: "no peers reported yet";
     // P6-V15 (finding 022): the "Use a SOCKS5 proxy" switch (off by
     // default). Off: the box is disabled and Core connects directly.
     in-out property<bool> socks5-enabled: false;
@@ -128,7 +131,7 @@ export component SettingsNetworkScreen inherits Rectangle {
                     color: Theme.text;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: SettingsNetwork.peers-text;
+                    accessible-label: SettingsNetwork.peers-label;
                 }
 
                 // P6-V15 (finding 024): the peers pill on Home is optional —
