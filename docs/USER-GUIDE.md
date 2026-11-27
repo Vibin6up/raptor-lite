@@ -529,8 +529,8 @@ Each row carries a status word:
 - **Dropped** — an unconfirmed send that never reached a block (48 h); its coins are free again.
 
 A send that lost to another spend of the same coins (a double-spend that reached a block first)
-stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped** and its coins are free
-again.
+stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
+that the other spend did not take are free again.
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
@@ -983,12 +983,12 @@ path to its log, and the line that says the backup was saved names the file, not
 itself lives there, so a copy beside it protects little), or inside its wallets or chain
 folder (also when that folder is linked elsewhere): the app says "Choose a folder outside
 Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses it too, before it reads
-the password. If the wallet locks while
-the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
-while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
-portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
-is available. Install xdg-desktop-portal or zenity, then try again." The same rules hold for
-**Export transactions** (see [Tools](#tools)), linked wallets and chain folders included.
+the password. If the wallet locks while the Save dialog is open, nothing is saved; after you
+unlock, the app says "The wallet locked while the Save dialog was open. Nothing was saved." On
+Linux the dialog comes from the desktop portal (`xdg-desktop-portal`) or `zenity`; with
+neither installed the app says "No file dialog is available. Install xdg-desktop-portal or
+zenity, then try again." The same rules hold for **Export transactions** (see
+[Tools](#tools)), linked wallets and chain folders included.
 
 What the file holds: the wallet's vault, locked with your password — the keys from the words
 *and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,

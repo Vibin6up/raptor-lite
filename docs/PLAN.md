@@ -691,8 +691,8 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   each), the result coins and the coins skipped as uneconomic, unconfirmed, left for the next run, or still
   under the threshold.
 - `confirm_consolidation` follows the confirm rule of `confirm` (and `_unlocked` that of `confirm_unlocked`): a
-  wrong password, a missing code or a closed window keeps the plan. It signs every transaction of every round at
-  once (§6.6) and returns the `RunId`; nothing is broadcast by the call itself.
+  wrong password, a missing code or a closed window keeps the plan. It signs every transaction of round 1 (the
+  only round a run sends) at once (§6.6) and returns the `RunId`; nothing is broadcast by the call itself.
 - `ConsolidationProgress` counts the run's transactions (total, sent, confirmed, not accepted, not sent), the
   coins combined and unchanged, the round, the next block's estimated time while waiting, the end
   (`Completed`, `Stopped`, `Partial`, `Failed`) and `fee_too_low`. `ConsolidationStatus` adds each transaction
@@ -1230,12 +1230,14 @@ against what the plan showed (one output to the destination, the planned value a
 fee ≥ 1 sat/byte of the real size) before it is kept; the round-1 coins are re-checked first (still spendable and
 confirmed, else nothing is signed), and the destination must be an address of the wallet's loaded keys
 (P6-V24a-R). The run then holds signed transactions only, so a lock does not stop it; it sends them one after the
-other and ends with the last broadcast, waiting for no block. No transaction of a run spends another one: the
-plan's later rounds, which would spend round 1's outputs, are never signed or sent. They tell the user to run the
-tool again once round 1 is in a block, since only coins in a block are planned (Core refuses more than 25
-unconfirmed ancestors or 101 kB of them; one 600-input parent is about 89 kB). Stop drops every transaction not
-sent yet. Nothing of a plan or a run is on disk: closing the app loses the transactions not sent yet; what was
-sent is ordinary own transactions.
+other and ends with the last broadcast, waiting for no block. While the run is still sending, a transaction it
+sent more than 30 minutes earlier that is in no block yet shows as timed out (`TimedOut`, "Not confirmed in
+time"); it stays an ordinary pending transaction of the wallet (rebroadcast, the 48 h rule). No transaction of a
+run spends another one: the plan's later rounds, which would spend round 1's outputs, are never signed or sent.
+They tell the user to run the tool again once round 1 is in a block, since only coins in a block are planned
+(Core refuses more than 25 unconfirmed ancestors or 101 kB of them; one 600-input parent is about 89 kB). Stop
+drops every transaction not sent yet. Nothing of a plan or a run is on disk: closing the app loses the
+transactions not sent yet; what was sent is ordinary own transactions.
 
 ### 6.7 Futures
 
