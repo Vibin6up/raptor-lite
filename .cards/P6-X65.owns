@@ -1,0 +1,5 @@
+# P6-X65 (attach-failure warning: one latched warning, no synced snapshot while a mid-run wallet cannot be attached)
+.cards/P6-X65.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-gui/src/vm/mod.rs
