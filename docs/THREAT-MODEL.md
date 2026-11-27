@@ -235,8 +235,10 @@ folder the user picks. The user picks the file in the system's Save dialog
 it, and the app writes the backup to a new owner-only file beside it and
 renames that into place, so the old file stays whole until the new one is
 complete. A target inside the app's data folder (the live wallet file,
-`gui.toml`, the logs) is refused before anything is written, and so is one
-whose folder can't be resolved (P6-X13). The app never logs the file's path
+`gui.toml`, the logs), or inside its wallets or chain folder, also when that
+folder is linked elsewhere (P6-X43, P6-X51), is refused before anything is
+written, and so is one whose folder can't be resolved (P6-X13); `rl-cli
+backup` refuses it before it reads the password. The app never logs the file's path
 (no path goes into an error, a log line or an event). Making it asks for the password, and the code when
 2FA is on, every time. **2FA does not protect the
 backup file**: anyone who has it needs only the wallet password. The file

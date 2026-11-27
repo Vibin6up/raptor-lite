@@ -814,6 +814,16 @@ day the network resumes signing.
   once at build time, and asserts Core's checkpoints (§3.15) are included.
 - **New wallet:** start at the newest checkpoint (typically < 50k headers ≈ 4 MB to tip).
 - **Restore with birthday B:** start at the checkpoint ≤ B − 1 day.
+- **Backfill below the stored headers (P6-X34, Michael 11-26):** when the header store already
+  starts above the height a scan must start at (a restore or import into a data folder whose store
+  began later — Michael's stage-1 import found every payment below the store's base missing), the
+  store is first extended down to the checkpoint ≤ B − 1 day (genesis for a birthday before the
+  table's first row) and the older headers are verified like any others. Until the store covers
+  the scan start, the scan is held: nothing below the base is scanned or skipped and the marker
+  does not move. The hold applies only to a start below the base (P6-X52a). While it lasts the
+  wallet is never reported synced: the GUI's sync line and `rl-cli sync` say "incomplete: history
+  below N not scanned yet". When the store covers the start, one Sync goes out and the scan runs
+  from the birthday.
 - **Full history:** segmented parallel download — each 10k-block segment between consecutive embedded
   checkpoints goes to a different peer (`getheaders` locator = segment start; must end exactly at the next
   checkpoint hash). Segments verify independently, so 8 peers fetch ~117 MB of headers concurrently.
@@ -903,7 +913,9 @@ mode back automatically.
   then the floor is cleared. Growth is a membership test (an address or outpoint the older set
   lacks), never a length test: the set also shrinks as spent coins leave it. A re-check scan that
   fails (too few scan peers) keeps the floor and no longer skips the round's header pass; a floor
-  that can't be read stops the round before the marker moves (fails closed).
+  that can't be read stops the round before the marker moves (fails closed). A re-check below the
+  stored headers is held like any scan (§5.4); coverage is tested before the pause, so a paused
+  wallet whose history is not covered still reads incomplete (P6-X52a).
 - Missing-tx defence: after a full scan, a second peer re-scans the last 2,000 blocks with a different
   filter partition; disagreement → warning + re-scan on a third peer. Outside that window, a random 10 % of
   each scan's batches is re-requested from a different peer under a re-salted split; a missing match bans
@@ -1193,11 +1205,15 @@ Conflicted and Dropped keep their words.
   a recipient share below dust is a typed error.
 - **Input consolidation (finding 039, Michael 11-22; Tools page).** Combines every coin a normal send could spend
   that is confirmed (Confirmed or Final) and holds less than the threshold (default 200 RTM) into one output to
-  one own address, no change. Coins worth at most their own input fee are left out and counted. At most 600
-  inputs and an estimated 99,000 bytes per transaction (each input at its real size, 148 / 180 B); fee = size ×
-  rate. The coins, largest first, are dealt across the fewest transactions the limits allow, so the outputs are
-  about equal. Outputs still under the threshold are combined in a next round, until fewer than two remain. At
-  most 100 transactions in round 1 (60,000 coins); the smallest coins past that are left for the next run.
+  one own address, no change. Coins worth at most their own input fee are left out and counted, and so are the
+  unconfirmed coins under the threshold, incoming ones and a run's own new outputs included (P6-X44 C3). At most
+  600 inputs and an estimated 99,000 bytes per transaction (each input at its real size, 148 / 180 B); fee = size
+  × rate. The coins, largest first, are dealt across the fewest transactions the limits allow, so the outputs are
+  about equal. Outputs still under the threshold are combined in a next round, until fewer than two remain. One
+  run signs and sends round 1 only (P6-X44, Michael 11-26); the later rounds are the plan's forecast, done by
+  later runs once round 1 is in a block, and a plan of two or more rounds tells the user so before and after the
+  run. At most 100 transactions in round 1 (60,000 coins); the smallest coins past that are left for the next
+  run.
   While a confirm signs, its coins are **reserved**, and afterwards the inputs of every signed transaction not
   sent yet: no draft path selects a reserved coin, and a draft made before is stale at its confirm. A coin
   held by a confirm in flight cannot enter a plan.
@@ -1208,16 +1224,18 @@ P2PKH inputs only (v1). Legacy sighash including `vExtraPayload` for type-7 txs 
 deterministic low-S signatures. Every built tx is re-parsed and its signatures re-verified locally before
 it can be confirmed.
 
-**Input consolidation (finding 039).** Every transaction of every round is built and signed at confirm, inside
-the one spending window, and each is checked against what the plan showed (one output to the destination, the
-planned value and fee, under the size limit, the fee ≥ 1 sat/byte of the real size) before it is kept; the
-round-1 coins are re-checked first (still spendable and confirmed, else nothing is signed), and the destination
-must be an address of the wallet's loaded keys (P6-V24a-R). The run then holds
-signed transactions only, so a lock does not stop it. A later round spends the earlier round's outputs and is
-sent only after they are in a block (Core refuses more than 25 unconfirmed ancestors or 101 kB of them; one
-600-input parent is about 89 kB). A transaction still unconfirmed after 30 minutes counts as timed out, and
-only its dependants are dropped. Stop drops every transaction not sent yet. Nothing of a plan or a run is on
-disk: closing the app loses the unsent rounds; what was sent is ordinary own transactions.
+**Input consolidation (finding 039).** One run signs and sends one round (P6-X44, Michael 11-26): every
+transaction of round 1 is built and signed at confirm, inside the one spending window, and each is checked
+against what the plan showed (one output to the destination, the planned value and fee, under the size limit, the
+fee ≥ 1 sat/byte of the real size) before it is kept; the round-1 coins are re-checked first (still spendable and
+confirmed, else nothing is signed), and the destination must be an address of the wallet's loaded keys
+(P6-V24a-R). The run then holds signed transactions only, so a lock does not stop it; it sends them one after the
+other and ends with the last broadcast, waiting for no block. No transaction of a run spends another one: the
+plan's later rounds, which would spend round 1's outputs, are never signed or sent. They tell the user to run the
+tool again once round 1 is in a block, since only coins in a block are planned (Core refuses more than 25
+unconfirmed ancestors or 101 kB of them; one 600-input parent is about 89 kB). Stop drops every transaction not
+sent yet. Nothing of a plan or a run is on disk: closing the app loses the transactions not sent yet; what was
+sent is ordinary own transactions.
 
 ### 6.7 Futures
 
@@ -1303,7 +1321,7 @@ book, Tools and Settings. Tools sits above Settings (P6-V26, finding 039).
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
 | Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (auto-lock 1–60 minutes with "Lock now"; password; "Ask again before sending", which keeps the sending window and asks the password, plus the code to turn it off with two-step unlock on; show words = the backup, auto-hide after 5 minutes; two-step unlock (2FA): the honest sentence always, a one-page setup with QR, key, code and password, turn off with password and code; P6-V19c, V21), About (includes `AboutSlint`) |
-| Tools | Back up the wallet file (encrypted) (P6-V26b) · Input consolidation (P6-V26, finding 039): "Combine coins smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary from Core's plan, a review sheet in the Send style with one password for every round, then progress (each txid, Stop, the next-block countdown); closing the window while a round is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
+| Tools | Back up the wallet file (encrypted) (P6-V26b) · Input consolidation (P6-V26, finding 039): "Combine inputs smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary of this run from Core's plan, a review sheet in the Send style with one password (or code) for the run, then progress (each txid, Stop); one run sends one round, and a run whose plan had more rounds ends with a warning to run the tool again after its transactions confirm (P6-X44); closing the window while a transaction is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
 
 ### 7.3 Design system
 
