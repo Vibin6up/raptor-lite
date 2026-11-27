@@ -9,6 +9,7 @@ crates/rl-gui/tests/it/ui_second_factor_reset.rs
 crates/rl-gui/tests/it/ui_security.rs
 crates/rl-gui/tests/it/ui_send_window.rs
 crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/ui_send_live.rs
 crates/rl-gui/ui/app.slint
 crates/rl-gui/ui/components/toast.slint
 crates/rl-gui/ui/screens/settings-security.slint

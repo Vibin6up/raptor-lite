@@ -384,6 +384,53 @@ fn window_closed_with_2fa_shows_the_code_box() {
     assert_eq!(s.app.global::<SendReview>().get_code(), "");
 }
 
+/// P6-X54 gate fix (ui_send_live red on main + X54): the toast chip sits at
+/// the bottom centre, over the sheet's "Confirm and send" at 1024x900, and
+/// since X54 a click on the chip closes it and goes nowhere else. A click
+/// aimed at Confirm while a toast covers it closes the toast and sends
+/// nothing (no send through a chip the user can see); the next click sends.
+/// Red before X54: the chip had no TouchArea and the first click sent.
+#[test]
+fn a_toast_over_confirm_takes_the_click_and_nothing_is_sent() {
+    let s = setup(status(false, true, None));
+    open_sheet(&s);
+    type_in(&s.app, "Password", PW);
+    s.vm.lock().unwrap().push_toast(vm::Toast {
+        kind: vm::ToastKind::Warning,
+        message: "Few peers connected (2)".to_owned(),
+        sticky: false,
+    });
+    flush();
+    assert!(s.app.get_toast_visible(), "the toast shows");
+    let confirm = find(&s.app, "Confirm and send");
+    let chip = ElementHandle::find_by_accessible_label(&*s.app, "Few peers connected (2)")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::ContentInfo))
+        .expect("the toast chip");
+    let (p, z) = (confirm.absolute_position(), confirm.size());
+    let (cx, cy) = (p.x + z.width / 2.0, p.y + z.height / 2.0);
+    let (cp, cz) = (chip.absolute_position(), chip.size());
+    assert!(
+        cx >= cp.x && cx <= cp.x + cz.width && cy >= cp.y && cy <= cp.y + cz.height,
+        "the chip ({cp:?} {cz:?}) covers Confirm's centre ({cx}, {cy})"
+    );
+    // A user click at Confirm's spot (visible and enabled): the pointer
+    // lands on the chip.
+    input::click(&*s.app, &confirm);
+    flush();
+    assert!(!s.app.get_toast_visible(), "the click closed the toast");
+    assert!(s.door.calls().confirm.is_empty(), "nothing was sent");
+    assert!(
+        !s.app.global::<SendReview>().get_confirming(),
+        "no send in flight"
+    );
+    click(&s.app, "Confirm and send");
+    assert_eq!(
+        s.door.calls().confirm,
+        [(DraftId(7), true)],
+        "the next click sends"
+    );
+}
+
 /// Window closed, no 2FA: the password box, as today (the legacy confirm).
 #[test]
 fn window_closed_without_2fa_shows_the_password_box() {
