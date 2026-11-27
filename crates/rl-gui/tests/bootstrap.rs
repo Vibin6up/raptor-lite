@@ -49,6 +49,15 @@ use rl_gui::vm::router::Screen;
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
+// P6-X54: the shared real-input helpers (`support::input::clear_toasts_over`
+// + `click`): a toast chip over a control takes its click, and headless a
+// toast never times out, so a click while a Core runs clicks any chip over
+// the control away first. The rest of the module stays unused in this
+// binary, hence the module-scoped allow.
+#[allow(dead_code)]
+mod support;
+use support::input::{clear_toasts_over, click};
+
 /// The vault password for this test's wallet (a test constant, never printed).
 const WORD: &str = "Bs8!kLq2#vXn";
 
@@ -246,7 +255,8 @@ fn bootstrap_lifecycle_and_lock_first_route() {
     //    stays in the field; under the testing backend the nested focus call
     //    drops window focus — the field's value is what we assert here).
     pw.set_accessible_value("definitely-wrong");
-    unlock.mock_single_click(PointerEventButton::Left);
+    clear_toasts_over(&running.app, &unlock, "Unlock");
+    click(running.app.as_ref(), &unlock);
     pump_until(&running, |v| {
         !v.unlock_in_flight() && v.route() == Screen::Lock
     });
@@ -267,7 +277,8 @@ fn bootstrap_lifecycle_and_lock_first_route() {
 
     // ── 7. RIGHT password: the unlock element again → Home.
     pw.set_accessible_value(WORD);
-    unlock.mock_single_click(PointerEventButton::Left);
+    clear_toasts_over(&running.app, &unlock, "Unlock");
+    click(running.app.as_ref(), &unlock);
     pump_until(&running, |v| v.route() == Screen::Home);
     {
         let vm = running.app_vm.lock().expect("vm lock");
@@ -790,7 +801,8 @@ fn bootstrap_live_home_rows_and_price_off() {
         .next()
         .expect("the Unlock button");
     pw.set_accessible_value(WORD);
-    unlock.mock_single_click(PointerEventButton::Left);
+    clear_toasts_over(&running.app, &unlock, "Unlock");
+    click(running.app.as_ref(), &unlock);
     pump_until_deadline(
         &running,
         "unlock lands on Home",
@@ -831,10 +843,11 @@ fn bootstrap_live_home_rows_and_price_off() {
     // number as Home's Available, across the restart. P6-V41b: the form is
     // shown through Home's real Send button — the pass that shows it writes
     // the latest amount.
-    ElementHandle::find_by_accessible_label(running.app.as_ref(), "Send")
+    let send = ElementHandle::find_by_accessible_label(running.app.as_ref(), "Send")
         .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
-        .expect("Home's Send button")
-        .mock_single_click(PointerEventButton::Left);
+        .expect("Home's Send button");
+    clear_toasts_over(&running.app, &send, "Home's Send button");
+    click(running.app.as_ref(), &send);
     pump_until_deadline(
         &running,
         "Home's Send button shows the form",

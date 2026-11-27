@@ -2,6 +2,7 @@
 .cards/P6-X54.owns
 crates/rl-gui/src/vm/export.rs
 crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/bootstrap.rs
 crates/rl-gui/tests/it/ui_assets.rs
 crates/rl-gui/tests/it/ui_export.rs
 crates/rl-gui/tests/it/ui_lock.rs
@@ -9,6 +10,9 @@ crates/rl-gui/tests/it/ui_second_factor_reset.rs
 crates/rl-gui/tests/it/ui_security.rs
 crates/rl-gui/tests/it/ui_send_window.rs
 crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/support/mod.rs
+crates/rl-gui/tests/ui_assets_live.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
 crates/rl-gui/tests/ui_send_live.rs
 crates/rl-gui/ui/app.slint
 crates/rl-gui/ui/components/toast.slint

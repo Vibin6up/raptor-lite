@@ -67,9 +67,9 @@ use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm, assets, send};
 use slint::ComponentHandle;
 use slint::Model;
-use slint::platform::PointerEventButton;
 
 mod support;
+use support::input::user_click;
 use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
@@ -603,7 +603,7 @@ fn asset_phase(dir: &Path) {
         .expect("the lock password field")
         .set_accessible_value(PASSWORD);
     pump.pass(&app, &appvm, None); // the two-way binding lands the password
-    find(&app, "Unlock").mock_single_click(PointerEventButton::Left);
+    user_click(&app, "Unlock");
     mark("asset: Unlock pressed (Core::unlock in flight)");
     pump_until(&app, &appvm, &pump, None, Duration::from_secs(60), |v| {
         v.route() == Screen::Home
@@ -625,7 +625,7 @@ fn asset_phase(dir: &Path) {
     assert!(!unverified, "the seeded row verifies the metadata");
 
     // ── a row tap opens the detail: the REAL preview pipeline runs ──
-    find(&app, "Open asset details").mock_single_click(PointerEventButton::Left);
+    user_click(&app, "Open asset details");
     wait_for_route(
         &app,
         &appvm,
@@ -658,7 +658,7 @@ fn asset_phase(dir: &Path) {
     find(&app, &format!("Amount ({asset_name})")).set_accessible_value(SEND_BACK);
     pump.pass(&app, &appvm, None);
     wait_send_enabled(&app, &appvm, &pump, Duration::from_secs(60));
-    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    user_click(&app, "Send");
     mark("asset: Send pressed (draft_asset_send in flight)");
     wait_for_route(
         &app,
@@ -682,7 +682,15 @@ fn asset_phase(dir: &Path) {
 
     find(&app, "Password").set_accessible_value(PASSWORD);
     pump.pass(&app, &appvm, None); // the two-way binding lands the password
-    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    // P6-X54: a toast chip over Confirm takes the click (the harness's
+    // "Few peers connected (2)" sits there at 1024x900 and never times out
+    // headless): `user_click` clicks it away first, and the press must
+    // reach Confirm at once — not a 60 s wait for a result that never comes.
+    user_click(&app, "Confirm and send");
+    assert!(
+        app.global::<rl_gui::SendReview>().get_confirming(),
+        "Confirm and send took the click (a toast over it takes it, P6-X54)"
+    );
     mark("asset: Confirm pressed (broadcast in flight)");
     let res = wait_confirm(
         &confirms,

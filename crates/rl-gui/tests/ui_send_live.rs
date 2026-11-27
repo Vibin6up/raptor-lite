@@ -60,7 +60,7 @@ use slint::Model;
 use slint::platform::PointerEventButton;
 
 mod support;
-use support::input::{click, type_into};
+use support::input::{clear_toasts_over, type_into, user_click};
 use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
@@ -82,55 +82,8 @@ const BALANCE_WAIT: Duration = Duration::from_secs(240);
 // ---------------------------------------------------------------------------
 // small helpers
 
-/// P6-X54: a click on the toast chip closes the toast and goes nowhere else,
-/// and the testing backend runs no clock, so a toast raised in this flow
-/// never times out (the app's 4 s dwell). "Few peers connected (2)" (the
-/// harness has two peers) sat over "Confirm and send" at 1024x900 and took
-/// the click: the confirm never ran ("plain confirm: no result within 60s",
-/// the X54 gate red). Before a click the test does what a user does: it
-/// clicks away each toast whose chip covers the control.
-fn clear_toasts_over(app: &rl_gui::App, el: &ElementHandle, what: &str) {
-    use i_slint_backend_testing::{AccessibleRole, ElementRoot};
-    let pos = el.absolute_position();
-    let size = el.size();
-    let (cx, cy) = (pos.x + size.width / 2.0, pos.y + size.height / 2.0);
-    for _ in 0..16 {
-        if !app.get_toast_visible() {
-            return;
-        }
-        let msg = app.get_toast_message().to_string();
-        let m = msg.clone();
-        let Some(chip) = app
-            .root_element()
-            .query_descendants()
-            .match_predicate(move |e| {
-                e.accessible_role() == Some(AccessibleRole::ContentInfo)
-                    && e.accessible_label().is_some_and(|l| l.as_str() == m)
-            })
-            .find_first()
-        else {
-            return;
-        };
-        let (p, z) = (chip.absolute_position(), chip.size());
-        if !(cx >= p.x && cx <= p.x + z.width && cy >= p.y && cy <= p.y + z.height) {
-            return;
-        }
-        mark(&format!(
-            "{what}: the toast {msg:?} covers it: clicked away"
-        ));
-        click(app, &chip);
-        slint::platform::update_timers_and_animations();
-    }
-    panic!("{what}: toasts keep covering it");
-}
-
-/// A user click on the control with this label, any toast over it clicked
-/// away first (P6-X54).
-fn user_click(app: &rl_gui::App, label: &str) {
-    let el = find(app, label);
-    clear_toasts_over(app, &el, label);
-    click(app, &el);
-}
+// P6-X54: `user_click` / `clear_toasts_over` (a toast over a control is
+// clicked away first, the way a user does) live in `support::input`.
 
 /// The locked (futures) balance in RTM shown on Home (`locked-text`).
 fn locked_rtm(app: &rl_gui::App) -> f64 {

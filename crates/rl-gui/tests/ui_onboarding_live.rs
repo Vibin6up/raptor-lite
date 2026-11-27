@@ -73,6 +73,13 @@ use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
+// P6-X54: the shared `support::input::clear_toasts_over` (a toast chip over a
+// control takes its click, and headless a toast never times out). The rest of
+// the module stays unused in this binary, hence the module-scoped allow.
+#[allow(dead_code)]
+mod support;
+use support::input::clear_toasts_over;
+
 /// The vault password shared by every wallet this test makes (a test constant,
 /// never printed — closed lane).
 const PASSWORD: &str = "Gu7$hYp2!kMz";
@@ -456,6 +463,20 @@ fn wait_home_confirmed(
     }
 }
 
+/// P6-X54: this file's raw click on the control with this label, any toast
+/// chip over it clicked away first. Not `support::input::user_click`: its
+/// actionable assert runs before the click, while the `changed value`
+/// handlers that enable these buttons (P6-V20: Create once Core's rule
+/// passes) run only on the next pass — the raw click's own mock time bump
+/// between press and release is that pass.
+fn click_clear(app: &rl_gui::App, label: &str) {
+    let el = ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("no element with accessible label {label:?}"));
+    clear_toasts_over(app, &el, label);
+    el.mock_single_click(PointerEventButton::Left);
+}
+
 /// Build a fresh `App` + `AppVm` on `screen`, wired, started.
 fn fresh_app(handle: &CoreHandle, screen: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
@@ -610,10 +631,7 @@ fn phase_create(handle: &CoreHandle) -> Vec<String> {
         "Tab lands in the name field"
     );
     fill_id_fields(&app, "live-create");
-    let create = ElementHandle::find_by_accessible_label(app.as_ref(), "Create wallet")
-        .next()
-        .expect("the Create button");
-    create.mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "Create wallet");
 
     // The result lands on the words step (a vault op, no node needed yet).
     pump_until(&vm, &pump, Duration::from_secs(60), |v| {
@@ -636,10 +654,7 @@ fn phase_create(handle: &CoreHandle) -> Vec<String> {
 
     // "I wrote them down" → verify the 3 named positions with the RIGHT words
     // → the route goes Home.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "I wrote them down")
-        .next()
-        .expect("the proceed button")
-        .mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "I wrote them down");
     pump_until(&vm, &pump, Duration::from_secs(30), |v| {
         v.onboarding_create().step() == rl_gui::vm::onboarding_create::Step::Verify
     });
@@ -654,10 +669,7 @@ fn phase_create(handle: &CoreHandle) -> Vec<String> {
                 .set_accessible_value(&words[positions[i]]);
         }
     }
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Verify")
-        .next()
-        .expect("the Verify button")
-        .mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "Verify");
     pump_until(&vm, &pump, Duration::from_secs(60), |v| {
         v.route() == Screen::OnboardingServices
     });
@@ -694,10 +706,7 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
     // 13) while the form defaults to "12 words". The count toggle must match
     // the typed count or `check_words` never fires (words_ok stays false).
     if words.len() == 24 {
-        ElementHandle::find_by_accessible_label(app.as_ref(), "24 words")
-            .next()
-            .expect("the 24-words toggle")
-            .mock_single_click(PointerEventButton::Left);
+        click_clear(&app, "24 words");
     }
     ElementHandle::find_by_accessible_label(app.as_ref(), "Your 12 or 24 words")
         .next()
@@ -710,10 +719,7 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
 
     // Birthday "I don't know" (default) = full history; mode Private (default)
     // = P2P only — exactly what a live sync needs.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Restore wallet")
-        .next()
-        .expect("the Restore button")
-        .mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "Restore wallet");
 
     // Restored → the route goes to the services screen (P5-FX-002a item 5).
     // The SAME balance as phase 1 is watched on Home after the app-restart
@@ -743,19 +749,13 @@ fn phase_import(handle: &CoreHandle) {
     }
 
     // Pick the WIF source row, fill the form, import.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
-        .next()
-        .expect("the WIF source row")
-        .mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "WIF");
     fill_id_fields(&app, "live-import");
     ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
         .next()
         .expect("the WIF field")
         .set_accessible_value(WIF);
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-        .next()
-        .expect("the Import button")
-        .mock_single_click(PointerEventButton::Left);
+    click_clear(&app, "Import wallet");
 
     // The import lands on Home (a post-onboarding route).
     pump_until(&vm, &pump, Duration::from_secs(90), |v| {
