@@ -345,7 +345,8 @@ pub fn sync_text(
 ///   `uncovered_below` fact, if also set, rides in the detail line so it is
 ///   not hidden.
 /// - a phase failing on a backoff (`next_retry_secs` set, P5-FX-017c):
-///   `"Retrying in N s"`, dot instant, `last_error` in the detail line.
+///   `"Retrying in N s"`, dot instant, `last_error` in user words in the
+///   detail line ([`sync_error_detail`], P6-X59 — never the raw text).
 /// - `uncovered_below` set (Fable 016 D3): the one-line incomplete message
 ///   — nothing reports synced while it is set.
 /// - otherwise the phase text from [`sync_text`] (`"Synced · #h"` /
@@ -394,11 +395,11 @@ pub fn sync_pill(
     }
     if let Some(secs) = next_retry_secs {
         // A failing phase is backing off: the countdown beats the plain
-        // percentage, and the user-safe error rides the detail line.
+        // percentage, and the error rides the detail line in user words.
         return (
             format!("Retrying in {secs} s"),
             true,
-            last_error.unwrap_or_default().to_owned(),
+            last_error.map(sync_error_detail).unwrap_or_default(),
         );
     }
     if steady_seen && routine_round(phase, height, target, uncovered_below, last_error) {
@@ -421,6 +422,30 @@ pub fn sync_pill(
     }
     let (text, syncing) = sync_text(phase, height, target, uncovered_below);
     (text, syncing, String::new())
+}
+
+/// P6-X59 (rc.1 polish item 1): the backoff's detail line in user words.
+/// Core's `last_error` is a diagnostic — the failing phase and the error
+/// chain (rc.1 showed "headers: spv phase \`headers\` failed: no peer
+/// completed a handshake"; the finality retry's is "finality (sml): …") —
+/// so the pill never shows it; the
+/// raw text goes to the log only (`HomeVm::apply_flush`). Each kind maps to
+/// existing wording:
+///
+/// - no peer to sync from (a handshake, dial or endpoint failure — the
+///   offline wallet): `"No peers connected"`, the peers pill's sentence;
+/// - anything else: no detail — `"Retrying in N s"` alone says it.
+#[must_use]
+pub fn sync_error_detail(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if ["peer", "handshake", "endpoint", "connect"]
+        .iter()
+        .any(|kind| lower.contains(kind))
+    {
+        "No peers connected".to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// P6-M15: how many blocks the scanned height may trail the best known
@@ -1771,7 +1796,8 @@ mod tests {
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
-        // A backoff counts down, the error on the detail line.
+        // A backoff counts down, the error on the detail line (in user
+        // words, P6-X59).
         assert_eq!(
             sync_pill(
                 SyncPhase::Scanning,
@@ -1787,7 +1813,7 @@ mod tests {
             (
                 "Retrying in 42 s".to_owned(),
                 true,
-                "peers unreachable".to_owned(),
+                "No peers connected".to_owned(),
             ),
         );
         // While uncovered_below is set the range is reported (even in a
@@ -1840,6 +1866,58 @@ mod tests {
             ),
             ("Synced · #500".to_owned(), false, String::new()),
         );
+    }
+
+    /// P6-X59 (rc.1 polish item 1, `home-error-*`): the backoff's detail
+    /// line is user words, never Core's raw error. Every kind the pill can
+    /// get — a startup phase (`"<phase>: <SpvError>"`, driver.rs) or the
+    /// steady finality retry (`"finality (<phase>): <error>"`, spv.rs) —
+    /// maps to existing wording: a no-peer failure to the peers pill's "No
+    /// peers connected", anything else to no detail. Red before: the detail
+    /// was the raw text, backticks and all.
+    #[test]
+    fn sync_pill_retry_detail_is_user_words() {
+        let detail = |raw: &str| {
+            sync_pill(
+                SyncPhase::Headers,
+                0,
+                0,
+                None,
+                Some(raw),
+                Some(8),
+                false,
+                None,
+                false,
+            )
+        };
+        for raw in [
+            // rc.1's home-error shot (the offline world's dead endpoint).
+            "headers: spv phase `headers` failed: no peer completed a handshake",
+            "headers: spv phase `headers` failed: no usable endpoints: none resolved",
+            "scanning: spv phase `scan` failed: scan: connect timed out",
+            "finality (sml): spv phase `sml` failed: no peer completed a handshake",
+        ] {
+            assert_eq!(
+                detail(raw),
+                (
+                    "Retrying in 8 s".to_owned(),
+                    true,
+                    "No peers connected".to_owned()
+                ),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "scanning: wallet watch: store: database is locked",
+            "finality (sporks): spv phase `sporks` failed: sporks: bad signature",
+            "headers: spv phase `headers` failed: store: disk full",
+        ] {
+            assert_eq!(
+                detail(raw),
+                ("Retrying in 8 s".to_owned(), true, String::new()),
+                "{raw:?}: no raw text, no detail"
+            );
+        }
     }
 
     /// P6-F014b (finding 014 item 5): while the full-block pass runs, the
@@ -1919,7 +1997,7 @@ mod tests {
             (
                 "Retrying in 7 s".to_owned(),
                 true,
-                "peers unreachable".to_owned(),
+                "No peers connected".to_owned(),
             ),
         );
         // No step: the plain phase text as before.
@@ -2060,7 +2138,7 @@ mod tests {
             (
                 "Retrying in 42 s".to_owned(),
                 true,
-                "peers unreachable".to_owned()
+                "No peers connected".to_owned()
             ),
         );
         assert_eq!(
