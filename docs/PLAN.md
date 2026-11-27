@@ -738,13 +738,14 @@ impl Core {
 - `restore_backup` checks, in order: the file is a regular file under the size cap, read bounded; the envelope,
   authenticated with the password before any byte is written and before the database image is opened (not a
   backup, changed or damaged: `BackupDamaged`; a newer format: `BackupTooNew`; format version 1:
-  `BackupOldFormat`; a wrong password: `WrongPassword`, which a change in the first 72 header bytes also reads
-  as); the name; the wallet schema (newer than this build: `BackupTooNew`); the password also opens the
-  backup's vault (`WrongPassword`; the code is not asked); the same account xpub as the wallet already here
-  (`WalletAlreadyHere`); a taken name, and the one-wallet-per-folder rule. Then the wallet is placed as
-  `wallets/<name>.sqlite` (the store's WAL-sidecar rule), opened with its migrations, and comes up **locked**: the
-  normal unlock follows, with the code when two-step unlock is on. It syncs from its stored scan height, so the
-  first scan covers only the blocks after the backup was made. On any refusal no wallet is left behind.
+  `BackupOldFormat`; a wrong password: `WrongPassword`, which a change to the KDF cost, salt or password check
+  that still parses also reads as); the name; the wallet schema (newer than this build: `BackupTooNew`); the
+  password also opens the backup's vault (`WrongPassword`; the code is not asked); the same account xpub as the
+  wallet already here (`WalletAlreadyHere`); a taken name, and the one-wallet-per-folder rule. Then the wallet is
+  placed as `wallets/<name>.sqlite` (the store's WAL-sidecar rule), opened with its migrations, and comes up
+  **locked**: the normal unlock follows, with the code when two-step unlock is on. It syncs from its stored scan
+  height, so the first scan covers only the blocks after the backup was made. On any refusal no wallet is left
+  behind.
 
 ---
 
@@ -936,25 +937,36 @@ mode back automatically.
   its `inv` echo stays independent — and read all three connections (one reader task per peer,
   aborted when the send returns, so no idle connections linger). Each observation carries the
   peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
-  sender's `inv` is ignored); a reject needs every written sender, and then fails the send with
-  the first reason (a listener echo after a reject still counts as success). One written sender
-  never decides alone (P6-X01, closing-review finding 110; Michael 11-25: a second opinion from
-  another network neighborhood, "to be sure it's not a neighborhood issue"): when one sender took
-  the write and it rejects, the tx is written to ONE second-opinion peer from the endpoints not
-  used yet, on a /16 different from the rejecting sender's and the listener's (never a same-subnet
-  fallback). That peer rejects too → Rejected at once (record undone, coins spendable, reason
-  shown); the listener echoes → a normal send; no such peer or a failed write → Unconfirmed with
-  the one-peer note and the reject reason; that peer took the write but did not answer within the
-  30 s budget → Unconfirmed with the reject reason and no one-peer note (two peers took the tx;
-  P6-X01-R); locks are confirmed
+  sender's `inv` is ignored); a reject needs every written sender, on at least two /16s (one vote
+  per /16, P6-X28), and the reason reported is a fee refusal only when every vote was one, else the
+  first non-fee reason (a listener echo after a reject still counts as success). A `0x12`
+  (duplicate) reject never counts: that peer holds this tx or a competing spend, so the send can no
+  longer end Rejected (it ends accepted on the echo, or Unconfirmed with that reason at the
+  deadline). One /16 never decides alone (P6-X01, closing-review finding 110; Michael 11-25: a
+  second opinion from another network neighborhood, "to be sure it's not a neighborhood issue";
+  P6-X28): when every written sender rejected and they share one /16 (one sender took the write,
+  or both sit in one /16), the tx is written to ONE second-opinion peer from the endpoints not used
+  yet, on a /16 different from every opened peer's (the senders', the listener's and a failed
+  sender's; never a same-subnet fallback). That peer rejects too → Rejected at once (two /16s
+  agree; reason shown); the listener echoes → a normal send; no such peer or a failed write →
+  Unconfirmed with the reject reason, plus the one-peer note when one sender took the write; that
+  peer took the write but did not answer within the 30 s budget → Unconfirmed with the reject
+  reason and no one-peer note (two peers took the tx; P6-X01-R); locks are confirmed
   by the mempool watcher, not on this path, which cannot verify their signature (P6-G03). The
   30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
-  confirm it" (the warning rides the existing Warning event, so no contract change) (P6-F002).
-  A send only one of the two senders took still counts as sent, with the warning "Sent to one peer
-  only", and after a reject (a Rejected send, or a sender's reject shown in the Unconfirmed warning)
-  the user is told "This payment may still go through; check Activity before sending again"
-  (P6-V40b).
+  confirm it. The coins stay reserved until it confirms (up to 48 h)" (the warning rides the
+  existing Warning event, so no contract change) (P6-F002); the 48 h count from the last sighting
+  (below). A send only one of the two senders took still counts as sent, with the warning "Sent to
+  one peer only", and a sender's reject shown in the Unconfirmed warning adds its reason and "This
+  payment may still go through; check Activity before sending again" (P6-V40b); those two stay on
+  screen until the user closes them. A Rejected send whose record the undo removed reads
+  "Two network peers refused the send (reason). Nothing was recorded; you can send again"
+  (P6-X28; for a fee reason, the fee sentence and the Priority offer). One whose record stayed (the
+  network had already shown it, or the undo could not be written) fails with "Two network peers
+  refused the send (reason). This payment may still go through; check Activity before sending
+  again." instead, shown until closed, and keeps its record and coins (P6-X53). The rebroadcast of
+  a send the wallet already knew shows none of these warnings (P6-X53).
 - **When an own send becomes a ledger fact (P6-X01, closing-review finding 103; Michael 11-24:
   "Fix in v1").** An own send is recorded on disk BEFORE its first byte goes to a peer: the
   transaction row (Pending, own), its change coin and the hold on its inputs. If the record cannot
@@ -963,9 +975,11 @@ mode back automatically.
   balance, and could pay a second time with other coins. Now:
   - broadcast accepted or Unconfirmed: the record stands (rebroadcast registry, 48 h rule), as before;
   - the broadcast proves the network did not take it — the tx was never written to a peer, or
-    both written senders rejected it: the record is undone (row, change coin and input hold
-    removed), so a rejected send leaves no row and its coins spendable, as before. A row that a
-    peer has relayed, a lock has reached or a block has mined is never undone;
+    every written sender rejected it (two /16s): the record is undone (row, change coin and input
+    hold removed), so a rejected send leaves no row and its coins spendable, as before. A row that
+    a peer has relayed, a lock has reached or a block has mined is never undone; then, or when the
+    undo cannot be written, the send fails with "This payment may still go through" instead of
+    "Nothing was recorded" (P6-X53);
   - unknown outcome (the app is killed, closed or crashes during the broadcast): the record stays.
     After the restart the payment is in Activity as Unconfirmed, its coins stay held, the reload
     puts it back in the rebroadcast registry, and the usual rules settle it (seen or mined,
@@ -1146,7 +1160,7 @@ Residual leaks the observer model accepts (documented, not mitigated):
 ```
 Unverified ─(2nd peer / own broadcast)→ Pending ───────────(in block)───────────→ Confirmed(n) ─(n ≥ 6, PoW-verified; or live ChainLock)→ Final
      │                                     └─(isdlock verified; only while IS is live)→ Instant ─(in block)─┘          │
-     └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted / Dropped                       └─(reorg)→ Pending
+     └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted (v1.1) / Dropped                └─(reorg)→ Pending
 ```
 
 Coin flags, independent of tx state: `Immature` (coinbase < 101 conf: spendable at 101 confirmations as
@@ -1158,8 +1172,10 @@ an RTM input), `Frozen` (user coin control).
 confirmations a payment reads **Unconfirmed n/6**, then bare **Confirmed** — Final is the
 internal state, never a user-facing word. A payment an InstantSend lock covered reads
 **Confirmed** from its first block, with a lock icon beside the badge; the fact is the ledger's
-`instant_locked` flag, which survives Confirmed, Final and a restart (P6-BADGE-1). Unverified,
-Conflicted and Dropped keep their words.
+`instant_locked` flag, which survives Confirmed, Final and a restart (P6-BADGE-1). Unverified and
+Dropped keep their words. v1 never shows **Conflicted**: nothing reports a conflicting spend yet,
+so a send that lost to a double-spend stays Unconfirmed until the 48 h rule drops it; the badge
+code keeps the word for v1.1's double-spend work.
 
 ### 6.4 Balances shown
 
@@ -1316,14 +1332,14 @@ book, Tools and Settings. Tools sits above Settings (P6-V26, finding 039).
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Restore from a backup file (P6-V26b) · Services toggles |
 | Home | Balance (Available large; Locked (futures) / Maturing / Pending small, P6-X36; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8/8 Peers - 5 Subnets", P6-X38; a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", on by default since P6-W27, P6-V15), Send / Receive buttons, recent activity; after onboarding, once, the two-step unlock card ("Set up now" / "Later"), and after "Later" one dismissible line (P6-V21) |
 | Lock | The padlock in the top strip on every wallet route (click = lock now; hover or keyboard focus shows "Locks in 12:40 · Sending open for 3:10"); the lock screen: password, plus a code box with two-step unlock on, and "Lost your authenticator?" (reset with the words, or with the reset code for an imported-keys wallet; P6-V10, V19a, V21) |
-| Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
+| Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Dropped (Conflicted only from v1.1), legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
 | Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown; a code (two-step unlock on) or the password opens a 5-minute sending window, inside which the sheet shows "Unlocked 3:10 · Lock now" instead of a box (P6-V19b, §4.7) |
 | Receive | QR, address, copy, new address, label (saved), amount request → URI, address list |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
-| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (auto-lock 1–60 minutes with "Lock now"; password; "Ask again before sending", which keeps the sending window and asks the password, plus the code to turn it off with two-step unlock on; show words = the backup, auto-hide after 5 minutes; two-step unlock (2FA): the honest sentence always, a one-page setup with QR, key, code and password, turn off with password and code; P6-V19c, V21), About (includes `AboutSlint`) |
-| Tools | Back up the wallet file (encrypted) (P6-V26b) · Input consolidation (P6-V26, finding 039): "Combine inputs smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary of this run from Core's plan, a review sheet in the Send style with one password (or code) for the run, then progress (each txid, Stop); one run sends one round, and a run whose plan had more rounds ends with a warning to run the tool again after its transactions confirm (P6-X44); closing the window while a transaction is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
+| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, colour scheme, explorer links, time, decimal places, security (auto-lock 1–60 minutes with "Lock now"; password; "Ask again before sending", which keeps the sending window and asks the password, plus the code to turn it off with two-step unlock on; show words = the backup, auto-hide after 5 minutes; two-step unlock (2FA): the honest sentence always, a one-page setup with QR, key, code and password, turn off with password and code; P6-V19c, V21), About (includes `AboutSlint`) |
+| Tools | Back up the wallet file (encrypted) (P6-V26b) · Export transactions (CSV) · Input consolidation (P6-V26, finding 039): "Combine inputs smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary of this run from Core's plan, a review sheet in the Send style with one password (or code) for the run, then progress (each txid, Stop); one run sends one round, and a run whose plan had more rounds ends with a warning to run the tool again after its transactions confirm (P6-X44); closing the window while a transaction is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
 
 ### 7.3 Design system
 

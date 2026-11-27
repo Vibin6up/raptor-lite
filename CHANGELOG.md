@@ -36,15 +36,20 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - Sending: RTM spends with the **Minimum** (1 sat/vB, the default) and **Priority** (2 sat/vB)
   fee presets or a custom sat/vB rate, **Send all**, **Fee included**, a fiat-amount mode (an
   amount typed in fiat is cleared if the price goes away or the currency changes, so it is never
-  sent as an RTM amount), the address book on the Send form, a review sheet, and broadcast over
-  P2P with a relay echo.
+  sent as an RTM amount; turning the mode off changes it into RTM at the current price, and
+  turning it on clears an amount typed in RTM), the address book on the Send form, a review sheet
+  (a draft that finishes after you left the Send form or the asset's page opens nothing), and
+  broadcast over P2P with a relay echo.
   **Send again at Priority (2 sat/vB)** after the network refuses a send for its fee.
 - A payment is saved in the wallet before it is sent, so a crash or a closed app during the
   send can't forget it or free its coins. One peer's reject never fails a send on its own: it
   takes rejects from two peers in different parts of the network, and when the peers that
   rejected it share one part, one more peer from another part is asked. A refused send is taken
-  back out of the wallet, so you can send again; an unconfirmed one keeps its coins reserved
-  until it confirms, or until it is dropped after 48 h without a sign of it on the network.
+  back out of the wallet, so you can send again; if it can't be taken out (the network has
+  already shown it), the app says the payment may still go through and keeps it, its coins held.
+  An unconfirmed send keeps its coins reserved until it confirms, or until it is dropped after
+  48 h without a sign of it on the network; the wallet sends it again until then without
+  repeating its messages.
 - The sending window: sending needs a 5-minute window that the code (Two-Factor Authentication
   (2FA) on) or the password opens; with **Ask again before sending** off (Settings → Security)
   there is no window.
@@ -53,9 +58,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   keys).
 - Futures (type-7 locks): send RTM now that the receiver can spend only after a set number
   of blocks or a set time, with the spork-22 special fee shown before you confirm; a list of
-  locks with the unlock countdown. **Confirm and send** stays off until the future is built; a
-  build that fails never turns into a plain payment, and one still running when you leave the
-  sheet is dropped.
+  locks with the unlock countdown. **Confirm and send** stays off until the future is built, and
+  while **Make this a Future** is off over a built future (the sheet says how to go on); a build
+  that fails never turns into a plain payment, and one still running when you leave the sheet is
+  dropped.
 - Assets: per-asset holdings (fungible and unique), asset transfers behind a verified-metadata
   gate, and optional IPFS asset previews.
 - An address book: named contacts you can add, edit and delete.
@@ -78,11 +84,12 @@ needed — the wallet keeps working if the Electrum servers disappear.
   Save dialog and restored with **Restore from a backup file** on the welcome screen (also
   `rl-cli backup` and `rl-cli restore-backup`);
   **Export transactions** (a CSV file of a date range, its dates in the time zone the app
-  shows); and **Input consolidation**, which combines many small inputs into a few large ones
-  (also `rl-cli consolidate`). One run sends one round of transactions; when the new outputs
-  will still be under the threshold, the review says so before the run, and a run that sent
-  anything ends with a warning to wait for its transactions to confirm (usually 1 block) and
-  run the tool again.
+  shows; a range from the first transaction starts on the day the file's name shows); and
+  **Input consolidation**, which combines many small inputs into a few large ones (also
+  `rl-cli consolidate`). One run sends one round of transactions; when the new outputs will
+  still be under the threshold, the review says so before the run, and a run that sent anything
+  ends with a warning to wait for its transactions to confirm (usually 1 block) and run the tool
+  again. While a Tools sheet is open, the keyboard never lands on the page under it.
 - Settings: Network (the peer line, for example "8/8 Peers - 5 Subnets", **Show peers on
   Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
   idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup
@@ -94,8 +101,9 @@ needed — the wallet keeps working if the Electrum servers disappear.
   down, never up, while review and confirm sheets, fees, a transaction's detail, the CSV export
   and `rl-cli` stay exact).
 - Messages you must read (a wallet file changed outside Raptor Lite, an Electrum disagreement, a
-  send that only one peer took or that a peer rejected) stay on screen until you close them
-  (Escape); newer messages wait behind them.
+  send that only one peer took or that a peer rejected, a refused send that may still go
+  through) stay on screen until you close them (Escape, or a click on the message); newer
+  messages wait behind them, and a routine message never pushes one of them out.
 - Electrum certificates are pinned on first use (the curated servers ship with theirs), and a
   changed one is refused until you press **Trust the new certificate**.
 - A lock screen and auto-lock after a set number of idle minutes; the padlock in the top bar

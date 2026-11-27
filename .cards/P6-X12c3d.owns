@@ -1,0 +1,9 @@
+# P6-X12c3d (closing-review docs, part 3c pass B: X47 + X47 review fix, docs pass A fix-check, a7 docs delta G1-G8, X52b call, X53 + X54 behaviour; rl-cli --help exit-code lines)
+.cards/P6-X12c3d.owns
+docs/USER-GUIDE.md
+docs/PLAN.md
+docs/THREAT-MODEL.md
+docs/RELEASE.md
+docs/adr/ADR-0005.md
+CHANGELOG.md
+crates/rl-cli/src/cli.rs

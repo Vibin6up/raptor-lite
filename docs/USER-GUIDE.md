@@ -65,9 +65,9 @@ and all their `.minisig` files into one folder: the script below checks every li
 folder with only some of them fails.
 
 The release public key is `packaging/minisign.pub` in the source repository, and the same key is
-published with each release; never use a key that came inside the download folder. Its key id is
-published in two independent places (the release notes and the project's announcement): check that
-both match the id below before you trust a file.
+published with each release; never use a key that came inside the download folder. Its public key
+line is published in two independent places (the release notes and the project's announcement):
+check that both show exactly the key line below, not just its id, before you trust a file.
 
 The release key id is `ED7C043C2A7A9F70`. Its public key line (the second line of
 `minisign.pub`) is:
@@ -82,9 +82,9 @@ RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6
 tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned] [--allow-other-key]
 ```
 
-It verifies each checksum file's `.minisig` first, then checks every listed artifact against its
-checksum and its `.minisig`, with the public key you pass (or `packaging/minisign.pub` — the
-committed release key), and prints the key id. It accepts only the Raptor Lite release key
+It checks every listed artifact against its checksum, then verifies the `.minisig` of each
+checksum file and then of each artifact, with the public key you pass (or `packaging/minisign.pub`
+— the committed release key), and prints the key id. It accepts only the Raptor Lite release key
 itself, the whole key line above, not just its id `ED7C043C2A7A9F70` (an id is a label any key
 can carry): any other key is refused with exit `1`, even if a download page offers it or it
 shows the same id. `--allow-other-key` is for test builds signed with a test key only, and it
@@ -183,10 +183,11 @@ Before the words are shown, Back leaves without creating anything. After that, l
 first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already exists, and its
 words can be shown again in Settings → Security.
 
-When you finish creating, restoring or importing a wallet, Home offers Two-Factor Authentication (2FA) once:
-"Turn on Two-Factor Authentication (2FA)?" with **Set up now** and **Later**. **Later** leaves one line on
-Home ("Two-Factor Authentication (2FA) is off.") with **Set it up** and a ✕ (**Dismiss**); after that the app does not
-ask again, and the setting stays in **Settings → Security** (see [Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)).
+When you finish creating, restoring or importing a wallet, Home asks once: "Turn on Two-Factor
+Authentication (2FA)?" with **Set up now** and **Later**. **Later** leaves one line on Home
+("Two-Factor Authentication (2FA) is off.") with **Set it up** and a ✕ (**Dismiss**); after that
+the app does not ask again, and the setting stays in **Settings → Security** (see
+[Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)).
 
 From the command line the same thing is `rl-cli create`:
 ```
@@ -317,7 +318,8 @@ The **Receive** screen shows the wallet's next unused receive address and its QR
 
 Every address in **Your addresses** is checked against your wallet's keys before it is shown.
 If an address in the wallet file was changed outside Raptor Lite, the wallet refuses the whole
-list (no new rows appear), and a message stays on screen until you close it (Escape): "The
+list (no new rows appear), and a message stays on screen until you close it (Escape, or a
+click on the message): "The
 wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its
 words or a backup." Newer messages wait behind it until then. The address at the top of
 Receive and **New address** do the same. Do not use an address from an older screenshot or note
@@ -359,7 +361,9 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   and locked, while Send all is
   on (Send all already takes the fee out of the amount); a Future can't be made from a
   fee-included send. A **Fiat** toggle
-  lets you type an amount in the selected currency and shows the RTM equivalent.
+  lets you type an amount in the selected currency and shows the RTM equivalent. Turning it on
+  empties an amount typed in RTM (it is never read as fiat); turning it off changes a fiat
+  amount into RTM at the current price, or empties the box when it can't be converted.
 - **Fee** — three chips: **Minimum**, **Priority** and **Custom**. **Minimum** (1 sat/vB, the
   lowest rate the network relays) is the default and uses the wallet's default fee rate;
   **Priority** is 2 sat/vB. The line under the chips names the rate, for example
@@ -418,19 +422,27 @@ code, or a sending window that closed, also shows this way, since no sheet is le
 The transaction is written to two peers and a third — left unwritten — must relay it back as an
 echo. Until the network confirms it, the payment appears in **Activity** (below). A send that
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
-for the network to confirm it. The coins stay reserved until it confirms (up to 48 h)". If a
-peer rejected it, the warning also gives that peer's reason and "This payment may still go
-through; check Activity before sending again". If only one of the two peers took the
-transaction and no extra peer took it later (below), the app also says "Sent to one peer only —
-the second peer did not take it". The warning with a peer's reason and the one-peer message stay
-on screen until you close them (Escape); newer messages wait behind them.
+for the network to confirm it. The coins stay reserved until it confirms (up to 48 h)". (The 48
+hours count from the last time a peer showed the payment, so a payment still being relayed keeps
+its coins longer.) If a peer rejected it, the warning also gives that peer's reason and "This
+payment may still go through; check Activity before sending again". If only one of the two
+peers took the transaction and no extra peer took it later (below), the app also says "Sent to
+one peer only — the second peer did not take it". The warning with a peer's reason and the
+one-peer message stay on screen until you close them (Escape, or a click on the message); newer
+messages wait behind them. They come once, for the send itself: until the payment is in a block
+the wallet sends it to the network again every 10 minutes, and those repeats do not show these
+messages again (a repeat that fails can show its own short error).
 
 Once a peer has taken it, the send fails only when *every* peer it was written to rejects it,
 and those are always at least two peers in different parts of the network. A reject that means
 the network already has this payment, or another spend of the same coins, never counts. When the
 send fails, the app says "Two network peers refused the send" with the reason, then "Nothing was
 recorded; you can send again": the payment is taken out of the wallet and its coins are free
-again (unless the network has already shown it).
+again. It says so only when the payment is really gone from the wallet. If the payment stays
+(the network has already shown it, or the wallet could not take it out), the message reads "Two
+network peers refused the send (reason). This payment may still go through; check Activity
+before sending again." and stays on screen until you close it; the payment stays in Activity as
+Unconfirmed, with its coins held.
 
 *One part of the network never decides alone.* If the peers that rejected the payment are all
 in one part of the network (only one peer took it, or both peers sit in the same part), Raptor
@@ -441,8 +453,9 @@ If that peer takes it but gives no answer within the 30 s, the payment shows as 
 the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still
 go through, so check Activity before sending again.
 
-If every peer that refused the send gave its low fee as the reason, the app says so ("Two
-network peers refused the send: its fee was too low") and the Send form offers one button,
+If every peer that refused the send gave its low fee as the reason and nothing was recorded, the
+app says so ("Two network peers refused the send: its fee was too low") and the Send form offers
+one button,
 **Send again at Priority (2 sat/vB)**. It opens a new review for the same payment over the
 same coins at the Priority rate — the same recipient and amount; only the fee and your change
 differ — so only one of the two can ever go through. Nothing is sent until you confirm it. The
@@ -487,7 +500,10 @@ over one year asks you to tick **I understand — locked over one year** (over t
 100 RTM on mainnet), on top of the miner fee *before* you confirm. **Confirm and send** stays
 off until you press **Build future send** and the build is done: it is off while the unlock you
 typed (or changed) is not built yet, while the button reads **Building…**, and after a build
-that fails. It comes back once the sheet shows the built future's terms. If you leave the sheet
+that fails. It comes back once the sheet shows the built future's terms. Turning
+**Make this a Future** off over a built future does not make it a plain send: **Confirm and
+send** stays off, and the sheet says "This draft is still a Future. Turn the switch back on to
+send it, or Cancel and press Next for a plain send." If you leave the sheet
 (Escape, **Cancel** or Home) while it reads **Building…**, that build is dropped and nothing opens
 later. A **Fee included** send
 can't be made a future, and an asset send has no **Make this a Future** switch.
@@ -526,7 +542,8 @@ Each row carries a status word:
   **Unconfirmed** while the wallet does not know the chain's tip yet).
 - **Confirmed** — six confirmations deep, every header PoW-verified.
 - **Unverified** — one peer reported the payment and no second peer has relayed it yet.
-- **Dropped** — an unconfirmed send that never reached a block (48 h); its coins are free again.
+- **Dropped** — an unconfirmed send that no peer has shown for 48 hours; the coins it still held
+  are free again.
 
 A send that lost to another spend of the same coins (a double-spend that reached a block first)
 stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
@@ -626,25 +643,28 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 **Export transactions…** saves your transactions for a date range as a CSV file, for a
 spreadsheet or your records. **From** is **First transaction** and **To** is **Today** until
-you pick a day; the ✕ beside a day goes back. The sheet names the time zone the file's dates
-use, for example "Time zone: America/New_York (EST, UTC-5)", the same name Settings → Time's
-**Time zone** drop-down shows: the zone you picked while **Manually adjust time zone** is on,
-otherwise your computer's zone. The From and To days, the dates in the file and in the
-suggested file name, and the date picker's today all use it. The *i* button beside it opens a
-short note on how to change the zone; press it again, or press Escape, to close the note. The
-file's `date_local` column always uses 24-hour times (`2026-01-05 19:00:00 MST`), whatever you
-chose under **Time format**, so spreadsheets read it the same way; `date_utc` is in UTC
-(`2026-01-06T02:00:00Z`). The sheet shows how many transactions the range holds, and a start
-after the end turns **Export** off with a line that says why. **Export** opens the system's
-Save dialog on a suggested name (`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in
-the dialog writes nothing. The file holds your transaction history in plain text, so keep it
-private. The button is off while the wallet is locked, and a lock closes the sheet.
+you pick a day; the ✕ beside a day goes back. **First transaction** starts the file on the day
+of your first transaction, the day its suggested name starts with. The sheet names the time
+zone the file's dates use, for example "Time zone: America/New_York (EST, UTC-5)", the same
+name Settings → Time's **Time zone** drop-down shows: the zone you picked while
+**Manually adjust time zone** is on, otherwise your computer's zone. The From and To days, the
+dates in the file and in the suggested file name, and the date picker's today all use it. The
+*i* button beside it opens a short note on how to change the zone; press it again, or press
+Escape, to close the note. The file's `date_local` column always uses 24-hour times
+(`2026-01-05 19:00:00 MST`), whatever you chose under **Time format**, so spreadsheets read it
+the same way; `date_utc` is in UTC (`2026-01-06T02:00:00Z`). The sheet shows how many
+transactions the range holds, and a start after the end turns **Export** off with a line that
+says why. **Export** opens the system's Save dialog on a suggested name
+(`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in the dialog writes nothing. The
+file holds your transaction history in plain text, so keep it private. The button is off while
+the wallet is locked, and a lock closes the sheet.
 
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
 date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open, the
-page under it is out of the Tab order except its Back arrow, which the sheet covers: Tab still reaches
-it, the top bar and the side menu, and pressing it works like Escape. If you used the keyboard in
-the sheet last, closing it puts the focus back on **Export transactions…**. A screen reader
+page under it, its Back arrow included, is out of the Tab order (the same under the
+input consolidation review sheet): Tab reaches the sheet, the top bar and the side menu. If you
+used the keyboard in the sheet last, closing it puts the focus back on **Export transactions…**.
+A screen reader
 reads the From and To days as buttons ("From: …", "To: …") and can press them.
 
 ### Input consolidation
@@ -677,7 +697,7 @@ the wallet.
 - Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
   example, "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee
   Estimate: 0.00074046 RTM." A plan of several reads "Combines 1,500 inputs (each under 200 RTM) into 1
-  output, repeatedly in 3 transactions. Fee Estimate: 0.00214046 RTM." *Each under* is the
+  output, repeatedly in 3 transactions. Fee Estimate: 0.00222138 RTM." *Each under* is the
   threshold from the box above, and it follows the box as you change it. Each transaction
   makes one output. The line describes this run only (the inputs, transactions and fee of one
   round; see *One run, one round* below). The inputs left as they are come
@@ -803,7 +823,9 @@ consolidation's summary, the CSV export and rl-cli.
 
 The page (titled **Network**) starts with the live peer line, for example "8/8 Peers - 8 Subnets":
 how many peers are connected out of the limit, and in how many different subnets (/16 address
-ranges) they sit. **Show peers on Home** (on by default) shows the same line on Home under the
+ranges) they sit. A screen reader reads it as a sentence, the same one Home's line gives, for
+example "8 of 8 peers connected, 8 subnets". **Show peers on Home** (on by default) shows the
+same line on Home under the
 sync line; the switch applies at once. Under the **Connections**
 heading:
 
@@ -829,7 +851,9 @@ servers or with peers. **Trust the new certificate** asks first (**Trust the new
 certificate?**, with the old and the new key's short fingerprints): press **Trust** only if you
 know the server changed its key. If you're not sure, press **Cancel**: the wallet keeps using
 its other servers, and the next **Trust the new certificate** moves to the next refused server.
-A key the app ships for a server stays accepted after you trust a new one.
+A key the app ships for a server stays accepted after you trust a new one. A server that renews
+its certificate with a new key is refused until you trust it or an update adds the new key; the
+wallet keeps working through its other servers or peers.
 
 If the saved certificates file (`electrum-pins.txt` in the data folder) can't be written, the
 wallet does not use a server it has not met before and says so once: "The certificate of
@@ -944,8 +968,10 @@ services. They are optional and fail-closed — turning one off never blocks the
   reach), Home shows `≈ —` in its place; point at it for a short note. While Home is shown,
   Raptor Lite tries again every two minutes and the figure comes back by itself. On the Send
   screen, an amount typed in **Fiat** mode is cleared if the price goes away or you change the
-  currency, so it is never sent as an RTM amount. With the switch off, Home shows no price
-  line at all (nothing is fetched).
+  currency, so it is never sent as an RTM amount. Turning **Fiat** off yourself changes the
+  amount into RTM at the current price instead, or clears it when there is no price; turning it
+  on clears an amount typed in RTM. With the switch off, Home shows no price line at all
+  (nothing is fetched).
 - **Check for updates** — asks GitHub once a day whether a newer Raptor Lite exists; nothing is
   downloaded automatically.
 - **IPFS asset previews** — downloads a preview image from the IPFS gateway only when you open
@@ -1199,7 +1225,7 @@ Commands:
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
 | `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. It exits before the password is read. Keep the file private. `--json`. |
-| `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
+| `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup whose password-check part of the header is damaged fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
@@ -1211,7 +1237,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every input in a block (one confirmation or more) worth less than SATS into a few large ones, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
+| `consolidate --below <SATS>` | Input consolidation: combine the inputs in a block (one confirmation or more) worth less than SATS into a few large ones (inputs worth less than the fee to move them stay, and one run makes at most 100 transactions), paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so, and a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
@@ -1225,9 +1251,13 @@ Run `rl-cli <command> --help` for every flag on a command.
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, a `backup --out` inside
 the data directory or its wallets or chain folder, or a new password the password rule refuses:
 the message is the rule's sentence) · `2` vault / wrong password, 2FA code or a closed sending
-window (at `restore-backup`, a wrong password and a backup damaged in its header look the same) ·
-`3` store error (I/O, no wallet, wallet or backup file already exists, runtime) · `4` import
-parse error (the restore/import source or backup file is malformed or damaged, or from an early
-test build or a newer version) · `5` sync timed out before reaching steady state. A send that
-exits `3` with "broadcast rejected" was refused by two network peers and nothing was recorded:
-read the reason before you send again, and never let a script retry it blindly.
+window (at `restore-backup`, a wrong password and a backup whose password-check part of the
+header is damaged look the same) · `3` store error (I/O, no wallet, wallet or backup file already
+exists, runtime) · `4` import parse error (the restore/import source or backup file is malformed
+or damaged, or from an early test build or a newer version) · `5` sync timed out before reaching
+steady state. A send that exits `3` with "broadcast rejected" was refused by two network peers
+and nothing was recorded: read the reason before you send again, and never let a script retry it
+blindly. A refused send whose record stayed (the network had already shown it, or the wallet
+could not take it out) also exits `3`, with "Two network peers refused the send (reason). This
+payment may still go through; check Activity before sending again.": the payment and its coins
+stay in the wallet, so check `history` before you send again.
