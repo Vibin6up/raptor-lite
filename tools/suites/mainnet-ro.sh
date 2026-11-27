@@ -2087,7 +2087,7 @@ section_p2p_restore() {
         return 1
     fi
 
-    printf '%s: p2p_restore: PASS — the product-path P2P restore (restore --xpub --birthday %s + sync) equals the fast_restore Electrum set (%s txid(s)); synced=true, uncovered_below unset, no clamped scan; restore %s ms, sync %s ms (recorded)\n' \
+    printf '%s: p2p_restore: PASS — the product-path P2P restore (restore --xpub --birthday %s + sync) equals the fast_restore Electrum set (%s txid(s)); synced=true, uncovered_below unset, no scan below the stored headers; restore %s ms, sync %s ms (recorded)\n' \
         "$SUITE" "$PR_BDAY" "$PR_N" "$PR_RMS" "$PR_MS"
     section_summary "p2p_restore" "PASS" \
         "\"birthday\":\"$PR_BDAY\",\"tip\":${PR_TIP:-null},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"hidden\":$PR_NHID,\"uncovered_below\":null,\"clamped\":false,\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
@@ -2609,6 +2609,7 @@ selftest_p2p_restore() {
     RC=$?
     stp_ok "matching sets -> PASS" "$RC" 0
     stp_grep "matching sets -> PASS" '"status":"PASS"' "$STP/c1.out"
+    stp_grep "matching sets -> PASS" 'no scan below the stored headers;' "$STP/c1.out"
 
     # Case 2: a txid missing from the restore -> FAIL.
     STUB_HIST_FILE="$STP/hist-missing.json"

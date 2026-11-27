@@ -683,7 +683,8 @@ selftest_v() {
 # no longer printed (P6-BADGE-2 → P6-X57). (1) The literal words of
 # status_word in crates/rl-cli/src/cli.rs must be exactly the set this
 # suite's waits handle, and the depth in them is FINAL_CONFS (rl-wallet's
-# FINALITY_DEPTH, which cli.rs's FINAL_DEPTH names); (2) every status word
+# FINALITY_DEPTH, which rl-core's api.rs FINALITY_DEPTH re-exports and
+# cli.rs's FINAL_DEPTH names: all three links are read); (2) every status word
 # the stub printed in this selftest (STUB_CLI_WORDS_LOG, all scenarios)
 # must be one of the real words. A change to the real words fails (1): the
 # waits' case arms and this stub then need the same change.
@@ -692,8 +693,9 @@ selftest_x() {
     XROOT=$(dirname -- "$SUITE_ABS")/../..
     XCLI="$XROOT/crates/rl-cli/src/cli.rs"
     XLEDGER="$XROOT/crates/rl-wallet/src/ledger/mod.rs"
-    if [ ! -f "$XCLI" ] || [ ! -f "$XLEDGER" ]; then
-        check "X: crates/rl-cli/src/cli.rs and crates/rl-wallet/src/ledger/mod.rs are readable (run the selftest from the repo)" 1
+    XAPI="$XROOT/crates/rl-core/src/api.rs"
+    if [ ! -f "$XCLI" ] || [ ! -f "$XLEDGER" ] || [ ! -f "$XAPI" ]; then
+        check "X: crates/rl-cli/src/cli.rs, crates/rl-core/src/api.rs and crates/rl-wallet/src/ledger/mod.rs are readable (run the selftest from the repo)" 1
         return
     fi
     # The string literals in status_word's body, sorted, '|'-joined.
@@ -703,8 +705,9 @@ selftest_x() {
     check "X: rl-cli's status_word prints exactly the words this suite handles (got: ${XWORDS:-none})" "$XRC"
     XDEPTH=$(sed -n 's/^pub const FINALITY_DEPTH: u64 = \([0-9][0-9]*\);.*/\1/p' "$XLEDGER" | head -n1)
     if [ "${XDEPTH:-}" = "$FINAL_CONFS" ] \
+        && grep -q '^pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;' "$XAPI" \
         && grep -q '^const FINAL_DEPTH: u64 = rl_core::api::FINALITY_DEPTH;' "$XCLI"; then XRC=0; else XRC=1; fi
-    check "X: the depth in the words (FINAL_DEPTH = FINALITY_DEPTH = ${XDEPTH:-?}) is FINAL_CONFS ($FINAL_CONFS)" "$XRC"
+    check "X: the depth in the words (cli.rs FINAL_DEPTH = rl-core api.rs FINALITY_DEPTH = rl-wallet FINALITY_DEPTH = ${XDEPTH:-?}) is FINAL_CONFS ($FINAL_CONFS)" "$XRC"
     XBAD=""
     XN=0
     if [ -s "$STUB_CLI_WORDS_LOG" ]; then
