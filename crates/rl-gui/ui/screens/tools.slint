@@ -108,7 +108,7 @@ export global Tools {
     in property<string> close-warning-text: "";
 
     // ---- the "run again" notice (P6-X44; app.slint shows it over every route) ----
-    // After a run that sent every transaction while its plan had more rounds.
+    // After a run that sent at least one transaction while its plan had more rounds.
     in property<bool> run-notice-shown: false;
     in property<string> run-notice-text: "";
 
