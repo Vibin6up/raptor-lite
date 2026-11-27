@@ -6124,9 +6124,9 @@ mod tests {
         }
         assert!(
             EXIT_CODES_EPILOGUE.contains(
-                "  2  vault / wrong password / Two-Factor Authentication (2FA) code\n     \
-                 (at restore-backup, a wrong password and a backup damaged in its\n     \
-                 header look the same)\n"
+                "  2  vault / wrong password / Two-Factor Authentication (2FA) code / closed\n     \
+                 sending window (at restore-backup, a wrong password and a backup\n     \
+                 damaged in its header look the same)\n"
             ),
             "{EXIT_CODES_EPILOGUE}"
         );
