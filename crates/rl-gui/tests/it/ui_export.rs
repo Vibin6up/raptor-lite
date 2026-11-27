@@ -281,6 +281,11 @@ fn five() -> FixedSource {
 /// Password box and Unlock; then the rail's Tools row.
 fn unlocked_at_tools(h: &CoreHandle) -> (Rc<App>, Rc<Mutex<AppVm>>, ScriptedDialog) {
     locked_wallet(h);
+    at_tools(h)
+}
+
+/// [`unlocked_at_tools`] for a wallet that is already there (and locked).
+fn at_tools(h: &CoreHandle) -> (Rc<App>, Rc<Mutex<AppVm>>, ScriptedDialog) {
     let (app, vm) = app_at(Some(h), Screen::Lock);
     let dialog = ScriptedDialog::new();
     {
@@ -1029,6 +1034,75 @@ fn export_refuses_a_linked_wallets_folder_and_keeps_the_wallet_file() {
     press(&app, "Export");
     pump_until(&vm, "the write", |v| !v.export().busy());
     assert!(fine.is_file(), "a folder beside it still works");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&disk);
+}
+
+/// P6-X51b (P6-X51-R "Tests"): the wallet file itself is a link to
+/// another folder. A CSV Save that names its real path (Replace) or a
+/// sidecar there is refused before anything is written: the toast says
+/// why, the real file keeps its inode and no temporary file stays. A new
+/// name beside it that starts with the file's (`alpha.sqlite-2025.csv`)
+/// still saves. Red: the shared rule root-only (`rl_core::in_data_folder`
+/// comparing the data folder alone): the CSV is renamed over the real
+/// wallet file.
+#[cfg(unix)]
+#[test]
+fn export_refuses_a_linked_wallet_file_and_keeps_it() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("lf");
+    let disk = scratch("lf-disk");
+    let h = core_on(&dir);
+    let guard = StopOnDrop::new(&h);
+    locked_wallet(&h);
+    drop(guard);
+    h.stop();
+    // The wallet file moves to the "other disk" and is linked back.
+    let wallets = dir.join("regtest").join("wallets");
+    for name in files_in(&wallets) {
+        if name.starts_with("alpha.sqlite") {
+            std::fs::rename(wallets.join(&name), disk.join(&name)).expect("move");
+        }
+    }
+    let real = disk.join("alpha.sqlite");
+    std::os::unix::fs::symlink(&real, wallets.join("alpha.sqlite")).expect("link");
+
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = at_tools(&h);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.apply_gui_config(GuiConfig::defaults(dir.clone()));
+        v.set_gui_settings(rl_core::Chain::Regtest, false);
+    }
+    open_sheet(&app, &vm);
+
+    let ino = |p: &Path| std::fs::metadata(p).expect("meta").ino();
+    let before = ino(&real);
+    for t in [real.clone(), disk.join("alpha.sqlite-wal")] {
+        dialog.answer(Some(t.clone()));
+        press(&app, "Export");
+        pump_until(&vm, "the refusal", |v| !v.export().busy());
+        assert_eq!(toast_text(&app, &vm), IN_DATA_FOLDER, "{}", t.display());
+        assert!(
+            vm.lock().expect("vm lock").export().is_open(),
+            "the sheet stays"
+        );
+        vm.lock().expect("vm lock").on_toast_dismissed();
+    }
+    assert_eq!(ino(&real), before, "the wallet file was never replaced");
+    assert!(
+        files_in(&disk)
+            .iter()
+            .all(|n| !n.starts_with(".rl-export-")),
+        "no temporary file"
+    );
+    let fine = disk.join("alpha.sqlite-2025.csv");
+    dialog.answer(Some(fine.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert!(fine.is_file(), "a new name beside it still works");
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&disk);

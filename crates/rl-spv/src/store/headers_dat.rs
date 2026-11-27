@@ -689,6 +689,83 @@ pub fn rewind_extension_records(dir: &Path, keep: u64) -> Result<Vec<BlockHeader
         .collect()
 }
 
+/// P6-X45c (X45b review C8): [`rewind_extension_records`] for a rewind
+/// to a checkpoint row. The record the cut would keep last (record
+/// `keep - 1`) must hash to `row_hash`; it is read BEFORE anything is
+/// cut. When it does not, the temp file cannot be resumed from that row
+/// (a cut would leave the next attempt a cursor no peer links to), so
+/// the whole temp file is deleted and a typed error returned: the next
+/// pass starts the extension again from its anchor.
+pub fn rewind_extension_to_row(
+    dir: &Path,
+    keep: u64,
+    row_hash: BlockHash,
+) -> Result<Vec<BlockHeader>, StoreError> {
+    let path = extend_tmp_path(dir);
+    let kept_last = {
+        let mut f = File::open(&path).map_err(StoreError::Io)?;
+        let whole = f.metadata().map_err(StoreError::Io)?.len() / RECORD_SIZE;
+        if keep == 0 || keep > whole {
+            return Err(StoreError::CorruptRecord {
+                height: keep,
+                reason: "extension temp file does not hold the rewind point",
+            });
+        }
+        f.seek(SeekFrom::Start((keep - 1) * RECORD_SIZE))
+            .map_err(StoreError::Io)?;
+        let mut b = [0u8; RECORD_SIZE as usize];
+        f.read_exact(&mut b).map_err(StoreError::Io)?;
+        decode_header_bytes(&b)
+    };
+    if !kept_last.is_ok_and(|h| h.hash() == row_hash) {
+        fs::remove_file(&path).map_err(StoreError::Io)?;
+        sync_dir(dir)?;
+        return Err(StoreError::CorruptRecord {
+            height: keep,
+            reason: "extension temp file's record at the rewind row is not the checkpoint row (temp file deleted)",
+        });
+    }
+    rewind_extension_records(dir, keep)
+}
+
+/// P6-X45c (X45b review C3): does a completed extension prefix link to
+/// the store it is about to be joined with? `current` is the store's
+/// record bytes (record 0 = the old base `b`); the temp file's record
+/// `prefix_records - 1` is the header at `b - 1`. `true` when record 0's
+/// `prev_block` is that header's hash. The stretch between the last
+/// checkpoint row below `b` and `b - 1` is committed to by nothing else.
+/// A temp file shorter than the prefix, or an empty `current`, is a
+/// typed error.
+pub fn extension_prefix_links(
+    dir: &Path,
+    current: &[u8],
+    prefix_records: u64,
+) -> Result<bool, StoreError> {
+    let short = StoreError::CorruptRecord {
+        height: prefix_records,
+        reason: "extension temp file shorter than its fetched prefix",
+    };
+    if prefix_records == 0 {
+        return Err(short);
+    }
+    let Some(base) = current.get(..RECORD_SIZE as usize) else {
+        return Err(StoreError::CorruptRecord {
+            height: prefix_records,
+            reason: "the store holds no base record to link the extension to",
+        });
+    };
+    let base = decode_header_bytes(base)?;
+    let mut f = File::open(extend_tmp_path(dir)).map_err(StoreError::Io)?;
+    if f.metadata().map_err(StoreError::Io)?.len() / RECORD_SIZE < prefix_records {
+        return Err(short);
+    }
+    f.seek(SeekFrom::Start((prefix_records - 1) * RECORD_SIZE))
+        .map_err(StoreError::Io)?;
+    let mut b = [0u8; RECORD_SIZE as usize];
+    f.read_exact(&mut b).map_err(StoreError::Io)?;
+    Ok(decode_header_bytes(&b)?.hash() == base.prev_block)
+}
+
 /// Read an in-flight extension's progress from its temp file.
 ///
 /// The temp file holds verified records `[a..start)` (`a` the anchor —
@@ -703,9 +780,14 @@ pub fn rewind_extension_records(dir: &Path, keep: u64) -> Result<Vec<BlockHeader
 ///
 /// `None` when no temp file exists or it is empty: a fresh extension
 /// starts by fetching the anchor at `a`. `anchor_hash` must be the
-/// checkpoint-row hash at `a` (genesis when `a == 0`); a record-0
-/// mismatch means a stale foreign temp file and is a typed
-/// `CorruptRecord` error.
+/// checkpoint-row hash at `a` (genesis when `a == 0`).
+///
+/// P6-X45c fix round (X45c review C9): a temp file whose record 0 is
+/// not that anchor belongs to another extension (a restore with another
+/// birthday resolved the cover to another row while the first extension
+/// was unfinished). It is deleted and `None` returned: the extension
+/// starts fresh at `a`. Before, this was a typed error on every pass
+/// and the extension stayed stuck until the file was removed by hand.
 pub fn read_extension_progress(
     dir: &Path,
     a: u64,
@@ -715,12 +797,20 @@ pub fn read_extension_progress(
     if !path.exists() {
         return Ok(None);
     }
-    let mut f = File::open(&path).map_err(StoreError::Io)?;
+    // P6-X45c (X45b review C7): opened for writing too. `set_len` on a
+    // read-only handle fails, and a partial record then failed every
+    // resume until the file was deleted by hand.
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(StoreError::Io)?;
     let size = f.metadata().map_err(StoreError::Io)?.len();
     let whole = size / RECORD_SIZE;
     if whole * RECORD_SIZE != size {
         // Crash mid batch-write: truncate the partial record.
         f.set_len(whole * RECORD_SIZE).map_err(StoreError::Io)?;
+        f.sync_data().map_err(StoreError::Io)?;
     }
     if whole == 0 {
         return Ok(None);
@@ -735,12 +825,13 @@ pub fn read_extension_progress(
     };
     // Record 0 must be the anchor (its row hash was checked at fetch
     // time): a mismatch means this temp file belongs to another
-    // extension and must not be resumed.
-    if rec(0)?.hash() != anchor_hash {
-        return Err(StoreError::CorruptRecord {
-            height: a,
-            reason: "extension temp file's anchor record does not match the checkpoint row",
-        });
+    // extension. It is not resumed; it is deleted, and the caller
+    // starts fresh (P6-X45c fix round, C9).
+    if !rec(0).is_ok_and(|h| h.hash() == anchor_hash) {
+        drop(f);
+        fs::remove_file(&path).map_err(StoreError::Io)?;
+        sync_dir(dir)?;
+        return Ok(None);
     }
     let from = whole.saturating_sub(61);
     let mut window = Vec::with_capacity((whole - from) as usize);
@@ -779,12 +870,29 @@ pub fn read_extension_progress(
 ///   re-runs the same finalization (the window re-fetch / the complete
 ///   temp) and converges; a store whose old record 0 is the anchor at
 ///   the old base is rebuilt, so the mismatched base is repaired
-///   rather than trusted.
+///   rather than trusted;
+/// - window layout, after the rename (P6-X45c fix round, X45c review
+///   C8): the temp file is removed only once the staging file has been
+///   renamed over `headers.dat`, so a swap that fails keeps the fetched
+///   prefix for the next attempt (before, it was removed first and a
+///   failed swap lost it). A crash between the rename and the removal
+///   leaves a complete temp file beside the finished dat: its records
+///   are verified ones, and a later extension either resumes it (same
+///   anchor) or deletes it ([`read_extension_progress`]).
+///
+/// Directory syncs go through `sync_dir` (nothing to do on Windows,
+/// where a directory cannot be opened as a file).
 ///
 /// `current` is the store's exact record bytes (record 0 = the old base
 /// `b`); `prefix_records` is how many records the fetched prefix
 /// `[a..b)` contributed; `window` is the 60 headers at
 /// `new_base .. new_base + 60` (empty = the legacy layout, unchanged).
+///
+/// **P6-X45c (X45b review C3).** With a prefix, the store's record 0
+/// must name the prefix's last record as its parent
+/// ([`extension_prefix_links`]); a prefix that does not link is a typed
+/// `CorruptRecord` error and nothing is written (no meta commit, no
+/// rename, the temp file stays as it is).
 pub fn finish_extension(
     dir: &Path,
     conn: &rusqlite::Connection,
@@ -795,6 +903,12 @@ pub fn finish_extension(
 ) -> Result<(), StoreError> {
     let path = extend_tmp_path(dir);
     let cur = (current.len() / RECORD_SIZE as usize) as u64;
+    if prefix_records > 0 && !extension_prefix_links(dir, current, prefix_records)? {
+        return Err(StoreError::CorruptRecord {
+            height: new_base,
+            reason: "extension prefix does not link to the store's base record",
+        });
+    }
     if window.is_empty() {
         // Legacy layout: the temp file IS the new dat (unchanged
         // behaviour — byte-identical to the pre-016f code path).
@@ -817,12 +931,10 @@ pub fn finish_extension(
         }
         // Make the temp file's entry durable before renaming it into
         // place, and the rename itself afterwards.
-        let dirf = File::open(dir).map_err(StoreError::Io)?;
-        fsync_file(&dirf)?;
+        sync_dir(dir)?;
         set_meta(conn, "base_height", &new_base.to_string())?;
         fs::rename(&path, dir.join("headers.dat")).map_err(StoreError::Io)?;
-        let dirf = File::open(dir).map_err(StoreError::Io)?;
-        fsync_file(&dirf)?;
+        sync_dir(dir)?;
         return Ok(());
     }
     // Window layout: stage `window ++ prefix ++ current` and swap it in.
@@ -856,18 +968,37 @@ pub fn finish_extension(
         f.write_all(current).map_err(StoreError::Io)?;
         fsync_file(&f)?;
     }
-    // The temp file is complete and no longer needed (its bytes are in
-    // the staging file): drop it, then commit the base and swap.
+    // Commit the base and swap. The temp file's bytes are in the
+    // staging file, but it stays until the swap has happened: a rename
+    // that fails must not cost the fetched prefix (P6-X45c fix round,
+    // X45c review C8).
+    sync_dir(dir)?;
+    set_meta(conn, "base_height", &new_base.to_string())?;
+    fs::rename(&staging, dir.join("headers.dat")).map_err(StoreError::Io)?;
     if path.exists() {
         fs::remove_file(&path).map_err(StoreError::Io)?;
     }
-    let dirf = File::open(dir).map_err(StoreError::Io)?;
-    fsync_file(&dirf)?;
-    set_meta(conn, "base_height", &new_base.to_string())?;
-    fs::rename(&staging, dir.join("headers.dat")).map_err(StoreError::Io)?;
-    let dirf = File::open(dir).map_err(StoreError::Io)?;
-    fsync_file(&dirf)?;
+    sync_dir(dir)?;
     Ok(())
+}
+
+/// Fsync a directory, so entries created in, renamed into or removed
+/// from it are durable. The one directory sync of the store (P6-X45c
+/// fix round, X45c review C4 + C8): std cannot open a directory as a
+/// file on Windows, where the unguarded `File::open(dir)` failed and no
+/// downward extension could finish; there this does nothing.
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        let d = File::open(dir).map_err(StoreError::Io)?;
+        d.sync_data().map_err(StoreError::Io)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 fn fsync_file(f: &File) -> Result<(), StoreError> {
