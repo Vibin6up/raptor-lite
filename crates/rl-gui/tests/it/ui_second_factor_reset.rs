@@ -346,6 +346,19 @@ fn the_reset_form_empties_on_every_exit() {
             app.global::<rl_gui::Lock>().get_code_shown(),
             "{exit}: the code box stays"
         );
+        // P6-X54 (a5 Gemini F3): the password box has the focus again, so
+        // typing goes straight in. Red before: the focus stayed on the
+        // hidden reset form (its Back, or the words box), and a key went
+        // nowhere. (`lock_field_focused` mirrors the box's wrapper scope,
+        // not its input, so the typed key is the check. The next "Lost
+        // your authenticator?" wipes the box.)
+        press_key(&*app, "k");
+        pump();
+        assert_eq!(
+            app.global::<rl_gui::Lock>().get_password().as_str(),
+            "k",
+            "{exit}: a typed key lands in the password box"
+        );
     }
     assert!(status(&handle).second_factor, "Core: still on");
 

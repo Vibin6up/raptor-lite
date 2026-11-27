@@ -1080,6 +1080,48 @@ fn the_review_sheet_opens_with_the_focus_in_its_password_box() {
     );
 }
 
+/// P6-X54 (a1 T8b): the review sheet covers the page the way the export
+/// sheet does: the page header (its Back) and the cards under it leave the
+/// view and the Tab order, and the export card's button opens nothing over
+/// the review. Red before: Back and "Export transactions…" stayed visible
+/// under the opaque sheet, and Export opened its sheet on top.
+#[test]
+fn the_review_sheet_hides_the_page_and_keeps_export_shut() {
+    const EXPORT: &str = "Export transactions…";
+    let (app, vm, _fake) = setup();
+    {
+        // Unlocked (Export is off while locked).
+        let mut v = vm.lock().unwrap();
+        let _ = v.results_sender().send(VmResult::Unlock(Ok(())));
+        let _ = v.pump_results();
+        assert!(v.is_unlocked());
+    }
+    open_tools(&app);
+    assert!(
+        shown(&app, "Back", AccessibleRole::Button).is_some(),
+        "the page header's Back shows"
+    );
+    assert!(shown(&app, EXPORT, AccessibleRole::Button).is_some());
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(says(&app, "Review input consolidation"));
+    assert!(
+        shown(&app, "Back", AccessibleRole::Button).is_none(),
+        "the header's Back is hidden under the review sheet"
+    );
+    assert!(
+        shown(&app, EXPORT, AccessibleRole::Button).is_none(),
+        "the export card is hidden under the review sheet"
+    );
+    app.global::<rl_gui::ToolsExport>().invoke_open_pressed();
+    tick(1);
+    assert!(
+        !vm.lock().unwrap().export().is_open() && !app.global::<rl_gui::ToolsExport>().get_open(),
+        "Export opens no sheet over the review"
+    );
+    assert!(says(&app, "Review input consolidation"), "the review stays");
+}
+
 /// A wrong password keeps the sheet and the plan: the same PlanId goes to
 /// Core again, nothing re-plans, the box is empty. Red: treating
 /// WrongPassword like other refusals (closing the sheet) fails here.
@@ -1667,6 +1709,18 @@ fn lock_and_unlock(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, while_locked: impl FnOn
     );
 }
 
+/// P6-X54 (T8a): "pw-test" is short, so an unlock raises the sticky
+/// weak-password toast. It floats over the sheets' footers, and a click on
+/// it now closes it (the click goes no further): close it the way a user
+/// would before pressing a button under it.
+fn close_toast(app: &Rc<App>) {
+    assert!(app.get_toast_visible(), "a toast shows");
+    let msg = app.get_toast_message().to_string();
+    click(app.as_ref(), &shown_any(app, &msg).expect("the toast chip"));
+    tick(1);
+    assert!(!app.get_toast_visible(), "the click closed the toast");
+}
+
 /// A lock closes the review sheet (its password wiped, a fresh plan after
 /// the unlock) but not the progress view, and the run's status is polled
 /// while locked. Red: an `on_lock` that clears the run loses the progress
@@ -1701,6 +1755,7 @@ fn a_lock_closes_the_review_but_not_the_progress() {
         planned + 1,
         "a fresh plan after the unlock"
     );
+    close_toast(&app);
 
     use ConsolidationTxState as S;
     fake.set_status(status(1, &[(1, S::Sent), (1, S::Queued)], None, None));
@@ -2331,6 +2386,7 @@ mod two_step_sheet {
         tick(3);
         assert!(!says(&app, SHEET));
         assert!(app.global::<Tools>().get_code().is_empty());
+        close_toast(&app);
 
         // Cancel empties the code box.
         press(&app, "Input Consolidation");

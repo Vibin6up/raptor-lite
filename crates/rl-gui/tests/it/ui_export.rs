@@ -925,6 +925,55 @@ fn a_save_keeps_the_zone_it_was_named_in() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// P6-X54 (a5 GPT1 F5, T7): the default From ("First transaction") is
+/// captured at Export as the first transaction's day, the day the name
+/// prints: an older transaction found while the Save dialog is open (the
+/// source gains a Dec 2025 row) is not in this file, whose name starts on
+/// Jan 5; it goes into the next export. Red before: the From stayed open,
+/// and the file held six rows from Dec 20 under a name starting Jan 5.
+#[test]
+fn a_first_transaction_export_holds_the_days_its_name_says() {
+    let dir = scratch("first-day");
+    let out = scratch("first-day-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _scripted) = unlocked_at_tools(&h);
+    let held = HeldDialog::default();
+    vm.lock()
+        .expect("vm lock")
+        .set_file_dialog(Box::new(held.clone()));
+    open_sheet(&app, &vm);
+    press(&app, "Export");
+    assert!(
+        held.names.borrow()[0].starts_with("raptor-lite-transactions-2026-01-05-to-"),
+        "{:?}",
+        held.names.borrow()
+    );
+    // An older transaction turns up while the dialog is open.
+    let mut six = five();
+    six.txs.push(tx(
+        6,
+        Ymd::new(2025, 12, 20),
+        300_000_000,
+        TxStatus::Confirmed,
+        None,
+    ));
+    vm.lock().expect("vm lock").set_export_source(Box::new(six));
+    beat(2);
+    let file = out.join("first.csv");
+    held.answer(Some(file.clone()));
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    let dates = dates_in(&file);
+    assert_eq!(dates.len(), 5, "the five rows the name covers: {dates:?}");
+    assert!(
+        dates.iter().all(|(l, _)| l.as_str() >= "2026-01-05"),
+        "{dates:?}"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
 /// P6-X13 item 1: an export into the app's data folder is refused before
 /// anything is written (the toast says why, the sheet stays for another
 /// try); item 3: when no dialog can open, Export says so instead of
@@ -1316,6 +1365,20 @@ fn the_range_rows_and_file_name_follow_the_zone_where_utc_and_local_days_differ(
         .map(|(a, b)| (a.to_owned(), b.to_owned())),
         "date_local in Phoenix, 24-hour; date_utc in UTC"
     );
+    // P6-X54 (T8a): the first file's toast floats over the sheet's footer, and
+    // a click on it now closes it (the click goes no further); close it the
+    // way a user would before the next Export.
+    let msg = toast_text(&app, &vm);
+    assert!(
+        msg.starts_with("Exported 4"),
+        "the first file's toast: {msg:?}"
+    );
+    let chip = ElementHandle::find_by_accessible_label(app.as_ref(), &msg)
+        .next()
+        .expect("the toast chip");
+    click(app.as_ref(), &chip);
+    tick(1);
+    assert!(!app.get_toast_visible(), "the click closed the toast");
 
     // From Jan 6 (Phoenix): the picker opens on the first row's local day,
     // one notch on the day wheel.
@@ -1724,6 +1787,12 @@ fn the_export_sheet_keeps_the_focus_by_keyboard_end_to_end() {
     assert!(
         shown(&app, OPEN, AccessibleRole::Button).is_none(),
         "the page under the sheet is hidden (out of the Tab order)"
+    );
+    // P6-X54 (a5 Gemini F12): the page header's Back too. Red before: the
+    // header stayed visible under the opaque sheet (Tab stopped on it).
+    assert!(
+        shown(&app, "Back", AccessibleRole::Button).is_none(),
+        "the header's Back is hidden under the sheet"
     );
 
     key(&app, Key::Space);

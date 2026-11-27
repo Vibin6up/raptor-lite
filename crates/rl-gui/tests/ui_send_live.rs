@@ -60,7 +60,7 @@ use slint::Model;
 use slint::platform::PointerEventButton;
 
 mod support;
-use support::input::{click, type_into};
+use support::input::{clear_toasts_over, type_into, user_click};
 use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
@@ -81,6 +81,9 @@ const BALANCE_WAIT: Duration = Duration::from_secs(240);
 
 // ---------------------------------------------------------------------------
 // small helpers
+
+// P6-X54: `user_click` / `clear_toasts_over` (a toast over a control is
+// clicked away first, the way a user does) live in `support::input`.
 
 /// The locked (futures) balance in RTM shown on Home (`locked-text`).
 fn locked_rtm(app: &rl_gui::App) -> f64 {
@@ -419,7 +422,7 @@ fn send_phase(dir: &Path) {
         .expect("the lock password field")
         .set_accessible_value(PASSWORD);
     pump.pass(&app, &appvm, None); // the two-way binding lands the password
-    click(app.as_ref(), &find(&app, "Unlock"));
+    user_click(&app, "Unlock");
     mark("send: Unlock pressed (Core::unlock in flight)");
     pump_until(&app, &appvm, &pump, None, Duration::from_secs(60), |v| {
         v.route() == Screen::Home
@@ -472,7 +475,7 @@ fn send_phase(dir: &Path) {
     // the same amount into the real box.
     type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
-    click(app.as_ref(), &find(&app, "Next"));
+    user_click(&app, "Next");
     mark("send: Next pressed (the draft is in flight)");
     let res = wait_door_result(
         &drafts,
@@ -507,7 +510,13 @@ fn send_phase(dir: &Path) {
     );
 
     find(&app, "Password").set_accessible_value(PASSWORD);
-    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    let confirm = find(&app, "Confirm and send");
+    clear_toasts_over(&app, &confirm, "Confirm and send");
+    confirm.mock_single_click(PointerEventButton::Left);
+    assert!(
+        app.global::<rl_gui::SendReview>().get_confirming(),
+        "Confirm and send took the click (a toast over it takes it, P6-X54)"
+    );
     mark("send: Confirm pressed (broadcast in flight)");
     let res = wait_door_result(
         &confirms,
@@ -636,7 +645,7 @@ fn send_phase(dir: &Path) {
     // P6-V05 (Fable 005): Next reads the amount back from the box.
     type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
-    click(app.as_ref(), &find(&app, "Next"));
+    user_click(&app, "Next");
     let res = wait_door_result(
         &drafts,
         "future base draft",
@@ -662,7 +671,7 @@ fn send_phase(dir: &Path) {
     );
 
     // "Make this a Future": the expander, N blocks, Build.
-    click(app.as_ref(), &find(&app, "Make this a Future"));
+    user_click(&app, "Make this a Future");
     type_into(
         app.as_ref(),
         &find(&app, "Unlock after (blocks)"),
@@ -687,7 +696,7 @@ fn send_phase(dir: &Path) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    click(app.as_ref(), &find(&app, "Build future send"));
+    user_click(&app, "Build future send");
     let res = wait_door_result(
         &drafts,
         "future rebuild",

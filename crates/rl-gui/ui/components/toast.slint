@@ -18,7 +18,13 @@
 // accessible label IS the message, so assistive tech announces the confirmation, not a
 // constant. Base elements only (Claude 11-09), Theme tokens only.
 //
-// `dismissed` fires when the toast auto-dismisses, so the VM can clean up. The tick path is
+// P6-X54 (a5 Fable F3 / Gemini F4): a click on the chip closes the toast at once, sticky
+// ones included (a sticky toast never runs out, and only Escape closed it). The chip's
+// TouchArea lives inside the chip, so the click goes nowhere else while a toast shows, and
+// nothing is caught while it is hidden.
+//
+// `dismissed` fires when the toast auto-dismisses or is clicked away, so the VM can clean
+// up (and show the next one). The tick path is
 // covered in tests/ui_components.rs with `mock_elapsed_time` (the testing backend's
 // synchronous time step fires Timers under `init_no_event_loop` too — arming is off-by-one:
 // the first call after the timer starts only arms it).
@@ -37,7 +43,7 @@ export component KitToast inherits Rectangle {
     out property<string> toast-text: root.current-message;
     out property<bool> shown-mirror: root.shown;
 
-    // Fired when the toast dismisses itself (ticks run out).
+    // Fired when the toast dismisses itself (ticks run out) or the user clicks it.
     callback dismissed;
 
     public function show-toast(message: string) {
@@ -62,6 +68,17 @@ export component KitToast inherits Rectangle {
         border-radius: Theme.r-md;
         accessible-role: AccessibleRole.content-info;
         accessible-label: root.current-message;
+
+        // P6-X54: click to close (the same path as the timer running out).
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: none;
+            clicked => {
+                root.shown = false;
+                root.dismissed();
+            }
+        }
 
         // The natural single-line width of the message (laid out, never
         // painted) — drives the chip width up to the cap.
