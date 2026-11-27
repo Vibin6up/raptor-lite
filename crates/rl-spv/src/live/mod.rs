@@ -2838,7 +2838,8 @@ impl LiveNet {
     /// - base `a−60`, records a (partial) window prefix — the fresh and
     ///   crash-resumed case: append the rest (idempotent);
     /// - base `a−60` whose record 0 is the anchor (a crash between the
-    ///   rebuild's meta commit and rename), or base `a` with record 0 the
+    ///   rebuild's meta commit and rename on a build before P6-X45d, which
+    ///   commits after the rename), or base `a` with record 0 the
     ///   anchor / empty (the pre-016f layout): rebuild the dat as
     ///   `window ++ current` via [`headers_dat::finish_extension`]
     ///   (staging swap; the caller re-takes the store);
@@ -2930,8 +2931,9 @@ impl LiveNet {
             }
             if first.is_some_and(|h| h.hash() == cp.hash) {
                 // Record 0 is the ANCHOR (a crash between the rebuild's
-                // meta commit and rename left the old layout under the
-                // lower base): rebuild as window ++ current.
+                // meta commit and rename, on a build before P6-X45d, left
+                // the old layout under the lower base): rebuild as
+                // window ++ current.
                 let current = store.dat.raw_records().to_vec();
                 headers_dat::finish_extension(&store.dir, store.db(), &current, 0, target, &window)
                     .map_err(|e| LiveError::Store(e.to_string()))?;

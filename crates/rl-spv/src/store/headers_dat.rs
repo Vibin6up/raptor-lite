@@ -602,6 +602,13 @@ pub(crate) fn set_meta(
     Ok(())
 }
 
+/// Delete a `meta` key (nothing to do when absent).
+pub(crate) fn del_meta(conn: &rusqlite::Connection, key: &str) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM meta WHERE key = ?1", rusqlite::params![key])
+        .map_err(StoreError::Sql)?;
+    Ok(())
+}
+
 /// Read a `meta` value (`None` when absent).
 pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String> {
     conn.query_row(
@@ -847,8 +854,8 @@ pub fn read_extension_progress(
 /// Finalize a completed downward extension: append the store's current
 /// records to the temp file (idempotently — a partial previous attempt's
 /// tail is not re-appended), fsync the temp file and its directory,
-/// commit the new base height to the meta, then atomically rename the
-/// temp file over `headers.dat`.
+/// then atomically rename the temp file over `headers.dat` and commit
+/// the new base height to the meta (`swap_in`).
 ///
 /// **P5-FX-016f (window).** A non-empty `window` (the 60-header DGW
 /// window below the new base — PLAN §3.3) changes the layout: the
@@ -861,24 +868,27 @@ pub fn read_extension_progress(
 /// existing dat (fresh-dir seeding of a base without embedded
 /// pre-headers).
 ///
-/// **Crash contract.** The meta commit happens BEFORE the rename, so
-/// every crash window leaves a convergent store:
-/// - before the meta commit: the dat is untouched (base `b`), the temp
-///   file (when any) resumes the next attempt;
-/// - between the meta commit and the rename: the dat still holds its
-///   old layout while the meta names the lower base — the next pass
-///   re-runs the same finalization (the window re-fetch / the complete
-///   temp) and converges; a store whose old record 0 is the anchor at
-///   the old base is rebuilt, so the mismatched base is repaired
-///   rather than trusted;
+/// **Crash contract** (P6-X45d, X45c-d1 review C4). The meta and the
+/// dat never disagree after any failure or crash point:
+/// - before the rename: the dat is untouched (base `b`), the temp
+///   file (when any) resumes the next attempt; a rename that fails
+///   returns its error with the meta still at `b`;
+/// - between the rename and the base commit: the pending marker
+///   ([`EXTEND_PENDING_KEY`]) names the new base and the rename's
+///   source file; the next open (`recover_pending_extension`, run by
+///   [`super::Store::open`]) keeps
+///   `b` while the source is still there and commits the new base once
+///   it is gone. Before X45d the base was committed first, so a failed
+///   rename or a crash there left the new base over the old dat;
 /// - window layout, after the rename (P6-X45c fix round, X45c review
 ///   C8): the temp file is removed only once the staging file has been
 ///   renamed over `headers.dat`, so a swap that fails keeps the fetched
 ///   prefix for the next attempt (before, it was removed first and a
-///   failed swap lost it). A crash between the rename and the removal
-///   leaves a complete temp file beside the finished dat: its records
-///   are verified ones, and a later extension either resumes it (same
-///   anchor) or deletes it ([`read_extension_progress`]).
+///   failed swap lost it). That removal and the last directory sync are
+///   best-effort (X45c-d1 review C1): the swap has landed by then. A
+///   temp file left there holds verified records, and a later
+///   extension either resumes it (same anchor) or deletes it
+///   ([`read_extension_progress`]).
 ///
 /// Directory syncs go through `sync_dir` (nothing to do on Windows,
 /// where a directory cannot be opened as a file).
@@ -930,12 +940,10 @@ pub fn finish_extension(
             fsync_file(&f)?;
         }
         // Make the temp file's entry durable before renaming it into
-        // place, and the rename itself afterwards.
+        // place; `swap_in` makes the rename durable before the base
+        // commit.
         sync_dir(dir)?;
-        set_meta(conn, "base_height", &new_base.to_string())?;
-        fs::rename(&path, dir.join("headers.dat")).map_err(StoreError::Io)?;
-        sync_dir(dir)?;
-        return Ok(());
+        return swap_in(dir, conn, EXTEND_TMP_FILE, new_base);
     }
     // Window layout: stage `window ++ prefix ++ current` and swap it in.
     let prefix: Vec<u8> = if prefix_records == 0 {
@@ -968,18 +976,108 @@ pub fn finish_extension(
         f.write_all(current).map_err(StoreError::Io)?;
         fsync_file(&f)?;
     }
-    // Commit the base and swap. The temp file's bytes are in the
+    // Swap and commit the base. The temp file's bytes are in the
     // staging file, but it stays until the swap has happened: a rename
     // that fails must not cost the fetched prefix (P6-X45c fix round,
     // X45c review C8).
     sync_dir(dir)?;
-    set_meta(conn, "base_height", &new_base.to_string())?;
-    fs::rename(&staging, dir.join("headers.dat")).map_err(StoreError::Io)?;
-    if path.exists() {
-        fs::remove_file(&path).map_err(StoreError::Io)?;
+    swap_in(dir, conn, EXTEND_FINAL_FILE, new_base)?;
+    // P6-X45d (X45c-d1 review C1): the swap has landed and the base is
+    // committed, so removing the temp file and syncing the directory
+    // are tidying only. A failure there no longer reports the finished
+    // swap as failed (the caller then kept its old store for a wasted
+    // pass); a temp file left behind is resumed or deleted by the next
+    // extension ([`read_extension_progress`]).
+    let _ = fs::remove_file(&path);
+    let _ = sync_dir(dir);
+    Ok(())
+}
+
+/// P6-X45d (X45c-d1 review C4): the meta key a finish sets while its
+/// rename is in flight: `"<new base> <source file name>"`. The committed
+/// `base_height` keeps the old base until the rename has landed.
+pub const EXTEND_PENDING_KEY: &str = "extend_pending";
+
+/// P6-X45d (X45c-d1 review C4): rename `src` (a file in `dir`) over
+/// `headers.dat`, then commit `new_base`, so that no failure or crash
+/// point leaves the meta naming one layout and the dat holding another.
+///
+/// Before, the base was committed first: a rename that failed, or a
+/// crash between the two, left the new base over the old dat (every
+/// height shifted), and nothing retried the extension because the base
+/// no longer sat above the cover. Now:
+/// 1. the pending marker ([`EXTEND_PENDING_KEY`]) is written;
+///    `base_height` still names the old base, which matches the dat;
+/// 2. the rename; one that fails removes the marker again and returns
+///    the error (meta and dat both still old);
+/// 3. the directory sync (the rename durable), then the base commit and
+///    the marker's removal.
+///
+/// A crash between 1 and 3 is resolved by [`recover_pending_extension`]
+/// on the next open: the source file still present means the rename
+/// never landed (or a power loss undid it), so the old base stays; the
+/// source gone means it landed, so the new base is committed then.
+fn swap_in(
+    dir: &Path,
+    conn: &rusqlite::Connection,
+    src: &str,
+    new_base: u64,
+) -> Result<(), StoreError> {
+    set_meta(conn, EXTEND_PENDING_KEY, &format!("{new_base} {src}"))?;
+    if let Err(e) = fs::rename(dir.join(src), dir.join("headers.dat")) {
+        // Nothing moved. The marker must not outlive this call: a later
+        // removal of the source would read as a landed rename.
+        del_meta(conn, EXTEND_PENDING_KEY)?;
+        return Err(StoreError::Io(e));
     }
     sync_dir(dir)?;
-    Ok(())
+    commit_pending_base(conn, new_base)
+}
+
+/// Commit a landed swap's base, then drop the pending marker. A crash
+/// between the two leaves the marker with its source gone, which the
+/// next open resolves to the same base (idempotent).
+fn commit_pending_base(conn: &rusqlite::Connection, new_base: u64) -> Result<(), StoreError> {
+    set_meta(conn, "base_height", &new_base.to_string())?;
+    del_meta(conn, EXTEND_PENDING_KEY)
+}
+
+/// P6-X45d (X45c-d1 review C4): resolve a finish that a crash stopped
+/// between its pending marker and its base commit ([`swap_in`]). Run by
+/// [`super::Store::open`] before the dat is read; returns the base to
+/// open it at.
+///
+/// - No marker: `base` as it is.
+/// - The marker's source file still in `dir`: the rename never landed,
+///   the dat holds the old layout; the marker is dropped and `base`
+///   stays.
+/// - The source gone: the rename landed, the dat holds the new layout;
+///   the marker's base is committed and returned.
+///
+/// A marker that does not parse, or names another file, is a typed
+/// error (disk data never picks the file to look at).
+pub(crate) fn recover_pending_extension(
+    dir: &Path,
+    conn: &rusqlite::Connection,
+    base: u64,
+) -> Result<u64, StoreError> {
+    let Some(marker) = get_meta(conn, EXTEND_PENDING_KEY) else {
+        return Ok(base);
+    };
+    let bad = || StoreError::MissingMeta {
+        key: EXTEND_PENDING_KEY,
+    };
+    let (new_base, src) = marker.split_once(' ').ok_or_else(bad)?;
+    let new_base = new_base.parse::<u64>().map_err(|_| bad())?;
+    if src != EXTEND_FINAL_FILE && src != EXTEND_TMP_FILE {
+        return Err(bad());
+    }
+    if dir.join(src).try_exists().map_err(StoreError::Io)? {
+        del_meta(conn, EXTEND_PENDING_KEY)?;
+        return Ok(base);
+    }
+    commit_pending_base(conn, new_base)?;
+    Ok(new_base)
 }
 
 /// Fsync a directory, so entries created in, renamed into or removed
