@@ -52,13 +52,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{
-    Core, CoreConfig, CoreError, CreateWallet, Event, HistoryQuery, RestoreSource, RestoreWallet,
-    SecretString, SendAmount, SendRequest, SyncPhase, TxStatus,
+    Core, CoreConfig, CoreError, CoreWarning, CreateWallet, Event, HistoryQuery, RestoreSource,
+    RestoreWallet, SecretString, SendAmount, SendRequest, SyncPhase, TxStatus,
 };
 use rl_core::broadcast::Broadcaster;
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanPhase, SpvError, SpvEvent,
-    SpvSide, spv_own_tracked, spv_pump,
+    ATTACH_FAILED_WARNING, ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanPhase,
+    SpvError, SpvEvent, SpvSide, spv_own_tracked, spv_pump,
 };
 use rl_core::{Address, Chain, set_spv_side, spv_startup};
 use rl_electrum::scripthash_of_script;
@@ -2300,6 +2300,98 @@ fn a_failed_hand_over_is_made_again_on_the_next_round() {
         "the old reward is spendable after the retried hand-over: {b:?}"
     );
     assert_tip_handed_over(&dir, "retry-1");
+
+    core.stop();
+}
+
+/// How many attach-failure warnings ([`ATTACH_FAILED_WARNING`]) were sent
+/// since the last call (P6-X65).
+fn attach_warnings(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> usize {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut seen = 0;
+    loop {
+        match rx.try_recv() {
+            Ok(Event::Warning(CoreWarning::Message(m))) if m == ATTACH_FAILED_WARNING => seen += 1,
+            Ok(_) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return seen,
+            Err(TryRecvError::Lagged(n)) => panic!("the event stream dropped {n} events"),
+        }
+    }
+}
+
+/// Scenario 19 (P6-X65, X45-d1 review C2): **an attach that keeps failing
+/// is said once, and the wallet never reads synced meanwhile.** The wallet
+/// restored while the app runs cannot be written (another connection holds
+/// its write lock) for two rounds, so each round's hand-over fails. Before
+/// the card each failure was only a log line, and the snapshot kept the
+/// wallet-less startup's `SteadyState`: the restored wallet read synced
+/// with nothing scanned. Now the first failure sends one warning (not one
+/// per round) and the snapshot reads `Scanning` with the reason in
+/// `last_error`. Once the lock is gone the attach lands, the reward is
+/// booked, the scan's report reaches the tip with no reason left, and no
+/// warning follows.
+#[test]
+fn a_failing_attach_warns_once_and_never_reads_synced() {
+    let payee = mnemonic_first_address("attach-warn-probe");
+    let tx = reward_tx(&payee, 19);
+    let txid = tx.txid();
+    let (dir, core, _side) =
+        running_app_without_a_wallet("attach-warn", Some((tx, COIN_HEIGHT)), true);
+    let mut events = core.subscribe();
+    let rt = restore_while_running(&core, "warn-1", BIRTHDAY);
+
+    let db = dir.join("main").join("wallets").join("warn-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    for round in 1..=2 {
+        let err = spv_pump().expect_err("the round fails while the wallet db is write-locked");
+        let snap = core.snapshot();
+        assert_ne!(
+            snap.sync.phase,
+            SyncPhase::SteadyState,
+            "round {round}: nothing is scanned, so nothing reads synced ({err}): {snap:?}"
+        );
+        assert_eq!(
+            snap.sync.last_error.as_deref(),
+            Some(ATTACH_FAILED_WARNING),
+            "round {round}: the snapshot says why: {snap:?}"
+        );
+    }
+    assert_eq!(
+        attach_warnings(&mut events),
+        1,
+        "two failed rounds send one warning"
+    );
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+
+    for round in 3..=6 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == txid),
+        "the reward is booked once the db can be written"
+    );
+    // The appear scan's own report: its last batch at the tip, with no
+    // reason (it says `Scanning` at the target until the next block's
+    // `Tip`, as any wallet that appears mid-run does).
+    let snap = core.snapshot();
+    assert_eq!(
+        (snap.sync.height, snap.sync.target_height),
+        (TIP as u32, TIP as u32),
+        "the scan reached the tip: {snap:?}"
+    );
+    assert_eq!(snap.sync.last_error, None, "the failure is over: {snap:?}");
+    assert_eq!(
+        attach_warnings(&mut events),
+        0,
+        "no warning once the attach has landed"
+    );
 
     core.stop();
 }

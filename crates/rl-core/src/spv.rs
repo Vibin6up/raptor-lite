@@ -400,6 +400,16 @@ use crate::amount::group_digits;
 /// Activity row has no hint slot and `TxSummary` is frozen.
 pub const ONE_PEER_HINT: &str = "Unverified payment: seen by one peer; waiting for a block.";
 
+/// P6-X65 (X45-d1 review C2): what the user reads when a wallet that
+/// appeared while the app runs (a restore, an import, a backup) cannot be
+/// opened for its history: a write-locked or failing wallet db makes every
+/// attach round fail. Sent once per failing spell (the next successful
+/// attach clears the latch); it rides the existing `Warning(Message)` event
+/// (no contract change), and the same text is the snapshot's
+/// `SyncProgress.last_error` while the spell lasts.
+pub const ATTACH_FAILED_WARNING: &str = "Could not open this wallet's history — retrying. \
+                                         Balance and activity may be incomplete until it opens.";
+
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
 /// [`SpvRuntime::on_event`].
@@ -1028,6 +1038,13 @@ pub struct SpvRuntime {
     /// (P5-FX-017c-F1, for the steady retry's `SyncProgress` report;
     /// cleared on recovery).
     finality_fail: Option<(&'static str, String)>,
+    /// P6-X65 (X45-d1 review C2): the appeared wallet's attach failed
+    /// ([`Self::attach_appeared_wallet`]: its ledger could not be opened or
+    /// handed the tip — a write-locked or failing wallet db) and no attach
+    /// has succeeded since. The first failure of a spell sends the one
+    /// [`ATTACH_FAILED_WARNING`]; while set, no `Sync` reads synced (see
+    /// [`Self::emit_sync`]). Cleared by the next attach that succeeds.
+    attach_failing: bool,
     /// The driver's shared pacing — pacer + clock (P5-FX-017c-F1): the
     /// steady finality retry runs on the same pacer as the startup loop
     /// (the `"finality"` phase key), reports the outage in
@@ -1321,6 +1338,7 @@ impl SpvRuntime {
             finality_down: false,
             finality_warned: false,
             finality_fail: None,
+            attach_failing: false,
             pacing: None,
             watch: WatchSet::default(),
             own: OwnTxs::default(),
@@ -3550,7 +3568,10 @@ impl SpvRuntime {
     /// persistence is already live; without a live Core (standalone
     /// test runtimes) the `NotStarted` result is swallowed and the
     /// phase proceeds exactly as before.
-    fn attach_appeared_wallet(&mut self) -> Result<(), CoreError> {
+    ///
+    /// P6-X65: both sites call it through [`Self::attach_appeared_wallet`],
+    /// which says a failing attach once.
+    fn try_attach_appeared_wallet(&mut self) -> Result<(), CoreError> {
         if self.ledger.is_some() && self.wallet_db.is_some() {
             return Ok(());
         }
@@ -3632,6 +3653,52 @@ impl SpvRuntime {
             self.announce_attached(&unsettled);
         }
         Ok(())
+    }
+
+    /// P6-X65 (X45-d1 review C2): [`Self::try_attach_appeared_wallet`],
+    /// with a failure said. Before, an attach that failed every round (a
+    /// write-locked or failing wallet db) was one log line per round, and
+    /// the snapshot kept the wallet-less startup's `SteadyState`: a wallet
+    /// restored while the app runs read synced with nothing scanned. The
+    /// error is still returned (the round fails and the next one retries,
+    /// as before). `NotStarted` (no live Core: the standalone runtimes the
+    /// startup site swallows it for) is not a failure. Any `Ok` ends a
+    /// failing spell: the wallet is attached, or there is none to attach.
+    fn attach_appeared_wallet(&mut self) -> Result<(), CoreError> {
+        match self.try_attach_appeared_wallet() {
+            Ok(()) => {
+                self.attach_landed();
+                Ok(())
+            }
+            Err(CoreError::NotStarted) => Err(CoreError::NotStarted),
+            Err(e) => {
+                self.attach_failed();
+                Err(e)
+            }
+        }
+    }
+
+    /// P6-X65: an attach failed. The first failure of a spell sends the one
+    /// [`ATTACH_FAILED_WARNING`] and tells the snapshot that nothing of the
+    /// wallet is scanned (`Scanning` from 0 to the tip, the reason in
+    /// `last_error`); later failures add nothing until an attach succeeds.
+    fn attach_failed(&mut self) {
+        if self.attach_failing {
+            return;
+        }
+        self.attach_failing = true;
+        self.emit(Event::Warning(CoreWarning::Message(
+            ATTACH_FAILED_WARNING.to_owned(),
+        )));
+        self.emit_sync(SyncPhase::Scanning, 0, self.tip.height, None);
+    }
+
+    /// P6-X65: an attach succeeded (or there is no wallet left to attach):
+    /// the spell is over. The next `Sync` (after a landed attach, the
+    /// wallet's scan or its hold speaks in the same round) reads as sent,
+    /// with no reason, and a later failure warns again.
+    fn attach_landed(&mut self) {
+        self.attach_failing = false;
     }
 
     /// P6-X45b (review C5): the wallet's ledger was just attached. Emit
@@ -4994,6 +5061,10 @@ impl SpvRuntime {
             self.watch().is_empty() && !wallet.watch().map_err(Self::map_side)?.is_empty();
         if appeared {
             self.attach_appeared_wallet()?;
+        } else if self.attach_failing && self.watch().is_empty() {
+            // P6-X65: the wallet that could not be attached has no watch
+            // any more (it is gone): nothing is failing.
+            self.attach_landed();
         }
         let appear_start = appeared.then(|| self.scan_start());
         // P6-X34: the coverage gate of the startup scan (Fable 016, D3),
@@ -7236,13 +7307,24 @@ impl SpvRuntime {
     }
 
     fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64, eta_secs: Option<u64>) {
+        // P6-X65: while the appeared wallet cannot be attached
+        // (`attach_failing`), nothing of it is scanned, so no report reads
+        // synced: a `SteadyState` (a `Tip` in a failing round, say) is said
+        // as `Scanning` from 0, and every report carries the reason.
+        let (phase, height) = if self.attach_failing && phase == SyncPhase::SteadyState {
+            (SyncPhase::Scanning, 0)
+        } else {
+            (phase, height)
+        };
         self.emit(Event::Sync(SyncProgress {
             phase,
             height: height as u32,
             target_height: target as u32,
             peers: self.peer_count(),
             eta_secs,
-            last_error: None,
+            last_error: self
+                .attach_failing
+                .then(|| ATTACH_FAILED_WARNING.to_owned()),
             next_retry_secs: None,
             // Fable 016 (D3): rides every transition — the gate sets
             // it before a failed startup, and the cleared value leaves
@@ -7285,6 +7367,7 @@ impl std::fmt::Debug for SpvRuntime {
             .field("cl_live", &self.cl_live)
             .field("finality_down", &self.finality_down)
             .field("finality_warned", &self.finality_warned)
+            .field("attach_failing", &self.attach_failing)
             .field("watch_len", &self.watch.len())
             .field("own_len", &self.own.len())
             .field("mempool_cached", &self.mempool_txs.len())
@@ -10086,6 +10169,82 @@ pub(crate) mod tests {
         fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
             Ok(())
         }
+    }
+
+    /// P6-X65 (X45-d1 review C2): an attach that keeps failing is said once
+    /// per spell — one [`ATTACH_FAILED_WARNING`], not one per round — and
+    /// while it fails no `Sync` reads synced: a `SteadyState` report (the
+    /// `Tip` arm's) goes out as `Scanning` from 0, every report with the
+    /// reason. A landed attach ends the spell: reports go out as sent, and
+    /// a later failure warns again. (The live path, a write-locked wallet
+    /// db, is `restore_coverage::a_failing_attach_warns_once_and_never_reads_synced`.)
+    #[test]
+    fn x65_a_failing_attach_warns_once_per_spell_and_never_reads_synced() {
+        let (tx, mut rx) = broadcast::channel::<Event>(64);
+        let mut spv = SpvRuntime::new(
+            Chain::Regtest,
+            Arc::new(NullSide),
+            None,
+            tx,
+            Box::new(|| 1_000_000),
+            None,
+        );
+        spv.tip.height = 500;
+        let mut drain = || {
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                out.push(ev);
+            }
+            out
+        };
+        let warnings = |evs: &[Event]| {
+            evs.iter()
+                .filter(|ev| {
+                    matches!(ev, Event::Warning(CoreWarning::Message(m)) if m == ATTACH_FAILED_WARNING)
+                })
+                .count()
+        };
+        let syncs = |evs: &[Event]| -> Vec<(SyncPhase, u32, u32, Option<String>)> {
+            evs.iter()
+                .filter_map(|ev| match ev {
+                    Event::Sync(p) => {
+                        Some((p.phase, p.height, p.target_height, p.last_error.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let reason = Some(ATTACH_FAILED_WARNING.to_owned());
+
+        // Two failing rounds: one warning, and the snapshot is told that
+        // nothing is scanned.
+        spv.attach_failed();
+        spv.attach_failed();
+        let evs = drain();
+        assert_eq!(warnings(&evs), 1, "two failures, one warning: {evs:?}");
+        assert_eq!(
+            syncs(&evs),
+            vec![(SyncPhase::Scanning, 0, 500, reason.clone())]
+        );
+        // A tip in a failing round must not read synced.
+        spv.emit_sync(SyncPhase::SteadyState, 500, 500, None);
+        assert_eq!(
+            syncs(&drain()),
+            vec![(SyncPhase::Scanning, 0, 500, reason.clone())]
+        );
+
+        // The attach lands: reports go out as sent, with no reason.
+        spv.attach_landed();
+        spv.emit_sync(SyncPhase::SteadyState, 500, 500, None);
+        let evs = drain();
+        assert_eq!(warnings(&evs), 0);
+        assert_eq!(syncs(&evs), vec![(SyncPhase::SteadyState, 500, 500, None)]);
+
+        // A later failure is a new spell: it warns again.
+        spv.attach_failed();
+        let evs = drain();
+        assert_eq!(warnings(&evs), 1, "a new spell warns again: {evs:?}");
+        assert_eq!(syncs(&evs), vec![(SyncPhase::Scanning, 0, 500, reason)]);
     }
 
     /// P4-A7 decision 3 (B4-R2 N1): a bloom false positive's `Seen` drops the
