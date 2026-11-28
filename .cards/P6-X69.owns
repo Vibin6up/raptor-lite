@@ -1,0 +1,12 @@
+# P6-X69 (one scan then only new blocks: cap rule, one main pass, re-check cursor, settle in every scan path, stop in rounds)
+.cards/P6-X69.owns
+crates/rl-core/src/driver.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/growth_pause.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/it/spv_startup.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-core/tests/it/x69_settle.rs
