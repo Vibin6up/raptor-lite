@@ -219,6 +219,28 @@ pub fn gateway_unknown(e: &CoreError) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// the smartnode collateral lock (P6-X88): Send's refusal, the Tools list
+
+/// Send's line for a send only the locked smartnode collateral could pay:
+/// Core's own sentence for `CoreError::CollateralLocked`, word for word (a
+/// UI test pins the two together).
+pub const COLLATERAL_LOCKED: &str = "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode.";
+
+/// Core's refusal of a lock change for a coin that is no longer a
+/// collateral (`Core::set_collateral_locked`), shown as it is.
+pub const COLLATERAL_GONE: &str = "That coin is no longer a smartnode collateral in this wallet.";
+
+/// The Tools collateral list's line for a refused lock change.
+#[must_use]
+pub fn collateral_change_failed(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "smartnode collateral: the lock change failed");
+    match e {
+        CoreError::Other(m) if m == COLLATERAL_GONE => COLLATERAL_GONE,
+        _ => "Couldn't change the collateral lock. Try again",
+    }
+}
+
+// ---------------------------------------------------------------------------
 // onboarding: create, restore, import, the services screen
 
 /// The flow a wallet-setup error came from (picks the catch-all sentence).
@@ -330,6 +352,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::WalletAlreadyHere => "WalletAlreadyHere",
         CoreError::BackupOldFormat => "BackupOldFormat",
         CoreError::BackupInDataFolder => "BackupInDataFolder",
+        CoreError::CollateralLocked { .. } => "CollateralLocked",
         CoreError::Other(_) => "Other",
     }
 }
