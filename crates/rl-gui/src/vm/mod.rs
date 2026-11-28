@@ -1713,8 +1713,8 @@ impl AppVm {
         }
         // The restore screen's progress line (PLAN §7.2 decision 2): a
         // `Sync` event drives "Restoring… <line>" from the real numbers
-        // (P5-FX-020c) while a restore runs. The import screen rides the
-        // same line ("Importing…"); each VM ignores the sync outside its
+        // (P5-FX-020c) while a restore runs. The import screen shows the
+        // same line-set (P6-X60); each VM ignores the sync outside its
         // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
         // created wallet settles, its screen routes on (restore → services,
         // import → services); the Home paused-scan banner clears when the
@@ -1736,6 +1736,18 @@ impl AppVm {
             }
             if self.onboarding_import.sync_progress(sync) {
                 self.finish_import();
+            }
+            // P6-X60: the shown screen's lines are written here. The tick
+            // runs `sync_all` only when a Core result lands, and none does
+            // during a first scan — so the line stayed at "Importing…
+            // starting" while the scan ran. A hidden screen stays marked
+            // (P6-V41b) and a settle that routed on is written by the
+            // pass that shows the next screen.
+            if self.sections.onboarding_restore.dirty && self.route() == Screen::OnboardingRestore {
+                self.sync_onboarding_restore();
+            }
+            if self.sections.onboarding_import.dirty && self.route() == Screen::OnboardingImport {
+                self.sync_onboarding_import();
             }
             if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
                 self.home.set_paused_scan(false);
@@ -6621,6 +6633,95 @@ impl AppVm {
         assets::sync_to_global(&self.app, &mut self.assets);
     }
 
+    /// Write the `OnboardingRestore` global (P5-A2-2; split out of
+    /// `sync_all` by P6-X60 so `handle_flush` can write the shown
+    /// screen's lines when a `Sync` lands — the tick calls `sync_all`
+    /// only when a Core result arrives, so the line froze at its first
+    /// value).
+    fn sync_onboarding_restore(&mut self) {
+        self.sections.onboarding_restore.dirty = false;
+        self.sections.onboarding_restore.writes += 1;
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let or_ = &self.onboarding_restore;
+        o.set_step(match or_.step() {
+            onboarding_restore::Step::Form => 0,
+            onboarding_restore::Step::Restoring => 1,
+            onboarding_restore::Step::Done => 2,
+        });
+        o.set_name_error(or_.name_error().into());
+        o.set_password_error(or_.password_error().into());
+        o.set_checks(or_.checklist().to_ui());
+        o.set_confirm_error(or_.confirm_error().into());
+        o.set_word_error(or_.word_error().into());
+        o.set_word_counter(or_.word_counter().into());
+        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+        o.set_birthday_sel(or_.birthday_sel());
+        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+        // "I don't know" is selected — a full-history scan is costly, so
+        // the choice must be informed.
+        o.set_birthday_hint(or_.birthday_hint().into());
+        // P6-V41b (finding 069 item 7): the month list is constant for
+        // the month — built once per month, not on every pass (each new
+        // model made Slint re-create the list's rows).
+        if self.restore_months_for != Some(or_.now()) {
+            self.restore_months_for = Some(or_.now());
+            self.restore_months_builds += 1;
+            let months: Vec<SharedString> = or_
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+        }
+        o.set_mode_sel(match or_.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_restore_in_flight(or_.restore_in_flight());
+        o.set_error(or_.error().into());
+        o.set_progress(or_.progress().into());
+        // P6-UI2g: the restoring step's lines (the title is also
+        // `progress` above; the rest fill the centred block).
+        o.set_progress_title(or_.progress_title().into());
+        o.set_bar_fraction(or_.bar_fraction() as f32);
+        o.set_bar_visible(or_.bar_visible());
+        o.set_blocks_line(or_.blocks_line().into());
+        o.set_eta_line(or_.eta_line().into());
+        o.set_peers_line(or_.peers_line().into());
+        o.set_created(or_.created());
+    }
+
+    /// Write the `OnboardingImport` global (P5-A2-3; split out of
+    /// `sync_all` by P6-X60, as [`Self::sync_onboarding_restore`]): the
+    /// importing step shows the restore screen's line-set.
+    fn sync_onboarding_import(&mut self) {
+        self.sections.onboarding_import.dirty = false;
+        self.sections.onboarding_import.writes += 1;
+        let o = self.app.global::<OnboardingImportGlobal>();
+        let oi = &self.onboarding_import;
+        o.set_step(oi.step().discriminant());
+        o.set_name_error(oi.name_error().into());
+        o.set_password_error(oi.password_error().into());
+        o.set_checks(oi.checklist().to_ui());
+        o.set_confirm_error(oi.confirm_error().into());
+        o.set_source_sel(oi.source_sel().discriminant());
+        o.set_source_error(oi.source_error().into());
+        o.set_import_in_flight(oi.import_in_flight());
+        o.set_error(oi.error().into());
+        o.set_progress(oi.progress().into());
+        // P6-X60: the restore screen's line-set (P6-UI2g) on the importing
+        // step — the phase title, the bar, the blocks / ETA / peers lines.
+        o.set_progress_title(oi.progress().into());
+        o.set_bar_fraction(oi.bar_fraction() as f32);
+        o.set_bar_visible(oi.bar_visible());
+        o.set_blocks_line(oi.blocks_line().into());
+        o.set_eta_line(oi.eta_line().into());
+        o.set_peers_line(oi.peers_line().into());
+        o.set_created(oi.created());
+        // P5-FX-021: the xpub placeholder (chain-derived).
+        o.set_xpub_hint(oi.xpub_hint().into());
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -6745,79 +6846,14 @@ impl AppVm {
         // value); they clear only through explicit paths (submit, the
         // restore result).
         if self.sections.onboarding_restore.dirty || cur == Screen::OnboardingRestore {
-            self.sections.onboarding_restore.dirty = false;
-            self.sections.onboarding_restore.writes += 1;
-            let o = self.app.global::<OnboardingRestoreGlobal>();
-            let or_ = &self.onboarding_restore;
-            o.set_step(match or_.step() {
-                onboarding_restore::Step::Form => 0,
-                onboarding_restore::Step::Restoring => 1,
-                onboarding_restore::Step::Done => 2,
-            });
-            o.set_name_error(or_.name_error().into());
-            o.set_password_error(or_.password_error().into());
-            o.set_checks(or_.checklist().to_ui());
-            o.set_confirm_error(or_.confirm_error().into());
-            o.set_word_error(or_.word_error().into());
-            o.set_word_counter(or_.word_counter().into());
-            o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
-            o.set_birthday_sel(or_.birthday_sel());
-            // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
-            // "I don't know" is selected — a full-history scan is costly, so
-            // the choice must be informed.
-            o.set_birthday_hint(or_.birthday_hint().into());
-            // P6-V41b (finding 069 item 7): the month list is constant for
-            // the month — built once per month, not on every pass (each new
-            // model made Slint re-create the list's rows).
-            if self.restore_months_for != Some(or_.now()) {
-                self.restore_months_for = Some(or_.now());
-                self.restore_months_builds += 1;
-                let months: Vec<SharedString> = or_
-                    .month_labels()
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect();
-                o.set_months(slint::ModelRc::from(months.as_slice()));
-            }
-            o.set_mode_sel(match or_.mode() {
-                onboarding_restore::Mode::Private => 0,
-                onboarding_restore::Mode::Fast => 1,
-            });
-            o.set_restore_in_flight(or_.restore_in_flight());
-            o.set_error(or_.error().into());
-            o.set_progress(or_.progress().into());
-            // P6-UI2g: the restoring step's lines (the title is also
-            // `progress` above; the rest fill the centred block).
-            o.set_progress_title(or_.progress_title().into());
-            o.set_bar_fraction(or_.bar_fraction() as f32);
-            o.set_bar_visible(or_.bar_visible());
-            o.set_blocks_line(or_.blocks_line().into());
-            o.set_eta_line(or_.eta_line().into());
-            o.set_peers_line(or_.peers_line().into());
-            o.set_created(or_.created());
+            self.sync_onboarding_restore();
         }
         // Onboarding import (P5-A2-3): step + row state. Like restore, the
         // name / password / confirm / source fields are user input — never
         // written back (they would stomp typed values); the pump clears
         // them on a successful outcome instead.
         if self.sections.onboarding_import.dirty || cur == Screen::OnboardingImport {
-            self.sections.onboarding_import.dirty = false;
-            self.sections.onboarding_import.writes += 1;
-            let o = self.app.global::<OnboardingImportGlobal>();
-            let oi = &self.onboarding_import;
-            o.set_step(oi.step().discriminant());
-            o.set_name_error(oi.name_error().into());
-            o.set_password_error(oi.password_error().into());
-            o.set_checks(oi.checklist().to_ui());
-            o.set_confirm_error(oi.confirm_error().into());
-            o.set_source_sel(oi.source_sel().discriminant());
-            o.set_source_error(oi.source_error().into());
-            o.set_import_in_flight(oi.import_in_flight());
-            o.set_error(oi.error().into());
-            o.set_progress(oi.progress().into());
-            o.set_created(oi.created());
-            // P5-FX-021: the xpub placeholder (chain-derived).
-            o.set_xpub_hint(oi.xpub_hint().into());
+            self.sync_onboarding_import();
         }
         // Onboarding services (P5-A2-3): load state + toggle rows.
         if self.sections.onboarding_services.dirty || cur == Screen::OnboardingServices {
