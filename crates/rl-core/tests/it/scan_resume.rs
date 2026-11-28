@@ -87,7 +87,7 @@ use tokio::sync::broadcast;
 /// A 2021-style mocktime, far below this host's wall clock.
 const T0: u32 = 1_614_369_600;
 
-fn temp_dir(tag: &str) -> PathBuf {
+pub(super) fn temp_dir(tag: &str) -> PathBuf {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -122,7 +122,7 @@ fn p2pkh(h: &Hash160) -> Vec<u8> {
 
 /// A plain payment to the P2PKH `payee` — `tag` keeps the prev-out txids
 /// distinct between the tests' txs.
-fn pay_tx(payee: &Hash160, tag: u8) -> RawTx {
+pub(super) fn pay_tx(payee: &Hash160, tag: u8) -> RawTx {
     RawTx {
         version: 2,
         tx_type: 0,
@@ -145,7 +145,7 @@ fn pay_tx(payee: &Hash160, tag: u8) -> RawTx {
 
 /// A third-party payment (pays a hash160 the wallet does NOT watch) —
 /// the bloom false positive the filter is designed for.
-fn third_party_tx() -> RawTx {
+pub(super) fn third_party_tx() -> RawTx {
     pay_tx(&Hash160::from_stored([0x99; 20]), 0xEE)
 }
 
@@ -154,7 +154,7 @@ fn third_party_tx() -> RawTx {
 /// is the TRUE root, so `verify_full_block` passes for honest blocks.
 /// Returns the dir, the per-height header hashes (index `h − 1`) and the
 /// full blocks in the same order.
-fn make_chain(
+pub(super) fn make_chain(
     tag: &str,
     len: u64,
     extra: &HashMap<u64, RawTx>,
@@ -195,9 +195,9 @@ fn make_chain(
 /// A one-address wallet with a counted `mark_paid` — the scan phase and
 /// the resolve pass both hand it the payees they book.
 #[derive(Clone)]
-struct SpyWallet {
-    payee: Hash160,
-    paid: Arc<Mutex<Vec<Hash160>>>,
+pub(super) struct SpyWallet {
+    pub(super) payee: Hash160,
+    pub(super) paid: Arc<Mutex<Vec<Hash160>>>,
 }
 
 impl WalletWatch for SpyWallet {
@@ -309,19 +309,19 @@ impl SpvSide for Side {
 /// The decision-5 fake fetcher: serves prebuilt blocks by their stored
 /// header hash and counts calls (a missing entry is a silent peer — the
 /// "block unavailable from every peer" case).
-struct FakeFetcher {
+pub(super) struct FakeFetcher {
     blocks: HashMap<Hash256, Block>,
     calls: Mutex<HashMap<Hash256, u32>>,
 }
 
 impl FakeFetcher {
-    fn new(blocks: &[(&Block, &Hash256)]) -> Self {
+    pub(super) fn new(blocks: &[(&Block, &Hash256)]) -> Self {
         Self {
             blocks: blocks.iter().map(|(b, h)| (**h, (**b).clone())).collect(),
             calls: Mutex::new(HashMap::new()),
         }
     }
-    fn calls(&self, hash: Hash256) -> u32 {
+    pub(super) fn calls(&self, hash: Hash256) -> u32 {
         *self.calls.lock().unwrap().get(&hash).unwrap_or(&0)
     }
 }
@@ -493,7 +493,7 @@ fn launch(
     }
 }
 
-fn scanned_height(db_path: &Path) -> u64 {
+pub(super) fn scanned_height(db_path: &Path) -> u64 {
     let db = WalletDb::open(db_path).unwrap();
     db.settings_get("scanned_height")
         .unwrap()
@@ -502,7 +502,7 @@ fn scanned_height(db_path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-const PAYEE: Hash160 = Hash160::from_stored([0x22; 20]);
+pub(super) const PAYEE: Hash160 = Hash160::from_stored([0x22; 20]);
 
 // ── the tests ─────────────────────────────────────────────────────────────
 
@@ -595,12 +595,14 @@ fn second_launch_scans_only_the_new_blocks() {
 
 /// A genuine withheld payment — the block serves a tx that pays the
 /// watched address — is BOOKED from the full block (F20: the bytes
-/// arrived, so nothing is lost) and KEEPS the cap: the resume point
-/// stays below it, and the next sync re-asks it. The cap assertion
-/// holds on main too (the P3-H7 margin stands); the booking is the new
-/// behaviour.
+/// arrived, so nothing is lost). P6-X69 (the cap rule): booked from its
+/// merkle-verified block, it caps nothing: the resume point reaches the
+/// tip. Before, it kept the cap for good ("the next sync re-asks it"),
+/// and every start and every round scanned again from its height. The
+/// coin it booked is a watch gain, so the startup's re-check runs once
+/// over the range (the second ask from 1).
 #[test]
-fn genuine_withheld_payment_is_booked_and_keeps_the_cap() {
+fn genuine_withheld_payment_is_booked_and_caps_nothing() {
     let pay = pay_tx(&PAYEE, 0x71);
     let (dir, hashes, blocks) = make_chain("genuine", 40, &HashMap::from([(20u64, pay.clone())]));
     let chain = ChainStore { dir, hashes };
@@ -617,24 +619,53 @@ fn genuine_withheld_payment_is_booked_and_keeps_the_cap() {
         None,
     );
 
-    assert_eq!(launch.fetcher.calls(chain.hashes[19]), 1);
+    // Once at the pass end, and once more in the re-check (this side
+    // withholds it there again; found booked, it is dropped).
+    assert_eq!(launch.fetcher.calls(chain.hashes[19]), 2);
     // Booked as mined at the stored height…
     let status = launch.ledger.status_of(&pay.txid()).unwrap();
     assert!(
         matches!(status, Some(TxStatus::Confirmed | TxStatus::Final)),
         "the genuine withheld payment must be booked from the full block: {status:?}"
     );
-    // …and its payee was handed to the wallet (the gap window grows).
-    assert_eq!(*launch.paid.lock().unwrap(), vec![PAYEE]);
+    // …and its payee was handed to the wallet (the gap window grows):
+    // once by the pass-end resolve, once more by the re-check's (marking
+    // a paid address again changes nothing).
+    assert_eq!(*launch.paid.lock().unwrap(), vec![PAYEE, PAYEE]);
 
-    // The cap stands: the resume point is BELOW the payment's height, so
-    // the next sync re-asks it (F20 intact).
+    // No cap: the payment is booked, the resume point is the tip.
     assert_eq!(
         scanned_height(launch.db_path.as_path()),
-        19,
-        "a genuine withheld payment keeps the cap"
+        40,
+        "a booked withheld payment caps nothing"
     );
-    assert_eq!(*launch.starts.lock().unwrap(), vec![1]);
+    assert_eq!(
+        *launch.starts.lock().unwrap(),
+        vec![1, 1],
+        "the one main pass, then the re-check the booked payment owes"
+    );
+    assert_eq!(growth_floor(launch.db_path.as_path()), None);
+
+    // The next launch asks only for blocks above the tip.
+    let second = launch_again(&chain, &launch, &served);
+    assert_eq!(*second.starts.lock().unwrap(), vec![41]);
+    assert_eq!(scanned_height(second.db_path.as_path()), 40);
+}
+
+/// A relaunch on `first`'s data dir with the same chain, tip and (still
+/// withholding) side.
+fn launch_again(chain: &ChainStore, first: &Launch, served: &[(&Block, &Hash256)]) -> Launch {
+    launch(
+        "again",
+        chain,
+        chain.hashes.len() as u64,
+        Vec::new(),
+        served,
+        &PAYEE,
+        Some(first.dir.as_path()),
+        2_000,
+        None,
+    )
 }
 
 /// A withheld tx whose block NO endpoint serves (pruned peers at old
@@ -783,12 +814,13 @@ fn an_unserved_withheld_block_keeps_the_cap_when_the_scan_is_killed() {
 }
 
 /// A GENUINE withheld payment (the block serves a tx that pays the
-/// watched address) is BOOKED from the full block mid-pass AND keeps the
-/// cap (F20: the next sync re-asks it) — a kill in between loses neither
-/// the coin (booked) nor the margin (capped). On main the booking is
-/// pass-end only, so the same kill loses the coin to the booking.
+/// watched address) is BOOKED from the full block mid-pass. P6-X69 (the
+/// cap rule): once booked it caps nothing, so a kill later in the pass
+/// keeps the progress, as for a false positive; and the booking stored
+/// the pass's growth floor, so the next start's re-check covers what the
+/// pass scanned before the coin was known.
 #[test]
-fn a_genuine_withheld_payment_is_booked_and_keeps_the_cap_when_the_scan_is_killed() {
+fn a_genuine_withheld_payment_is_booked_and_keeps_the_progress_when_the_scan_is_killed() {
     let pay = pay_tx(&PAYEE, 0x72);
     let (dir, hashes, blocks) = make_chain(
         "kill-genuine",
@@ -817,12 +849,16 @@ fn a_genuine_withheld_payment_is_booked_and_keeps_the_cap_when_the_scan_is_kille
         "the genuine withheld payment must be booked mid-pass: {status:?}"
     );
     assert_eq!(*launch.paid.lock().unwrap(), vec![PAYEE]);
-    // …and the cap STANDS through the kill: the resume point stays
-    // below the payment's height, so the next sync re-asks it.
+    // …and it caps nothing: the resume point is at the kill.
     assert_eq!(
         scanned_height(launch.db_path.as_path()),
-        999,
-        "a genuine withheld payment keeps the cap through the kill"
+        KILL_AT,
+        "a booked withheld payment keeps the progress through the kill"
+    );
+    assert_eq!(
+        growth_floor(launch.db_path.as_path()),
+        Some(0),
+        "the booking stored the pass's floor: the re-check is owed"
     );
 }
 
@@ -1267,21 +1303,23 @@ fn slack_case_out_of_window_payment_found_by_the_rescan() {
 }
 
 /// A wallet that grows on EVERY pass (a non-conforming key pool paying
-/// one address deep past the window per pass) reaches
-/// SCAN_GROWTH_MAX_PASSES. The cap no longer errors with the resume point
-/// rolled back to the start: it ends with a warning and the progress
-/// kept — the resume point sits where the last finished batch left it.
+/// one address deep past the window per pass). P6-X69: the main pass runs
+/// ONCE; the growth is the re-check's work, pass by pass with the wider
+/// window, with the resume point at the tip throughout. Before, each of
+/// these was a full first scan with the marker rolled back, and the
+/// eighth ended with a "still growing" warning and payments not found.
 #[test]
-fn growth_at_the_cap_warns_and_keeps_progress() {
+fn growth_on_every_pass_is_one_main_pass_and_the_recheck() {
     const TIP: u64 = 60;
     let side = Arc::new(BatchSide::new(TIP));
     let wallet = GrowWallet::new(50);
     let (_dir, db_path) = run_grow_startup_db("cap", "1");
     let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    let mut ids = Vec::new();
     for k in 1..=8u32 {
         let idx = 50 * k - 1; // 49, 99, … 399 — one pass deep past the window each
         note_address(&ledger, &GrowWallet::address_at(idx), idx);
-        side.queue(5 + k as u64, &GrowWallet::address_at(idx), k as u16);
+        ids.push(side.queue(5 + k as u64, &GrowWallet::address_at(idx), k as u16));
     }
 
     let (tx, mut rx) = broadcast::channel::<Event>(64);
@@ -1295,37 +1333,39 @@ fn growth_at_the_cap_warns_and_keeps_progress() {
     )
     .with_wallet_db(Some(db_path.clone()));
     let res = rt.startup(&wallet);
-    assert!(
-        res.is_ok(),
-        "the cap warns and keeps progress — it no longer errors: {res:?}"
-    );
+    assert!(res.is_ok(), "the startup completes: {res:?}");
     let mut warnings = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         if let Event::Warning(CoreWarning::Message(m)) = ev {
             warnings.push(m);
         }
     }
-    assert!(
-        warnings.iter().any(|w| w.contains("still growing")),
-        "the cap ends with a warning: {warnings:?}"
-    );
+    assert!(warnings.is_empty(), "nothing to warn about: {warnings:?}");
     let calls = side.calls.lock().unwrap().clone();
     assert_eq!(
-        calls.len(),
-        8,
-        "the pass cap is still enforced (8 passes): {calls:?}"
-    );
-    assert_eq!(
         calls.iter().map(|(len, _)| *len).collect::<Vec<_>>(),
-        vec![50, 100, 150, 200, 250, 300, 350, 400],
-        "each pass grew by one window step: {calls:?}"
+        vec![50, 100, 150, 200, 250, 300, 350, 400, 450],
+        "the main pass, then one re-check pass per window step; the last \
+         one grows nothing: {calls:?}"
+    );
+    assert!(
+        calls.iter().all(|(_, start)| *start == 1),
+        "every pass covers the range from its floor: {calls:?}"
     );
     assert_eq!(
         scanned_height(db_path.as_path()),
         TIP,
-        "progress kept: the resume point sits where the last finished \
-         batch left it (main rolled it back to the start − 1)"
+        "the resume point is the tip"
     );
+    assert_eq!(growth_floor(db_path.as_path()), None, "nothing is owed");
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    for id in &ids {
+        assert_eq!(
+            ledger.status_of(id).unwrap(),
+            Some(TxStatus::Confirmed),
+            "every payment is found"
+        );
+    }
 }
 
 /// The shared fresh wallet db for the growth tests (`scan_from` = `start`).
@@ -1479,7 +1519,7 @@ fn floor_runtime(
 }
 
 /// The stored growth floor (`scan_growth_floor`; empty is unset).
-fn growth_floor(db_path: &Path) -> Option<u64> {
+pub(super) fn growth_floor(db_path: &Path) -> Option<u64> {
     WalletDb::open(db_path)
         .unwrap()
         .settings_get("scan_growth_floor")
@@ -1499,9 +1539,10 @@ fn booked(db_path: &Path, txid: &Txid) -> bool {
 /// Finding 2, the pass end: the withheld payment to index 45 (block 60)
 /// is booked by the pass-end resolve, after the pass loop — the window
 /// grows to cover index 60, whose payment (block 30) the pass already
-/// scanned past. The startup stores floor 0 and keeps the cap (marker 59);
-/// the first pump round re-checks `1..=59` with the grown window and books
-/// the block-30 payment, then clears the floor. The marker stays.
+/// scanned past. P6-X69: the booked payment caps nothing (marker 100),
+/// the resolve stores floor 0, and the startup's own re-check covers
+/// `1..=100` with the grown window at once: it books the block-30 payment
+/// and clears the floor. The first pump round has nothing left to do.
 #[test]
 fn x19r_pass_end_resolve_growth_floors_and_the_first_round_rechecks() {
     let addr45 = GrowWallet::address_at(45);
@@ -1540,15 +1581,19 @@ fn x19r_pass_end_resolve_growth_floors_and_the_first_round_rechecks() {
         booked(&db_path, &pay45.txid()),
         "the resolve books the withheld payment"
     );
-    assert_eq!(scanned_height(&db_path), 59, "the cap stands (F20)");
     assert_eq!(
-        growth_floor(&db_path),
-        Some(0),
-        "the pass-end growth stores the pass's floor"
+        scanned_height(&db_path),
+        100,
+        "a booked withheld payment caps nothing"
     );
     assert!(
-        !booked(&db_path, &pay60.txid()),
-        "no rescan pass follows the pass end"
+        booked(&db_path, &pay60.txid()),
+        "the startup's re-check books the payment the growth covers"
+    );
+    assert_eq!(
+        growth_floor(&db_path),
+        None,
+        "the re-check ran in the startup and cleared the floor"
     );
 
     rt.pump(&wallet).expect("the first round");
@@ -1558,28 +1603,18 @@ fn x19r_pass_end_resolve_growth_floors_and_the_first_round_rechecks() {
         growth_floor(&db_path),
         booked(&db_path, &pay60.txid())
     );
-    assert!(
-        booked(&db_path, &pay60.txid()),
-        "the first round's re-check books the payment the growth covers"
-    );
-    assert_eq!(
-        growth_floor(&db_path),
-        None,
-        "a clean re-check clears the floor"
-    );
-    assert_eq!(
-        scanned_height(&db_path),
-        59,
-        "a re-check never moves the marker"
-    );
+    assert!(booked(&db_path, &pay60.txid()));
+    assert_eq!(growth_floor(&db_path), None);
+    assert_eq!(scanned_height(&db_path), 100, "the marker stays at the tip");
 }
 
 /// Finding 2, mid-pass: the withheld payment to index 45 (block 100) is
 /// booked by the MID-PASS resolve after the batch ending at 4,500 — and
 /// the scan fails before the next batch, so no batch ever saw the growth.
-/// The resolve stored floor 0 (marker 99, the cap); the next start
-/// re-checks `1..=99` with the stored window and books the block-50
-/// payment to index 60, then clears the floor.
+/// The resolve stored floor 0; P6-X69: the booked payment caps nothing,
+/// so the marker is the cut batch's end (4,500). The next start re-checks
+/// `1..=4500` with the stored window and books the block-50 payment to
+/// index 60, clears the floor, and scans on to the tip.
 #[test]
 fn x19r_mid_pass_resolve_growth_floors_before_a_scan_error() {
     const TIP: u64 = 4_600;
@@ -1625,7 +1660,11 @@ fn x19r_mid_pass_resolve_growth_floors_before_a_scan_error() {
         booked(&db_path, &pay45.txid()),
         "the mid-pass resolve booked it"
     );
-    assert_eq!(scanned_height(&db_path), 99, "the cap stands (F20)");
+    assert_eq!(
+        scanned_height(&db_path),
+        4_500,
+        "a booked withheld payment caps nothing"
+    );
     assert_eq!(
         growth_floor(&db_path),
         Some(0),
@@ -1650,5 +1689,9 @@ fn x19r_mid_pass_resolve_growth_floors_before_a_scan_error() {
         None,
         "a clean re-check clears the floor"
     );
-    assert_eq!(scanned_height(&db_path), 99, "the cap still stands");
+    assert_eq!(
+        scanned_height(&db_path),
+        TIP,
+        "and the scan went on to the tip"
+    );
 }

@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{SyncPhase, SyncProgress};
 use rl_core::spv::{
@@ -105,6 +105,28 @@ impl SpvSide for BaseSide {
                 message: "cancelled by the scan pause".into(),
             });
         }
+        let slow = SLOW_BATCH_MS.load(Ordering::SeqCst);
+        if slow > 0 {
+            // P6-X69 (T6): one block per batch, each taking `slow` ms; a
+            // stop cancels the batch, as the real scanner's control does.
+            let until = Instant::now() + Duration::from_millis(slow);
+            while Instant::now() < until {
+                if rl_spv::scan::scanner::stop_requested() {
+                    return Err(SpvError::Phase {
+                        phase: "scan",
+                        message: "cancelled by the stop".into(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.starts.lock().unwrap().push(start);
+            return Ok(ScanBatch {
+                scanned: start,
+                events: Vec::new(),
+                withheld: Vec::new(),
+                done: start >= TIP,
+            });
+        }
         self.starts.lock().unwrap().push(start);
         Ok(ScanBatch {
             scanned: TIP,
@@ -134,6 +156,10 @@ impl SpvSide for BaseSide {
         Ok(())
     }
 }
+
+/// P6-X69 (T6): when above 0, [`BaseSide::scan_batch`] scans one block per
+/// batch and takes this long for each. One per process, like the tokens.
+static SLOW_BATCH_MS: AtomicU64 = AtomicU64::new(0);
 
 /// The pause token is one per process: the tests of this binary run one
 /// at a time.
@@ -347,6 +373,86 @@ fn x45b_paused_startup_with_an_uncovered_floor_finishes_then_the_pump_holds_it()
         (last.phase, last.uncovered_below),
         (SyncPhase::SteadyState, None)
     );
+
+    rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+/// P6-X69 (X69-DESIGN §3.5, T6): the app closes while a steady round is
+/// scanning. The round's re-check (50 one-block batches of 150 ms: 7.5 s
+/// if nothing stops it) sees the stop at its next batch boundary and the
+/// round returns well inside the 5 s shutdown bound, as a round that
+/// completed, not as a scan failure. The floor and the cursor stay, and
+/// the next round goes on after the cursor. Before, a round's scan never
+/// looked at the stop flag: the pump thread was detached with "shutdown
+/// exceeded 5 s", and a re-check a stop cut was reported as "scan failed".
+#[test]
+fn x69_t6_stop_during_a_round_scan_ends_the_round_within_the_bound() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pause = Arc::new(AtomicBool::new(true));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let (mut rt, _rx, db_path, _base, starts) = floor_fixture("x69-round-stop", 0);
+    let wallet = OneWallet(Hash160::from_stored([0xA1; 20]));
+    // A paused start: the wallet is attached, the re-check is left to the
+    // rounds.
+    rt.startup(&wallet)
+        .expect("a paused startup is not an error");
+    assert!(starts.lock().unwrap().is_empty(), "nothing was re-checked");
+    pause.store(false, Ordering::SeqCst);
+
+    SLOW_BATCH_MS.store(150, Ordering::SeqCst);
+    let stop = Arc::new(AtomicBool::new(false));
+    rl_spv::scan::scanner::set_stop_flag(Some(Arc::clone(&stop)));
+    let stopper = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            stop.store(true, Ordering::SeqCst);
+        })
+    };
+    let began = Instant::now();
+    let round = rt.pump(&wallet);
+    let took = began.elapsed();
+    stopper.join().unwrap();
+    rl_spv::scan::scanner::set_stop_flag(None);
+    SLOW_BATCH_MS.store(0, Ordering::SeqCst);
+
+    assert!(round.is_ok(), "a stop is not a scan failure: {round:?}");
+    assert!(
+        took < Duration::from_secs(5),
+        "the round ends inside the shutdown bound, took {took:?}"
+    );
+    let done = starts.lock().unwrap().clone();
+    assert!(
+        !done.is_empty() && done.len() < 10,
+        "the re-check ran a few batches, then stopped: {done:?}"
+    );
+    assert_eq!(done[0], FLOOR + 1);
+    assert_eq!(
+        setting(&db_path, "scan_growth_floor"),
+        Some("50".into()),
+        "the range is still owed"
+    );
+    assert_eq!(
+        setting(&db_path, "scanned_height"),
+        Some(TIP.to_string()),
+        "the marker stays"
+    );
+    // The cursor is one batch behind the last finished one.
+    let cursor: Option<u64> = setting(&db_path, "scan_recheck_through").map(|s| s.parse().unwrap());
+    let want = (done.len() >= 2).then(|| done[done.len() - 2]);
+    assert_eq!(cursor, want, "batches finished: {done:?}");
+
+    // The next round (the app again, or the same run with the stop
+    // cleared) goes on after the cursor and finishes.
+    rt.pump(&wallet).expect("the next round completes");
+    let all = starts.lock().unwrap().clone();
+    assert_eq!(
+        all[done.len()],
+        cursor.unwrap_or(FLOOR) + 1,
+        "the re-check resumes after its cursor: {all:?}"
+    );
+    assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+    assert_eq!(setting(&db_path, "scan_recheck_through"), None);
 
     rl_spv::scan::scanner::set_scan_pause(None);
 }

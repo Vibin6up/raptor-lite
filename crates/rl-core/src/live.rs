@@ -786,12 +786,20 @@ impl SpvSide for LiveSide {
                         scan.push(PumpScanBatch {
                             events: Self::scan_batch_events(&batch),
                             resume,
+                            // P6-X69: the runtime settles the withheld
+                            // entries from their full blocks and raises
+                            // the marker past the settled ones.
+                            scanned: batch.scanned,
+                            withheld: batch.withheld.clone(),
                         });
                         if batch.done {
                             break;
                         }
                         cursor = batch.scanned + 1;
                     }
+                    // P6-X69: the app is closing (the scanner saw the
+                    // stop at its batch boundary): not a failure.
+                    Err(_) if rl_spv::scan::scanner::stop_requested() => break,
                     Err(e) => {
                         eprintln!("live pump: scan failed: {e}");
                         break;
@@ -805,7 +813,8 @@ impl SpvSide for LiveSide {
         // skips it when it reuses the startup's settle over an unchanged watch
         // (the plan above decided that); every other round runs it as before.
         let mut tail = Vec::new();
-        if plan.mempool_step {
+        // P6-X69: not on the way out.
+        if plan.mempool_step && !rl_spv::scan::scanner::stop_requested() {
             match self.mempool() {
                 Ok(mp) => tail = mp.events,
                 Err(e) => eprintln!("live pump: mempool step failed: {e}"),
