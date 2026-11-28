@@ -1084,6 +1084,75 @@ pub struct AssetOwnerChoice {
     pub imported: bool,
 }
 
+/// One asset this wallet owns ([`Core::owned_assets`], asset-create spec
+/// 3.4): a plain root asset whose creating tx is in this wallet's ledger
+/// and whose owner key the wallet can sign with. Minted supply =
+/// `mints_confirmed × amount_per_mint`; maximum = `max_mints ×
+/// amount_per_mint` (whole units).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedAsset {
+    /// The asset id: the creating txid in display hex.
+    pub asset_id: String,
+    /// The asset name.
+    pub name: String,
+    /// Decimal places.
+    pub decimals: u8,
+    /// Updatable by the owner.
+    pub updatable: bool,
+    /// Whole units per mint.
+    pub amount_per_mint: u64,
+    /// Number of mints the asset allows.
+    pub max_mints: u16,
+    /// Mints in a block.
+    pub mints_confirmed: u32,
+    /// A mint of ours not in a block yet (Mint stays off until it is).
+    pub mint_pending: bool,
+    /// The creating tx is in a block (Mint stays off until it is).
+    pub created_confirmed: bool,
+    /// IPFS hash (empty for none).
+    pub reference_hash: String,
+    /// The owner address (signs every mint).
+    pub owner: Address,
+    /// The mint target (every mint pays it).
+    pub target: Address,
+}
+
+/// A mint draft for the review sheet ([`Core::draft_asset_mint`]): the
+/// frozen [`Draft`] (inputs; output 0 the asset output of exactly
+/// `amount_per_mint` to the target, output 1 the RTM change; the miner fee
+/// and `special_fee_sats` = fee × COIN; `inputs − outputs = miner fee +
+/// special fee` to the satoshi) plus the mint's own lines. Confirm it with
+/// [`Core::confirm`] or [`Core::confirm_unlocked`] by `draft.id`.
+#[derive(Clone, Debug)]
+pub struct AssetMintDraft {
+    /// The transaction draft.
+    pub draft: Draft,
+    /// The asset id.
+    pub asset_id: String,
+    /// The asset name.
+    pub name: String,
+    /// Decimal places.
+    pub decimals: u8,
+    /// Whole units this mint issues.
+    pub amount_per_mint: u64,
+    /// This mint's number (`Mint {mint_number} of {max_mints}`).
+    pub mint_number: u32,
+    /// Number of mints the asset allows.
+    pub max_mints: u16,
+    /// The owner address (its key signs the mint).
+    pub owner: Address,
+    /// The owner address's own label, if it has one.
+    pub owner_label: Option<String>,
+    /// The owner is an imported key.
+    pub owner_imported: bool,
+    /// The mint target, from the creating tx (never the caller's).
+    pub target: Address,
+    /// Whether this wallet holds the target's key.
+    pub target_in_wallet: bool,
+    /// The spork-22 asset fee in whole RTM, as gated.
+    pub fee_rtm: u32,
+}
+
 /// Request for [`Core::draft_asset_send`] (spec 06).
 #[derive(Clone, Debug)]
 pub struct AssetSendRequest {
@@ -2064,6 +2133,57 @@ impl Core {
     /// wallet refuses (S-R6); a locked one is `WalletLocked`.
     pub async fn asset_owner_choices(&self) -> Result<Vec<AssetOwnerChoice>, CoreError> {
         crate::core::with_runtime(crate::asset_issue::asset_owner_choices)
+    }
+
+    /// The assets this wallet owns (P6-AS5; asset-create spec 3.4): plain
+    /// root assets created by a type-8 tx in the wallet's ledger (our own
+    /// broadcast, or any in a block) whose owner key the wallet can sign
+    /// with, with their confirmed and pending mints. A create whose owner
+    /// key is not ours is never listed (fail closed); a watch-only wallet
+    /// owns none; a locked one is `WalletLocked`. Reading also writes the
+    /// verified `asset_meta` row of a confirmed create once, from the raw
+    /// tx itself, so the asset send gate opens without a lookup.
+    pub async fn owned_assets(&self) -> Result<Vec<OwnedAsset>, CoreError> {
+        crate::core::with_runtime(|rt| crate::asset_issue::owned_assets(rt))
+    }
+
+    /// Build a mint of an owned asset for review (P6-AS5; asset-create spec
+    /// 3.3). Refuses, before any coin is picked, with a sentence
+    /// (`CoreError::Other`): a watch-only wallet (S-R6), an asset this
+    /// wallet does not own, a creating tx not in a block yet, a mint of
+    /// ours still waiting for a block, every mint used, a wallet not synced
+    /// to the tip (spec R2: a stale supply count is a bad signature), then
+    /// the fee gate (S-R1/S-R2/S-R3) and too few RTM coins (S-R5). The
+    /// asset's fields and target come from the wallet's own copy of the
+    /// creating tx, whose hash is the asset id; RTM coins only, one change
+    /// output always. [`Core::confirm`] re-reads the fee (S-R4) and the
+    /// mint count, signs with the owner key and self-checks the type-10 tx
+    /// before it goes out; a refusal comes back as `BroadcastRejected` with
+    /// the spec's S-E2..S-E6 text, never retried.
+    pub async fn draft_asset_mint(&self, asset_id: &str) -> Result<AssetMintDraft, CoreError> {
+        crate::core::with_runtime(|rt| crate::asset_issue::draft_asset_mint(rt, asset_id))
+    }
+
+    /// Test support (P6-AS5): publish a sync state on the event stream, as
+    /// the live sync does. A mint is refused until the wallet is synced
+    /// (spec R2), and an offline test has no sync to get there. Only the
+    /// cached progress changes (the next real sync event replaces it); no
+    /// production caller.
+    #[doc(hidden)]
+    pub async fn test_publish_sync(&self, phase: SyncPhase, height: u32) {
+        let _ = crate::core::with_runtime(|rt| {
+            rt.events.emit(Event::Sync(SyncProgress {
+                phase,
+                height,
+                target_height: height,
+                peers: 0,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }));
+            Ok(())
+        });
     }
 
     /// Sign, finalize and broadcast the draft.

@@ -230,6 +230,12 @@ pub(crate) struct StoredDraft {
     /// the fee, signs through `build_new_asset_with` and runs
     /// `verify_new_asset`. `None` for every other draft.
     pub issue: Option<crate::asset_issue::IssueOp>,
+    /// P6-AS5 (asset-create spec, card A5): the asset mint this draft
+    /// signs — the wallet's own creating tx, the supply count the owner
+    /// signs over, the gated fee and the owner key source. `prepare_confirm`
+    /// re-reads the fee and the mint count, signs through `build_mint_with`
+    /// and runs `verify_mint`. `None` for every other draft.
+    pub mint: Option<crate::asset_issue::MintOp>,
 }
 
 /// P6-V06 (finding 004, Michael 11-22): the request of a plain RTM send —
@@ -285,6 +291,10 @@ pub(crate) struct Reviewed {
     /// a create. The check compares the signed payload with it, field for
     /// field, and its fee with `special_fee_sats`.
     pub(crate) asset_create: Option<rl_primitives::asset_tx::NewAssetTx>,
+    /// P6-AS5 (card A5): the asset id an asset mint's type-10 payload must
+    /// name; `None` when the draft is not a mint. The check compares the
+    /// signed payload with it (and its fee with `special_fee_sats`).
+    pub(crate) asset_mint: Option<String>,
 }
 
 impl Reviewed {
@@ -309,6 +319,7 @@ impl Reviewed {
                 .collect(),
             future_triggers: None,
             asset_create: None,
+            asset_mint: None,
         }
     }
 }
@@ -330,11 +341,12 @@ pub(crate) fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
         rt.drafts.remove(&d.id);
         return Err(e);
     }
-    let Some((has_dest, future, asset_create)) = rt.drafts.get(&d.id).map(|s| {
+    let Some((has_dest, future, asset_create, asset_mint)) = rt.drafts.get(&d.id).map(|s| {
         (
             s.dest.is_some(),
             s.future,
             s.issue.as_ref().map(|i| i.payload.clone()),
+            s.mint.as_ref().map(|m| m.asset_id.clone()),
         )
     }) else {
         // Not stored: it can never confirm (`UnknownDraft`).
@@ -352,6 +364,7 @@ pub(crate) fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
     }
     reviewed.future_triggers = future.map(|f| (f.maturity, f.lock_time));
     reviewed.asset_create = asset_create;
+    reviewed.asset_mint = asset_mint;
     if let Some(s) = rt.drafts.get_mut(&d.id) {
         s.reviewed = Some(reviewed);
     }
@@ -879,6 +892,7 @@ pub(crate) fn store_draft(
             resend: None,
             guarded: false,
             issue: None,
+            mint: None,
         },
     );
     id
@@ -1528,6 +1542,9 @@ pub(crate) fn draft_asset_send(
     // 1. Verified-metadata gate (PLAN §6.8) — before the ledger, before
     //    any draft state.
     let db = wallet_db(rt)?;
+    // P6-AS5 (spec 3.4): an asset this wallet created gets its verified row
+    // from its own confirmed creating tx, once.
+    crate::asset_issue::verify_meta_from_ledger(db, &req.asset_id);
     let cached = crate::asset_meta::cache_get(db.conn(), &req.asset_id)
         .map_err(|e| CoreError::Other(e.to_string()))?;
     let meta = match cached {
@@ -2491,6 +2508,13 @@ pub(crate) fn check_against_draft(
             crate::asset_issue::check_reviewed_payload(tx, sf, reviewed.asset_create.as_ref())?;
             (sf, None)
         }
+        // P6-AS5 (card A5): an asset mint carries its fee in the type-10
+        // payload, which names the reviewed asset over the signed inputs.
+        // The asset output and the change are bound below like any output.
+        Some(sf) if reviewed.asset_mint.is_some() => {
+            crate::asset_issue::check_reviewed_mint(tx, sf, reviewed.asset_mint.as_deref())?;
+            (sf, None)
+        }
         Some(sf) => {
             if tx.tx_type != TxType::Future.to_u8() as u16 {
                 return Err(mismatch(
@@ -2783,7 +2807,10 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // all run there; PLAN §6.8). P6-AS4 (card A4): an asset create re-reads
     // the spork-22 fee (a different value refuses, S-R4), signs through
     // A3's `build_new_asset_with` and runs `verify_new_asset` (the owner-key
-    // check, S-R7) before the common checks below.
+    // check, S-R7) before the common checks below. P6-AS5 (card A5): an
+    // asset mint re-reads the fee (S-R4) and the mint count, signs through
+    // A3's `build_mint_with` (the owner key signs over the supply count)
+    // and runs `verify_mint`.
     let signed = if let Some(op) = &stored.issue {
         crate::asset_issue::sign_create(
             op,
@@ -2794,6 +2821,8 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             keychain,
             imported,
         )?
+    } else if let Some(op) = &stored.mint {
+        crate::asset_issue::sign_mint(rt, op, &stored.inputs, &stored.outputs, &prevouts)?
     } else {
         match (&stored.future, &stored.asset) {
             (Some(fp), _) => builder::build_future_with(
@@ -5079,6 +5108,7 @@ mod tests {
                 change_outputs: vec![],
                 future_triggers: None,
                 asset_create: None,
+                asset_mint: None,
             };
             let coin = tx.inputs[0].prev_out;
             check_against_draft(&tx, &[(coin, value + fee)], &reviewed(fee))
@@ -5120,6 +5150,7 @@ mod tests {
                 change_outputs: vec![],
                 future_triggers: None,
                 asset_create: None,
+                asset_mint: None,
             };
             check_against_draft(&tx, &spent, &reviewed).expect("the draft's own transaction");
             let refused = |tx: &RawTx, spent: &[(OutPoint, u64)], shown: &Reviewed, what: &str| {
@@ -5612,6 +5643,7 @@ mod tests {
                 change_outputs: vec![],
                 future_triggers: Some((10, 3_600)),
                 asset_create: None,
+                asset_mint: None,
             };
             check_against_draft(&tx, &spent, &reviewed).expect("the draft's own future");
             let with = |p: Vec<u8>| RawTx {
@@ -5672,6 +5704,7 @@ mod tests {
             let untriggered = Reviewed {
                 future_triggers: None,
                 asset_create: None,
+                asset_mint: None,
                 ..reviewed.clone()
             };
             assert_mismatch(
