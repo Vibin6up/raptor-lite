@@ -229,25 +229,45 @@ pub(crate) fn confirm_begin(rt: &mut CoreRuntime, id: PlanId) -> Result<Signing,
 
 /// Finding 030: every round-1 coin is still selectable, spendable,
 /// confirmed, of the planned value, and held by nothing else (an in-flight
-/// confirm, a run). Returns each coin's address and value.
+/// confirm, a run); and P6-X88b C1: none of them is a locked smartnode
+/// collateral now (a hit is the typed [`CoreError::CollateralLocked`]).
+/// Returns each coin's address and value.
 fn recheck(
     rt: &CoreRuntime,
     plan: &PendingPlan,
 ) -> Result<HashMap<OutPoint, (String, u64)>, CoreError> {
     let db = send::wallet_db(rt)?;
-    let rows: HashMap<OutPoint, rl_wallet::ledger::UtxoView> =
-        send::selectable_views(db, rt.params)?
-            .into_iter()
-            .map(|v| {
-                (
-                    OutPoint {
-                        txid: v.txid,
-                        vout: v.vout,
-                    },
-                    v,
-                )
-            })
-            .collect();
+    // P6-X88b C1: read the ledger WITH its tip and ask the smartnode
+    // collateral lock before anything is signed, exactly as `send.rs`'s
+    // `prepare_confirm` does: a coin of this plan that was locked AFTER the
+    // plan was made is refused here (nothing is signed or broadcast).
+    let (selectable, tip) = send::selectable_with_tip(db, rt.params)?;
+    let plan_inputs: Vec<OutPoint> = plan
+        .txs
+        .iter()
+        .flat_map(|t| t.tx.inputs.iter())
+        .filter_map(|i| match i.source {
+            InputSource::Coin(op) => Some(op),
+            InputSource::Output { .. } => None,
+        })
+        .collect();
+    if let Some(outpoint) =
+        crate::collateral::first_locked(&selectable, plan_inputs, db, &rt.params, tip)
+    {
+        return Err(CoreError::CollateralLocked { outpoint });
+    }
+    let rows: HashMap<OutPoint, rl_wallet::ledger::UtxoView> = selectable
+        .into_iter()
+        .map(|v| {
+            (
+                OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                },
+                v,
+            )
+        })
+        .collect();
     let mut held = rt.consolidation.reserved();
     for d in rt.drafts.values().filter(|d| d.confirming) {
         held.extend(d.inputs.iter().map(|i| i.outpoint));
