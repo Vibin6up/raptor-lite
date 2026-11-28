@@ -295,15 +295,17 @@ impl Pumped {
 }
 
 /// Drain the VM's pending `Core` results (and the pump's flushes) until
-/// `pred` holds (or the deadline). Each iteration also advances one Slint
-/// evaluation pass (`mock_elapsed_time`): a `set_accessible_value` updates
-/// the bound value synchronously, but its `changed value` handler runs only
-/// on the next evaluation — without this, a field edit made just before the
-/// wait never reaches the VM (the headless restore test's `flush`, P5-A2-1).
-fn pump_until(
+/// `pred` holds (or the deadline), sleeping `tick` between drains. Each
+/// iteration also advances one Slint evaluation pass (`mock_elapsed_time`):
+/// a `set_accessible_value` updates the bound value synchronously, but its
+/// `changed value` handler runs only on the next evaluation — without this,
+/// a field edit made just before the wait never reaches the VM (the
+/// headless restore test's `flush`, P5-A2-1).
+fn pump_until_tick(
     vm: &Rc<Mutex<AppVm>>,
     pump: &Pumped,
     deadline: Duration,
+    tick: Duration,
     pred: impl Fn(&AppVm) -> bool,
 ) {
     let end = Instant::now() + deadline;
@@ -323,8 +325,18 @@ fn pump_until(
                 deadline
             );
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(tick);
     }
+}
+
+/// The normal drain cadence (50 ms).
+fn pump_until(
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    deadline: Duration,
+    pred: impl Fn(&AppVm) -> bool,
+) {
+    pump_until_tick(vm, pump, deadline, Duration::from_millis(50), pred)
 }
 
 fn key(app: &Rc<rl_gui::App>, k: Key) {
@@ -737,34 +749,46 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
     });
 }
 
-/// P6-X63b: an Electrum server nothing answers — a closed local port (bound
-/// once for a free number, then released: the connect is refused at once).
-fn closed_electrum_server() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap_or_else(|e| panic!("bind a local port: {e}"));
-    let port = l
-        .local_addr()
-        .unwrap_or_else(|e| panic!("local addr: {e}"))
-        .port();
-    drop(l);
-    format!("127.0.0.1:{port}")
+/// P6-X63b-f1: an Electrum server that accepts the TCP connection but never
+/// answers — a SILENT local port on 127.0.0.1:50002 (the TLS-classified
+/// port, `spv::electrum_endpoint`), whose listener is kept open for the
+/// process. The TLS handshake never completes, so the attempt runs out its
+/// share of the connect budget (`ELECTRUM_CONNECT_BUDGET`, 10 s) and the
+/// startup's Scan phase reports `Unreachable` — ~10 s after it starts, well
+/// after the UI's pump is subscribed, and the fallback line reaches the
+/// screen long before the P2P scan settles and the settle flush moves the
+/// route. Two details that would break the scenario: a CLOSED port is
+/// refused in ~4 ms, which raced the pump's subscription on loaded machines
+/// (the nudge arrived before it subscribed; the fallback context reached
+/// the VM only in the settle flush; the plain line never drew — the
+/// land-run red, 11-28); and a silent port OTHER than 50002 is plain TCP,
+/// which connects at once and then fails mid-exchange (`Failed`, not
+/// `Unreachable`) — the GUI takes a different path.
+fn silent_electrum_server() -> String {
+    static SILENT_SERVERS: std::sync::Mutex<Vec<std::net::TcpListener>> =
+        std::sync::Mutex::new(Vec::new());
+    let l = std::net::TcpListener::bind("127.0.0.1:50002")
+        .unwrap_or_else(|e| panic!("bind 127.0.0.1:50002 (a silent Electrum port): {e}"));
+    SILENT_SERVERS.lock().expect("servers lock").push(l);
+    "127.0.0.1:50002".to_string()
 }
 
 /// Phase 3: import a WIF (whose coin the harness funds) and see its coin.
 ///
 /// P6-X63b: the import is FAST (the default) and its Electrum servers can't
-/// be reached (a closed local port; Settings → Enable Electrum off, as the
+/// be reached (a silent local port; Settings → Enable Electrum off, as the
 /// startup config below says): the Core restarts with the fast path on, the
 /// wallet is created BEFORE the new startup runs, the startup's Scan phase
 /// tries the servers (the only place the fast path runs — proof the import
-/// was routed there, not through the pump's appear path), finds none, and
-/// the P2P scan runs instead with the plain line on screen.
+/// was routed there, not through the pump's appear path), finds none once
+/// the 10 s connect budget elapses, and the P2P scan runs instead with the
+/// plain line on screen.
 fn phase_import(handle: &CoreHandle, dir: &Path) {
     let (app, vm) = fresh_app(handle, Screen::OnboardingImport);
     let pump = Pumped::start(handle);
     {
         let mut base = regtest_cfg(dir.to_path_buf());
-        base.electrum_servers = vec![closed_electrum_server()];
+        base.electrum_servers = vec![silent_electrum_server()];
         assert!(!base.electrum_enabled, "the setting stays off");
         vm.lock().expect("vm lock").set_base_config(base);
     }
@@ -798,10 +822,19 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
     click_clear(&app, "Import wallet");
 
     // The Fast import restarts the Core and creates the wallet on the new
-    // one before its startup runs.
-    pump_until(&vm, &pump, Duration::from_secs(90), |v| {
-        !v.onboarding_import().import_in_flight()
-    });
+    // one before its startup runs. P6-X63b-f1: observe the result on a tight
+    // tick so the new pump subscribes right after the restart — with a fast
+    // refusal (a closed port) the Unreachable nudge can follow the result by
+    // only a few ms and would be lost to a subscription lag (the land-run
+    // red, 11-28). With the silent server below the budget elapses ~10 s
+    // later, but subscribing early keeps the test honest either way.
+    pump_until_tick(
+        &vm,
+        &pump,
+        Duration::from_secs(90),
+        Duration::from_millis(1),
+        |v| !v.onboarding_import().import_in_flight(),
+    );
     {
         let v = vm.lock().expect("vm lock");
         assert!(
@@ -818,24 +851,40 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
     // the route moves on (services, decision 2).
     let saw_line = std::cell::Cell::new(false);
     let unreachable_after = std::cell::Cell::new(None::<Duration>);
-    pump_until(&vm, &pump, Duration::from_secs(180), |v| {
-        if unreachable_after.get().is_none()
-            && rl_core::spv::spv_fast_restore_status()
-                == Some(rl_core::spv::FastRestoreStatus::Unreachable)
-        {
-            unreachable_after.set(Some(imported_at.elapsed()));
-        }
-        if v.route() == Screen::OnboardingImport {
-            let shown = ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
-                .next()
-                .and_then(|e| e.accessible_value())
-                .map(|s| s.to_string());
-            if shown.as_deref() == Some(rl_gui::vm::scan_steps::FALLBACK_LINE) {
-                saw_line.set(true);
+    // 10 ms drain (not the 50 ms default): the plain line draws within one
+    // flush of the Unreachable nudge and stays until the settle flush moves
+    // the route — sample the window densely instead of betting on the
+    // default cadence.
+    pump_until_tick(
+        &vm,
+        &pump,
+        Duration::from_secs(180),
+        Duration::from_millis(10),
+        |v| {
+            if unreachable_after.get().is_none()
+                && rl_core::spv::spv_fast_restore_status()
+                    == Some(rl_core::spv::FastRestoreStatus::Unreachable)
+            {
+                unreachable_after.set(Some(imported_at.elapsed()));
             }
-        }
-        v.route() == Screen::OnboardingServices
-    });
+            if v.route() == Screen::OnboardingImport {
+                let shown = ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
+                    .next()
+                    .and_then(|e| e.accessible_value())
+                    .map(|s| s.to_string());
+                if shown.as_deref() == Some(rl_gui::vm::scan_steps::FALLBACK_LINE)
+                    && !saw_line.get()
+                {
+                    saw_line.set(true);
+                    mark(&format!(
+                        "phase3: fallback line on screen (+{:?})",
+                        imported_at.elapsed()
+                    ));
+                }
+            }
+            v.route() == Screen::OnboardingServices
+        },
+    );
     mark(&format!(
         "phase3 fast import: unreachable after {:?}, line seen {}",
         unreachable_after.get(),
@@ -856,6 +905,17 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
     assert!(
         saw_line.get(),
         "the plain fallback line showed on the import screen"
+    );
+    // Brief X63-BRIEF (P6-X63b): "unreachable servers … mean P2P starts within
+    // the bound". The connect budget is 10 s (ELECTRUM_CONNECT_BUDGET) and
+    // starts at the Scan phase, a little after the import result; 30 s is a
+    // generous ceiling for both.
+    assert!(
+        unreachable_after
+            .get()
+            .is_some_and(|t| t < Duration::from_secs(30)),
+        "P2P started within the bound (unreachable after {:?})",
+        unreachable_after.get()
     );
 
     // No extra address derivation needed before the restart: the import
