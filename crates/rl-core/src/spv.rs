@@ -3535,6 +3535,33 @@ impl SpvRuntime {
         }
     }
 
+    /// P6-X83 fix round 1 (review C1): close whatever a panicked round left
+    /// open before the runtime goes back to the slot. A panic inside a scan
+    /// batch leaves its `BEGIN IMMEDIATE` open on the ledger's connection
+    /// and `scan_batch` set; put back like that, a later own send's record
+    /// (`Ledger::apply` is a SAVEPOINT) landed inside the uncommitted
+    /// transaction and was lost on exit, its `announce_own` only queued the
+    /// txid (no events), and the write lock blocked every other connection
+    /// for the session. Any transaction still open on the connection is
+    /// rolled back — the batch's rows and its resume marker; the next scan
+    /// re-covers it from the last stored marker, as after a failed
+    /// [`Self::commit_batch_tx`] — and the batch's deferred emissions are
+    /// dropped with it. A no-op when nothing is open.
+    fn abandon_scan_batch(&mut self) {
+        self.scan_batch = None;
+        self.batch_tx_open = false;
+        let Some(l) = self.ledger.as_ref() else {
+            return;
+        };
+        let conn = l.db().conn();
+        if conn.is_autocommit() {
+            return;
+        }
+        if let Err(e) = conn.execute_batch("ROLLBACK") {
+            eprintln!("spv: rolling back a panicked round's open transaction failed ({e})");
+        }
+    }
+
     /// P5-A0-F2: attach the wallet's ledger + settings db when a wallet
     /// APPEARED after this runtime's `ensure_spv` — created mid-run, or
     /// restored after an in-process restart onto a dir that held no
@@ -8281,16 +8308,28 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
 /// `spv_out` set (which made every later round and own-send record fail with
 /// "spv runtime missing"). The panic path does not replay the queued facts;
 /// the next put-back does. On a normal return the caller puts it back.
-fn run_checked_out<T>(
+/// Fix round 1 (review C1): a scan batch the panic left open is rolled back
+/// and closed first ([`SpvRuntime::abandon_scan_batch`]).
+fn run_checked_out<T>(spv: SpvRuntime, f: impl FnOnce(&mut SpvRuntime) -> T) -> (SpvRuntime, T) {
+    run_checked_out_with(spv, f, |spv| {
+        if let Ok(crate::core::SpvStoreOutcome::Stored) = crate::core::store_spv(spv) {
+            eprintln!("spv: a round panicked — the runtime went back to the slot");
+        }
+    })
+}
+
+/// [`run_checked_out`] with the panic path's put-back passed in (a unit
+/// test holds the runtime instead of the process-wide slot).
+fn run_checked_out_with<T>(
     mut spv: SpvRuntime,
     f: impl FnOnce(&mut SpvRuntime) -> T,
+    put_back: impl FnOnce(SpvRuntime),
 ) -> (SpvRuntime, T) {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut spv))) {
         Ok(v) => (spv, v),
         Err(payload) => {
-            if let Ok(crate::core::SpvStoreOutcome::Stored) = crate::core::store_spv(spv) {
-                eprintln!("spv: a round panicked — the runtime went back to the slot");
-            }
+            spv.abandon_scan_batch();
+            put_back(spv);
             std::panic::resume_unwind(payload)
         }
     }
@@ -12293,6 +12332,104 @@ mod v41a_tests {
     /// `RAISE(ABORT)` only the statement). The run stops with the marker at
     /// the last committed batch (100); the restart books every tx exactly
     /// once and reaches the tip.
+    /// P6-X83 fix round 1 (review C1): a round that panics inside a scan
+    /// batch (its transaction open, `scan_batch` set, a tx booked inside
+    /// it) goes back with the batch rolled back and closed. Red before the
+    /// fix: the put-back runtime kept the open `BEGIN IMMEDIATE`, so the
+    /// write lock stayed held, a later own send's record landed inside the
+    /// uncommitted transaction (lost on exit), and `announce_own` queued it
+    /// in the dead batch instead of emitting.
+    #[test]
+    fn x83_a_panic_inside_a_scan_batch_rolls_it_back_before_the_put_back() {
+        let fx = Fixture::new("x83-panic-batch");
+        let booked = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let own = tx(&[], &[(fx.hash(false, 1), 200_000)], 2);
+        let row = |t: &RawTx| {
+            let hex: String = t
+                .txid()
+                .as_bytes()
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect();
+            fx.count(&format!(
+                "SELECT COUNT(*) FROM transactions WHERE txid = X'{hex}'"
+            ))
+        };
+        let side: Arc<dyn SpvSide> = Arc::new(ScriptSide::new(0, 100, BTreeMap::new()));
+        // As the scan pass does before it opens a batch: the paid address
+        // row first (committed on the Core runtime's connection).
+        let wallet = RtWatch::new(fx.rt.clone(), false);
+        wallet
+            .mark_paid(&fx.hash(false, 0))
+            .expect("the paid row writes");
+        let watch = wallet.watch().expect("the watch set builds");
+        // Read inside the round; asserted after it (a failed assert inside
+        // would only be one more caught panic).
+        let opened = std::sync::atomic::AtomicBool::new(false);
+        let booked_in_batch = std::sync::atomic::AtomicBool::new(false);
+        let held: Mutex<Option<SpvRuntime>> = Mutex::new(None);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_checked_out_with(
+                fx.spv(side),
+                |s| {
+                    s.set_watch(watch);
+                    // Where `apply_scan_batch_with_marker` is between two
+                    // events: the transaction open, one tx booked in it.
+                    s.begin_batch_tx();
+                    s.scan_batch = Some(Vec::new());
+                    opened.store(s.batch_tx_open, Ordering::SeqCst);
+                    let applied = s.on_event(SpvEvent::ScanTx {
+                        tx: booked.clone(),
+                        height: 1,
+                        block_hash: Hash256::of(&1u64.to_le_bytes()),
+                    });
+                    booked_in_batch.store(
+                        applied.is_ok() && s.has_tx_row(&booked.txid()),
+                        Ordering::SeqCst,
+                    );
+                    panic!("injected: a panic mid-batch");
+                },
+                |s| *held.lock().expect("held lock") = Some(s),
+            )
+        }));
+        assert!(unwound.is_err(), "the panic goes on unwinding");
+        assert!(
+            opened.load(Ordering::SeqCst),
+            "the batch transaction opened"
+        );
+        assert!(
+            booked_in_batch.load(Ordering::SeqCst),
+            "the scanned tx was booked inside the batch"
+        );
+        let mut spv = held
+            .lock()
+            .expect("held lock")
+            .take()
+            .expect("the runtime was put back");
+        assert!(!spv.batch_tx_open, "the batch transaction is closed");
+        assert!(spv.scan_batch.is_none(), "no dead batch defers emissions");
+        assert!(
+            spv.ledger
+                .as_ref()
+                .expect("ledger")
+                .db()
+                .conn()
+                .is_autocommit(),
+            "no transaction is left open on the ledger's connection"
+        );
+        assert_eq!(
+            row(&booked),
+            0,
+            "the half batch rolled back; the next scan re-covers it"
+        );
+        fx.db()
+            .conn()
+            .execute_batch("BEGIN IMMEDIATE; COMMIT;")
+            .expect("the write lock is free for another connection");
+        assert!(spv.record_own(&own).expect("record_own"), "a new record");
+        assert_eq!(row(&own), 1, "a later own send's record is durable at once");
+    }
+
     #[test]
     fn p6_v41a_crash_mid_batch_resumes_at_last_committed_marker() {
         for mode in ["ROLLBACK", "ABORT"] {

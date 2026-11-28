@@ -1242,7 +1242,7 @@ async fn refused_then_richer(
         .unwrap();
     assert_eq!(d.inputs.len(), 2, "{d:?}");
     let e = core.confirm(d.id, pw()).await.unwrap_err();
-    assert!(matches!(&e, CoreError::BroadcastRejected(_)), "{e:?}");
+    assert!(matches!(&e, CoreError::BroadcastRejected { .. }), "{e:?}");
     let refused = refuser.seen()[0].clone();
     let addr = core.receive_address(None).await;
     feed_ledger(
@@ -1428,7 +1428,7 @@ async fn x78_a_draft_made_before_the_refusal_cannot_confirm_after_it() {
     refuser.refuse(Some(BAD_REASON));
     assert!(matches!(
         core.confirm(d1.id, pw()).await,
-        Err(CoreError::BroadcastRejected(_))
+        Err(CoreError::BroadcastRejected { .. })
     ));
     refuser.refuse(None);
     let e = core

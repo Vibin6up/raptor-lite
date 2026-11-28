@@ -18,5 +18,7 @@ crates/rl-gui/tests/it/core_handle.rs
 crates/rl-gui/tests/it/ui_send_review.rs
 crates/rl-gui/tests/it/ui_send_window.rs
 crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-core/src/refused_sends.rs
+crates/rl-core/tests/send.rs
 .cards/P6-X83.*
 .cards/P6-X83.owns
