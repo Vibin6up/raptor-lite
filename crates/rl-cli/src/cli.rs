@@ -1867,7 +1867,7 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    if rl_core::in_data_folder(&a.out, &data_dir, cli.network.chain()) {
+    if rl_core::in_data_folder(&a.out, &data_dir) {
         return report_error(BACKUP_IN_DATA_DIR, a.json, EXIT_USAGE);
     }
     if fs::symlink_metadata(&a.out).is_ok() {
