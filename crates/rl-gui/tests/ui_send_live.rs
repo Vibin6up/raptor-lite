@@ -16,11 +16,13 @@
 //! 3. A FUTURE send of 1 RTM to the wallet's own address with `Unlock after
 //!    (blocks)` = N: the sheet's "Make this a Future" expander rebuilds the
 //!    draft, confirm broadcasts; Home then shows the locked balance and the
-//!    Futures screen walks the countdown: `in N blocks` → `in N−1 blocks` →
-//!    `in 1 block` (one block left — the card's wording) → `Spendable`
-//!    (maturity: `future_mature` fires at depth N, i.e. N−1 blocks past the
-//!    confirming block; the flag flips when the wallet re-fetches the locks
-//!    — re-entering the screen does that). P6-FUT-1 classifies a future
+//!    Futures screen walks the countdown: `in N−1 blocks` → `in 1 block` →
+//!    `in 1 block` → `Spendable`. Review C3: the spend lands in the NEXT
+//!    block past maturity, so the count at confirmation is N−1 (the raw zero
+//!    floors to "in 1 block"); `future_mature` fires at depth N, i.e. N−1
+//!    blocks past the confirming block; the flag flips when the wallet
+//!    re-fetches the locks — re-entering the screen does that). P6-FUT-1
+//!    classifies a future
 //!    sent to our OWN address as `Incoming` (a lock coin paying our own
 //!    address — the utxo path), so the lifecycle is walked in the Incoming
 //!    section, not Outgoing (that one lists futures sent for other
@@ -364,6 +366,48 @@ fn wait_incoming_countdown(
                 "futures incoming: {what} → {found:?} (all: {last:?})"
             ));
             return found.clone();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The Home rows' future badge labels ("" for non-future rows). The
+/// future sent to our OWN address shows up in Home's recent list; its
+/// pill flips to "Future unlocked" only when a badge read sees the
+/// mature flag.
+fn home_future_labels(app: &rl_gui::App) -> Vec<String> {
+    let model = app.global::<rl_gui::Home>().get_rows();
+    (0..model.row_count())
+        .filter_map(|i| {
+            model
+                .row_data(i)
+                .map(|r| r.future_label.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// Wait until a Home row's future pill reads `want` (the accessible
+/// label, "Future locked" / "Future unlocked").
+fn wait_home_future_label(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    send_vm: Option<&Mutex<send::SendVm>>,
+    what: &str,
+    deadline: Duration,
+    want: &str,
+) -> String {
+    let end = Instant::now() + deadline;
+    let mut last = Vec::new();
+    loop {
+        if Instant::now() >= end {
+            panic!("Home never showed {what} within {deadline:?} (last: {last:?})");
+        }
+        pump.pass(app, vm, send_vm);
+        last = home_future_labels(app);
+        if last.iter().any(|t| t == want) {
+            mark(&format!("Home: {what} (all: {last:?})"));
+            return want.to_owned();
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -810,12 +854,15 @@ fn send_phase(dir: &Path) {
     }
 
     // Futures: the countdown lifecycle. Confirmed at height H (the tip after
-    // the mine + settle):
-    //   tip H     → "in 3 blocks"
-    //   tip H+1   → "in 2 blocks"
-    //   tip H+2   → "in 1 block" — one block left (the card's "1 block
-    //               left": maturity needs depth 3, i.e. N−1 = 2 blocks past
-    //               confirmation; `future_mature` fires at exactly this tip)
+    // the mine + settle). Review C3: the spend lands in the NEXT block past
+    // maturity, so the count at confirmation is N−1 = 2 (the raw zero floors
+    // to the smallest step, "in 1 block"). The ledger's block trigger is
+    // `tip + 1 − H ≥ maturity` (depth 3 ⇒ mature at exactly H+2):
+    //   tip H     → "in 2 blocks"
+    //   tip H+1   → "in 1 block" — one block left (maturity needs depth 3,
+    //               i.e. 2 blocks past confirmation)
+    //   tip H+2   → "in 1 block" (raw count zero, floored) — `future_mature`
+    //               fires AT this tip; the cached row still shows the floor
     //   re-fetch  → the `spendable` flag surfaces → "Spendable"
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Futures);
     wait_incoming_countdown(
@@ -823,17 +870,7 @@ fn send_phase(dir: &Path) {
         &appvm,
         &pump,
         Some(&*send_vm),
-        "in N blocks",
-        Duration::from_secs(120),
-        |t| t == "in 3 blocks",
-    );
-    mine_blocks(1);
-    wait_incoming_countdown(
-        &app,
-        &appvm,
-        &pump,
-        Some(&*send_vm),
-        "one block to go (in 2 blocks)",
+        "in N−1 blocks (C3: the spend lands in the next block)",
         Duration::from_secs(120),
         |t| t == "in 2 blocks",
     );
@@ -843,16 +880,30 @@ fn send_phase(dir: &Path) {
         &appvm,
         &pump,
         Some(&*send_vm),
-        "1 block left",
+        "one block to go (in 1 block)",
         Duration::from_secs(120),
-        // At tip H+2 the ledger is ALREADY mature (depth 3 ≥ 3); the cached
-        // lock row still says "in 1 block" until a fresh fetch flips the
-        // flag — either text proves the tip reached the maturity boundary.
-        |t| t == "in 1 block" || t == "Spendable",
+        |t| t == "in 1 block",
     );
-    // Re-enter the screen: `enter_futures` re-fetches the locks and the
-    // mature flag lands.
+    mine_blocks(1);
+    // H+2 barrier. At this tip the ledger is ALREADY mature (depth 3 →
+    // mature at H+2), but the cached row still reads "in 1 block" (raw
+    // count zero, floored) until a fresh read sees the mature flag.
+    // Navigating to Home issues a badge read (10 s throttle, tick-served
+    // if deferred); the pill flips to unlocked only once Core has
+    // reported maturity — unlike matching the floored text, which holds
+    // at BOTH H+1 and H+2 and proved nothing about the tip.
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Home);
+    wait_home_future_label(
+        &app,
+        &appvm,
+        &pump,
+        Some(&*send_vm),
+        "the future row's pill flips to unlocked",
+        Duration::from_secs(120),
+        "Future unlocked",
+    );
+    // Re-enter Futures: `enter_futures` re-fetches the locks and the
+    // spendable flag lands.
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Futures);
     wait_incoming_countdown(
         &app,

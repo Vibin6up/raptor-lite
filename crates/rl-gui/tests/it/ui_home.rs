@@ -17,10 +17,11 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_core::api::{
-    Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary, WalletInfo,
+    Balances, FutureDirection, FutureLock, PeerSummary, Snapshot, SyncPhase, SyncProgress,
+    TxStatus, TxSummary, WalletInfo,
 };
 use rl_core::{BlockHash, Txid};
-use rl_gui::events::{UiFlush, snapshot_to_flush};
+use rl_gui::events::{TipInfo, UiFlush, snapshot_to_flush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -1658,4 +1659,192 @@ fn peers_pill_dot_tones_contrast() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-X76b: the recent row's future badge ─────────────────────────────────
+
+/// The recent row of a future tx carries the lock badge and time left (the
+/// same `futures::badge` as Activity and the detail); a non-future row
+/// carries none.
+#[test]
+fn home_recent_row_shows_the_futures_badge() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // Tip 1_458_817 with two rows; tx 1 (t=600) leads — it is the future,
+    // confirmed at the tip with a 10-block maturity.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        tip: Some(TipInfo {
+            height: 1_458_817,
+            hash: BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        txs: vec![
+            tx(1, 600, TxStatus::Confirmed, 150_000_000),
+            tx(2, 500, TxStatus::Final, -100),
+        ],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 2, "two rows");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").future_label.as_str(),
+        "",
+        "no badge before the locks arrive"
+    );
+
+    // The lock lands through the badge read (the Futures page's read).
+    vm.lock()
+        .expect("vm lock")
+        .apply_future_badges(vec![FutureLock {
+            txid: Txid::of(&[1]),
+            amount_sats: 150_000_000,
+            maturity: Some(10),
+            lock_time: None,
+            confirmed_height: Some(1_458_817),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+            direction: FutureDirection::Incoming,
+            recipient: None,
+        }]);
+
+    let r0 = home().get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.future_label.as_str(), "Future locked");
+    assert!(r0.future_locked, "the closed padlock");
+    assert_eq!(r0.future_short.as_str(), "Future · locked");
+    assert_eq!(r0.countdown.as_str(), "unlocks in ~9 blocks (~18 min)");
+
+    // The non-future row keeps no badge at all.
+    let r1 = home().get_rows().row_data(1).expect("row 1");
+    assert_eq!(r1.future_label.as_str(), "");
+    assert!(!r1.future_locked);
+    assert_eq!(r1.future_short.as_str(), "");
+    assert_eq!(r1.countdown.as_str(), "");
+}
+
+/// Review P6-X76b r1 (C1) — the same row on HOME: an unconfirmed outgoing
+/// future (5 blocks + 1 hour, -20 RTM) shows the SHORT text, so at 480x360
+/// the amount stays inside the row, the long title keeps a positive width,
+/// and the corner pill overlaps neither of them (mirrors Activity's check —
+/// the two screens share KitHistoryRow, so a drift on either reds this).
+#[test]
+fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+    let settle = || {
+        for _ in 0..8 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    // At 480x360 the peers pill (on by default) pushes Home's first row
+    // below the fold (P6-W27) — the pill off keeps the row in view.
+    let dir = std::env::temp_dir().join(format!("rl-gui-future-fits-{}", std::process::id()));
+    let mut off = rl_gui::config::GuiConfig::defaults(dir.clone());
+    off.show_peers_on_home = false;
+    vm.lock().expect("vm lock").apply_gui_config(off);
+    // The config apply re-seeds the decimals from gui.toml (2) — force eight
+    // AFTER it (the guard resets them back when the test ends).
+    let _wide = EightPlaces::set();
+    settle();
+
+    let amount = "-20.00000000 RTM";
+    let title = "Transfer to the long-named cold-storage vault account";
+    let row = TxSummary {
+        txid: Txid::of(&[90]),
+        height: Some(1090),
+        timestamp: 600,
+        status: TxStatus::Unconfirmed,
+        net_sats: -2_000_000_000,
+        label: Some(title.to_owned()),
+        instant_locked: false,
+        consolidation: false,
+    };
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        tip: Some(TipInfo {
+            height: 1_458_817,
+            hash: BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        txs: vec![row],
+        ..Default::default()
+    });
+    // The lock lands through the badge read — unconfirmed, both triggers.
+    vm.lock()
+        .expect("vm lock")
+        .apply_future_badges(vec![FutureLock {
+            txid: Txid::of(&[90]),
+            amount_sats: 2_000_000_000,
+            maturity: Some(5),
+            lock_time: Some(3_600),
+            confirmed_height: None,
+            confirmed_time: None,
+            spendable: false,
+            direction: FutureDirection::Outgoing,
+            recipient: Some("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh".to_owned()),
+        }]);
+
+    let r0 = home().get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.countdown.as_str(), "after confirmation: 5 blocks / 1 h");
+    assert_eq!(r0.future_label.as_str(), "Future locked");
+    assert_eq!(r0.future_short.as_str(), "Future · locked");
+
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    let overlap = |(ax, ay, aw, ah): (f32, f32, f32, f32),
+                   (bx, by, bw, bh): (f32, f32, f32, f32)| {
+        (
+            (ax + aw).min(bx + bw) - ax.max(bx),
+            (ay + ah).min(by + bh) - ay.max(by),
+        )
+    };
+
+    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        settle();
+        let at = format!("Home at {w}x{h}");
+
+        let row_box =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+                .next()
+                .unwrap_or_else(|| panic!("{at}: the future row renders"));
+        let row = rect(&row_box);
+        let title_el = ElementHandle::find_by_accessible_label(app.as_ref(), title)
+            .next()
+            .unwrap_or_else(|| panic!("{at}: the title renders"));
+        let amount_el = ElementHandle::find_by_accessible_label(app.as_ref(), amount)
+            .next()
+            .unwrap_or_else(|| panic!("{at}: {amount} renders"));
+        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Future · locked")
+            .next()
+            .unwrap_or_else(|| panic!("{at}: the corner pill renders"));
+        let (title_r, amount_r, pill_r) = (rect(&title_el), rect(&amount_el), rect(&pill));
+
+        let (ax, _ay, aw, _ah) = amount_r;
+        assert!(
+            ax >= row.0 - 0.5 && ax + aw <= row.0 + row.2 + 0.5,
+            "{at}: the amount spans {ax:.1}..{:.1}, past the row ({:.1}..{:.1})",
+            ax + aw,
+            row.0,
+            row.0 + row.2
+        );
+        assert!(
+            title_r.2 > 0.5,
+            "{at}: the title is {:.1} px wide",
+            title_r.2
+        );
+        // A 1 px antialiasing touch is not a collision; the review's C6 case
+        // (~57 px into the title column) is far above the tolerance.
+        for (ox, oy) in [overlap(pill_r, title_r), overlap(pill_r, amount_r)] {
+            assert!(
+                !(ox > 1.5 && oy > 1.5),
+                "{at}: the pill overlaps by {ox:.1}x{oy:.1} px"
+            );
+        }
+    }
 }

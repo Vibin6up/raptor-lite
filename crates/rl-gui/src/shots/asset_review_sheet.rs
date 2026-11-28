@@ -6,21 +6,27 @@
 //!
 //! * Fungible: the asset detail's own send form (a real faucet recipient and an
 //!   amount in the asset's decimals) filled, the send fired, and the sheet opens
-//!   with its asset row (fee lines, total, confirm row). In regtest the asset
-//!   can never become Verified (the ladder's only `Verified` writer is the
-//!   Electrum rung and the shots world has no Electrum server), so the scene
-//!   instead renders the detail with the form filled and prints the reason
-//!   (Michael 11-21, option B); the sheet path stays for a verified asset.
+//!   with its asset row (fee lines, total, confirm row). P6-X85: the runner
+//!   starts the harness's regtest Electrum server, so the asset becomes
+//!   Verified (the ladder's only `Verified` writer is the Electrum rung) and the
+//!   real sheet renders; a gate that never opens fails the scene. Without that
+//!   server (`RL_SHOTS_REGTEST_ELECTRUM` unset) the asset can never verify, so
+//!   the scene renders the detail with the form filled and prints the reason
+//!   (Michael 11-21, option B).
 //! * Unique (NFT): the NFT unit held by the wallet, its unique id filled through
 //!   the detail's own callback (send-ready), the send fired, the sheet opens in
 //!   its unique variant. When the harness cannot issue/send the unit, the scene
 //!   keeps the Assets list on screen and prints why.
 //!
-//! Idempotent per scene re-render: each entry is a no-op when its sheet is
-//! already open; when the route moved off the detail (an unrelated send's
-//! confirm resets the router to Home — P5-FX-010) the fungible entry re-rails
-//! through `rt_asset_select` first, so the form is never filled into a screen
-//! that is not rendered.
+//! Per scene re-render: each entry is a no-op only when its sheet is ON SCREEN
+//! (the route shows the sheet AND its global says an asset draft is open).
+//! P6-X85-F1: `use_regtest` sends every render after the first back to Home
+//! with the draft still held, so the global alone is stale-true; the entry
+//! cancels that draft and re-drives (as send_review.rs does). With Electrum
+//! on, a draw on any other route fails the scene. When the route moved off
+//! the detail (an unrelated send's confirm resets the router to Home —
+//! P5-FX-010) the fungible entry re-rails through `rt_asset_select` first, so
+//! the form is never filled into a screen that is not rendered.
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
@@ -28,12 +34,12 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use std::rc::Rc;
 
 /// Render the fungible asset review sheet (regtest) at `(width, height)` in
-/// `dark` mode. When the product shows the selected asset as unverified with
-/// sending disabled (PLAN §6.8 — regtest can never verify an asset: the
-/// ladder's only `Verified` writer is the Electrum rung, and the shots world
-/// has no Electrum server), the scene leaves the asset detail on screen with
-/// the form filled, prints the reason and renders that (Michael 11-21, option
-/// B). The sheet path stays for a verified asset.
+/// `dark` mode. P6-X85: with the harness's regtest Electrum server the asset
+/// verifies and the real sheet renders. Without it (PLAN §6.8 — the ladder's
+/// only `Verified` writer is the Electrum rung) the product shows the selected
+/// asset as unverified with sending disabled, and the scene leaves the asset
+/// detail on screen with the form filled, prints the reason and renders that
+/// (Michael 11-21, option B).
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -44,6 +50,8 @@ pub fn render(
     ctx.use_regtest()?;
     ctx.rt_asset_sheet()?;
     ctx.pump_ticks(10);
+    // P6-X85-F1: with Electrum on, the draw must show the sheet's route.
+    ctx.rt_asset_sheet_recheck(false)?;
     ctx.draw(window, dark, width, height)
 }
 
@@ -59,12 +67,15 @@ pub fn render_unique(
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     ctx.use_regtest()?;
     let drafted = ctx.rt_asset_unique_sheet()?;
+    ctx.pump_ticks(10);
+    // P6-X85-F1 (and review C3): with Electrum on, the unique sheet must be on
+    // screen; an undrafted unit or another route fails the scene here.
+    ctx.rt_asset_sheet_recheck(true)?;
     if !drafted {
         println!(
             "asset-review-sheet-unique: rendered the Assets list instead \
              (the unique sheet could not be drafted — see the reason above)"
         );
     }
-    ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

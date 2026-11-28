@@ -429,6 +429,14 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// P6-X76b: the futures locks behind the future badges (Home's recent
+    /// rows, Activity, the transaction detail) landed. `None` = the read
+    /// died on the command thread: the badges keep their last state (no
+    /// toast — a background refresh the user never asked for).
+    FutureBadges {
+        /// The ledger's future locks (`Core::futures`), or `None`.
+        locks: Option<Vec<FutureLock>>,
+    },
     /// The settings currency persist landed (P5-B3-1 decision 2: the
     /// read-modify-write `Core::set_settings` of
     /// `ServicesSettings::fiat_currency`; a failure reverts the previous
@@ -711,6 +719,11 @@ impl fmt::Debug for VmResult {
                 write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
             }
             Self::FuturesError => f.write_str("FuturesError"),
+            Self::FutureBadges { locks } => write!(
+                f,
+                "FutureBadges {{ locks: {:?} }}",
+                locks.as_ref().map(Vec::len)
+            ),
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
             Self::ReceivePanel(p) => write!(f, "ReceivePanel({p:?})"),
@@ -993,6 +1006,13 @@ pub struct AppVm {
     /// P6-V41b (finding 069 item 1): Home global writes this run — a test
     /// hook ([`AppVm::home_syncs`]): flushes on another screen write none.
     home_syncs: u64,
+    /// P6-X76b: a future-badge read (`Core::futures`) is in flight.
+    badges_in_flight: bool,
+    /// P6-X76b: a wallet change asked for a badge read inside
+    /// [`FUTURE_BADGE_GAP`] (or while one was in flight); the tick serves it.
+    badges_due: bool,
+    /// P6-X76b: when the last badge read was issued.
+    badges_last: Option<Instant>,
     /// P6-V41b: Send form syncs the AppVm ran this run (a balance flush, a
     /// price, a Send route shown) — a test hook ([`AppVm::send_syncs`]).
     send_syncs: u64,
@@ -1236,6 +1256,28 @@ pub const RESUME_LOCK_GAP: Duration = Duration::from_secs(60);
 /// away under the user's hands.
 pub const PRICE_REFRESH: Duration = Duration::from_secs(5 * 60);
 
+/// P6-X76b: the shortest gap between two future-badge reads that a wallet
+/// change (a block, a tx) asks for. A scan's stream of flushes would
+/// otherwise read the ledger's futures back to back; a block every ~2 min is
+/// far apart, and entering a screen asks at once.
+pub const FUTURE_BADGE_GAP: Duration = Duration::from_secs(10);
+
+/// The future-badge read's throttle decision (review P6-X76b r1 — the
+/// node-less VM tests pin it; no read is issued by the decision, the caller
+/// does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadgeRead {
+    /// Issue the read now (at most one in flight, at most once per
+    /// [`FUTURE_BADGE_GAP`]).
+    Issue,
+    /// Keep the ask for the tick (the last read is inside the gap, or a
+    /// read is already in flight).
+    Defer,
+    /// No read and no kept ask (no badge screen shown, or the tick found
+    /// nothing due).
+    No,
+}
+
 /// P6-X39: the wait after a lookup that found no price (offline, the server
 /// unreachable or rate-limiting): the `≈ —` tip promises another try "in a
 /// few minutes", and the line comes back by itself when one succeeds. Gentle
@@ -1329,6 +1371,9 @@ impl AppVm {
             data_dir: None,
             weak_notice_shown: false,
             home_syncs: 0,
+            badges_in_flight: false,
+            badges_due: false,
+            badges_last: None,
             send_syncs: 0,
             send_dirty: false,
             restore_months_for: None,
@@ -1374,6 +1419,8 @@ impl AppVm {
     /// a stale "No activity yet" when the ledger has rows.
     pub(crate) fn enter_home(&mut self) {
         self.issue_home_history();
+        // P6-X76b: the recent rows' future badges.
+        self.issue_future_badges();
         self.issue_price();
         // P6-V21: the nudge card or line may need Core's two-step state.
         self.two_step_on_home();
@@ -1937,6 +1984,12 @@ impl AppVm {
                 && matches!(self.route(), Screen::Assets | Screen::AssetDetail)
             {
                 self.issue_assets();
+            }
+            // P6-X76b: a block can unlock a future and a tx can be a new
+            // one: while a badge screen shows, read the locks again
+            // (throttled — [`wallet_moved_for_badges`]).
+            if flush.tip.is_some() || !flush.txs.is_empty() {
+                self.wallet_moved_for_badges();
             }
         }
     }
@@ -3236,6 +3289,12 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::FutureBadges { locks } => {
+                    self.badges_in_flight = false;
+                    if let Some(locks) = locks {
+                        self.apply_future_badges(locks);
+                    }
+                }
                 VmResult::Currency(res) => {
                     self.sections.settings.dirty = true;
                     // The currency persist landed (P5-B3-1 decision 2): a
@@ -3638,6 +3697,8 @@ impl AppVm {
             return;
         };
         self.load_tx_detail(txid);
+        // P6-X76b: the shown tx's future badge.
+        self.issue_future_badges();
         self.router.navigate(Screen::TxDetail);
         self.sync_all();
     }
@@ -3845,7 +3906,15 @@ impl AppVm {
             if self.route() == Screen::Activity {
                 self.sync_activity();
             }
+            // P6-X76b: a shown future's time left on the detail moves too
+            // (its clock ticks; nothing else on the screen does).
+            if self.route() == Screen::TxDetail && self.tx_detail.shows_future() {
+                self.sync_tx_detail();
+            }
         }
+        // P6-X76b: a badge read a wallet change asked for inside the gap —
+        // served once the gap has passed.
+        self.serve_due_badges();
         // P6-V14 (finding 020): the shown words — hidden when the window
         // is no longer in front, else the 5:00 clock runs. Before the
         // auto-lock guard on purpose: both run with auto-lock off too.
@@ -4276,7 +4345,8 @@ impl AppVm {
     /// assets, and — if the Assets view is waiting for its list — plan the
     /// per-asset pages now.
     pub fn apply_aux(&mut self, futures: Vec<FutureLock>, assets: Vec<AssetBalance>) {
-        self.activity.set_futures(futures);
+        // P6-X76b: the same locks feed every screen's future badges.
+        self.store_future_locks(futures);
         self.activity.set_assets(assets);
         let plan = self.activity.first_page_plan();
         for ctx in plan {
@@ -4407,6 +4477,111 @@ impl AppVm {
         );
     }
 
+    // ── Future badges (P6-X76b) ─────────────────────────────────────────────
+
+    /// Hand the futures locks to every screen that shows future badges (Home's
+    /// recent rows, Activity (its Futures filter too) and the transaction
+    /// detail) and mark them for their next write. Home is written now if
+    /// shown; the callers sync Activity and the detail.
+    fn store_future_locks(&mut self, locks: Vec<FutureLock>) {
+        self.home.set_futures(locks.clone());
+        self.tx_detail.set_futures(locks.clone());
+        self.activity.set_futures(locks);
+        self.sections.home.dirty = true;
+        self.sections.activity.dirty = true;
+        self.sections.tx_detail.dirty = true;
+        self.sync_home();
+    }
+
+    /// Apply the future-badge read (`VmResult::FutureBadges`; the node-less
+    /// UI tests call this directly as their seed): every screen's badges
+    /// follow, and the shown one is written.
+    pub fn apply_future_badges(&mut self, locks: Vec<FutureLock>) {
+        self.store_future_locks(locks);
+        match self.route() {
+            Screen::Activity => self.sync_activity(),
+            Screen::TxDetail => self.sync_tx_detail(),
+            _ => {}
+        }
+    }
+
+    /// Read the futures locks for the badges on the command thread; the
+    /// result lands through [`VmResult::FutureBadges`]. One read at a time:
+    /// an ask while one is in flight is kept for the tick. A `None` handle
+    /// (node-less UI tests) issues nothing; those tests seed through
+    /// [`Self::apply_future_badges`].
+    fn issue_future_badges(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        if self.badges_in_flight {
+            self.badges_due = true;
+            return;
+        }
+        self.badges_in_flight = true;
+        self.badges_due = false;
+        self.badges_last = Some(Instant::now());
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.futures()),
+            move |res| {
+                let _ = tx.send(VmResult::FutureBadges { locks: res.ok() });
+            },
+        );
+    }
+
+    /// The screens that show future badges.
+    const fn badge_route(s: Screen) -> bool {
+        matches!(s, Screen::Home | Screen::Activity | Screen::TxDetail)
+    }
+
+    /// Whether a badge read goes out now: [`Self::wallet_moved_for_badges`]
+    /// passes `moved = true` (a flush moved the wallet — a new tip or a tx),
+    /// [`Self::serve_due_badges`] passes `false` (the tick).
+    fn badge_read(&self, moved: bool) -> BadgeRead {
+        if !Self::badge_route(self.route()) {
+            return BadgeRead::No;
+        }
+        let gap_passed = self
+            .badges_last
+            .is_none_or(|t| t.elapsed() >= FUTURE_BADGE_GAP);
+        if moved {
+            // A wallet move: read now, unless the last read is inside the
+            // gap or one is already in flight — then keep the ask for the
+            // tick.
+            if gap_passed && !self.badges_in_flight {
+                BadgeRead::Issue
+            } else {
+                BadgeRead::Defer
+            }
+        } else if self.badges_due && !self.badges_in_flight && gap_passed {
+            // The tick: a kept ask goes out once the gap has passed.
+            BadgeRead::Issue
+        } else {
+            BadgeRead::No
+        }
+    }
+
+    /// A flush moved the wallet (a new tip or a tx): while a screen with
+    /// badges is shown, read the locks again. A future unlocks at a block
+    /// (Core's flag flips there) and a new one arrives as a tx. At most once
+    /// per [`FUTURE_BADGE_GAP`]; an ask inside the gap is served by the tick.
+    fn wallet_moved_for_badges(&mut self) {
+        match self.badge_read(true) {
+            BadgeRead::Issue => self.issue_future_badges(),
+            BadgeRead::Defer => self.badges_due = true,
+            BadgeRead::No => {}
+        }
+    }
+
+    /// The tick's half of [`Self::wallet_moved_for_badges`]: a kept ask is
+    /// issued once the gap has passed (and only while a badge screen shows).
+    fn serve_due_badges(&mut self) {
+        if self.badge_read(false) == BadgeRead::Issue {
+            self.issue_future_badges();
+        }
+    }
+
     // ── Futures screen (P5-B1-4, PLAN §7.2) ──────────────────────────────────
 
     /// The screen was entered: fetch the ledger's future locks (plus the tip)
@@ -4426,6 +4601,8 @@ impl AppVm {
         if tip > 0 {
             self.futures.set_tip(tip);
         }
+        // P6-X76b: the same locks feed every screen's future badges.
+        self.store_future_locks(locks.clone());
         self.futures.set_locks(locks);
         if self.route() == Screen::Futures {
             self.sync_futures();
@@ -8583,5 +8760,167 @@ mod tests {
         assert!(t.sticky, "{t:?}");
         assert_eq!(t.kind, ToastKind::Info);
         assert_eq!(&t.message, m, "Core's text, unchanged");
+    }
+
+    // ── P6-X76b review r1: the badge-read throttle and the flip ────────────
+
+    // The testing backend is PER-THREAD (i-slint's `GLOBAL_CONTEXT` is a
+    // thread-local), so init exactly once per test thread — a later test on
+    // a fresh thread still gets its own backend, and a second VM within
+    // this test does not re-init (which would panic `AlreadySet`).
+    std::thread_local! {
+        static SLINT_TEST_BACKEND_INITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn ensure_slint_test_backend() {
+        SLINT_TEST_BACKEND_INITED.with(|inited| {
+            if !inited.get() {
+                i_slint_backend_testing::init_no_event_loop();
+                inited.set(true);
+            }
+        });
+    }
+
+    /// A node-less app VM on `route` (no `Core` handle): the badge read
+    /// issues nothing, so the tests drive the throttle decision directly
+    /// and land results through the same channel the command thread uses
+    /// (`VmResult::FutureBadges`).
+    fn badge_test_vm(route: Screen) -> AppVm {
+        ensure_slint_test_backend();
+        let app = Rc::new(crate::App::new().expect("app builds"));
+        app.show().expect("app shows");
+        let mut vm = AppVm::new(app, None, Duration::ZERO, route);
+        vm.start();
+        vm
+    }
+
+    /// Review P6-X76b r1 (the missing flip test, decision half): a new tip
+    /// makes the throttle issue ONE badge read — and nothing again within
+    /// 10 s (a second wallet move is kept; the tick serves the kept ask
+    /// once the gap has passed). Red before: the logic was inline in the
+    /// two callers and untested (every "flip" test set `spendable` by hand).
+    #[test]
+    fn a_new_tip_issues_one_badge_read_and_throttles_the_rest() {
+        let mut vm = badge_test_vm(Screen::Home);
+        // A new tip while Home shows: the first read goes out at once.
+        assert_eq!(
+            vm.badge_read(true),
+            BadgeRead::Issue,
+            "the first tip issues"
+        );
+        // Mirror what issue_future_badges sets once a read is sent (node-
+        // less: no handle to send it through).
+        vm.badges_in_flight = true;
+        vm.badges_last = Some(Instant::now());
+        // A second tip 3 s later: inside the gap — the ask is KEPT, not
+        // issued.
+        vm.badges_last = Some(Instant::now() - Duration::from_secs(3));
+        assert_eq!(vm.badge_read(true), BadgeRead::Defer, "within the gap");
+        vm.badges_due = true; // what wallet_moved_for_badges records
+        // The tick within the gap: still nothing.
+        assert_eq!(
+            vm.badge_read(false),
+            BadgeRead::No,
+            "the tick waits out the gap"
+        );
+        // At 9 s: the kept ask is kept (the gap has not passed).
+        vm.badges_last = Some(Instant::now() - Duration::from_secs(9));
+        assert_eq!(vm.badge_read(false), BadgeRead::No, "9 s is inside the gap");
+        // The read lands (the command thread): in flight clears.
+        vm.badges_in_flight = false;
+        // At 11 s: the kept ask goes out — one read, none again within 10 s.
+        vm.badges_last = Some(Instant::now() - Duration::from_secs(11));
+        assert_eq!(
+            vm.badge_read(false),
+            BadgeRead::Issue,
+            "the kept ask at 11 s"
+        );
+        // A fresh tip 2 s after that read: throttled again (the gap
+        // restarted at the read).
+        vm.badges_last = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(vm.badge_read(true), BadgeRead::Defer, "the gap restarted");
+        // A screen without badges never issues or keeps an ask.
+        let other = badge_test_vm(Screen::Futures);
+        assert_eq!(other.badge_read(true), BadgeRead::No, "no badge screen");
+    }
+
+    /// Review P6-X76b r1 (flip half): a new tip flushes the wallet (the
+    /// throttled read goes out); until the RESULT lands the row stays
+    /// locked (incoming badges read Core's `spendable` flag — never
+    /// recomputed here); the result flips the row to unlocked through the
+    /// same channel the command thread delivers it on.
+    #[test]
+    fn the_badge_read_result_flips_a_locked_row_to_unlocked() {
+        let now = 1_700_000_000;
+        let mut vm = badge_test_vm(Screen::Home);
+        // The wallet: one send mined at 100 under tip 101 — a future with a
+        // 2-block maturity confirmed at 100 (one block from maturity).
+        vm.home_mut().set_tip(101);
+        vm.home_mut().apply_tx(&rl_core::api::TxSummary {
+            txid: Txid::of(&[7]),
+            height: Some(100),
+            timestamp: now,
+            status: rl_core::api::TxStatus::Confirmed,
+            net_sats: -2_000_000_000,
+            label: None,
+            instant_locked: false,
+            consolidation: false,
+        });
+        let lock = FutureLock {
+            txid: Txid::of(&[7]),
+            amount_sats: 2_000_000_000,
+            maturity: Some(2),
+            lock_time: None,
+            confirmed_height: Some(100),
+            confirmed_time: None,
+            spendable: false,
+            direction: rl_core::api::FutureDirection::Incoming,
+            recipient: None,
+        };
+        vm.apply_future_badges(vec![lock.clone()]);
+        let r = vm.home().rows(now).into_iter().next().expect("the row");
+        assert_eq!(r.future_label, "Future locked");
+        assert_eq!(r.countdown, "unlocks in ~1 block (~2 min)");
+
+        // A new tip arrives (the flush's moved-wallet path — it asks for the
+        // read, which issues nothing node-less). Mirror its flight state:
+        // within the gap nothing more is issued, by the move or the tick.
+        vm.handle_flush(&UiFlush {
+            tip: Some(crate::events::TipInfo {
+                height: 102,
+                hash: rl_core::BlockHash::of(&[9]),
+                chainlocked: true,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(vm.badge_read(true), BadgeRead::Issue, "the read is issued");
+        vm.badges_in_flight = true;
+        vm.badges_last = Some(Instant::now());
+        assert_eq!(
+            vm.badge_read(true),
+            BadgeRead::Defer,
+            "nothing again within 10 s"
+        );
+        assert_eq!(
+            vm.badge_read(false),
+            BadgeRead::No,
+            "the tick waits out the gap"
+        );
+
+        // The read lands: at the new tip the ledger matured the coin — Core's
+        // flag flips, delivered through the command thread's channel.
+        let mut matured = lock;
+        matured.spendable = true;
+        vm.results_tx
+            .send(VmResult::FutureBadges {
+                locks: Some(vec![matured]),
+            })
+            .expect("result channel");
+        assert!(vm.pump_results(), "the result is dispatched");
+
+        let r = vm.home().rows(now).into_iter().next().expect("the row");
+        assert_eq!(r.future_label, "Future unlocked");
+        assert!(!r.future_locked, "the padlock opens");
+        assert_eq!(r.countdown, "Spendable");
     }
 }

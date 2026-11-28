@@ -70,6 +70,8 @@ use crate::keys::imported::ImportedAccount;
 
 use rl_primitives::ecdsa::EcdsaError;
 
+pub mod asset_issue;
+
 /// Wire hashtype for SIGHASH_ALL (Core `script.h` numerics; the frozen
 /// `SighashFlags` constants are internal ordinals).
 const SIGHASH_ALL_WIRE: u8 = 0x01;

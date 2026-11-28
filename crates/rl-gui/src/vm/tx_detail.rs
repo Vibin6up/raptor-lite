@@ -18,9 +18,9 @@
 //! `ui/screens/tx-detail.slint` (PLAN §7 rule 1).
 
 use crate::clipboard::{Clipboard, ClipboardError};
-use crate::vm::{format, router::Screen};
+use crate::vm::{format, home, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
-use rl_core::api::{ScriptView, TxSummary};
+use rl_core::api::{FutureLock, ScriptView, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::ModelRc;
@@ -107,6 +107,21 @@ pub struct DetailView {
     /// The one-time explorer notice is up (a link was clicked before the
     /// notice was ever accepted; Open or Cancel closes it).
     pub notice_open: bool,
+    /// P6-X76b: the future badge's words ("Future locked" / "Future
+    /// unlocked"); "" = not a future.
+    pub future_label: String,
+    /// P6-X76b: the future is still locked (the closed padlock).
+    pub future_locked: bool,
+    /// P6-X76b: the time left while locked ("unlocks in ~9 blocks (~18
+    /// min)" / "unlocks 10 blocks after confirmation" / "Spendable" once a
+    /// mature incoming coin unlocks); "" otherwise.
+    pub future_text: String,
+    /// P6-X76b item 2 (review C2): the detail's second info line, joined by
+    /// the VM — `"Confirmations: N · Block height: 1,458,817"` (both
+    /// present while the tip is known and the tx is in a block),
+    /// `"Block height: N"` alone while the tip is unknown, `""` for an
+    /// unconfirmed tx (the line hides).
+    pub block_info: String,
 }
 
 /// The tx's label edit (P5-B2-2 decision 1): the address being labelled —
@@ -153,6 +168,9 @@ pub struct TxDetailVm {
     /// The label edit (P5-B2-2 decision 1) — `None` = the label renders
     /// read-only (P5-B1-3's shape).
     label_draft: Option<LabelDraft>,
+    /// P6-X76b: the futures locks (`Core::futures`) — the shown tx, when it
+    /// is a future, carries its lock badge.
+    futures: Vec<FutureLock>,
 }
 
 /// The browser launcher's shape (a [`BrowserCommand`] in, the spawn result
@@ -175,6 +193,7 @@ impl Default for TxDetailVm {
             // Matches the gui.toml default (a gui.toml-less node is mainnet).
             network: Chain::Mainnet,
             label_draft: None,
+            futures: Vec::new(),
         }
     }
 }
@@ -667,6 +686,20 @@ impl TxDetailVm {
         self.tip_height = Some(height);
     }
 
+    /// P6-X76b: the futures locks (the shown tx's future badge).
+    pub fn set_futures(&mut self, locks: Vec<FutureLock>) {
+        self.futures = locks;
+    }
+
+    /// P6-X76b: the shown tx is a future (the tick re-syncs the screen only
+    /// then — its time left moves; nothing else on it does).
+    #[must_use]
+    pub fn shows_future(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| self.futures.iter().any(|l| l.txid == d.summary.txid))
+    }
+
     /// A `TxChanged` flush row: refresh this screen's summary when the txid
     /// matches (the badge follows the new `TxStatus`).
     pub fn apply_tx(&mut self, tx: &TxSummary) {
@@ -678,9 +711,16 @@ impl TxDetailVm {
         }
     }
 
-    /// The formatted view (builds the model rows and the status word).
+    /// The formatted view (builds the model rows and the status word) at
+    /// the wall clock (the future badge's time left ticks with it).
     #[must_use]
     pub fn view(&self) -> DetailView {
+        self.view_at(home::unix_now())
+    }
+
+    /// The formatted view against `now` (Unix seconds) — the tests pin it.
+    #[must_use]
+    pub fn view_at(&self, now: i64) -> DetailView {
         let txid = self.txid.map(|t| t.to_display_hex()).unwrap_or_default();
         // P6-UI2b: the row's middle-truncated form of the same hex (Copy
         // hands over the full string above).
@@ -713,6 +753,27 @@ impl TxDetailVm {
         // and Home ("Unconfirmed 1/6" / "Confirmed") — the count is folded
         // into the badge, so there is no separate "n of 6" line.
         let sb = format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
+        // P6-X76b: the shown tx's future badge (locked / unlocked, the time
+        // left) — the same [`super::futures::badge`] the rows show.
+        let fb = self
+            .futures
+            .iter()
+            .find(|l| l.txid == s.txid)
+            .map(|l| super::futures::badge(l, self.tip_height, now))
+            .unwrap_or_default();
+        // P6-X76b item 2 (review C2): the second info line under the time —
+        // "Confirmations: N · Block height: H", always on its own line (the
+        // screen never formats).
+        let confirmations = super::futures::confirmations(s.height, self.tip_height);
+        let block_info = match (confirmations, s.height) {
+            (Some(n), Some(h)) => format!(
+                "Confirmations: {} · Block height: {}",
+                super::futures::group_digits(u32::try_from(n).unwrap_or(u32::MAX)),
+                super::futures::group_digits(h)
+            ),
+            (None, Some(h)) => format!("Block height: {}", super::futures::group_digits(h)),
+            _ => String::new(),
+        };
         DetailView {
             found: true,
             loading: self.loading,
@@ -736,6 +797,10 @@ impl TxDetailVm {
                 .collect(),
             explorer_links: self.links_live(),
             notice_open: self.pending.is_some(),
+            future_label: fb.label,
+            future_locked: fb.locked,
+            future_text: fb.time_left,
+            block_info,
         }
     }
 
@@ -876,6 +941,11 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_has_fee(v.has_fee);
     g.set_explorer_links(v.explorer_links);
     g.set_explorer_notice_open(v.notice_open);
+    // P6-X76b: the future badge and the second info line (review C2).
+    g.set_future_label(SharedString::from(v.future_label));
+    g.set_future_locked(v.future_locked);
+    g.set_future_text(SharedString::from(v.future_text));
+    g.set_block_info(SharedString::from(v.block_info));
 }
 
 /// One row into the Slint struct.
