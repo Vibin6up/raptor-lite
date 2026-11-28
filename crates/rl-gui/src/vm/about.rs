@@ -15,6 +15,7 @@
 use rl_core::api::UpdateInfo;
 
 use crate::vm::router::Screen;
+use crate::vm::tx_detail::{BrowserCommand, Platform};
 
 /// The one release-page prefix this build may link (decision 4; mirrors
 /// `rl_services::is_release_page_url`, which the service client applies at
@@ -27,6 +28,63 @@ pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/Vibin6up/raptor-lite/r
 #[must_use]
 pub fn release_page_ok(url: &str) -> bool {
     url.starts_with(RELEASE_PAGE_PREFIX) && url.len() > RELEASE_PAGE_PREFIX.len()
+}
+
+/// P6-X89: the makers' site (the About logo and the `6uplabs.com` line).
+/// NEVER read from network, settings or env (the card's rule): a
+/// compile-time constant.
+pub const MAKER_SITE_URL: &str = "https://www.6uplabs.com";
+
+/// P6-X89: the GitHub source-and-releases page (the About credits' source
+/// line). The release-page gate (`RELEASE_PAGE_PREFIX`) is the releases path
+/// OF this page — the two share one repo, so a unit test keeps them from
+/// drifting apart.
+pub const SOURCE_URL: &str = "https://github.com/Vibin6up/raptor-lite";
+
+/// P6-X89: why an About link was refused before any process started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedSiteUrl(pub String);
+
+impl std::fmt::Display for RefusedSiteUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused a non-https About link: {}", self.0)
+    }
+}
+
+impl std::error::Error for RefusedSiteUrl {}
+
+/// The browser command that opens `url` on `platform` (P6-X89): the SAME
+/// launcher the Transaction detail's explorer links use (P6-X75) —
+/// `<system_root>\explorer.exe` on Windows (the full path: no PATH search,
+/// no command shell, so nothing a shell could read as syntax is ever
+/// parsed), `open` on macOS, `xdg-open` elsewhere — the URL the only
+/// argument. Only https URLs are accepted; the callers pass the two
+/// compile-time constants above, never network or user data. (A value, like
+/// `tx_detail::browser_command`, so every platform's command is
+/// unit-testable on any host.)
+pub fn site_browser_command(
+    platform: Platform,
+    url: &str,
+    system_root: &str,
+) -> Result<BrowserCommand, RefusedSiteUrl> {
+    if !url.starts_with("https://") {
+        return Err(RefusedSiteUrl(url.to_owned()));
+    }
+    let url = url.to_owned();
+    Ok(match platform {
+        Platform::Windows => BrowserCommand {
+            program: format!("{}\\explorer.exe", system_root.trim_end_matches('\\')),
+            args: vec![url],
+        },
+        Platform::MacOs => BrowserCommand {
+            program: "open".to_owned(),
+            args: vec![url],
+        },
+        Platform::Other => BrowserCommand {
+            program: "xdg-open".to_owned(),
+            args: vec![url],
+        },
+    })
 }
 
 /// The version line About shows (finding 037): `"1.0.0-rc.1 (afc2a807)"`
@@ -250,5 +308,42 @@ mod tests {
         // finding 051 split 3 (P6-G19): one publisher everywhere — the
         // installer, the exe's version information and this page.
         assert_eq!(AboutVm::publisher(), "6up Labs");
+    }
+
+    #[test]
+    fn the_release_pages_are_the_source_pages_releases() {
+        // P6-X89: the release-page gate is the releases path OF the source
+        // page — the constants can't drift apart (a renamed repo would
+        // break BOTH).
+        let releases_of_source = format!("{SOURCE_URL}/releases/");
+        assert!(RELEASE_PAGE_PREFIX.starts_with(releases_of_source.as_str()));
+        assert_eq!(RELEASE_PAGE_PREFIX, releases_of_source);
+    }
+
+    #[test]
+    fn the_about_links_build_the_explorer_launchers_on_every_platform() {
+        // Windows (P6-X75): the full-path explorer.exe, the URL its only
+        // argument — no shell anywhere.
+        let w = site_browser_command(Platform::Windows, MAKER_SITE_URL, r"C:\Windows").unwrap();
+        assert_eq!(w.program, r"C:\Windows\explorer.exe");
+        assert_eq!(w.args, vec![MAKER_SITE_URL.to_owned()]);
+        // A trailing slash on the root must not double up.
+        let w2 = site_browser_command(Platform::Windows, SOURCE_URL, r"C:\Windows\").unwrap();
+        assert_eq!(w2.program, r"C:\Windows\explorer.exe");
+        assert_eq!(w2.args, vec![SOURCE_URL.to_owned()]);
+
+        // macOS: open; Linux and the rest: xdg-open.
+        let m = site_browser_command(Platform::MacOs, MAKER_SITE_URL, "unused").unwrap();
+        assert_eq!(m.program, "open");
+        assert_eq!(m.args, vec![MAKER_SITE_URL.to_owned()]);
+        let o = site_browser_command(Platform::Other, SOURCE_URL, "unused").unwrap();
+        assert_eq!(o.program, "xdg-open");
+        assert_eq!(o.args, vec![SOURCE_URL.to_owned()]);
+
+        // A non-https URL is refused before any process starts.
+        assert!(matches!(
+            site_browser_command(Platform::Other, "javascript:alert(1)", "x"),
+            Err(RefusedSiteUrl(_))
+        ));
     }
 }
