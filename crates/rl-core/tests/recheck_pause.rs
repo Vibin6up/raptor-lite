@@ -456,3 +456,40 @@ fn x69_t6_stop_during_a_round_scan_ends_the_round_within_the_bound() {
 
     rl_spv::scan::scanner::set_scan_pause(None);
 }
+
+/// Review r1 C5: a paused scan is not a settled one. The startup is paused
+/// with a re-check still owed; it ends steady as before (the pause has its
+/// own fact), but the scan-state slot must not say `Settled`, and it does
+/// only once the user has resumed and the re-check has run. Before the
+/// fix the "what is owed" question answered "nothing" for any paused scan,
+/// so the slot (and the "scan: settled" log line) said settled here.
+#[test]
+fn x69_r1_a_paused_scan_does_not_read_settled() {
+    use rl_core::spv::{ScanState, spv_scan_state};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pause = Arc::new(AtomicBool::new(true));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let (mut rt, _rx, db_path, base, starts) = floor_fixture("x69-r1-c5", BASE);
+    let wallet = OneWallet(Hash160::from_stored([0xA5; 20]));
+
+    rt.startup(&wallet).expect("the paused startup completes");
+    assert_eq!(setting(&db_path, "scan_growth_floor"), Some("50".into()));
+    assert!(starts.lock().unwrap().is_empty(), "nothing was re-checked");
+    assert_eq!(
+        spv_scan_state(),
+        Some(ScanState::CatchUp),
+        "paused with a re-check owed is not settled"
+    );
+
+    base.store(0, Ordering::SeqCst);
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+    assert_eq!(
+        spv_scan_state(),
+        Some(ScanState::Settled),
+        "resumed, re-checked, marker at the tip"
+    );
+
+    rl_spv::scan::scanner::set_scan_pause(None);
+}

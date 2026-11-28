@@ -49,7 +49,13 @@ use super::scan_resume::{
 /// below the lowest, `scanned` is not). `scan_batch` is the runtime's own
 /// scan (the appeared wallet's, and the re-check). Every ask is recorded
 /// as `(step 2?, start)`.
+///
+/// Review r1: `step` > 0 cuts `scan_batch` into batches of that many
+/// blocks, and `fail_on_ask` (0 = never) makes the n-th `scan_batch` ask
+/// fail, a peer error that cuts a re-check.
 struct RoundSide {
+    step: u64,
+    fail_on_ask: AtomicU64,
     tip: AtomicU64,
     hashes: Vec<Hash256>,
     db_path: PathBuf,
@@ -115,13 +121,27 @@ impl SpvSide for RoundSide {
         })
     }
     fn scan_batch(&self, _watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
-        self.asks.lock().unwrap().push((false, start));
+        let nth = {
+            let mut asks = self.asks.lock().unwrap();
+            asks.push((false, start));
+            asks.iter().filter(|(step2, _)| !*step2).count() as u64
+        };
+        if nth == self.fail_on_ask.load(Ordering::SeqCst) {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: format!("injected failure on scan_batch ask {nth}"),
+            });
+        }
         let tip = self.tip();
+        let end = match self.step {
+            0 => tip,
+            step => (start + step - 1).min(tip),
+        };
         Ok(ScanBatch {
-            scanned: tip,
+            scanned: end,
             events: Vec::new(),
-            withheld: self.withheld_in(start, tip),
-            done: true,
+            withheld: self.withheld_in(start, end),
+            done: end >= tip,
         })
     }
     fn mempool(&self) -> Result<MempoolPhase, SpvError> {
@@ -171,6 +191,36 @@ impl SpvSide for RoundSide {
 
 /// One runtime over a 45-header chain whose block `at` carries `extra`;
 /// the side's tip starts at 40.
+/// Review r1: the rig's shape beyond the T1-T3 default.
+struct Shape {
+    /// The chain's length (the side's header hashes).
+    len: u64,
+    /// How many of those headers the header store holds (fewer than `len`
+    /// leaves the heights above it without a stored header).
+    stored: u64,
+    /// The side's tip at the start.
+    tip: u64,
+    /// `RoundSide::step`.
+    step: u64,
+    /// A stored growth floor (a re-check is owed from it).
+    floor: Option<u64>,
+    /// Withheld entries beside the one at `at`.
+    more_withheld: Vec<(Hash256, u64)>,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            len: 45,
+            stored: 45,
+            tip: 40,
+            step: 0,
+            floor: None,
+            more_withheld: Vec::new(),
+        }
+    }
+}
+
 struct Rig {
     rt: SpvRuntime,
     side: Arc<RoundSide>,
@@ -194,8 +244,27 @@ impl Rig {
         attached: bool,
         served: bool,
     ) -> Self {
-        let (chain_dir, hashes, blocks) =
-            make_chain(tag, 45, &HashMap::from([(at, extra.clone())]));
+        Self::build(tag, at, extra, marker, attached, served, Shape::default())
+    }
+
+    fn build(
+        tag: &str,
+        at: u64,
+        extra: &RawTx,
+        marker: Option<u64>,
+        attached: bool,
+        served: bool,
+        shape: Shape,
+    ) -> Self {
+        let extras = HashMap::from([(at, extra.clone())]);
+        let (chain_dir, hashes, blocks) = make_chain(tag, shape.len, &extras);
+        // The same headers (the chain is a pure function of its inputs),
+        // fewer of them in the store.
+        let chain_dir = if shape.stored < shape.len {
+            make_chain(&format!("{tag}-short"), shape.stored, &extras).0
+        } else {
+            chain_dir
+        };
         let dir = temp_dir(&format!("{tag}-data"));
         let db_path = dir.join("wallet.sqlite");
         let ledger_path = dir.join("ledger.sqlite");
@@ -203,6 +272,10 @@ impl Rig {
         db.settings_set("scan_from", "1").unwrap();
         if let Some(m) = marker {
             db.settings_set("scanned_height", &m.to_string()).unwrap();
+        }
+        if let Some(f) = shape.floor {
+            db.settings_set("scan_growth_floor", &f.to_string())
+                .unwrap();
         }
         drop(db);
         let ledger = Ledger::create(&ledger_path, Params::REGTEST).unwrap();
@@ -223,11 +296,15 @@ impl Rig {
             FakeFetcher::new(&[])
         });
         let fetcher_dyn: Arc<dyn HiddenBlockFetcher> = fetcher.clone();
+        let mut withheld = vec![(extra.txid(), at)];
+        withheld.extend(shape.more_withheld.iter().cloned());
         let side = Arc::new(RoundSide {
-            tip: AtomicU64::new(40),
+            step: shape.step,
+            fail_on_ask: AtomicU64::new(0),
+            tip: AtomicU64::new(shape.tip),
             hashes: hashes.clone(),
             db_path: db_path.clone(),
-            withheld: vec![(extra.txid(), at)],
+            withheld,
             asks: Mutex::new(Vec::new()),
         });
         let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(256);
@@ -434,4 +511,119 @@ fn t3_unserved_withheld_block_keeps_the_cap_and_is_asked_again() {
         "the unsettled height is asked again"
     );
     assert_eq!(rig.marker(), 29);
+}
+
+// ---- review r1 ----
+
+/// The stored re-check cursor (`scan_recheck_through`); empty is unset.
+fn recheck_cursor(db_path: &Path) -> Option<u64> {
+    WalletDb::open(db_path)
+        .unwrap()
+        .settings_get("scan_recheck_through")
+        .unwrap()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+}
+
+/// T5 with a false positive in the first batch (review r1 C1). A re-check
+/// of 1..=9000 in 1 000-block batches meets a withheld false positive at
+/// block 12 and is cut at its eighth batch. Once the frontier is 4 000
+/// blocks past the entry (the fifth batch) the re-check settles it from
+/// the full block, so the cursor on disk is 6 000 (one batch behind) and
+/// the next round goes on at 6 001. Before the fix the re-check had no
+/// mid-pass resolve: the cursor stayed at 11 for the whole pass and the
+/// next round checked the range again from block 12.
+#[test]
+fn t5_cut_recheck_resumes_above_a_false_positive_in_its_first_batch() {
+    let fp = third_party_tx();
+    let mut rig = Rig::build(
+        "x69-t5fp",
+        12,
+        &fp,
+        Some(9_000),
+        true,
+        true,
+        Shape {
+            len: 9_000,
+            stored: 9_000,
+            tip: 9_000,
+            step: 1_000,
+            floor: Some(0),
+            more_withheld: Vec::new(),
+        },
+    );
+    rig.side.fail_on_ask.store(8, Ordering::SeqCst);
+
+    assert!(rig.rt.pump(&rig.wallet).is_err(), "the re-check is cut");
+
+    assert_eq!(growth_floor(&rig.db_path), Some(0), "still owed");
+    assert_eq!(rig.fetches(12), 1, "the entry's block was fetched mid-pass");
+    assert_eq!(
+        recheck_cursor(&rig.db_path),
+        Some(6_000),
+        "the cursor is one batch behind the cut, well above the settled entry"
+    );
+    assert_eq!(rig.marker(), 9_000, "the re-check never moves the marker");
+
+    rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+    rig.round();
+
+    let starts: Vec<u64> = rig.side.asks().iter().map(|(_, s)| *s).collect();
+    assert_eq!(
+        starts[8..],
+        [6_001, 7_001, 8_001],
+        "the next round goes on after the cursor: {starts:?}"
+    );
+    assert_eq!(rig.fetches(12), 1, "the settled block is not fetched again");
+    assert_eq!(
+        rig.status(&fp.txid()),
+        None,
+        "a third-party tx is not booked"
+    );
+    assert_eq!(rig.marker(), 9_000);
+    assert_eq!(growth_floor(&rig.db_path), None, "the re-check is done");
+    assert_eq!(recheck_cursor(&rig.db_path), None);
+}
+
+/// Review r1 C7. The round's scan step (21..=40) reports two withheld
+/// entries: a false positive at 30, whose block is served, and one at 38,
+/// a height the header store does not hold (it ends at 35). The first is
+/// dropped; the second cannot be verified against anything and keeps the
+/// cap: the marker is 37 and the next round asks from 38. Before the fix
+/// the entry at 38 fell out of the list as soon as any other height was
+/// planned, and the marker went to the tip past it.
+#[test]
+fn c7_withheld_height_without_a_stored_header_keeps_the_cap() {
+    let fp = third_party_tx();
+    let ghost = (Hash256::of(&[0xC7; 32]), 38);
+    let mut rig = Rig::build(
+        "x69-c7",
+        30,
+        &fp,
+        Some(20),
+        true,
+        true,
+        Shape {
+            stored: 35,
+            more_withheld: vec![ghost],
+            ..Shape::default()
+        },
+    );
+
+    rig.round();
+
+    assert_eq!(rig.fetches(30), 1, "the served block is fetched once");
+    assert_eq!(
+        rig.marker(),
+        37,
+        "the unsettled entry at 38 still caps the marker"
+    );
+
+    rig.round();
+    assert_eq!(
+        rig.side.asks().last(),
+        Some(&(true, 38)),
+        "the next round asks for the capped height again"
+    );
+    assert_eq!(rig.fetches(30), 1, "the settled block is not fetched again");
 }

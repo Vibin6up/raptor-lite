@@ -1245,6 +1245,15 @@ pub struct SpvRuntime {
     /// P6-X69: a growth re-check ran (startup or this round); the round's
     /// end then says where the scan stands (`emit_steady`).
     recheck_ran: bool,
+    /// Review r1 C6: step 2 moved the marker in a round that owes a word
+    /// on where the scan stands; said at the round's END, after the growth
+    /// block and the re-check (a `SteadyState` said right after step 2
+    /// could come before the floor that round's coins store). Kept across
+    /// a round that fails in between: the next round's end says it.
+    steady_owed_at_round_end: bool,
+    /// Review r1 C9: the pass-cap warning was said for the standing
+    /// re-check; cleared when a re-check completes.
+    recheck_cap_warned: bool,
     /// P6-X69: the tip before the running steady round's header step, for
     /// the `Tip` event's "is the scan behind?" answer (`None` outside a
     /// round).
@@ -1420,6 +1429,8 @@ impl SpvRuntime {
             appear_round: false,
             scan_sync_owed: false,
             recheck_ran: false,
+            steady_owed_at_round_end: false,
+            recheck_cap_warned: false,
             round_prev_tip: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
@@ -2484,9 +2495,18 @@ impl SpvRuntime {
                     // requires the phase's full completion.
                     // P6-X19: not while a growth floor stands (a capped
                     // pass): its re-check still needs the headers below.
+                    // Review r1 C8: nor while the STORED marker is below
+                    // the tip (the end-of-phase re-check lowers it for a
+                    // height no endpoint served, and clears the floor): the
+                    // next scan start still needs those headers. A runtime
+                    // without a wallet db has no marker to ask.
+                    let tip = self.tip.height;
+                    let marker_at_tip =
+                        self.wallet_db.is_none() || self.stored_marker().is_some_and(|m| m >= tip);
                     if !paused
                         && withheld.is_empty()
                         && scanned >= self.tip.height
+                        && marker_at_tip
                         && matches!(self.growth_floor(), Ok(None))
                     {
                         let floor = wallet.min_tx_height();
@@ -3537,6 +3557,9 @@ impl SpvRuntime {
             let mut withheld: Vec<(Hash256, u64)> = Vec::new();
             // The previous batch's end, to store with this batch.
             let mut behind: Option<u64> = None;
+            // Review r1 C1: the lowest withheld height the mid-pass
+            // resolve last ran for (one fetch per stuck minimum).
+            let mut last_resolved_min: Option<u64> = None;
             loop {
                 if stopping() {
                     return Ok(Recheck::Held);
@@ -3576,6 +3599,20 @@ impl SpvRuntime {
                 // left it. The cursor only in a pass that has not grown.
                 let store = behind.filter(|_| !grew);
                 self.apply_scan_batch_with(&sc.events, None, store)?;
+                // Review r1 C1: the appear scan's mid-pass resolve, here
+                // too. Without it one withheld false positive early in the
+                // range kept the cursor below its height for the whole
+                // pass, and a cut re-check started again near the floor.
+                // A payment it books is a gain the next batch's watch read
+                // sees (and its floor write empties the cursor), so that
+                // batch stores no cursor: the one-batch-behind rule holds.
+                if let Some(low) = lowest_withheld(&withheld)
+                    && sc.scanned.saturating_sub(low) >= RESOLVE_GAP_BLOCKS
+                    && last_resolved_min != Some(low)
+                {
+                    last_resolved_min = Some(low);
+                    self.resolve_withheld(wallet, &mut withheld, Some(floor))?;
+                }
                 let last = sc.done || sc.scanned >= to;
                 behind = Some(match lowest_withheld(&withheld) {
                     Some(h) => sc.scanned.min(h.saturating_sub(1)),
@@ -3593,17 +3630,29 @@ impl SpvRuntime {
                 );
                 cursor = sc.scanned + 1;
             }
-            self.resolve_withheld(wallet, &mut withheld, None)?;
-            if stopping() {
-                return Ok(Recheck::Held);
-            }
+            // Review r1 C2: with the re-check's own floor, so a booked
+            // payee's mark that widens the window empties the cursor in
+            // the mark's transaction, and the gain check comes BEFORE the
+            // stop return: a quit right after the resolve must not leave
+            // a cursor that stands for a narrower window.
+            self.resolve_withheld(wallet, &mut withheld, Some(floor))?;
             let after = wallet.watch().map_err(Self::map_side)?;
             if watch_gained(&watch, &after) {
                 self.note_growth_floor(floor)?;
-                self.side.extend_watch(&after).map_err(Self::map_side)?;
+                if let Err(e) = self.side.extend_watch(&after) {
+                    if stopping() {
+                        // Closing: the floor is stored and the cursor is
+                        // empty; the next start adopts the stored watch.
+                        return Ok(Recheck::Held);
+                    }
+                    return Err(Self::map_side(e));
+                }
                 self.set_watch(after);
                 watch = self.watch.clone();
                 grew = true;
+            }
+            if stopping() {
+                return Ok(Recheck::Held);
             }
             if grew {
                 first = floor.saturating_add(1);
@@ -3627,10 +3676,21 @@ impl SpvRuntime {
                 set_scan_pass(None);
                 self.emit_sync(SyncPhase::Scanning, to, self.tip.height.max(to), None);
             }
+            self.recheck_cap_warned = false;
             return Ok(Recheck::Done);
         }
         // Still growing after the pass cap: the floor stays, the next
-        // round goes on.
+        // round goes on. Review r1 C9: said once (the startup ends on
+        // `Scanning` here, and a one-shot caller needs to hear why), not
+        // again by every later round that reaches the cap.
+        if !std::mem::replace(&mut self.recheck_cap_warned, true) {
+            self.on_event(SpvEvent::ScanWarning {
+                message: format!(
+                    "scan: wallet watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes — \
+                     progress kept, the next sync resumes from the last scanned batch"
+                ),
+            })?;
+        }
         Ok(Recheck::Held)
     }
 
@@ -3696,6 +3756,14 @@ impl SpvRuntime {
 
     /// One settings read (see [`Self::with_settings`]); a failed read is
     /// unset.
+    /// The stored scan resume point (`scanned_height`); `None` without a
+    /// wallet db or a readable value.
+    fn stored_marker(&self) -> Option<u64> {
+        let path = self.wallet_db.as_deref()?;
+        self.read_setting(path, "scanned_height")
+            .and_then(|s| s.parse::<u64>().ok())
+    }
+
     fn read_setting(&self, path: &Path, key: &str) -> Option<String> {
         self.with_settings(path, |c| settings_get_on(c, key))
             .ok()
@@ -5253,10 +5321,11 @@ impl SpvRuntime {
         }
         // P6-X52a (X34 review L-C5): see `scan_sync_owed`. P6-X69: also
         // whenever the marker is still below the tip.
+        // Review r1 C6: noted here, said at the round's end.
         if let Some(marker) = moved_to
             && (self.scan_sync_owed || marker < self.tip.height)
         {
-            self.emit_steady(self.tip.height);
+            self.steady_owed_at_round_end = true;
         }
         // Step 3's events (the mempool step), one by one. X19-R finding 1:
         // step 2 has moved the marker to the tip by now, so a payee that
@@ -5492,7 +5561,11 @@ impl SpvRuntime {
         };
         // A re-check ran in this round (at its top or just now): say where
         // the scan stands. Only a settled scan reads steady.
-        if std::mem::take(&mut self.recheck_ran) {
+        // Review r1 C6: or step 2 moved the marker (see
+        // `steady_owed_at_round_end`). One line for both.
+        let recheck_ran = std::mem::take(&mut self.recheck_ran);
+        let step_moved = std::mem::take(&mut self.steady_owed_at_round_end);
+        if recheck_ran || step_moved {
             self.emit_steady(self.tip.height);
         }
         self.round_prev_tip = None;
@@ -6567,8 +6640,8 @@ impl SpvRuntime {
     ///
     /// P6-X19 (X19-R finding 2): `floor` is the scanning pass's growth
     /// floor (`start - 1`): a booked payment's mark that grows the window
-    /// stores it ([`Self::mark_payees`]). `None` in the re-check, whose own
-    /// floor already stands.
+    /// stores it ([`Self::mark_payees`]). The re-check passes its own floor
+    /// (review r1 C2): the mark's floor write is what empties the cursor.
     fn resolve_withheld(
         &mut self,
         wallet: &impl WalletWatch,
@@ -6597,13 +6670,19 @@ impl SpvRuntime {
         }
         let pool = rl_spv::live::shared_store::SharedStore::for_dir(&dir);
         let mut plan: Vec<(u64, Hash256)> = Vec::new();
+        // Review r1 C7: the heights left out of the plan. Their entries go
+        // to `survivors` below; before, they were dropped whenever any
+        // other height was planned, against the comment here.
+        let mut unplanned: BTreeSet<u64> = BTreeSet::new();
         for h in heights {
             let Some(raw) = pool.with_store(|st| st.dat.raw_at(h)).ok().flatten() else {
                 // No stored header at that height: nothing to verify a
                 // block against — keep the entries (the cap stands).
+                unplanned.insert(h);
                 continue;
             };
             let Ok(hdr) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+                unplanned.insert(h);
                 continue;
             };
             plan.push((h, hdr.hash()));
@@ -6646,7 +6725,11 @@ impl SpvRuntime {
         });
         set_sync_step(None);
         nudge_sync_progress();
-        let mut survivors: Vec<(Hash256, u64)> = Vec::new();
+        let mut survivors: Vec<(Hash256, u64)> = withheld
+            .iter()
+            .filter(|(_, h)| unplanned.contains(h))
+            .cloned()
+            .collect();
         let mut dropped = 0usize;
         let mut booked = 0usize;
         for (height, block_hash) in plan.iter() {
@@ -7635,10 +7718,21 @@ impl SpvRuntime {
             None => {
                 self.scan_sync_owed = false;
                 if self.wallet_db.is_some() && !self.watch.is_empty() {
-                    if spv_scan_state() != Some(ScanState::Settled) {
-                        eprintln!("scan: settled at {tip}");
+                    // Review r1 C5: `scan_owes` answers "nothing" for a
+                    // paused scan, and the startup asks with `behind` 0,
+                    // so a marker an unserved height still caps passes
+                    // too. Neither is settled: the slot and the log line
+                    // say so only with the stored marker at the tip.
+                    let settled = !rl_spv::scan::scanner::scan_paused()
+                        && self.stored_marker().is_some_and(|m| m >= tip);
+                    if settled {
+                        if spv_scan_state() != Some(ScanState::Settled) {
+                            eprintln!("scan: settled at {tip}");
+                        }
+                        set_scan_state(ScanState::Settled);
+                    } else {
+                        set_scan_state(ScanState::CatchUp);
                     }
-                    set_scan_state(ScanState::Settled);
                 }
                 self.emit_sync(SyncPhase::SteadyState, tip, tip, None);
             }
@@ -8347,7 +8441,12 @@ pub(crate) struct RoundTokens;
 impl Drop for RoundTokens {
     fn drop(&mut self) {
         rl_spv::scan::scanner::set_scan_pause(None);
-        rl_spv::scan::scanner::set_stop_flag(None);
+        // Review r1 C11: a round detached after the 5 s bound may end
+        // after a driver restart; the flag in the slot is then the new
+        // startup's, and clearing it would hide a quit from that scan.
+        if !stale_driver_thread() {
+            rl_spv::scan::scanner::set_stop_flag(None);
+        }
     }
 }
 
@@ -14957,6 +15056,8 @@ mod v41a_tests {
     /// itself is never set here (it is process-wide).
     #[test]
     fn x69_t6_a_round_hands_the_stop_flag_to_the_scan_side() {
+        // Review r1 C10: the stop slots are process-wide.
+        let _guard = crate::core::test_guard();
         let flag = Arc::new(AtomicBool::new(false));
         set_scan_stop_token(Some(flag.clone()));
         let held = Arc::strong_count(&flag);

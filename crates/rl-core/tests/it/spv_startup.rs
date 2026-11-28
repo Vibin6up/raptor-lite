@@ -1748,8 +1748,9 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
 /// cap. P6-F011 (fable 011, Michael 11-18): the progress is KEPT — the
 /// resume point stays at the tip and the round does not fail. P6-X69:
 /// the passes are the re-check's, its floor stays stored (the next round
-/// goes on), and there is no "still growing" warning: nothing is given
-/// up.
+/// goes on). Review r1 C9: the cap is said once, with the "still
+/// growing" warning (a one-shot caller would otherwise wait on `Scanning`
+/// without a word); a later round that reaches the cap again adds none.
 #[test]
 fn pump_round_growth_is_bounded_by_the_pass_cap() {
     let (db_path, ledger) = grow_fixture("p4f13-cap");
@@ -1788,12 +1789,25 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
             warnings.push(m);
         }
     }
-    assert!(warnings.is_empty(), "no warning: {warnings:?}");
+    assert_eq!(warnings.len(), 1, "one warning at the cap: {warnings:?}");
+    assert!(
+        warnings[0].contains("still growing after 8 passes"),
+        "{warnings:?}"
+    );
     assert_eq!(
         side.scan_calls.load(Ordering::SeqCst),
         8,
         "the re-check spends exactly the pass cap (SCAN_GROWTH_MAX_PASSES)"
     );
+    // The next round reaches the cap again and does not repeat it.
+    rt.pump(&wallet).expect("the next round completes too");
+    assert_eq!(side.scan_calls.load(Ordering::SeqCst), 16);
+    while let Ok(ev) = ev_rx.try_recv() {
+        assert!(
+            !matches!(ev, Event::Warning(CoreWarning::Message(_))),
+            "the cap is said once: {ev:?}"
+        );
+    }
     let db = rl_store::WalletDb::open(&db_path).unwrap();
     assert_eq!(
         db.settings_get("scanned_height").unwrap().as_deref(),
