@@ -11,8 +11,10 @@
 //!
 //! Closed lane: the vault password lives in a `SecretString` end to end
 //! (manual `Debug` below redacts it, AGENTS rule 8). A valid submit hands
-//! the request to the AppVm, which fires `restore_wallet`; progress
-//! ("Importing… \<phase\>") comes from `Sync` events (`sync_progress`, real numbers, P5-FX-020c), and
+//! the request to the AppVm, which fires `restore_wallet`; progress (the
+//! restore screen's line-set since P6-X60: the phase title, the bar, the
+//! blocks / ETA / peers lines) comes from `Sync` events (`sync_progress`,
+//! real numbers, P5-FX-020c), and
 //! cancel PAUSES the scan through `LiveDriver::cancel_scan` (P5-FX-004b,
 //! Michael D5 — never the shutdown flag; once the vault exists the wallet
 //! is KEPT and the app converges on Home + the paused banner). A
@@ -22,6 +24,9 @@
 //! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
 
 use super::messages::{self, WalletSetup};
+use super::onboarding_restore::{
+    RestoreLines, ScanContext, first_scan_settled, idle_lines, scan_lines,
+};
 use super::password_checklist::{self, PasswordChecklist};
 use rl_core::Chain;
 use rl_core::api::{
@@ -37,7 +42,7 @@ use super::onboarding_create::name_error_for;
 pub enum Step {
     /// The form (step 0).
     Form,
-    /// Importing (step 1): "Importing… \<phase\>" + Cancel.
+    /// Importing (step 1): the progress block + Cancel.
     Importing,
     /// Done: the route has moved on (the screen never renders this).
     Done,
@@ -165,8 +170,10 @@ pub struct OnboardingImportVm {
     /// with the real progress line + Cancel — P5-FX-004b item 2; cleared
     /// when the scan settles or a cancel leaves the screen).
     scan_in_progress: bool,
-    /// The "Importing… \\<phase\\>" line (from `Sync` events).
-    progress: String,
+    /// The importing step's lines (P6-X60: the restore screen's line-set,
+    /// mapped by `onboarding_restore::scan_lines` from `Sync` events);
+    /// `None` outside the step.
+    lines: Option<RestoreLines>,
     created: bool,
     /// The wallet's chain (from `AppVm::set_gui_settings`, P5-FX-021): drives
     /// the xpub field's placeholder — the HD path depends on the BIP44 coin
@@ -195,7 +202,7 @@ impl OnboardingImportVm {
             error: String::new(),
             import_in_flight: false,
             scan_in_progress: false,
-            progress: String::new(),
+            lines: None,
             created: false,
             // Production default: the config's default network. `set_gui_settings`
             // overrides this with the loaded gui.toml chain at bootstrap, before
@@ -261,10 +268,41 @@ impl OnboardingImportVm {
         self.scan_in_progress
     }
 
-    /// The "Importing… \\<phase\>" line.
+    /// The importing step's phase title ("Scanning blocks", …; "" outside
+    /// the step) — the restore screen's title words (P6-X60).
     #[must_use]
     pub fn progress(&self) -> &str {
-        &self.progress
+        self.lines.as_ref().map_or("", |l| l.title.as_str())
+    }
+
+    /// The bar's fill fraction, 0..=1 (P6-X60).
+    #[must_use]
+    pub fn bar_fraction(&self) -> f64 {
+        self.lines.as_ref().map_or(0.0, |l| l.bar_fraction)
+    }
+
+    /// The bar is up (the target is known, or a header extension runs).
+    #[must_use]
+    pub fn bar_visible(&self) -> bool {
+        self.lines.as_ref().is_some_and(|l| l.bar_visible)
+    }
+
+    /// "Block 1,000 of 120,000" / "Header 12,000 of 400,000".
+    #[must_use]
+    pub fn blocks_line(&self) -> &str {
+        self.lines.as_ref().map_or("", |l| l.blocks.as_str())
+    }
+
+    /// The ETA line ("in 50 min"; "" while Core has no rate).
+    #[must_use]
+    pub fn eta_line(&self) -> &str {
+        self.lines.as_ref().map_or("", |l| l.eta.as_str())
+    }
+
+    /// "3 peers" / "1 peer".
+    #[must_use]
+    pub fn peers_line(&self) -> &str {
+        self.lines.as_ref().map_or("", |l| l.peers.as_str())
     }
 
     /// The import succeeded (the route has moved on).
@@ -397,7 +435,7 @@ impl OnboardingImportVm {
         self.error.clear();
         // A fresh submit: the previous import's warnings no longer apply.
         self.import_warnings.clear();
-        self.progress = "Importing… starting".to_string();
+        self.lines = Some(idle_lines());
         self.step = Step::Importing;
         self.import_in_flight = true;
         Some(ImportRequest {
@@ -408,20 +446,29 @@ impl OnboardingImportVm {
     }
 
     /// A `Sync` event reached the app (AppVm forwards the flush): drives
-    /// the "Importing…" line with the real numbers while the import (or
-    /// its first scan) runs. Returns `true` when the FIRST SCAN SETTLED
-    /// (target reached, no uncovered history — the screen routes on to
-    /// services; P5-FX-004b item 2, the settle gate is shared with the
-    /// restore screen via `onboarding_restore::scan_settled`).
+    /// the importing step's lines with the real numbers while the import
+    /// (or its first scan) runs — the restore screen's mapping (P6-X60:
+    /// headers, a header extension, then scanning X of Y with the ETA).
+    /// Returns `true` when the FIRST SCAN SETTLED (the screen routes on to
+    /// services; P5-FX-004b item 2) — the settle gate is the restore
+    /// screen's, `onboarding_restore::first_scan_settled`.
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
+        self.sync_progress_in(p, &ScanContext::read())
+    }
+
+    /// [`Self::sync_progress`] with what Core is doing beside the numbers
+    /// given (P6-X60; the seam for tests — the live path reads rl-core's
+    /// slots). Never settles during a growth rescan pass, a step or a
+    /// header extension.
+    pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Importing {
             return false;
         }
-        self.progress = super::onboarding_restore::progress_line("Importing…", p);
-        if self.scan_in_progress && super::onboarding_restore::scan_settled(p) {
+        self.lines = Some(scan_lines(p, ctx));
+        if self.scan_in_progress && first_scan_settled(p, ctx) {
             self.scan_in_progress = false;
             self.step = Step::Done;
-            self.progress.clear();
+            self.lines = None;
             true
         } else {
             false
@@ -446,12 +493,12 @@ impl OnboardingImportVm {
             // routes Home and shows the paused banner.
             self.scan_in_progress = false;
             self.step = Step::Form;
-            self.progress.clear();
+            self.lines = None;
             return CancelImportOutcome::PostVault;
         }
         self.step = Step::Form;
         self.import_in_flight = false;
-        self.progress.clear();
+        self.lines = None;
         // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
         // path / xpub / password stay for the retry — only the secret key
         // material wipes; the AppVm wipes the LineEdit itself).
@@ -492,8 +539,8 @@ impl OnboardingImportVm {
                     // scan (P5-FX-004b item 2).
                     self.step = Step::Importing;
                     self.scan_in_progress = true;
-                    if self.progress.is_empty() {
-                        self.progress = "Importing… starting".to_string();
+                    if self.lines.is_none() {
+                        self.lines = Some(idle_lines());
                     }
                     ImportOutcome::ScanRunning
                 } else {
@@ -501,13 +548,13 @@ impl OnboardingImportVm {
                     // arrived anyway — converge on it (Home + the paused
                     // banner; the cancel paused the scan).
                     self.step = Step::Form;
-                    self.progress.clear();
+                    self.lines = None;
                     ImportOutcome::PausedConverge
                 }
             }
             Err(e) => {
                 self.step = Step::Form;
-                self.progress.clear();
+                self.lines = None;
                 // Kind-only log: an import error must never carry key text.
                 self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
                 ImportOutcome::None
@@ -573,7 +620,9 @@ mod tests {
         );
         assert_eq!(vm.step(), Step::Importing);
         assert!(vm.import_in_flight());
-        assert_eq!(vm.progress(), "Importing… starting");
+        // P6-X60: the restore screen's placeholder line-set.
+        assert_eq!(vm.progress(), "Starting");
+        assert!(!vm.bar_visible());
         // The WIF is trimmed, not mangled.
         let mut v2 = OnboardingImportVm::new();
         v2.source_selected(1);
@@ -761,10 +810,11 @@ mod tests {
             .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
             .expect("submit");
         vm.sync_progress(&scan_mid());
-        assert!(vm.progress().starts_with("Importing…"));
+        assert_eq!(vm.progress(), "Scanning blocks");
         assert_eq!(vm.cancel_import(), CancelImportOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.import_in_flight());
+        assert!(vm.progress().is_empty() && vm.blocks_line().is_empty());
         // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
         // the VM itself holds no WIF copy).
         assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
@@ -796,11 +846,7 @@ mod tests {
             .expect("submit");
         let mut p = scan_mid();
         assert!(!vm.sync_progress(&p), "mid-scan does not settle");
-        assert!(
-            vm.progress().contains("1,000 of 120,000"),
-            "real numbers: {}",
-            vm.progress()
-        );
+        assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000", "real numbers");
 
         let info = info("imp");
         assert_eq!(vm.apply_import(Ok(info)), ImportOutcome::ScanRunning);
@@ -820,6 +866,130 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         assert!(!vm.sync_progress(&scan_mid()));
         assert!(vm.progress().is_empty(), "no progress line at the form");
+    }
+
+    /// An importing VM whose import result has landed (the first scan
+    /// runs).
+    fn x60_importing() -> OnboardingImportVm {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        let _ = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
+        vm
+    }
+
+    fn x60_sync(phase: SyncPhase, height: u32, target: u32) -> SyncProgress {
+        SyncProgress {
+            phase,
+            height,
+            target_height: target,
+            ..scan_mid()
+        }
+    }
+
+    /// P6-X60: the import screen shows the phase and the real numbers the
+    /// whole way, with the restore screen's line-set — headers, a header
+    /// extension below the store's base (a key import, an old birthday),
+    /// then scanning X of Y with the ETA. Before, the line was one
+    /// "Importing… <phase>" string and never reached the screen.
+    #[test]
+    fn x60_import_lines_follow_headers_extension_then_scanning() {
+        let mut vm = x60_importing();
+        let none = ScanContext::default();
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none));
+        assert_eq!(vm.progress(), "Downloading headers");
+        assert!(!vm.bar_visible(), "no bar before the target is known");
+        assert_eq!(vm.blocks_line(), "Block 0");
+        assert_eq!(
+            vm.step(),
+            Step::Importing,
+            "a 0 of 0 headers line is not a finished scan"
+        );
+
+        let ext = ScanContext {
+            extension: Some((12_000, 400_000)),
+            ..ScanContext::default()
+        };
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 1_500_000, 1_500_000), &ext));
+        assert_eq!(vm.progress(), "Downloading older headers");
+        assert!(vm.bar_visible());
+        assert!((vm.bar_fraction() - 0.03).abs() < 1e-9);
+        assert_eq!(vm.blocks_line(), "Header 12,000 of 400,000");
+        assert_eq!(vm.eta_line(), "", "no scan ETA during the extension");
+
+        assert!(!vm.sync_progress_in(&scan_mid(), &none));
+        assert_eq!(vm.progress(), "Scanning blocks");
+        assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000");
+        assert_eq!(vm.eta_line(), "in 50 min");
+        assert_eq!(vm.peers_line(), "3 peers");
+    }
+
+    /// P6-X60: the bar follows the phase — down while the target is
+    /// unknown, height/target while scanning, fetched/total during a
+    /// header extension, and gone once the screen leaves.
+    #[test]
+    fn x60_bar_state_follows_the_phase() {
+        let mut vm = x60_importing();
+        let none = ScanContext::default();
+        assert!(!vm.bar_visible(), "the placeholder has no bar");
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none);
+        assert!(!vm.bar_visible());
+        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 30_000, 120_000), &none);
+        assert!(vm.bar_visible());
+        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        let ext = ScanContext {
+            extension: Some((1, 4)),
+            ..ScanContext::default()
+        };
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &ext);
+        assert!(vm.bar_visible(), "the extension has its own bar");
+        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &none));
+        assert!(!vm.bar_visible(), "the screen has left");
+        assert_eq!(vm.bar_fraction(), 0.0);
+    }
+
+    /// P6-X60 (Michael: "we don't want them to get messed up from a
+    /// secondary scan they don't know is going on"). The scan's window
+    /// grew mid-pass, so Core rescans the range: while the pass slot says
+    /// pass 2 the line says so and nothing settles, even at the target;
+    /// the import finishes only on the line after the rescan ends. A step
+    /// (a withheld check) holds the settle the same way.
+    #[test]
+    fn x60_import_finishes_only_after_the_growth_rescan() {
+        let mut vm = x60_importing();
+        let pass2 = ScanContext {
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &pass2));
+        assert_eq!(
+            vm.progress(),
+            "Pass 2: checking again for spent coins and new addresses"
+        );
+        assert_eq!(
+            vm.blocks_line(),
+            "Block 0 of 120,000",
+            "the second pass's own X of Y"
+        );
+        assert!(
+            !vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &pass2),
+            "at the target, but the rescan still runs"
+        );
+        assert_eq!(vm.step(), Step::Importing);
+        let step = ScanContext {
+            step: Some("checking 3 withheld transactions".to_string()),
+            ..ScanContext::default()
+        };
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &step));
+        assert_eq!(vm.progress(), "Checking 3 withheld transactions");
+        assert!(vm.sync_progress_in(
+            &x60_sync(SyncPhase::Scanning, 120_000, 120_000),
+            &ScanContext::default()
+        ));
+        assert_eq!(vm.step(), Step::Done, "services come after the rescan");
     }
 
     #[test]
