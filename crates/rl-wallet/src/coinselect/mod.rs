@@ -371,7 +371,9 @@ impl From<&UtxoView> for Coin {
 /// The result of [`select`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
-    /// The selected coins (all spendable), in input order — largest first.
+    /// The selected coins (all spendable), in input order — largest first,
+    /// after the forced coins of a `*_forced` selector (P6-X78), which come
+    /// first in their given order.
     pub coins: Vec<Coin>,
     /// Total input value in satoshi.
     pub inputs_sat: u64,
@@ -538,6 +540,43 @@ fn sorted_spendable(coins: &[Coin]) -> Vec<Coin> {
     spendable
 }
 
+/// P6-X78: the forced coins first — each once (by outpoint), in their
+/// given order — then the other spendable coins of `coins` in the
+/// [`sorted_spendable`] order; and how many forced coins lead. A forced
+/// coin that is not spendable ([`Coin::is_spendable`]) can never be an
+/// input: `InsufficientFunds` (`required` = `target`, `available` = the
+/// spendable total), never a selection without it.
+fn ordered(
+    coins: &[Coin],
+    forced: &[Coin],
+    target: u64,
+) -> Result<(Vec<Coin>, usize), SelectError> {
+    let mut lead: Vec<Coin> = Vec::with_capacity(forced.len());
+    for c in forced {
+        if !lead.iter().any(|l| l.outpoint == c.outpoint) {
+            lead.push(c.clone());
+        }
+    }
+    if lead.iter().any(|c| !c.is_spendable()) {
+        let available = coins
+            .iter()
+            .filter(|c| c.is_spendable())
+            .fold(0u64, |a, c| a.saturating_add(c.amount_sat));
+        return Err(SelectError::InsufficientFunds {
+            required: target,
+            available,
+        });
+    }
+    let nf = lead.len();
+    let rest: Vec<Coin> = coins
+        .iter()
+        .filter(|c| !lead.iter().any(|l| l.outpoint == c.outpoint))
+        .cloned()
+        .collect();
+    lead.extend(sorted_spendable(&rest));
+    Ok((lead, nf))
+}
+
 // ── Selection ───────────────────────────────────────────────────────────────
 
 /// Select coins to fund a payment of `target` satoshi at `fee_rate`.
@@ -563,7 +602,26 @@ pub fn select(
     fee_rate: FeeRate,
     change: Option<u32>,
 ) -> Result<Selection, SelectError> {
-    select_impl(coins, target, fee_rate, change, 0)
+    select_impl(coins, &[], target, fee_rate, change, 0)
+}
+
+/// [`select`] with every coin of `forced` spent (P6-X78: for 48 h after a
+/// send the network refused, a new send spends a coin of it, so a retry
+/// can only conflict with it). The forced coins lead the inputs, each
+/// once; the search then adds what it needs from the other coins by the
+/// same rules — an exact match around the forced coins, else the fewest
+/// largest-first coins after them (none when the forced coins cover the
+/// payment alone). A forced coin need not be in `coins`; one that is not
+/// spendable is refused (`InsufficientFunds`), never dropped. An empty
+/// `forced` is exactly [`select`].
+pub fn select_forced(
+    coins: &[Coin],
+    forced: &[Coin],
+    target: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+) -> Result<Selection, SelectError> {
+    select_impl(coins, forced, target, fee_rate, change, 0)
 }
 
 /// Spend EVERY one of `coins`, in the given order — no choice made
@@ -628,8 +686,22 @@ pub fn select_future(
     change: Option<u32>,
     payload_len: usize,
 ) -> Result<Selection, SelectError> {
+    select_future_forced(coins, &[], target, fee_rate, change, payload_len)
+}
+
+/// [`select_future`] with every coin of `forced` spent — the rules of
+/// [`select_forced`] (P6-X78). An empty `forced` is exactly
+/// [`select_future`].
+pub fn select_future_forced(
+    coins: &[Coin],
+    forced: &[Coin],
+    target: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+    payload_len: usize,
+) -> Result<Selection, SelectError> {
     let extra = payload_len.saturating_add(compact_prefix_len(payload_len));
-    select_impl(coins, target, fee_rate, change, extra)
+    select_impl(coins, forced, target, fee_rate, change, extra)
 }
 
 /// Select coins to fund a fee-included send (P6-M4b): `total` is the TOTAL
@@ -676,12 +748,26 @@ pub fn select_fee_included(
     fee_rate: FeeRate,
     change: Option<u32>,
 ) -> Result<Selection, SelectError> {
+    select_fee_included_forced(coins, &[], total, fee_rate, change)
+}
+
+/// [`select_fee_included`] with every coin of `forced` spent — the rules
+/// of [`select_forced`] (P6-X78): the exact search keeps the forced coins
+/// in every subset it tries, and the change pick takes them first. An
+/// empty `forced` is exactly [`select_fee_included`].
+pub fn select_fee_included_forced(
+    coins: &[Coin],
+    forced: &[Coin],
+    total: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+) -> Result<Selection, SelectError> {
     // Addendum-1 B: a total of 0 has nothing to pay (the zero-rate search
     // used to match the empty set).
     if total == 0 {
         return Err(SelectError::ZeroTotal);
     }
-    let spendable = sorted_spendable(coins);
+    let (spendable, nf) = ordered(coins, forced, total)?;
 
     // Exact match (no change): a subset summing exactly to `total`. The
     // search runs at a zero fee rate so the required sum is `total`
@@ -691,7 +777,7 @@ pub fn select_fee_included(
     // when the recipient keeps ≥ dust after its fee (finding 029 item 3).
     let pays = |fee: u64| total.saturating_sub(fee) >= DUST_P2PKH;
     let exact_coins: Option<Vec<Coin>> =
-        match branch_and_bound(&spendable, total, FeeRate(0), 0, false, Some(fee_rate)) {
+        match branch_and_bound(&spendable, nf, total, FeeRate(0), 0, false, Some(fee_rate)) {
             Bnb::Found(sel) => Some(sel.coins),
             Bnb::NoMatch => None,
             // Finding 029 item 2: a skipped search is not "no exact match" —
@@ -734,7 +820,7 @@ pub fn select_fee_included(
     // over `total` reaches dust — the change output is legal from there,
     // and `inputs − change = total` no matter how large the surplus is.
     if let Some(idx) = change {
-        let (k, sum) = prefix_surplus(&spendable, total, DUST_P2PKH);
+        let (k, sum) = prefix_surplus(&spendable, nf, total, DUST_P2PKH);
         if sum >= total.saturating_add(DUST_P2PKH) {
             let size = coins_tx_size(&spendable[..k], 2);
             let with_change = Selection {
@@ -779,7 +865,7 @@ pub fn select_fee_included(
     if let Some(ex) = exact {
         return Ok(ex);
     }
-    let (_k, sum) = prefix_surplus(&spendable, total, 1);
+    let (_k, sum) = prefix_surplus(&spendable, nf, total, 1);
     if sum <= total {
         // Short of the total; or every coin together is exactly the total
         // but its fee leaves the recipient under dust (no exact match
@@ -800,10 +886,11 @@ pub fn select_fee_included(
 
 /// The largest-first prefix whose surplus over `total` reaches
 /// `surplus_min` (or all spendable coins taken): the count and the sum.
-fn prefix_surplus(spendable: &[Coin], total: u64, surplus_min: u64) -> (usize, u64) {
+/// The first `k0` coins (the forced coins, P6-X78) are always taken.
+fn prefix_surplus(spendable: &[Coin], k0: usize, total: u64, surplus_min: u64) -> (usize, u64) {
     let mut sum: u64 = 0;
     let mut k = 0usize;
-    while k < spendable.len() && sum.saturating_sub(total) < surplus_min {
+    while k < spendable.len() && (k < k0 || sum.saturating_sub(total) < surplus_min) {
         sum = sum.saturating_add(spendable[k].amount_sat);
         k += 1;
     }
@@ -812,15 +899,17 @@ fn prefix_surplus(spendable: &[Coin], total: u64, surplus_min: u64) -> (usize, u
 
 /// Shared core of [`select`] and [`select_future`]: `extra` is the number
 /// of payload bytes (plus their varint prefix) added to every tx-size
-/// estimate, so the fee covers them.
+/// estimate, so the fee covers them. `forced` (P6-X78) leads every
+/// selection ([`ordered`]); empty for the plain selectors.
 fn select_impl(
     coins: &[Coin],
+    forced: &[Coin],
     target: u64,
     fee_rate: FeeRate,
     change: Option<u32>,
     extra: usize,
 ) -> Result<Selection, SelectError> {
-    let spendable = sorted_spendable(coins);
+    let (spendable, nf) = ordered(coins, forced, target)?;
 
     // An exact match over the size limit falls back to largest-first
     // (fewer, larger coins); if that cannot pay either, the refusal is the
@@ -829,8 +918,15 @@ fn select_impl(
     // (Addendum-1 A rule 1). With change disabled every coin may join: the
     // exact match is then the only way to place a surplus of dust or more.
     let mut oversize_exact: Option<usize> = None;
-    let exact = match branch_and_bound(&spendable, target, fee_rate, extra, change.is_some(), None)
-    {
+    let exact = match branch_and_bound(
+        &spendable,
+        nf,
+        target,
+        fee_rate,
+        extra,
+        change.is_some(),
+        None,
+    ) {
         Bnb::Found(sel) if fits_standard(sel.size_bytes) => Some(sel),
         Bnb::Found(sel) => {
             oversize_exact = Some(sel.coins.len());
@@ -843,7 +939,7 @@ fn select_impl(
     {
         return Ok(sel);
     }
-    let lf = match largest_first(&spendable, target, fee_rate, change, extra) {
+    let lf = match largest_first(&spendable, nf, target, fee_rate, change, extra) {
         Ok(sel) => fit(sel),
         Err(e) => Err(match oversize_exact {
             Some(coins) => SelectError::TxTooLarge { coins },
@@ -905,8 +1001,13 @@ enum Bnb {
 /// of `target`, P6-M4b): a subset is accepted only when `target` minus
 /// its one-output fee at that rate stays ≥ [`DUST_P2PKH`] (finding 029
 /// item 3), so a first match that cannot pay never hides one that can.
+///
+/// The first `nf` coins (P6-X78's forced coins) are in every subset: the
+/// search starts with them taken and decides only on the rest, and the
+/// economic filter never leaves one out.
 fn branch_and_bound(
     coins: &[Coin],
+    nf: usize,
     target: u64,
     rate: FeeRate,
     extra: usize,
@@ -914,9 +1015,14 @@ fn branch_and_bound(
     recipient_rate: Option<FeeRate>,
 ) -> Bnb {
     let economic = |c: &Coin| consolidate::is_economic(c.amount_sat, c.input_size, rate);
+    let nf = nf.min(coins.len());
     let kept: Vec<Coin>;
-    let coins = if economic_only && !coins.iter().all(economic) {
-        kept = coins.iter().filter(|c| economic(c)).cloned().collect();
+    let coins = if economic_only && !coins[nf..].iter().all(economic) {
+        kept = coins[..nf]
+            .iter()
+            .chain(coins[nf..].iter().filter(|c| economic(c)))
+            .cloned()
+            .collect();
         &kept[..]
     } else {
         coins
@@ -957,10 +1063,17 @@ fn branch_and_bound(
         recipient_rate,
         budget: BB_NODE_BUDGET,
         aborted: false,
-        chosen: Vec::new(),
+        chosen: (0..nf).collect(),
         found: None,
     };
-    state.dfs(0, 0, 0, 0);
+    let lead = &coins[..nf];
+    state.dfs(
+        nf,
+        lead.iter()
+            .fold(0u64, |a, c| a.saturating_add(c.amount_sat)),
+        nf,
+        input_bytes(lead),
+    );
     if state.aborted {
         return Bnb::NotSearched;
     }
@@ -1065,10 +1178,11 @@ impl<'a> Bb<'a> {
 }
 
 /// The smallest largest-first prefix whose sum reaches `req(k, in_bytes)`
-/// (or every coin taken): `(k, sum, in_bytes)` of that prefix.
-fn cover(spendable: &[Coin], req: impl Fn(usize, usize) -> u64) -> (usize, u64, usize) {
+/// (or every coin taken): `(k, sum, in_bytes)` of that prefix. The first
+/// `k0` coins (the forced coins, P6-X78) are always taken.
+fn cover(spendable: &[Coin], k0: usize, req: impl Fn(usize, usize) -> u64) -> (usize, u64, usize) {
     let (mut k, mut sum, mut bytes) = (0usize, 0u64, 0usize);
-    while k < spendable.len() && sum < req(k, bytes) {
+    while k < spendable.len() && (k < k0 || sum < req(k, bytes)) {
         sum = sum.saturating_add(spendable[k].amount_sat);
         bytes = bytes.saturating_add(spendable[k].input_size);
         k += 1;
@@ -1091,9 +1205,11 @@ fn cover(spendable: &[Coin], req: impl Fn(usize, usize) -> u64) -> (usize, u64, 
 /// requirement of every spendable coin — the minimum. Every size estimate
 /// uses the coins' real input sizes and includes `extra` payload bytes (0
 /// for [`select`], the `CFutureTx` payload for [`select_future`]). The
-/// caller applies the size limit.
+/// caller applies the size limit. The first `nf` coins (P6-X78's forced
+/// coins) are always in the prefix.
 fn largest_first(
     spendable: &[Coin],
+    nf: usize,
     target: u64,
     rate: FeeRate,
     change: Option<u32>,
@@ -1102,7 +1218,7 @@ fn largest_first(
     let need_for = |k: usize, bytes: usize| {
         target.saturating_add(fee_for_size(rate, est_size(k, bytes, 1, extra)))
     };
-    let (k, sum, bytes) = cover(spendable, need_for);
+    let (k, sum, bytes) = cover(spendable, nf, need_for);
     // Every spendable coin taken and still short: no subset can do better
     // (every prefix fell short, and a subset never exceeds its prefix) —
     // `settle` reports the shortfall.
