@@ -240,7 +240,8 @@ pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
 /// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
-/// (a send's lone-peer caveat sticky, `is_send_caveat`),
+/// (a send's lone-peer caveat sticky, `is_send_caveat`; P6-X65: the
+/// attach failure a warning),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
 /// outage: receive detection runs, finality checks are off).
 #[must_use]
@@ -262,7 +263,13 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             sticky: true,
         },
         CoreWarning::Message(m) => Toast {
-            kind: ToastKind::Info,
+            // P6-X65: a wallet whose history cannot be opened is a warning,
+            // not a note (Core sends it once per failing spell).
+            kind: if m == rl_core::spv::ATTACH_FAILED_WARNING {
+                ToastKind::Warning
+            } else {
+                ToastKind::Info
+            },
             message: m.clone(),
             sticky: is_send_caveat(m),
         },
@@ -425,6 +432,10 @@ pub enum VmResult {
     /// plus its QR symbol (encoded off the UI thread in the same command
     /// pass — P5-B0-5); `Err` keeps the previous state and toasts.
     Receive(Result<receive::ReceiveData, CoreError>),
+    /// A "New address" press made no address (P6-X74): the wallet holds
+    /// imported keys, so the screen shows this panel instead (the warning,
+    /// or "this wallet can't make new addresses").
+    ReceivePanel(receive::NewAddressPanel),
     /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
     /// clipboard write ran on the command thread.
     ReceiveCopy(Result<(), ClipboardError>),
@@ -681,6 +692,7 @@ impl fmt::Debug for VmResult {
             Self::FuturesError => f.write_str("FuturesError"),
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
+            Self::ReceivePanel(p) => write!(f, "ReceivePanel({p:?})"),
             Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
             Self::LinkCopy(res) => write!(f, "LinkCopy({res:?})"),
             Self::ReceiveList {
@@ -833,6 +845,10 @@ pub struct AppVm {
     /// is entered ([`Self::enter_send`] — the form pre-fills its address
     /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
+    /// P6-X76a: the next entry to Send is the Futures page's "Send a
+    /// future" ([`Self::send_future`]); [`Self::enter_send`] consumes it.
+    /// Every other entry to Send opens the plain form.
+    send_as_future: bool,
     /// The last price lookup was issued at (P5-FX-012 item 2): Home / Send
     /// look again only when this is older than [`PRICE_REFRESH`] after a
     /// price — Core already caches the price for 5 min, so a faster cadence
@@ -1151,6 +1167,19 @@ fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, 
     }
 }
 
+/// Which receive command pass to run (P5-FX-019a; P6-X74).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceivePass {
+    /// Screen entry: the lowest unused address (passive, no allocation).
+    Current,
+    /// "New address": ask where new addresses come from, then allocate —
+    /// or land as a panel when the wallet holds imported keys.
+    New,
+    /// The warning's "I understand, make a new address": record the
+    /// acknowledgement, then allocate.
+    NewAcknowledged,
+}
+
 /// P6-V19a (finding 011 "The timer"): a sleep or hibernation between two
 /// auto-lock ticks longer than this locks an unlocked wallet at once
 /// ([`AppVm::slept_between_ticks`]).
@@ -1221,6 +1250,7 @@ impl AppVm {
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
+            send_as_future: false,
             price_fetch_at: None,
             price_failed: false,
             price_epoch: 0,
@@ -3122,6 +3152,11 @@ impl AppVm {
                 VmResult::Receive(res) => {
                     self.sections.receive.dirty = true;
                     self.apply_receive(res);
+                }
+                VmResult::ReceivePanel(panel) => {
+                    self.sections.receive.dirty = true;
+                    self.receive.show_panel(panel);
+                    self.sync_receive();
                 }
                 VmResult::ReceiveCopy(res) => match res {
                     Ok(()) => {
@@ -5271,7 +5306,9 @@ impl AppVm {
     /// its QR in the SAME command pass (P5-B0-5: the symbol never reaches
     /// the UI thread as an `Image`).
     pub fn enter_receive(&mut self) {
-        self.issue_receive(false);
+        // P6-X74: a "New address" panel left open closes on a fresh visit.
+        self.receive.close_panel();
+        self.issue_receive(ReceivePass::Current);
         self.sync_receive();
     }
 
@@ -5280,14 +5317,58 @@ impl AppVm {
     /// `CoreError::TooManyUnused` once 20 unused stand. Re-entrant while
     /// one is in flight — the button stays disabled in between (the screen
     /// binds `busy`), so this is only reachable with a fresh request.
+    ///
+    /// P6-X74 (Michael 11-27): the same pass first asks Core where new
+    /// addresses come from. A wallet of imported keys only gets the "can't
+    /// make new addresses" panel; one holding imported keys beside its own
+    /// chain gets the warning until it is acknowledged. Never a silent
+    /// no-op.
     pub fn new_address(&mut self) {
+        self.request_new_address(ReceivePass::New);
+    }
+
+    /// The warning's "I understand, make a new address" (P6-X74): record
+    /// the acknowledgement in the wallet file, then make the address, in
+    /// one pass. Only from the open warning.
+    pub fn confirm_new_address_warning(&mut self) {
+        if !matches!(
+            self.receive.panel(),
+            receive::NewAddressPanel::ImportedKeyWarning { .. }
+        ) {
+            return;
+        }
+        self.request_new_address(ReceivePass::NewAcknowledged);
+    }
+
+    /// The panel's Cancel / OK (P6-X74): close it; no address is made.
+    pub fn close_new_address_panel(&mut self) {
+        self.note_activity();
+        self.receive.close_panel();
+        self.sync_receive();
+    }
+
+    /// The warning's backup buttons (P6-X74): close it and open the
+    /// existing backup place — Settings → Security for the words, Tools
+    /// for the encrypted wallet file. The warning shows again on the next
+    /// press until it is acknowledged.
+    pub fn open_new_address_backup(&mut self, words: bool) {
+        self.note_activity();
+        self.receive.close_panel();
+        self.navigate(if words {
+            Screen::SettingsSecurity
+        } else {
+            Screen::Tools
+        });
+    }
+
+    fn request_new_address(&mut self, pass: ReceivePass) {
         // P6-V11: a typed label belongs to the address shown so far.
         self.commit_receive_label();
         if self.route() == Screen::Receive {
             self.receive.begin_fetch();
             self.sync_receive();
         }
-        self.issue_receive(true);
+        self.issue_receive(pass);
     }
 
     /// Install a test clipboard (P6-V11): the Receive copies then write
@@ -5593,7 +5674,14 @@ impl AppVm {
     /// precondition no longer panics — the screen keeps its previous state
     /// and toasts. A `None` handle (node-less UI tests) issues nothing —
     /// those tests seed the state through [`Self::apply_receive`] directly.
-    fn issue_receive(&mut self, allocate: bool) {
+    ///
+    /// P6-X74: a "New address" pass ([`ReceivePass::New`]) reads
+    /// `Core::address_source` first and, when the wallet holds imported
+    /// keys, lands as [`VmResult::ReceivePanel`] without allocating;
+    /// [`ReceivePass::NewAcknowledged`] records the acknowledgement, then
+    /// allocates. A failed acknowledgement write allocates nothing (the
+    /// error toasts and the warning shows again next time).
+    fn issue_receive(&mut self, pass: ReceivePass) {
         let Some(h) = self.handle.clone() else {
             return;
         };
@@ -5604,11 +5692,21 @@ impl AppVm {
                 // P5-FX-019a: the passive read vs the allocating action —
                 // both typed (no frozen panic), so `?` carries any
                 // `CoreError` (incl. `TooManyUnused`) straight to the toast.
-                let address = if allocate {
-                    rt.block_on(core.new_receive_address())
-                } else {
-                    rt.block_on(core.current_receive_address())
-                }?;
+                let address = match pass {
+                    ReceivePass::Current => rt.block_on(core.current_receive_address())?,
+                    ReceivePass::New => {
+                        let source = rt.block_on(core.address_source())?;
+                        let panel = receive::NewAddressPanel::for_source(&source);
+                        if panel != receive::NewAddressPanel::None {
+                            return Ok(receive::ReceiveOutcome::Panel(panel));
+                        }
+                        rt.block_on(core.new_receive_address())?
+                    }
+                    ReceivePass::NewAcknowledged => {
+                        rt.block_on(core.acknowledge_imported_key_warning())?;
+                        rt.block_on(core.new_receive_address())?
+                    }
+                };
                 // P6-BOOK-2: the address's own label — the book's OWN half
                 // (Core::own_labels; the book list holds contacts only) — in
                 // the SAME pass. NoWallet yields an empty list (no label).
@@ -5622,10 +5720,18 @@ impl AppVm {
                 let payload = address.display(params_for(network));
                 let qr = crate::qr::qr_to_pixels(&payload)
                     .map_err(|e| CoreError::Other(format!("QR encode: {e}")))?;
-                Ok(receive::ReceiveData { address, qr, label })
+                Ok(receive::ReceiveOutcome::Address(receive::ReceiveData {
+                    address,
+                    qr,
+                    label,
+                }))
             },
             move |res| {
-                let _ = tx.send(VmResult::Receive(flatten_result(res)));
+                let _ = tx.send(match flatten_result(res) {
+                    Ok(receive::ReceiveOutcome::Address(data)) => VmResult::Receive(Ok(data)),
+                    Ok(receive::ReceiveOutcome::Panel(panel)) => VmResult::ReceivePanel(panel),
+                    Err(e) => VmResult::Receive(Err(e)),
+                });
             },
         );
     }
@@ -5896,15 +6002,33 @@ impl AppVm {
         self.issue_price();
         // P6-V19b: the sheet's mode is read ahead of its Confirm.
         self.spend_sheet_opened();
+        // P6-X76a: "Send a future" opens the form as a future send; every
+        // other entry opens the plain form (back navigation onto the form,
+        // from the sheet or the lock screen, is no entry and keeps it).
+        let future = std::mem::take(&mut self.send_as_future);
         let Some(send_vm) = &self.send_vm else {
             return;
         };
-        let Some(recipient) = self.send_recipient.take().map(|r| r.address) else {
-            return; // no pick pending — leave the draft untouched
-        };
         let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-        g.apply_picked(&recipient);
-        send::sync(&self.app, &mut g);
+        let mut changed = g.future_mode() != future;
+        g.set_future_mode(future);
+        if let Some(recipient) = self.send_recipient.take().map(|r| r.address) {
+            g.apply_picked(&recipient);
+            changed = true;
+        }
+        // No pick and no mode change: the draft stays untouched.
+        if changed {
+            send::sync(&self.app, &mut g);
+        }
+    }
+
+    /// P6-X76a (Michael's rc.1 notes): the Futures page's "Send a future"
+    /// opens Send as a future send (a forward push, as Home's Send: Back
+    /// returns to Futures). The form says so and its review sheet opens
+    /// with "Make this a Future" on ([`send::SendVm::set_future_mode`]).
+    pub fn send_future(&mut self) {
+        self.send_as_future = true;
+        self.navigate(Screen::Send);
     }
 
     /// A row's Send — pick-for-Send (decision 2): record the contact as the
@@ -7465,6 +7589,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // P6-X76a: the page's one "Send a future" opens Send as a future send.
+    let v = vm.clone();
+    app.global::<FuturesGlobal>()
+        .on_send_future_pressed(move || {
+            with_vm(&v, |vm| vm.send_future());
+        });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
@@ -7692,6 +7822,19 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_new_address_requested(move || {
             with_vm(&v, |vm| vm.new_address());
         });
+    // P6-X74: the "New address" panel's buttons.
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_panel_confirm(move || {
+        with_vm(&v, AppVm::confirm_new_address_warning);
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_panel_close(move || {
+        with_vm(&v, AppVm::close_new_address_panel);
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_panel_backup(move |words| {
+        with_vm(&v, |vm| vm.open_new_address_backup(words));
+    });
     let v = vm.clone();
     app.global::<ReceiveGlobal>().on_amount_edited(move |t| {
         with_vm(&v, |vm| vm.on_receive_amount_edited(t.to_string()));
@@ -7931,6 +8074,16 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Info);
         assert!(!t.sticky);
         assert_eq!(t.message, "note");
+
+        // P6-X65: the attach failure is a warning, not a note — Core's
+        // text as is, sent once per failing spell; it leaves on its own
+        // like the other warnings (the attach may land a round later).
+        let t = warning_toast(&CoreWarning::Message(
+            rl_core::spv::ATTACH_FAILED_WARNING.to_owned(),
+        ));
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(t.message, rl_core::spv::ATTACH_FAILED_WARNING);
 
         // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
         // the user — one plain toast regardless of which phase fell.
