@@ -2632,7 +2632,7 @@ const REDRAFT_COINS_GONE: &str = "the refused send's coins are no longer all ava
 
 /// P6-V06 (finding 004, Michael 11-22): the broadcast of `draft` returned.
 /// When the network refused it for its fee
-/// ([`crate::broadcast::is_fee_too_low`]) and it was a plain fixed-amount
+/// (`BroadcastRejected` with its `fee` flag set, wire code 0x42, P6-X83) and it was a plain fixed-amount
 /// send, remember its inputs and request for ONE [`redraft_at_priority`];
 /// any other outcome clears the slot. Called by
 /// `Core::confirm`/`confirm_unlocked` BEFORE [`release_confirmed`], while
@@ -2643,7 +2643,7 @@ pub(crate) fn note_refusal(
     sent: &Result<rl_primitives::tx::Txid, CoreError>,
 ) {
     let refused = match sent {
-        Err(CoreError::BroadcastRejected(reason)) if crate::broadcast::is_fee_too_low(reason) => rt
+        Err(CoreError::BroadcastRejected { fee: true, .. }) => rt
             .drafts
             .get(&draft)
             .filter(|d| d.confirming)

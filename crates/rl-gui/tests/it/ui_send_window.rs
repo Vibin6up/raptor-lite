@@ -965,7 +965,10 @@ fn home_while_the_send_broadcasts_keeps_next_off_until_it_fails() {
     go_to_send(&s);
     assert!(!next_enabled(&s), "Next stays off while the send runs");
 
-    let refused = CoreError::BroadcastRejected("bad-txns-inputs-missingorspent".into());
+    let refused = CoreError::BroadcastRejected {
+        reason: "bad-txns-inputs-missingorspent".into(),
+        fee: false,
+    };
     land(&s, Err(refused.clone()));
     assert_eq!(s.route(), 9, "still the form");
     assert!(next_enabled(&s), "the failure frees the form");

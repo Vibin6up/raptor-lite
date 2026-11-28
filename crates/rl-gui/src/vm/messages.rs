@@ -305,7 +305,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::InsufficientFunds { .. } => "InsufficientFunds",
         CoreError::BadLabel(_) => "BadLabel",
         CoreError::LabelAlreadySaved { .. } => "LabelAlreadySaved",
-        CoreError::BroadcastRejected(_) => "BroadcastRejected",
+        CoreError::BroadcastRejected { .. } => "BroadcastRejected",
         CoreError::UnknownDraft => "UnknownDraft",
         CoreError::NotACid(_) => "NotACid",
         CoreError::Service(_) => "Service",

@@ -1,0 +1,22 @@
+# P6-X83 (rl-core robustness lows: undo_own balance read, doc(hidden), RecordingBroadcaster debug_assert, stale comments, X56 tests, checked-out SPV panic guard, typed 0x42 fee flag, lane busy through on_done, sender inv log once)
+crates/rl-spv/src/broadcast.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/consolidate/run.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-core/tests/it/driver.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/tests/it/core_handle.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/tests/it/ui_assets.rs
+.cards/P6-X83.*
+.cards/P6-X83.owns
