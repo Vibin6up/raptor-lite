@@ -1,0 +1,14 @@
+# P6-X80 (restoring an OLD backup must not silently re-send old unconfirmed sends; the C2 mempool-look flag)
+crates/rl-core/src/api.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/tests/it/ui_backup.rs
+.cards/P6-X80.*
+.cards/P6-X80.owns

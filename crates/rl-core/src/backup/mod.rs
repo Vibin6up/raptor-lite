@@ -36,8 +36,9 @@ use std::time::Duration;
 use rl_store::{BackupError, StoreError, VaultError, WalletDb};
 
 use crate::Chain;
-use crate::api::{BackupInfo, CoreError, WalletInfo};
+use crate::api::{BackupInfo, CoreError, HeldSends, WalletInfo};
 use crate::core::map_store;
+use crate::spv::{OLD_SENDS_HOLD_KEY, OWN_DROP_SECS, SendsHold, read_sends_hold};
 use crate::wallet_runtime::{CoreRuntime, discard_wallet_files, validate_wallet_name};
 
 #[cfg(test)]
@@ -156,6 +157,10 @@ impl CoreRuntime {
         if self.db.is_some() {
             return Err(CoreError::Other(ONE_WALLET.into()));
         }
+        // 7b. P6-X80: unconfirmed own sends older than 48 h are held back
+        //     until the user answers (written into the image before it is
+        //     placed, so no round can re-send them first).
+        hold_old_sends(&db, unix_now())?;
         // 8. Place it: settle the scratch database into its main file,
         //    apply the store's WAL-sidecar rule to the target (a stale WAL
         //    would replay onto the restored image; `rl_store::backup::
@@ -183,6 +188,91 @@ impl CoreRuntime {
         }
         self.wallet_info(name, None)
     }
+
+    /// [`crate::api::Core::held_sends`].
+    pub(crate) fn held_sends(&self) -> Result<Option<HeldSends>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let at = match read_sends_hold(Some(db)) {
+            SendsHold::Before { at, asking: true } => at,
+            SendsHold::None | SendsHold::Before { .. } | SendsHold::All => return Ok(None),
+        };
+        let (count, since) = old_sends(db, at)?;
+        Ok((count > 0).then_some(HeldSends {
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+            since,
+        }))
+    }
+
+    /// [`crate::api::Core::answer_held_sends`].
+    pub(crate) fn answer_held_sends(&mut self, send_again: bool) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let at = match read_sends_hold(Some(db)) {
+            SendsHold::Before { at, asking: true } => at,
+            // Nothing asked (or already answered): nothing to do.
+            SendsHold::None | SendsHold::Before { .. } => return Ok(()),
+            // An unreadable hold is never released by an answer.
+            SendsHold::All => {
+                return Err(CoreError::Io("the wallet's send hold can't be read".into()));
+            }
+        };
+        if !send_again {
+            return db
+                .settings_set(OLD_SENDS_HOLD_KEY, &format!("keep {at}"))
+                .map_err(map_store);
+        }
+        // "Send again" sends: only from an unlocked wallet.
+        if !self.is_unlocked() {
+            return Err(CoreError::WalletLocked);
+        }
+        db.settings_set(OLD_SENDS_HOLD_KEY, "").map_err(map_store)?;
+        match self.spv.as_mut() {
+            Some(spv) => {
+                spv.release_held_sends(at);
+            }
+            // The runtime is out for a round: its put-back applies it.
+            None => self.held_released = Some(at),
+        }
+        Ok(())
+    }
+}
+
+/// Now, in unix seconds (0 for a clock before 1970).
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// P6-X80: how many own sends recorded at or before `at` are still
+/// unconfirmed (with their transaction kept, so a re-send could go out),
+/// and when the oldest of them was made.
+fn old_sends(db: &WalletDb, at: u64) -> Result<(i64, i64), CoreError> {
+    db.conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MIN(time), 0) FROM transactions \
+             WHERE status = 'Pending' AND is_own = 1 AND raw NOT NULL AND time <= ?1",
+            [i64::try_from(at).unwrap_or(i64::MAX)],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .map_err(|e| CoreError::Io(e.to_string()))
+}
+
+/// P6-X80 (the v1.1 design from the pass C review, Michael 11-26: "caution
+/// now, fix in v1.1"; rc.2 since 11-27): an old backup can hold a send that
+/// was dropped on the other copy, after which the user paid again. Re-sent
+/// by the restored copy, it could confirm and pay twice. When the image
+/// holds unconfirmed own sends made 48 h or more before `now`, write the
+/// hold that keeps them from being re-sent until the user answers
+/// ([`OLD_SENDS_HOLD_KEY`]). Younger sends are re-sent as before.
+fn hold_old_sends(db: &WalletDb, now: u64) -> Result<(), CoreError> {
+    let at = now.saturating_sub(OWN_DROP_SECS);
+    let (count, _) = old_sends(db, at)?;
+    if count > 0 {
+        db.settings_set(OLD_SENDS_HOLD_KEY, &format!("ask {at}"))
+            .map_err(map_store)?;
+    }
+    Ok(())
 }
 
 /// Write the store's backup of `db` to a new file at `dest` (see the
