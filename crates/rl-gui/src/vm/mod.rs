@@ -240,7 +240,8 @@ pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
 /// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
-/// (a send's lone-peer caveat sticky, `is_send_caveat`),
+/// (a send's lone-peer caveat sticky, `is_send_caveat`; P6-X65: the
+/// attach failure a warning),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
 /// outage: receive detection runs, finality checks are off).
 #[must_use]
@@ -262,7 +263,13 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             sticky: true,
         },
         CoreWarning::Message(m) => Toast {
-            kind: ToastKind::Info,
+            // P6-X65: a wallet whose history cannot be opened is a warning,
+            // not a note (Core sends it once per failing spell).
+            kind: if m == rl_core::spv::ATTACH_FAILED_WARNING {
+                ToastKind::Warning
+            } else {
+                ToastKind::Info
+            },
             message: m.clone(),
             sticky: is_send_caveat(m),
         },
@@ -7763,6 +7770,16 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Info);
         assert!(!t.sticky);
         assert_eq!(t.message, "note");
+
+        // P6-X65: the attach failure is a warning, not a note — Core's
+        // text as is, sent once per failing spell; it leaves on its own
+        // like the other warnings (the attach may land a round later).
+        let t = warning_toast(&CoreWarning::Message(
+            rl_core::spv::ATTACH_FAILED_WARNING.to_owned(),
+        ));
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(t.message, rl_core::spv::ATTACH_FAILED_WARNING);
 
         // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
         // the user — one plain toast regardless of which phase fell.
