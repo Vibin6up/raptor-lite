@@ -7481,6 +7481,10 @@ mod tests {
         filter: Option<BloomFilter>,
         load_counter: std::sync::Arc<AtomicUsize>,
         add_counter: std::sync::Arc<AtomicUsize>,
+        /// The last filter load, mirrored for the test (X64a review F1:
+        /// assert what a LATER pass installed — the scanner's peers are
+        /// boxed, so the test reads the last load through this handle).
+        last_probe: std::sync::Arc<std::sync::Mutex<Option<BloomFilter>>>,
     }
 
     impl FpPeer {
@@ -7489,6 +7493,7 @@ mod tests {
             by_txid: HashMap<Hash256, RawTx>,
             load_counter: std::sync::Arc<AtomicUsize>,
             add_counter: std::sync::Arc<AtomicUsize>,
+            last_probe: std::sync::Arc<std::sync::Mutex<Option<BloomFilter>>>,
         ) -> Self {
             FpPeer {
                 blocks,
@@ -7497,6 +7502,7 @@ mod tests {
                 filter: None,
                 load_counter,
                 add_counter,
+                last_probe,
             }
         }
 
@@ -7525,6 +7531,7 @@ mod tests {
     impl ScanPeer for FpPeer {
         fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
             self.filter = Some(filter.clone());
+            *self.last_probe.lock().unwrap() = Some(filter.clone());
             self.load_counter.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
@@ -7627,6 +7634,7 @@ mod tests {
                     by_txid.clone(),
                     loads.clone(),
                     adds.clone(),
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
                 )) as Box<dyn ScanPeer>
             })
             .collect();
@@ -7794,6 +7802,7 @@ mod tests {
                     by_txid.clone(),
                     loads.clone(),
                     adds.clone(),
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
                 )) as Box<dyn ScanPeer>
             })
             .collect();
@@ -7872,6 +7881,153 @@ mod tests {
             adds.load(Ordering::Relaxed),
             0,
             "no filteradd of an already-watched outpoint"
+        );
+    }
+
+    /// X64a review F1: the mixed case the (4a) test does not cover — the
+    /// watch holds an ALREADY-booked receive's outpoint AND a second,
+    /// not-yet-watched receive mints a new one in the same session. The
+    /// re-delivered receive no longer mints (4a), but its outpoint must
+    /// still land in `minted`: `begin_second_pass` replaces the watch's
+    /// outpoints with `minted`, so once the NEW outpoint arms pass 2,
+    /// every later load (pass 2, the defence window, the audit) is built
+    /// without the already-watched outpoint — the missing-tx defence and
+    /// the audit stop seeing spends of the wallet's unspent coin, and the
+    /// next covering hand-over re-adds it and queues a growth rescan.
+    /// Record ALL of `mints`; only the new ones arm the second pass and
+    /// `filteradd`. Asserted on the peers' LAST load (the audit pass,
+    /// re-salted): some peer's filter still holds the already-watched
+    /// outpoint (the partition puts each element in exactly one share),
+    /// and `adds` counts only the new mint. Red on the pre-fix tree:
+    /// the outpoint falls out of every later load.
+    #[test]
+    fn new_mint_keeps_already_watched_outpoint_in_later_pass_filters() {
+        const N_BLOCKS: u64 = 1_000;
+        const NOISE: u32 = 10;
+
+        let dir = repro_temp_dir("x64a-f1-mixed");
+        let watch_h = Hash160::from_stored([15u8; 20]);
+        // Already booked: its outpoint is in the initial watch (like
+        // rl-core's second pass, which books every receive).
+        let rx1 = repro_receive_tx(40_000_000, watch_h);
+        let rx1_op = OutPoint {
+            txid: rx1.txid(),
+            vout: 0,
+        };
+        // Not yet watched: a fresh mint in the same session that arms
+        // the second pass.
+        let rx2 = repro_receive_tx(40_000_001, watch_h);
+        let mut extras = vec![Vec::new(); N_BLOCKS as usize];
+        extras[99].push(rx1.clone()); // height 100
+        extras[199].push(rx2.clone()); // height 200
+        let (blocks, by_txid) = repro_chain_extras(N_BLOCKS, NOISE, &extras);
+
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(N_BLOCKS));
+
+        let watch = WatchSet {
+            hash160s: vec![watch_h],
+            outpoints: vec![rx1_op],
+        };
+        let loads = std::sync::Arc::new(AtomicUsize::new(0));
+        let adds = std::sync::Arc::new(AtomicUsize::new(0));
+        let probes: Vec<std::sync::Arc<std::sync::Mutex<Option<BloomFilter>>>> = (0
+            ..MIN_SCAN_PEERS)
+            .map(|_| std::sync::Arc::new(std::sync::Mutex::new(None)))
+            .collect();
+        let peers: Vec<Box<dyn ScanPeer>> = (0..MIN_SCAN_PEERS)
+            .map(|i| {
+                Box::new(FpPeer::new(
+                    blocks.clone(),
+                    by_txid.clone(),
+                    loads.clone(),
+                    adds.clone(),
+                    std::sync::Arc::clone(&probes[i]),
+                )) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch.clone(),
+            [15u8; 32],
+            StdRng::seed_from_u64(4),
+            Box::new(|| 1_700_000_000),
+            1,
+            ScanControl::default(),
+        )
+        .unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
+        };
+
+        let mut batches = Vec::new();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 200, "scan did not finish in {guard} batches");
+            let b = net.drive_batch(&mut sess).unwrap();
+            let done = b.done;
+            batches.push(b);
+            if done {
+                break;
+            }
+        }
+        let delivered: Vec<Hash256> = batches
+            .iter()
+            .flat_map(|b| b.events.iter())
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+                _ => None,
+            })
+            .collect();
+        // Nothing missed: both receives are delivered, the scan reaches
+        // the tip.
+        assert!(delivered.contains(&rx1.txid()), "booked receive missed");
+        assert!(delivered.contains(&rx2.txid()), "new receive missed");
+        assert!(batches.last().unwrap().done);
+        assert_eq!(batches.last().unwrap().scanned, N_BLOCKS);
+        // 4a stays: only the NEW outpoint is filteradd'd.
+        assert_eq!(
+            adds.load(Ordering::Relaxed),
+            1,
+            "filteradd counts only the new mint (got {})",
+            adds.load(Ordering::Relaxed)
+        );
+        // F1: pass 2 (and the defence/audit loads after it) are built
+        // from `minted`, which must still hold the already-watched
+        // outpoint. The partition puts each element in exactly one
+        // peer's share, so SOME peer's last load (the audit pass)
+        // contains it — on the pre-fix tree none do.
+        let kept = probes.iter().any(|p| {
+            p.lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|f| f.contains(&policy::outpoint_bytes(&rx1_op)))
+        });
+        assert!(
+            kept,
+            "the already-watched outpoint fell out of every later pass's filter"
         );
     }
 

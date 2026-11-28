@@ -2794,8 +2794,24 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // in the filter (P3-A4-4C).
         let mints = watched_outpoint_values(&tx, &self.watch);
         if !mints.is_empty() {
-            // P6-X64a (4a): only an outpoint that is NOT already in the
-            // watch mints. An already-watched outpoint is in every
+            // Record ALL of `mints` in the minted record, exactly as on
+            // main: `begin_second_pass` replaces the watch's outpoints
+            // with `minted`, so an already-watched outpoint a
+            // re-delivered receive re-mints must stay in it — otherwise,
+            // once any NEW outpoint mints in the session, pass 2 (and
+            // the defence and audit loads after it) drop every
+            // already-watched outpoint from `watch` and
+            // `watch_outpoints_set`, and the missing-tx defence and the
+            // audit stop seeing spends of the wallet's unspent coins
+            // (X64a review F1).
+            for m in &mints {
+                if self.minted_set.insert(*m) {
+                    self.minted.push(*m);
+                }
+            }
+            // P6-X64a (4a): but only an outpoint that is NOT already in
+            // the watch "mints": it alone arms the second pass and
+            // `filteradd`s. An already-watched outpoint is in every
             // filter load since the session start (or, if it joined
             // through `extend_watch`, is covered by the growth rescan),
             // so its spends are matched by the running pass — and
@@ -2818,13 +2834,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     tlog!("TRACE mint-outpoint txid={txid} out={m:?}");
                 }
                 self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
-                for m in &new_mints {
-                    if !self.minted_set.contains(m) {
-                        self.minted.push(*m);
-                        self.minted_set.insert(*m);
-                    }
-                }
-                // P4-A2-3 (Fable F25): the minted outpoints go by
+                // P4-A2-3 (Fable F25): the NEW minted outpoints go by
                 // `filteradd` to the ONE peer whose current-load share
                 // holds each one — never to every live peer (see
                 // `send_to_share_peers`). The wire bytes are the same
