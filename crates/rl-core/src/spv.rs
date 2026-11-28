@@ -55,6 +55,54 @@ use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 
+/// P6-X80: the wallet setting that holds back the unconfirmed own sends an
+/// OLD backup brought back. A restore writes `ask <T>` when the backup
+/// holds own sends made at or before `T` (the restore's time minus
+/// [`OWN_DROP_SECS`]); the steady rebroadcast does not send such a send
+/// (one whose record is that old) until the user answers, and while `ask`
+/// waits the 48 h drop keeps it too (X80 review C1: its coins stay
+/// reserved, so the question is still there to answer). "Send again"
+/// clears the setting; "Don't send" writes `keep <T>`, so the hold
+/// outlives a restart and the drop settles the sends. Absent or empty: no
+/// hold.
+pub(crate) const OLD_SENDS_HOLD_KEY: &str = "old_sends_hold";
+
+/// P6-X80: what [`OLD_SENDS_HOLD_KEY`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendsHold {
+    /// No hold: every own send is re-sent as before.
+    None,
+    /// Own sends recorded at or before this time (unix seconds) are not
+    /// re-sent; `asking` while the user has not answered yet.
+    Before { at: u64, asking: bool },
+    /// The setting could not be read or parsed: nothing is re-sent (a
+    /// re-send could pay twice, so the hold fails closed).
+    All,
+}
+
+/// P6-X80: parse [`OLD_SENDS_HOLD_KEY`]'s value (`None` = no row).
+pub(crate) fn parse_sends_hold(value: Option<&str>) -> SendsHold {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return SendsHold::None;
+    };
+    let (state, at) = v.split_once(' ').unwrap_or((v, ""));
+    match (state, at.trim().parse::<u64>()) {
+        ("ask", Ok(at)) => SendsHold::Before { at, asking: true },
+        ("keep", Ok(at)) => SendsHold::Before { at, asking: false },
+        _ => SendsHold::All,
+    }
+}
+
+/// P6-X80: the hold the wallet db `db` carries (fails closed on a read
+/// error). No wallet: no hold.
+pub(crate) fn read_sends_hold(db: Option<&WalletDb>) -> SendsHold {
+    match db.map(|d| d.settings_get(OLD_SENDS_HOLD_KEY)) {
+        None => SendsHold::None,
+        Some(Ok(v)) => parse_sends_hold(v.as_deref()),
+        Some(Err(_)) => SendsHold::All,
+    }
+}
+
 /// P5-FX-011 (Michael's D8): the steady-round rebroadcast period (10
 /// minutes) — the first steady round after start always rebroadcasts,
 /// then every own tx that is still unmined is re-sent this often (it
@@ -627,6 +675,11 @@ pub struct PumpRound {
     pub scan: Vec<PumpScanBatch>,
     /// Step 3: the mempool step's events.
     pub tail: Vec<SpvEvent>,
+    /// P6-X80: the side had no mempool look this round (its mempool step
+    /// failed). A wallet attached with reloaded own sends waits for a
+    /// round with a look before the 48 h drop runs. `false` (the default)
+    /// for a side whose round includes its mempool step.
+    pub mempool_skipped: bool,
 }
 
 /// Result of phase 6 (mempool + isdlock, A5).
@@ -831,6 +884,12 @@ impl OwnTxs {
     /// `true` while `id` is still an unmined own tx.
     pub fn is_tracked(&self, id: Txid) -> bool {
         self.entries.contains_key(&id)
+    }
+
+    /// P6-X80: when `id` was first recorded (a send reloaded from the
+    /// wallet file keeps its row's time); `None` when it is not tracked.
+    pub fn first_seen(&self, id: Txid) -> Option<u64> {
+        self.entries.get(&id).map(|e| e.first_seen)
     }
 
     /// Every unmined own tx (the rebroadcast set, txid order not stable).
@@ -1169,6 +1228,15 @@ pub struct SpvRuntime {
     /// and would route Home before the appear scan (or its hold) spoke.
     /// Set after the side's round, cleared at the round's end.
     appear_round: bool,
+    /// P6-X80 (X45b-d1 review C2): the attach of a wallet that appeared
+    /// while the app runs put own sends back into the rebroadcast registry
+    /// with their old times, and that round's mempool step ran with the
+    /// old, empty watch: nothing has looked whether peers still hold
+    /// them. While set, [`Self::tick`] drops nothing (a send older than
+    /// 48 h that peers still relay would be dropped and its coins freed).
+    /// Cleared after a mempool step with a non-empty watch: the next pump
+    /// round's, or the startup's Mempool phase.
+    mempool_look_owed: bool,
     /// P6-X52a (X34 review L-C5): the round that cleared a coverage hold
     /// said `Scanning` because the scan had not reached the tip (its scan
     /// step fell short). The side's later batches emit no Sync of their
@@ -1344,6 +1412,7 @@ impl SpvRuntime {
             uncovered_top: 0,
             round_cover: None,
             appear_round: false,
+            mempool_look_owed: false,
             scan_sync_owed: false,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
@@ -2441,6 +2510,11 @@ impl SpvRuntime {
                     let mp = self.side.mempool().map_err(Self::map_side)?;
                     for ev in mp.events {
                         self.on_event(ev)?;
+                    }
+                    // P6-X80: a wallet attached in the Scan phase has had its
+                    // mempool look now (its own sends were marked seen).
+                    if !self.watch().is_empty() {
+                        self.mempool_look_owed = false;
                     }
                     // P4F-5 decision 1: with Electrum on, every held
                     // asset id without a `Verified` row resolves here —
@@ -3640,9 +3714,16 @@ impl SpvRuntime {
             // were neither rebroadcast nor dropped by the 48 h rule. A
             // read error drops the ledger like a failed hand-over, so the
             // next attach reads again (the reload skips what it tracks).
-            if let Err(e) = self.reload_own_unmined() {
-                self.ledger = None;
-                return Err(e);
+            match self.reload_own_unmined() {
+                // P6-X80 (X45b-d1 review C2): this round's mempool step ran
+                // with the old, empty watch. The 48 h drop waits for a look
+                // with this wallet's watch (see `mempool_look_owed`).
+                Ok(n) if n > 0 => self.mempool_look_owed = true,
+                Ok(_) => {}
+                Err(e) => {
+                    self.ledger = None;
+                    return Err(e);
+                }
             }
             // P6-X45b review C5: the attach is complete; say once what the
             // wallet holds. P6-X56 (X45b-d2 review C3): a send whose first
@@ -4914,7 +4995,10 @@ impl SpvRuntime {
         let recheck_held = recheck_from.is_some_and(|from| self.hold_uncovered(from));
         let start_held = round_start.is_some_and(|start| self.hold_uncovered(start));
         let mut paid: Vec<Hash160> = Vec::new();
+        // P6-X80: whether this round's mempool step looks with a watch.
+        let watched_round = !self.watch().is_empty();
         let round = self.side.pump_round();
+        let mempool_looked = watched_round && !round.mempool_skipped;
         // P6-X52a (X34 review A-C2): the hold is kept only while the start
         // is still uncovered AFTER the side's round. The live side runs its
         // header pass before its scan step, so in the round where the
@@ -5030,6 +5114,11 @@ impl SpvRuntime {
         for ev in round.tail {
             let floor = Self::round_floor(round_start, min_height(fork_at, self.reorg_fork));
             self.apply_round_event(wallet, ev, &mut paid, floor)?;
+        }
+        // P6-X80 (X45b-d1 review C2): the reloaded sends have had their
+        // mempool look (a send peers still relay was marked seen above).
+        if mempool_looked {
+            self.mempool_look_owed = false;
         }
         // A fork a later event's walk detected (none of the side's step 2/3
         // events carries a tip — defensive): rewind before the rescan.
@@ -5571,12 +5660,34 @@ impl SpvRuntime {
     /// such a send mined: its inputs were freed and offered to the next
     /// send, though a block may already spend them. The sweep waits; the
     /// first tick after the scan reaches the tip applies the rule again.
+    ///
+    /// P6-X80 (X45b-d1 review C2): nor while the sends an attach reloaded
+    /// have had no mempool look with the wallet's watch
+    /// (`mempool_look_owed`). The attach round's mempool step ran with the
+    /// old, empty watch; when its appear scan reached the tip, this sweep
+    /// dropped a reloaded send older than 48 h that peers still relay, and
+    /// its coins were offered to a second payment. A startup looks
+    /// (Scan, then Mempool) before its first tick.
+    ///
+    /// P6-X80 (X80 review C1): nor a send an old backup's hold still asks
+    /// about (`unanswered_hold`). Such a send is unseen for 48 h by
+    /// definition and nothing re-sends it while the question waits, so the
+    /// first tick after the attach dropped it, seconds after the restore:
+    /// the question was gone before the user could unlock, and an open
+    /// card's "Send again" sent nothing. It stays pending, its coins
+    /// reserved, until the answer: "Don't send" lets the next tick drop it,
+    /// "Send again" gives it a fresh 48 h clock.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
-        if !due.is_empty() && self.scan_behind_tip() {
+        if !due.is_empty() && (self.mempool_look_owed || self.scan_behind_tip()) {
             return Ok(Vec::new());
         }
+        let held_at = if due.is_empty() {
+            None
+        } else {
+            self.unanswered_hold()
+        };
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
@@ -5590,6 +5701,9 @@ impl SpvRuntime {
             if self.hidden_protected(id) {
                 continue;
             }
+            if held_at.is_some_and(|at| self.own.first_seen(*id).is_none_or(|t| t <= at)) {
+                continue;
+            }
             if let Err(e) = self.apply_ledger(&LedgerEvent::Dropped { txid: *id }) {
                 first_err.get_or_insert(e);
                 continue;
@@ -5600,6 +5714,25 @@ impl SpvRuntime {
         match first_err {
             Some(e) => Err(e),
             None => Ok(dropped),
+        }
+    }
+
+    /// P6-X80 (X80 review C1): `Some(T)` while the wallet file carries an
+    /// old backup's hold the user has not answered (`ask T`): [`Self::tick`]
+    /// keeps the sends recorded at or before `T`. A failed read is
+    /// `Some(u64::MAX)`, which keeps every due send this tick (the drop
+    /// frees coins, so it fails closed; the next tick reads again). No
+    /// wallet file, no hold, an answered one (`keep T`) or an unparseable
+    /// value (no question can be asked about it; the rebroadcast still
+    /// holds everything) is `None`. Read only when a drop is due.
+    fn unanswered_hold(&self) -> Option<u64> {
+        let path = self.wallet_db.as_deref()?;
+        match self.with_settings(path, |c| settings_get_on(c, OLD_SENDS_HOLD_KEY)) {
+            Ok(v) => match parse_sends_hold(v.as_deref()) {
+                SendsHold::Before { at, asking: true } => Some(at),
+                SendsHold::None | SendsHold::Before { .. } | SendsHold::All => None,
+            },
+            Err(_) => Some(u64::MAX),
         }
     }
 
@@ -5753,6 +5886,29 @@ impl SpvRuntime {
             }
         }
         Ok(loaded)
+    }
+
+    /// P6-X80: the user chose "Send again" for the old sends a restored
+    /// backup brought back (those recorded at or before `before`). Each
+    /// starts a fresh 48 h clock, as a send made now does (the drop would
+    /// otherwise take it before its first re-send), and the next steady
+    /// round re-sends at once. Returns how many sends that touched.
+    pub(crate) fn release_held_sends(&mut self, before: u64) -> usize {
+        let now = (self.clock)();
+        let ids: Vec<Txid> = self
+            .own
+            .entries
+            .iter()
+            .filter(|(_, e)| e.first_seen <= before)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.own.mark_seen(*id, now);
+        }
+        if !ids.is_empty() {
+            self.last_rebroadcast = None;
+        }
+        ids.len()
     }
 
     /// We broadcast `tx` (B3-2's `confirm` hands the signed tx over):
@@ -8444,6 +8600,12 @@ fn drain_pending_facts() {
     // Settle the queued undos, then pop both queues, under one lock (no I/O).
     let (owns, useds) = match crate::core::with_runtime(|rt| {
         settle_pending_undone(rt);
+        // P6-X80: a "Send again" answered while the runtime was out.
+        if let Some(before) = rt.held_released.take()
+            && let Some(spv) = rt.spv.as_mut()
+        {
+            spv.release_held_sends(before);
+        }
         Ok((
             rt.pending_own.drain(..).collect::<Vec<_>>(),
             rt.pending_used.drain(..).collect::<Vec<_>>(),
@@ -8564,13 +8726,21 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             });
         let mut txs = Vec::new();
         if due {
+            // P6-X80: an old backup's unconfirmed sends wait for the user's
+            // answer (read only when a re-send is due).
+            let hold = read_sends_hold(rt.db.as_ref());
             for (id, tx) in spv.own.unmined() {
+                let held = match hold {
+                    SendsHold::None => false,
+                    SendsHold::Before { at, .. } => spv.own.first_seen(id).is_none_or(|t| t <= at),
+                    SendsHold::All => true,
+                };
                 if spv.own_row_settled(&id) {
                     // P6-X26 belt: an undone send (no row) is never re-sent;
                     // P6-X79: nor is one that lost a double spend.
                     spv.own.drop(id);
                     spv.hidden_start.remove(&id);
-                } else if !skip.contains(&id) {
+                } else if !skip.contains(&id) && !held {
                     txs.push((id, tx));
                 }
             }
@@ -12706,6 +12876,7 @@ mod v41a_tests {
                 head,
                 scan,
                 tail: std::mem::take(&mut *self.tail.lock().expect("tail lock")),
+                mempool_skipped: false,
             }
         }
 
@@ -16126,5 +16297,37 @@ mod v41a_tests {
         let lines = x60_scan_lines(&x52a_syncs(&mut rx));
         assert!(lines.len() > 1, "more than one pass reported: {lines:?}");
         x60_assert_one_top_line_and_last(&lines);
+    }
+}
+
+#[cfg(test)]
+mod x80_tests {
+    use super::{SendsHold, parse_sends_hold};
+
+    /// P6-X80: the hold setting. No row or an empty value: no hold; `ask`
+    /// and `keep` carry the time; anything else holds every send (a
+    /// re-send could pay twice, so an unreadable hold fails closed).
+    #[test]
+    fn the_old_sends_hold_parses_and_fails_closed() {
+        assert_eq!(parse_sends_hold(None), SendsHold::None);
+        assert_eq!(parse_sends_hold(Some("")), SendsHold::None);
+        assert_eq!(parse_sends_hold(Some("  ")), SendsHold::None);
+        assert_eq!(
+            parse_sends_hold(Some("ask 1781000000")),
+            SendsHold::Before {
+                at: 1_781_000_000,
+                asking: true
+            }
+        );
+        assert_eq!(
+            parse_sends_hold(Some("keep 1781000000")),
+            SendsHold::Before {
+                at: 1_781_000_000,
+                asking: false
+            }
+        );
+        for bad in ["ask", "ask x", "keep -1", "later 5", "1781000000"] {
+            assert_eq!(parse_sends_hold(Some(bad)), SendsHold::All, "{bad:?}");
+        }
     }
 }

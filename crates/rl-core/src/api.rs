@@ -2552,6 +2552,51 @@ impl Core {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P6-X80 (the v1.1 design from the pass C review, Michael 11-26; rc.2 card
+// 11-27): an old backup's unconfirmed own sends are not re-sent silently.
+// Additive contract change.
+
+/// The unconfirmed own sends a restored backup brought back that were made
+/// 48 h or more before the restore, held back until the user answers
+/// ([`Core::held_sends`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldSends {
+    /// How many of them are still unconfirmed.
+    pub count: u32,
+    /// When the oldest of them was made (unix seconds).
+    pub since: i64,
+}
+
+impl Core {
+    /// The question a restored OLD backup leaves (P6-X80): `Some` while the
+    /// backup's unconfirmed own sends made 48 h or more before the restore
+    /// wait for the user's answer and at least one of them is still
+    /// unconfirmed. They may have been dropped already on the copy the
+    /// backup came from, and the user may have paid again since; until
+    /// [`Self::answer_held_sends`] says "send again", the wallet does not
+    /// re-send them (the default), and the 48 h rule waits for the answer
+    /// too: they stay pending and their coins reserved, so the question is
+    /// still there when the user unlocks. Younger sends in a backup are
+    /// re-sent as before.
+    /// `None` with nothing to ask; `NoWallet` without a wallet. Works while
+    /// locked (no secret is read).
+    pub async fn held_sends(&self) -> Result<Option<HeldSends>, CoreError> {
+        crate::core::with_runtime(|rt| rt.held_sends())
+    }
+
+    /// Answer [`Self::held_sends`] (P6-X80). `send_again`: the held sends
+    /// are re-sent from the next steady round, each with a fresh 48 h clock
+    /// (as a send made now); this needs an unlocked wallet (`WalletLocked`
+    /// otherwise). `false`: they are never re-sent by this wallet, also after
+    /// a restart; the 48 h rule settles them (the next sweep drops one no
+    /// peer relays and frees its coins). The question is gone either
+    /// way. With nothing asked this is `Ok(())` and changes nothing.
+    pub async fn answer_held_sends(&self, send_again: bool) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| rt.answer_held_sends(send_again))
+    }
+}
+
 #[cfg(test)]
 // P6-G07: the tests hold the crate-wide test guard across awaits on purpose
 // (one runtime per process, so they run one at a time).

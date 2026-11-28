@@ -437,6 +437,7 @@ impl SpvSide for RestoreSide {
             head,
             scan,
             tail: Vec::new(),
+            mempool_skipped: false,
         }
     }
 
@@ -2406,6 +2407,8 @@ struct HandOverSide {
     tip_hash: BlockHash,
     after_headers: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     head: Mutex<Vec<SpvEvent>>,
+    /// P6-X80: the steady rounds' mempool step fails (no look).
+    mempool_fails: AtomicBool,
 }
 
 impl SpvSide for HandOverSide {
@@ -2457,6 +2460,10 @@ impl SpvSide for HandOverSide {
     fn pump_round(&self) -> PumpRound {
         let mut round = self.inner.pump_round();
         round.head.append(&mut self.head.lock().unwrap());
+        if self.mempool_fails.load(Ordering::SeqCst) {
+            round.tail.clear();
+            round.mempool_skipped = true;
+        }
         round
     }
 
@@ -2506,6 +2513,7 @@ fn hand_over_app(
         tip_hash: hashes[(tip - COVER + 1) as usize],
         after_headers: Mutex::new(None),
         head: Mutex::new(Vec::new()),
+        mempool_fails: AtomicBool::new(false),
     });
     set_spv_side(side.clone()).expect("spv side wires");
     (dir, core, side)
@@ -2763,10 +2771,16 @@ fn x45b_free_coins(dir: &Path, name: &str) -> i64 {
 /// quarter of it that no block has taken. Returns the backup file and that
 /// send's txid.
 fn x45b_backup(tag: &str, unmined_send: bool) -> (PathBuf, Option<Txid>) {
+    x80_backup(tag, unmined_send, 0)
+}
+
+/// [`x45b_backup`], with the unmined send's record moved `aged_secs` back in
+/// the source wallet before the backup is written (P6-X80: an old backup).
+fn x80_backup(tag: &str, unmined_send: bool, aged_secs: i64) -> (PathBuf, Option<Txid>) {
     let payee = mnemonic_first_address(&format!("{tag}-probe"));
     let coin = pay_tx(&payee, 45);
     let coin_id = coin.txid();
-    let (_dir, core, _side) = hand_over_app(&format!("{tag}-src"), Some((coin, TIP - 5)), TIP);
+    let (src_dir, core, _side) = hand_over_app(&format!("{tag}-src"), Some((coin, TIP - 5)), TIP);
     spv_startup().expect("the wallet-less startup reaches its steady state");
     let rt = restore_while_running(&core, "src-1", BIRTHDAY);
     for round in 1..=3 {
@@ -2790,6 +2804,17 @@ fn x45b_backup(tag: &str, unmined_send: bool) -> (PathBuf, Option<Txid>) {
         assert!(spv_own_tracked(txid), "the source app rebroadcasts it");
         txid
     });
+    if send.is_some() && aged_secs > 0 {
+        let db = src_dir.join("main").join("wallets").join("src-1.sqlite");
+        let aged = rusqlite::Connection::open(&db)
+            .expect("the source wallet file opens")
+            .execute(
+                "UPDATE transactions SET time = time - ?1 WHERE is_own = 1",
+                [aged_secs],
+            )
+            .expect("the send's time is moved back");
+        assert_eq!(aged, 1, "one own send");
+    }
     // A backup file may not sit inside the data folder.
     let backup = data_dir(&format!("{tag}-file")).join("wallet.backup");
     rt.block_on(core.backup_wallet(backup.clone(), x45b_password(), None))
@@ -3465,6 +3490,284 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
         peers.tried.lock().unwrap().len(),
         1,
         "nothing is sent again"
+    );
+
+    core.stop();
+}
+
+// ---- P6-X80 ----
+// An OLD backup's unconfirmed own sends are not re-sent until the user
+// says so, and a reloaded send waits for a mempool look before the 48 h
+// drop.
+
+/// Three days: an own send this old in a backup was dropped by the 48 h
+/// rule on the copy the backup came from (if no block took it).
+const X80_AGE: i64 = 3 * 24 * 60 * 60;
+
+/// An app at [`TIP`] (wallet-less startup done, the [`TakesAll`] peers
+/// wired before it, so the runtime holds them) that restored a backup whose
+/// unmined own send was made `aged_secs` ago, then ran the attach rounds.
+fn x80_restored(
+    tag: &str,
+    aged_secs: i64,
+) -> (
+    PathBuf,
+    CoreOnly,
+    tokio::runtime::Runtime,
+    Arc<TakesAll>,
+    Txid,
+) {
+    let (backup, send) = x80_backup(tag, true, aged_secs);
+    let send = send.expect("the backup holds an unmined own send");
+    let (dir, core, _side) = hand_over_app(&format!("{tag}-run"), None, TIP);
+    let peers = x45b_broadcaster();
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    (dir, core, rt, peers, send)
+}
+
+/// The attach rounds, then the steady rebroadcast; returns what it sent.
+fn x80_attach_and_rebroadcast(peers: &TakesAll, send: Txid) -> Vec<Txid> {
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert!(spv_own_tracked(send), "the attach tracks the backup's send");
+    rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now()).expect("the rebroadcast runs");
+    peers.sent.lock().unwrap().iter().map(RawTx::txid).collect()
+}
+
+/// Scenario 25 (P6-X80 item 1, money): **an old backup's unconfirmed send
+/// is not sent again until the user says "Send again".** The backup holds
+/// an own send made three days ago. On the copy it came from, that send was
+/// dropped by the 48 h rule, and the user may have paid again since; the
+/// restored copy re-sent it at its first steady round, and if its coins
+/// were still unspent it could confirm and pay twice. The restore now asks
+/// (`held_sends`: how many, and since when) and the rebroadcast holds the
+/// send until the answer. The 48 h drop waits for the answer too (X80
+/// review C1): the send is due for it the moment it is reloaded, so the
+/// first tick after the attach rounds dropped it, seconds after the
+/// restore, and "Send again" then sent nothing. "Send again" needs the
+/// unlocked wallet; it re-sends at once, and the send gets a fresh 48 h
+/// clock (the next tick keeps it).
+#[test]
+fn an_old_backups_unconfirmed_send_is_not_sent_again_until_the_user_says_so() {
+    let (dir, core, rt, peers, send) = x80_restored("x80-ask", X80_AGE);
+
+    let asked = rt
+        .block_on(core.held_sends())
+        .expect("the question reads")
+        .expect("the old send is held: the user is asked");
+    assert_eq!(asked.count, 1, "one held send");
+    let now = i64::try_from(now_secs()).expect("the clock fits");
+    assert!(
+        asked.since <= now - 48 * 60 * 60 && asked.since > now - X80_AGE - 3600,
+        "the date is the send's own: {} (now {now})",
+        asked.since
+    );
+
+    let sent = x80_attach_and_rebroadcast(&peers, send);
+    assert!(sent.is_empty(), "the held send is not sent again: {sent:?}");
+    // The driver's order: the round's tick. The scan is at the tip and the
+    // mempool was looked at; the send is unseen for 48 h.
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(
+        dropped.is_empty(),
+        "an unanswered held send is not dropped: {dropped:?}"
+    );
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the send stays pending, its coin held"
+    );
+    assert_eq!(
+        rt.block_on(core.held_sends())
+            .expect("the question reads")
+            .map(|h| h.count),
+        Some(1),
+        "the question stays until it is answered"
+    );
+
+    // "Send again" from the locked wallet (as a restore leaves it) is refused.
+    let locked = rt.block_on(core.answer_held_sends(true));
+    assert!(
+        matches!(locked, Err(CoreError::WalletLocked)),
+        "Send again needs the unlocked wallet: {locked:?}"
+    );
+    let sent = peers.sent.lock().unwrap().len();
+    assert_eq!(sent, 0, "a refused answer sends nothing");
+
+    rt.block_on(core.unlock(x45b_password()))
+        .expect("the wallet unlocks");
+    rt.block_on(core.answer_held_sends(true))
+        .expect("Send again is taken");
+    assert_eq!(
+        rt.block_on(core.held_sends()).expect("the question reads"),
+        None,
+        "answered: nothing is asked any more"
+    );
+    let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
+        .expect("the rebroadcast runs");
+    assert_eq!(resent, 1, "the send goes out again at once");
+    let sent: Vec<Txid> = peers.sent.lock().unwrap().iter().map(RawTx::txid).collect();
+    assert_eq!(sent, vec![send]);
+
+    // A fresh 48 h clock: the next tick does not drop the send just re-sent.
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(dropped.is_empty(), "the re-sent send is kept: {dropped:?}");
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1)
+    );
+
+    core.stop();
+}
+
+/// Scenario 26 (P6-X80 item 1, the default): **"Don't send" keeps an old
+/// backup's send from going out, and the 48 h rule then drops it.** Until
+/// the answer, the tick keeps the send and its coin (X80 review C1: the
+/// question must still be there when the user unlocks). The answer works
+/// on the locked wallet and is kept in the wallet file (a restart does not
+/// ask again or re-send). The send stays unconfirmed until the next tick's
+/// drop, which frees its coin as for any send unseen for 48 h.
+#[test]
+fn dont_send_keeps_an_old_backups_send_from_going_out() {
+    let (dir, core, rt, peers, send) = x80_restored("x80-keep", X80_AGE);
+
+    let sent = x80_attach_and_rebroadcast(&peers, send);
+    assert!(sent.is_empty(), "the held send is not sent: {sent:?}");
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(
+        dropped.is_empty(),
+        "nothing is dropped before the answer: {dropped:?}"
+    );
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Pending".to_string()], 1),
+        "the question waits: the send stays pending, its coin held"
+    );
+
+    rt.block_on(core.answer_held_sends(false))
+        .expect("Don't send is taken on the locked wallet");
+    assert_eq!(
+        rt.block_on(core.held_sends()).expect("the question reads"),
+        None,
+        "answered: nothing is asked any more"
+    );
+    let kept = wallet_setting(&dir, "bk-1", "old_sends_hold").unwrap_or_default();
+    assert!(
+        kept.starts_with("keep "),
+        "the answer is in the wallet file: {kept:?}"
+    );
+
+    // Answered, ten minutes on: still nothing is sent.
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(11 * 60);
+    rl_core::spv::spv_rebroadcast_if_due(later).expect("the rebroadcast runs");
+    assert!(peers.sent.lock().unwrap().is_empty(), "never sent again");
+
+    // The scan is at the tip and the mempool was looked at: the 48 h rule.
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert_eq!(dropped, vec![send], "unseen for 48 h and not mined");
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Dropped".to_string()], 0),
+        "the drop released the coin"
+    );
+
+    core.stop();
+}
+
+/// Scenario 27 (P6-X80 item 1, must not change): **a recent backup's
+/// unconfirmed send is sent again as before, with no question.**
+#[test]
+fn a_recent_backups_unconfirmed_send_is_sent_again_without_a_question() {
+    let (dir, core, rt, peers, send) = x80_restored("x80-young", 0);
+
+    assert_eq!(
+        rt.block_on(core.held_sends()).expect("the question reads"),
+        None,
+        "a send younger than 48 h is not asked about"
+    );
+    assert_eq!(wallet_setting(&dir, "bk-1", "old_sends_hold"), None);
+    let sent = x80_attach_and_rebroadcast(&peers, send);
+    assert_eq!(sent, vec![send], "the restored copy keeps sending it");
+
+    core.stop();
+}
+
+/// Scenario 28 (P6-X80 item 2, X45b-d1 review C2, money): **a reloaded send
+/// older than 48 h is not dropped before a mempool look with the wallet's
+/// watch.** The backup's resume point is at the tip, so the appear scan has
+/// nothing to wait for; but the attach round's mempool step ran with the
+/// old, empty watch, before the attach. The same round's tick dropped the
+/// send: peers may still relay it, its coin was freed, and a second payment
+/// could spend it while the first still confirms. The drop now waits for
+/// the next round's mempool look (a round whose mempool step fails is no
+/// look); then the 48 h rule applies (these peers never show the send).
+#[test]
+fn a_reloaded_old_send_is_not_dropped_before_a_mempool_look() {
+    let (backup, send) = x45b_backup("x80-look", true);
+    let send = send.expect("the backup holds an unmined own send");
+    let (dir, core, side) = hand_over_app("x80-look-run", None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    // The send was made three days ago (after the restore: no hold).
+    let db = dir.join("main").join("wallets").join("bk-1.sqlite");
+    let aged = rusqlite::Connection::open(&db)
+        .expect("the wallet file opens")
+        .execute(
+            "UPDATE transactions SET time = time - ?1 WHERE is_own = 1",
+            [X80_AGE],
+        )
+        .expect("the send's time is moved back");
+    assert_eq!(aged, 1, "one own send");
+    let pending = || {
+        assert_eq!(
+            x45b_own_sends_and_held(&dir, "bk-1"),
+            (vec!["Pending".to_string()], 1),
+            "the send stays pending and its coin held"
+        );
+    };
+
+    // The attach round: the scan is at the tip, no mempool look yet.
+    spv_pump().expect("the round that attaches the wallet");
+    assert_tip_handed_over(&dir, "bk-1");
+    assert_eq!(
+        wallet_setting(&dir, "bk-1", "scanned_height"),
+        Some(TIP.to_string()),
+        "the scan has nothing to wait for"
+    );
+    assert!(spv_own_tracked(send), "the attach reloaded the send");
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(
+        dropped.is_empty(),
+        "the attach round drops nothing: {dropped:?}"
+    );
+    pending();
+
+    // A round whose mempool step fails is no look.
+    side.mempool_fails.store(true, Ordering::SeqCst);
+    spv_pump().expect("a round without a mempool look");
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert!(dropped.is_empty(), "no look, no drop: {dropped:?}");
+    pending();
+
+    // The next round looks (the peers do not show the send): the rule is back.
+    side.mempool_fails.store(false, Ordering::SeqCst);
+    spv_pump().expect("a round with a mempool look");
+    let dropped = rl_core::spv_tick().expect("the tick runs");
+    assert_eq!(dropped, vec![send], "unseen for 48 h and not mined");
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1"),
+        (vec!["Dropped".to_string()], 0),
+        "the drop released the coin"
     );
 
     core.stop();

@@ -1475,3 +1475,163 @@ fn choose_says_when_no_file_dialog_can_open() {
     assert!(says(&app, NO_DIALOG), "the line shows");
     assert!(says(&app, NO_FILE_CHOSEN), "still no file");
 }
+
+// ---- P6-X80: the old-backup question on Home ----------------------------------
+//
+// Core's side (the restore holds an old backup's unconfirmed sends, the
+// rebroadcast waits for the answer, the answers) is rl-core's
+// restore_coverage scenarios 25-28: rl-gui has no access to a wallet file,
+// so it cannot age a send inside a backup. These tests inject Core's read as
+// it lands and drive the card's real buttons into the real Core.
+
+/// Home on an unlocked wallet with nothing held, after the Home entry's own
+/// `Core::held_sends` read landed (the command thread runs calls in order:
+/// a later call's answer means the read's answer is in the channel).
+fn x80_home(tag: &str) -> (PathBuf, CoreHandle, Rc<App>, Rc<Mutex<AppVm>>) {
+    let dir = scratch(tag);
+    let h = core_on(&dir);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    core_call(&h, |_core, _rt| ());
+    let _ = vm.lock().expect("vm lock").pump_results();
+    assert_eq!(
+        vm.lock().expect("vm lock").home().held_sends(),
+        None,
+        "this wallet holds nothing: no card"
+    );
+    tick(2);
+    (dir, h, app, vm)
+}
+
+/// Core's read lands with the question: `count` held sends, the oldest made
+/// three days ago.
+fn x80_ask(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, count: u32) -> String {
+    let since = i64::try_from(unix_now()).expect("the clock fits") - 3 * 86_400;
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.results_sender()
+            .send(VmResult::HeldSends(Some(rl_core::api::HeldSends {
+                count,
+                since,
+            })))
+            .expect("result channel");
+        assert!(v.pump_results(), "the read is applied");
+    }
+    tick(2);
+    app.global::<rl_gui::Home>()
+        .get_held_sends_text()
+        .to_string()
+}
+
+/// P6-X80 item 1: **the question shows on Home, and "Don't send" answers
+/// it.** The card reads the count (plural) and asks; "Don't send" (the
+/// default) goes to Core as `false`, the buttons wait while it is out, and
+/// the card goes once Core took it.
+/// Red: the buttons' answers swapped (or no card).
+#[test]
+fn the_old_backup_question_shows_on_home_and_dont_send_answers_it() {
+    let (dir, h, app, vm) = x80_home("x80-keep");
+    let _guard = StopOnDrop::new(&h);
+
+    let text = x80_ask(&app, &vm, 2);
+    assert!(
+        text.starts_with("This backup has 2 unconfirmed payments from ")
+            && text.ends_with(
+                ". They may have been dropped already, and you may have paid again since. \
+                 Send them again?"
+            ),
+        "the question: {text}"
+    );
+    assert!(
+        shown(&app, &text, AccessibleRole::Text).is_some(),
+        "the question is on Home"
+    );
+    assert!(shown(&app, "Send again", AccessibleRole::Button).is_some());
+
+    press(&app, "Don't send");
+    assert_eq!(
+        vm.lock().expect("vm lock").home().held_answer(),
+        Some(false),
+        "Don't send goes to Core as `false`"
+    );
+    tick(1);
+    assert!(
+        app.global::<rl_gui::Home>().get_held_sends_busy(),
+        "the buttons wait for Core"
+    );
+    pump_until(&vm, "Core's answer", |v| v.home().held_answer().is_none());
+    tick(2);
+    assert!(
+        !app.global::<rl_gui::Home>().get_held_sends_shown(),
+        "answered: the card goes"
+    );
+    assert!(shown(&app, "Don't send", AccessibleRole::Button).is_none());
+    assert!(shown(&app, &text, AccessibleRole::Text).is_none());
+
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X80 item 1: **"Send again" answers the question with `true`.** One
+/// held send reads in the singular.
+/// Red: the buttons' answers swapped.
+#[test]
+fn send_again_answers_the_old_backup_question() {
+    let (dir, h, app, vm) = x80_home("x80-again");
+    let _guard = StopOnDrop::new(&h);
+
+    let text = x80_ask(&app, &vm, 1);
+    assert!(
+        text.starts_with("This backup has 1 unconfirmed payment from ")
+            && text.ends_with(
+                ". It may have been dropped already, and you may have paid again since. \
+                 Send it again?"
+            ),
+        "the singular: {text}"
+    );
+    press(&app, "Send again");
+    assert_eq!(
+        vm.lock().expect("vm lock").home().held_answer(),
+        Some(true),
+        "Send again goes to Core as `true`"
+    );
+    pump_until(&vm, "Core's answer", |v| v.home().held_answer().is_none());
+    tick(2);
+    assert!(
+        !app.global::<rl_gui::Home>().get_held_sends_shown(),
+        "answered: the card goes"
+    );
+    assert!(shown(&app, "Send again", AccessibleRole::Button).is_none());
+
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X80 item 1: **a refused answer keeps the question.** Core refused it
+/// (here a lock that raced the click): the card stays with its buttons
+/// working again, and a toast says the answer was not saved.
+/// Red: a refusal that hides the card.
+#[test]
+fn a_refused_answer_keeps_the_old_backup_question() {
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let text = x80_ask(&app, &vm, 2);
+    assert!(shown(&app, &text, AccessibleRole::Text).is_some());
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.results_sender()
+            .send(VmResult::HeldSendsAnswered(Err(
+                rl_core::api::CoreError::WalletLocked,
+            )))
+            .expect("result channel");
+        assert!(v.pump_results(), "the refusal is applied");
+    }
+    tick(2);
+    let g = app.global::<rl_gui::Home>();
+    assert!(g.get_held_sends_shown(), "the card stays");
+    assert!(!g.get_held_sends_busy(), "its buttons work again");
+    assert!(shown(&app, "Don't send", AccessibleRole::Button).is_some());
+    assert!(
+        toast_shows(&app, rl_gui::vm::home::HELD_SENDS_NOT_SAVED),
+        "the toast says so"
+    );
+}
