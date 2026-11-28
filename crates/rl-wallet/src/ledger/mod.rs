@@ -1236,14 +1236,17 @@ impl Ledger {
     /// The mark is the row's internal `memo` (no user text lives there;
     /// `Conflict` and `Dropped` overwrite it with their own notes), so it
     /// survives a restart. A mark bumps the change counter in the same
-    /// savepoint (the selectable set changed), like [`Self::apply`].
+    /// savepoint (the selectable set changed), like [`Self::apply`]. A row
+    /// already marked is left alone and returns `false` (review C2: each
+    /// steady rebroadcast reports the conflict again; nothing changed).
     pub fn note_conflict_reported(&mut self, txid: &Txid) -> Result<bool, LedgerError> {
         let conn = self.db.conn();
         conn.prepare_cached("SAVEPOINT ledger_mark")?.execute([])?;
         let outcome = conn
             .execute_cached(
                 "UPDATE transactions SET memo = ?2
-                 WHERE txid = ?1 AND is_own = 1 AND status = 'Pending' AND height IS NULL",
+                 WHERE txid = ?1 AND is_own = 1 AND status = 'Pending' AND height IS NULL
+                   AND (memo IS NULL OR memo != ?2)",
                 params![txid.as_bytes().to_vec(), CONFLICT_REPORTED_MEMO],
             )
             .map_err(LedgerError::Sql)

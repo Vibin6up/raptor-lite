@@ -1083,6 +1083,20 @@ fn x79_the_change_of_a_reported_double_spend_is_not_selectable() {
 
     assert!(ledger.note_conflict_reported(&b.txid()).unwrap());
     assert!(ledger.conflict_reported(&b.txid()).unwrap());
+    // Review C2: each steady rebroadcast reports the conflict again; that
+    // changes nothing, so it marks nothing new and the change counter (the
+    // readers' cache key) stays. Red before: `true`, and the counter moved.
+    let counter = |l: &Ledger| rl_wallet::ledger::change_counter(l.db().conn()).unwrap();
+    let before = counter(&ledger);
+    assert!(
+        !ledger.note_conflict_reported(&b.txid()).unwrap(),
+        "a repeated report marks nothing new"
+    );
+    assert_eq!(counter(&ledger), before, "and bumps no counter");
+    assert!(
+        ledger.conflict_reported(&b.txid()).unwrap(),
+        "the mark stays"
+    );
     assert!(
         !selectable(&ledger, b.txid(), 1),
         "the change of a reported double spend is not offered"
