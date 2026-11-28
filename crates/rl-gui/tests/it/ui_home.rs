@@ -12,7 +12,10 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use crate::support::input::press_key;
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
 use rl_core::api::{
     Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary, WalletInfo,
 };
@@ -20,8 +23,8 @@ use rl_core::{BlockHash, Txid};
 use rl_gui::events::{UiFlush, snapshot_to_flush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::platform::PointerEventButton;
-use slint::{ComponentHandle, Model};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model};
 
 fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
     TxSummary {
@@ -919,61 +922,263 @@ fn home_maturing_reward_and_future_each_on_their_own_line() {
     );
 }
 
-/// P6-X36: Maturing's "i" button (the app's info pattern: a press shows the
-/// note, a second press hides it) — pressed through the real control, the
-/// note appears inside the balance card, wrapped to fit at the 480x360
-/// minimum, and a second press removes it.
+// ── P6-X71: the balance tips (hover or keyboard focus, no "i" icon) ─────────
+
+/// Michael 11-27: one short sentence for each balance, shown when the pointer
+/// is on its title or amount (or Tab reaches it). These node-less tests show
+/// no ≈ line, so Available's sentence is its first half (ui_home_price shows
+/// the whole one beside a figure).
+const TIP_AVAILABLE_NO_FIAT: &str = "Coins you can spend now.";
+const TIP_LOCKED: &str = "Coins in futures that unlock after a set number of blocks or a set time.";
+const TIP_MATURING: &str =
+    "Mining or smartnode rewards. They can be spent after 101 confirmations.";
+const TIP_PENDING: &str = "Incoming coins in transactions that are not in a block yet.";
+
+/// A balance of every kind, so each amount reads non-zero.
+fn tip_balances(vm: &Rc<Mutex<AppVm>>) {
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+            confirmed_sats: 1_250_000_000,
+            unconfirmed_sats: 50_000_000,
+            future_locked_sats: 200_000_000,
+            maturing_sats: 70_000_000,
+        })));
+}
+
+/// The four explained items, Available first, as (name, tip). The name
+/// carries the amount (P6-G33), built from the getters the screen binds.
+fn tip_items(app: &rl_gui::App) -> [(String, &'static str); 4] {
+    let h = app.global::<rl_gui::Home>();
+    assert_eq!(h.get_fiat_text().as_str(), "", "node-less: no ≈ line");
+    [
+        (
+            format!("Available {}", h.get_available_text()),
+            TIP_AVAILABLE_NO_FIAT,
+        ),
+        (
+            format!("Locked futures balance {}", h.get_locked_text()),
+            TIP_LOCKED,
+        ),
+        (
+            format!("Maturing balance {}", h.get_maturing_text()),
+            TIP_MATURING,
+        ),
+        (
+            format!("Pending balance {}", h.get_pending_text()),
+            TIP_PENDING,
+        ),
+    ]
+}
+
+/// The item's hover zone: the element named `name` that carries its tip as
+/// the accessible description (a screen reader hears the same sentence).
+fn tip_zone(app: &rl_gui::App, name: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, name)
+        .find(|e| e.accessible_description().is_some_and(|d| !d.is_empty()))
+        .unwrap_or_else(|| panic!("{name:?}: no element carries a tip"))
+}
+
+/// Home's tip box while it is on screen (the search skips hidden items).
+fn home_tip(app: &rl_gui::App) -> Option<ElementHandle> {
+    ElementHandle::find_by_element_id(app, "HomeScreen::balance-tip").next()
+}
+
+/// The text `id` element whose box lies inside `zone` (the item's title or
+/// amount — each figure draws its own).
+fn text_in(app: &rl_gui::App, id: &str, zone: &ElementHandle) -> ElementHandle {
+    let (zp, zs) = (zone.absolute_position(), zone.size());
+    ElementHandle::find_by_element_id(app, id)
+        .find(|e| {
+            let (p, s) = (e.absolute_position(), e.size());
+            p.x >= zp.x - 0.5
+                && p.y >= zp.y - 0.5
+                && p.x + s.width <= zp.x + zs.width + 0.5
+                && p.y + s.height <= zp.y + zs.height + 0.5
+        })
+        .unwrap_or_else(|| panic!("no {id} inside {:?}", zone.accessible_label()))
+}
+
+fn point_at(app: &rl_gui::App, e: &ElementHandle) {
+    let (p, s) = (e.absolute_position(), e.size());
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0),
+    });
+}
+
+fn set_window(app: &rl_gui::App, w: f32, h: f32) {
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: w,
+            height: h,
+        }));
+    for _ in 0..6 {
+        mock_elapsed_time(Duration::from_millis(10));
+    }
+}
+
+/// P6-X71: the pointer on each balance's title, then on its amount, shows that
+/// balance's sentence after the kit's 300 ms, in a box that stays inside the
+/// window and clear of the item, at the design size and at the 480x360
+/// minimum; the pointer leaving takes it away at once. Red on base: the
+/// amounts carried no tip and Home drew no tip box.
 #[test]
-fn home_maturing_info_button_shows_and_hides_the_note() {
-    let (app, _vm) = app_on_home();
-    const NOTE: &str = "New mining and smartnode rewards. They can be spent once they are 101 blocks old (about 3½ hours).";
-    let note = || ElementHandle::find_by_accessible_label(app.as_ref(), NOTE).next();
-    let button = || {
-        ElementHandle::find_by_accessible_label(app.as_ref(), "What Maturing means")
-            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
-            .expect("the Maturing info button")
-    };
-    let settle = || {
-        for _ in 0..6 {
-            slint::platform::update_timers_and_animations();
-        }
-    };
+fn home_balance_tips_show_on_hover() {
+    let (app, vm) = app_on_home();
+    tip_balances(&vm);
     for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
-        app.window()
-            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-                width: w,
-                height: h,
-            }));
-        settle();
-        assert!(note().is_none(), "{w}x{h}: the note starts closed");
-        button().mock_single_click(PointerEventButton::Left);
-        settle();
-        let n = note().unwrap_or_else(|| panic!("{w}x{h}: a press shows the note"));
-        assert!(app.global::<rl_gui::Home>().get_maturing_note_open());
+        set_window(&app, w, h);
+        for (name, tip) in tip_items(&app) {
+            let zone = tip_zone(&app, &name);
+            assert_eq!(
+                zone.accessible_description().as_deref(),
+                Some(tip),
+                "{w}x{h}: {name:?} is described by its sentence"
+            );
+            let (title_id, amount_id) = if name.starts_with("Available") {
+                ("AvailableCard::title-t", "AvailableCard::amount-t")
+            } else {
+                ("BalanceFigure::label-t", "BalanceFigure::amount-t")
+            };
+            for (what, id) in [("title", title_id), ("amount", amount_id)] {
+                let at = format!("{w}x{h}: {name:?} {what}");
+                let spot = text_in(&app, id, &zone);
+                app.window().dispatch_event(WindowEvent::PointerExited);
+                mock_elapsed_time(Duration::from_millis(10));
+                assert!(home_tip(&app).is_none(), "{at}: no tip at rest");
+                point_at(&app, &spot);
+                mock_elapsed_time(Duration::from_millis(10));
+                assert!(home_tip(&app).is_none(), "{at}: the kit's 300 ms first");
+                mock_elapsed_time(Duration::from_millis(300));
+                let t = home_tip(&app).unwrap_or_else(|| panic!("{at}: the tip shows"));
+                assert_eq!(t.accessible_label().as_deref(), Some(tip), "{at}");
+                let (tp, ts) = (t.absolute_position(), t.size());
+                assert!(
+                    tp.x >= 0.0 && tp.y >= 0.0 && tp.x + ts.width <= w && tp.y + ts.height <= h,
+                    "{at}: the tip ({tp:?} {ts:?}) stays inside the window"
+                );
+                let (zp, zs) = (zone.absolute_position(), zone.size());
+                assert!(
+                    tp.y >= zp.y + zs.height || tp.y + ts.height <= zp.y,
+                    "{at}: the tip ({tp:?} {ts:?}) leaves the item ({zp:?} {zs:?}) readable"
+                );
+                let label = ElementHandle::find_by_element_id(app.as_ref(), "KitHoverTip::label")
+                    .next()
+                    .unwrap_or_else(|| panic!("{at}: the tip's text"));
+                let (lp, ls) = (label.absolute_position(), label.size());
+                assert!(
+                    lp.x >= tp.x
+                        && lp.y >= tp.y
+                        && lp.x + ls.width <= tp.x + ts.width + 0.5
+                        && lp.y + ls.height <= tp.y + ts.height + 0.5,
+                    "{at}: the text ({lp:?} {ls:?}) wraps inside the box ({tp:?} {ts:?})"
+                );
+            }
+            app.window().dispatch_event(WindowEvent::PointerExited);
+            mock_elapsed_time(Duration::from_millis(10));
+            assert!(home_tip(&app).is_none(), "{w}x{h}: {name:?}: gone at once");
+        }
+    }
+}
+
+/// P6-X71: Tab walks the four balances (Available, Locked, Maturing, Pending)
+/// and each shows its sentence while it holds the keyboard focus, with the
+/// kit focus ring; the next Tab (Send) takes the tip away. A pointer press on
+/// a balance focuses nothing (no ring, no tip once the pointer leaves). Red on
+/// base: the amounts were no tab stops (only Maturing's "i" was).
+#[test]
+fn home_balance_tips_follow_the_keyboard() {
+    let (app, vm) = app_on_home();
+    tip_balances(&vm);
+    set_window(&app, 1024.0, 700.0);
+    let tip_text = || home_tip(&app).and_then(|t| t.accessible_label().map(|s| s.to_string()));
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        press_key(app.as_ref(), Key::Tab);
+        mock_elapsed_time(Duration::from_millis(310));
+        match tip_text() {
+            Some(t) if seen.last() != Some(&t) => {
+                assert_eq!(
+                    crate::ui_focus::rings(app.as_ref()).len(),
+                    1,
+                    "{t:?}: the focused balance shows the ring"
+                );
+                seen.push(t);
+            }
+            Some(_) => {}
+            None if !seen.is_empty() => break,
+            None => {}
+        }
+    }
+    let want: Vec<String> = tip_items(&app).iter().map(|(_, t)| t.to_string()).collect();
+    assert_eq!(
+        seen, want,
+        "Tab reaches each balance, in order, with its tip"
+    );
+    assert!(
+        home_tip(&app).is_none(),
+        "the Tab after Pending takes it away"
+    );
+
+    // A pointer press is not keyboard use: no focus, so no tip once it leaves.
+    let pending = tip_zone(&app, &tip_items(&app)[3].0);
+    pending.mock_single_click(PointerEventButton::Left);
+    app.window().dispatch_event(WindowEvent::PointerExited);
+    mock_elapsed_time(Duration::from_millis(310));
+    assert!(home_tip(&app).is_none(), "a click leaves no tip behind");
+}
+
+/// P6-X71: no "i" icon on Home's balance card (the tips replace it, and the
+/// note it opened is gone), and Maturing's title centres over its amount like
+/// the others. Red on base: the "i" sat after the title and pushed it left.
+#[test]
+fn home_has_no_info_icon_and_maturing_centres() {
+    let (app, vm) = app_on_home();
+    tip_balances(&vm);
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        set_window(&app, w, h);
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "What Maturing means")
+                .next()
+                .is_none(),
+            "{w}x{h}: no Maturing info button"
+        );
         let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
             .next()
             .expect("the balance card");
         let (cp, cs) = (card.absolute_position(), card.size());
-        let (p, s) = (n.absolute_position(), n.size());
-        assert!(
-            p.x >= cp.x
-                && p.y >= cp.y
-                && p.x + s.width <= cp.x + cs.width
-                && p.y + s.height <= cp.y + cs.height,
-            "{w}x{h}: the note ({:.1},{:.1} {:.1}x{:.1}) lies inside the card ({:.1},{:.1} {:.1}x{:.1})",
-            p.x,
-            p.y,
-            s.width,
-            s.height,
-            cp.x,
-            cp.y,
-            cs.width,
-            cs.height
-        );
-        button().mock_single_click(PointerEventButton::Left);
-        settle();
-        assert!(note().is_none(), "{w}x{h}: a second press hides it");
+        let icons_in_card = ElementHandle::find_by_element_type_name(app.as_ref(), "KitIconButton")
+            .filter(|e| {
+                let (p, s) = (e.absolute_position(), e.size());
+                p.x + s.width > cp.x
+                    && p.x < cp.x + cs.width
+                    && p.y + s.height > cp.y
+                    && p.y < cp.y + cs.height
+            })
+            .count();
+        assert_eq!(icons_in_card, 0, "{w}x{h}: no icon button on the card");
     }
+    // One row at the design size: the title's centre is the figure's centre,
+    // which is the card's.
+    set_window(&app, 1024.0, 700.0);
+    let zone = tip_zone(&app, &tip_items(&app)[2].0);
+    let title = text_in(&app, "BalanceFigure::label-t", &zone);
+    let amount = text_in(&app, "BalanceFigure::amount-t", &zone);
+    let mid = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;
+    let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+        .next()
+        .expect("the balance card");
+    assert!(
+        (mid(&title) - mid(&zone)).abs() <= 1.0 && (mid(&zone) - mid(&card)).abs() <= 1.0,
+        "Maturing's title centres: title {:.1}, figure {:.1}, card {:.1}",
+        mid(&title),
+        mid(&zone),
+        mid(&card)
+    );
+    assert!(
+        (amount.absolute_position().y - title.absolute_position().y) > 0.0,
+        "the amount sits under the title"
+    );
 }
 
 /// P6-X37: browsed amounts at 8 decimal places for one test (the pick is

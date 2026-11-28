@@ -323,9 +323,52 @@ fn tip_showing(app: &rl_gui::App) -> bool {
         .is_some()
 }
 
+/// P6-X71: Home's balance tip box, while it is on screen.
+fn balance_tip(app: &rl_gui::App) -> Option<ElementHandle> {
+    ElementHandle::find_by_element_id(app, "HomeScreen::balance-tip").next()
+}
+
 fn finish(handle: CoreHandle, dir: PathBuf) {
     handle.stop();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// P6-X71 (Michael 11-27): beside a figure, Available's tip carries its whole
+/// sentence (the ≈ line explained), on the Available amount and on the figure
+/// line itself (a figure has no tip of its own); over the `≈ —` placeholder
+/// the placeholder's tip shows instead (test c). Red on base: no balance tip.
+#[test]
+fn i_the_available_tip_explains_the_figure_line() {
+    const TIP_AVAILABLE: &str =
+        "Coins you can spend now. The ≈ line is an estimate in your chosen currency.";
+    let (handle, dir) = real_core("availtip");
+    let _stop = StopOnDrop::new(&handle);
+    let prices = prices(&[("usd", 0.0042)]);
+    let (app, vm) = app_on_home(&handle, &prices);
+    wait_for_line(&app, &vm, "≈ $0.00", "the USD figure");
+    settle(&app, &vm);
+    let amount = ElementHandle::find_by_element_id(app.as_ref(), "AvailableCard::amount-t")
+        .next()
+        .expect("the Available amount");
+    let figure = line(&app, "≈ $0.00").expect("the figure line");
+    for (what, el) in [("the amount", amount), ("the ≈ line", figure)] {
+        app.window().dispatch_event(WindowEvent::PointerExited);
+        pump();
+        assert!(balance_tip(&app).is_none(), "{what}: no tip at rest");
+        hover(&app, &el);
+        mock_elapsed_time(Duration::from_millis(310));
+        let t = balance_tip(&app).unwrap_or_else(|| panic!("{what}: Available's tip shows"));
+        assert_eq!(
+            t.accessible_label().as_deref(),
+            Some(TIP_AVAILABLE),
+            "{what}"
+        );
+        assert!(
+            !tip_showing(&app),
+            "{what}: no placeholder tip beside a figure"
+        );
+    }
+    finish(handle, dir);
 }
 
 /// Change the currency (Settings chip), back on Home the line shows the new
@@ -415,6 +458,8 @@ fn c_no_price_shows_the_placeholder_and_tip_and_d_a_retry_replaces_it() {
     assert!(!tip_showing(&app), "the kit's 300 ms delay first");
     mock_elapsed_time(Duration::from_millis(300));
     assert!(tip_showing(&app), "the tip shows on hover");
+    // P6-X71: the placeholder's own tip, not Available's on top of it.
+    assert!(balance_tip(&app).is_none(), "one tip at a time");
     // Under the line, inside the window (one line, no wrap) at the design
     // width and at the 480 px minimum.
     for (w, h) in [(1024.0, 2400.0), (480.0, 360.0)] {

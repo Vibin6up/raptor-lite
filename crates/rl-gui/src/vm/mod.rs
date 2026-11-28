@@ -288,10 +288,12 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// through …" and "Sent to one peer only …". The user must not miss them
 /// (a re-send could pay twice), so their toast stays until dismissed, like
 /// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
-/// after 4 s. The texts stay Core's.
+/// after 4 s. The texts stay Core's. P6-X79: so does a peer's double-spend
+/// report ("Another transaction is spending the same coins …").
 fn is_send_caveat(message: &str) -> bool {
     message == rl_core::broadcast::ONE_PEER_WARNING
         || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
+        || message == rl_core::broadcast::CONFLICT_WARNING
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -832,6 +834,10 @@ pub struct AppVm {
     /// is entered ([`Self::enter_send`] — the form pre-fills its address
     /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
+    /// P6-X76a: the next entry to Send is the Futures page's "Send a
+    /// future" ([`Self::send_future`]); [`Self::enter_send`] consumes it.
+    /// Every other entry to Send opens the plain form.
+    send_as_future: bool,
     /// The last price lookup was issued at (P5-FX-012 item 2): Home / Send
     /// look again only when this is older than [`PRICE_REFRESH`] after a
     /// price — Core already caches the price for 5 min, so a faster cadence
@@ -1233,6 +1239,7 @@ impl AppVm {
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
+            send_as_future: false,
             price_fetch_at: None,
             price_failed: false,
             price_epoch: 0,
@@ -1756,8 +1763,8 @@ impl AppVm {
         }
         // The restore screen's progress line (PLAN §7.2 decision 2): a
         // `Sync` event drives "Restoring… <line>" from the real numbers
-        // (P5-FX-020c) while a restore runs. The import screen rides the
-        // same line ("Importing…"); each VM ignores the sync outside its
+        // (P5-FX-020c) while a restore runs. The import screen shows the
+        // same line-set (P6-X60); each VM ignores the sync outside its
         // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
         // created wallet settles, its screen routes on (restore → services,
         // import → services); the Home paused-scan banner clears when the
@@ -1779,6 +1786,18 @@ impl AppVm {
             }
             if self.onboarding_import.sync_progress(sync) {
                 self.finish_import();
+            }
+            // P6-X60: the shown screen's lines are written here. The tick
+            // runs `sync_all` only when a Core result lands, and none does
+            // during a first scan — so the line stayed at "Importing…
+            // starting" while the scan ran. A hidden screen stays marked
+            // (P6-V41b) and a settle that routed on is written by the
+            // pass that shows the next screen.
+            if self.sections.onboarding_restore.dirty && self.route() == Screen::OnboardingRestore {
+                self.sync_onboarding_restore();
+            }
+            if self.sections.onboarding_import.dirty && self.route() == Screen::OnboardingImport {
+                self.sync_onboarding_import();
             }
             if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
                 self.home.set_paused_scan(false);
@@ -5915,15 +5934,33 @@ impl AppVm {
         self.issue_price();
         // P6-V19b: the sheet's mode is read ahead of its Confirm.
         self.spend_sheet_opened();
+        // P6-X76a: "Send a future" opens the form as a future send; every
+        // other entry opens the plain form (back navigation onto the form,
+        // from the sheet or the lock screen, is no entry and keeps it).
+        let future = std::mem::take(&mut self.send_as_future);
         let Some(send_vm) = &self.send_vm else {
             return;
         };
-        let Some(recipient) = self.send_recipient.take().map(|r| r.address) else {
-            return; // no pick pending — leave the draft untouched
-        };
         let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-        g.apply_picked(&recipient);
-        send::sync(&self.app, &mut g);
+        let mut changed = g.future_mode() != future;
+        g.set_future_mode(future);
+        if let Some(recipient) = self.send_recipient.take().map(|r| r.address) {
+            g.apply_picked(&recipient);
+            changed = true;
+        }
+        // No pick and no mode change: the draft stays untouched.
+        if changed {
+            send::sync(&self.app, &mut g);
+        }
+    }
+
+    /// P6-X76a (Michael's rc.1 notes): the Futures page's "Send a future"
+    /// opens Send as a future send (a forward push, as Home's Send: Back
+    /// returns to Futures). The form says so and its review sheet opens
+    /// with "Make this a Future" on ([`send::SendVm::set_future_mode`]).
+    pub fn send_future(&mut self) {
+        self.send_as_future = true;
+        self.navigate(Screen::Send);
     }
 
     /// A row's Send — pick-for-Send (decision 2): record the contact as the
@@ -6663,6 +6700,95 @@ impl AppVm {
         assets::sync_to_global(&self.app, &mut self.assets);
     }
 
+    /// Write the `OnboardingRestore` global (P5-A2-2; split out of
+    /// `sync_all` by P6-X60 so `handle_flush` can write the shown
+    /// screen's lines when a `Sync` lands — the tick calls `sync_all`
+    /// only when a Core result arrives, so the line froze at its first
+    /// value).
+    fn sync_onboarding_restore(&mut self) {
+        self.sections.onboarding_restore.dirty = false;
+        self.sections.onboarding_restore.writes += 1;
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let or_ = &self.onboarding_restore;
+        o.set_step(match or_.step() {
+            onboarding_restore::Step::Form => 0,
+            onboarding_restore::Step::Restoring => 1,
+            onboarding_restore::Step::Done => 2,
+        });
+        o.set_name_error(or_.name_error().into());
+        o.set_password_error(or_.password_error().into());
+        o.set_checks(or_.checklist().to_ui());
+        o.set_confirm_error(or_.confirm_error().into());
+        o.set_word_error(or_.word_error().into());
+        o.set_word_counter(or_.word_counter().into());
+        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+        o.set_birthday_sel(or_.birthday_sel());
+        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+        // "I don't know" is selected — a full-history scan is costly, so
+        // the choice must be informed.
+        o.set_birthday_hint(or_.birthday_hint().into());
+        // P6-V41b (finding 069 item 7): the month list is constant for
+        // the month — built once per month, not on every pass (each new
+        // model made Slint re-create the list's rows).
+        if self.restore_months_for != Some(or_.now()) {
+            self.restore_months_for = Some(or_.now());
+            self.restore_months_builds += 1;
+            let months: Vec<SharedString> = or_
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+        }
+        o.set_mode_sel(match or_.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_restore_in_flight(or_.restore_in_flight());
+        o.set_error(or_.error().into());
+        o.set_progress(or_.progress().into());
+        // P6-UI2g: the restoring step's lines (the title is also
+        // `progress` above; the rest fill the centred block).
+        o.set_progress_title(or_.progress_title().into());
+        o.set_bar_fraction(or_.bar_fraction() as f32);
+        o.set_bar_visible(or_.bar_visible());
+        o.set_blocks_line(or_.blocks_line().into());
+        o.set_eta_line(or_.eta_line().into());
+        o.set_peers_line(or_.peers_line().into());
+        o.set_created(or_.created());
+    }
+
+    /// Write the `OnboardingImport` global (P5-A2-3; split out of
+    /// `sync_all` by P6-X60, as [`Self::sync_onboarding_restore`]): the
+    /// importing step shows the restore screen's line-set.
+    fn sync_onboarding_import(&mut self) {
+        self.sections.onboarding_import.dirty = false;
+        self.sections.onboarding_import.writes += 1;
+        let o = self.app.global::<OnboardingImportGlobal>();
+        let oi = &self.onboarding_import;
+        o.set_step(oi.step().discriminant());
+        o.set_name_error(oi.name_error().into());
+        o.set_password_error(oi.password_error().into());
+        o.set_checks(oi.checklist().to_ui());
+        o.set_confirm_error(oi.confirm_error().into());
+        o.set_source_sel(oi.source_sel().discriminant());
+        o.set_source_error(oi.source_error().into());
+        o.set_import_in_flight(oi.import_in_flight());
+        o.set_error(oi.error().into());
+        o.set_progress(oi.progress().into());
+        // P6-X60: the restore screen's line-set (P6-UI2g) on the importing
+        // step — the phase title, the bar, the blocks / ETA / peers lines.
+        o.set_progress_title(oi.progress().into());
+        o.set_bar_fraction(oi.bar_fraction() as f32);
+        o.set_bar_visible(oi.bar_visible());
+        o.set_blocks_line(oi.blocks_line().into());
+        o.set_eta_line(oi.eta_line().into());
+        o.set_peers_line(oi.peers_line().into());
+        o.set_created(oi.created());
+        // P5-FX-021: the xpub placeholder (chain-derived).
+        o.set_xpub_hint(oi.xpub_hint().into());
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -6787,79 +6913,14 @@ impl AppVm {
         // value); they clear only through explicit paths (submit, the
         // restore result).
         if self.sections.onboarding_restore.dirty || cur == Screen::OnboardingRestore {
-            self.sections.onboarding_restore.dirty = false;
-            self.sections.onboarding_restore.writes += 1;
-            let o = self.app.global::<OnboardingRestoreGlobal>();
-            let or_ = &self.onboarding_restore;
-            o.set_step(match or_.step() {
-                onboarding_restore::Step::Form => 0,
-                onboarding_restore::Step::Restoring => 1,
-                onboarding_restore::Step::Done => 2,
-            });
-            o.set_name_error(or_.name_error().into());
-            o.set_password_error(or_.password_error().into());
-            o.set_checks(or_.checklist().to_ui());
-            o.set_confirm_error(or_.confirm_error().into());
-            o.set_word_error(or_.word_error().into());
-            o.set_word_counter(or_.word_counter().into());
-            o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
-            o.set_birthday_sel(or_.birthday_sel());
-            // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
-            // "I don't know" is selected — a full-history scan is costly, so
-            // the choice must be informed.
-            o.set_birthday_hint(or_.birthday_hint().into());
-            // P6-V41b (finding 069 item 7): the month list is constant for
-            // the month — built once per month, not on every pass (each new
-            // model made Slint re-create the list's rows).
-            if self.restore_months_for != Some(or_.now()) {
-                self.restore_months_for = Some(or_.now());
-                self.restore_months_builds += 1;
-                let months: Vec<SharedString> = or_
-                    .month_labels()
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect();
-                o.set_months(slint::ModelRc::from(months.as_slice()));
-            }
-            o.set_mode_sel(match or_.mode() {
-                onboarding_restore::Mode::Private => 0,
-                onboarding_restore::Mode::Fast => 1,
-            });
-            o.set_restore_in_flight(or_.restore_in_flight());
-            o.set_error(or_.error().into());
-            o.set_progress(or_.progress().into());
-            // P6-UI2g: the restoring step's lines (the title is also
-            // `progress` above; the rest fill the centred block).
-            o.set_progress_title(or_.progress_title().into());
-            o.set_bar_fraction(or_.bar_fraction() as f32);
-            o.set_bar_visible(or_.bar_visible());
-            o.set_blocks_line(or_.blocks_line().into());
-            o.set_eta_line(or_.eta_line().into());
-            o.set_peers_line(or_.peers_line().into());
-            o.set_created(or_.created());
+            self.sync_onboarding_restore();
         }
         // Onboarding import (P5-A2-3): step + row state. Like restore, the
         // name / password / confirm / source fields are user input — never
         // written back (they would stomp typed values); the pump clears
         // them on a successful outcome instead.
         if self.sections.onboarding_import.dirty || cur == Screen::OnboardingImport {
-            self.sections.onboarding_import.dirty = false;
-            self.sections.onboarding_import.writes += 1;
-            let o = self.app.global::<OnboardingImportGlobal>();
-            let oi = &self.onboarding_import;
-            o.set_step(oi.step().discriminant());
-            o.set_name_error(oi.name_error().into());
-            o.set_password_error(oi.password_error().into());
-            o.set_checks(oi.checklist().to_ui());
-            o.set_confirm_error(oi.confirm_error().into());
-            o.set_source_sel(oi.source_sel().discriminant());
-            o.set_source_error(oi.source_error().into());
-            o.set_import_in_flight(oi.import_in_flight());
-            o.set_error(oi.error().into());
-            o.set_progress(oi.progress().into());
-            o.set_created(oi.created());
-            // P5-FX-021: the xpub placeholder (chain-derived).
-            o.set_xpub_hint(oi.xpub_hint().into());
+            self.sync_onboarding_import();
         }
         // Onboarding services (P5-A2-3): load state + toggle rows.
         if self.sections.onboarding_services.dirty || cur == Screen::OnboardingServices {
@@ -7490,6 +7551,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // P6-X76a: the page's one "Send a future" opens Send as a future send.
+    let v = vm.clone();
+    app.global::<FuturesGlobal>()
+        .on_send_future_pressed(move || {
+            with_vm(&v, |vm| vm.send_future());
+        });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
@@ -8220,5 +8287,27 @@ mod tests {
         });
         assert_eq!(plain_unconfirmed.len(), 1);
         assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
+    }
+
+    /// P6-X79 item 2: a peer's double-spend report after a send ("Another
+    /// transaction is spending the same coins …") stays until dismissed,
+    /// like the other send caveats, in Core's words. Red before: it was a
+    /// 4 s toast (it names neither caveat text `is_send_caveat` knew).
+    #[test]
+    fn the_double_spend_report_after_a_send_is_sticky() {
+        use rl_core::broadcast::{SendNotes, send_warnings};
+        let w = send_warnings(&SendNotes {
+            unconfirmed: true,
+            one_peer: false,
+            reject_reason: Some("tx: txn-mempool-conflict".into()),
+        });
+        let [w @ CoreWarning::Message(m)] = w.as_slice() else {
+            panic!("one message: {w:?}");
+        };
+        assert_eq!(m, rl_core::broadcast::CONFLICT_WARNING);
+        let t = warning_toast(w);
+        assert!(t.sticky, "{t:?}");
+        assert_eq!(t.kind, ToastKind::Info);
+        assert_eq!(&t.message, m, "Core's text, unchanged");
     }
 }
