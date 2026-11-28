@@ -64,10 +64,15 @@ export component KitHistoryRow inherits Rectangle {
         }
     }
 
+    // Review P6-X76b r1 (C1): in narrow the status badge sits in the title
+    // column, so the row must carry badge + countdown + the 8-place amount in
+    // 448 px. The full s3 padding/spacing leaves the amount 6 px past the row
+    // edge (the long unconfirmed sentence used to push it ~110 px past); the
+    // tightened s2/s1 keeps every string whole at the 480 minimum.
     HorizontalLayout {
-        padding-left: Theme.s3;
-        padding-right: Theme.s3;
-        spacing: Theme.s3;
+        padding-left: root.narrow ? Theme.s2 : Theme.s3;
+        padding-right: root.narrow ? Theme.s2 : Theme.s3;
+        spacing: root.narrow ? Theme.s1 : Theme.s3;
         // Fable 031 (B4): the amount is vertically centred with the badge.
         cross-axis-alignment: center;
 

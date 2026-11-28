@@ -2399,13 +2399,12 @@ fn future_row_carries_the_lock_badge() {
     let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
     assert_eq!(r0.future_label.as_str(), "Future locked");
     assert!(r0.future_locked, "the closed padlock");
-    assert!(
-        r0.future_short.as_str().starts_with("Future · ~2 h"),
-        "the short form ({})",
-        r0.future_short.as_str()
-    );
-    assert!(
-        r0.countdown.as_str().starts_with("unlocks in ~2 h"),
+    // Review C6: the pill says only the state — the time shows once, in the
+    // countdown slot.
+    assert_eq!(r0.future_short.as_str(), "Future · locked");
+    assert_eq!(
+        r0.countdown.as_str(),
+        "unlocks in ~2 h 46 min",
         "the time left ({})",
         r0.countdown.as_str()
     );
@@ -2429,4 +2428,120 @@ fn future_row_carries_the_lock_badge() {
     assert!(!r0.future_locked);
     assert_eq!(r0.future_short.as_str(), "Future · unlocked");
     assert_eq!(r0.countdown.as_str(), "Spendable");
+}
+
+/// Review P6-X76b r1 (C1) — Michael's case: an UNCONFIRMED outgoing future
+/// (5 blocks + 1 hour, -20 RTM) shows the SHORT text ("after confirmation:
+/// 5 blocks / 1 h"), not the 375.6 px sentence, so at 480x360 the amount
+/// stays inside the row, the long title keeps a positive width, and the
+/// corner pill overlaps neither of them (the review measured the long
+/// sentence pushing "-20.00000000 RTM" about 110 px past the row edge and
+/// squeezing the title to nothing). The same row holds at 1024x700.
+#[test]
+fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
+    let (app, vm) = app_on_activity();
+    let _wide = EightPlaces::set();
+    let amount = "-20.00000000 RTM";
+    let title = "Transfer to the long-named cold-storage vault account";
+    let row = tx_label(90, 450, TxStatus::Unconfirmed, -2_000_000_000, title);
+    // The lock must carry the SAME txid as the row (tx_label(90)'s bytes).
+    let txid = row.txid;
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[row]);
+
+    // The lock lands through the badge read — unconfirmed (no confirming
+    // height, no confirming time), both triggers present: the short
+    // after-confirmation text in the row's countdown slot.
+    let unconfirmed = FutureLock {
+        txid,
+        amount_sats: 2_000_000_000,
+        maturity: Some(5),
+        lock_time: Some(3_600),
+        confirmed_height: None,
+        confirmed_time: None,
+        spendable: false,
+        direction: FutureDirection::Outgoing,
+        recipient: Some("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh".to_owned()),
+    };
+    vm.lock()
+        .expect("vm lock")
+        .apply_aux(vec![unconfirmed], vec![]);
+
+    let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.countdown.as_str(), "after confirmation: 5 blocks / 1 h");
+    assert_eq!(r0.future_label.as_str(), "Future locked");
+    assert_eq!(r0.future_short.as_str(), "Future · locked");
+
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    // The 2-D overlap of two rects, per axis (0 when apart).
+    let overlap = |(ax, ay, aw, ah): (f32, f32, f32, f32),
+                   (bx, by, bw, bh): (f32, f32, f32, f32)| {
+        (
+            (ax + aw).min(bx + bw) - ax.max(bx),
+            (ay + ah).min(by + bh) - ay.max(by),
+        )
+    };
+
+    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        settle();
+        let at = format!("Activity at {w}x{h}");
+
+        // The row itself: its touch area spans the row exactly (tappable).
+        let row_box =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+                .next()
+                .unwrap_or_else(|| panic!("{at}: the future row renders"));
+        let row = rect(&row_box);
+        let title_el = ElementHandle::find_by_accessible_label(app.as_ref(), title)
+            .next()
+            .unwrap_or_else(|| panic!("{at}: the title renders"));
+        let amount_el = ElementHandle::find_by_accessible_label(app.as_ref(), amount)
+            .next()
+            .unwrap_or_else(|| panic!("{at}: {amount} renders"));
+        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Future · locked")
+            .next()
+            .unwrap_or_else(|| panic!("{at}: the corner pill renders"));
+        let (title_r, amount_r, pill_r) = (rect(&title_el), rect(&amount_el), rect(&pill));
+
+        // The amount: whole (not clipped) and inside the row.
+        let (ax, ay, aw, ah) = amount_r;
+        assert!(
+            aw >= amount_natural_width(amount) - 0.5,
+            "{at}: {amount} clipped"
+        );
+        assert!(
+            ax >= row.0 - 0.5 && ax + aw <= row.0 + row.2 + 0.5,
+            "{at}: the amount spans {ax:.1}..{:.1}, past the row ({:.1}..{:.1})",
+            ax + aw,
+            row.0,
+            row.0 + row.2
+        );
+        let _ = ay + ah; // vertical bounds: centred in the 48 px row
+        // The title keeps a positive width (the long sentence squeezed it
+        // to nothing).
+        assert!(
+            title_r.2 > 0.5,
+            "{at}: the title is {:.1} px wide",
+            title_r.2
+        );
+        // The pill overlaps neither: a 1 px antialiasing touch is not a
+        // collision; the review's C6 case (~57 px into the title column)
+        // is far above the tolerance.
+        for (ox, oy) in [overlap(pill_r, title_r), overlap(pill_r, amount_r)] {
+            assert!(
+                !(ox > 1.5 && oy > 1.5),
+                "{at}: the pill overlaps by {ox:.1}x{oy:.1} px"
+            );
+        }
+    }
 }

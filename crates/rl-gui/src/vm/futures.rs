@@ -241,13 +241,22 @@ pub struct FutureBadge {
     pub locked: bool,
     /// The badge words ([`LOCKED_LABEL`] / [`UNLOCKED_LABEL`]).
     pub label: String,
-    /// The time left while locked: `"unlocks in ~9 blocks (~18 min)"`,
-    /// `"unlocks in ~3 h 20 min"`, or before confirmation
-    /// `"unlocks 10 blocks after confirmation"`. `""` once unlocked.
+    /// The time left while locked, the Detail screen's long text:
+    /// `"unlocks in ~9 blocks (~18 min)"`, `"unlocks in ~3 h 20 min"`, or
+    /// before confirmation the long after-confirmation sentence (`"unlocks
+    /// 10 blocks or 1 h after confirmation (whichever comes first)"`).
+    /// `"locked"` once the tx is confirmed but no estimate exists yet.
+    /// `""` once unlocked.
     pub time_left: String,
-    /// The narrow rows' one-pill form: `"Future · ~9 blocks"`, `"Future ·
-    /// ~3 h 20 min"`, `"Future · locked"` (no estimate yet) or `"Future ·
-    /// unlocked"`.
+    /// The same time left in the row's short form (review C1): the rows'
+    /// countdown slot is narrower than the Detail, so the unconfirmed text
+    /// drops the sentence wrapper — `"after confirmation: 10 blocks / 1 h"`,
+    /// `"after confirmation: 10 blocks"`, `"after confirmation: 1 h"`;
+    /// while confirmed it equals [`FutureBadge::time_left`].
+    pub time_left_short: String,
+    /// The narrow rows' one-pill form (review C6): only
+    /// `"Future · locked"` or `"Future · unlocked"` — the time shows once,
+    /// in the row's countdown slot, so the pill never repeats it.
     pub short: String,
 }
 
@@ -286,6 +295,7 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
         return FutureBadge {
             locked: false,
             label: UNLOCKED_LABEL.to_owned(),
+            time_left_short: time_left.clone(),
             time_left,
             short: "Future · unlocked".to_owned(),
         };
@@ -297,18 +307,39 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
                 format::blocks_word(b),
                 duration_word(b * BLOCK_SECS)
             ),
-            format!("Future · ~{}", format::blocks_word(b)),
+            // The pill says only the state (review C6): the time shows once,
+            // in the row's countdown slot.
+            "Future · locked".to_owned(),
         ),
         Some(Left::Secs(s)) => (
             format!("unlocks in ~{}", duration_word(s)),
-            format!("Future · ~{}", duration_word(s)),
+            "Future · locked".to_owned(),
         ),
-        None => (after_confirmation(lock), "Future · locked".to_owned()),
+        // No estimate yet. The after-confirmation text only for an
+        // UNCONFIRMED tx (review C4) — a confirmed one with no trigger to
+        // count reads plain "locked" (Core would fire the block trigger on
+        // confirmation, so this is the unknown-tip corner).
+        None => (
+            if lock.confirmed_height.is_none() {
+                after_confirmation(lock)
+            } else {
+                "locked".to_owned()
+            },
+            "Future · locked".to_owned(),
+        ),
+    };
+    let time_left_short = if lock.confirmed_height.is_none() {
+        // The row's slot is narrow: the short form drops the sentence
+        // wrapper (review C1).
+        after_confirmation_short(lock)
+    } else {
+        time_left.clone()
     };
     FutureBadge {
         locked: true,
         label: LOCKED_LABEL.to_owned(),
         time_left,
+        time_left_short,
         short,
     }
 }
@@ -375,12 +406,18 @@ enum Left {
 fn left(lock: &FutureLock, tip: Option<u32>, now: i64) -> Option<Left> {
     let height = lock.confirmed_height?;
     // Raw counts clamped at zero — the SAME arithmetic
-    // ([`super::format::countdown`] runs this too; the guard test pins it).
-    let blocks = lock
-        .maturity
-        .filter(|m| *m >= 0)
-        .zip(tip)
-        .map(|(m, t)| (i64::from(m) - (i64::from(t) - i64::from(height))).max(0));
+    // ([`super::format::countdown`] runs this too: it clamps to zero
+    // BEFORE the choice, because a zero count must never flip the winner;
+    // the guard test pins the agreement). The block count is
+    // `maturity - (tip + 1 - confirming_height)`: the spend lands in the
+    // NEXT block (review C3, the ledger's `future_mature` gate). A count
+    // at zero (or below) while the lock still holds reads as the smallest
+    // step at DISPLAY time — `Left::Blocks(b.max(1))` below, the same
+    // `b.max(1)` the countdown's display applies; neither screen shows "0".
+    let blocks =
+        lock.maturity.filter(|m| *m >= 0).zip(tip).map(|(m, t)| {
+            (i64::from(m) - (i64::from(t).saturating_add(1) - i64::from(height))).max(0)
+        });
     let secs = lock
         .lock_time
         .filter(|l| *l >= 0)
@@ -418,6 +455,29 @@ fn after_confirmation(lock: &FutureLock) -> String {
             )
         }
         (None, Some(t)) => format!("unlocks {} after confirmation", duration_word(i64::from(t))),
+        (None, None) => "locked".to_owned(),
+    }
+}
+
+/// The ROWS' short form of [`after_confirmation`] (review C1): the same
+/// content without the sentence wrapper — `"after confirmation: 10 blocks /
+/// 1 h"`, `"after confirmation: 10 blocks"`, `"after confirmation: 1 h"`,
+/// `"locked"`.
+fn after_confirmation_short(lock: &FutureLock) -> String {
+    let maturity = lock.maturity.filter(|m| *m >= 0);
+    let lock_time = lock.lock_time.filter(|t| *t >= 0);
+    match (maturity, lock_time) {
+        (Some(m), Some(t)) => format!(
+            "after confirmation: {} / {}",
+            format::blocks_word(i64::from(m)),
+            duration_word(i64::from(t))
+        ),
+        (Some(m), None) => {
+            format!("after confirmation: {}", format::blocks_word(i64::from(m)))
+        }
+        (None, Some(t)) => {
+            format!("after confirmation: {}", duration_word(i64::from(t)))
+        }
         (None, None) => "locked".to_owned(),
     }
 }
@@ -634,7 +694,8 @@ mod tests {
 
     #[test]
     fn height_countdown_from_tip() {
-        // confirmed 100, maturity 10, tip 105 → 5 blocks left.
+        // confirmed 100, maturity 10, tip 105 → 4 blocks left (the spend
+        // lands in the NEXT block — review C3).
         let vm = vm_with(
             vec![lock(
                 1,
@@ -650,7 +711,7 @@ mod tests {
         );
         let v = vm.view();
         assert_eq!(v.incoming.len(), 1);
-        assert_eq!(v.incoming[0].countdown, "in 5 blocks");
+        assert_eq!(v.incoming[0].countdown, "in 4 blocks");
         assert_eq!(v.incoming[0].amount, "1.50 RTM");
     }
 
@@ -690,7 +751,9 @@ mod tests {
 
     #[test]
     fn spendable_never_recomputed() {
-        // Tip past maturity — the flag still says no → no "Spendable".
+        // Tip past maturity — the flag still says no → no "Spendable". The
+        // stale count reads as the smallest step (review C3: never "0
+        // blocks" for a coin the ledger keeps locked).
         let vm = vm_with(
             vec![lock(
                 1,
@@ -704,7 +767,7 @@ mod tests {
             Some(150),
             1_700_001_000,
         );
-        assert_eq!(vm.view().incoming[0].countdown, "in 0 blocks");
+        assert_eq!(vm.view().incoming[0].countdown, "in 1 block");
         // …and the flag says yes → "Spendable", whatever the tip.
         let vm = vm_with(
             vec![lock(
@@ -720,6 +783,33 @@ mod tests {
             1_700_001_000,
         );
         assert_eq!(vm.view().incoming[0].countdown, "Spendable");
+    }
+
+    #[test]
+    fn badge_left_floors_at_one_block() {
+        // Review C3, the `left()` half: at the maturity boundary the raw
+        // count is zero while Core's flag is still stale — the badge's time
+        // left reads the smallest step, never "~0 blocks" (the SAME floor
+        // the Futures page's countdown shows, so the screens agree).
+        let l = lock(
+            1,
+            100_000_000,
+            Some(3),
+            None,
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        // confirmed 100, maturity 3, tip 102: raw 3 − (102 + 1 − 100) = 0 → 1.
+        let b = badge(&l, Some(102), 1_700_000_000);
+        assert!(b.locked);
+        assert_eq!(b.time_left, "unlocks in ~1 block (~2 min)");
+        assert_eq!(b.time_left_short, b.time_left, "confirmed: the forms agree");
+        // One tip earlier the count is honest: raw 1.
+        assert_eq!(
+            badge(&l, Some(101), 1_700_000_000).time_left,
+            "unlocks in ~1 block (~2 min)"
+        );
     }
 
     // ── the incoming/outgoing split (P6-FUT-2: the direction field) ─────────
@@ -791,7 +881,7 @@ mod tests {
             v.outgoing[0].recipient_full, "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
             "the full address for hover"
         );
-        assert_eq!(v.outgoing[0].countdown, "in 5 blocks");
+        assert_eq!(v.outgoing[0].countdown, "in 4 blocks"); // 10 − (105 + 1 − 100), review C3
     }
 
     #[test]
@@ -839,8 +929,9 @@ mod tests {
 
     #[test]
     fn badge_locked_incoming_shows_blocks_and_time_left() {
-        // maturity 10 confirmed at height 100, tip 104 → 6 blocks left
-        // (the SAME count the Futures page's countdown shows).
+        // maturity 10 confirmed at height 100, tip 104 → 5 blocks left — the
+        // spend lands in the NEXT block (review C3; the SAME count the
+        // Futures page's countdown shows).
         let l = lock(
             1,
             100,
@@ -853,8 +944,9 @@ mod tests {
         let b = badge(&l, Some(104), 1_700_000_000);
         assert!(b.locked);
         assert_eq!(b.label, LOCKED_LABEL);
-        assert_eq!(b.time_left, "unlocks in ~6 blocks (~12 min)");
-        assert_eq!(b.short, "Future · ~6 blocks");
+        assert_eq!(b.time_left, "unlocks in ~5 blocks (~10 min)");
+        assert_eq!(b.time_left_short, b.time_left, "confirmed: the forms agree");
+        assert_eq!(b.short, "Future · locked");
     }
 
     #[test]
@@ -898,8 +990,8 @@ mod tests {
         let at_108 = badge(&o, Some(108), 1_700_000_000);
         assert!(at_108.locked);
         // The SAME count the Futures page's countdown shows at tip 108
-        // (`10 − (108 − 100)` — the mirror, not the Core-rule distance).
-        assert_eq!(at_108.time_left, "unlocks in ~2 blocks (~4 min)");
+        // (`10 − (108 + 1 − 100)` — the mirror, not the Core-rule distance).
+        assert_eq!(at_108.time_left, "unlocks in ~1 block (~2 min)");
         assert!(!badge(&o, Some(109), 1_700_000_000).locked);
         // The time trigger unlocks too (either comes first): confirmed 300 s
         // ago, lock_time 300 → mature at this `now`.
@@ -942,9 +1034,10 @@ mod tests {
         let b = badge(&l, Some(110), 1_700_000_600);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks in ~10 min");
-        assert_eq!(b.short, "Future · ~10 min");
+        assert_eq!(b.short, "Future · locked");
         // A LONGER time trigger (6 h): the block count is the sooner one —
-        // it shows (90 blocks ≈ 3 h beats 5.5 h of lock time).
+        // it shows (89 blocks ≈ 2 h 58 min beats the 5 h 50 min of lock time
+        // left — review C3 counts from the NEXT block).
         let lb = lock(
             6,
             100,
@@ -956,7 +1049,7 @@ mod tests {
         );
         assert_eq!(
             badge(&lb, Some(110), 1_700_000_600).time_left,
-            "unlocks in ~90 blocks (~3 h)"
+            "unlocks in ~89 blocks (~2 h 58 min)"
         );
     }
 
@@ -966,6 +1059,9 @@ mod tests {
         let b = badge(&l, Some(104), 1_700_000_000);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks 10 blocks after confirmation");
+        // Review C1: the row's narrow slot gets the short form (the Detail
+        // keeps the sentence above).
+        assert_eq!(b.time_left_short, "after confirmation: 10 blocks");
         assert_eq!(b.short, "Future · locked");
         // Time-only: the duration word.
         let t = lock(7, 100, None, Some(3600), None, None, false);
@@ -973,11 +1069,19 @@ mod tests {
             badge(&t, Some(104), 1_700_000_000).time_left,
             "unlocks 1 h after confirmation"
         );
+        assert_eq!(
+            badge(&t, Some(104), 1_700_000_000).time_left_short,
+            "after confirmation: 1 h"
+        );
         // Both: the rule words, lowercase, "whichever comes first".
         let both = lock(8, 100, Some(10), Some(3600), None, None, false);
         assert_eq!(
             badge(&both, Some(104), 1_700_000_000).time_left,
             "unlocks 10 blocks or 1 h after confirmation (whichever comes first)"
+        );
+        assert_eq!(
+            badge(&both, Some(104), 1_700_000_000).time_left_short,
+            "after confirmation: 10 blocks / 1 h"
         );
     }
 
@@ -997,7 +1101,7 @@ mod tests {
         let b = badge(&l, Some(200), 1_700_090_000);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks in ~1 block (~2 min)");
-        assert_eq!(b.short, "Future · ~1 block");
+        assert_eq!(b.short, "Future · locked");
     }
 
     #[test]

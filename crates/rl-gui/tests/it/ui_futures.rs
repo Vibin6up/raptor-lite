@@ -198,7 +198,8 @@ fn height_lock_renders_rule_and_countdown() {
     let (app, vm) = app_on_futures();
 
     // Tip 105 first (a `Tip` flush), then the fetch result: confirmed 100,
-    // maturity 10 → 5 blocks left.
+    // maturity 10 → 4 blocks left (the spend lands in the NEXT block —
+    // review C3).
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
     vm.lock().expect("vm lock").apply_futures(
         vec![lock(
@@ -219,7 +220,10 @@ fn height_lock_renders_rule_and_countdown() {
         incoming[0].3, "Unlocks 10 blocks after confirmation",
         "the height rule in words"
     );
-    assert_eq!(incoming[0].4, "in 5 blocks", "10 − (105 − 100) blocks left");
+    assert_eq!(
+        incoming[0].4, "in 4 blocks",
+        "10 − (105 + 1 − 100) blocks left"
+    );
     assert_eq!(incoming[0].1, "", "an incoming row names no recipient");
     assert!(section(&app, true).is_empty(), "no outgoing rows yet");
 }
@@ -294,13 +298,15 @@ fn countdown_changes_when_tip_advances() {
         )],
         105,
     );
-    assert_eq!(section(&app, false)[0].4, "in 5 blocks");
+    assert_eq!(section(&app, false)[0].4, "in 4 blocks");
 
     // One more block mined: the height countdown drops by one.
     vm.lock().expect("vm lock").handle_flush(&tip_flush(106));
-    assert_eq!(section(&app, false)[0].4, "in 4 blocks");
+    assert_eq!(section(&app, false)[0].4, "in 3 blocks");
 
-    // …and again (the singular form — P5-A3-F1 decision 5).
+    // …and again. At tip 109 the raw count is zero (the spend lands in
+    // block 110, past the tip): the floor keeps the smallest step —
+    // "in 1 block" (review C3), the singular form (P5-A3-F1 decision 5).
     vm.lock().expect("vm lock").handle_flush(&tip_flush(109));
     assert_eq!(section(&app, false)[0].4, "in 1 block");
 }
@@ -358,8 +364,8 @@ fn both_sections_happy_path() {
         "the unlock rule"
     );
     assert_eq!(
-        outgoing[0].4, "in 5 blocks",
-        "countdown from the confirming block"
+        outgoing[0].4, "in 4 blocks",
+        "countdown from the confirming block (the spend lands in the next one — review C3)"
     );
 
     let incoming = section(&app, false);
@@ -497,7 +503,7 @@ fn one_send_a_future_button_opens_send() {
 /// P5-V-F6 (F3): the narrow layout used to compress the rows (the Flickable
 /// column is sized to the viewport in Slint 1.18.1, and the rows sat at the
 /// s8 min while their narrow stack — padding + amount + rule + countdown —
-/// was taller), so the countdown SPILLED out of its row: "in 5 blocks" ran
+/// was taller), so the countdown SPILLED out of its row: "in 4 blocks" ran
 /// into the next row and "waiting for confirmation" touched the "Outgoing"
 /// heading (futures-*-480x360 shots). Now each row takes
 /// `self.preferred-height` (the wrap-aware stack height) and the Flickable
@@ -514,7 +520,7 @@ fn one_send_a_future_button_opens_send() {
 fn futures_rows_grow_to_fit_the_narrow_stack() {
     let (app, vm) = app_on_futures();
 
-    // One confirmed incoming row (→ "in 5 blocks") and one outgoing row
+    // One confirmed incoming row (→ "in 4 blocks") and one outgoing row
     // whose double-trigger rule wraps to two lines at 480 (and which carries
     // a recipient line — P6-FUT-2): the column overflows the 360 px
     // viewport (the outgoing row's countdown dips below the fold), so the

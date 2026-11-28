@@ -232,7 +232,9 @@ pub struct Row {
     pub future_label: String,
     /// P6-X76b: the future is still locked (the closed padlock).
     pub future_locked: bool,
-    /// P6-X76b: the narrow rows' one-pill form ("Future · ~9 blocks").
+    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
+    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
+    /// the countdown slot).
     pub future_short: String,
     /// The signed net amount.
     pub trailing: String,
@@ -985,6 +987,11 @@ impl ActivityVm {
                 // ("in 6 blocks" → "unlocks in ~6 blocks (~12 min)",
                 // "waiting for confirmation" → "unlocks 6 blocks after
                 // confirmation"; the mature incoming coin keeps "Spendable").
+                // P6-X76b (review C1): the countdown slot is narrower than
+                // the Detail's — the row shows the SHORT time-left form
+                // ("after confirmation: 5 blocks / 1 h"; the long sentence
+                // stays in the Detail, where it wraps). The locked/unlocked
+                // words and "Spendable" are identical in both forms.
                 let fb = futures_by_txid
                     .get(&s.txid)
                     .map(|l| super::futures::badge(l, self.tip_height, now))
@@ -997,7 +1004,7 @@ impl ActivityVm {
                     // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(s.timestamp, now),
-                    countdown: fb.time_left,
+                    countdown: fb.time_left_short,
                     future_label: fb.label,
                     future_locked: fb.locked,
                     future_short: fb.short,
@@ -1321,13 +1328,14 @@ mod tests {
         core.seed(&mut vm);
         vm.set_tip(104);
         // Futures: only the lock's txid, with its countdown (maturity 10 from
-        // confirmation at 100, tip at 104 → 6 blocks left, the Futures page's
-        // count; P6-X76b: the lock badge's words and ~2 min a block).
+        // confirmation at 100, tip at 104 → 5 blocks left — the spend lands
+        // in the NEXT block, the Futures page's count; P6-X76b: the lock
+        // badge's words and ~2 min a block).
         vm.set_filter(Filter::Futures);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].countdown, "unlocks in ~6 blocks (~12 min)");
+        assert_eq!(v[0].countdown, "unlocks in ~5 blocks (~10 min)");
         assert_eq!(v[0].future_label, "Future locked");
         assert!(v[0].future_locked);
         // The countdown renders on future rows in EVERY view (decision 2).
@@ -1338,12 +1346,17 @@ mod tests {
             .iter()
             .find(|r| !r.countdown.is_empty())
             .expect("the future row keeps its countdown");
-        assert_eq!(fut.countdown, "unlocks in ~6 blocks (~12 min)");
-        assert!(
-            v.iter()
-                .all(|r| r.future_label.is_empty() == r.countdown.is_empty()),
-            "only the future row carries a badge"
-        );
+        assert_eq!(fut.countdown, "unlocks in ~5 blocks (~10 min)");
+        // Review P6-X76b r1 (the restored check): a NON-future row carries
+        // neither the badge's words nor a countdown.
+        v.iter().filter(|r| r.txid != fut.txid).for_each(|r| {
+            assert!(r.future_label.is_empty(), "a non-future row's words: {r:?}");
+            assert!(!r.future_locked, "a non-future row's padlock: {r:?}");
+            assert!(
+                r.countdown.is_empty(),
+                "a non-future row's countdown: {r:?}"
+            );
+        });
     }
 
     #[test]
@@ -1628,10 +1641,11 @@ mod tests {
             format::countdown(&lock_id(0, Some(10), None, None), Some(10), now),
             "waiting for confirmation"
         );
-        // Maturity only, tip known: blocks from the confirming block.
+        // Maturity only, tip known: blocks from the confirming block (the
+        // spend lands in the NEXT block — review C3: 10 − (104 + 1 − 100)).
         assert_eq!(
             format::countdown(&lock_id(0, Some(10), None, Some(100)), Some(104), now),
-            "in 6 blocks"
+            "in 5 blocks"
         );
         // Maturity only, no tip: the time trigger is absent too → Locked.
         assert_eq!(
@@ -1643,16 +1657,18 @@ mod tests {
             format::countdown(&lock_id(0, None, Some(7200), Some(100)), Some(104), now),
             "in 1 h"
         );
-        // Both: whichever comes first, 120 s per block. Maturity 8 blocks
-        // (= 16 min at 120 s) beats 2 h of lock-time with 1 h elapsed.
+        // Both: whichever comes first, 120 s per block. Maturity 8 (= 3
+        // blocks left from tip 104 — review C3) beats the 1 h of lock-time
+        // left after 1 h elapsed.
         assert_eq!(
             format::countdown(&lock_id(0, Some(8), Some(7200), Some(100)), Some(104), now),
-            "in 4 blocks"
+            "in 3 blocks"
         );
-        // Tip lag past both triggers: clamped at zero, never negative.
+        // Tip lag past both triggers: clamped at zero, never negative — the
+        // stale count reads as the smallest step (review C3).
         assert_eq!(
             format::countdown(&lock_id(0, Some(1), Some(60), Some(100)), Some(120), now),
-            "in 0 blocks"
+            "in 1 block"
         );
         // humanize_secs shapes.
         assert_eq!(format::humanize_secs(45), "in 45 s");

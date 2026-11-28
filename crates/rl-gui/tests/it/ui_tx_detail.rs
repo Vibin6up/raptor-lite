@@ -478,8 +478,10 @@ fn the_fee_card_shows_only_with_a_known_fee() {
     let card =
         || ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::fee-card").next();
     assert!(card().is_none(), "a receive has no fee card");
-    // No gap where the card was: the label block follows the time line at
-    // one column spacing (s3).
+    // No gap where the card was: the label block follows the info lines at
+    // one column spacing (s3). Review C2 put the height/confirmations line
+    // under the time line, so the measurement starts at the LAST info line
+    // (an unconfirmed tx leaves the time line last, as before this review).
     let time_val = app.global::<rl_gui::TxDetail>().get_time();
     let time = ElementHandle::find_by_accessible_label(
         app.as_ref(),
@@ -487,14 +489,27 @@ fn the_fee_card_shows_only_with_a_known_fee() {
     )
     .next()
     .expect("the time line");
+    let height_line = ElementHandle::find_by_accessible_label(app.as_ref(), "Block height: 100")
+        .next()
+        .expect("the height line (the last info line)");
+    // The C2 stacking itself: the height line sits one s1 under the time
+    // line (never inline).
+    let s1 = app.global::<rl_gui::Theme>().get_s1();
+    let stack =
+        height_line.absolute_position().y - (time.absolute_position().y + time.size().height);
+    assert!(
+        (stack - s1).abs() <= 1.0,
+        "the height line sits {stack:.1} px under the time line (want {s1:.0})"
+    );
     let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Label caption")
         .next()
         .expect("the label row");
-    let gap = label.absolute_position().y - (time.absolute_position().y + time.size().height);
+    let gap = label.absolute_position().y
+        - (height_line.absolute_position().y + height_line.size().height);
     let s3 = app.global::<rl_gui::Theme>().get_s3();
     assert!(
         (gap - s3).abs() <= 1.0,
-        "the label row sits {gap:.1} px under the time line (want {s3:.0})"
+        "the label row sits {gap:.1} px under the height line (want {s3:.0})"
     );
 
     vm.lock()
@@ -1392,8 +1407,9 @@ fn the_copy_icon_fits_each_row_at_minimum_width() {
 // ── P6-X76b: the detail's future badge + confirmation lines ────────────────
 
 /// The shown tx's future lock (txid 1 — the fixture's tx): confirmed at
-/// height 100 with a 10-block maturity — locked at tip 102 (eight blocks
-/// left, the SAME count the Futures page's countdown shows), mature at 110.
+/// height 100 with a 10-block maturity — locked at tip 102 (seven blocks
+/// left — the spend lands in the next block, review C3 — the SAME count the
+/// Futures page's countdown shows), mature at 110.
 fn future_lock_for_shown_tx(spendable: bool) -> FutureLock {
     FutureLock {
         txid: txid(1),
@@ -1417,11 +1433,14 @@ fn detail_shows_the_futures_badge_and_confirmation_lines() {
         .expect("vm lock")
         .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
 
-    // No future lock yet: the badge line hides; the confirmation lines show
-    // (height 100 at tip 102 → three confirmations).
+    // No future lock yet: the badge line hides; the confirmation line shows
+    // (height 100 at tip 102 → three confirmations; one line, joined by the
+    // VM — review C2).
     let g = tx_detail(&app);
-    assert_eq!(g.get_confirmations().as_str(), "Confirmations: 3");
-    assert_eq!(g.get_block_height().as_str(), "Block height: 100");
+    assert_eq!(
+        g.get_block_info().as_str(),
+        "Confirmations: 3 · Block height: 100"
+    );
     assert_eq!(g.get_future_label().as_str(), "");
     assert!(!g.get_future_locked());
 
@@ -1435,7 +1454,7 @@ fn detail_shows_the_futures_badge_and_confirmation_lines() {
     assert!(g.get_future_locked(), "the closed padlock");
     assert_eq!(
         g.get_future_text().as_str(),
-        "unlocks in ~8 blocks (~16 min)"
+        "unlocks in ~7 blocks (~14 min)"
     );
 
     // Core's flag flips: the padlock opens, and a mature INCOMING coin
@@ -1455,11 +1474,87 @@ fn detail_shows_the_futures_badge_and_confirmation_lines() {
     assert!(!g.get_future_locked());
     assert_eq!(g.get_future_text().as_str(), "");
 
-    // An unmined tx: no confirmation count, no height (the lines hide).
+    // An unmined tx: no confirmation count, no height (the line hides).
     vm.lock()
         .expect("vm lock")
         .apply_tx_detail(Some(detail(TxStatus::Unconfirmed, None)));
     let g = tx_detail(&app);
-    assert_eq!(g.get_confirmations().as_str(), "");
-    assert_eq!(g.get_block_height().as_str(), "");
+    assert_eq!(g.get_block_info().as_str(), "");
+}
+
+/// Review P6-X76b r1 (C2): the info lines at 480x360 with a tip set — a
+/// year-old tx (262,800 confirmations) and the LONGEST time string (a
+/// fixed-offset zone reads "UTC+5:30" instead of a three-letter name). The
+/// time is on its own line and the confirmations/height line under it; both
+/// texts stay inside the column (the review measured the old one-line
+/// version at 452.8–471.8 px against the 448 px column — the height cut off
+/// for ordinary transactions). 1024x700 holds too.
+#[test]
+fn the_detail_info_lines_fit_the_column_at_480_and_1024() {
+    let (app, vm) = app_on_tx_detail();
+
+    // The longest time string: 12-hour + a fixed-offset zone whose label is
+    // "UTC+5:30" (longer than any tzdb abbreviation at this offset).
+    rl_gui::vm::format::set_time_settings(
+        false,
+        Some(rl_gui::vm::format::TimeZone::fixed(
+            jiff::tz::Offset::from_seconds(19_800).expect("in range"),
+        )),
+    );
+
+    // A year-old tx: confirmed at height 100, the tip 262,899 →
+    // 262,800 confirmations (tip − height + 1).
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&tip_flush(262_899));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+    let g = tx_detail(&app);
+    assert_eq!(
+        g.get_block_info().as_str(),
+        "Confirmations: 262,800 · Block height: 100"
+    );
+    let time_text = g.get_time();
+    assert!(
+        time_text.contains("UTC+5:30"),
+        "the time string carries the zone label ({time_text})"
+    );
+
+    let rect = |e: &ElementHandle| {
+        let (p, s) = (e.absolute_position(), e.size());
+        (p.x, p.y, s.width, s.height)
+    };
+    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for _ in 0..8 {
+            slint::platform::update_timers_and_animations();
+        }
+        let at = format!("Detail at {w}x{h}");
+        let col = ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::page-col")
+            .next()
+            .unwrap_or_else(|| panic!("{at}: the content column renders"));
+        let (cx, _cy, cw, _ch) = rect(&col);
+        for id in ["TxDetailScreen::time-t", "TxDetailScreen::block-info-t"] {
+            let el = ElementHandle::find_by_element_id(app.as_ref(), id)
+                .next()
+                .unwrap_or_else(|| panic!("{at}: {id} renders"));
+            let (x, _y, ew, _eh) = rect(&el);
+            assert!(
+                x >= cx - 0.5 && x + ew <= cx + cw + 0.5,
+                "{at}: {id} spans {x:.1}..{:.1}, past the column ({:.1}..{:.1})",
+                x + ew,
+                cx,
+                cx + cw
+            );
+        }
+    }
+
+    // Back to the detected zone (the binary runs serially, but other tests
+    // start from the reset the VM's start makes).
+    rl_gui::vm::format::reset_time_settings();
 }

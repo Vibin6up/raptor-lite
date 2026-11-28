@@ -56,7 +56,9 @@ pub struct Row {
     pub future_label: String,
     /// P6-X76b: the future is still locked (the closed padlock).
     pub future_locked: bool,
-    /// P6-X76b: the narrow rows' one-pill form ("Future · ~9 blocks").
+    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
+    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
+    /// the countdown slot).
     pub future_short: String,
     /// The signed net amount at the decimals in force (P6-X37,
     /// [`format::browse_net`]).
@@ -436,7 +438,9 @@ impl HomeVm {
                     title: format::row_title(t, None),
                     // P6-X37 item 7: "Today - 3:42 PM".
                     subtitle: times.row_time(t.timestamp, now),
-                    countdown: fb.time_left,
+                    // P6-X76b (review C1): the row's slot shows the SHORT
+                    // time-left form (the Detail keeps the long sentence).
+                    countdown: fb.time_left_short,
                     future_label: fb.label,
                     future_locked: fb.locked,
                     future_short: fb.short,

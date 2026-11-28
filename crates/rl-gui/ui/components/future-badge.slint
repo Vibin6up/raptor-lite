@@ -16,8 +16,11 @@ import { KitHistoryRow } from "history-row.slint"; // P6-X76b: the shared histor
 export component FutureBadge {
     // Locked (either trigger still unmet) vs unlocked (mature — spendable).
     in property<bool> locked: true;
-    // The short form ("Future · ~6 blocks" / "Future · unlocked"); empty =
-    // the icon only (the rows), set on the transaction detail's badge line.
+    // The pill's word: state only — "Future · locked" / "Future · unlocked"
+    // (review P6-X76b r1 C6: the time shows ONCE, in the row's countdown
+    // slot / the detail's badge line — the pill never repeats it; the rows
+    // pass "Future · locked"/"Future · unlocked", the detail passes the long
+    // sentence via its own badge line, not this pill). Empty = icon only.
     in property<string> short: "";
 
     // Test mirrors.
@@ -61,7 +64,8 @@ export component FutureRow inherits KitHistoryRow {
     // "" = not a future (no badge).
     in property<string> future-label: "";
     in property<bool> future-locked: false;
-    // The short form ("Future · ~6 blocks"); "" = the icon only.
+    // The pill's word: state only ("Future · locked" / "Future · unlocked");
+    // "" = the icon only.
     in property<string> future-short: "";
 
     if root.future-label != "": badge := FutureBadge {

@@ -5,10 +5,15 @@ crates/rl-gui/src/vm/home.rs
 crates/rl-gui/src/vm/activity.rs
 crates/rl-gui/src/vm/tx_detail.rs
 crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/format.rs
 crates/rl-gui/ui/screens/home.slint
 crates/rl-gui/ui/screens/activity.slint
 crates/rl-gui/ui/screens/tx-detail.slint
 crates/rl-gui/ui/components/future-badge.slint
+crates/rl-gui/ui/components/history-row.slint
 crates/rl-gui/tests/it/ui_home.rs
 crates/rl-gui/tests/it/ui_activity.rs
 crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/format.rs
+crates/rl-gui/tests/ui_send_live.rs

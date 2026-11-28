@@ -116,12 +116,12 @@ pub struct DetailView {
     /// min)" / "unlocks 10 blocks after confirmation" / "Spendable" once a
     /// mature incoming coin unlocks); "" otherwise.
     pub future_text: String,
-    /// P6-X76b item 2: "Confirmations: N" ("" while the tip is unknown — a
-    /// mined tx's count cannot be stated).
-    pub confirmations: String,
-    /// P6-X76b item 2: "Block height: 1,458,817" ("" while in no block —
-    /// an unconfirmed tx has no height).
-    pub block_height: String,
+    /// P6-X76b item 2 (review C2): the detail's second info line, joined by
+    /// the VM — `"Confirmations: N · Block height: 1,458,817"` (both
+    /// present while the tip is known and the tx is in a block),
+    /// `"Block height: N"` alone while the tip is unknown, `""` for an
+    /// unconfirmed tx (the line hides).
+    pub block_info: String,
 }
 
 /// The tx's label edit (P5-B2-2 decision 1): the address being labelled —
@@ -761,20 +761,19 @@ impl TxDetailVm {
             .find(|l| l.txid == s.txid)
             .map(|l| super::futures::badge(l, self.tip_height, now))
             .unwrap_or_default();
-        // P6-X76b item 2 (Michael's detail asks): the confirmation count and
-        // the block height; the Activity list keeps its status words.
-        let confirmations = super::futures::confirmations(s.height, self.tip_height)
-            .map(|n| {
-                format!(
-                    "Confirmations: {}",
-                    super::futures::group_digits(u32::try_from(n).unwrap_or(u32::MAX))
-                )
-            })
-            .unwrap_or_default();
-        let block_height = s
-            .height
-            .map(|h| format!("Block height: {}", super::futures::group_digits(h)))
-            .unwrap_or_default();
+        // P6-X76b item 2 (review C2): the second info line under the time —
+        // "Confirmations: N · Block height: H", always on its own line (the
+        // screen never formats).
+        let confirmations = super::futures::confirmations(s.height, self.tip_height);
+        let block_info = match (confirmations, s.height) {
+            (Some(n), Some(h)) => format!(
+                "Confirmations: {} · Block height: {}",
+                super::futures::group_digits(u32::try_from(n).unwrap_or(u32::MAX)),
+                super::futures::group_digits(h)
+            ),
+            (None, Some(h)) => format!("Block height: {}", super::futures::group_digits(h)),
+            _ => String::new(),
+        };
         DetailView {
             found: true,
             loading: self.loading,
@@ -801,8 +800,7 @@ impl TxDetailVm {
             future_label: fb.label,
             future_locked: fb.locked,
             future_text: fb.time_left,
-            confirmations,
-            block_height,
+            block_info,
         }
     }
 
@@ -943,12 +941,11 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_has_fee(v.has_fee);
     g.set_explorer_links(v.explorer_links);
     g.set_explorer_notice_open(v.notice_open);
-    // P6-X76b: the future badge and the confirmation lines.
+    // P6-X76b: the future badge and the second info line (review C2).
     g.set_future_label(SharedString::from(v.future_label));
     g.set_future_locked(v.future_locked);
     g.set_future_text(SharedString::from(v.future_text));
-    g.set_confirmations(SharedString::from(v.confirmations));
-    g.set_block_height(SharedString::from(v.block_height));
+    g.set_block_info(SharedString::from(v.block_info));
 }
 
 /// One row into the Slint struct.
