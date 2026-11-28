@@ -2514,7 +2514,7 @@ fn confirm_error_message(e: &CoreError) -> String {
         CoreError::SpendingWindowClosed => "the 5-minute sending window closed before the send \
              was confirmed, so nothing was sent: run the command again"
             .into(),
-        CoreError::BroadcastRejected(r) => format!(
+        CoreError::BroadcastRejected { reason: r, .. } => format!(
             "broadcast rejected: two network peers refused it ({r}). {}",
             rl_core::broadcast::NOTHING_RECORDED
         ),
@@ -6225,7 +6225,10 @@ mod tests {
     /// send exiting 3 with "broadcast rejected" is not retried blindly.
     #[test]
     fn a_broadcast_reject_says_two_peers_refused_it_and_help_warns_scripts() {
-        let m = confirm_error_message(&CoreError::BroadcastRejected("tx: bad-txns".into()));
+        let m = confirm_error_message(&CoreError::BroadcastRejected {
+            reason: "tx: bad-txns".into(),
+            fee: false,
+        });
         assert_eq!(
             m,
             "broadcast rejected: two network peers refused it (tx: bad-txns). Nothing was \
@@ -6297,7 +6300,10 @@ mod tests {
             EXIT_STORE
         );
         assert_eq!(
-            v1_exit_code(&CoreError::BroadcastRejected("x".into())),
+            v1_exit_code(&CoreError::BroadcastRejected {
+                reason: "x".into(),
+                fee: false,
+            }),
             EXIT_STORE
         );
         assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);

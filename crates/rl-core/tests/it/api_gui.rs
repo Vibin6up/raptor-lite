@@ -973,7 +973,9 @@ async fn max_send_refuses_insufficient_funds() {
     restore_vector_wallet(core.core()).await;
 
     // One 100-sat coin: the one-output miner fee (192 B × 1 sat/vB = 192,
-    // the Minimum default since P6-V06) outstrips it.
+    // the Minimum default since P6-V06) outstrips it. P6-X81: an incoming
+    // payment of at most 148 sat is booked FROZEN (auto-dust), so the max
+    // send has no spendable coin at all and refuses, pointing at the freeze.
     let a1 = core.receive_address(None).await;
     feed_ledger(&dir, &synthetic_funding(&a1, 100), 10, Hash256::of(b"b10"));
 
@@ -988,14 +990,12 @@ async fn max_send_refuses_insufficient_funds() {
         })
         .await
     {
-        Err(CoreError::InsufficientFunds {
-            required_sats,
-            available_sats,
-        }) => {
-            assert_eq!(available_sats, 100);
-            assert!(required_sats > 100);
+        Err(CoreError::Other(msg)) => {
+            assert!(msg.starts_with("no spendable coins to send"), "{msg}");
+            assert!(msg.contains("frozen"), "{msg}");
+            assert!(msg.contains("unfreeze it to include it"), "{msg}");
         }
-        other => panic!("expected InsufficientFunds, got {other:?}"),
+        other => panic!("expected the frozen-dust refusal, got {other:?}"),
     }
     core.stop();
 }

@@ -2825,28 +2825,6 @@ fn x80_backup(tag: &str, unmined_send: bool, aged_secs: i64) -> (PathBuf, Option
     (backup, send)
 }
 
-/// How many `BalanceChanged`, and how many `TxChanged` for `txid`, arrived
-/// since `rx` was taken; the first `TxChanged` must follow a balance.
-fn x45b_attach_events(
-    rx: &mut tokio::sync::broadcast::Receiver<Event>,
-    txid: Txid,
-) -> (usize, usize) {
-    use tokio::sync::broadcast::error::TryRecvError;
-    let (mut balances, mut changes) = (0, 0);
-    loop {
-        match rx.try_recv() {
-            Ok(Event::BalanceChanged(_)) => balances += 1,
-            Ok(Event::TxChanged(t)) if t.txid == txid => {
-                assert!(balances >= 1, "the balance comes before the row");
-                changes += 1;
-            }
-            Ok(_) => {}
-            Err(TryRecvError::Empty | TryRecvError::Closed) => return (balances, changes),
-            Err(TryRecvError::Lagged(n)) => panic!("the event stream dropped {n} events"),
-        }
-    }
-}
-
 /// Scenario 19 (P6-X45b, X45 review C1): **a send made while the wallet is
 /// there but the runtime has not attached its ledger is recorded like any
 /// other.** A backup with a coin is restored while the app runs, and the
@@ -2856,6 +2834,13 @@ fn x45b_attach_events(
 /// the payment went out; a second send could pick the same coin. The row
 /// and the hold must be on disk before the broadcast, the rebroadcast
 /// registry must know the tx, and the next good attach must leave ONE row.
+///
+/// P6-X77 (Michael 11-27): that window is now closed at the DRAFT — while
+/// the restored wallet's first scan runs, the send is refused with
+/// `FirstScanPending` before any state is touched (no row, no hold, no
+/// broadcast; `Max` carries the same guard). The scenario pins the
+/// refusal and that the next good attach still leaves the wallet clean:
+/// one row (the coin), the balance reported, nothing tracked or re-sent.
 #[test]
 fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
     let (backup, _) = x45b_backup("x45b-own", false);
@@ -2881,68 +2866,51 @@ fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
         .expect("the write lock is released");
     drop(blocker);
 
-    // (a) The send: its row and the hold on its inputs.
+    // (a) The send: while the first scan runs (the attach round failed, so
+    // the sync has not left its start), it is refused before touching any
+    // state — no row, no hold, nothing broadcast (P6-X77).
     let peers = x45b_broadcaster();
     rt.block_on(core.unlock(x45b_password()))
         .expect("the wallet unlocks");
-    let draft = rt
-        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
-        .expect("the send drafts");
-    let txid = rt
-        .block_on(core.confirm(draft.id, x45b_password()))
-        .expect("the send goes out");
-    let sent = peers.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1, "one broadcast");
-    let rows = |core: &CoreOnly| {
-        rt.block_on(core.history(HistoryQuery::default()))
-            .into_iter()
-            .filter(|t| t.txid == txid)
-            .collect::<Vec<_>>()
-    };
-    let recorded = rows(&core);
-    assert_eq!(recorded.len(), 1, "the send has its history row");
-    assert_eq!(recorded[0].height, None, "not mined: {:?}", recorded[0]);
-    // The coin is held; the one free coin is the send's change.
-    assert_eq!(
-        x45b_free_coins(&dir, "bk-1"),
-        1,
-        "the coin is held, the change is the wallet's"
-    );
-    let again = rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)));
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
     assert!(
-        again.is_err(),
-        "a second send cannot pick the held coin (the change is too small): {again:?}"
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
     );
-    assert!(
-        spv_own_tracked(txid),
-        "the rebroadcast registry learned the send"
-    );
+    assert_eq!(peers.sent.lock().unwrap().len(), 0, "nothing was broadcast");
 
-    // (b) The next good attach: one row, and a repeat of the same
-    // transaction is known.
+    // (b) The next good attach: one row (the coin), the balance reported,
+    // and nothing announced that never went out.
     let mut rx = core.subscribe();
     for round in 2..=4 {
         spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
     assert_tip_handed_over(&dir, "bk-1");
-    // Review C5: the send was recorded with no ledger attached, so no
-    // event told the screens about it; the attach reports the balance and
-    // the row (the scripted side delivers nothing, so no scan event does).
-    let (balances, changes) = x45b_attach_events(&mut rx, txid);
+    let mut balances = 0;
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            Event::BalanceChanged(_) => balances += 1,
+            // The coin's row arrives as `Final` (it is mined); a send row
+            // would not (the X56 shape announced the in-flight send).
+            Event::TxChanged(t) if t.status != TxStatus::Final => announced.push(t.status),
+            _ => {}
+        }
+    }
     assert!(balances >= 1, "the attach reports the balance");
-    assert_eq!(changes, 1, "the attach reports the send's row once");
-    assert_eq!(rows(&core).len(), 1, "one row after the attach");
-    assert!(spv_own_tracked(txid));
-    let wrapper = rl_core::RecordingBroadcaster::new(peers.clone());
-    rt.block_on(wrapper.broadcast(&sent[0]))
-        .expect("the repeat goes out");
-    assert_eq!(rows(&core).len(), 1, "a repeat books nothing new");
+    assert!(
+        announced.is_empty(),
+        "the refused send has no row to announce: {announced:?}"
+    );
+    let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
+        .expect("the rebroadcast runs");
+    assert_eq!(resent, 0, "nothing to rebroadcast");
     assert_eq!(
         rt.block_on(core.history(HistoryQuery::default())).len(),
-        2,
-        "the coin and the send"
+        1,
+        "the coin only"
     );
-    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin stays held");
+    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin is not held");
 
     core.stop();
 }
@@ -3091,6 +3059,9 @@ struct RefusesAll {
     /// P6-X56: while the broadcast is out, run this many pump rounds (the
     /// rounds that attach the wallet's ledger).
     pumps_first: u32,
+    /// P6-X83: the peers accept the tx instead (the broadcast returns its
+    /// txid), after the steps above.
+    accepts: bool,
 }
 
 impl Broadcaster for RefusesAll {
@@ -3130,7 +3101,16 @@ impl Broadcaster for RefusesAll {
             .join()
             .expect("the pump rounds ran");
         }
-        Box::pin(async { Err(CoreError::BroadcastRejected("tx: bad-txns".into())) })
+        let (accepts, txid) = (self.accepts, tx.txid());
+        Box::pin(async move {
+            if accepts {
+                return Ok(txid);
+            }
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: bad-txns".into(),
+                fee: false,
+            })
+        })
     }
 }
 
@@ -3187,21 +3167,25 @@ fn x45b_unattached(
 /// sent again after the attach, and the refusal comes back as
 /// `BroadcastRejected` (the screens add "Nothing was recorded" and the
 /// Priority offer to that one only), since the row is provably gone.
+///
+/// P6-X77 (Michael 11-27): the unattached window is now closed at the
+/// draft — the send is refused with `FirstScanPending` before any row,
+/// hold or broadcast exists, so there is nothing to undo (the refusal is
+/// not `BroadcastRejected`: nothing was ever recorded). The scenario pins
+/// that the refusal leaves nothing behind, that the next good attach and
+/// the rebroadcast timer send nothing, and that once the first scan has
+/// settled the freed coin drafts a new send again.
 #[test]
 fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_again() {
     let (dir, core, rt, peers) = x45b_unattached("x45b-refused", |_| RefusesAll::default());
 
-    let draft = rt
-        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
-        .expect("the send drafts");
-    let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
+    // P6-X77: the first scan is still running (the attach round failed),
+    // so the draft is refused before anything is recorded or broadcast.
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
-        "the row is gone, so the refusal says the send was not recorded: {refused:?}"
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
     );
-    let tried = peers.tried.lock().unwrap().clone();
-    assert_eq!(tried.len(), 1, "one broadcast");
-    let txid = tried[0].txid();
     let nothing_left = |when: &str| {
         assert_eq!(
             x45b_own_sends_and_held(&dir, "bk-1"),
@@ -3209,9 +3193,13 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
             "{when}: no own row, no held coin"
         );
         assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "{when}: the coin is free");
-        assert!(!spv_own_tracked(txid), "{when}: the send is not tracked");
     };
     nothing_left("after the refusal");
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing was broadcast"
+    );
 
     // The next good attach and the rebroadcast timer: nothing goes out.
     for round in 2..=4 {
@@ -3223,7 +3211,7 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
     assert_eq!(resent, 0, "nothing to rebroadcast");
     assert_eq!(
         peers.tried.lock().unwrap().len(),
-        1,
+        0,
         "nothing is sent again"
     );
     nothing_left("after the attach");
@@ -3232,7 +3220,7 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
         1,
         "the coin only"
     );
-    // The coin can be spent again.
+    // The coin can be spent again once the first scan has settled.
     rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)))
         .expect("the freed coin drafts a new send");
 
@@ -3247,6 +3235,12 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
 /// "may still go through" text, not `BroadcastRejected` (to which the
 /// screens add "Nothing was recorded; you can send again"), and the row and
 /// the hold on its coin stay. The attach then tracks it for the rebroadcast.
+///
+/// P6-X77 (Michael 11-27): the send now meets `FirstScanPending` at the
+/// draft — the window is closed before it goes out, so the peer-relay leg
+/// never fires and there is no relayed row for the db-store undo to keep.
+/// The scenario pins the refusal and that the attach keeps nothing and
+/// the rebroadcast timer sends nothing.
 #[test]
 fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so() {
     let (dir, core, rt, peers) = x45b_unattached("x45b-kept", |db| RefusesAll {
@@ -3254,55 +3248,39 @@ fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so
         ..RefusesAll::default()
     });
 
-    let draft = rt
-        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
-        .expect("the send drafts");
-    match rt.block_on(core.confirm(draft.id, x45b_password())) {
-        Err(CoreError::Other(m)) => assert_eq!(
-            m,
-            format!(
-                "{} (tx: bad-txns). {}.",
-                rl_core::broadcast::REFUSED_BY_TWO_PEERS,
-                rl_core::broadcast::MAY_STILL_GO_THROUGH
-            )
-        ),
-        other => panic!("a kept row is not reported as undone: {other:?}"),
-    }
-    let txid = peers.tried.lock().unwrap()[0].txid();
-    assert_eq!(
-        x45b_own_sends_and_held(&dir, "bk-1"),
-        (vec!["Pending".to_string()], 1),
-        "the row a peer relayed stays, its coin held"
+    // P6-X77: the first scan is still running, so the draft is refused
+    // before it goes out — the peer-relay leg (`relayed_on`) never fires.
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
+    assert!(
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
     );
-    let again = rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)));
-    assert!(again.is_err(), "the held coin is not offered: {again:?}");
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing was broadcast"
+    );
 
-    // The attach: one row, tracked for the rebroadcast and the 48 h rule.
+    // The attach: no row, no hold, nothing tracked.
     for round in 2..=4 {
         spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
     assert_tip_handed_over(&dir, "bk-1");
     assert_eq!(
         x45b_own_sends_and_held(&dir, "bk-1"),
-        (vec!["Pending".to_string()], 1),
-        "the attach keeps the row and the hold"
+        (Vec::<String>::new(), 0),
+        "the refused send left no row or hold"
     );
-    assert!(spv_own_tracked(txid), "the attach tracks the kept send");
+    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin is free");
 
-    // P6-X56 (C2), the positive control for scenarios 22 and 24: the
-    // rebroadcast timer does reach these peers. The kept send goes out
-    // again (and is refused again, which changes nothing).
-    assert_eq!(peers.tried.lock().unwrap().len(), 1, "one broadcast so far");
+    // The rebroadcast timer: nothing goes out again.
     let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
         .expect("the rebroadcast runs");
-    assert_eq!(resent, 0, "the peers refuse it again");
-    let tried = peers.tried.lock().unwrap().clone();
-    assert_eq!(tried.len(), 2, "the rebroadcast re-sent the kept send");
-    assert_eq!(tried[1].txid(), txid);
+    assert_eq!(resent, 0, "nothing to rebroadcast");
     assert_eq!(
-        x45b_own_sends_and_held(&dir, "bk-1"),
-        (vec!["Pending".to_string()], 1),
-        "a refused rebroadcast leaves the row and the hold"
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing is sent again"
     );
 
     core.stop();
@@ -3315,6 +3293,12 @@ fn a_refused_send_the_network_showed_before_the_attach_keeps_its_row_and_says_so
 /// Two peers then refuse it and the undo removes the row, with only a
 /// `BalanceChanged` to follow: the screens kept a Pending row for a send
 /// that was gone. A send in flight is not announced by the attach.
+///
+/// P6-X77 (Michael 11-27): the draft now meets `FirstScanPending` while
+/// the first scan runs, so no broadcast is ever out when the attach
+/// happens — the in-flight shape the attach's reload used to announce is
+/// unreachable. The scenario pins the refusal and that the attach
+/// announces nothing but the balance.
 #[test]
 fn a_send_refused_right_after_the_attach_is_never_announced() {
     let (dir, core, rt, peers) = x45b_unattached("x56-inflight", |_| RefusesAll {
@@ -3323,36 +3307,123 @@ fn a_send_refused_right_after_the_attach_is_never_announced() {
     });
     let mut rx = core.subscribe();
 
-    let draft = rt
-        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
-        .expect("the send drafts");
-    let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
+    // P6-X77: the draft is refused while the first scan runs, so no
+    // broadcast is ever out — there is no in-flight send for the attach
+    // to see (the X56 shape its reload used to announce).
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
-        "the row is gone, so the refusal says the send was not recorded: {refused:?}"
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
     );
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing was broadcast"
+    );
+
+    // The attach itself: it announces nothing, only the balance.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
     assert_tip_handed_over(&dir, "bk-1");
-    let txid = peers.tried.lock().unwrap()[0].txid();
     assert_eq!(
         x45b_own_sends_and_held(&dir, "bk-1"),
         (Vec::<String>::new(), 0),
         "no own row, no held coin"
     );
-    assert!(!spv_own_tracked(txid), "the send is not tracked");
 
     let mut balances = 0;
     let mut announced = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         match ev {
             Event::BalanceChanged(_) => balances += 1,
-            Event::TxChanged(t) if t.txid == txid => announced.push(t.status),
+            // The coin's row arrives as `Final` (it is mined); the X56
+            // shape the attach used to repeat announced the in-flight
+            // send with a non-final status — nothing like that may come.
+            Event::TxChanged(t) if t.status != TxStatus::Final => announced.push(t.status),
             _ => {}
         }
     }
-    assert!(balances > 0, "the attach and the undo report the balance");
+    assert!(balances > 0, "the attach reports the balance");
     assert!(
         announced.is_empty(),
-        "a send that was undone is never announced: {announced:?}"
+        "a send that never went out is never announced: {announced:?}"
+    );
+
+    core.stop();
+}
+
+/// Scenario 23c (P6-X83, X56 review; adapted by P6-X77): **a send that is
+/// accepted shows up exactly once.** The original shape had the ledger
+/// attach while the send's first broadcast was out: the attach left it out
+/// of its announcement (scenario 23b) and the accepted broadcast announced
+/// it — exactly one `TxChanged`, none of which would leave Activity stale,
+/// two of which would mean the attach announced a send whose outcome was
+/// still open.
+///
+/// P6-X77 (Michael 11-27): the first scan closes that window — a draft
+/// during it is refused with `FirstScanPending`, so a send cannot be in
+/// flight at the attach. The scenario keeps the reachable half: the
+/// refusal at the draft, then once the first scan has settled the send
+/// drafts and confirms, the peers accept it (`accepts`), and it is
+/// announced exactly once — by the accepted broadcast alone.
+#[test]
+fn a_send_in_flight_at_the_attach_is_announced_once() {
+    let (dir, core, rt, peers) = x45b_unattached("x83-inflight-ok", |_| RefusesAll {
+        pumps_first: 3,
+        accepts: true,
+        ..RefusesAll::default()
+    });
+    let mut rx = core.subscribe();
+
+    // P6-X77: the first scan is still running (the attach round failed),
+    // so the draft is refused before it goes out — nothing is in flight
+    // for the attach to see.
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
+    assert!(
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
+    );
+    assert_eq!(
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing was broadcast"
+    );
+
+    // The attach rounds settle the first scan.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_tip_handed_over(&dir, "bk-1");
+
+    // Settled: the send goes out, the peers accept it (its pump rounds run
+    // on an already-attached wallet).
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the coin drafts again after the settle");
+    let txid = rt
+        .block_on(core.confirm(draft.id, x45b_password()))
+        .expect("the peers accept the send");
+    assert_eq!(peers.tried.lock().unwrap()[0].txid(), txid);
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1").0,
+        vec!["Pending".to_string()],
+        "the send's row stays"
+    );
+    assert!(spv_own_tracked(txid), "the send is tracked");
+
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::TxChanged(t) = ev
+            && t.txid == txid
+        {
+            announced.push(t.status);
+        }
+    }
+    assert_eq!(
+        announced.len(),
+        1,
+        "an accepted send is announced once: {announced:?}"
     );
 
     core.stop();
@@ -3367,6 +3438,15 @@ fn a_send_refused_right_after_the_attach_is_never_announced() {
 /// settle it (that runtime can neither undo nor read the row; it would
 /// only forget the id, and the attach's reload would then send the
 /// transaction again). After the attach the queued undo removes the row.
+///
+/// P6-X77 (Michael 11-27): the draft now meets `FirstScanPending` while
+/// the first scan runs, so the broadcast never goes out — the write lock
+/// is never taken and there is no failed undo to queue. The scenario pins
+/// the refusal and that the attach leaves no row, no hold, nothing
+/// tracked and nothing sent again. The P6-X83 addendum (a queued undo's
+/// send stays out of the attach's announcement) stays in adapted form:
+/// no send ever went out, so the drain after the attach rounds sees no
+/// non-final `TxChanged` at all.
 #[test]
 fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
     let (dir, core, rt, peers) = x45b_unattached("x45b-busy", |db| RefusesAll {
@@ -3374,49 +3454,53 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
         ..RefusesAll::default()
     });
 
-    let draft = rt
-        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
-        .expect("the send drafts");
-    match rt.block_on(core.confirm(draft.id, x45b_password())) {
-        Err(CoreError::Other(m)) => assert!(
-            m.ends_with(&format!("{}.", rl_core::broadcast::MAY_STILL_GO_THROUGH)),
-            "a failed undo is not reported as undone: {m}"
-        ),
-        other => panic!("a failed undo is not reported as undone: {other:?}"),
-    }
-    let txid = peers.tried.lock().unwrap()[0].txid();
+    // P6-X77: the draft is refused while the first scan runs, so the
+    // broadcast never goes out — the write lock (`locks`) is never taken
+    // and there is no failed undo to queue.
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
+    assert!(
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the send waits for the first scan: {refused:?}"
+    );
     assert_eq!(
-        x45b_own_sends_and_held(&dir, "bk-1"),
-        (vec!["Pending".to_string()], 1),
-        "the undo's write failed: the record is still there"
+        peers.tried.lock().unwrap().len(),
+        0,
+        "nothing was broadcast"
     );
 
-    // A round whose attach fails again (the file is still locked): its
-    // put-back leaves the queued undo alone.
-    spv_pump().expect_err("the round fails while the wallet db is write-locked");
-    let lock = peers.lock.lock().unwrap().take().expect("the lock is held");
-    lock.execute_batch("ROLLBACK")
-        .expect("the write lock is released");
-    drop(lock);
-
-    // The attach, then its put-back: the row is undone and nothing goes out.
-    for round in 3..=5 {
+    // The attach: nothing to undo, nothing tracked, nothing goes out.
+    // P6-X83 (X56 review): a send whose undo the attach settles stays out
+    // of its announcement — here no send went out at all (the draft was
+    // refused before the broadcast), so the drain must see none.
+    let mut rx = core.subscribe();
+    for round in 2..=4 {
         spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::TxChanged(t) = ev
+            && t.status != TxStatus::Final
+        {
+            announced.push(t.status);
+        }
+    }
+    assert!(
+        announced.is_empty(),
+        "no send went out, so none is announced: {announced:?}"
+    );
     assert_tip_handed_over(&dir, "bk-1");
     assert_eq!(
         x45b_own_sends_and_held(&dir, "bk-1"),
         (Vec::<String>::new(), 0),
-        "the queued undo removed the row and the hold"
+        "no row, no hold"
     );
     assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin is free");
-    assert!(!spv_own_tracked(txid), "the send is not tracked");
     let resent = rl_core::spv::spv_rebroadcast_if_due(std::time::Instant::now())
         .expect("the rebroadcast runs");
     assert_eq!(resent, 0, "nothing to rebroadcast");
     assert_eq!(
         peers.tried.lock().unwrap().len(),
-        1,
+        0,
         "nothing is sent again"
     );
 

@@ -21,6 +21,7 @@ use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
 use rl_primitives::network::Chain;
 use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, Txid};
+use rl_wallet::ledger::{Ledger, LedgerError};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -134,7 +135,17 @@ pub enum CoreError {
         existing: String,
     },
     /// The node rejected a broadcast (fee, policy, finality).
-    BroadcastRejected(String),
+    ///
+    /// P6-X83 (contract change, a1 GPT part1 F4): `fee` is the typed fee
+    /// flag. It is true only when every refusal carried Core's fee code
+    /// (0x42, rl-spv's vote rule); the Priority re-send offer reads it, never
+    /// the `reason` text (a peer's words, shown as they are).
+    BroadcastRejected {
+        /// The peer's reject text, cleaned (printable ASCII, capped).
+        reason: String,
+        /// Every refusal was for the fee (wire code 0x42).
+        fee: bool,
+    },
     /// A draft id that does not exist (expired or never built).
     UnknownDraft,
     /// The asset's `referenceHash` is not a CID (PLAN §6.10; P4-B4-2).
@@ -330,7 +341,9 @@ impl std::fmt::Display for CoreError {
                     "address is already saved as \"{existing}\" (pass replace to overwrite)"
                 )
             }
-            CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
+            CoreError::BroadcastRejected { reason, .. } => {
+                write!(f, "broadcast rejected: {reason}")
+            }
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
             CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
             CoreError::Service(msg) => write!(f, "service error: {msg}"),
@@ -1343,6 +1356,19 @@ pub struct Core {
     _private: (),
 }
 
+/// A frozen coin on the wallet's Dust list (P6-X81).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DustCoin {
+    pub txid: Txid,
+    pub vout: u32,
+    /// The display address of the output.
+    pub address: String,
+    pub amount_sat: u64,
+    /// The ledger status, mapped the way history rows map it
+    /// (`Pending` reads `Unconfirmed`).
+    pub status: TxStatus,
+}
+
 impl Core {
     /// Start the runtime: load config, open chain/wallet DBs, spawn peers.
     /// Returns once the first sync state is published (cached balances are
@@ -2031,8 +2057,7 @@ impl Core {
     /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael
     /// 11-22; additive contract change): after [`Self::confirm`] or
     /// [`Self::confirm_unlocked`] of `refused` failed with
-    /// `BroadcastRejected` for its fee
-    /// ([`crate::broadcast::is_fee_too_low`]), build a NEW draft for
+    /// `BroadcastRejected` for its fee (its `fee` flag, P6-X83), build a NEW draft for
     /// review that spends EXACTLY the refused transaction's inputs, in the
     /// same order, to the same recipient for the same amount at the
     /// Priority preset — only the fee and the change move, so at most one
@@ -2114,6 +2139,84 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
+    // dust (P6-X81): the Dust list — frozen dust, Unfreeze, Sweep alone
+
+    /// The wallet's frozen coins (P6-X81), in ledger order. Incoming dust
+    /// payments are booked frozen automatically; this lists them for the
+    /// Dust screen (Unfreeze, Sweep alone). A frozen pending coin is
+    /// listed too — the user must be able to unfreeze it without waiting
+    /// for confirmation.
+    ///
+    /// Errors: `NoWallet`; `Other` wrapping the ledger's typed error.
+    pub async fn list_dust(&self) -> Result<Vec<DustCoin>, CoreError> {
+        crate::core::with_runtime(|rt| {
+            let db = crate::send::wallet_db(rt)?;
+            let ledger = Ledger::open_read_only(db.path(), rt.params)
+                .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+            let rows = ledger
+                .frozen_coins()
+                .map_err(|e: LedgerError| CoreError::Other(format!("frozen coins: {e}")))?;
+            Ok(rows
+                .into_iter()
+                .map(|v| DustCoin {
+                    txid: v.txid,
+                    vout: v.vout,
+                    address: v.address,
+                    amount_sat: v.amount_sat,
+                    status: match v.status {
+                        rl_wallet::ledger::TxStatus::Unverified => TxStatus::Unverified,
+                        rl_wallet::ledger::TxStatus::Pending => TxStatus::Unconfirmed,
+                        rl_wallet::ledger::TxStatus::Instant => TxStatus::Instant,
+                        rl_wallet::ledger::TxStatus::Confirmed => TxStatus::Confirmed,
+                        rl_wallet::ledger::TxStatus::Final => TxStatus::Final,
+                        rl_wallet::ledger::TxStatus::Conflicted => TxStatus::Conflicted,
+                        rl_wallet::ledger::TxStatus::Dropped => TxStatus::Dropped,
+                    },
+                })
+                .collect())
+        })
+    }
+
+    /// Unfreeze one coin (P6-X81, from the Dust list): it becomes
+    /// selectable again — Send and consolidation may take it.
+    ///
+    /// Errors: `NoWallet`; `Other("unknown coin: <txid>:<vout>")` when the
+    /// outpoint is not a coin this wallet holds (the ledger's typed error,
+    /// no secret material).
+    pub async fn unfreeze_coin(&self, txid: Txid, vout: u32) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| {
+            let db = crate::send::wallet_db(rt)?;
+            let ledger = Ledger::open(db.path(), rt.params)
+                .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+            ledger
+                .unfreeze_coin(&txid, vout)
+                .map_err(|e: LedgerError| CoreError::Other(e.to_string()))
+        })
+    }
+
+    /// Sweep ONE dust coin alone (P6-X81, from the Dust list): that single
+    /// coin by itself through the normal send review — the returned
+    /// [`Draft`] carries the fee the move will pay, so the user sees it
+    /// before confirming with [`Self::confirm`]. Never mixed with other
+    /// coins; a move that cannot clear the dust threshold refuses with
+    /// the same text a send would (`Other("The fee is higher than the
+    /// amount you are sending.")`-shaped, checked at the size rule).
+    ///
+    /// `to_internal`: `true` = the internal (change) chain, `false` = a
+    /// fresh external (receive) address — the same rule as
+    /// [`Self::sweep`].
+    ///
+    /// Errors: `NoWallet`, `WalletLocked`, the coin-change refusal and
+    /// the draft-refusal texts of [`Self::sweep`].
+    pub async fn sweep_dust(
+        &self,
+        txid: Txid,
+        vout: u32,
+        to_internal: bool,
+    ) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::sweep_one_dust(rt, &txid, vout, to_internal))
+    }
+
     // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
 
     /// The wallet's smartnode collateral coins, each with its lock state
@@ -2174,7 +2277,22 @@ impl Core {
         fee_rate_sats_per_vb: Option<u32>,
     ) -> Result<ConsolidationPlan, CoreError> {
         crate::core::with_runtime(|rt| {
-            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb)
+            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb, false)
+        })
+    }
+
+    /// Plan a consolidation with the Dust list's "include dust" toggle ON
+    /// (P6-X81): frozen dust coins join round 1 alongside the normal coins.
+    /// Off by default — `plan_consolidation` never holds frozen coins.
+    /// Privacy: spending dust with real coins links the addresses.
+    pub async fn plan_consolidation_including_dust(
+        &self,
+        threshold_sats: u64,
+        destination: Option<Address>,
+        fee_rate_sats_per_vb: Option<u32>,
+    ) -> Result<ConsolidationPlan, CoreError> {
+        crate::core::with_runtime(|rt| {
+            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb, true)
         })
     }
 

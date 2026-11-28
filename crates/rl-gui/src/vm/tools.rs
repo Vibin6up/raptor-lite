@@ -47,9 +47,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_core::Txid;
 use rl_core::api::{
     ConsolidationEnd, ConsolidationPlan, ConsolidationStatus, ConsolidationTxState, CoreError,
-    CoreWarning, PlanId, ReceiveAddress, RunId, SecretString, SpendProof,
+    CoreWarning, Draft, DustCoin, PlanId, ReceiveAddress, RunId, SecretString, SpendProof,
+    TxStatus,
 };
 use rl_core::broadcast::ONE_PEER_WARNING;
 use rl_core::{Address, Chain};
@@ -62,7 +64,9 @@ use super::spend_window::SheetAuth;
 use super::tx_detail::{params_for, short_id};
 use super::{AppVm, VmResult, flatten_result, with_vm};
 use crate::core_handle::CoreHandle;
-use crate::{App, SendForm, Tools as ToolsGlobal, ToolsTxRow};
+use crate::{
+    App, SendForm, Tools as ToolsGlobal, ToolsDust as ToolsDustGlobal, ToolsDustRow, ToolsTxRow,
+};
 
 /// The threshold box's default (039: "Combine inputs smaller than 200 RTM").
 pub const DEFAULT_THRESHOLD: &str = "200";
@@ -131,12 +135,14 @@ impl std::fmt::Debug for ConsolidationProof {
 /// The Core calls the Tools card makes (the Send review's door pattern): the
 /// production door goes through [`CoreHandle`]; tests hand in a fake.
 pub trait ToolsDoor: Send + Sync {
-    /// `Core::plan_consolidation`.
+    /// `Core::plan_consolidation` (or, with `include_dust` on, P6-X81's
+    /// `Core::plan_consolidation_including_dust`: frozen dust joins round 1).
     fn plan(
         &self,
         threshold_sats: u64,
         destination: Option<Address>,
         fee_rate: Option<u32>,
+        include_dust: bool,
         done: ToolsDone<ConsolidationPlan>,
     );
     /// Confirm the plan (signs this run's transactions — round 1, P6-X44 —
@@ -162,6 +168,18 @@ pub trait ToolsDoor: Send + Sync {
     fn now_unix(&self) -> i64 {
         unix_now()
     }
+
+    // P6-X81: the Dust list (frozen dust, unconfirmed rows included so the
+    // user can unfreeze them without waiting).
+    /// `Core::list_dust`.
+    fn list_dust(&self, done: ToolsDone<Vec<DustCoin>>);
+    /// `Core::unfreeze_coin` (one row of the Dust list).
+    fn unfreeze(&self, txid: Txid, vout: u32, done: ToolsDone<()>);
+    /// `Core::sweep_dust`: that one coin by itself to an unused own
+    /// receiving address — a DRAFT through the normal send review (nothing
+    /// is broadcast; the fee shows on the sheet). Never mixed with other
+    /// coins.
+    fn sweep(&self, txid: Txid, vout: u32, done: ToolsDone<Draft>);
 }
 
 /// The wall clock in unix seconds (0 before 1970).
@@ -190,11 +208,22 @@ impl ToolsDoor for CoreToolsDoor {
         threshold_sats: u64,
         destination: Option<Address>,
         fee_rate: Option<u32>,
+        include_dust: bool,
         done: ToolsDone<ConsolidationPlan>,
     ) {
         self.handle.call(
             move |core, rt| {
-                rt.block_on(core.plan_consolidation(threshold_sats, destination, fee_rate))
+                if include_dust {
+                    // P6-X81: the Dust list's "include dust" toggle — the
+                    // frozen dust joins round 1 (off: the plain plan).
+                    rt.block_on(core.plan_consolidation_including_dust(
+                        threshold_sats,
+                        destination,
+                        fee_rate,
+                    ))
+                } else {
+                    rt.block_on(core.plan_consolidation(threshold_sats, destination, fee_rate))
+                }
             },
             move |res| done(flatten_result(res)),
         );
@@ -246,6 +275,30 @@ impl ToolsDoor for CoreToolsDoor {
             move |res| done(flatten_result(res)),
         );
     }
+
+    // P6-X81: the Dust list.
+    fn list_dust(&self, done: ToolsDone<Vec<DustCoin>>) {
+        self.handle.call(
+            |core, rt| rt.block_on(core.list_dust()),
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn unfreeze(&self, txid: Txid, vout: u32, done: ToolsDone<()>) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.unfreeze_coin(txid, vout)),
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn sweep(&self, txid: Txid, vout: u32, done: ToolsDone<Draft>) {
+        self.handle.call(
+            // to_internal: the coin moves to an unused own receiving address
+            // (never mixed with other coins — one input, one payment).
+            move |core, rt| rt.block_on(core.sweep_dust(txid, vout, true)),
+            move |res| done(flatten_result(res)),
+        );
+    }
 }
 
 /// A door result, back on the Slint thread through the app VM's channel.
@@ -266,6 +319,15 @@ pub enum ToolsResult {
     Addresses(Result<Vec<ReceiveAddress>, CoreError>),
     /// The unused address.
     Unused(Result<Address, CoreError>),
+    /// P6-X81: the Dust list (frozen dust).
+    DustList(Result<Vec<DustCoin>, CoreError>),
+    /// P6-X81: one row's Unfreeze.
+    Unfreeze {
+        op: (Txid, u32),
+        res: Result<(), CoreError>,
+    },
+    /// P6-X81: one row's Sweep alone (a draft through the send review).
+    Sweep(Result<Draft, CoreError>),
 }
 
 /// Where the combined inputs go (039 "The destination").
@@ -299,6 +361,9 @@ pub struct PlanRequest {
     pub threshold_sats: u64,
     pub destination: Option<Address>,
     pub fee_rate: Option<u32>,
+    /// P6-X81: the Dust list's "include dust" toggle (off by default): the
+    /// frozen dust joins round 1.
+    pub include_dust: bool,
 }
 
 /// A running (or just ended) consolidation.
@@ -392,11 +457,19 @@ pub struct ToolsVm {
     notice_held: bool,
     close_warning: bool,
     close_confirmed: bool,
+    /// P6-X81: the Dust list's "Include dust in consolidation" toggle (off
+    /// by default): when on, a plan takes the frozen dust into round 1.
+    include_dust: bool,
+    /// P6-X81: the frozen dust (`Core::list_dust`, on entering the page and
+    /// after an Unfreeze / Sweep).
+    dust: Vec<DustCoin>,
     // What the last sync pushed into the global's models (a model is
     // rebuilt only when its rows change).
     pushed_dest: Vec<String>,
     pushed_tx: Vec<(String, String, String)>,
     pushed_rounds: Vec<String>,
+    /// P6-X81: the Dust rows last pushed.
+    pushed_dust: Vec<(String, String, String)>,
 }
 
 impl Default for ToolsVm {
@@ -440,9 +513,12 @@ impl ToolsVm {
             notice_held: false,
             close_warning: false,
             close_confirmed: false,
+            include_dust: false,
+            dust: Vec::new(),
             pushed_dest: Vec::new(),
             pushed_tx: Vec::new(),
             pushed_rounds: Vec::new(),
+            pushed_dust: Vec::new(),
         }
     }
 
@@ -638,6 +714,7 @@ impl ToolsVm {
             threshold_sats,
             destination: self.destination.address(),
             fee_rate,
+            include_dust: self.include_dust,
         })
     }
 
@@ -1125,6 +1202,62 @@ impl ToolsVm {
         }
     }
 
+    // ---- P6-X81: the Dust list ----------------------------------------------
+
+    /// The "Include dust in consolidation" toggle (off by default).
+    #[must_use]
+    pub fn include_dust(&self) -> bool {
+        self.include_dust
+    }
+
+    /// The toggle flipped: re-plan at once (the frozen dust joins round 1,
+    /// or leaves it).
+    pub fn set_include_dust(&mut self, on: bool) {
+        if on != self.include_dust {
+            self.include_dust = on;
+            self.schedule_now();
+        }
+    }
+
+    /// A `Core::list_dust` result landed (on entering the page, after an
+    /// Unfreeze / Sweep). On error the last rows stay (the app VM's toast
+    /// carries the failure).
+    pub fn apply_dust_list(&mut self, res: Result<Vec<DustCoin>, CoreError>) {
+        if let Ok(coins) = res {
+            self.dust = coins;
+        }
+    }
+
+    /// One row's Unfreeze / Sweep alone: the row's outpoint (`None` for an
+    /// index past the list — a press that missed its row).
+    #[must_use]
+    pub fn dust_row(&self, index: i32) -> Option<(Txid, u32)> {
+        self.dust
+            .get(usize::try_from(index).ok()?)
+            .map(|c| (c.txid, c.vout))
+    }
+
+    /// The list's rows for the global's model: (address, amount, status).
+    fn dust_rows(&self) -> Vec<(String, String, String)> {
+        self.dust
+            .iter()
+            .map(|c| {
+                (
+                    c.address.as_str().to_owned(),
+                    amount_string(c.amount_sat),
+                    match c.status {
+                        TxStatus::Unverified | TxStatus::Unconfirmed => "Unconfirmed".to_owned(),
+                        TxStatus::Instant => "Instant".to_owned(),
+                        TxStatus::Confirmed => "Confirmed".to_owned(),
+                        TxStatus::Final => "Final".to_owned(),
+                        TxStatus::Conflicted => "Conflicted".to_owned(),
+                        TxStatus::Dropped => "Dropped".to_owned(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// The summary line (from the plan; "" while there is none).
     #[must_use]
     pub fn summary(&self) -> String {
@@ -1535,6 +1668,23 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
     g.set_notice(vm.notice_text().into());
     g.set_start_enabled(vm.can_start());
 
+    // P6-X81: the Dust section (its own global, tools-dust.slint).
+    let d = app.global::<ToolsDustGlobal>();
+    d.set_include_dust(vm.include_dust);
+    let dust = vm.dust_rows();
+    if dust != vm.pushed_dust {
+        let model: Vec<ToolsDustRow> = dust
+            .iter()
+            .map(|(address, amount, status)| ToolsDustRow {
+                address: address.as_str().into(),
+                amount: amount.as_str().into(),
+                status: status.as_str().into(),
+            })
+            .collect();
+        d.set_dust_rows(ModelRc::new(VecModel::from(model)));
+        vm.pushed_dust = dust;
+    }
+
     // The review sheet (from the plan the sheet opened on).
     g.set_review_open(vm.review_open);
     let rounds_rows: Vec<String> = Vec::new();
@@ -1638,10 +1788,11 @@ impl AppVm {
     }
 
     /// Entering the Tools page: plan at once (the card is ready) and load
-    /// the destination list.
+    /// the destination list and the Dust list (P6-X81).
     pub(super) fn enter_tools(&mut self) {
         self.tools.schedule_now();
         self.issue_tools_addresses();
+        self.issue_tools_dust();
     }
 
     /// The 200 ms tick: the debounced plan (on the Tools page only), the
@@ -1671,6 +1822,7 @@ impl AppVm {
             req.threshold_sats,
             req.destination,
             req.fee_rate,
+            req.include_dust,
             Box::new(move |res| {
                 let _ = tx.send(VmResult::Tools(ToolsResult::Plan { seq, res }));
             }),
@@ -1695,6 +1847,55 @@ impl AppVm {
         door.addresses(Box::new(move |res| {
             let _ = tx.send(VmResult::Tools(ToolsResult::Addresses(res)));
         }));
+    }
+
+    // P6-X81: the Dust list.
+
+    /// The Dust list (on entering the page; after an Unfreeze / Sweep).
+    fn issue_tools_dust(&mut self) {
+        let Some(door) = self.tools_door.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.list_dust(Box::new(move |res| {
+            let _ = tx.send(VmResult::Tools(ToolsResult::DustList(res)));
+        }));
+    }
+
+    /// One row's Unfreeze (the coin leaves the frozen set; the list
+    /// refreshes behind it and the plan is re-run — the coin is no longer
+    /// dust for an include-dust run).
+    fn issue_tools_unfreeze(&mut self, txid: Txid, vout: u32) {
+        let Some(door) = self.tools_door.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.unfreeze(
+            txid,
+            vout,
+            Box::new(move |res| {
+                let _ = tx.send(VmResult::Tools(ToolsResult::Unfreeze {
+                    op: (txid, vout),
+                    res,
+                }));
+            }),
+        );
+    }
+
+    /// One row's Sweep alone (that one coin by itself through the normal
+    /// send review — a draft; nothing is broadcast).
+    fn issue_tools_sweep(&mut self, txid: Txid, vout: u32) {
+        let Some(door) = self.tools_door.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.sweep(
+            txid,
+            vout,
+            Box::new(move |res| {
+                let _ = tx.send(VmResult::Tools(ToolsResult::Sweep(res)));
+            }),
+        );
     }
 
     /// A Tools door result (from [`AppVm::pump_results`]).
@@ -1732,8 +1933,95 @@ impl AppVm {
                 }
                 self.tools.apply_unused(res);
             }
+            ToolsResult::DustList(res) => {
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                self.tools.apply_dust_list(res);
+            }
+            ToolsResult::Unfreeze { op, res } => {
+                let _ = op;
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                if res.is_ok() {
+                    // The row left the list, and a plan (with the toggle on)
+                    // no longer counts the coin: refresh both.
+                    self.issue_tools_dust();
+                    self.tools.schedule();
+                }
+            }
+            ToolsResult::Sweep(res) => match res {
+                Ok(draft) if !self.lock_screen_up() => {
+                    // P6-X81: that one coin by itself through the normal
+                    // send review — the shared sheet (route 10) over Tools.
+                    self.open_sweep_draft(draft);
+                }
+                Ok(_) => {
+                    // P6-X04 (119): a draft that lands after a lock opens
+                    // nothing — the lock screen stays, the draft is dropped
+                    // (Core forgot it when it locked).
+                    self.drop_late_send_sheet();
+                }
+                Err(e) => {
+                    self.push_toast(super::Toast {
+                        kind: super::ToastKind::Error,
+                        message: super::send::confirm_error_message(&e),
+                        sticky: false,
+                    });
+                }
+            },
         }
         self.sync_tools();
+    }
+
+    /// P6-X81: a Sweep-alone draft opens the shared send review (route 10)
+    /// over the Tools page: the fee shows there, Confirm signs as for any
+    /// send, and cancel / Escape returns to Tools. (The asset flow's
+    /// [`Self::apply_asset_draft`] is the pattern: the push happens here —
+    /// this result arrives through the pump, and the sync that follows
+    /// writes the sheet route.)
+    fn open_sweep_draft(&mut self, draft: Draft) {
+        let Some(r) = &self.asset_review else {
+            self.push_toast(super::Toast {
+                kind: super::ToastKind::Error,
+                message: "Send wiring missing".into(),
+                sticky: false,
+            });
+            return;
+        };
+        // P6-X54 pattern (the asset flow's, applied to the plain sweep): the
+        // sheet opens only over the Tools page — a draft that lands after
+        // the user left (or with another sheet on top) is dropped (Core
+        // expires it unused), like the plain flow's
+        // [`super::send::apply_plain_draft`].
+        if self.router.current() != Screen::Tools {
+            self.push_toast(super::Toast {
+                kind: super::ToastKind::Error,
+                message: "The review sheet is busy with another send".into(),
+                sticky: false,
+            });
+            return;
+        }
+        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+        if rg.is_asset() || rg.confirming() || rg.building() {
+            // The sheet is reviewing something else (an asset send, a
+            // Confirm or a rebuild in flight): the draft is dropped (Core
+            // expires it unused), like the plain flow's
+            // [`super::send::apply_plain_draft`].
+            drop(rg);
+            self.push_toast(super::Toast {
+                kind: super::ToastKind::Error,
+                message: "The review sheet is busy with another send".into(),
+                sticky: false,
+            });
+            return;
+        }
+        self.router.navigate(Screen::SendReview);
+        rg.set_draft(draft);
+        super::send::sync_review(&self.app, &mut rg);
+        drop(rg);
+        self.spend_sheet_opened();
     }
 
     // The screen's callbacks (wired in `wire_tools`). Each is a user input.
@@ -1777,6 +2065,33 @@ impl AppVm {
     fn tools_custom_rate_edited(&mut self, text: &str) {
         self.note_activity();
         self.tools.custom_rate_edited(text);
+        self.sync_tools();
+    }
+
+    // P6-X81: the Dust section.
+
+    /// The "Include dust in consolidation" toggle flipped (its new value).
+    fn tools_include_dust_toggled(&mut self, on: bool) {
+        self.note_activity();
+        self.tools.set_include_dust(on);
+        self.sync_tools();
+    }
+
+    /// A row's "Unfreeze".
+    fn tools_dust_unfreeze(&mut self, row: i32) {
+        self.note_activity();
+        if let Some((txid, vout)) = self.tools.dust_row(row) {
+            self.issue_tools_unfreeze(txid, vout);
+        }
+        self.sync_tools();
+    }
+
+    /// A row's "Sweep alone" (the draft opens the shared send review).
+    fn tools_dust_sweep(&mut self, row: i32) {
+        self.note_activity();
+        if let Some((txid, vout)) = self.tools.dust_row(row) {
+            self.issue_tools_sweep(txid, vout);
+        }
         self.sync_tools();
     }
 
@@ -2023,6 +2338,14 @@ pub fn wire_tools(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_custom_rate_edited(move |t: SharedString| {
         with_vm(&v, |vm| vm.tools_custom_rate_edited(t.as_str()));
     });
+    // P6-X81: the Dust section (its own global, tools-dust.slint).
+    let d = app.global::<ToolsDustGlobal>();
+    let v = vm.clone();
+    d.on_include_dust_toggled(move |on| with_vm(&v, |vm| vm.tools_include_dust_toggled(on)));
+    let v = vm.clone();
+    d.on_dust_unfreeze(move |row| with_vm(&v, |vm| vm.tools_dust_unfreeze(row)));
+    let v = vm.clone();
+    d.on_dust_sweep(move |row| with_vm(&v, |vm| vm.tools_dust_sweep(row)));
     let v = vm.clone();
     g.on_start_pressed(move || with_vm(&v, AppVm::tools_start_pressed));
     let v = vm.clone();

@@ -40,7 +40,9 @@ use rl_wallet::coinselect::consolidate::{
     CONSOLIDATE_MAX_INPUTS, InputSource, PlannedTx, consolidation_tx_size,
 };
 use rl_wallet::coinselect::{self, Coin, FeeRate};
-use rl_wallet::ledger::TxStatus as LedgerStatus;
+use rl_wallet::ledger::{
+    FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus as LedgerStatus,
+};
 
 use crate::Address;
 use crate::api::{ConsolidationStatus, CoreError, Event, PlanId, RunId};
@@ -84,6 +86,11 @@ pub(crate) struct PendingPlan {
     dest_script: Vec<u8>,
     /// The fee rate of every transaction.
     rate: FeeRate,
+    /// P6-X81: whether this plan was made with the "include dust" option.
+    /// Only such a plan may spend frozen coins; the recheck lets a frozen
+    /// planned coin through only when this is set (a coin frozen *after*
+    /// the plan still fails the recheck).
+    include_dust: bool,
     /// Round 1's planned transactions, each with what the user reviewed
     /// (built here the way V32's `seal` builds a draft's). P6-X44: a run is
     /// one round, so a plan's later rounds are never stored.
@@ -259,7 +266,7 @@ fn recheck(
     {
         return Err(CoreError::CollateralLocked { outpoint });
     }
-    let rows: HashMap<OutPoint, rl_wallet::ledger::UtxoView> = selectable
+    let mut rows: HashMap<OutPoint, rl_wallet::ledger::UtxoView> = selectable
         .into_iter()
         .map(|v| {
             (
@@ -271,6 +278,44 @@ fn recheck(
             )
         })
         .collect();
+    // P6-X81 (dust): a frozen coin an include-dust plan holds is not in the
+    // selectable list — it was frozen on purpose, and this plan spends it on
+    // purpose. Look such a planned coin up in the full ledger and let it
+    // through when its only exclusion is the frozen bit (a spent, asset,
+    // future-locked or immature row still fails the recheck below). A plan
+    // made without the option holds no frozen coins, so the look-up stays
+    // off and a coin frozen after that plan fails as "coins changed."
+    if plan.include_dust {
+        let missing: HashSet<OutPoint> = plan
+            .txs
+            .iter()
+            .flat_map(|t| t.tx.inputs.iter())
+            .filter_map(|i| match i.source {
+                InputSource::Coin(op) if !rows.contains_key(&op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        if !missing.is_empty() {
+            let ledger = rl_wallet::ledger::Ledger::open_read_only(db.path(), rt.params)
+                .map_err(|e| CoreError::Other(format!("ledger open: {e}")))?;
+            let all = ledger
+                .utxos()
+                .map_err(|e| CoreError::Other(format!("utxos: {e}")))?;
+            for v in all {
+                let op = OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                };
+                if missing.contains(&op)
+                    && v.spent_by.is_none()
+                    && v.flags & FLAG_FROZEN != 0
+                    && v.flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) == 0
+                {
+                    rows.insert(op, v);
+                }
+            }
+        }
+    }
     let mut held = rt.consolidation.reserved();
     for d in rt.drafts.values().filter(|d| d.confirming) {
         held.extend(d.inputs.iter().map(|i| i.outpoint));
@@ -284,7 +329,13 @@ fn recheck(
             };
             let row = rows.get(&op).ok_or_else(changed)?;
             let coin = Coin::from(row);
-            let ok = coin.is_spendable()
+            // P6-X81: the frozen bit does not block a planned coin of an
+            // include-dust plan — it got there through the option, so
+            // spending it is deliberate. Any other plan's frozen coin (or a
+            // coin frozen after the plan) is a change: refuse.
+            let flags_ok = coin.flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) == 0;
+            let ok = (coin.is_spendable()
+                || (plan.include_dust && flags_ok && coin.flags & FLAG_FROZEN != 0))
                 && matches!(coin.status, LedgerStatus::Confirmed | LedgerStatus::Final)
                 && row.amount_sat == input.amount_sat
                 && !held.contains(&op);
@@ -504,6 +555,7 @@ fn store_plan(
     dest: &Address,
     dest_text: String,
     rate: FeeRate,
+    include_dust: bool,
     round1: Vec<PlannedTx>,
 ) -> Result<PlanId, CoreError> {
     let dest_script = send::p2pkh_script(dest)?;
@@ -521,6 +573,7 @@ fn store_plan(
         dest_text,
         dest_script,
         rate,
+        include_dust,
         txs,
     });
     Ok(id)
@@ -541,6 +594,7 @@ mod tests {
             dest_text: String::new(),
             dest_script: Vec::new(),
             rate: FeeRate::ECONOMY,
+            include_dust: false,
             txs: Vec::new(),
         }
     }

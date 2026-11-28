@@ -46,8 +46,10 @@ use std::cmp::Ordering;
 
 use rl_primitives::tx::OutPoint;
 
-use super::{Coin, DUST_P2PKH, FeeRate, OUTPUT_SIZE_P2PKH, compact_prefix_len, fee_for_size};
-use crate::ledger::TxStatus;
+use super::{
+    Coin, DUST_LIMIT_SATS, DUST_P2PKH, FeeRate, OUTPUT_SIZE_P2PKH, compact_prefix_len, fee_for_size,
+};
+use crate::ledger::{FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus};
 
 /// Most inputs in one consolidation transaction (finding 039:
 /// `600 × 148 + 44 = 88,844` bytes, clear of the standard limit).
@@ -265,6 +267,20 @@ pub fn is_economic(amount_sat: u64, input_size: usize, rate: FeeRate) -> bool {
     amount_sat > fee_for_size(rate, input_size)
 }
 
+/// P6-X81 (dust): a frozen coin the include-dust option may join — dust
+/// sized (at most [`DUST_LIMIT_SATS`]), frozen (so a send or the default
+/// consolidation never takes it), plain RTM with no asset, future-lock or
+/// immature flag, and confirmed or final. The ledger freezes exactly the
+/// dust-sized incoming payments; a frozen coin *above* the dust limit was
+/// frozen on purpose and stays out of an include-dust run (unfreeze it
+/// first).
+pub fn is_joinable_dust(coin: &Coin) -> bool {
+    coin.amount_sat <= DUST_LIMIT_SATS
+        && coin.flags & FLAG_FROZEN != 0
+        && coin.flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) == 0
+        && matches!(coin.status, TxStatus::Confirmed | TxStatus::Final)
+}
+
 /// Largest first; ties by source (coin outpoint txid then vout, earlier
 /// outputs by round then tx) so the order never depends on the caller's.
 fn order(a: &PlanInput, b: &PlanInput) -> Ordering {
@@ -302,6 +318,9 @@ fn source_order(a: &InputSource, b: &InputSource) -> Ordering {
 /// spec; 0 counts as 1): the largest economic coins that fit are planned,
 /// the rest counted in `left_for_next_run`. Later rounds are not capped
 /// (they spend at most that many outputs).
+///
+/// Frozen coins never join (P6-X81 dust is auto-frozen on booking); use
+/// [`plan_consolidation_including_dust`] for the opt-in run that joins them.
 pub fn plan_consolidation<D>(
     coins: &[ConsolidationCoin],
     threshold_sat: u64,
@@ -309,6 +328,32 @@ pub fn plan_consolidation<D>(
     dest_input_size: usize,
     fee_rate: FeeRate,
     max_round1_txs: usize,
+) -> ConsolidationPlan<D> {
+    plan_consolidation_including_dust(
+        coins,
+        threshold_sat,
+        destination,
+        dest_input_size,
+        fee_rate,
+        max_round1_txs,
+        false,
+    )
+}
+
+/// [`plan_consolidation`] with the P6-X81 "include dust" option: when
+/// `include_dust` is true, the frozen coins [`is_joinable_dust`] accepts are
+/// joined into round 1 (they are exempt from the spendable and uneconomic
+/// skips — joining them is the point). Everything else is byte-identical to
+/// the default plan. Privacy trade-off (a dust attack links addresses when
+/// dust is spent together with real coins) is the caller's to surface.
+pub fn plan_consolidation_including_dust<D>(
+    coins: &[ConsolidationCoin],
+    threshold_sat: u64,
+    destination: D,
+    dest_input_size: usize,
+    fee_rate: FeeRate,
+    max_round1_txs: usize,
+    include_dust: bool,
 ) -> ConsolidationPlan<D> {
     let mut plan = ConsolidationPlan {
         destination,
@@ -332,7 +377,28 @@ pub fn plan_consolidation<D>(
     let mut candidates = Vec::new();
     for c in coins {
         let amount = c.coin.amount_sat;
-        if amount >= threshold_sat || !c.coin.is_spendable() {
+        // P6-X81: an explicitly included frozen dust coin joins even though
+        // it is frozen and uneconomic; every other coin follows the
+        // unchanged rules.
+        let dust = include_dust && is_joinable_dust(&c.coin);
+        // P6-X81: a coin auto-frozen as incoming dust is uneconomic (worth
+        // less than the fee to move it) even though the spendable gate below
+        // would skip it silently; count it, so the default plan still reports
+        // "N inputs are worth less than the fee to move them, so they stay."
+        if !dust
+            && c.coin.flags & FLAG_FROZEN != 0
+            && amount <= DUST_LIMIT_SATS
+            && c.coin.flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) == 0
+            && matches!(
+                c.coin.status,
+                TxStatus::Pending | TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final
+            )
+        {
+            plan.uneconomic += 1;
+            plan.uneconomic_sat = plan.uneconomic_sat.saturating_add(amount);
+            continue;
+        }
+        if amount >= threshold_sat || (!dust && !c.coin.is_spendable()) {
             continue;
         }
         if !input_size_ok(c.input_size) {
@@ -342,12 +408,12 @@ pub fn plan_consolidation<D>(
         // P6-X61 C1: the fee test comes before the status test, so a coin
         // too small to move counts as uneconomic whether or not it is in a
         // block yet; "unconfirmed" is then only coins a later run takes.
-        if !is_economic(amount, c.input_size, fee_rate) {
+        if !dust && !is_economic(amount, c.input_size, fee_rate) {
             plan.uneconomic += 1;
             plan.uneconomic_sat = plan.uneconomic_sat.saturating_add(amount);
             continue;
         }
-        if !c.is_eligible() {
+        if !dust && !c.is_eligible() {
             // Spendable, sized, economic, so only the status keeps it out.
             plan.skipped_unconfirmed += 1;
             continue;

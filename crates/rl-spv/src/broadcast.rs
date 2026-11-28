@@ -61,15 +61,17 @@ pub const BROADCAST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const REJECT_DUPLICATE: u8 = 0x12;
 
 /// Core's `REJECT_INSUFFICIENTFEE` (consensus/validation.h @458a069): the
-/// reasons in [`FEE_REJECT_REASONS`] (P6-X28).
+/// reasons in [`FEE_REJECT_REASONS`] (P6-X28). P6-X83: this code, not the
+/// text, sets [`BroadcastError::Rejected`]'s `fee` flag.
 pub const REJECT_INSUFFICIENTFEE: u8 = 0x42;
 
 /// The reasons Core gives when it refuses a transaction for its fee
 /// (`REJECT_INSUFFICIENTFEE`, core-src `validation.cpp` @458a069: the
 /// relay floor, the mempool's raised floor, and a full mempool evicting
-/// it). A reject reason reads `"{message}: {reason}"`. rl-core's fee
-/// classifier reads this one list (P6-V06; moved here by P6-X28 so the
-/// reject votes and the classifier agree).
+/// it). A reject reason reads `"{message}: {reason}"`. P6-X83: whether a
+/// refusal was for the fee is the wire code's call
+/// ([`BroadcastError::Rejected`]'s `fee`); this list only picks which fee
+/// reject's text is reported.
 pub const FEE_REJECT_REASONS: [&str; 3] = [
     "min relay fee not met",
     "mempool min fee not met",
@@ -101,15 +103,10 @@ fn clean_chars(chars: impl Iterator<Item = char>) -> String {
 }
 
 /// The reject reason names one of Core's fee refusals
-/// ([`FEE_REJECT_REASONS`], P6-V06).
-#[must_use]
-pub fn is_fee_reason(reason: &str) -> bool {
+/// ([`FEE_REJECT_REASONS`], P6-V06). P6-X83: text only picks the reported
+/// fee reject; it never decides that a refusal was for the fee.
+fn is_fee_reason(reason: &str) -> bool {
     FEE_REJECT_REASONS.iter().any(|r| reason.contains(r))
-}
-
-/// One reject is a fee refusal: Core's fee code, or a fee reason (P6-X28).
-fn is_fee_reject(code: u8, reason: &str) -> bool {
-    code == REJECT_INSUFFICIENTFEE || is_fee_reason(reason)
 }
 
 /// A typed broadcast failure (node-side text only — no wallet material,
@@ -148,8 +145,17 @@ pub enum BroadcastError {
     #[error("read from {endpoint}: {reason}")]
     Read { endpoint: String, reason: String },
     /// A peer rejected the tx (`reject` payload text).
+    ///
+    /// P6-X83 (a1 GPT part1 F4): `fee` is true only when EVERY reject vote
+    /// carried Core's fee code (`REJECT_INSUFFICIENTFEE`, 0x42). It is the
+    /// one fee signal downstream (the Priority offer): a reject text that
+    /// merely reads like a fee refusal never sets it.
     #[error("peer {endpoint} rejected the tx: {reason}")]
-    Rejected { endpoint: String, reason: String },
+    Rejected {
+        endpoint: String,
+        reason: String,
+        fee: bool,
+    },
     /// The budget expired without an echo or a lock.
     #[error("no inv echo or islock within the {secs}s broadcast budget")]
     NoEcho {
@@ -591,7 +597,8 @@ async fn send_and_watch(
     // - the listener's `inv` echo of our txid → Accepted (even after a
     //   sender's reject); a sender's `inv` is not independent → ignored;
     // - every written sender rejected, on at least two /16s → Rejected
-    //   (`reported_reject`: a fee reason only when every reject was one);
+    //   (`reported_reject`: a fee refusal only when every reject carried
+    //   the fee code, P6-X83);
     //   a listener's or unwritten peer's reject is ignored. Rejects from
     //   ONE /16 (one sender, or two on one /16) are not proof: one
     //   second-opinion peer on another /16 is written, and only its reject
@@ -607,7 +614,8 @@ async fn send_and_watch(
     let mut first_reject: Option<(String, String)> = None;
     // A written sender sent 0x12: the send can no longer be `Rejected`.
     let mut held = false;
-    // Non-senders whose reject was logged (once per peer per send).
+    // Peers whose ignored frame was logged (once per peer per send): a
+    // non-sender's reject, or a sender's inv of our txid (P6-X83).
     let mut logged: HashSet<String> = HashSet::new();
     loop {
         tokio::select! {
@@ -640,7 +648,11 @@ async fn send_and_watch(
                     return Ok(txid);
                 }
                 Msg::Peer(Obs::Echo, _, endpoint) => {
-                    eprintln!("rl-spv broadcast: ignoring inv from sender {endpoint} (not an independent echo)");
+                    // P6-X83 (a1 Fable F3): a peer that streams inv frames
+                    // for our txid logs one line per send, not one per frame.
+                    if logged.insert(endpoint.clone()) {
+                        log_sender_inv(txid, &endpoint);
+                    }
                 }
                 Msg::Peer(Obs::Rejected { code, reason }, Role::Sender, endpoint) => {
                     if votes.iter().any(|v| v.endpoint == endpoint) {
@@ -670,10 +682,11 @@ async fn send_and_watch(
                         .map(String::as_str)
                         .collect();
                     let refused = (subnets.len() >= 2).then(|| reported_reject(&votes)).flatten();
-                    if let Some(v) = refused {
+                    if let Some((v, fee)) = refused {
                         return Err(BroadcastError::Rejected {
                             endpoint: v.endpoint.clone(),
                             reason: v.reason.clone(),
+                            fee,
                         });
                     }
                     let Some((endpoint, reason)) = first_reject.clone() else {
@@ -742,18 +755,42 @@ struct Vote {
     reason: String,
 }
 
-/// The reject a `Rejected` reports (P6-X28, a1G F2). The GUI offers a
-/// higher fee when the reason is a fee refusal, so it is one only when
-/// EVERY vote was a fee reject (Core's fee code or a fee reason): then the
-/// first vote whose text names a fee refusal. Otherwise the first non-fee
-/// vote — a fee bump cannot cure spent inputs.
-fn reported_reject(votes: &[Vote]) -> Option<&Vote> {
+/// The reject a `Rejected` reports (P6-X28, a1G F2), and whether the
+/// refusal was for the fee (P6-X83, a1 GPT part1 F4). The GUI offers a
+/// higher fee for a fee refusal, so it is one only when EVERY vote carried
+/// Core's fee code (0x42): then the first vote whose text names a fee
+/// refusal (else the first vote). Otherwise the first vote with another
+/// code — a fee bump cannot cure spent inputs — and `fee` is false whatever
+/// its text says (a non-fee code whose text reads "mempool full" offers no
+/// Priority re-send).
+fn reported_reject(votes: &[Vote]) -> Option<(&Vote, bool)> {
+    if let Some(v) = votes.iter().find(|v| v.code != REJECT_INSUFFICIENTFEE) {
+        return Some((v, false));
+    }
     votes
         .iter()
-        .find(|v| !is_fee_reject(v.code, &v.reason))
-        .or_else(|| votes.iter().find(|v| is_fee_reason(&v.reason)))
+        .find(|v| is_fee_reason(&v.reason))
         .or_else(|| votes.first())
+        .map(|v| (v, true))
 }
+
+/// P6-X83 (a1 Fable F3): the "ignoring inv from sender" line, written once
+/// per peer per send. Tests count the lines per txid.
+fn log_sender_inv(txid: Hash256, endpoint: &str) {
+    #[cfg(test)]
+    if let Ok(mut m) = SENDER_INV_LOGS.lock() {
+        *m.entry(txid).or_default() += 1;
+    }
+    #[cfg(not(test))]
+    let _ = txid;
+    eprintln!("rl-spv broadcast: ignoring inv from sender {endpoint} (not an independent echo)");
+}
+
+/// P6-X83: how many "ignoring inv from sender" lines each txid's sends
+/// wrote (test support; keyed by txid, as parallel tests share it).
+#[cfg(test)]
+static SENDER_INV_LOGS: std::sync::LazyLock<std::sync::Mutex<HashMap<Hash256, usize>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// The outcome of rejects from one /16 that no second opinion settled
 /// (P6-X01 finding 110, P6-X28): Unconfirmed, with the reject reason and
@@ -975,7 +1012,11 @@ pub fn mark_unconfirmed(txid: Hash256) {
 /// Flag `txid` as written to one sender only (P6-V40b); the recorder
 /// surfaces "sent to one peer only" for it. Set by [`broadcast_tx`]; `pub`
 /// for the same reason as [`mark_unconfirmed`] (P6-X56: the recording
-/// layer's tests drive the flag the broadcaster sets).
+/// layer's tests drive the flag the broadcaster sets). P6-X83 (X56 review
+/// C2): hidden from the docs, since it has no production caller outside
+/// this module; a note left for a txid that is never sent would raise a
+/// false caveat on a later send of it.
+#[doc(hidden)]
 pub fn mark_one_peer(txid: Hash256) {
     note(txid, |n| n.one_peer = true);
 }
@@ -1130,6 +1171,7 @@ mod tests {
         let e = BroadcastError::Rejected {
             endpoint: "127.0.0.1:1".into(),
             reason: "minrelayfee (fee too low)".into(),
+            fee: true,
         };
         assert!(e.to_string().contains("minrelayfee"));
         assert!(e.to_string().contains("127.0.0.1:1"));
@@ -1707,7 +1749,9 @@ mod tests {
             t0.elapsed()
         );
         match &e {
-            BroadcastError::Rejected { endpoint, reason } => {
+            BroadcastError::Rejected {
+                endpoint, reason, ..
+            } => {
                 assert_eq!(reason, "tx: bad-txns", "the first reason is reported");
                 assert_eq!(endpoint, &format!("{}:{}", p1.0, p1.1));
             }
@@ -2120,10 +2164,15 @@ mod tests {
         .await;
         let p2 = spawn_mock_peer(magic, vec![]).await;
         match send_fixed(magic, &[p0, p1.clone(), p2], &tx, third).await {
-            Err(BroadcastError::Rejected { endpoint, reason }) => {
+            Err(BroadcastError::Rejected {
+                endpoint,
+                reason,
+                fee,
+            }) => {
                 assert_eq!(reason, "tx: bad-txns-inputs-missingorspent");
                 assert_eq!(endpoint, format!("{}:{}", p1.0, p1.1));
                 assert!(!reason.contains("fee"), "no fee reason: {reason}");
+                assert!(!fee, "one non-fee code: not a fee refusal");
             }
             other => panic!("expected Rejected, got {other:?}"),
         }
@@ -2148,11 +2197,98 @@ mod tests {
         .await;
         let p2 = spawn_mock_peer(magic, vec![]).await;
         match send_fixed(magic, &[p0, p1, p2], &tx, third).await {
-            Err(BroadcastError::Rejected { reason, .. }) => {
+            Err(BroadcastError::Rejected { reason, fee, .. }) => {
                 assert_eq!(reason, "tx: mempool full", "two fee rejects: a fee reason");
+                assert!(fee, "two fee codes: a fee refusal");
             }
             other => panic!("expected Rejected, got {other:?}"),
         }
+    }
+
+    /// One `Rejected` from two senders on two /16s: p0 (127.0.0.1) answers
+    /// `first`, p1 (127.7.0.1) answers `second` 500 ms later.
+    async fn two_subnet_rejects(n: u32, first: (u8, &str), second: (u8, &str)) -> BroadcastError {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(n);
+        let p0 = spawn_mock_peer(
+            magic,
+            vec![reject_frame_code(magic, txid, first.0, first.1)],
+        )
+        .await;
+        let p1 = spawn_mock_peer_on(
+            "127.7.0.1",
+            magic,
+            vec![reject_frame_code(magic, txid, second.0, second.1)],
+            Duration::from_millis(500),
+        )
+        .await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        send_fixed(magic, &[p0, p1, p2], &tx, third)
+            .await
+            .expect_err("two /16s refused it")
+    }
+
+    /// P6-X83 (a1 GPT part1 F4): the fee flag is the wire code's, never the
+    /// text's. A fee code (0x42) plus a non-fee code (0x10) whose text reads
+    /// like a fee refusal ("mempool full") is NOT a fee refusal, in both
+    /// arrival orders; two fee codes with text outside Core's list ARE one.
+    /// Red before: the first case was fee-classified (the text matched), and
+    /// the second reported an unknown text that nothing read as a fee.
+    #[tokio::test]
+    async fn the_fee_flag_follows_the_wire_code_not_the_text() {
+        for (n, first, second) in [
+            (
+                40_301,
+                (0x42, "min relay fee not met"),
+                (0x10, "mempool full"),
+            ),
+            (
+                40_302,
+                (0x10, "mempool full"),
+                (0x42, "min relay fee not met"),
+            ),
+        ] {
+            match two_subnet_rejects(n, first, second).await {
+                BroadcastError::Rejected { reason, fee, .. } => {
+                    assert_eq!(reason, "tx: mempool full", "the non-fee code's vote");
+                    assert!(
+                        !fee,
+                        "a non-fee code is never a fee refusal: {first:?} {second:?}"
+                    );
+                }
+                other => panic!("expected Rejected, got {other:?}"),
+            }
+        }
+        match two_subnet_rejects(40_303, (0x42, "fee rule 7"), (0x42, "fee rule 9")).await {
+            BroadcastError::Rejected { reason, fee, .. } => {
+                assert_eq!(reason, "tx: fee rule 7", "the first vote's text");
+                assert!(fee, "two fee codes are a fee refusal whatever the text");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    /// P6-X83 (a1 Fable F3): a written sender that streams `inv` frames for
+    /// our txid writes ONE "ignoring inv from sender" line per send, not one
+    /// per frame; the frames still never count as the echo (Unconfirmed at
+    /// the deadline). Red before: one line per frame (1,000).
+    #[tokio::test]
+    async fn a_sender_streaming_invs_logs_once() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_304);
+        let p0 = spawn_mock_peer(magic, vec![inv_frame(magic, txid); 1_000]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let r = send_fixed(magic, &[p0, p1, p2], &tx, third).await;
+        assert_eq!(r, Ok(txid));
+        assert!(take_unconfirmed(txid), "a sender's inv is never the echo");
+        let lines = SENDER_INV_LOGS
+            .lock()
+            .expect("the log counter")
+            .get(&txid)
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(lines, 1, "one line per peer per send");
     }
 
     /// P6-X28 (a1F Q1, a1N Q1): a 0x12 reject (txn-mempool-conflict,

@@ -47,7 +47,7 @@ use std::sync::Arc;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, FutureTx, OutPoint, RawTx, TxOut, TxType};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, FutureTx, OutPoint, RawTx, TxOut, TxType, Txid};
 use rl_store::WalletDb;
 use rl_wallet::builder::{self, BuildError, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, AssetCoin, Coin, FeeRate};
@@ -2829,7 +2829,7 @@ const REDRAFT_COINS_GONE: &str = "the refused send's coins are no longer all ava
 
 /// P6-V06 (finding 004, Michael 11-22): the broadcast of `draft` returned.
 /// When the network refused it for its fee
-/// ([`crate::broadcast::is_fee_too_low`]) and it was a plain fixed-amount
+/// (`BroadcastRejected` with its `fee` flag set, wire code 0x42, P6-X83) and it was a plain fixed-amount
 /// send, remember its inputs and request for ONE [`redraft_at_priority`];
 /// any other outcome clears the slot. Called by
 /// `Core::confirm`/`confirm_unlocked` BEFORE [`release_confirmed`], while
@@ -2842,7 +2842,7 @@ pub(crate) fn note_refusal(
     // P6-X78: a refusal binds every send of the next 48 h to its coins.
     crate::refused_sends::note(rt, draft, sent);
     let refused = match sent {
-        Err(CoreError::BroadcastRejected(reason)) if crate::broadcast::is_fee_too_low(reason) => rt
+        Err(CoreError::BroadcastRejected { fee: true, .. }) => rt
             .drafts
             .get(&draft)
             .filter(|d| d.confirming)
@@ -3151,6 +3151,201 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
             ));
             warnings
         },
+        // The sweep's single output is the payment itself — no change.
+        change_index: None,
+        asset_change_index: None,
+    };
+    seal(rt, draft)
+}
+
+/// P6-X81 (dust): sweep ONE dust coin alone — that single coin by itself
+/// through the normal send review (the returned [`Draft`] shows the fee),
+/// never mixed with other coins. The coin is read from the ledger by
+/// outpoint: a frozen coin is not in `selectable_utxos`, and this path
+/// spends it on purpose. It must be a plain RTM coin of this wallet
+/// (no asset / future-lock / immature flag), instant-locked or confirmed
+/// — a pending one might never confirm — and neither spent nor held by a
+/// running consolidation.
+///
+/// The move goes to the first unused derived index on the requested chain
+/// (as [`sweep_imported`]): `to_internal` = the internal (change) chain,
+/// else a fresh external (receive) address. A WIF-only wallet refuses —
+/// there is no derived address to move into. The size and fee rules are
+/// the send rules: [`exact_output`] refuses a move whose fee eats the
+/// coin and a sub-dust result — the review showing the fee.
+pub(crate) fn sweep_one_dust(
+    rt: &mut CoreRuntime,
+    txid: &Txid,
+    vout: u32,
+    to_internal: bool,
+) -> Result<Draft, CoreError> {
+    // Fable F13: release the target indexes held by expired drafts
+    // before reserving a fresh one — same order as `draft_send`.
+    purge_expired_drafts(rt);
+    let keychain = rt.keychain.as_ref();
+    require_keys(rt)?;
+    let kc = match keychain {
+        Some(kc) => kc,
+        None => {
+            return Err(CoreError::Other(
+                "sweep refuses on a WIF-only wallet: there is no HD account to sweep into — \
+                 the dust coin has nowhere derived to go (PLAN §6.1). Restore a wallet \
+                 with a mnemonic first"
+                    .into(),
+            ));
+        }
+    };
+    let db = wallet_db(rt)?;
+
+    // 1. The one coin, straight from the ledger (frozen coins are not in
+    //    `selectable_utxos`; this path spends it on purpose).
+    let ledger = Ledger::open_read_only(db.path(), rt.params)
+        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+    let view = ledger
+        .utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?
+        .into_iter()
+        .find(|v| v.txid == *txid && v.vout == vout)
+        .ok_or_else(|| {
+            CoreError::Other(format!("Unknown coin {}:{vout}", txid.to_display_hex()))
+        })?;
+    if view.spent_by.is_some() {
+        return Err(CoreError::Other(
+            "The coin is already spent — it cannot be swept.".into(),
+        ));
+    }
+    if rt
+        .consolidation
+        .reserved()
+        .contains(&OutPoint { txid: *txid, vout })
+    {
+        return Err(CoreError::Other(
+            "The coin is held by a running consolidation.".into(),
+        ));
+    }
+    match view.flags
+        & (rl_wallet::ledger::FLAG_ASSET
+            | rl_wallet::ledger::FLAG_FUTURE_LOCKED
+            | rl_wallet::ledger::FLAG_IMMATURE)
+    {
+        rl_wallet::ledger::FLAG_ASSET => {
+            return Err(CoreError::Other(
+                "The coin is an asset transfer — send it with an asset send, not a dust sweep."
+                    .into(),
+            ));
+        }
+        rl_wallet::ledger::FLAG_IMMATURE => {
+            return Err(CoreError::Other(
+                "The coin is immature — it must mature before it can be swept.".into(),
+            ));
+        }
+        rl_wallet::ledger::FLAG_FUTURE_LOCKED => {
+            return Err(CoreError::Other(
+                "The coin is future-locked — it can be swept once the lock matures.".into(),
+            ));
+        }
+        _ => {}
+    }
+    if !matches!(
+        view.status,
+        rl_wallet::ledger::TxStatus::Instant
+            | rl_wallet::ledger::TxStatus::Confirmed
+            | rl_wallet::ledger::TxStatus::Final
+    ) {
+        return Err(CoreError::Other(
+            "The coin is not confirmed yet — it cannot be swept.".into(),
+        ));
+    }
+
+    // 2. One-coin context: the selectable views plus this row —
+    //    `match_inputs` looks the row up in the context, and the input
+    //    size is 180 only on an uncompressed imported key's address.
+    let mut ctx = DraftContext::load(rt, db)?;
+    if ctx.view(&OutPoint { txid: *txid, vout }).is_none() {
+        ctx.views.push(view.clone());
+    }
+    let coin = ctx.coin(&view);
+
+    // 3. Fee rate (sat/vB): settings > the preset default; the ceiling
+    //    applies to a stored rate too (P6-F005).
+    let rate = resolve_rate(db, None)?;
+
+    // 4. Size/fee: one input into one payment output, no change. The fee
+    //    the review shows is computed at the wallet's rate; a coin whose
+    //    fee would eat it (or leave a sub-dust output) refuses here.
+    let total = coin.amount_sat;
+    let size = exact_size(std::slice::from_ref(&coin))?;
+    let (fee, target_value) = exact_output(total, size, rate, "the dust sweep")?;
+
+    // 5. Target: the first unused derived index on the requested chain,
+    //    reserved per draft in memory (Fable F13), as change is.
+    let chain = if to_internal {
+        DerivedChain::Internal
+    } else {
+        DerivedChain::External
+    };
+    let target_index = reserve_index(rt, db, chain)?;
+    let pk = kc
+        .pubkey_at(ACCOUNT, to_internal, target_index)
+        .map_err(|e| CoreError::Other(e.to_string()))?;
+    let target_addr = Address::p2pkh(Hash160::of(&pk.serialize()));
+
+    // 6. Input: the one coin, matched to its key (derived or imported).
+    let keys = keymap(keychain, rt)?;
+    let (inputs, input_views) = match_inputs(
+        &ctx,
+        &rt.params,
+        std::iter::once(wanted(&coin)),
+        "selected coin missing from the ledger",
+        &|a| keys.get(a).cloned(),
+    )?;
+
+    // 7. Store the draft and shape the frozen `Draft`.
+    let target_script = p2pkh_script(&target_addr)?;
+    let address = target_addr.display(&rt.params);
+    let dest = if to_internal {
+        DraftTarget::Internal {
+            index: target_index,
+            address,
+        }
+    } else {
+        DraftTarget::External {
+            index: target_index,
+            address,
+        }
+    };
+    let id = store_draft(
+        rt,
+        inputs,
+        vec![TxOut {
+            value: target_value,
+            script: target_script.clone(),
+        }],
+        Some(dest),
+        None,
+        None,
+    );
+
+    let draft = Draft {
+        id,
+        inputs: input_views
+            .into_iter()
+            .map(|v| lift(v, true, None))
+            .collect(),
+        outputs: vec![crate::api::ScriptView {
+            script: target_script,
+            address: Some(target_addr),
+            value_sats: Some(target_value),
+            is_ours: true, // the target is one of our own derived addresses
+            asset: None,
+        }],
+        miner_fee_sats: fee,
+        special_fee_sats: None,
+        size_bytes: size as u32,
+        warnings: vec![format!(
+            "sweep: moving 1 dust coin into a fresh {} address (offer-only, PLAN §6.1)",
+            if to_internal { "internal" } else { "receive" }
+        )],
         // The sweep's single output is the payment itself — no change.
         change_index: None,
         asset_change_index: None,

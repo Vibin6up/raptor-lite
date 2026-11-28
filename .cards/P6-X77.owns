@@ -12,3 +12,23 @@ crates/rl-core/src/consolidate/mod.rs
 # (one-line `pub(crate) use plan::scan_settled;` re-export so `send.rs` reuses X61's exact settled state — the card says "don't build a second one"; `plan` is a private module)
 RETRY-NOTES-P6-X77.md
 .cards/P6-X77.owns
+crates/rl-core/tests/it/restore_coverage.rs
+# (now in the card's owns per Claude 11-28: its 5 x45b scenarios only —
+# redesigned for the FirstScanPending guard; the file is also one of X69's
+# changed files under the stale local main ref, so it needed listing either way)
+# Disclosure — P6-X69's files, not touched by this card. The repo's LOCAL `main`
+# ref sits at b63ffebe while origin/main is af81d571; owned-check diffs against
+# merge-base(main, HEAD) (xtask/src/checks.rs merge_base), so the required
+# pre-gate `git merge origin/main` counts X69's files as changed here
+# (P3-H5-F1 predecessor-listing precedent). Left off the branch; listed so the
+# gate's owned step sees only this card's real diff.
+.cards/P6-X69.owns
+crates/rl-core/src/driver.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/growth_pause.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/it/spv_startup.rs
+crates/rl-core/tests/it/x69_settle.rs
+crates/rl-core/tests/recheck_pause.rs

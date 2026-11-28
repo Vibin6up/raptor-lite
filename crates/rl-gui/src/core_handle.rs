@@ -109,8 +109,10 @@ enum LaneMsg {
 }
 
 /// A queued call: it gets its [`LaneLoad`] and drops it when its work is
-/// done ([`run_call`] drops it BEFORE `on_done`, so a caller woken by the
-/// result never sees this lane still counted busy).
+/// done. P6-X83 (a5 GPT1 F3): [`run_call`] drops it AFTER `on_done` returns
+/// — an `on_done` that works on the lane (the CSV export writes its file
+/// there) keeps the lane counted busy, so the dispatcher does not queue the
+/// next call behind it while another lane sits idle.
 type BoxedCmd = Box<dyn FnOnce(LaneLoad) + Send>;
 
 /// P6-X31 (fix-check a2 Fable F5): one call counted on its lane (queued or
@@ -720,8 +722,9 @@ impl CoreHandle {
                 let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 let v = guard.as_ref().is_some_and(LiveDriver::scan_paused);
                 drop(guard);
-                drop(load);
                 on_done(v);
+                // P6-X83: the lane stays counted busy through `on_done`.
+                drop(load);
             })))
             .is_err()
         {
@@ -785,7 +788,8 @@ impl CoreHandle {
 /// waits for it), run the caller's closure (which does the `block_on`) on
 /// the handle's shared runtime inside `catch_unwind(AssertUnwindSafe(..))`,
 /// hand the value — or the panic as `CoreError::Other` — to `on_done`.
-/// P6-X31: the call's [`LaneLoad`] goes before `on_done` runs.
+/// P6-X31: the call's [`LaneLoad`] counts the lane busy; P6-X83: it goes
+/// only after `on_done` returned (also on its unwind).
 fn run_call<T, F>(
     inner: &Arc<Inner>,
     f: F,
@@ -808,7 +812,6 @@ fn run_call<T, F>(
             let rt = &inner.runtime;
             Ok::<T, CoreError>(f(core, rt))
         }));
-    drop(load);
     match result {
         Ok(value) => on_done(value),
         Err(payload) => {
@@ -817,6 +820,7 @@ fn run_call<T, F>(
             on_done(Err(CoreError::Other(msg)));
         }
     }
+    drop(load);
 }
 
 /// The handle's ONE long-lived small multi-threaded runtime (PLAN §4.5: it

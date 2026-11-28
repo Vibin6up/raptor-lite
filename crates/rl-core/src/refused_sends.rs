@@ -124,7 +124,7 @@ pub(crate) fn note(
     draft: DraftId,
     sent: &Result<rl_primitives::tx::Txid, CoreError>,
 ) {
-    if !matches!(sent, Err(CoreError::BroadcastRejected(_))) {
+    if !matches!(sent, Err(CoreError::BroadcastRejected { .. })) {
         return;
     }
     let Some(inputs) = rt

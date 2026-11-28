@@ -1,0 +1,34 @@
+# P6-X81 (dust: incoming dust auto-frozen, Dust list, include-dust consolidation)
+.cards/P6-X81.owns
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/src/coinselect/consolidate.rs
+crates/rl-wallet/tests/it/main.rs
+crates/rl-wallet/tests/it/dust.rs
+# P6-X81: the X61-era proptest invariant asserted frozen coins are never
+# counted; X81 deliberately counts frozen dust as uneconomic — invariant
+# corrected + its regression file re-blessed
+crates/rl-wallet/tests/it/consolidate.rs
+crates/rl-wallet/tests/proptest-regressions/consolidate.txt
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/src/consolidate/plan.rs
+crates/rl-core/tests/it/dust.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/ui/screens/tools-dust.slint
+# P6-X81 scope disclosure (card comment): one-line export of ToolsDust/ToolsDustRow
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/src/shots/tools.rs
+# P6-X81 scope disclosure (card comment): auto-frozen incoming dust changes
+# what these two tests' 100-sat external payment is — expectations updated
+# to the X81 refusal, goldens re-blessed (one line each)
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/golden/send/max_refusals.txt
+crates/rl-core/tests/golden/send/sweep_refusals.txt
+RETRY-NOTES-p6-x81-dust.md

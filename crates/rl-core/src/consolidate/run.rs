@@ -358,7 +358,7 @@ impl RunState {
                     t.retry_at = None;
                     self.last_broadcast = Some(now);
                 }
-                Err(CoreError::BroadcastRejected(r)) if t.failures > 0 => {
+                Err(CoreError::BroadcastRejected { reason: r, .. }) if t.failures > 0 => {
                     // P6-X61 (X53-d1 N1): the send may still go through,
                     // so no fee offer either.
                     t.state = S::NotSent;
@@ -366,13 +366,14 @@ impl RunState {
                     t.doubt = true;
                     reason = Some(if is_caution(&r) { r } else { caution(&r) });
                 }
-                Err(CoreError::BroadcastRejected(r)) => {
+                Err(CoreError::BroadcastRejected { reason: r, fee }) => {
                     // P6-X06 (finding 101): the broadcaster reports every
                     // peer reject as `BroadcastRejected` (nothing builds
-                    // `CoreError::FeeTooLow`), so the fee refusal is read
-                    // from the reason, as the plain send does (V06).
+                    // `CoreError::FeeTooLow`); P6-X83: the fee refusal is its
+                    // typed `fee` flag (wire code 0x42), as the plain send
+                    // reads it (V06).
                     t.state = S::NotAccepted;
-                    self.fee_too_low |= crate::broadcast::is_fee_too_low(&r);
+                    self.fee_too_low |= fee;
                     reason = Some(r);
                 }
                 Err(e) => {
@@ -1009,7 +1010,10 @@ mod tests {
         assert_eq!(r.step(T0, &none), Step::Broadcast(0));
         r.record(
             0,
-            Err(CoreError::BroadcastRejected("bad-txns-in-belowout".into())),
+            Err(CoreError::BroadcastRejected {
+                reason: "bad-txns-in-belowout".into(),
+                fee: false,
+            }),
             T0,
         );
         let (sent, step) = flush(&mut r, T0, &none);
@@ -1039,8 +1043,8 @@ mod tests {
         assert!(!p.fee_too_low);
     }
 
-    /// P6-X06 (finding 101): a node's refusal for the fee (rl-spv words a
-    /// peer's reject `"{message}: {reason}"`) sets `fee_too_low`, the flag
+    /// P6-X06 (finding 101): a node's refusal for the fee (its typed `fee`
+    /// flag since P6-X83, wire code 0x42) sets `fee_too_low`, the flag
     /// behind "Plan again at Priority" and the CLI's hint. A later refusal
     /// for another reason does not clear it; neither stops the round.
     #[test]
@@ -1049,18 +1053,20 @@ mod tests {
         assert_eq!(r.step(T0, &none), Step::Broadcast(0));
         r.record(
             0,
-            Err(CoreError::BroadcastRejected(
-                "tx: min relay fee not met".into(),
-            )),
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: min relay fee not met".into(),
+                fee: true,
+            }),
             T0,
         );
         assert!(r.progress().fee_too_low, "a fee refusal offers Priority");
         assert_eq!(r.step(T0, &none), Step::Broadcast(1));
         r.record(
             1,
-            Err(CoreError::BroadcastRejected(
-                "tx: bad-txns-in-belowout".into(),
-            )),
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: bad-txns-in-belowout".into(),
+                fee: false,
+            }),
             T0,
         );
         assert!(r.progress().fee_too_low, "a later refusal keeps it");
@@ -1202,7 +1208,10 @@ mod tests {
         assert_eq!(r.step(T0 + RETRY_SECS, &none), Step::Broadcast(0));
         r.record(
             0,
-            Err(CoreError::BroadcastRejected("tx: txn-already-known".into())),
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: txn-already-known".into(),
+                fee: false,
+            }),
             T0 + RETRY_SECS,
         );
         assert_eq!(states(&r), [S::NotSent, S::Sent]);
@@ -1233,7 +1242,10 @@ mod tests {
         let fee = "tx: min relay fee not met";
         r.record(
             0,
-            Err(CoreError::BroadcastRejected(fee.into())),
+            Err(CoreError::BroadcastRejected {
+                reason: fee.into(),
+                fee: true,
+            }),
             T0 + RETRY_SECS,
         );
         assert_eq!(states(&r), [S::NotSent]);
@@ -1259,7 +1271,14 @@ mod tests {
         assert_eq!(r.step(T0, &none), Step::Broadcast(0));
         r.record(0, Err(kept("bad-txns-inputs-missingorspent")), T0);
         assert_eq!(r.step(T0, &none), Step::Broadcast(1));
-        r.record(1, Err(CoreError::BroadcastRejected("dust".into())), T0);
+        r.record(
+            1,
+            Err(CoreError::BroadcastRejected {
+                reason: "dust".into(),
+                fee: false,
+            }),
+            T0,
+        );
         assert_eq!(r.txs[1].state, S::NotAccepted, "a first refusal");
         for k in 1..=RETRIES {
             let at = T0 + RETRY_SECS * i64::from(k);
@@ -1308,7 +1327,14 @@ mod tests {
             "sent: its inputs leave"
         );
         assert_eq!(r.step(T0, &none), Step::Broadcast(1));
-        r.record(1, Err(CoreError::BroadcastRejected("x".into())), T0);
+        r.record(
+            1,
+            Err(CoreError::BroadcastRejected {
+                reason: "x".into(),
+                fee: false,
+            }),
+            T0,
+        );
         assert_eq!(
             r.reserved().collect::<HashSet<_>>(),
             r.txs[2].inputs.iter().copied().collect::<HashSet<_>>()
@@ -1441,9 +1467,10 @@ mod tests {
     fn the_loop_ends_a_refused_retry_not_sent_with_the_caution() {
         let mut w = Script::new(build(1, &[]));
         w.answers.push_back(Err(kept("txn-mempool-conflict")));
-        w.answers.push_back(Err(CoreError::BroadcastRejected(
-            "tx: txn-already-in-mempool".into(),
-        )));
+        w.answers.push_back(Err(CoreError::BroadcastRejected {
+            reason: "tx: txn-already-in-mempool".into(),
+            fee: false,
+        }));
         drive(&mut w, RunId(1), 7);
         let r = w.slot.run.as_ref().unwrap();
         assert_eq!(states(r), [S::NotSent]);

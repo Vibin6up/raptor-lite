@@ -1,0 +1,136 @@
+// P6-X81: the Tools page's Dust section.
+//
+// Frozen dust (incoming coins too small to move economically) is listed here,
+// each row with "Unfreeze" and "Sweep alone": Unfreeze clears the freeze;
+// Sweep alone sends that one coin by itself through the normal send review
+// (the shared sheet — the fee shows there; it is never mixed with other
+// coins). The "Include dust in consolidation" toggle (off by default) lets a
+// consolidation run join the frozen dust into round 1, with the privacy note
+// under it: spending dust with real coins links addresses (a dust attack).
+//
+// Layout + bindings only (PLAN §7): the VM (src/vm/tools.rs) writes the
+// `ToolsDust` global; the card reports raw input through its callbacks.
+// Own global + own card (the tools-backup.slint pattern) so the screen and
+// this file never import each other.
+import { Theme } from "../theme.slint";
+import { KitButton, KitToggle } from "../components/kit.slint";
+import { KitAddressRow } from "../components/address-row.slint";
+
+/// One frozen-dust row (the VM's `Core::list_dust` result, formatted).
+export struct ToolsDustRow {
+    /// The receiving address (full; the row elides it).
+    address: string,
+    /// The amount (RTM string, e.g. "0.0000148 RTM").
+    amount: string,
+    /// The status word (e.g. "Confirmed", "Unconfirmed", "Frozen").
+    status: string,
+}
+
+/// The Dust section's view state (the VM writes; the card reads).
+export global ToolsDust {
+    // The "Include dust in consolidation" toggle (off by default — its
+    // privacy note sits under it in the card).
+    in-out property<bool> include-dust: false;
+    // The frozen-dust rows (address, amount, status); empty = "No frozen dust".
+    in property<[ToolsDustRow]> dust-rows: [];
+    // The toggle flipped to a new value (its `checked` already holds it).
+    callback include-dust-toggled(on: bool);
+    // One row's "Unfreeze" / "Sweep alone" (the row's index in dust-rows).
+    callback dust-unfreeze(index: int);
+    callback dust-sweep(index: int);
+}
+
+/// The Dust section card (after the export section on the Tools page).
+export component ToolsDustCard inherits VerticalLayout {
+    padding-bottom: Theme.s3;
+
+    dust-card := Rectangle {
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: dust-lay.preferred-height;
+
+        dust-lay := VerticalLayout {
+            width: parent.width;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            alignment: start;
+
+            dust-title := Text {
+                text: "Dust";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            dust-intro := Text {
+                text: "Coins too small to move economically are frozen when they arrive. Unfreeze one, or sweep it alone — it goes through the normal send review, which shows the fee.";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            dust-toggle := KitToggle {
+                label: "Include dust in consolidation";
+                checked <=> ToolsDust.include-dust;
+                changed => {
+                    ToolsDust.include-dust-toggled(ToolsDust.include-dust);
+                }
+            }
+
+            // The privacy note (always shown — it is the reason the toggle
+            // is off by default).
+            dust-note := Text {
+                text: "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            if ToolsDust.dust-rows.length == 0: Text {
+                text: "No frozen dust";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            for row[i] in ToolsDust.dust-rows: Rectangle {
+                horizontal-stretch: 1;
+                height: row-card.preferred-height;
+
+                row-card := KitAddressRow {
+                    width: parent.width;
+                    title: row.amount;
+                    address: row.address;
+                    meta: row.status;
+                    selectable: false;
+
+                    unfreeze-btn := KitButton {
+                        text: "Unfreeze";
+                        secondary: true;
+                        clicked => {
+                            ToolsDust.dust-unfreeze(i);
+                        }
+                    }
+
+                    sweep-btn := KitButton {
+                        text: "Sweep alone";
+                        secondary: true;
+                        clicked => {
+                            ToolsDust.dust-sweep(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
