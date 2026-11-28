@@ -3255,7 +3255,10 @@ mod electrum_world_tests {
     fn the_asset_sheet_counts_as_open_only_on_the_send_review_route() {
         use super::{Screen, asset_sheet_on_screen};
         assert!(asset_sheet_on_screen(Screen::SendReview, true, true));
-        assert!(!asset_sheet_on_screen(Screen::Home, true, true), "held draft behind Home");
+        assert!(
+            !asset_sheet_on_screen(Screen::Home, true, true),
+            "held draft behind Home"
+        );
         assert!(
             !asset_sheet_on_screen(Screen::AssetDetail, true, true),
             "held draft behind the asset detail"
