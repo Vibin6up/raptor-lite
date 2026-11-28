@@ -1,0 +1,7 @@
+# P6-X66 (no redundant PoW re-audit after a long startup: step 3b skips headers whose exact bytes already have a settled, uncollected verdict; Claude Opus 5.5)
+.cards/P6-X66.owns
+.cards/P6-X66.*
+crates/rl-spv/src/pow/pool.rs
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/it/pow_mark_ratchet.rs

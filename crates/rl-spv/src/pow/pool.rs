@@ -342,6 +342,24 @@ impl AuditPool {
         out.into_iter().collect()
     }
 
+    /// Every completed (uncancelled) item in `lo..=hi` not yet taken by
+    /// [`Self::drain_completed`], keyed by its exact preimage `(height,
+    /// header, bits)` — pass or fail alike (P6-X66). The driver's
+    /// stale-audit requeue (step 3b) skips a stored header whose identical
+    /// bytes already carry a settled verdict: hashing them again repeats
+    /// finished work. Read-only: the outcomes stay in place for the drain,
+    /// which collects, bans and rolls back exactly as before.
+    pub fn completed_items(&self, lo: u64, hi: u64) -> BTreeSet<(u64, [u8; 80], u32)> {
+        let inner = lock(&self.state);
+        inner
+            .completed
+            .iter()
+            .flat_map(|batch| batch.items.iter())
+            .filter(|it| (lo..=hi).contains(&it.item.height))
+            .map(|it| (it.item.height, it.item.header, it.item.bits))
+            .collect()
+    }
+
     /// Take every completed (uncancelled) outcome, completion order.
     pub fn drain_completed(&self) -> Vec<BatchOutcome> {
         let mut inner = lock(&self.state);

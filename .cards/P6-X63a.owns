@@ -1,0 +1,7 @@
+# P6-X63a (fast Electrum import: core proof per import source + rl-cli import --fast)
+.cards/P6-X63a.owns
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/it/main.rs
+crates/rl-cli/tests/it/fast_import.rs

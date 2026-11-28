@@ -46,4 +46,11 @@ pub enum KeyError {
         got: String,
         want: String,
     },
+
+    /// P6-X62: an address index at or past
+    /// [`crate::keys::MAX_DERIVATION_INDEX`]. The wallet never derives that
+    /// far; only a changed wallet file asks it to. The index itself is not
+    /// echoed.
+    #[error("address index past the wallet's limit")]
+    IndexLimit,
 }

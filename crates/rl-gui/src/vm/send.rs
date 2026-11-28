@@ -1421,6 +1421,12 @@ impl SendVm {
 /// — the review sheet replaces it with its own three rows (P6-M4c).
 const FEE_INCLUDED_WARNING_PREFIX: &str = "fee included: total ";
 
+/// Core's futures-fee warning line (rl-core send.rs: `this future costs N
+/// RTM in network fees on top of the miner fee`). Core words it for every
+/// future, even where the network has no special fee (regtest: 0) — the
+/// review sheet shows it only for a fee above zero (P6-X59).
+const FUTURE_FEE_WARNING_PREFIX: &str = "this future costs ";
+
 /// The fee preset's index on the form (0 minimum · 1 priority · 2 custom —
 /// the order of `SendForm.preset-index` in ui/screens/send.slint; P6-V06).
 fn preset_index(preset: FeePreset) -> i32 {
@@ -2599,16 +2605,20 @@ impl ReviewVm {
     /// Every `Draft.warnings` line, verbatim (Core decides the wording) —
     /// except, for a Fee included draft, Core's `fee included: total …`
     /// line (P6-M4b): the sheet shows the same three numbers as its own
-    /// rows (P6-M4c), in RTM.
+    /// rows (P6-M4c), in RTM; and, for a future with no special fee (the
+    /// draft's `special_fee_sats` is 0 or absent), Core's `this future costs
+    /// 0 RTM …` line (P6-X59, rc.1 polish item 5: nothing to warn about).
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         let Some(d) = &self.draft else {
             return Vec::new();
         };
         let fee_included = self.fee_included();
+        let no_special_fee = d.special_fee_sats.unwrap_or(0) == 0;
         d.warnings
             .iter()
             .filter(|w| !(fee_included && w.starts_with(FEE_INCLUDED_WARNING_PREFIX)))
+            .filter(|w| !(no_special_fee && w.starts_with(FUTURE_FEE_WARNING_PREFIX)))
             .cloned()
             .collect()
     }
@@ -5485,6 +5495,41 @@ mod tests {
             change_index: None,
             asset_change_index: None,
         }
+    }
+
+    /// P6-X59 (rc.1 polish item 5, `send-review-future-*`): Core words the
+    /// futures-fee line for every future, and regtest has no special fee —
+    /// rc.1 showed "this future costs 0 RTM in network fees on top of the
+    /// miner fee". The sheet shows the line only for a fee above zero (the
+    /// 100 RTM mainnet fee keeps it). Red before: the 0 RTM line showed.
+    #[test]
+    fn the_future_fee_warning_shows_only_for_a_non_zero_fee() {
+        let line = |rtm: u64| {
+            format!("this future costs {rtm} RTM in network fees on top of the miner fee")
+        };
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(0),
+            vec![line(0), "dust output".to_owned()],
+        ));
+        assert_eq!(
+            vm.warnings(),
+            &["dust output".to_string()],
+            "a special fee of 0: no futures-fee warning, the others stay"
+        );
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(100 * 100_000_000),
+            vec![line(100), "dust output".to_owned()],
+        ));
+        assert_eq!(
+            vm.warnings(),
+            &[line(100), "dust output".to_string()],
+            "a real special fee keeps the warning"
+        );
     }
 
     /// P5-FX-008 (finding 008's repro): pay 1 RTM to the FOREIGN address,

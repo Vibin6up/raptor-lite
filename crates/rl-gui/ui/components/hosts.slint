@@ -254,14 +254,20 @@ export component SyncPillHost inherits Window {
     public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> text: "Synced · #1,458,817";
     in property<bool> syncing: false;
+    // P6-X59: the detail line and the width cap (Home passes its header's room).
+    in property<string> detail: "";
+    in property<length> max-pill-width: 100000px;
     out property<color> dot-color: pill.dot-color;
     out property<string> pill-text: pill.pill-text;
     out property<color> pill-background: pill.pill-background;
+    out property<length> pill-width: pill.width;
     pill := KitSyncPill {
         x: Theme.s4;
         y: Theme.s4;
         text: root.text;
+        detail: root.detail;
         syncing: root.syncing;
+        max-pill-width: root.max-pill-width;
     }
 }
 

@@ -42,6 +42,7 @@
 //! time-too-new refusal bans nothing (Core's DoS 0): the round ends at
 //! the last good header and a later round re-requests.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -794,6 +795,25 @@ impl PowPolicy {
         self.pool.live_heights()
     }
 
+    /// The settled audit verdicts in `lo..=hi` that [`Self::collect`] has
+    /// not taken yet, keyed by exact preimage `(height, header, bits)`
+    /// (P6-X66): the driver's stale-audit requeue (step 3b) skips a stored
+    /// header whose identical bytes are among them, so finished work is
+    /// not hashed twice. Read-only. Heights above an armed fork floor are
+    /// left out, as `collect` ignores them: a header is skipped only when
+    /// the next `collect` returns its verdict.
+    pub fn settled_items(&self, lo: u64, hi: u64) -> BTreeSet<(u64, [u8; 80], u32)> {
+        let floor = *self
+            .fork_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let hi = floor.map_or(hi, |fork| hi.min(fork));
+        if lo > hi {
+            return BTreeSet::new();
+        }
+        self.pool.completed_items(lo, hi)
+    }
+
     /// Drain every settled batch — one outcome per batch, including clean
     /// ones (empty `failures`; their headers count in `passed`). For each
     /// header that failed PoW the ban hook fires exactly once (outcomes
@@ -1084,6 +1104,73 @@ mod tests {
             3,
             "unguarded drain bans every failure"
         );
+    }
+
+    /// P6-X66: `settled_items` lists the settled, uncollected verdicts by
+    /// exact preimage within the asked range, leaves out heights above an
+    /// armed fork floor (`collect` ignores those), and is read-only: the
+    /// next `collect` still returns (and bans) every verdict.
+    #[test]
+    fn settled_items_is_read_only_and_follows_the_fork_floor() {
+        struct Count(Mutex<u64>);
+        impl PeerBanHook for Count {
+            fn ban(&self, _peer: &str, _height: u64) {
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            }
+        }
+        let pool = AuditPool::with_threads(2, Arc::new(max_hasher())).unwrap();
+        let ban = Arc::new(Count(Mutex::new(0)));
+        let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban.clone()).unwrap();
+        let item = |h: u64| {
+            let mut header = [0u8; 80];
+            header[0] = h as u8;
+            (h, header, 0x2000_ffffu32)
+        };
+        let items = (10..20u64)
+            .map(|h| {
+                let (height, header, bits) = item(h);
+                AuditItem {
+                    height,
+                    header,
+                    bits,
+                    peer: "10.9.0.1:10226".to_string(),
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(policy.audit(1, items));
+        assert!(policy.wait_idle(Some(Duration::from_secs(10))));
+
+        let want: BTreeSet<(u64, [u8; 80], u32)> = (12..=14).map(item).collect();
+        assert_eq!(
+            policy.settled_items(12, 14),
+            want,
+            "exact preimages, in range"
+        );
+        assert_eq!(policy.settled_items(0, 100).len(), 10);
+        assert_eq!(
+            policy.settled_items(0, 100).len(),
+            10,
+            "a look takes nothing"
+        );
+
+        policy.arm_fork_floor(15);
+        let heights: Vec<u64> = policy
+            .settled_items(0, 100)
+            .iter()
+            .map(|(h, _, _)| *h)
+            .collect();
+        assert_eq!(
+            heights,
+            (10..=15).collect::<Vec<_>>(),
+            "nothing above the floor"
+        );
+        assert!(policy.settled_items(16, 100).is_empty());
+        policy.clear_fork_floor();
+
+        let failures: usize = policy.collect().iter().map(|o| o.failures.len()).sum();
+        assert_eq!(failures, 10, "collect still gets every verdict");
+        assert_eq!(*ban.0.lock().unwrap(), 10, "and bans each failure once");
+        assert!(policy.settled_items(0, 100).is_empty(), "collected: gone");
     }
 
     // ----------------------------------------------------------------

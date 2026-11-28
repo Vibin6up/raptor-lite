@@ -680,6 +680,19 @@ export component ToolsScreen inherits Rectangle {
                 }
             }
 
+            // P6-X59 (rc.1 polish item 4): the kit scrollbar beside the rows (the
+            // Send review sheet's bar). At 480x360 the rows are taller than the space
+            // above the footer: rc.1 scrolled the title and the Inputs / Total rows
+            // out of view with nothing to say the sheet scrolls. Shown only while the
+            // rows are taller than their viewport.
+            review-bar := KitScrollbar {
+                x: parent.width - self.width;
+                y: review-flick.y;
+                viewport-height: review-flick.height;
+                content-height: review-flick.content-height;
+                viewport-y <=> review-flick.content-y;
+            }
+
             Rectangle {
                 x: 0;
                 y: footer.y;

@@ -440,6 +440,58 @@ fn kit_sync_pill_render_and_syncing() {
     assert_eq!(hex_of(host.get_dot_color()), "4FA3D9"); // instant, dark
 }
 
+/// P6-X59 (rc.1 polish item 1): a pill wider than `max-pill-width` (Home's
+/// header room at 480x360) stops at the cap and its words — the text and the
+/// detail line — elide inside it; under the cap it keeps its own width. Red
+/// (scratch mutation: the width without the cap): the pill took the words'
+/// full width and ran past the room, as in rc.1's `home-error-*-480x360`.
+#[test]
+fn kit_sync_pill_stops_at_its_cap_and_elides_inside_it() {
+    init_no_event_loop();
+    let host = SyncPillHost::new().expect("new");
+    host.show().expect("show");
+    host.set_text(SharedString::from(
+        "incomplete: history below 1458817 not scanned yet",
+    ));
+    host.set_detail(SharedString::from(
+        "a detail line that is wider than the cap as well",
+    ));
+    let natural = host.get_pill_width();
+    assert!(
+        natural > 200.0,
+        "the words are wider than the cap ({natural})"
+    );
+
+    host.set_max_pill_width(160.0);
+    assert!(
+        (host.get_pill_width() - 160.0).abs() < 0.5,
+        "capped at 160 ({})",
+        host.get_pill_width()
+    );
+    let pill = ElementHandle::find_by_element_id(&host, "SyncPillHost::pill")
+        .next()
+        .expect("the pill");
+    let right = pill.absolute_position().x + pill.size().width;
+    for id in ["KitStatusPill::text-t", "KitStatusPill::detail-t"] {
+        let t = pill
+            .query_descendants()
+            .match_id(id)
+            .find_first()
+            .unwrap_or_else(|| panic!("the pill's {id}"));
+        let end = t.absolute_position().x + t.size().width;
+        assert!(
+            end <= right + 0.5,
+            "{id} ends inside the capped pill ({end:.1} vs {right:.1})"
+        );
+    }
+
+    host.set_max_pill_width(natural + 100.0);
+    assert!(
+        (host.get_pill_width() - natural).abs() < 0.5,
+        "under the cap the pill keeps its own width"
+    );
+}
+
 /// Toggle: the track repaints on `checked`, the knob slides, `changed` reports the new
 /// value; a pointer click and Space while focused flip it; a disabled toggle ignores
 /// both paths.
