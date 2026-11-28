@@ -2139,15 +2139,15 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // vote rule) and Core undid it, so the text says so and that
         // nothing was recorded — no "may still go through" (that line
         // belongs to the Unconfirmed warning). P6-V06 (finding 004): a
-        // refusal for the fee says so in plain words; rl-spv reports a fee
-        // reason only when both refusals were for the fee (the Priority
-        // offer rides on it).
-        CoreError::BroadcastRejected(d) if rl_core::broadcast::is_fee_too_low(d) => format!(
+        // refusal for the fee says so in plain words; rl-spv sets the `fee`
+        // flag only when every refusal carried the fee code 0x42 (P6-X83;
+        // the Priority offer rides on it).
+        CoreError::BroadcastRejected { fee: true, .. } => format!(
             "{}. {}",
             rl_core::broadcast::FEE_TOO_LOW,
             rl_core::broadcast::NOTHING_RECORDED
         ),
-        CoreError::BroadcastRejected(d) => format!(
+        CoreError::BroadcastRejected { reason: d, .. } => format!(
             "{} ({d}). {}",
             rl_core::broadcast::REFUSED_BY_TWO_PEERS,
             rl_core::broadcast::NOTHING_RECORDED
@@ -4668,10 +4668,8 @@ pub fn priority_retry_request(
     res: &Result<Txid, CoreError>,
 ) -> Option<SendRequest> {
     match res {
-        Err(CoreError::BroadcastRejected(r))
-            if rl_core::broadcast::is_fee_too_low(r)
-                && !review.is_future()
-                && !review.is_asset() =>
+        Err(CoreError::BroadcastRejected { fee: true, .. })
+            if !review.is_future() && !review.is_asset() =>
         {
             review.request().cloned()
         }

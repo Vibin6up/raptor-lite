@@ -744,6 +744,90 @@ fn lock_goes_to_the_idle_lane_whatever_the_call_count() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-X83 (a5 GPT1 F3): a call's lane stays counted busy until its
+/// `on_done` returns. The CSV export writes its file in `on_done`, on the
+/// lane; the load used to drop before `on_done` ran, so the dispatcher saw
+/// that lane idle and dealt the next call to it, behind the write, while the
+/// other lane sat idle. Here a call's body returns at once but its `on_done`
+/// blocks; two locks follow (both parities) and each must come back while
+/// that `on_done` still runs.
+#[test]
+fn a_lane_stays_busy_while_its_on_done_runs() {
+    let _guard = core_lock();
+    let dir = temp_dir("busy-on-done");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // One quick call first, waited for (the pool is up).
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |_core, _rt| 1u8,
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let Ok(Ok(1)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the quick call did not come back");
+    };
+
+    // The call whose `on_done` holds its lane until the test releases it.
+    let running = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel();
+    let (r, e) = (Arc::clone(&running), Arc::clone(&ended));
+    handle.call(
+        |_core, _rt| 7u8,
+        move |res| {
+            r.store(true, Ordering::SeqCst);
+            let released = release_rx.recv_timeout(Duration::from_secs(30)).is_ok();
+            e.store(true, Ordering::SeqCst);
+            let _ = done_tx.send((res, released));
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !running.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the on_done never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    for round in 0..2 {
+        let (lock_tx, lock_rx) = mpsc::channel();
+        handle.call(
+            move |core, rt| {
+                rt.block_on(core.lock());
+            },
+            move |res| {
+                let _ = lock_tx.send(res);
+            },
+        );
+        let res: Result<(), CoreError> = lock_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "lock {round}: not back after 10 s: it queued behind a running on_done on a                      lane counted idle while the other lane was idle"
+                )
+            });
+        assert!(res.is_ok(), "lock {round} must complete: {res:?}");
+        assert!(
+            !ended.load(Ordering::SeqCst),
+            "lock {round} came back only after the on_done ended"
+        );
+    }
+    release_tx.send(()).expect("the on_done is still waiting");
+    let done = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the on_done finishes");
+    assert_eq!(done, (Ok(7u8), true));
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// P6-W12 (P5-A0-F2-R note a): the `CoreHandle::restart` respawn at the GUI
 /// level. The driver-level respawn is covered in rl-core; here the HANDLE
 /// is what drives it: after a restart with a new config, the OLD pair must

@@ -2398,9 +2398,10 @@ impl rl_core::broadcast::Broadcaster for RefuseFirst {
     > {
         if !self.refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Box::pin(async {
-                Err(CoreError::BroadcastRejected(
-                    "tx: bad-txns-in-belowout".into(),
-                ))
+                Err(CoreError::BroadcastRejected {
+                    reason: "tx: bad-txns-in-belowout".into(),
+                    fee: false,
+                })
             });
         }
         rl_core::broadcast::Broadcaster::broadcast(&self.inner, tx)
@@ -2491,7 +2492,7 @@ async fn regtest_x78_a_retry_after_a_refusal_spends_its_coin_e2e() {
     let refused_in = d1.inputs[0].value_sats;
     assert_eq!(refused_in, Some(100_000_000), "{d1:?}");
     let e = core.confirm(d1.id, pw()).await.unwrap_err();
-    assert!(matches!(&e, CoreError::BroadcastRejected(_)), "{e:?}");
+    assert!(matches!(&e, CoreError::BroadcastRejected { .. }), "{e:?}");
 
     fund_mine_feed(&dir, &addr, "5");
     let d2 = core

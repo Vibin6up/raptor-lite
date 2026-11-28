@@ -95,6 +95,8 @@ struct FakeSide {
     /// runtime out of the slot (`spv_out`). Lets a test wait for the checkout
     /// to actually be in effect before driving `spv_register_own`.
     pump_active: Arc<AtomicBool>,
+    /// P6-X83: the next `pump()` panics (once), with the runtime checked out.
+    panic_once: Arc<AtomicBool>,
 }
 
 impl FakeSide {
@@ -115,6 +117,7 @@ impl FakeSide {
             sml_calls: Arc::new(AtomicU32::new(0)),
             facts: Arc::new(Mutex::new((0, 0))),
             pump_active: Arc::new(AtomicBool::new(false)),
+            panic_once: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -277,6 +280,10 @@ impl SpvSide for FakeSide {
         // (spv_pump took it out before calling here) — expose that so a test
         // can wait for the checkout to be in effect before driving confirm.
         self.pump_active.store(true, Ordering::SeqCst);
+        if self.panic_once.swap(false, Ordering::SeqCst) {
+            self.pump_active.store(false, Ordering::SeqCst);
+            panic!("P6-X83: a pump round panics with the runtime checked out");
+        }
         self.hang_while();
         if self.pump_sleep > Duration::ZERO {
             std::thread::sleep(self.pump_sleep);
@@ -1935,7 +1942,7 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
 /// call (a rebroadcast, a retry) returns at once, `Ok` when `later_ok`. It
 /// records the txid of every call.
 ///
-/// P6-X53: a failure is `BroadcastRejected(reason)` when `reject` holds a
+/// P6-X53: a failure is `BroadcastRejected { reason, .. }` when `reject` holds a
 /// reason (two peers refused it), else `Other`; with `unconfirmed` set, a
 /// success first notes the txid Unconfirmed (what `broadcast_tx` does at its
 /// deadline), so the recorder raises the "waiting for the network" caveat.
@@ -1994,7 +2001,7 @@ impl Broadcaster for GatedBroadcaster {
                 }
                 Ok(id)
             } else if let Some(reason) = self.reject.lock().unwrap().clone() {
-                Err(CoreError::BroadcastRejected(reason))
+                Err(CoreError::BroadcastRejected { reason, fee: false })
             } else {
                 Err(CoreError::Other("no sender accepted the tx".into()))
             }
@@ -2571,7 +2578,7 @@ fn x53_a_retry_after_a_failed_undo_owns_the_undo_again() {
     //    attempt owns the undo, so the second refusal removes the row and
     //    says so (`BroadcastRejected` = undone, nothing recorded).
     match x26_send(&gated, &tx).join().expect("the retry joins") {
-        Err(CoreError::BroadcastRejected(r)) => assert_eq!(r, "tx: bad-txns"),
+        Err(CoreError::BroadcastRejected { reason: r, .. }) => assert_eq!(r, "tx: bad-txns"),
         other => panic!("the retry's refusal undoes the row: {other:?}"),
     }
     assert_eq!(gated.count(txid), 2, "the retry went out once");
@@ -2599,7 +2606,7 @@ fn x53_a_refused_send_that_was_undone_stays_broadcast_rejected() {
     let tx = own_tx(75);
     let txid = tx.txid();
     match x26_send(&gated, &tx).join().expect("the send joins") {
-        Err(CoreError::BroadcastRejected(r)) => assert_eq!(r, "tx: bad-txns"),
+        Err(CoreError::BroadcastRejected { reason: r, .. }) => assert_eq!(r, "tx: bad-txns"),
         other => panic!("an undone refusal stays BroadcastRejected: {other:?}"),
     }
     assert_eq!(x26_row(&path, txid), None, "the record is undone");
@@ -2719,7 +2726,7 @@ fn x56_the_production_stack_undoes_a_refusal_and_is_quiet_on_success() {
     let mut rx = guard.core().subscribe();
     let refused = x56_send(&tx);
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        matches!(refused, Err(CoreError::BroadcastRejected { .. })),
         "the refusal comes back as it is: {refused:?}"
     );
     assert_eq!(x26_row(&path, txid), None, "the record is undone");
@@ -2781,7 +2788,7 @@ fn x56_a_failed_balance_read_does_not_hide_an_undone_send() {
         .expect("the table is back");
     drop(other);
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        matches!(refused, Err(CoreError::BroadcastRejected { .. })),
         "the row is gone, so the refusal says so: {refused:?}"
     );
     assert_eq!(x26_row(&path, txid), None, "the record is undone");
@@ -2789,6 +2796,81 @@ fn x56_a_failed_balance_read_does_not_hide_an_undone_send() {
     side.release();
     pump.join().expect("the pump round joins");
     assert!(!rl_core::spv::spv_own_tracked(txid));
+    guard.stop();
+}
+
+/// P6-X83 (X56 review C1): the twin of the test above with the runtime in
+/// the slot, so the undo runs on the attached runtime (`SpvRuntime::undo_own`).
+/// Its balance read fails after the row and the registry entry are gone; the
+/// refusal still comes back as `BroadcastRejected` ("nothing was recorded")
+/// and nothing stays tracked. Red before: the read's error failed the undo,
+/// so the send came back as "may still go through" (`Other`) and the undo
+/// queued as unsettled.
+#[test]
+fn x83_a_failed_balance_read_on_the_attached_runtime_does_not_hide_an_undone_send() {
+    let gated = GatedBroadcaster::default();
+    *gated.reject.lock().unwrap() = Some("tx: bad-txns".into());
+    let (guard, _side, path) = x26_core("x83-balance-read", Arc::new(gated.clone()));
+    let tx = own_tx(86);
+    let txid = tx.txid();
+
+    // No pump round: the runtime stays in the slot for the record and the undo.
+    let send = x26_send(&gated, &tx);
+    x26_wait("the send's broadcast", || {
+        gated.entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "recorded on the runtime"
+    );
+
+    let other = rusqlite::Connection::open(&path).expect("a second connection");
+    other
+        .execute_batch("ALTER TABLE addresses RENAME TO addresses_x83")
+        .expect("the table the balance read needs is moved away");
+    gated.open.store(true, Ordering::SeqCst);
+    let refused = send.join().expect("the send joins");
+    other
+        .execute_batch("ALTER TABLE addresses_x83 RENAME TO addresses")
+        .expect("the table is back");
+    drop(other);
+    assert!(
+        matches!(refused, Err(CoreError::BroadcastRejected { .. })),
+        "the row is gone, so the refusal says so: {refused:?}"
+    );
+    assert_eq!(x26_row(&path, txid), None, "the record is undone");
+    assert!(
+        !rl_core::spv::spv_own_tracked(txid),
+        "the registry dropped it"
+    );
+    guard.stop();
+}
+
+/// P6-X83 (X56 review): a pump round that panics with the runtime checked
+/// out puts it back (`run_checked_out` in spv.rs). Before, the slot stayed
+/// empty with `spv_out` set: every later round failed "spv runtime missing"
+/// and an own send's record found no runtime to track it on.
+#[test]
+fn x83_a_panicking_pump_round_puts_the_runtime_back() {
+    let gated = GatedBroadcaster::default();
+    gated.open.store(true, Ordering::SeqCst);
+    gated.first_ok.store(true, Ordering::SeqCst);
+    let (guard, side, _path) = x26_core("x83-pump-panic", Arc::new(gated.clone()));
+
+    side.panic_once.store(true, Ordering::SeqCst);
+    let unwound = std::panic::catch_unwind(rl_core::spv::spv_pump);
+    assert!(unwound.is_err(), "the round panicked");
+
+    rl_core::spv::spv_pump().expect("the next round finds the runtime in the slot");
+    let tx = own_tx(87);
+    let txid = tx.txid();
+    let sent = x26_send(&gated, &tx).join().expect("the send joins");
+    assert_eq!(sent.expect("accepted"), txid);
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "the send is tracked on the put-back runtime"
+    );
     guard.stop();
 }
 

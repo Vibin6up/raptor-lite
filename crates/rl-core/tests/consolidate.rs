@@ -191,7 +191,10 @@ impl Broadcaster for RefuseNth {
             };
             if n == self.nth {
                 *self.refused.lock().unwrap() = Some(tx.clone());
-                return Err(CoreError::BroadcastRejected("bad-txns-test".into()));
+                return Err(CoreError::BroadcastRejected {
+                    reason: "bad-txns-test".into(),
+                    fee: false,
+                });
             }
             self.held.broadcast(tx).await
         })

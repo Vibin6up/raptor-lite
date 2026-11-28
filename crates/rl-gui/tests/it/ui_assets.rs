@@ -1795,9 +1795,10 @@ fn an_asset_send_that_lands_while_locked_keeps_the_lock_screen() {
 /// a2 GPT F2, the refusal half: a broadcast refusal that closes the sheet.
 #[test]
 fn an_asset_refusal_that_lands_while_locked_keeps_the_lock_screen() {
-    asset_confirm_lands_while_locked(Err(CoreError::BroadcastRejected(
-        "bad-txns-inputs-missingorspent".into(),
-    )));
+    asset_confirm_lands_while_locked(Err(CoreError::BroadcastRejected {
+        reason: "bad-txns-inputs-missingorspent".into(),
+        fee: false,
+    }));
 }
 
 /// One Slint platform per test thread, so one setup per test.
