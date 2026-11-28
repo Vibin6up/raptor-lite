@@ -1,0 +1,6 @@
+# P6-X72 (address book: "Addresses I send to" + "My addresses" groups, a Contact / Mine tag and its own copy on every row; my addresses never deletable)
+.cards/P6-X72.owns
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/ui/screens/address-book.slint
