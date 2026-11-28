@@ -30,6 +30,8 @@ mod lock_tests;
 // the one judge the Core enforces and the GUI checklist shows. Additive.
 pub mod password_rule;
 mod queries;
+// P6-X78: a retry of a send the network refused spends a coin of it.
+mod refused_sends;
 mod second_factor;
 mod send;
 pub mod spv;
