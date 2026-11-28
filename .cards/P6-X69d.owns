@@ -1,0 +1,4 @@
+# P6-X69d (rl-cli: regtest e2e proof of "one scan, then only new blocks", with measurement lines)
+.cards/P6-X69d.owns
+crates/rl-cli/tests/e2e_onescan.rs
+RETRY-NOTES-p6-x69d-e2eproof.md
