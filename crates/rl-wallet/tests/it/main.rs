@@ -27,6 +27,7 @@ mod coinselect_edges;
 mod coinselect_forced;
 mod coinselect_locked_props;
 mod consolidate;
+mod dust;
 mod fee_monotonic_props;
 mod future_build;
 mod future_spend;

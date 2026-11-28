@@ -7,7 +7,7 @@ error: Other("no spendable coins to send: sweep left one frozen coin in place on
 persisted: unchanged
 
 == the coin is smaller than the fee
-error: InsufficientFunds { required_sats: 192, available_sats: 100 }
+error: Other("no spendable coins to send: sweep left one frozen coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — unfreeze it to include it; sweep left one immature coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — it must mature before a sweep can take it; sweep left one frozen coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — unfreeze it to include it")
 persisted: unchanged
 
 == the fee leaves a sub-dust output

@@ -3,14 +3,17 @@
 //! used; nothing is signed or sent.
 
 use rl_wallet::coinselect::consolidate::{
-    CONSOLIDATE_MAX_ROUND1_TXS, ConsolidationCoin, EmptyReason, InputSource, plan_consolidation,
+    CONSOLIDATE_MAX_ROUND1_TXS, ConsolidationCoin, EmptyReason, InputSource,
+    plan_consolidation_including_dust,
 };
 use std::collections::HashSet;
 
 use rl_primitives::tx::OutPoint;
 use rl_wallet::coinselect::consolidate::is_economic;
-use rl_wallet::coinselect::{self, Coin, FeeRate};
-use rl_wallet::ledger::{Ledger, TxStatus};
+use rl_wallet::coinselect::{self, Coin, DUST_LIMIT_SATS, FeeRate};
+use rl_wallet::ledger::{
+    FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, Ledger, TxStatus,
+};
 
 use super::{RUNNING, n32, store_plan};
 use crate::Address;
@@ -37,6 +40,7 @@ pub(crate) fn plan(
     threshold_sats: u64,
     destination: Option<Address>,
     fee_rate_sats_per_vb: Option<u32>,
+    include_dust: bool,
 ) -> Result<ConsolidationPlan, CoreError> {
     if threshold_sats == 0 {
         return Err(CoreError::Other(ZERO_THRESHOLD.into()));
@@ -77,17 +81,23 @@ pub(crate) fn plan(
             coin,
         })
         .collect();
-
+    // P6-X81 (dust): no separate join needed. The selectable list keeps
+    // frozen rows (coin selection's `is_spendable` gate is what holds them
+    // back), so a joinable dust coin — frozen, dust-sized, Confirmed/Final,
+    // no asset/future/immature flag — is already among `coins`; the
+    // planner's dust option picks it out. A frozen *pending* coin the list
+    // leaves out is counted as uneconomic by `unlisted_pending` below.
     let dest = resolve_destination(rt, destination)?;
     let dest_text = dest.display(&rt.params);
     let dest_input_size = coinselect::input_size(!ctx.is_uncompressed(&dest_text));
-    let p = plan_consolidation(
+    let p = plan_consolidation_including_dust(
         &coins,
         threshold_sats,
         (),
         dest_input_size,
         rate,
         CONSOLIDATE_MAX_ROUND1_TXS,
+        include_dust,
     );
 
     let destination_label = rt
@@ -136,7 +146,14 @@ pub(crate) fn plan(
     // P6-X44: a run is one round. Round 1 is stored for the confirm; the
     // later rounds stay in `out.rounds` as information only.
     if let Some(round1) = p.rounds.into_iter().next() {
-        out.id = Some(store_plan(rt, &dest, dest_text, rate, round1.txs)?);
+        out.id = Some(store_plan(
+            rt,
+            &dest,
+            dest_text,
+            rate,
+            include_dust,
+            round1.txs,
+        )?);
     }
     Ok(out)
 }
@@ -149,8 +166,11 @@ pub(crate) fn plan(
 /// right after a run read "Nothing to consolidate" with no "not confirmed
 /// yet" note. Counted only: nothing here is offered to the planner. A coin
 /// a normal send could not spend once confirmed (immature, future-locked,
-/// an asset, frozen) is not counted, nor one already listed, held by a
-/// send being confirmed, or reserved by a consolidation.
+/// an asset) is not counted, nor one already listed, held by a send being
+/// confirmed, or reserved by a consolidation. P6-X81: a frozen *pending*
+/// coin is listed or not on its own rule — the dust-sized ones count as
+/// uneconomic (a normal send cannot move them at all while frozen), the
+/// rest stay out as before (they sit on the Dust list until unfrozen).
 ///
 /// P6-X61 C1: returns `(worth moving, too small to move)` at `rate` (the
 /// planner's [`is_economic`] at the coin's real input size): only the first
@@ -182,10 +202,17 @@ fn unlisted_pending(
                 txid: v.txid,
                 vout: v.vout,
             };
+            let coin = Coin::from(*v);
+            // P6-X81: a frozen dust-sized pending coin counts as uneconomic
+            // even though `is_spendable` excludes it (a frozen one is never
+            // spendable); a frozen coin above the dust limit stays uncounted.
+            let frozen_dust = coin.flags & FLAG_FROZEN != 0
+                && v.amount_sat <= DUST_LIMIT_SATS
+                && coin.flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) == 0;
             v.spent_by.is_none()
                 && v.status == TxStatus::Pending
                 && v.amount_sat < threshold_sats
-                && Coin::from(*v).is_spendable()
+                && (coin.is_spendable() || frozen_dust)
                 && !listed.contains(&op)
                 && !held.contains(&op)
                 && !reserved.contains(&op)

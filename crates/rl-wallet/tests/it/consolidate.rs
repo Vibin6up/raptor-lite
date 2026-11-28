@@ -27,7 +27,7 @@ use rl_wallet::coinselect::consolidate::{
     ConsolidationCoin, ConsolidationPlan, EmptyReason, InputSource, STANDARD_TX_SIZE_LIMIT,
     is_economic, plan_consolidation,
 };
-use rl_wallet::coinselect::{Coin, DUST_P2PKH, FeeRate, fee_for_size};
+use rl_wallet::coinselect::{Coin, DUST_LIMIT_SATS, DUST_P2PKH, FeeRate, fee_for_size};
 use rl_wallet::ledger::{
     FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus, UtxoView,
 };
@@ -624,6 +624,26 @@ proptest! {
             .collect();
         let uneconomic = plan.uneconomic - unconfirmed_dust.len();
         let uneconomic_sat = plan.uneconomic_sat - unconfirmed_dust.iter().sum::<u64>();
+        // P6-X81: a coin auto-frozen as incoming dust is not a candidate —
+        // the default plan counts it uneconomic (the spendable gate would
+        // otherwise drop it silently); subtract it like the unconfirmed dust.
+        let frozen_dust: Vec<u64> = coins.iter()
+            .filter(|c| {
+                c.coin.flags & FLAG_FROZEN != 0
+                    && c.coin.flags & (FLAG_IMMATURE | FLAG_FUTURE_LOCKED | FLAG_ASSET) == 0
+                    && c.coin.amount_sat <= DUST_LIMIT_SATS
+                    && matches!(
+                        c.coin.status,
+                        TxStatus::Pending
+                            | TxStatus::Instant
+                            | TxStatus::Confirmed
+                            | TxStatus::Final
+                    )
+            })
+            .map(|c| c.coin.amount_sat)
+            .collect();
+        let uneconomic = uneconomic - frozen_dust.len();
+        let uneconomic_sat = uneconomic_sat - frozen_dust.iter().sum::<u64>();
         // The lone coin of a OneCoin plan is the only candidate neither spent
         // nor counted uneconomic or for a next run.
         let (lone, lone_sat) = if plan.empty_reason == Some(EmptyReason::OneCoin) {

@@ -7,7 +7,7 @@ error: Other("no imported coins to sweep (no spendable imported utxo — sweep l
 persisted: unchanged
 
 == the coin is smaller than the fee
-error: InsufficientFunds { required_sats: 192, available_sats: 100 }
+error: Other("no imported coins to sweep (no spendable imported utxo — sweep left one frozen coin in place on ycEp3KVZaJxfmVRLb8rhhsRxmh3XyjiPiR — unfreeze it to include it; sweep left one asset coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — spend it with `asset send`; sweep left one frozen coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — unfreeze it to include it)")
 persisted: unchanged
 
 == the fee leaves a sub-dust output
@@ -25,6 +25,7 @@ change_index: -
 asset_change_index: -
 warning: sweep left one frozen coin in place on ycEp3KVZaJxfmVRLb8rhhsRxmh3XyjiPiR — unfreeze it to include it
 warning: sweep left one asset coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — spend it with `asset send`
-warning: 2 coins too small to move were left
+warning: sweep left one frozen coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — unfreeze it to include it
+warning: 1 coin too small to move was left
 warning: sweep: moving 1 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
 persisted: unchanged
