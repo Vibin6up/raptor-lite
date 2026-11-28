@@ -1,0 +1,13 @@
+# P6-X85 (regtest Electrum server in the harness: `regtest electrum` / `up --electrum`, restore --fast + import --fast live tests, ui-shots asset scenes on verified metadata)
+tools/regtest/rl_electrum.py
+tools/regtest/test_rl_electrum.py
+tools/regtest/rl_env.py
+tools/regtest/README.md
+xtask/src/regtest.rs
+xtask/src/dispatch.rs
+crates/rl-cli/tests/fast_regtest.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/asset_review_sheet.rs
+crates/rl-gui/src/shots/assets_long.rs
+.cards/P6-X85.*
+.cards/P6-X85.owns
