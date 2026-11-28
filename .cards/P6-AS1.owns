@@ -1,0 +1,7 @@
+# P6-AS1 (ASSET-CREATE-SPEC card A1): NewAssetTx + MintAssetTx payloads, mint sign string, root name rule; regtest golden vectors.
+.cards/P6-AS1.owns
+crates/rl-primitives/src/asset_tx.rs
+crates/rl-primitives/src/lib.rs
+crates/rl-primitives/tests/asset_tx_vectors.rs
+crates/rl-primitives/tests/vectors/asset_create_regtest.json
+crates/rl-primitives/tests/vectors/asset_mint_regtest.json

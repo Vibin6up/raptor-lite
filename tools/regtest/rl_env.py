@@ -11,10 +11,18 @@ Stands up a deterministic regtest network for every later E2E suite:
     stays running until `down` kills it.
 
 Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
-  up                  start env; block until CL block + IS-locked tx (watchdog
-                      READY_TIMEOUT_S); the runner then stays detached
-  down                stop runner + all raptoreumd nodes; remove env json
-  status              liveness + tip chainlock + quorums + sporks (exit 3 if down)
+  up [--electrum]     start env; block until CL block + IS-locked tx (watchdog
+                      READY_TIMEOUT_S); the runner then stays detached.
+                      --electrum also starts the regtest Electrum server (below)
+  electrum            P6-X85: start (or reuse) the regtest Electrum server
+                      (tools/regtest/rl_electrum.py, stdlib only) on two plain-TCP
+                      127.0.0.1 ports backed by node0; prints
+                      ELECTRUM_ENDPOINTS=127.0.0.1:A,127.0.0.1:B and
+                      ELECTRUM_LOG=<request log>
+  down                stop the Electrum server, runner + all raptoreumd nodes;
+                      remove env json
+  status              liveness + tip chainlock + quorums + sporks + electrum
+                      (exit 3 if down)
   mine N              mine N blocks on the faucet
   mine-tx TXID [...]  wait for node0's active IS lock on each tx (up to 20 s,
                       advancing the mocked clock each poll), mine 1 block and
@@ -89,6 +97,14 @@ ENV_JSON = os.environ.get("RAPTOR_LITE_ENV_JSON") or os.path.join(
 # shared root made one tree's `regtest up` tear down another tree's nodes.
 RUN_ROOT = os.path.join(CACHE_DIR, "regtest-run", os.path.basename(REPO_ROOT))
 LOG_FILE = os.path.join(RUN_ROOT, "rl_env.log")
+# P6-X85: the regtest Electrum server's files live in RUN_ROOT, never in the
+# tree (the gate's owned-files check counts new ignored files too).
+ELECTRUM_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rl_electrum.py")
+ELECTRUM_STATE = os.path.join(RUN_ROOT, "electrum.json")
+ELECTRUM_LOG = os.path.join(RUN_ROOT, "electrum.log")
+ELECTRUM_LOCK = os.path.join(RUN_ROOT, "electrum.lock")
+ELECTRUM_SERVERS = 2           # two ports, one index: the product's cross-check has a second server
+ELECTRUM_READY_TIMEOUT_S = 180  # first index of the ~830-block asset chain
 
 NUM_NODES = 5   # 1 controller + 4 smartnodes
 MN_COUNT = 4
@@ -723,7 +739,108 @@ def cmd_serve():
 
 # ------------------------------------------------------------------ up / down
 
+def electrum_pids():
+    """pids of rl_electrum.py servers started for this RUN_ROOT (by cmdline)."""
+    pids = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % entry, "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "rl_electrum.py" in cmd and ELECTRUM_STATE in cmd:
+            pids.append(int(entry))
+    return pids
+
+
+def load_electrum_state():
+    try:
+        with open(ELECTRUM_STATE) as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def stop_electrum():
+    """Stop this RUN_ROOT's Electrum server(s); returns how many were running."""
+    pids = electrum_pids()
+    for pid in pids:
+        kill_pid_tree(pid, signal.SIGTERM, timeout=10)
+    for p in (ELECTRUM_STATE, ELECTRUM_STATE + ".tmp"):
+        if os.path.isfile(p):
+            os.remove(p)
+    return len(pids)
+
+
+def electrum_live(envj):
+    """The running server's state when it serves THIS harness and answers on
+    every port; None otherwise."""
+    st = load_electrum_state()
+    if not st or not st.get("ready"):
+        return None
+    pid = st.get("pid") or 0
+    if not pid_alive(pid) or pid not in electrum_pids():
+        return None
+    if st.get("runner_pid") != envj.get("runner_pid"):
+        return None
+    for port in st.get("ports") or []:
+        try:
+            socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+        except OSError:
+            return None
+    return st
+
+
+def cmd_electrum(args):
+    """P6-X85: start (or reuse) the regtest Electrum server for this harness."""
+    if args:
+        die("usage: electrum")
+    envj = require_env_json()
+    os.makedirs(RUN_ROOT, exist_ok=True)
+    import fcntl
+    with open(ELECTRUM_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # two callers never start two servers
+        st = electrum_live(envj)
+        if st is not None:
+            log("electrum server already running (pid %d)" % st["pid"])
+        else:
+            stop_electrum()
+            with open(ELECTRUM_LOG, "ab") as logf:
+                child = subprocess.Popen(
+                    [sys.executable, "-B", ELECTRUM_SCRIPT, "--env", ENV_JSON,
+                     "--state", ELECTRUM_STATE, "--servers", str(ELECTRUM_SERVERS)],
+                    stdout=logf,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                )
+            deadline = time.monotonic() + ELECTRUM_READY_TIMEOUT_S
+            while True:
+                st = load_electrum_state()
+                if st and st.get("ready") and st.get("pid") == child.pid:
+                    break
+                if child.poll() is not None:
+                    die("electrum server exited early (code %s) — log tail:\n%s"
+                        % (child.returncode, tail_text(ELECTRUM_LOG)))
+                if time.monotonic() > deadline:
+                    kill_pid_tree(child.pid, signal.SIGKILL, timeout=5)
+                    die("electrum server not ready after %ds — log tail:\n%s"
+                        % (ELECTRUM_READY_TIMEOUT_S, tail_text(ELECTRUM_LOG)))
+                time.sleep(0.5)
+            log("electrum server started (pid %d) on %s" % (child.pid, ", ".join(st["endpoints"])))
+    print("ELECTRUM_ENDPOINTS=%s" % ",".join(st["endpoints"]), flush=True)
+    print("ELECTRUM_LOG=%s" % ELECTRUM_LOG, flush=True)
+    return 0
+
+
 def cmd_down(verbose=True):
+    stopped = stop_electrum()
+    if stopped and verbose:
+        log("stopped %d electrum server(s)" % stopped)
     envj = load_env_json()
     if envj is None:
         killed = kill_stray_nodes()
@@ -755,7 +872,13 @@ def cmd_down(verbose=True):
     return 0
 
 
-def cmd_up():
+def cmd_up(args=()):
+    with_electrum = False
+    for a in args:
+        if a == "--electrum":
+            with_electrum = True
+        else:
+            die("usage: up [--electrum]")
     t0 = time.monotonic()
     if load_env_json() is not None or kill_stray_nodes_probe():
         log("existing env found — tearing down before a fresh start")
@@ -805,7 +928,7 @@ def cmd_up():
                 % (duration, cl.get("block_hash"), cl.get("height"), isl.get("txid")),
                 flush=True,
             )
-            return 0
+            return cmd_electrum([]) if with_electrum else 0
         if child.poll() is not None:
             log("runner exited early (code %s) — log tail:\n%s" % (child.returncode, tail_text(LOG_FILE)))
             return 1
@@ -875,6 +998,9 @@ def cmd_status():
         except Exception as e:  # node answering slowly / RPC hiccup
             info["error"] = str(e)
             up = False
+    # P6-X85: the Electrum server is optional; report it either way.
+    est = electrum_live(envj) if up else None
+    info["electrum"] = est["endpoints"] if est else None
     print(json.dumps(info, indent=2))
     return 0 if up else 3
 
@@ -1622,7 +1748,8 @@ def main():
         return 0
 
     table = {
-        "up": lambda rest: cmd_up(),
+        "up": cmd_up,
+        "electrum": cmd_electrum,
         "down": lambda rest: cmd_down(),
         "status": lambda rest: cmd_status(),
         "mine": cmd_mine,
@@ -1643,7 +1770,7 @@ def main():
     fn = table.get(verb)
     if fn is None:
         die(
-            "unknown verb %r (up|down|status|mine|mine-tx|settle|fund|mocktime|spork|mode|invalidate|"
+            "unknown verb %r (up|electrum|down|status|mine|mine-tx|settle|fund|mocktime|spork|mode|invalidate|"
             "reconsider|rpc|create-asset|mint-asset|send-asset|e2e)" % verb
         )
     return fn(rest)

@@ -1,0 +1,4 @@
+# P6-AS3 (ASSET-CREATE-SPEC card A3): asset create (type 8) and mint (type 10) builders + pre-broadcast self-checks verify_new_asset / verify_mint.
+.cards/P6-AS3.owns
+crates/rl-wallet/src/builder/asset_issue.rs
+crates/rl-wallet/src/builder/mod.rs

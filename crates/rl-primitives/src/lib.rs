@@ -30,6 +30,7 @@
 
 pub mod address;
 pub mod amount;
+pub mod asset_tx;
 pub mod block;
 pub mod ecdsa;
 pub mod encoding;
