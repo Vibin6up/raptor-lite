@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use rl_core::Txid;
 use rl_core::api::{
-    Balances, FiatPrice, FutureLock, PeerSummary, SyncPhase, SyncProgress, TxSummary,
+    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
 };
 
 use crate::events::UiFlush;
@@ -82,6 +82,10 @@ pub enum FiatLine {
     Price(FiatPrice),
 }
 
+/// P6-X80: the toast when Core refused the answer to the old-backup
+/// question (the card stays, so the user can answer again).
+pub const HELD_SENDS_NOT_SAVED: &str = "Your answer was not saved. Try again.";
+
 /// The home view model: the latest balances + sync progress, the fiat line
 /// and the recent rows (upserted per `TxChanged`, sorted
 /// (timestamp desc, txid), capped at [`RECENT_LIMIT`] — decision 3).
@@ -129,6 +133,13 @@ pub struct HomeVm {
     /// `show_peers_on_home`, default on since P6-W27) — the pill exists only
     /// while on.
     show_peers: bool,
+    /// P6-X80: the question about an OLD backup's unconfirmed sends
+    /// (`Core::held_sends`, read on Home entry); `None` when nothing is
+    /// asked.
+    held_sends: Option<HeldSends>,
+    /// P6-X80: the answer that is out ("Send again" = `true`); its buttons
+    /// wait until it lands.
+    held_answer: Option<bool>,
 }
 
 impl Default for HomeVm {
@@ -166,6 +177,8 @@ impl HomeVm {
             steady_seen: Cell::new(false),
             peers: None,
             show_peers: true,
+            held_sends: None,
+            held_answer: None,
         }
     }
 
@@ -314,6 +327,31 @@ impl HomeVm {
     /// it together).
     pub fn set_paused_scan(&mut self, paused: bool) {
         self.paused_scan = paused;
+    }
+
+    /// P6-X80: the old-backup question Home shows (`None`: no card).
+    #[must_use]
+    pub const fn held_sends(&self) -> Option<HeldSends> {
+        self.held_sends
+    }
+
+    /// P6-X80: a `Core::held_sends` read landed, or an answer was taken
+    /// (`None`).
+    pub fn set_held_sends(&mut self, held: Option<HeldSends>) {
+        self.held_sends = held;
+    }
+
+    /// P6-X80: the answer that is out, if any ("Send again" = `true`; the
+    /// card's buttons are disabled meanwhile).
+    #[must_use]
+    pub const fn held_answer(&self) -> Option<bool> {
+        self.held_answer
+    }
+
+    /// P6-X80: an answer went out (`Some`), or a refused one landed
+    /// (`None`: the card stays and its buttons work again).
+    pub fn set_held_answer(&mut self, answer: Option<bool>) {
+        self.held_answer = answer;
     }
 
     /// The sync pill's `(text, syncing, detail)` for the latest progress and
@@ -483,6 +521,23 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_syncing(syncing);
     // P5-FX-004b (Michael D5): the paused-scan banner.
     g.set_scan_paused(vm.paused_scan());
+    // P6-X80: the old-backup question (its date in the user's zone).
+    match vm.held_sends() {
+        Some(h) => {
+            g.set_held_sends_text(SharedString::from(format::held_sends_question(
+                h.count,
+                h.since,
+                now,
+                &format::display_zone(),
+            )));
+            g.set_held_sends_shown(true);
+        }
+        None => {
+            g.set_held_sends_text(SharedString::new());
+            g.set_held_sends_shown(false);
+        }
+    }
+    g.set_held_sends_busy(vm.held_answer().is_some());
     // P6-V15 (finding 024): the optional peers pill under the sync pill.
     g.set_peers_visible(vm.show_peers());
     let (text, tone, label) = format::peers_pill(vm.peers());

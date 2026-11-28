@@ -352,7 +352,9 @@ fn legal_to(from: TxStatus) -> &'static [TxStatus] {
         ],
         TxStatus::Confirmed => &[TxStatus::Confirmed, TxStatus::Final, TxStatus::Pending],
         TxStatus::Final => &[TxStatus::Final, TxStatus::Pending],
-        TxStatus::Conflicted => &[TxStatus::Conflicted],
+        // P6-X79 review C1: a Conflicted tx that a block then holds (a reorg
+        // mined it after all) is Confirmed — the chain is the proof.
+        TxStatus::Conflicted => &[TxStatus::Conflicted, TxStatus::Confirmed],
         TxStatus::Dropped => &[TxStatus::Dropped],
     }
 }

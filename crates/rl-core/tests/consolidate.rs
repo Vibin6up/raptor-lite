@@ -911,6 +911,32 @@ async fn uneconomic_coins_are_counted() {
     assert_eq!(plan.skipped_uneconomic, 3);
 }
 
+/// P6-X61 C1: an unconfirmed coin too small to move counts as uneconomic,
+/// not as "not confirmed yet" (what the run-again warning counts) — the
+/// planner's own (an `Instant` coin) and an unlisted `Pending` one alike.
+/// The coin worth moving still counts, and with this run's output under
+/// the threshold it makes two inputs for a next run: the warning applies.
+/// Red before the fix: 3 not confirmed yet, 0 uneconomic.
+#[tokio::test]
+async fn unconfirmed_dust_counts_as_uneconomic_not_unconfirmed() {
+    let mut fx = Fx::hd("unconfirmed-dust").await;
+    let a = fx.addr().await;
+    fx.fund(&a, &[RTM, RTM]);
+    // 148 bytes at 1 sat/vB: 148 sat or less costs its own value.
+    fx.fund_pending(&a, 100);
+    fx.fund_instant(&a, 120);
+    fx.fund_pending(&a, 2 * RTM);
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!(plan.coins, 2);
+    assert_eq!(plan.skipped_unconfirmed, 1, "the coin worth moving only");
+    assert_eq!(plan.skipped_uneconomic, 2, "the two unconfirmed dust coins");
+    assert_eq!((plan.rounds.len(), plan.remaining_under_threshold), (1, 1));
+    assert!(
+        plan.run_again_after(),
+        "the pending coin and this run's output make two inputs"
+    );
+}
+
 /// 0 or 1 coin ⇒ `id: None` + the reason; nothing is stored.
 #[tokio::test]
 async fn zero_or_one_coin_plans_nothing() {

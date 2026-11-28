@@ -34,9 +34,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::core_guard::StopOnDrop;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::{CoreConfig, RestoreSource};
+use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
+use rl_gui::events::UiFlush;
 use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
@@ -407,12 +408,96 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
             Step::Importing,
             "the importing step shows the progress line"
         );
-        assert_eq!(
-            v.onboarding_import().progress(),
-            "Importing… starting",
+        assert!(
+            !v.onboarding_import().progress().is_empty(),
             "the progress placeholder before the first Sync lands"
         );
+        assert_eq!(
+            gi().get_progress().as_str(),
+            v.onboarding_import().progress(),
+            "the import result wrote the screen"
+        );
     }
+    // P6-X60: the stuck screen ("Importing… starting" for the whole
+    // import). Core's `Sync` lines reach the VM through the pump's flush,
+    // and the shown screen must follow them: before, `handle_flush`
+    // updated the VM but nothing wrote the screen's global between two
+    // results, so the first scan never showed a number.
+    let feed = |sync: SyncProgress| {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            sync: Some(sync),
+            ..Default::default()
+        });
+        flush();
+    };
+    let quiet = SyncProgress {
+        phase: SyncPhase::Headers,
+        height: 0,
+        target_height: 0,
+        peers: 2,
+        eta_secs: None,
+        last_error: None,
+        next_retry_secs: None,
+        uncovered_below: None,
+    };
+    feed(quiet.clone());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            gi().get_progress().as_str(),
+            v.onboarding_import().progress(),
+            "the screen follows the headers line"
+        );
+    }
+    let shown = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+            .accessible_value()
+            .map(|s| s.to_string())
+    };
+    assert_eq!(
+        shown("Import progress").as_deref(),
+        Some("Downloading headers")
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
+            .next()
+            .is_none(),
+        "no bar while the target is unknown"
+    );
+    feed(SyncProgress {
+        phase: SyncPhase::Scanning,
+        height: 1_000,
+        target_height: 120_000,
+        peers: 3,
+        eta_secs: Some(3_000),
+        ..quiet
+    });
+    assert_eq!(shown("Import progress").as_deref(), Some("Scanning blocks"));
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
+            .next()
+            .is_some(),
+        "the bar shows once the target is known"
+    );
+    assert_eq!(
+        shown("Blocks line").as_deref(),
+        Some("Block 1,000 of 120,000")
+    );
+    assert_eq!(shown("ETA line").as_deref(), Some("in 50 min"));
+    assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
+    assert_eq!(
+        shown("Close window note").as_deref(),
+        Some(
+            "You can close the window. The import picks up where it left off when you open the wallet again."
+        )
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "mid-scan: the screen stays up"
+    );
     assert!(
         dir.join("regtest")
             .join("wallets")

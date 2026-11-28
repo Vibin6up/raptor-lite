@@ -805,16 +805,23 @@ impl SpvSide for LiveSide {
         // skips it when it reuses the startup's settle over an unchanged watch
         // (the plan above decided that); every other round runs it as before.
         let mut tail = Vec::new();
+        // P6-X80: a failed step is no mempool look (a round that reuses the
+        // startup's settle over the same watch had its look there).
+        let mut mempool_skipped = false;
         if plan.mempool_step {
             match self.mempool() {
                 Ok(mp) => tail = mp.events,
-                Err(e) => eprintln!("live pump: mempool step failed: {e}"),
+                Err(e) => {
+                    mempool_skipped = true;
+                    eprintln!("live pump: mempool step failed: {e}");
+                }
             }
         }
         PumpRound {
             head: events,
             scan,
             tail,
+            mempool_skipped,
         }
     }
 
@@ -868,6 +875,10 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     // P6-G10: the peer facts' /16 count comes from the handshaken peers
     // (`LiveNet::last_handshaken`), not this dial list.
     crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
+    // P6-X60: a header extension moves no sync numbers for minutes; each
+    // step of it re-sends the cached progress so the screens read
+    // `spv_header_extension` again.
+    rl_spv::live::set_extension_observer(Some(Arc::new(crate::spv::nudge_sync_progress)));
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())

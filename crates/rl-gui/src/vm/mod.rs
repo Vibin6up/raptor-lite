@@ -27,6 +27,7 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod collateral; // P6-X88: Tools → Smartnode collateral (the lock list)
 pub mod date_pick; // P6-V45: the kit date picker's date math
 pub mod export; // P6-V46: Tools → Export transactions (CSV)
 pub mod file_dialog;
@@ -288,10 +289,25 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// through …" and "Sent to one peer only …". The user must not miss them
 /// (a re-send could pay twice), so their toast stays until dismissed, like
 /// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
-/// after 4 s. The texts stay Core's.
+/// after 4 s. The texts stay Core's. P6-X61 (X53-d1 N2): the caution
+/// sentence must END the message, in Core's two forms — the refusal that
+/// kept its record ("… {MAY_STILL_GO_THROUGH}.") and the Unconfirmed
+/// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
+/// only quotes it (a peer's reason, say) is not one. P6-X79: a peer's
+/// double-spend report ("Another transaction is spending the same coins …")
+/// is one too, in Core's words.
 fn is_send_caveat(message: &str) -> bool {
-    message == rl_core::broadcast::ONE_PEER_WARNING
-        || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
+    use rl_core::broadcast::{
+        COINS_RESERVED, CONFLICT_WARNING, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING,
+    };
+    let caution_ends = |m: &str| m.ends_with(MAY_STILL_GO_THROUGH);
+    message == ONE_PEER_WARNING
+        || message == CONFLICT_WARNING
+        || message.strip_suffix('.').is_some_and(caution_ends)
+        || message
+            .strip_suffix(COINS_RESERVED)
+            .and_then(|m| m.strip_suffix(". "))
+            .is_some_and(caution_ends)
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -474,6 +490,20 @@ pub enum VmResult {
     /// A book `Core::set_label` write finished (P5-B2-2): the pending
     /// write's outcome (`Err` keeps everything — one toast).
     BookWrite(Result<(), CoreError>),
+    /// P6-X72: a "My addresses" page landed (`Core::receive_addresses`, the
+    /// call Receive's list uses): `append` = a "Show more" page, else a
+    /// reload from the top (`limit` rows asked).
+    BookOwnList {
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    },
+    /// P6-X72: a book copy finished — `mine` = my address ("My address
+    /// copied"), else a contact's ("Contact address copied").
+    BookCopy {
+        mine: bool,
+        result: Result<(), ClipboardError>,
+    },
     /// A `Core::set_label` result for the tx detail's label edit (P5-B2-2
     /// decision 1, reworked by P5-FX-018): the write's outcome — on success
     /// the detail and the loaded history rows are RE-READ from Core (a
@@ -576,6 +606,12 @@ pub enum VmResult {
     /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
     /// `TxChanged` flushes keep upserting from then on.
     HomeHistory(Vec<TxSummary>),
+    /// P6-X80: `Core::held_sends` landed (read on Home entry): the
+    /// question about an OLD backup's unconfirmed sends, or `None` (a failed
+    /// read shows no card; the next Home entry reads again).
+    HeldSends(Option<rl_core::api::HeldSends>),
+    /// P6-X80: `Core::answer_held_sends` landed.
+    HeldSendsAnswered(Result<(), CoreError>),
     /// A price lookup landed (P5-FX-012 item 2; P6-X39): lookups off hide
     /// the fiat lines (PLAN §6.10); on without a price, Home shows `≈ —`;
     /// a price feeds the Home line and the Send form's fiat line alike.
@@ -597,6 +633,8 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
+    /// The Tools "Smartnode collateral" list (P6-X88).
+    Collateral(collateral::CollateralResult),
     /// A Next draft failed (`send::post_draft_failure`): its message, and
     /// for a send refused as too large (P6-V26, finding 026 part b) the
     /// form's "Open Input Consolidation" offer. `epoch` is the send count
@@ -705,6 +743,13 @@ impl fmt::Debug for VmResult {
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
+            Self::BookOwnList {
+                page: Ok(rows),
+                append,
+                ..
+            } => write!(f, "BookOwnList(Ok({} rows), append={append})", rows.len()),
+            Self::BookOwnList { page: Err(e), .. } => write!(f, "BookOwnList(Err({e:?}))"),
+            Self::BookCopy { mine, result } => write!(f, "BookCopy(mine={mine}, {result:?})"),
             Self::TxLabel { result } => write!(f, "TxLabel {{ result: {result:?} }}"),
             Self::Assets { balances, sources } => write!(
                 f,
@@ -741,6 +786,8 @@ impl fmt::Debug for VmResult {
                 write!(f, "ConfirmLanded {{ refusal: {refusal:?} }}")
             }
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
+            Self::HeldSends(held) => write!(f, "HeldSends({held:?})"),
+            Self::HeldSendsAnswered(res) => write!(f, "HeldSendsAnswered({res:?})"),
             Self::FiatPrice { epoch, reply } => {
                 // The price value is fine to show (not a secret).
                 write!(f, "FiatPrice {{ epoch: {epoch}, reply: {reply:?} }}")
@@ -749,6 +796,7 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
+            Self::Collateral(r) => write!(f, "Collateral({r:?})"),
             Self::SendDraftFailed {
                 epoch,
                 message,
@@ -1004,6 +1052,8 @@ pub struct AppVm {
     backup: backup::BackupVm,
     /// The welcome screen's "Restore from a backup file" form (P6-V26b).
     restore_backup: backup::RestoreBackupVm,
+    /// The Tools page's "Smartnode collateral" list (P6-X88).
+    collateral: collateral::CollateralVm,
     /// The system's Save/Open dialogs (P6-V48): [`file_dialog::NoDialog`]
     /// until `bootstrap` installs [`file_dialog::RfdDialog`]; the tests
     /// install a [`file_dialog::ScriptedDialog`] ([`AppVm::set_file_dialog`]).
@@ -1229,6 +1279,8 @@ impl AppVm {
         let tools_door = handle
             .clone()
             .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
+        // P6-X88: the collateral list's door over the same handle.
+        let collateral_vm = collateral::CollateralVm::new(handle.clone());
         Self {
             app,
             router: router::RouterVm::start(initial),
@@ -1307,6 +1359,7 @@ impl AppVm {
             second_factor: second_factor::SecondFactorVm::default(),
             backup: backup::BackupVm::default(),
             restore_backup: backup::RestoreBackupVm::default(),
+            collateral: collateral_vm,
             file_dialog: Box::new(file_dialog::NoDialog),
             export: export::ExportVm::default(),
             export_source: Box::new(export::CoreSource),
@@ -1344,6 +1397,46 @@ impl AppVm {
         self.issue_price();
         // P6-V21: the nudge card or line may need Core's two-step state.
         self.two_step_on_home();
+        // P6-X80: the old-backup question (a restore lands on the lock
+        // screen; its unlock enters Home).
+        self.issue_held_sends();
+    }
+
+    /// P6-X80: read the question about a restored OLD backup's unconfirmed
+    /// sends (`Core::held_sends`); it lands as [`VmResult::HeldSends`].
+    /// No-op without a handle (node-less UI tests).
+    pub(crate) fn issue_held_sends(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.held_sends()),
+            move |res| {
+                let _ = tx.send(VmResult::HeldSends(flatten_result(res).ok().flatten()));
+            },
+        );
+    }
+
+    /// P6-X80: the card's answer — `true` for "Send again", `false` for
+    /// "Don't send" (`Core::answer_held_sends`; it lands as
+    /// [`VmResult::HeldSendsAnswered`]). One answer at a time; the buttons
+    /// wait while it is out.
+    pub fn answer_held_sends(&mut self, send_again: bool) {
+        self.note_activity();
+        if self.home.held_answer().is_some() || self.home.held_sends().is_none() {
+            return;
+        }
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        self.home.set_held_answer(Some(send_again));
+        h.call(
+            move |core, rt| rt.block_on(core.answer_held_sends(send_again)),
+            move |res| {
+                let _ = tx.send(VmResult::HeldSendsAnswered(flatten_result(res)));
+            },
+        );
+        self.sync_home();
     }
 
     /// Fire the Home seed `Core::history` call (P5-FX-012 item 1): the five
@@ -1589,6 +1682,8 @@ impl AppVm {
             // P6-V26b: the backup section suggests a file and reads whether
             // two-step unlock is on (its code box).
             self.enter_backup();
+            // P6-X88: the smartnode collateral list is read again.
+            self.enter_collateral();
         }
         if s == Screen::SecondFactorSetup {
             // P6-V21: the setup page asks Core for a fresh setup.
@@ -1744,8 +1839,8 @@ impl AppVm {
         }
         // The restore screen's progress line (PLAN §7.2 decision 2): a
         // `Sync` event drives "Restoring… <line>" from the real numbers
-        // (P5-FX-020c) while a restore runs. The import screen rides the
-        // same line ("Importing…"); each VM ignores the sync outside its
+        // (P5-FX-020c) while a restore runs. The import screen shows the
+        // same line-set (P6-X60); each VM ignores the sync outside its
         // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
         // created wallet settles, its screen routes on (restore → services,
         // import → services); the Home paused-scan banner clears when the
@@ -1767,6 +1862,18 @@ impl AppVm {
             }
             if self.onboarding_import.sync_progress(sync) {
                 self.finish_import();
+            }
+            // P6-X60: the shown screen's lines are written here. The tick
+            // runs `sync_all` only when a Core result lands, and none does
+            // during a first scan — so the line stayed at "Importing…
+            // starting" while the scan ran. A hidden screen stays marked
+            // (P6-V41b) and a settle that routed on is written by the
+            // pass that shows the next screen.
+            if self.sections.onboarding_restore.dirty && self.route() == Screen::OnboardingRestore {
+                self.sync_onboarding_restore();
+            }
+            if self.sections.onboarding_import.dirty && self.route() == Screen::OnboardingImport {
+                self.sync_onboarding_import();
             }
             if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
                 self.home.set_paused_scan(false);
@@ -3255,6 +3362,15 @@ impl AppVm {
                     self.sections.address_book.dirty = true;
                     self.apply_book_write(res);
                 }
+                VmResult::BookOwnList {
+                    page,
+                    limit,
+                    append,
+                } => {
+                    self.sections.address_book.dirty = true;
+                    self.apply_book_own_list(page, limit, append);
+                }
+                VmResult::BookCopy { mine, result } => self.apply_book_copy(mine, result),
                 VmResult::TxLabel { result } => {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_label(result);
@@ -3405,6 +3521,7 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
+                VmResult::Collateral(r) => self.apply_collateral_result(r),
                 VmResult::SendDraftFailed {
                     epoch,
                     message,
@@ -3433,6 +3550,23 @@ impl AppVm {
                                 .set_too_many_coins();
                             self.sync_send_form();
                         }
+                    }
+                }
+                VmResult::HeldSends(held) => {
+                    self.sections.home.dirty = true;
+                    self.home.set_held_sends(held);
+                }
+                VmResult::HeldSendsAnswered(res) => {
+                    self.sections.home.dirty = true;
+                    self.home.set_held_answer(None);
+                    match res {
+                        Ok(()) => self.home.set_held_sends(None),
+                        // The card stays: the user can answer again.
+                        Err(_) => self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: home::HELD_SENDS_NOT_SAVED.to_owned(),
+                            sticky: false,
+                        }),
                     }
                 }
                 VmResult::HomeHistory(rows) => {
@@ -5890,7 +6024,124 @@ impl AppVm {
     /// label edit from the detail screen).
     pub fn enter_address_book(&mut self) {
         self.issue_address_book();
+        // P6-X72: "My addresses" reloads from the top too (keeping the
+        // user's paging) — a label may have changed on Receive.
+        let limit = self.address_book.own_reload_limit();
+        self.issue_book_own_list(0, limit, false);
         self.sync_address_book();
+    }
+
+    /// P6-X72: "Show more" under my addresses — the next page.
+    pub fn on_book_own_more(&mut self) {
+        self.note_activity();
+        let (offset, limit) = self.address_book.own_next_page();
+        self.issue_book_own_list(offset, limit, true);
+    }
+
+    /// P6-X72: issue a `Core::receive_addresses` page for "My addresses"
+    /// on the command thread (a wallet-file read — never network); the
+    /// result lands through [`VmResult::BookOwnList`]. Node-less tests issue
+    /// nothing (they seed through [`Self::apply_book_own_list`]).
+    fn issue_book_own_list(&mut self, offset: u32, limit: u32, append: bool) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.receive_addresses(offset, limit)),
+            move |res| {
+                let _ = tx.send(VmResult::BookOwnList {
+                    page: flatten_result(res),
+                    limit,
+                    append,
+                });
+            },
+        );
+    }
+
+    /// P6-X72: one "My addresses" page landed (`VmResult::BookOwnList`;
+    /// node-less UI tests call this directly as their seed). A failure keeps
+    /// the rows and toasts with Receive's words (a changed wallet file says
+    /// so, P6-X17).
+    pub fn apply_book_own_list(
+        &mut self,
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    ) {
+        match page {
+            Ok(rows) => self.address_book.apply_own(rows, limit, append),
+            Err(e) => {
+                tracing::error!("receive_addresses (address book) failed: {e}");
+                self.push_toast(if matches!(e, CoreError::WalletFileChanged) {
+                    wallet_file_changed_toast()
+                } else {
+                    Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to load your addresses".into(),
+                        sticky: false,
+                    }
+                });
+            }
+        }
+        self.sync_address_book();
+    }
+
+    /// P6-X72: my row's label edit — the form opens with Receive's "Label"
+    /// field (the address fixed). A negative index maps past the end and is
+    /// a no-op (P5-B2-F1 F5).
+    pub fn on_book_own_edit(&mut self, i: i32) {
+        self.note_activity();
+        self.address_book
+            .begin_own_edit(usize::try_from(i).unwrap_or(usize::MAX));
+        self.sync_address_book();
+    }
+
+    /// P6-X72: my row's copy icon — my full address to the clipboard
+    /// ("My address copied" / "Copy failed").
+    pub fn copy_book_own(&mut self, i: i32) {
+        self.note_activity();
+        let text = self
+            .address_book
+            .own_address(usize::try_from(i).unwrap_or(usize::MAX));
+        self.write_clipboard(text, |result| VmResult::BookCopy { mine: true, result });
+    }
+
+    /// P6-X72: a contact row's copy icon — the contact's full address to the
+    /// clipboard ("Contact address copied" / "Copy failed").
+    pub fn copy_book_contact(&mut self, i: i32) {
+        self.note_activity();
+        let text = self
+            .address_book
+            .contact_address(usize::try_from(i).unwrap_or(usize::MAX));
+        self.write_clipboard(text, |result| VmResult::BookCopy {
+            mine: false,
+            result,
+        });
+    }
+
+    /// P6-X72: a book copy landed — the toast says whose address was copied.
+    fn apply_book_copy(&mut self, mine: bool, result: Result<(), ClipboardError>) {
+        match result {
+            Ok(()) => self.push_toast(Toast {
+                kind: ToastKind::Success,
+                message: if mine {
+                    "My address copied"
+                } else {
+                    "Contact address copied"
+                }
+                .into(),
+                sticky: false,
+            }),
+            Err(e) => {
+                tracing::error!("address book copy failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Copy failed".into(),
+                    sticky: false,
+                });
+            }
+        }
     }
 
     /// The "Add" button: open the add form (empty fields, errors clear).
@@ -6763,6 +7014,95 @@ impl AppVm {
         assets::sync_to_global(&self.app, &mut self.assets);
     }
 
+    /// Write the `OnboardingRestore` global (P5-A2-2; split out of
+    /// `sync_all` by P6-X60 so `handle_flush` can write the shown
+    /// screen's lines when a `Sync` lands — the tick calls `sync_all`
+    /// only when a Core result arrives, so the line froze at its first
+    /// value).
+    fn sync_onboarding_restore(&mut self) {
+        self.sections.onboarding_restore.dirty = false;
+        self.sections.onboarding_restore.writes += 1;
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let or_ = &self.onboarding_restore;
+        o.set_step(match or_.step() {
+            onboarding_restore::Step::Form => 0,
+            onboarding_restore::Step::Restoring => 1,
+            onboarding_restore::Step::Done => 2,
+        });
+        o.set_name_error(or_.name_error().into());
+        o.set_password_error(or_.password_error().into());
+        o.set_checks(or_.checklist().to_ui());
+        o.set_confirm_error(or_.confirm_error().into());
+        o.set_word_error(or_.word_error().into());
+        o.set_word_counter(or_.word_counter().into());
+        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+        o.set_birthday_sel(or_.birthday_sel());
+        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+        // "I don't know" is selected — a full-history scan is costly, so
+        // the choice must be informed.
+        o.set_birthday_hint(or_.birthday_hint().into());
+        // P6-V41b (finding 069 item 7): the month list is constant for
+        // the month — built once per month, not on every pass (each new
+        // model made Slint re-create the list's rows).
+        if self.restore_months_for != Some(or_.now()) {
+            self.restore_months_for = Some(or_.now());
+            self.restore_months_builds += 1;
+            let months: Vec<SharedString> = or_
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+        }
+        o.set_mode_sel(match or_.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_restore_in_flight(or_.restore_in_flight());
+        o.set_error(or_.error().into());
+        o.set_progress(or_.progress().into());
+        // P6-UI2g: the restoring step's lines (the title is also
+        // `progress` above; the rest fill the centred block).
+        o.set_progress_title(or_.progress_title().into());
+        o.set_bar_fraction(or_.bar_fraction() as f32);
+        o.set_bar_visible(or_.bar_visible());
+        o.set_blocks_line(or_.blocks_line().into());
+        o.set_eta_line(or_.eta_line().into());
+        o.set_peers_line(or_.peers_line().into());
+        o.set_created(or_.created());
+    }
+
+    /// Write the `OnboardingImport` global (P5-A2-3; split out of
+    /// `sync_all` by P6-X60, as [`Self::sync_onboarding_restore`]): the
+    /// importing step shows the restore screen's line-set.
+    fn sync_onboarding_import(&mut self) {
+        self.sections.onboarding_import.dirty = false;
+        self.sections.onboarding_import.writes += 1;
+        let o = self.app.global::<OnboardingImportGlobal>();
+        let oi = &self.onboarding_import;
+        o.set_step(oi.step().discriminant());
+        o.set_name_error(oi.name_error().into());
+        o.set_password_error(oi.password_error().into());
+        o.set_checks(oi.checklist().to_ui());
+        o.set_confirm_error(oi.confirm_error().into());
+        o.set_source_sel(oi.source_sel().discriminant());
+        o.set_source_error(oi.source_error().into());
+        o.set_import_in_flight(oi.import_in_flight());
+        o.set_error(oi.error().into());
+        o.set_progress(oi.progress().into());
+        // P6-X60: the restore screen's line-set (P6-UI2g) on the importing
+        // step — the phase title, the bar, the blocks / ETA / peers lines.
+        o.set_progress_title(oi.progress().into());
+        o.set_bar_fraction(oi.bar_fraction() as f32);
+        o.set_bar_visible(oi.bar_visible());
+        o.set_blocks_line(oi.blocks_line().into());
+        o.set_eta_line(oi.eta_line().into());
+        o.set_peers_line(oi.peers_line().into());
+        o.set_created(oi.created());
+        // P5-FX-021: the xpub placeholder (chain-derived).
+        o.set_xpub_hint(oi.xpub_hint().into());
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -6887,79 +7227,14 @@ impl AppVm {
         // value); they clear only through explicit paths (submit, the
         // restore result).
         if self.sections.onboarding_restore.dirty || cur == Screen::OnboardingRestore {
-            self.sections.onboarding_restore.dirty = false;
-            self.sections.onboarding_restore.writes += 1;
-            let o = self.app.global::<OnboardingRestoreGlobal>();
-            let or_ = &self.onboarding_restore;
-            o.set_step(match or_.step() {
-                onboarding_restore::Step::Form => 0,
-                onboarding_restore::Step::Restoring => 1,
-                onboarding_restore::Step::Done => 2,
-            });
-            o.set_name_error(or_.name_error().into());
-            o.set_password_error(or_.password_error().into());
-            o.set_checks(or_.checklist().to_ui());
-            o.set_confirm_error(or_.confirm_error().into());
-            o.set_word_error(or_.word_error().into());
-            o.set_word_counter(or_.word_counter().into());
-            o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
-            o.set_birthday_sel(or_.birthday_sel());
-            // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
-            // "I don't know" is selected — a full-history scan is costly, so
-            // the choice must be informed.
-            o.set_birthday_hint(or_.birthday_hint().into());
-            // P6-V41b (finding 069 item 7): the month list is constant for
-            // the month — built once per month, not on every pass (each new
-            // model made Slint re-create the list's rows).
-            if self.restore_months_for != Some(or_.now()) {
-                self.restore_months_for = Some(or_.now());
-                self.restore_months_builds += 1;
-                let months: Vec<SharedString> = or_
-                    .month_labels()
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect();
-                o.set_months(slint::ModelRc::from(months.as_slice()));
-            }
-            o.set_mode_sel(match or_.mode() {
-                onboarding_restore::Mode::Private => 0,
-                onboarding_restore::Mode::Fast => 1,
-            });
-            o.set_restore_in_flight(or_.restore_in_flight());
-            o.set_error(or_.error().into());
-            o.set_progress(or_.progress().into());
-            // P6-UI2g: the restoring step's lines (the title is also
-            // `progress` above; the rest fill the centred block).
-            o.set_progress_title(or_.progress_title().into());
-            o.set_bar_fraction(or_.bar_fraction() as f32);
-            o.set_bar_visible(or_.bar_visible());
-            o.set_blocks_line(or_.blocks_line().into());
-            o.set_eta_line(or_.eta_line().into());
-            o.set_peers_line(or_.peers_line().into());
-            o.set_created(or_.created());
+            self.sync_onboarding_restore();
         }
         // Onboarding import (P5-A2-3): step + row state. Like restore, the
         // name / password / confirm / source fields are user input — never
         // written back (they would stomp typed values); the pump clears
         // them on a successful outcome instead.
         if self.sections.onboarding_import.dirty || cur == Screen::OnboardingImport {
-            self.sections.onboarding_import.dirty = false;
-            self.sections.onboarding_import.writes += 1;
-            let o = self.app.global::<OnboardingImportGlobal>();
-            let oi = &self.onboarding_import;
-            o.set_step(oi.step().discriminant());
-            o.set_name_error(oi.name_error().into());
-            o.set_password_error(oi.password_error().into());
-            o.set_checks(oi.checklist().to_ui());
-            o.set_confirm_error(oi.confirm_error().into());
-            o.set_source_sel(oi.source_sel().discriminant());
-            o.set_source_error(oi.source_error().into());
-            o.set_import_in_flight(oi.import_in_flight());
-            o.set_error(oi.error().into());
-            o.set_progress(oi.progress().into());
-            o.set_created(oi.created());
-            // P5-FX-021: the xpub placeholder (chain-derived).
-            o.set_xpub_hint(oi.xpub_hint().into());
+            self.sync_onboarding_import();
         }
         // Onboarding services (P5-A2-3): load state + toggle rows.
         if self.sections.onboarding_services.dirty || cur == Screen::OnboardingServices {
@@ -7221,6 +7496,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     second_factor::wire_second_factor(app, vm);
     backup::wire_backup(app, vm);
     export::wire_export(app, vm);
+    collateral::wire_collateral(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
@@ -7496,6 +7772,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>()
         .on_resume_scan_requested(move || {
             with_vm(&v, |vm| vm.resume_scan());
+        });
+    // P6-X80: the old-backup question's answers ("Send again" = true).
+    let v = vm.clone();
+    app.global::<HomeGlobal>()
+        .on_held_sends_answered(move |send_again| {
+            with_vm(&v, |vm| vm.answer_held_sends(send_again));
         });
     // Welcome screen (P5-FX-002a item 1): the three choices are forward
     // navigation into the onboarding flows (a wallet-less start routes
@@ -7913,6 +8195,27 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<AddressBookGlobal>().on_use_clicked(move |i| {
         with_vm(&v, |vm| vm.use_book_contact(i));
     });
+    // P6-X72: the contact copy, and "My addresses" (copy, label edit, Show
+    // more).
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_copy_clicked(move |i| {
+        with_vm(&v, |vm| vm.copy_book_contact(i));
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_copy_clicked(move |i| {
+            with_vm(&v, |vm| vm.copy_book_own(i));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_edit_clicked(move |i| {
+            with_vm(&v, |vm| vm.on_book_own_edit(i));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_more_requested(move || {
+            with_vm(&v, AppVm::on_book_own_more);
+        });
     // Tx detail label edit (P5-B2-2 decision 1): "Edit label" opens the
     // field (prefilled with the current label), the field mirrors its text
     // into the draft, Save issues `Core::set_label` for the tx's own
@@ -8320,5 +8623,53 @@ mod tests {
         });
         assert_eq!(plain_unconfirmed.len(), 1);
         assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
+    }
+
+    /// P6-X61 (X53-d1 N2): a message is a send caveat only when it ENDS
+    /// with the caution sentence, in Core's two forms (the refusal that
+    /// kept its record, the Unconfirmed warning), or is the one-peer line;
+    /// a text that only quotes the sentence is not. Red with `contains`:
+    /// the quoting texts were sticky caveats.
+    #[test]
+    fn a_send_caveat_ends_with_the_caution() {
+        use rl_core::broadcast::{
+            COINS_RESERVED, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING, REFUSED_BY_TWO_PEERS,
+        };
+        let kept = format!("{REFUSED_BY_TWO_PEERS} (tx: bad-txns). {MAY_STILL_GO_THROUGH}.");
+        let unconfirmed =
+            format!("Sent. A peer rejected it (x). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}");
+        for caveat in [kept.as_str(), unconfirmed.as_str(), ONE_PEER_WARNING] {
+            assert!(is_send_caveat(caveat), "{caveat:?}");
+        }
+        for other in [
+            format!("A peer said ({MAY_STILL_GO_THROUGH}.) and more"),
+            format!("{MAY_STILL_GO_THROUGH}. Something else."),
+            format!("{MAY_STILL_GO_THROUGH} (quoted)"),
+            format!("{MAY_STILL_GO_THROUGH}. {COINS_RESERVED} later"),
+        ] {
+            assert!(!is_send_caveat(&other), "{other:?}");
+        }
+    }
+
+    /// P6-X79 item 2: a peer's double-spend report after a send ("Another
+    /// transaction is spending the same coins …") stays until dismissed,
+    /// like the other send caveats, in Core's words. Red before: it was a
+    /// 4 s toast (it names neither caveat text `is_send_caveat` knew).
+    #[test]
+    fn the_double_spend_report_after_a_send_is_sticky() {
+        use rl_core::broadcast::{SendNotes, send_warnings};
+        let w = send_warnings(&SendNotes {
+            unconfirmed: true,
+            one_peer: false,
+            reject_reason: Some("tx: txn-mempool-conflict".into()),
+        });
+        let [w @ CoreWarning::Message(m)] = w.as_slice() else {
+            panic!("one message: {w:?}");
+        };
+        assert_eq!(m, rl_core::broadcast::CONFLICT_WARNING);
+        let t = warning_toast(w);
+        assert!(t.sticky, "{t:?}");
+        assert_eq!(t.kind, ToastKind::Info);
+        assert_eq!(&t.message, m, "Core's text, unchanged");
     }
 }

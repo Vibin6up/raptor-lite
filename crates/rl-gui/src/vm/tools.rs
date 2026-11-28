@@ -70,6 +70,14 @@ pub const DEFAULT_THRESHOLD: &str = "200";
 pub const PLAN_DEBOUNCE_TICKS: u32 = 2;
 /// Auto-lock ticks between two status polls of a running consolidation.
 pub const POLL_TICKS: u32 = 5;
+/// P6-X61: auto-lock ticks (5 s) before the page plans again after Core
+/// refused because the wallet is still syncing.
+pub const SYNC_RETRY_TICKS: u32 = 25;
+/// P6-X61 (Michael 11-27): the notice while Core refuses to plan because the
+/// wallet's scan has not settled ([`CoreError::StillSyncing`]); the page
+/// plans again every [`SYNC_RETRY_TICKS`] until it has.
+pub const STILL_SYNCING: &str =
+    "The wallet is still syncing. Consolidation can start once it is synced";
 /// The runner's last reason is shown capped to this many characters.
 pub const REASON_CAP: usize = 120;
 /// The destination list reads this many receiving addresses (V11's page).
@@ -307,14 +315,16 @@ struct RunState {
     lost: bool,
     /// One-peer warnings seen during the run (shown once, with a count).
     one_peer: u32,
-    /// P6-X44: the plan had more than one round, so this run (round 1) does
-    /// not finish the job: [`RUN_AGAIN_WARNING`] shows once it has ended
-    /// having sent anything (C4).
-    more_rounds: bool,
-    /// P6-X47b (Michael 11-26, P6-X44-d1 F4): the plan's count of inputs
-    /// not confirmed yet (`skipped_unconfirmed`). Above 0, the warning shows
-    /// after a one-round run too: those inputs need another run.
-    unconfirmed: u32,
+    /// [`RUN_AGAIN_WARNING`] shows once the run has ended having sent
+    /// anything (C4): the plan's [`ConsolidationPlan::run_again_after`] —
+    /// P6-X44, more than one round; P6-X47b, a one-round plan whose inputs
+    /// not confirmed yet need another run; P6-X61 C1, only when those coins
+    /// worth moving plus this run's outputs under the threshold are two or
+    /// more.
+    run_again: bool,
+    /// P6-X61 C2: the plan's inputs past round 1's cap
+    /// (`left_for_next_run`): the end says they are left for the next run.
+    left: u32,
 }
 
 impl RunState {
@@ -369,10 +379,10 @@ pub struct ToolsVm {
     unlocked_text: String,
     run: Option<RunState>,
     /// P6-X44 C5: what the run of the plan being confirmed will be — round
-    /// 1's transaction count, whether the plan has more rounds and
-    /// (P6-X47b) its count of inputs not confirmed yet — taken at "Confirm
-    /// and send", so a lock that drops `plan` while the confirm is in
-    /// flight cannot lose the "run again" notice.
+    /// 1's transaction count, whether the "run again" notice applies
+    /// ([`ConsolidationPlan::run_again_after`]) and (P6-X61 C2) its inputs
+    /// left for the next run — taken at "Confirm and send", so a lock that
+    /// drops `plan` while the confirm is in flight cannot lose them.
     confirm_shape: (u32, bool, u32),
     /// P6-X44: the "run again" notice is due (until OK or Escape).
     run_notice: bool,
@@ -662,6 +672,12 @@ impl ToolsVm {
                 tracing::warn!("tools: plan_consolidation failed: {e}");
                 self.plan = None;
                 self.notice = plan_error_text(&e);
+                // P6-X61: Core plans once the scan has settled; nothing
+                // else re-plans then (the balances may not change), so the
+                // page asks again in a while.
+                if e == CoreError::StillSyncing {
+                    self.plan_due = Some(SYNC_RETRY_TICKS);
+                }
             }
         }
     }
@@ -779,8 +795,8 @@ impl ToolsVm {
         // (a lock clears `plan` while the confirm is in flight).
         self.confirm_shape = (
             plan.rounds.first().map_or(0, |r| r.txs),
-            plan.rounds.len() > 1,
-            plan.skipped_unconfirmed,
+            plan.run_again_after(),
+            plan.left_for_next_run,
         );
         self.confirming = true;
         self.confirm_error.clear();
@@ -795,8 +811,7 @@ impl ToolsVm {
                 // P6-X44: a run is round 1 of the plan; its shape was taken
                 // at "Confirm and send" (C5).
                 self.plan = None;
-                let (planned_txs, more_rounds, unconfirmed) =
-                    std::mem::take(&mut self.confirm_shape);
+                let (planned_txs, run_again, left) = std::mem::take(&mut self.confirm_shape);
                 self.review_open = false;
                 self.confirm_error.clear();
                 self.wipe_boxes = true;
@@ -808,8 +823,8 @@ impl ToolsVm {
                     stop_requested: false,
                     lost: false,
                     one_peer: 0,
-                    more_rounds,
-                    unconfirmed,
+                    run_again,
+                    left,
                 });
             }
             // P6-V47: a refusal the user answers on the sheet itself — a
@@ -911,11 +926,10 @@ impl ToolsVm {
                 // too; a run that sent nothing has nothing to wait for.
                 // (Polling stops at the end, so this lands once.) P6-X47b
                 // (Michael 11-26, P6-X44-d1 F4): a one-round run too, when the
-                // plan counted inputs that are not confirmed yet.
-                if (run.more_rounds || run.unconfirmed > 0)
-                    && s.progress.end.is_some()
-                    && s.progress.sent > 0
-                {
+                // plan counted inputs that are not confirmed yet — P6-X61
+                // C1: two or more for a next run, with this run's outputs
+                // under the threshold (`run_again_after`).
+                if run.run_again && s.progress.end.is_some() && s.progress.sent > 0 {
                     self.run_notice = true;
                 }
                 run.status = Some(s);
@@ -1146,7 +1160,14 @@ impl ToolsVm {
         };
         let p = &s.progress;
         if let Some(end) = p.end {
-            return end_text(end, p.sent, p.total, p.coins_unchanged);
+            let text = end_text(end, p.sent, p.total, p.coins_unchanged);
+            // P6-X61 C2: inputs past the cap remain, in the summary's words.
+            return if run.left > 0 {
+                let sep = if text.ends_with('.') { " " } else { ". " };
+                format!("{text}{sep}{}", left_note(run.left))
+            } else {
+                text
+            };
         }
         if run.stop_requested {
             return "Stopping after this transaction…".to_owned();
@@ -1291,10 +1312,7 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
             p.skipped_unconfirmed,
             ("is not confirmed yet", "are not confirmed yet"),
         ),
-        (
-            p.left_for_next_run,
-            ("is left for the next run", "are left for the next run"),
-        ),
+        (p.left_for_next_run, LEFT_NOTE),
     ] {
         if n > 0 {
             let what = if n == 1 { one } else { many };
@@ -1325,10 +1343,21 @@ pub fn rounds_warning(p: &ConsolidationPlan) -> String {
     }
 }
 
-/// The end of a run in plain words.
+/// The end of a run in plain words. P6-X61 (X53-d1 N1): with no input
+/// known unchanged (every transaction not sent may still have reached the
+/// network: the reason line's caution says to check Activity) the texts
+/// make no "unchanged" claim.
 fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) -> String {
     match end {
         ConsolidationEnd::Completed => after_text(sent),
+        ConsolidationEnd::Partial if coins_unchanged == 0 => {
+            let k = total.saturating_sub(sent);
+            if k == 1 {
+                format!("{sent} of {total} combined; 1 transaction was not accepted")
+            } else {
+                format!("{sent} of {total} combined; {k} transactions were not accepted")
+            }
+        }
         // 039: "4 of 5 combined; 1 transaction was not accepted: its 600
         // inputs are unchanged".
         ConsolidationEnd::Partial => {
@@ -1346,13 +1375,35 @@ fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) 
                 )
             }
         }
+        ConsolidationEnd::Stopped if coins_unchanged == 0 => {
+            format!("Stopped: {sent} of {total} transactions went out. The rest were not sent")
+        }
         ConsolidationEnd::Stopped => format!(
             "Stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
+        ),
+        ConsolidationEnd::Failed if coins_unchanged == 0 => format!(
+            "The run stopped: {sent} of {total} transactions went out. The rest were not sent"
         ),
         ConsolidationEnd::Failed => format!(
             "The run stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
         ),
     }
+}
+
+/// The summary's note for the inputs past round 1's cap (P6-X35): one
+/// input, several.
+const LEFT_NOTE: (&str, &str) = ("is left for the next run", "are left for the next run");
+
+/// P6-X61 C2: "250 inputs are left for the next run." — the review
+/// summary's sentence, at the end of a run whose plan left inputs past the
+/// cap.
+fn left_note(n: u32) -> String {
+    let (one, many) = LEFT_NOTE;
+    format!(
+        "{} {}.",
+        count(n, "input", "inputs"),
+        if n == 1 { one } else { many }
+    )
 }
 
 /// 039 "Afterwards": "5 transactions sent. They appear in Activity as
@@ -1382,7 +1433,10 @@ fn state_word(s: ConsolidationTxState) -> &'static str {
 
 /// The runner's last reason as one line: control characters (a peer's
 /// text may carry a newline) become spaces, runs of spaces collapse, and
-/// the line is capped at [`REASON_CAP`] characters.
+/// the line is capped at [`REASON_CAP`] characters. P6-X61 (X53-d1 N1):
+/// a reason that ends with Core's caution sentence keeps that sentence
+/// whole and the part before it is capped instead, so "check Activity
+/// before sending again" is never cut off.
 #[must_use]
 pub fn cap_reason(s: &str) -> String {
     let flat: String = s
@@ -1390,6 +1444,14 @@ pub fn cap_reason(s: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let caution = format!(" {}.", rl_core::broadcast::MAY_STILL_GO_THROUGH);
+    if let Some(head) = line.strip_suffix(caution.as_str())
+        && line.chars().count() > REASON_CAP
+    {
+        let room = REASON_CAP.saturating_sub(caution.chars().count());
+        let cut: String = head.chars().take(room).collect();
+        return format!("{cut}…{caution}");
+    }
     if line.chars().count() > REASON_CAP {
         let mut cut: String = line.chars().take(REASON_CAP).collect();
         cut.push('…');
@@ -1418,6 +1480,7 @@ fn plan_error_text(e: &CoreError) -> String {
         CoreError::FeeTooLow => {
             "The fee is too low for the network. Choose a higher fee".to_owned()
         }
+        CoreError::StillSyncing => STILL_SYNCING.to_owned(),
         _ => "Couldn't plan the consolidation. Try again".to_owned(),
     }
 }
@@ -2149,6 +2212,26 @@ mod tests {
         assert!(capped.ends_with('…'));
     }
 
+    /// P6-X61 (X53-d1 N1): a long reason ending with Core's caution keeps
+    /// the caution whole and caps the part before it, at the same length.
+    /// Red: the plain cap cut "check Activity before sending again" off.
+    #[test]
+    fn a_capped_reason_keeps_the_caution_whole() {
+        use rl_core::broadcast::{MAY_STILL_GO_THROUGH, REFUSED_BY_TWO_PEERS};
+        let caution = format!(" {MAY_STILL_GO_THROUGH}.");
+        let long = format!("{REFUSED_BY_TWO_PEERS} (tx: txn-already-known).{caution}");
+        assert!(long.chars().count() > REASON_CAP, "the case needs a cap");
+        let capped = cap_reason(&long);
+        assert!(capped.ends_with(&format!("…{caution}")), "{capped:?}");
+        assert!(
+            capped.starts_with("Two network peers refused"),
+            "{capped:?}"
+        );
+        assert_eq!(capped.chars().count(), REASON_CAP + 1, "{capped:?}");
+        let short = format!("Refused (x).{caution}");
+        assert_eq!(cap_reason(&short), short, "short: as it is");
+    }
+
     #[test]
     fn the_end_texts_say_how_many_went_out() {
         assert_eq!(
@@ -2161,5 +2244,62 @@ mod tests {
         );
         assert!(end_text(ConsolidationEnd::Failed, 2, 5, 0).contains("2 of 5"));
         assert!(end_text(ConsolidationEnd::Stopped, 1, 3, 0).contains("1 of 3"));
+    }
+
+    /// P6-X61 (X53-d1 N1): when no input is known unchanged (a refused
+    /// retry may still go through), the end makes no "unchanged" claim;
+    /// with some, the words are as before. Red: "its 0 inputs are
+    /// unchanged" and "their inputs are unchanged".
+    #[test]
+    fn an_end_with_no_input_known_unchanged_does_not_say_unchanged() {
+        use ConsolidationEnd::{Failed, Partial, Stopped};
+        for (end, sent, total, text) in [
+            (
+                Partial,
+                4,
+                5,
+                "4 of 5 combined; 1 transaction was not accepted",
+            ),
+            (
+                Partial,
+                3,
+                5,
+                "3 of 5 combined; 2 transactions were not accepted",
+            ),
+            (
+                Failed,
+                0,
+                1,
+                "The run stopped: 0 of 1 transactions went out. The rest were not sent",
+            ),
+            (
+                Stopped,
+                1,
+                2,
+                "Stopped: 1 of 2 transactions went out. The rest were not sent",
+            ),
+        ] {
+            assert_eq!(end_text(end, sent, total, 0), text, "{end:?}");
+            assert!(
+                end_text(end, sent, total, 600).ends_with(" unchanged"),
+                "{end:?}"
+            );
+        }
+    }
+
+    /// P6-X61 C2: the end's note is the summary's own sentence.
+    #[test]
+    fn the_left_note_is_the_summary_sentence() {
+        assert_eq!(left_note(1), "1 input is left for the next run.");
+        assert_eq!(left_note(2_500), "2,500 inputs are left for the next run.");
+        let mut p = plan(&[(100, 1_000)]);
+        p.left_for_next_run = 2_500;
+        assert!(summary_line(&p).ends_with(&format!(" {}", left_note(2_500))));
+    }
+
+    /// P6-X61: Core's "still syncing" refusal is the wait notice.
+    #[test]
+    fn a_still_syncing_refusal_is_the_wait_notice() {
+        assert_eq!(plan_error_text(&CoreError::StillSyncing), STILL_SYNCING);
     }
 }

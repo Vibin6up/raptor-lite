@@ -1,0 +1,9 @@
+# P6-X84 (backup target and CSV export races: a missing drive root resolves as given, file identity on Unix, the unused network argument dropped, the no-hard-link fallback claims its name before the rename)
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/backup/tests.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-cli/src/cli.rs
+.cards/P6-X84.*
+.cards/P6-X84.owns
