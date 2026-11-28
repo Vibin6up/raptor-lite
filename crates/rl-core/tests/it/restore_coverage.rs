@@ -3091,6 +3091,9 @@ struct RefusesAll {
     /// P6-X56: while the broadcast is out, run this many pump rounds (the
     /// rounds that attach the wallet's ledger).
     pumps_first: u32,
+    /// P6-X83: the peers accept the tx instead (the broadcast returns its
+    /// txid), after the steps above.
+    accepts: bool,
 }
 
 impl Broadcaster for RefusesAll {
@@ -3130,7 +3133,16 @@ impl Broadcaster for RefusesAll {
             .join()
             .expect("the pump rounds ran");
         }
-        Box::pin(async { Err(CoreError::BroadcastRejected("tx: bad-txns".into())) })
+        let (accepts, txid) = (self.accepts, tx.txid());
+        Box::pin(async move {
+            if accepts {
+                return Ok(txid);
+            }
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: bad-txns".into(),
+                fee: false,
+            })
+        })
     }
 }
 
@@ -3196,7 +3208,7 @@ fn a_refused_send_before_the_ledger_is_attached_leaves_no_row_and_is_not_sent_ag
         .expect("the send drafts");
     let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        matches!(refused, Err(CoreError::BroadcastRejected { .. })),
         "the row is gone, so the refusal says the send was not recorded: {refused:?}"
     );
     let tried = peers.tried.lock().unwrap().clone();
@@ -3328,7 +3340,7 @@ fn a_send_refused_right_after_the_attach_is_never_announced() {
         .expect("the send drafts");
     let refused = rt.block_on(core.confirm(draft.id, x45b_password()));
     assert!(
-        matches!(refused, Err(CoreError::BroadcastRejected(_))),
+        matches!(refused, Err(CoreError::BroadcastRejected { .. })),
         "the row is gone, so the refusal says the send was not recorded: {refused:?}"
     );
     assert_tip_handed_over(&dir, "bk-1");
@@ -3353,6 +3365,53 @@ fn a_send_refused_right_after_the_attach_is_never_announced() {
     assert!(
         announced.is_empty(),
         "a send that was undone is never announced: {announced:?}"
+    );
+
+    core.stop();
+}
+
+/// Scenario 23c (P6-X83, X56 review): **a send in flight at the attach and
+/// then accepted shows up once.** The ledger is attached while the send's
+/// first broadcast is out; the attach leaves it out of its announcement
+/// (scenario 23b) and the accepted broadcast announces it. Exactly one
+/// `TxChanged` for it: none would leave Activity stale, two would mean the
+/// attach announced a send whose outcome was still open.
+#[test]
+fn a_send_in_flight_at_the_attach_is_announced_once() {
+    let (dir, core, rt, peers) = x45b_unattached("x83-inflight-ok", |_| RefusesAll {
+        pumps_first: 3,
+        accepts: true,
+        ..RefusesAll::default()
+    });
+    let mut rx = core.subscribe();
+
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    let txid = rt
+        .block_on(core.confirm(draft.id, x45b_password()))
+        .expect("the peers accept the send");
+    assert_tip_handed_over(&dir, "bk-1");
+    assert_eq!(peers.tried.lock().unwrap()[0].txid(), txid);
+    assert_eq!(
+        x45b_own_sends_and_held(&dir, "bk-1").0,
+        vec!["Pending".to_string()],
+        "the send's row stays"
+    );
+    assert!(spv_own_tracked(txid), "the send is tracked");
+
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::TxChanged(t) = ev
+            && t.txid == txid
+        {
+            announced.push(t.status);
+        }
+    }
+    assert_eq!(
+        announced.len(),
+        1,
+        "a send in flight at the attach is announced once: {announced:?}"
     );
 
     core.stop();
@@ -3400,9 +3459,24 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
     drop(lock);
 
     // The attach, then its put-back: the row is undone and nothing goes out.
+    // P6-X83 (X56 review): the attach leaves the queued undo's send out of
+    // its announcement, so Activity never shows a row the put-back removes.
+    let mut rx = core.subscribe();
     for round in 3..=5 {
         spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
+    let mut announced = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::TxChanged(t) = ev
+            && t.txid == txid
+        {
+            announced.push(t.status);
+        }
+    }
+    assert!(
+        announced.is_empty(),
+        "a send whose undo is queued is never announced: {announced:?}"
+    );
     assert_tip_handed_over(&dir, "bk-1");
     assert_eq!(
         x45b_own_sends_and_held(&dir, "bk-1"),

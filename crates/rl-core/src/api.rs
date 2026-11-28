@@ -134,7 +134,17 @@ pub enum CoreError {
         existing: String,
     },
     /// The node rejected a broadcast (fee, policy, finality).
-    BroadcastRejected(String),
+    ///
+    /// P6-X83 (contract change, a1 GPT part1 F4): `fee` is the typed fee
+    /// flag. It is true only when every refusal carried Core's fee code
+    /// (0x42, rl-spv's vote rule); the Priority re-send offer reads it, never
+    /// the `reason` text (a peer's words, shown as they are).
+    BroadcastRejected {
+        /// The peer's reject text, cleaned (printable ASCII, capped).
+        reason: String,
+        /// Every refusal was for the fee (wire code 0x42).
+        fee: bool,
+    },
     /// A draft id that does not exist (expired or never built).
     UnknownDraft,
     /// The asset's `referenceHash` is not a CID (PLAN §6.10; P4-B4-2).
@@ -321,7 +331,9 @@ impl std::fmt::Display for CoreError {
                     "address is already saved as \"{existing}\" (pass replace to overwrite)"
                 )
             }
-            CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
+            CoreError::BroadcastRejected { reason, .. } => {
+                write!(f, "broadcast rejected: {reason}")
+            }
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
             CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
             CoreError::Service(msg) => write!(f, "service error: {msg}"),
@@ -2010,8 +2022,7 @@ impl Core {
     /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael
     /// 11-22; additive contract change): after [`Self::confirm`] or
     /// [`Self::confirm_unlocked`] of `refused` failed with
-    /// `BroadcastRejected` for its fee
-    /// ([`crate::broadcast::is_fee_too_low`]), build a NEW draft for
+    /// `BroadcastRejected` for its fee (its `fee` flag, P6-X83), build a NEW draft for
     /// review that spends EXACTLY the refused transaction's inputs, in the
     /// same order, to the same recipient for the same amount at the
     /// Priority preset — only the fee and the change move, so at most one

@@ -1328,7 +1328,10 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
     find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
     assert_eq!(door.confirms().0, [DraftId(7)]);
 
-    let err = CoreError::BroadcastRejected("insufficient fee".to_owned());
+    let err = CoreError::BroadcastRejected {
+        reason: "insufficient fee".to_owned(),
+        fee: false,
+    };
     // The production closure posts the closed + error-toast markers (it
     // may not hold the Rc — it posts).
     let tx = app_vm.lock().unwrap().results_sender();
@@ -1409,9 +1412,10 @@ fn a_fee_refusal_offers_send_again_at_priority() {
     assert_eq!(door.confirms().0, [DraftId(7)]);
 
     // Core's refusal (rl-spv's "{message}: {reason}" for REJECT_INSUFFICIENTFEE).
-    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
-        "tx: min relay fee not met".to_owned(),
-    ));
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected {
+        reason: "tx: min relay fee not met".to_owned(),
+        fee: true,
+    });
     let request = send::priority_retry_request(&review.lock().unwrap(), &res)
         .expect("a fee refusal of a plain send asks for the re-draft");
     let tx = app_vm.lock().unwrap().results_sender();
@@ -1486,10 +1490,14 @@ fn no_priority_button_without_a_fee_refusal_and_a_landed_redraft() {
     let request = {
         let rg = review.lock().unwrap();
         for res in [
-            Err(CoreError::BroadcastRejected(
-                "bad-txns-inputs-missingorspent".to_owned(),
-            )),
-            Err(CoreError::BroadcastRejected("insufficient fee".to_owned())),
+            Err(CoreError::BroadcastRejected {
+                reason: "bad-txns-inputs-missingorspent".to_owned(),
+                fee: false,
+            }),
+            Err(CoreError::BroadcastRejected {
+                reason: "insufficient fee".to_owned(),
+                fee: false,
+            }),
             Err(CoreError::WrongPassword),
             Ok(Txid::of(&[7])),
         ] {
@@ -1498,9 +1506,10 @@ fn no_priority_button_without_a_fee_refusal_and_a_landed_redraft() {
                 "no re-draft for {res:?}"
             );
         }
-        let fee: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
-            "tx: mempool min fee not met".to_owned(),
-        ));
+        let fee: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected {
+            reason: "tx: mempool min fee not met".to_owned(),
+            fee: true,
+        });
         send::priority_retry_request(&rg, &fee).expect("a fee refusal")
     };
     {
@@ -1536,9 +1545,10 @@ fn land_priority_offer(
     open_sheet_via_vm(app, send, review, door, app_vm);
     find(app, "Password").set_accessible_value("s3cret-test-only");
     find(app, "Confirm and send").mock_single_click(PointerEventButton::Left);
-    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
-        "tx: min relay fee not met".to_owned(),
-    ));
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected {
+        reason: "tx: min relay fee not met".to_owned(),
+        fee: true,
+    });
     let request = send::priority_retry_request(&review.lock().unwrap(), &res)
         .expect("a fee refusal of a plain send asks for the re-draft");
     let tx = app_vm.lock().unwrap().results_sender();
@@ -1668,9 +1678,10 @@ fn the_priority_button_waits_while_a_send_is_out() {
     open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
     find(&app, "Password").set_accessible_value("s3cret-test-only");
     find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
-    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
-        "tx: min relay fee not met".to_owned(),
-    ));
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected {
+        reason: "tx: min relay fee not met".to_owned(),
+        fee: true,
+    });
     let request = send::priority_retry_request(&review.lock().unwrap(), &res)
         .expect("a fee refusal of a plain send asks for the re-draft");
     let tx = app_vm.lock().unwrap().results_sender();
@@ -2764,7 +2775,10 @@ fn a_rejected_send_says_two_peers_refused_it_and_nothing_was_recorded() {
     open_sheet_by_click(&app, &send, &review, &door, &app_vm);
     confirm_by_hand(&app, &door);
 
-    let err = CoreError::BroadcastRejected("tx: bad-txns".to_owned());
+    let err = CoreError::BroadcastRejected {
+        reason: "tx: bad-txns".to_owned(),
+        fee: false,
+    };
     let tx = app_vm.lock().unwrap().results_sender();
     let _ = tx.send(vm::VmResult::SendSheetClosed);
     let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
