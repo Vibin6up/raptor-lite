@@ -7,6 +7,7 @@
 //! reviewed by both lanes.
 
 pub mod api;
+mod asset_issue;
 pub mod asset_meta;
 // The encrypted wallet-file backup and its restore (P6-V23, finding 065 A).
 mod backup;

@@ -219,6 +219,14 @@ impl Broadcaster for P2pBroadcaster {
         let endpoints = self.endpoints.clone();
         let socks5 = self.socks5;
         Box::pin(async move {
+            // P6-AS4 (asset-create spec Q4): a create goes to one peer
+            // first, so a taken name costs one peer, not all of them.
+            // Mints and every other tx use the normal broadcast.
+            if tx.tx_type == u16::from(rl_primitives::tx::TxType::NewAsset.to_u8()) {
+                return rl_spv::broadcast::broadcast_one_first(magic, &endpoints, tx, socks5)
+                    .await
+                    .map_err(core_error);
+            }
             rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx, socks5)
                 .await
                 .map_err(core_error)
