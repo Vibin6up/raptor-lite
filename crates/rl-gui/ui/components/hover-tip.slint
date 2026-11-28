@@ -1,0 +1,145 @@
+// Kit hover tip (P6-X71, Michael 11-27: "make tooltips a hoverable thing … when you hover
+// your mouse over the maturing amount, you see the info in a popup"): a short sentence that
+// explains an item, shown while the pointer is on the item or the keyboard focus is. Two
+// parts, so the box can sit above everything it may cover:
+//
+// - KitHoverZone, the explained item: a FocusScope (one tab stop) as big as its owner makes
+//   it, with a TouchArea and the kit focus ring. `hovered` / `keyboard-focused` say where
+//   the pointer and the keyboard are (keyboard = Tab or a programmatic focus; a pointer
+//   press focuses nothing, KitIconButton's rule). Put it UNDER the content it explains:
+//   text ignores the pointer, so the hover falls through to the zone, while a control of
+//   its own on top keeps its pointer. For assistive tech it is the item (content-info):
+//   the owner gives it the label, and the sentence is its description.
+// - KitHoverTip, the box: the screen draws it as its LAST child (it then covers the cards
+//   and buttons near the item) and passes the item's box (`anchor-*`) and the area to
+//   stay inside (`area-*`), both in the screen's coordinates. It wraps at
+//   `max-text-width`, sits under the item when it fits there and above it when not, and
+//   slides sideways to stay inside the area: at the 480x360 minimum it never leaves the
+//   window. It appears after KitTooltip's 300 ms (a pointer passing over does not flash
+//   it) and goes at once. Never a PopupWindow (tooltip.slint: the shots capture one window
+//   and a popup would take the focus). Unlike KitTooltip's box it reads as its text while
+//   it shows (a sentence, not a repeat of a button's name).
+//
+// Hovering is never user activity (tooltip.slint), so a user reading a tip does not keep
+// the wallet unlocked. Base elements and theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
+
+export component KitHoverZone inherits FocusScope {
+    // The sentence (the accessible description; the owner's tip box shows it).
+    in property<string> tip: "";
+    // The focus ring's distance outside the zone (0 where items touch).
+    in property<length> ring-gap: Theme.s1;
+
+    out property<bool> hovered: touch.has-hover;
+    out property<bool> keyboard-focused: root.has-focus && root.keyboard-focus;
+
+    // Keyboard focus (not a pointer click): the ring and the tip follow it.
+    property<bool> keyboard-focus: false;
+
+    focus-on-click: false;
+    // The owner names the item (`accessible-label`); the sentence describes it.
+    accessible-role: AccessibleRole.content-info;
+    accessible-description: root.tip;
+
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
+    ring := KitFocusRing {
+        shown: root.keyboard-focused;
+        target-width: root.width;
+        target-height: root.height;
+        gap: root.ring-gap;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        // A pointer press is not keyboard use: it drops the ring (and the tip).
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
+    }
+}
+
+export component KitHoverTip inherits Rectangle {
+    // The sentence; "" shows nothing.
+    in property<string> text: "";
+    // The pointer or the keyboard is on the item.
+    in property<bool> shown: false;
+    in property<duration> delay: 300ms;
+    // The item's box and the area the tip stays inside, in the parent's coordinates.
+    in property<length> anchor-x: 0px;
+    in property<length> anchor-y: 0px;
+    in property<length> anchor-width: 0px;
+    in property<length> anchor-height: 0px;
+    in property<length> area-width: 0px;
+    in property<length> area-height: 0px;
+    // The widest line (6 x 48 = 288 px: two or three lines for a sentence).
+    in property<length> max-text-width: Theme.s8 * 6;
+
+    // Test mirror: the box is on screen now.
+    out property<bool> showing: root.visible;
+
+    // The delay has passed while `shown` stayed true.
+    property<bool> armed: false;
+    changed shown => {
+        if (!root.shown) {
+            root.armed = false;
+        }
+    }
+
+    property<length> margin: Theme.s2;
+    // One line as long as the text, up to the widest line the area leaves room for.
+    property<length> text-w: min(label.preferred-width,
+        min(root.max-text-width, root.area-width - 2 * root.margin - 2 * Theme.s2));
+    property<bool> fits-below: root.anchor-y + root.anchor-height + Theme.s1 + root.height
+        <= root.area-height - root.margin;
+
+    visible: root.shown && root.text != "" && (root.armed || root.delay <= 0ms);
+    // Centred on the item, then slid back inside the area.
+    x: max(root.margin, min(root.anchor-x + (root.anchor-width - root.width) / 2,
+        root.area-width - root.width - root.margin));
+    y: root.fits-below ? root.anchor-y + root.anchor-height + Theme.s1
+        : max(root.margin, root.anchor-y - Theme.s1 - root.height);
+    width: root.text-w + 2 * Theme.s2;
+    height: label.preferred-height + 2 * Theme.s1;
+    border-radius: Theme.r-sm;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    // While it shows, the box reads as its text (as a web tooltip stays in the tree);
+    // the item's description carries the same words, so a screen reader on the item
+    // hears them without finding the box.
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    arm := Timer {
+        interval: root.delay;
+        running: root.shown && !root.armed && root.delay > 0ms;
+        triggered => {
+            root.armed = true;
+        }
+    }
+
+    label := Text {
+        x: Theme.s2;
+        y: Theme.s1;
+        width: root.text-w;
+        height: self.preferred-height;
+        accessible-role: none;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.t-caption;
+        font-weight: 400;
+        wrap: word-wrap;
+    }
+}

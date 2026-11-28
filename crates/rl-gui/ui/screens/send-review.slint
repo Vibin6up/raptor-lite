@@ -541,6 +541,19 @@ export component SendReviewSheet inherits Rectangle {
                     VerticalLayout {
                         spacing: Theme.s2;
 
+                        // P6-X76a (Michael's rc.1 notes): how the two
+                        // triggers combine, in one plain line. Core 458a069
+                        // `validateFutureCoin` (consensus/tx_verify.cpp:109-111):
+                        // `canSpend = isBlockMature || isTimeMature`.
+                        rule-t := Text {
+                            text: "Set blocks, a time, or both. With both, it unlocks at whichever comes first.";
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
+
                         blocks-field := KitField {
                             label: "Unlock after (blocks)";
                             value <=> SendReview.blocks-text;

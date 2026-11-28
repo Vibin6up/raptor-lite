@@ -1160,10 +1160,9 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
 
     // The bar: the track spans the column (and the title's width) and sits
     // centred in the window; the fill is between 0 and the track.
-    let bar =
-        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::restore-bar")
-            .next()
-            .expect("the progress bar");
+    let bar = ElementHandle::find_by_element_id(app.as_ref(), "ScanProgress::scan-bar")
+        .next()
+        .expect("the progress bar");
     let bp = bar.absolute_position();
     let bs = bar.size();
     assert!(
@@ -1186,12 +1185,9 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         bp.x + bs.width <= window_w + 0.5 && bp.y + bs.height <= window_h + 0.5,
         "the bar clips the window: {bp:?} {bs:?} at {window_w:.0}x{window_h:.0}"
     );
-    let fill = ElementHandle::find_by_element_id(
-        app.as_ref(),
-        "OnboardingRestoreScreen::restore-bar-fill",
-    )
-    .next()
-    .expect("the bar fill");
+    let fill = ElementHandle::find_by_element_id(app.as_ref(), "ScanProgress::scan-bar-fill")
+        .next()
+        .expect("the bar fill");
     assert!(
         fill.size().width > 0.5 && fill.size().width < bs.width,
         "the fill sits between 0 and the track (got {:.1} of {:.1})",

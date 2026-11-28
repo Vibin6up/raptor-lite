@@ -682,6 +682,30 @@ pub struct ReceiveAddress {
     pub last_used: Option<i64>,
 }
 
+/// Where this wallet's NEW addresses come from ([`Core::address_source`],
+/// P6-X74; contract change, additive). Read before "New address": a wallet
+/// made from imported keys only has no chain to derive from, and a wallet
+/// that holds imported keys beside its own chain warns once that new
+/// addresses are not the imported key's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSource {
+    /// The wallet has its own key chain (an account xpub row: created,
+    /// restored from words or an xpub, or a dumpwallet file's HD section),
+    /// so "New address" derives fresh addresses from it. `false` = imported
+    /// keys only: "New address" can only hand back an imported address.
+    pub hd_chain: bool,
+    /// The wallet holds imported private keys (a WIF import, a dumpwallet
+    /// file's key lines, or `rl-cli import`).
+    pub imported_keys: bool,
+    /// The wallet holds recovery words (read while unlocked: its keychain
+    /// is loaded; `false` while locked or for an xpub/WIF wallet).
+    pub words: bool,
+    /// The imported-key warning was acknowledged in this wallet (it is
+    /// recorded in the wallet's own file by
+    /// [`Core::acknowledge_imported_key_warning`]).
+    pub imported_warning_seen: bool,
+}
+
 /// The activity direction filter (Fable 020 item 1): the sign of
 /// [`TxSummary::net_sats`], the same rule the GUI's Received/Sent chips use
 /// today — but applied by Core so a tab reaches rows beyond the loaded pages
@@ -1754,6 +1778,22 @@ impl Core {
     /// the words-restore gap (50).
     pub async fn new_receive_address(&self) -> Result<Address, CoreError> {
         crate::core::with_runtime(|rt| rt.new_receive_address())
+    }
+
+    /// Where this wallet's new addresses come from (P6-X74, contract
+    /// change: additive, read-only): its own key chain, imported keys, its
+    /// words, and whether the imported-key warning was acknowledged. A
+    /// local DB read; no key is used. No wallet is the typed `NoWallet`.
+    pub async fn address_source(&self) -> Result<AddressSource, CoreError> {
+        crate::core::with_runtime(|rt| rt.address_source())
+    }
+
+    /// Record in the wallet's own file that the user acknowledged the
+    /// imported-key warning (P6-X74, contract change: additive), so it is
+    /// shown once per wallet. Writes one settings row; touches no key,
+    /// address or counter. No wallet is the typed `NoWallet`.
+    pub async fn acknowledge_imported_key_warning(&self) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| rt.acknowledge_imported_key_warning())
     }
 
     /// Set or delete the address book label for `address` (PLAN §7.2

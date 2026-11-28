@@ -41,6 +41,13 @@ export global SendForm {
     in-out property<string> custom-rate: "";
     in-out property<string> label-value: "";
 
+    // P6-X76a (Michael's rc.1 notes): the form sends a future — the
+    // Futures page's "Send a future" opened it (the VM sets it on every
+    // entry to Send). The title and a line say so, Send all and Fee
+    // included are off (Core builds no future with the fee taken out of
+    // the amount), and the review sheet opens with "Make this a Future" on.
+    in property<bool> future-mode: false;
+
     // VM side (pushed by src/vm/send.rs after every user edit).
     in property<string> address-error: "";
     in property<string> amount-error: "";
@@ -306,7 +313,18 @@ export component SendScreen inherits Rectangle {
             // these task screens have no nav rail, so Back is the only way
             // out beside Escape) + the title (P6-UI2a).
             header := KitPageHeader {
-                title: "Send";
+                title: SendForm.future-mode ? "Send a future" : "Send";
+            }
+
+            // P6-X76a: the line under the title while the form sends a
+            // future (removed, not hidden, otherwise — cookbook pattern 6).
+            if SendForm.future-mode : future-note := Text {
+                text: "This send is a Future. After Next, you choose when it unlocks.";
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
             }
 
             // Address (paste allowed; a raptoreum: URI fills the form in the VM).
@@ -699,6 +717,8 @@ export component SendScreen inherits Rectangle {
                         sa-toggle := KitToggle {
                             label: "Send all";
                             checked <=> SendForm.max;
+                            // P6-X76a: off while the form sends a future.
+                            disabled: SendForm.future-mode;
                             changed => {
                                 SendForm.max-toggled(self.checked);
                             }
@@ -706,7 +726,7 @@ export component SendScreen inherits Rectangle {
                         fi-toggle := KitToggle {
                             label: "Fee included";
                             checked <=> SendForm.fee-included;
-                            disabled: SendForm.max;
+                            disabled: SendForm.max || SendForm.future-mode;
                             changed => {
                                 SendForm.fee-included-toggled(self.checked);
                             }

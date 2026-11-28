@@ -1,0 +1,125 @@
+// The first-scan progress block (P6-UI2g's restoring step, shared by the
+// import screen since P6-X60): the phase title, a bar (track + fill), the
+// blocks line, the ETA + peers lines, the close note and Cancel. One group:
+// `s4` between the rows. The screen sets the width (its centred
+// `content-max-sheet` column) and feeds its global's lines in; the VM maps
+// them from Core's `Sync` (`onboarding_restore::scan_lines`), so both
+// screens say the same things the same way.
+//
+// Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitButton } from "./button.slint";
+
+export component ScanProgress inherits VerticalLayout {
+    /// The phase title ("Scanning blocks", "Downloading older headers", …).
+    in property <string> title;
+    /// The title's accessible label ("Restore progress", "Import progress").
+    in property <string> title-label;
+    /// The bar's accessible label.
+    in property <string> bar-label;
+    /// The bar is up while the target is known (the VM's `bar_visible`).
+    in property <bool> bar-visible;
+    /// The fill fraction, 0..=1 (the VM clamps it).
+    in property <float> bar-fraction;
+    in property <string> blocks-line;
+    /// Hidden (no space) while empty.
+    in property <string> eta-line;
+    in property <string> peers-line;
+    in property <string> close-note;
+    callback cancel();
+
+    spacing: Theme.s4;
+
+    scan-title-t := Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.t-subtitle;
+        font-weight: 600;
+        // P6-X60 fix 1: the pass and "incomplete: …" titles are wider than
+        // the column at the 480×360 minimum window; wrap, never clip.
+        wrap: TextWrap.word-wrap;
+        width: parent.width;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.title-label;
+        accessible-value: self.text;
+    }
+
+    // The bar: a `border` track with an `accent` fill at `bar-fraction`.
+    // Down (zero height) while the target is unknown — 1.18.1 keeps layout
+    // space for visible:false items, so the height collapses too.
+    scan-bar := Rectangle {
+        width: parent.width;
+        height: root.bar-visible ? Theme.s2 : 0;
+        background: Theme.border;
+        border-radius: Theme.s2 / 2;
+        visible: root.bar-visible;
+        accessible-role: AccessibleRole.progress-indicator;
+        accessible-label: root.bar-label;
+
+        scan-bar-fill := Rectangle {
+            width: parent.width * root.bar-fraction;
+            height: parent.height;
+            background: Theme.accent;
+            border-radius: Theme.s2 / 2;
+            accessible-role: none;
+        }
+    }
+
+    scan-blocks-t := Text {
+        text: root.blocks-line;
+        color: Theme.text;
+        font-size: Theme.t-body;
+        width: parent.width;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Blocks line";
+        accessible-value: self.text;
+    }
+
+    scan-eta-t := Text {
+        text: root.eta-line;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        width: parent.width;
+        visible: root.eta-line != "";
+        height: root.eta-line != "" ? self.preferred-height : 0;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "ETA line";
+        accessible-value: self.text;
+    }
+
+    scan-peers-t := Text {
+        text: root.peers-line;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        width: parent.width;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Peers line";
+        accessible-value: self.text;
+    }
+
+    scan-close-note-t := Text {
+        text: root.close-note;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        wrap: TextWrap.word-wrap;
+        width: parent.width;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Close window note";
+        accessible-value: self.text;
+    }
+
+    // Cancel (non-primary, P5-V F3): the row is centred.
+    cancel-row := HorizontalLayout {
+        width: parent.width;
+        cross-axis-alignment: center;
+
+        cancel-btn := KitButton {
+            text: "Cancel";
+            secondary: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+}
