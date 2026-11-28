@@ -431,6 +431,8 @@ impl SpvSide for RestoreSide {
             scan.push(PumpScanBatch {
                 events: ph.events,
                 resume: ph.scanned,
+                scanned: ph.scanned,
+                withheld: Vec::new(),
             });
         }
         PumpRound {

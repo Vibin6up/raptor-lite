@@ -509,6 +509,8 @@ impl SpvSide for FilterSide {
             scan: vec![PumpScanBatch {
                 events: self.events(&watch, from, tip),
                 resume: tip,
+                scanned: tip,
+                withheld: Vec::new(),
             }],
             ..PumpRound::default()
         }
@@ -620,17 +622,14 @@ fn x50_resume_after_final_spends_sees_growth_in_the_scan_step() {
         !to_c.is_empty(),
         "the payment at 50 to the address only the grown window holds is delivered"
     );
-    // What is on disk when it is delivered: the growth block rolled the
-    // marker back to the round's floor (45) before the rescan, and a floor
-    // the lowered marker reaches goes with it (`cap_scanned_height`) — the
-    // marker itself, below the payment, is what a cut here resumes from.
-    assert!(
-        to_c[0]
-            .2
-            .as_deref()
-            .and_then(|m| m.parse::<u64>().ok())
-            .is_some_and(|m| (45..50).contains(&m)),
-        "the marker was rolled back below the payment for the rescan: {to_c:?}"
+    // What is on disk when it is delivered (P6-X69): the marker stayed at
+    // the tip (no rollback, no second scan of the range) and the round's
+    // floor (45), below the payment, is stored: a cut here resumes the
+    // re-check from the floor, so the payment is still owed and found.
+    assert_eq!(
+        (to_c[0].2.as_deref(), to_c[0].3.as_deref()),
+        (Some("51"), Some("45")),
+        "the marker stays at the tip and the floor covers the payment: {to_c:?}"
     );
     assert!(rt.watch().hash160s.contains(&c), "the runtime adopted it");
     assert_eq!(rt.watch().len(), wallet_len, "and dropped the Final coins");
