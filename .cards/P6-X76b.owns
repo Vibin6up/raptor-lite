@@ -1,0 +1,14 @@
+# P6-X76b (future badge: a maturity-countdown lock badge on future rows in Home, Activity and the tx detail — whichever trigger comes first, Core validateFutureCoin)
+.cards/P6-X76b.owns
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/components/future-badge.slint
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs

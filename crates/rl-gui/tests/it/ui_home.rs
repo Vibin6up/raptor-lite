@@ -17,10 +17,11 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_core::api::{
-    Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary, WalletInfo,
+    Balances, FutureDirection, FutureLock, PeerSummary, Snapshot, SyncPhase, SyncProgress,
+    TxStatus, TxSummary, WalletInfo,
 };
 use rl_core::{BlockHash, Txid};
-use rl_gui::events::{UiFlush, snapshot_to_flush};
+use rl_gui::events::{TipInfo, UiFlush, snapshot_to_flush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -1658,4 +1659,65 @@ fn peers_pill_dot_tones_contrast() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-X76b: the recent row's future badge ─────────────────────────────────
+
+/// The recent row of a future tx carries the lock badge and time left (the
+/// same `futures::badge` as Activity and the detail); a non-future row
+/// carries none.
+#[test]
+fn home_recent_row_shows_the_futures_badge() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // Tip 1_458_817 with two rows; tx 1 (t=600) leads — it is the future,
+    // confirmed at the tip with a 10-block maturity.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        tip: Some(TipInfo {
+            height: 1_458_817,
+            hash: BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        txs: vec![
+            tx(1, 600, TxStatus::Confirmed, 150_000_000),
+            tx(2, 500, TxStatus::Final, -100),
+        ],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 2, "two rows");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").future_label.as_str(),
+        "",
+        "no badge before the locks arrive"
+    );
+
+    // The lock lands through the badge read (the Futures page's read).
+    vm.lock()
+        .expect("vm lock")
+        .apply_future_badges(vec![FutureLock {
+            txid: Txid::of(&[1]),
+            amount_sats: 150_000_000,
+            maturity: Some(10),
+            lock_time: None,
+            confirmed_height: Some(1_458_817),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+            direction: FutureDirection::Incoming,
+            recipient: None,
+        }]);
+
+    let r0 = home().get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.future_label.as_str(), "Future locked");
+    assert!(r0.future_locked, "the closed padlock");
+    assert_eq!(r0.future_short.as_str(), "Future · ~10 blocks");
+    assert_eq!(r0.countdown.as_str(), "unlocks in ~10 blocks (~20 min)");
+
+    // The non-future row keeps no badge at all.
+    let r1 = home().get_rows().row_data(1).expect("row 1");
+    assert_eq!(r1.future_label.as_str(), "");
+    assert!(!r1.future_locked);
+    assert_eq!(r1.future_short.as_str(), "");
+    assert_eq!(r1.countdown.as_str(), "");
 }

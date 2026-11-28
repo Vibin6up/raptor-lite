@@ -698,7 +698,7 @@ fn activity_filters_switch() {
             .expect("row 0")
             .countdown
             .as_str()
-            .starts_with("in "),
+            .starts_with("unlocks in "),
         "the unlock countdown renders ({})",
         fut.row_data(0).expect("row 0").countdown.as_str()
     );
@@ -2358,4 +2358,75 @@ fn a_failure_of_the_previous_chip_shows_nothing() {
         "Failed to load activity history"
     );
     assert!(shows(&app, LOAD_FAILED));
+}
+
+// ── P6-X76b: the future row's lock badge ────────────────────────────────────
+
+/// A long time-locked future's row carries the badge (closed padlock words,
+/// the short form, the time left); a non-future row carries none; Core's
+/// `spendable` flip opens the padlock and keeps "Spendable".
+#[test]
+fn future_row_carries_the_lock_badge() {
+    let (app, vm) = app_on_activity();
+
+    // Newest first: tx 90 (t=450) leads — it is the future.
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx(1, 300, TxStatus::Confirmed, 40_000_000),
+            tx(90, 450, TxStatus::Confirmed, -2_000_000_000),
+        ],
+    );
+    for r in 0..activity(&app).get_rows().row_count() {
+        assert_eq!(
+            activity(&app)
+                .get_rows()
+                .row_data(r)
+                .expect("row")
+                .future_label
+                .as_str(),
+            "",
+            "no badge before the locks arrive"
+        );
+    }
+
+    // The locks land through the same read the Futures page shows.
+    vm.lock()
+        .expect("vm lock")
+        .apply_aux(vec![future_lock(90, 0, 10_000)], vec![]);
+
+    let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.future_label.as_str(), "Future locked");
+    assert!(r0.future_locked, "the closed padlock");
+    assert!(
+        r0.future_short.as_str().starts_with("Future · ~2 h"),
+        "the short form ({})",
+        r0.future_short.as_str()
+    );
+    assert!(
+        r0.countdown.as_str().starts_with("unlocks in ~2 h"),
+        "the time left ({})",
+        r0.countdown.as_str()
+    );
+    let r1 = activity(&app).get_rows().row_data(1).expect("row 1");
+    assert_eq!(
+        r1.future_label.as_str(),
+        "",
+        "a non-future row has no badge"
+    );
+    assert!(!r1.future_locked);
+    assert_eq!(r1.future_short.as_str(), "");
+    assert_eq!(r1.countdown.as_str(), "");
+
+    // Core's flag flips: the padlock opens, and the mature INCOMING coin
+    // keeps "Spendable" (the rows' established word).
+    let mut mature = future_lock(90, 0, 10_000);
+    mature.spendable = true;
+    vm.lock().expect("vm lock").apply_aux(vec![mature], vec![]);
+    let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
+    assert_eq!(r0.future_label.as_str(), "Future unlocked");
+    assert!(!r0.future_locked);
+    assert_eq!(r0.future_short.as_str(), "Future · unlocked");
+    assert_eq!(r0.countdown.as_str(), "Spendable");
 }

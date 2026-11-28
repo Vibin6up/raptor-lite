@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
-use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_core::api::{FutureDirection, FutureLock, ScriptView, TxDetail, TxStatus, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
@@ -1387,4 +1387,79 @@ fn the_copy_icon_fits_each_row_at_minimum_width() {
             );
         }
     }
+}
+
+// ── P6-X76b: the detail's future badge + confirmation lines ────────────────
+
+/// The shown tx's future lock (txid 1 — the fixture's tx): confirmed at
+/// height 100 with a 10-block maturity — locked at tip 102 (eight blocks
+/// left, the SAME count the Futures page's countdown shows), mature at 110.
+fn future_lock_for_shown_tx(spendable: bool) -> FutureLock {
+    FutureLock {
+        txid: txid(1),
+        amount_sats: 50_000_000,
+        maturity: Some(10),
+        lock_time: None,
+        confirmed_height: Some(100),
+        confirmed_time: Some(1_700_000_000),
+        spendable,
+        direction: FutureDirection::Incoming,
+        recipient: None,
+    }
+}
+
+#[test]
+fn detail_shows_the_futures_badge_and_confirmation_lines() {
+    let (app, vm) = app_on_tx_detail();
+
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+
+    // No future lock yet: the badge line hides; the confirmation lines show
+    // (height 100 at tip 102 → three confirmations).
+    let g = tx_detail(&app);
+    assert_eq!(g.get_confirmations().as_str(), "Confirmations: 3");
+    assert_eq!(g.get_block_height().as_str(), "Block height: 100");
+    assert_eq!(g.get_future_label().as_str(), "");
+    assert!(!g.get_future_locked());
+
+    // The lock lands through the badge read (the Futures page's read):
+    // closed padlock, the time left, the short form.
+    vm.lock()
+        .expect("vm lock")
+        .apply_future_badges(vec![future_lock_for_shown_tx(false)]);
+    let g = tx_detail(&app);
+    assert_eq!(g.get_future_label().as_str(), "Future locked");
+    assert!(g.get_future_locked(), "the closed padlock");
+    assert_eq!(
+        g.get_future_text().as_str(),
+        "unlocks in ~8 blocks (~16 min)"
+    );
+
+    // Core's flag flips: the padlock opens, and a mature INCOMING coin
+    // reads "Spendable" (the rows' established word).
+    vm.lock()
+        .expect("vm lock")
+        .apply_future_badges(vec![future_lock_for_shown_tx(true)]);
+    let g = tx_detail(&app);
+    assert_eq!(g.get_future_label().as_str(), "Future unlocked");
+    assert!(!g.get_future_locked());
+    assert_eq!(g.get_future_text().as_str(), "Spendable");
+
+    // A tx that is no future shows no badge at all.
+    vm.lock().expect("vm lock").apply_future_badges(Vec::new());
+    let g = tx_detail(&app);
+    assert_eq!(g.get_future_label().as_str(), "");
+    assert!(!g.get_future_locked());
+    assert_eq!(g.get_future_text().as_str(), "");
+
+    // An unmined tx: no confirmation count, no height (the lines hide).
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Unconfirmed, None)));
+    let g = tx_detail(&app);
+    assert_eq!(g.get_confirmations().as_str(), "");
+    assert_eq!(g.get_block_height().as_str(), "");
 }
