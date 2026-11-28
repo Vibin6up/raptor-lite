@@ -2173,6 +2173,9 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // as they are. No "Send failed:" in front: the payment may still go
         // through, and the toast stays until dismissed (`is_send_caveat`).
         CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => m.clone(),
+        // P6-X88: Core's own sentence ("Not enough funds: this send needs
+        // the locked smartnode collateral. …"), worded in messages.rs.
+        CoreError::CollateralLocked { .. } => messages::COLLATERAL_LOCKED.to_owned(),
         other => format!("Send failed: {other}"),
     }
 }

@@ -1,0 +1,21 @@
+# P6-X88 (smartnode collateral lock: exact-collateral coins locked by default at the draft choke point, typed CollateralLocked, per-coin unlock/lock list in Tools)
+.cards/P6-X88.owns
+crates/rl-wallet/src/lib.rs
+crates/rl-wallet/src/smartnode/mod.rs
+crates/rl-wallet/src/smartnode/lock.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/collateral.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/collateral_lock.rs
+crates/rl-gui/src/vm/collateral.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_collateral.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/ui/screens/tools-collateral.slint

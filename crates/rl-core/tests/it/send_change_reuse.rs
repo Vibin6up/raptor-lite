@@ -31,6 +31,13 @@
 //!    `no_priority_redraft_when_an_input_is_spent` — nor when an input of
 //!    the refused send was spent since (never a substitute coin).
 //!
+//! 8. `x78_*` (P6-X78, option C) — for 48 h after a send two peers refused,
+//!    every new send spends a coin of it (fixed, fee-included, Priority and
+//!    Max; after a restart; a coin of EACH refused send), says so on the
+//!    review sheet, and a draft made before the refusal without such a coin
+//!    is stale at confirm; after 48 h, after a send that never reached a
+//!    peer, or after an accepted send, the free pick is unchanged.
+//!
 //! `Core` keeps one process-wide runtime slot: every test holds this file's
 //! slot for its whole body (send_change.rs pattern) and the gate runs the
 //! `it` binary single-threaded.
@@ -1195,5 +1202,298 @@ async fn p6_x01_a_fee_refusal_after_a_lock_offers_nothing() {
         core.redraft_at_priority(d.id).await,
         Err(CoreError::UnknownDraft)
     ));
+    release(&mut guard).await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-X78 (option C, Michael 11-25; wave4-ASSIGN finding 110 Q1): for 48 h
+// after a send the network refused (`BroadcastRejected`: undone, its coins
+// freed), every new send spends at least one coin of it, so a retry can only
+// conflict with it — and the review sheet says only one of the two can go
+// through.
+
+/// A peer reject that is not about the fee.
+const BAD_REASON: &str = "tx: bad-txns-in-belowout";
+
+/// The draft warning a send that spends a refused send's coin carries.
+const SPENDS_REFUSED: &str = "This send spends a coin of a send the network refused, so only one of the two can ever go through";
+
+/// The settings row the refused sends are kept in: one line per send, its
+/// unix seconds, then its coins.
+const REFUSED_KEY: &str = "send.refused_recent";
+
+/// The coins a 1 RTM send needs both of (0.6 + 0.7 RTM), a 1 RTM send over
+/// them that two peers refuse, then a 5 RTM coin the free selection takes
+/// alone. The refuser accepts from here on.
+async fn refused_then_richer(
+    tag: &str,
+) -> (
+    tokio::sync::MutexGuard<'static, Option<Core>>,
+    PathBuf,
+    Arc<Refuser>,
+    RawTx,
+) {
+    let (guard, dir, refuser) = two_coin_wallet(tag).await;
+    refuser.refuse(Some(BAD_REASON));
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(d.inputs.len(), 2, "{d:?}");
+    let e = core.confirm(d.id, pw()).await.unwrap_err();
+    assert!(matches!(&e, CoreError::BroadcastRejected(_)), "{e:?}");
+    let refused = refuser.seen()[0].clone();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 5 * RTM, 2),
+        102,
+        Hash256::of(b"x78-richer"),
+    );
+    refuser.refuse(None);
+    (guard, dir, refuser, refused)
+}
+
+/// The input values of a draft (the refused coins are 0.6 and 0.7 RTM, the
+/// later one 5 RTM).
+fn input_values(d: &rl_core::api::Draft) -> Vec<u64> {
+    d.inputs.iter().filter_map(|i| i.value_sats).collect()
+}
+
+fn spends_a_refused_value(d: &rl_core::api::Draft) -> bool {
+    input_values(d)
+        .iter()
+        .any(|v| *v == 60_000_000 || *v == 70_000_000)
+}
+
+fn rewrite_refused_row(dir: &Path, f: impl Fn(&str) -> String) {
+    let db = rl_store::WalletDb::open(ledger_path(dir)).expect("open db");
+    let row = db
+        .settings_get(REFUSED_KEY)
+        .expect("settings_get")
+        .expect("the refused send is remembered on disk");
+    db.settings_set(REFUSED_KEY, &f(&row))
+        .expect("settings_set");
+}
+
+#[tokio::test]
+async fn x78_a_retry_after_a_refusal_spends_a_refused_coin() {
+    let (mut guard, _dir, refuser, refused) = refused_then_richer("x78-retry").await;
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft: {e}"));
+    assert!(spends_a_refused_value(&d), "{d:?}");
+    assert!(
+        d.warnings.iter().any(|w| w == SPENDS_REFUSED),
+        "the review sheet says only one can go through: {d:?}"
+    );
+    core.confirm(d.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm: {e}"));
+    let sent = refuser.seen().last().unwrap().clone();
+    assert!(
+        prev_outs(&sent)
+            .iter()
+            .any(|o| prev_outs(&refused).contains(o)),
+        "the signed retry conflicts with the refused send"
+    );
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_every_send_kind_spends_a_refused_coin() {
+    let (mut guard, _dir, _refuser, _refused) = refused_then_richer("x78-kinds").await;
+    let core = guard.as_ref().unwrap();
+    // Fee included: the free pick is the 5 RTM coin alone.
+    let fi = core
+        .draft_send(SendRequest {
+            amount: SendAmount::FeeIncluded(RTM),
+            ..send_req(foreign_addr(), 0)
+        })
+        .await
+        .unwrap_or_else(|e| panic!("fee-included draft: {e}"));
+    assert!(spends_a_refused_value(&fi), "{fi:?}");
+    assert!(fi.warnings.iter().any(|w| w == SPENDS_REFUSED), "{fi:?}");
+    // Priority rate.
+    let p = core
+        .draft_send(SendRequest {
+            fee_rate_sats_per_vb: Some(2),
+            ..send_req(foreign_addr(), RTM / 2)
+        })
+        .await
+        .unwrap_or_else(|e| panic!("priority draft: {e}"));
+    assert!(spends_a_refused_value(&p), "{p:?}");
+    // Send all spends every coin, the refused ones too.
+    let max = core
+        .draft_send(SendRequest {
+            amount: SendAmount::Max,
+            ..send_req(foreign_addr(), 0)
+        })
+        .await
+        .unwrap_or_else(|e| panic!("max draft: {e}"));
+    assert_eq!(input_values(&max).len(), 3, "{max:?}");
+    assert!(max.warnings.iter().any(|w| w == SPENDS_REFUSED), "{max:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_the_rule_holds_after_a_restart() {
+    let (mut guard, dir, _refuser, _refused) = refused_then_richer("x78-restart").await;
+    release(&mut guard).await;
+    *guard = Some(Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("restart: {e}")));
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft after the restart: {e}"));
+    assert!(spends_a_refused_value(&d), "{d:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_the_rule_ends_after_48_hours() {
+    let (mut guard, dir, _refuser, _refused) = refused_then_richer("x78-expiry").await;
+    // Move the refusal 48 h and a minute into the past.
+    rewrite_refused_row(&dir, |row| {
+        row.lines()
+            .map(|l| {
+                let (at, coins) = l.split_once(' ').expect("unix seconds, then the coins");
+                let at: i64 = at.parse().expect("unix seconds");
+                format!("{} {coins}", at - 48 * 3600 - 60)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(
+        input_values(&d),
+        vec![5 * RTM],
+        "the free pick again: {d:?}"
+    );
+    assert!(!d.warnings.iter().any(|w| w == SPENDS_REFUSED), "{d:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_two_refused_sends_need_a_coin_of_each() {
+    let (mut guard, dir, _refuser, refused) = refused_then_richer("x78-two").await;
+    // Split the one refused send into two, one coin each.
+    let ins = prev_outs(&refused);
+    rewrite_refused_row(&dir, |row| {
+        let at = row.split_once(' ').expect("unix seconds").0.to_owned();
+        ins.iter()
+            .map(|o| format!("{at} {}:{}", o.txid, o.vout))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap();
+    let mut values = input_values(&d);
+    values.sort_unstable();
+    assert_eq!(values, vec![60_000_000, 70_000_000], "{d:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_a_draft_made_before_the_refusal_cannot_confirm_after_it() {
+    let (mut guard, dir, refuser) = two_coin_wallet("x78-stale").await;
+    let core = guard.as_ref().unwrap();
+    let d1 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 5 * RTM, 2),
+        102,
+        Hash256::of(b"x78-stale"),
+    );
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(input_values(&d2), vec![5 * RTM], "{d2:?}");
+    refuser.refuse(Some(BAD_REASON));
+    assert!(matches!(
+        core.confirm(d1.id, pw()).await,
+        Err(CoreError::BroadcastRejected(_))
+    ));
+    refuser.refuse(None);
+    let e = core
+        .confirm(d2.id, pw())
+        .await
+        .expect_err("a draft without a refused coin is stale after the refusal");
+    assert!(
+        matches!(&e, CoreError::Other(m) if m.contains("draft is stale")),
+        "{e:?}"
+    );
+    assert_eq!(refuser.seen().len(), 1, "nothing more went out");
+    let d3 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert!(spends_a_refused_value(&d3), "{d3:?}");
+    core.confirm(d3.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("the new draft goes out: {e}"));
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn x78_normal_sends_are_unchanged() {
+    // No refusal, a send that never reached a peer, and an accepted send:
+    // none of them adds the rule.
+    let (mut guard, dir, refuser) = two_coin_wallet("x78-normal").await;
+    let core = guard.as_ref().unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 5 * RTM, 2),
+        102,
+        Hash256::of(b"x78-normal"),
+    );
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(input_values(&d), vec![5 * RTM], "{d:?}");
+    assert!(d.warnings.is_empty(), "{d:?}");
+    // Never written to a peer (`Other`, not `BroadcastRejected`).
+    let sw = Arc::new(Switch::default());
+    sw.fail.store(true, Ordering::SeqCst);
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(sw.clone()))).unwrap();
+    assert!(core.confirm(d.id, pw()).await.is_err());
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(input_values(&d), vec![5 * RTM], "{d:?}");
+    assert!(d.warnings.is_empty(), "{d:?}");
+    // Accepted.
+    refuser.refuse(None);
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(
+        refuser.clone(),
+    )))
+    .unwrap();
+    core.confirm(d.id, pw()).await.unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap();
+    assert!(!d.warnings.iter().any(|w| w == SPENDS_REFUSED), "{d:?}");
+    let db = rl_store::WalletDb::open(ledger_path(&dir)).expect("open db");
+    assert_eq!(db.settings_get(REFUSED_KEY).expect("settings_get"), None);
     release(&mut guard).await;
 }

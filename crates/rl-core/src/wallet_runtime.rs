@@ -95,6 +95,9 @@ pub(crate) struct CoreRuntime {
     /// inputs (`send::note_refusal` / `send::redraft_at_priority`; memory
     /// only).
     pub(crate) refused_for_fee: Option<(DraftId, crate::send::Refused)>,
+    /// P6-X78: refused sends whose settings-row write failed — kept for
+    /// the session so the 48 h rule still binds (`refused_sends::note`).
+    pub(crate) refused_unsaved: Vec<crate::refused_sends::RefusedSend>,
     /// P6-V24a (finding 039): the input consolidation slot — the one
     /// pending plan, the signing hold and the run (memory only).
     pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
@@ -237,6 +240,7 @@ impl CoreRuntime {
             drafts: HashMap::new(),
             next_draft_id: 1,
             refused_for_fee: None,
+            refused_unsaved: Vec::new(),
             consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,

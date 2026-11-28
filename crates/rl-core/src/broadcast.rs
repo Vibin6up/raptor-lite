@@ -61,6 +61,12 @@ pub const FEE_TOO_LOW: &str = "Two network peers refused the send: its fee was t
 /// The tx went out to one of the two senders only (P6-V40b).
 pub const ONE_PEER_WARNING: &str = "Sent to one peer only — the second peer did not take it";
 
+/// The draft warning on a send that spends a coin of a send the network
+/// refused in the last 48 h (P6-X78, option C): the review sheet states
+/// that only one of the two can confirm. Core has no replace-by-fee, so
+/// this is the wallet's answer to "cancel" and "speed up".
+pub const SPENDS_A_REFUSED_COIN: &str = "This send spends a coin of a send the network refused, so only one of the two can ever go through";
+
 /// What the user is told when a peer answered the send with Core's
 /// double-spend reject (P6-X79, drafted in the a1 fix-check, v1.1 brief):
 /// another transaction already spends one of its coins in that peer's
