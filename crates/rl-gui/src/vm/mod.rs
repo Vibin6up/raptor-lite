@@ -289,10 +289,25 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// through …" and "Sent to one peer only …". The user must not miss them
 /// (a re-send could pay twice), so their toast stays until dismissed, like
 /// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
-/// after 4 s. The texts stay Core's.
+/// after 4 s. The texts stay Core's. P6-X61 (X53-d1 N2): the caution
+/// sentence must END the message, in Core's two forms — the refusal that
+/// kept its record ("… {MAY_STILL_GO_THROUGH}.") and the Unconfirmed
+/// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
+/// only quotes it (a peer's reason, say) is not one. P6-X79: a peer's
+/// double-spend report ("Another transaction is spending the same coins …")
+/// is one too, in Core's words.
 fn is_send_caveat(message: &str) -> bool {
-    message == rl_core::broadcast::ONE_PEER_WARNING
-        || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
+    use rl_core::broadcast::{
+        COINS_RESERVED, CONFLICT_WARNING, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING,
+    };
+    let caution_ends = |m: &str| m.ends_with(MAY_STILL_GO_THROUGH);
+    message == ONE_PEER_WARNING
+        || message == CONFLICT_WARNING
+        || message.strip_suffix('.').is_some_and(caution_ends)
+        || message
+            .strip_suffix(COINS_RESERVED)
+            .and_then(|m| m.strip_suffix(". "))
+            .is_some_and(caution_ends)
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -464,6 +479,20 @@ pub enum VmResult {
     /// A book `Core::set_label` write finished (P5-B2-2): the pending
     /// write's outcome (`Err` keeps everything — one toast).
     BookWrite(Result<(), CoreError>),
+    /// P6-X72: a "My addresses" page landed (`Core::receive_addresses`, the
+    /// call Receive's list uses): `append` = a "Show more" page, else a
+    /// reload from the top (`limit` rows asked).
+    BookOwnList {
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    },
+    /// P6-X72: a book copy finished — `mine` = my address ("My address
+    /// copied"), else a contact's ("Contact address copied").
+    BookCopy {
+        mine: bool,
+        result: Result<(), ClipboardError>,
+    },
     /// A `Core::set_label` result for the tx detail's label edit (P5-B2-2
     /// decision 1, reworked by P5-FX-018): the write's outcome — on success
     /// the detail and the loaded history rows are RE-READ from Core (a
@@ -689,6 +718,13 @@ impl fmt::Debug for VmResult {
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
+            Self::BookOwnList {
+                page: Ok(rows),
+                append,
+                ..
+            } => write!(f, "BookOwnList(Ok({} rows), append={append})", rows.len()),
+            Self::BookOwnList { page: Err(e), .. } => write!(f, "BookOwnList(Err({e:?}))"),
+            Self::BookCopy { mine, result } => write!(f, "BookCopy(mine={mine}, {result:?})"),
             Self::TxLabel { result } => write!(f, "TxLabel {{ result: {result:?} }}"),
             Self::Assets { balances, sources } => write!(
                 f,
@@ -3251,6 +3287,15 @@ impl AppVm {
                     self.sections.address_book.dirty = true;
                     self.apply_book_write(res);
                 }
+                VmResult::BookOwnList {
+                    page,
+                    limit,
+                    append,
+                } => {
+                    self.sections.address_book.dirty = true;
+                    self.apply_book_own_list(page, limit, append);
+                }
+                VmResult::BookCopy { mine, result } => self.apply_book_copy(mine, result),
                 VmResult::TxLabel { result } => {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_label(result);
@@ -5795,7 +5840,124 @@ impl AppVm {
     /// label edit from the detail screen).
     pub fn enter_address_book(&mut self) {
         self.issue_address_book();
+        // P6-X72: "My addresses" reloads from the top too (keeping the
+        // user's paging) — a label may have changed on Receive.
+        let limit = self.address_book.own_reload_limit();
+        self.issue_book_own_list(0, limit, false);
         self.sync_address_book();
+    }
+
+    /// P6-X72: "Show more" under my addresses — the next page.
+    pub fn on_book_own_more(&mut self) {
+        self.note_activity();
+        let (offset, limit) = self.address_book.own_next_page();
+        self.issue_book_own_list(offset, limit, true);
+    }
+
+    /// P6-X72: issue a `Core::receive_addresses` page for "My addresses"
+    /// on the command thread (a wallet-file read — never network); the
+    /// result lands through [`VmResult::BookOwnList`]. Node-less tests issue
+    /// nothing (they seed through [`Self::apply_book_own_list`]).
+    fn issue_book_own_list(&mut self, offset: u32, limit: u32, append: bool) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.receive_addresses(offset, limit)),
+            move |res| {
+                let _ = tx.send(VmResult::BookOwnList {
+                    page: flatten_result(res),
+                    limit,
+                    append,
+                });
+            },
+        );
+    }
+
+    /// P6-X72: one "My addresses" page landed (`VmResult::BookOwnList`;
+    /// node-less UI tests call this directly as their seed). A failure keeps
+    /// the rows and toasts with Receive's words (a changed wallet file says
+    /// so, P6-X17).
+    pub fn apply_book_own_list(
+        &mut self,
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    ) {
+        match page {
+            Ok(rows) => self.address_book.apply_own(rows, limit, append),
+            Err(e) => {
+                tracing::error!("receive_addresses (address book) failed: {e}");
+                self.push_toast(if matches!(e, CoreError::WalletFileChanged) {
+                    wallet_file_changed_toast()
+                } else {
+                    Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to load your addresses".into(),
+                        sticky: false,
+                    }
+                });
+            }
+        }
+        self.sync_address_book();
+    }
+
+    /// P6-X72: my row's label edit — the form opens with Receive's "Label"
+    /// field (the address fixed). A negative index maps past the end and is
+    /// a no-op (P5-B2-F1 F5).
+    pub fn on_book_own_edit(&mut self, i: i32) {
+        self.note_activity();
+        self.address_book
+            .begin_own_edit(usize::try_from(i).unwrap_or(usize::MAX));
+        self.sync_address_book();
+    }
+
+    /// P6-X72: my row's copy icon — my full address to the clipboard
+    /// ("My address copied" / "Copy failed").
+    pub fn copy_book_own(&mut self, i: i32) {
+        self.note_activity();
+        let text = self
+            .address_book
+            .own_address(usize::try_from(i).unwrap_or(usize::MAX));
+        self.write_clipboard(text, |result| VmResult::BookCopy { mine: true, result });
+    }
+
+    /// P6-X72: a contact row's copy icon — the contact's full address to the
+    /// clipboard ("Contact address copied" / "Copy failed").
+    pub fn copy_book_contact(&mut self, i: i32) {
+        self.note_activity();
+        let text = self
+            .address_book
+            .contact_address(usize::try_from(i).unwrap_or(usize::MAX));
+        self.write_clipboard(text, |result| VmResult::BookCopy {
+            mine: false,
+            result,
+        });
+    }
+
+    /// P6-X72: a book copy landed — the toast says whose address was copied.
+    fn apply_book_copy(&mut self, mine: bool, result: Result<(), ClipboardError>) {
+        match result {
+            Ok(()) => self.push_toast(Toast {
+                kind: ToastKind::Success,
+                message: if mine {
+                    "My address copied"
+                } else {
+                    "Contact address copied"
+                }
+                .into(),
+                sticky: false,
+            }),
+            Err(e) => {
+                tracing::error!("address book copy failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Copy failed".into(),
+                    sticky: false,
+                });
+            }
+        }
     }
 
     /// The "Add" button: open the add form (empty fields, errors clear).
@@ -7861,6 +8023,27 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<AddressBookGlobal>().on_use_clicked(move |i| {
         with_vm(&v, |vm| vm.use_book_contact(i));
     });
+    // P6-X72: the contact copy, and "My addresses" (copy, label edit, Show
+    // more).
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_copy_clicked(move |i| {
+        with_vm(&v, |vm| vm.copy_book_contact(i));
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_copy_clicked(move |i| {
+            with_vm(&v, |vm| vm.copy_book_own(i));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_edit_clicked(move |i| {
+            with_vm(&v, |vm| vm.on_book_own_edit(i));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_own_more_requested(move || {
+            with_vm(&v, AppVm::on_book_own_more);
+        });
     // Tx detail label edit (P5-B2-2 decision 1): "Edit label" opens the
     // field (prefilled with the current label), the field mirrors its text
     // into the draft, Save issues `Core::set_label` for the tx's own
@@ -8268,5 +8451,53 @@ mod tests {
         });
         assert_eq!(plain_unconfirmed.len(), 1);
         assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
+    }
+
+    /// P6-X61 (X53-d1 N2): a message is a send caveat only when it ENDS
+    /// with the caution sentence, in Core's two forms (the refusal that
+    /// kept its record, the Unconfirmed warning), or is the one-peer line;
+    /// a text that only quotes the sentence is not. Red with `contains`:
+    /// the quoting texts were sticky caveats.
+    #[test]
+    fn a_send_caveat_ends_with_the_caution() {
+        use rl_core::broadcast::{
+            COINS_RESERVED, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING, REFUSED_BY_TWO_PEERS,
+        };
+        let kept = format!("{REFUSED_BY_TWO_PEERS} (tx: bad-txns). {MAY_STILL_GO_THROUGH}.");
+        let unconfirmed =
+            format!("Sent. A peer rejected it (x). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}");
+        for caveat in [kept.as_str(), unconfirmed.as_str(), ONE_PEER_WARNING] {
+            assert!(is_send_caveat(caveat), "{caveat:?}");
+        }
+        for other in [
+            format!("A peer said ({MAY_STILL_GO_THROUGH}.) and more"),
+            format!("{MAY_STILL_GO_THROUGH}. Something else."),
+            format!("{MAY_STILL_GO_THROUGH} (quoted)"),
+            format!("{MAY_STILL_GO_THROUGH}. {COINS_RESERVED} later"),
+        ] {
+            assert!(!is_send_caveat(&other), "{other:?}");
+        }
+    }
+
+    /// P6-X79 item 2: a peer's double-spend report after a send ("Another
+    /// transaction is spending the same coins …") stays until dismissed,
+    /// like the other send caveats, in Core's words. Red before: it was a
+    /// 4 s toast (it names neither caveat text `is_send_caveat` knew).
+    #[test]
+    fn the_double_spend_report_after_a_send_is_sticky() {
+        use rl_core::broadcast::{SendNotes, send_warnings};
+        let w = send_warnings(&SendNotes {
+            unconfirmed: true,
+            one_peer: false,
+            reject_reason: Some("tx: txn-mempool-conflict".into()),
+        });
+        let [w @ CoreWarning::Message(m)] = w.as_slice() else {
+            panic!("one message: {w:?}");
+        };
+        assert_eq!(m, rl_core::broadcast::CONFLICT_WARNING);
+        let t = warning_toast(w);
+        assert!(t.sticky, "{t:?}");
+        assert_eq!(t.kind, ToastKind::Info);
+        assert_eq!(&t.message, m, "Core's text, unchanged");
     }
 }

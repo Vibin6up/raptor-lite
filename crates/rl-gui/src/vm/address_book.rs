@@ -21,12 +21,21 @@
 //! Address validation is the same check Send uses: [`Address::parse`] against
 //! the wallet chain's `Params` — the display form the book stores
 //! (`set_label` stores the display string; `address_book` re-parses it).
+//!
+//! P6-X72 (Michael 11-27): the screen shows two groups — the contacts above
+//! ("Addresses I send to") and "My addresses" below: this wallet's receiving
+//! addresses through `Core::receive_addresses` (the call Receive's list uses,
+//! newest first, paged by [`OWN_PAGE`]). My rows offer copy and a label edit
+//! (the same form, with Receive's "Label" field — an empty label clears it);
+//! they are never deletable here, and one of my loaded addresses is refused
+//! as a new contact ("This is your own address").
 
+use rl_core::api::ReceiveAddress;
 use rl_core::{Address, Chain};
 
 use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
-use crate::{AddressBook as AddressBookGlobal, App, BookEntry};
+use crate::{AddressBook as AddressBookGlobal, App, BookEntry, OwnBookEntry};
 use slint::ComponentHandle;
 use slint::ModelRc;
 use slint::SharedString;
@@ -40,6 +49,28 @@ pub struct Entry {
     pub index: usize,
     /// The contact name (the book's label for the address).
     pub label: String,
+    /// The address in its display form (the wallet chain's params).
+    pub address: String,
+}
+
+/// The page size of "My addresses" (P6-X72): the same 100 rows a page as
+/// Receive's list.
+pub const OWN_PAGE: u32 = 100;
+
+/// The address line's error when the add form is given one of this wallet's
+/// own addresses (P6-X72): Core would file it as mine, not as a contact.
+const OWN_ADDRESS_ERROR: &str = "This is your own address";
+
+/// One "My addresses" row for the screen model (P6-X72): the label or "No
+/// label" (Receive's words), the display address and the row's index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnEntry {
+    /// The position in the loaded list (0-based, newest first).
+    pub index: usize,
+    /// The label, or "No label".
+    pub title: String,
+    /// A label is set (`false` draws the title muted).
+    pub labelled: bool,
     /// The address in its display form (the wallet chain's params).
     pub address: String,
 }
@@ -113,6 +144,20 @@ pub struct AddressBookVm {
     /// The question the confirmation card shows (`None` = closed): a
     /// delete, or a replace of an already-saved name (P5-FX-025).
     pending_confirm: Option<PendingConfirm>,
+    /// P6-X72: "My addresses" — the loaded `Core::receive_addresses` rows
+    /// (newest first; never mixed into `entries`).
+    own: Vec<ReceiveAddress>,
+    /// A first page of my addresses has landed.
+    own_loaded: bool,
+    /// Another page of my addresses may exist ("Show more").
+    own_more: bool,
+    /// The form edits the label of this own address (P6-X72; `None` = the
+    /// form is a contact's). The ADDRESS is kept, not the row index, so a
+    /// list reload under the open form never moves the write.
+    form_own: Option<Address>,
+    /// The pending write is a label on my own address (its result updates
+    /// `own`, never the contacts).
+    pending_own_write: bool,
 }
 
 impl Default for AddressBookVm {
@@ -131,6 +176,11 @@ impl Default for AddressBookVm {
             pending_write: None,
             close_form_on_write: false,
             pending_confirm: None,
+            own: Vec::new(),
+            own_loaded: false,
+            own_more: false,
+            form_own: None,
+            pending_own_write: false,
         }
     }
 }
@@ -190,12 +240,125 @@ impl AddressBookVm {
         !self.entries.is_empty()
     }
 
+    /// Contact row `i`'s full display address (what its copy icon copies;
+    /// out of range = `None`).
+    #[must_use]
+    pub fn contact_address(&self, i: usize) -> Option<String> {
+        self.entries
+            .get(i)
+            .map(|(a, _)| a.display(params_for(self.network)))
+    }
+
+    // ---- "My addresses" (P6-X72) ----
+
+    /// One `Core::receive_addresses` page landed: `append` adds a "Show
+    /// more" page; otherwise the list is replaced (entry reloads from the
+    /// top). Receive's rule for "Show more": a full page may have another.
+    pub fn apply_own(&mut self, page: Vec<ReceiveAddress>, limit: u32, append: bool) {
+        self.own_more = page.len() as u64 >= u64::from(limit);
+        if append {
+            self.own.extend(page);
+        } else {
+            self.own = page;
+        }
+        self.own_loaded = true;
+    }
+
+    /// The `(offset, limit)` of the next "Show more" page.
+    #[must_use]
+    pub fn own_next_page(&self) -> (u32, u32) {
+        (u32::try_from(self.own.len()).unwrap_or(u32::MAX), OWN_PAGE)
+    }
+
+    /// The `limit` of a reload from the top (at least one page, at least
+    /// what is loaded — a re-entry keeps the user's paging).
+    #[must_use]
+    pub fn own_reload_limit(&self) -> u32 {
+        u32::try_from(self.own.len())
+            .unwrap_or(u32::MAX)
+            .max(OWN_PAGE)
+    }
+
+    /// Another page of my addresses may exist ("Show more").
+    #[must_use]
+    pub fn own_more(&self) -> bool {
+        self.own_more
+    }
+
+    /// The line where my addresses would be ("" while rows show) —
+    /// Receive's words.
+    #[must_use]
+    pub fn own_note(&self) -> &'static str {
+        if !self.own.is_empty() {
+            ""
+        } else if self.own_loaded {
+            "No addresses yet"
+        } else {
+            "Loading addresses…"
+        }
+    }
+
+    /// My rows as the screen shows them (the label or "No label").
+    #[must_use]
+    pub fn own_entries(&self) -> Vec<OwnEntry> {
+        let params = params_for(self.network);
+        self.own
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let label = r.label.clone().unwrap_or_default();
+                OwnEntry {
+                    index: i,
+                    labelled: !label.is_empty(),
+                    title: if label.is_empty() {
+                        "No label".to_owned()
+                    } else {
+                        label
+                    },
+                    address: r.address.display(params),
+                }
+            })
+            .collect()
+    }
+
+    /// My row `i`'s full display address (what its copy icon copies; out of
+    /// range = `None`).
+    #[must_use]
+    pub fn own_address(&self, i: usize) -> Option<String> {
+        self.own
+            .get(i)
+            .map(|r| r.address.display(params_for(self.network)))
+    }
+
+    /// `address` is one of my loaded addresses (Core stays the authority —
+    /// it files a label on any wallet address as mine).
+    fn is_own(&self, address: &Address) -> bool {
+        self.own.iter().any(|r| r.address == *address)
+    }
+
+    /// Open the form for my row `i`'s label (P6-X72): the address is fixed,
+    /// the field is prefilled with the label (out of range is a no-op).
+    pub fn begin_own_edit(&mut self, i: usize) {
+        let Some(r) = self.own.get(i) else {
+            return;
+        };
+        let address = r.address.clone();
+        self.form_name = r.label.clone().unwrap_or_default();
+        self.form_address = address.display(params_for(self.network));
+        self.form_open = true;
+        self.form_index = None;
+        self.form_own = Some(address);
+        self.form_name_error.clear();
+        self.form_address_error.clear();
+    }
+
     // ---- the add / edit form ----
 
     /// Open the add form (empty fields, errors clear).
     pub fn begin_add(&mut self) {
         self.form_open = true;
         self.form_index = None;
+        self.form_own = None;
         self.form_name.clear();
         self.form_address.clear();
         self.form_name_error.clear();
@@ -210,6 +373,7 @@ impl AddressBookVm {
         };
         self.form_open = true;
         self.form_index = Some(i);
+        self.form_own = None;
         self.form_name = l.clone();
         self.form_address = a.display(params_for(self.network));
         self.form_name_error.clear();
@@ -236,6 +400,12 @@ impl AddressBookVm {
             String::new()
         } else {
             match Address::parse(&self.form_address, params_for(self.network)) {
+                // P6-X72: a new contact must not be one of my own addresses.
+                Ok(a)
+                    if self.form_index.is_none() && self.form_own.is_none() && self.is_own(&a) =>
+                {
+                    OWN_ADDRESS_ERROR.to_string()
+                }
                 Ok(_) => String::new(),
                 Err(_) => "Not a valid address".to_string(),
             }
@@ -266,16 +436,41 @@ impl AddressBookVm {
         &self.form_address_error
     }
 
-    /// The form's heading ("New contact" / "Edit contact"; "" = closed).
+    /// The form's heading ("New contact" / "Edit contact" / P6-X72's "Edit
+    /// label" for my address; "" = closed).
     #[must_use]
     pub fn form_heading(&self) -> String {
         if !self.form_open {
             return String::new();
         }
-        if self.form_index.is_some() {
+        if self.form_own.is_some() {
+            "Edit label".to_string()
+        } else if self.form_index.is_some() {
             "Edit contact".to_string()
         } else {
             "New contact".to_string()
+        }
+    }
+
+    /// The name field's label (P6-X72): "Name" for a contact, Receive's
+    /// "Label" for my address.
+    #[must_use]
+    pub fn form_name_label(&self) -> &'static str {
+        if self.form_own.is_some() {
+            "Label"
+        } else {
+            "Name"
+        }
+    }
+
+    /// The name field's placeholder (P6-X72): "Contact name", or Receive's
+    /// "Optional" for my address (an empty label clears it).
+    #[must_use]
+    pub fn form_name_placeholder(&self) -> &'static str {
+        if self.form_own.is_some() {
+            "Optional"
+        } else {
+            "Contact name"
         }
     }
 
@@ -285,16 +480,18 @@ impl AddressBookVm {
         self.form_open
     }
 
-    /// Edit mode fixes the address field (only the name changes).
+    /// Edit mode fixes the address field (only the name changes) — a
+    /// contact's edit and a label on my address alike.
     #[must_use]
     pub fn form_address_fixed(&self) -> bool {
-        self.form_index.is_some()
+        self.form_index.is_some() || self.form_own.is_some()
     }
 
     /// Close the form without writing (Cancel).
     pub fn cancel_form(&mut self) {
         self.form_open = false;
         self.form_index = None;
+        self.form_own = None;
         self.form_name.clear();
         self.form_address.clear();
         self.form_name_error.clear();
@@ -309,6 +506,26 @@ impl AddressBookVm {
     pub fn confirm_form(&mut self) -> Option<BookWrite> {
         if !self.form_open {
             return None;
+        }
+        // P6-X72: a label on my own address — an empty label clears it
+        // (Receive's rule); otherwise the same name check as a contact. No
+        // replace question: an own label upserts (P6-BOOK-1).
+        if let Some(address) = self.form_own.clone() {
+            let label = if self.form_name.trim().is_empty() {
+                None
+            } else {
+                if let Some(e) = name_error(&self.form_name) {
+                    self.form_name_error = e;
+                    return None;
+                }
+                Some(self.form_name.trim().to_string())
+            };
+            self.form_name_error.clear();
+            let write = BookWrite { address, label };
+            self.pending_write = Some(write.clone());
+            self.pending_own_write = true;
+            self.close_form_on_write = true;
+            return Some(write);
         }
         // The name check (mirrors Core's `set_label`, P5-FX-025): 1–64
         // visible characters, no control characters.
@@ -335,6 +552,12 @@ impl AddressBookVm {
                 }
             },
         };
+        // P6-X72: a new contact must not be one of my own addresses (Core
+        // would file it as mine, and it would vanish from the contacts).
+        if self.form_index.is_none() && self.is_own(&address) {
+            self.form_address_error = OWN_ADDRESS_ERROR.to_string();
+            return None;
+        }
         // Add mode: an address that already has a name is an OVERWRITE —
         // ask first (P5-FX-025); the write issues only on accept_confirm.
         // (Edit mode renames the row's own address: nothing is overwritten.)
@@ -352,6 +575,7 @@ impl AddressBookVm {
             address,
             label: Some(name),
         });
+        self.pending_own_write = false;
         self.close_form_on_write = true;
         self.pending_write.clone()
     }
@@ -431,6 +655,7 @@ impl AddressBookVm {
             }
         };
         self.pending_write = Some(write.clone());
+        self.pending_own_write = false;
         Some(write)
     }
 
@@ -460,10 +685,21 @@ impl AddressBookVm {
     /// toasts).
     pub fn apply_write_result(&mut self, res: Result<(), rl_core::api::CoreError>) {
         self.in_flight = false;
+        let own_write = std::mem::take(&mut self.pending_own_write);
         let Some(write) = self.pending_write.take() else {
             return;
         };
         match res {
+            // P6-X72: a label on my own address updates that row only —
+            // never the contacts (a cleared own label deletes nothing).
+            Ok(()) if own_write => {
+                if let Some(r) = self.own.iter_mut().find(|r| r.address == write.address) {
+                    r.label = write.label;
+                }
+                if self.close_form_on_write {
+                    self.cancel_form();
+                }
+            }
             Ok(()) => {
                 let params = params_for(self.network);
                 let display = write.address.display(params);
@@ -498,6 +734,22 @@ pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
         })
         .collect();
     g.set_rows(ModelRc::new(VecModel::from(items)));
+    // P6-X72: "My addresses".
+    let own: Vec<OwnBookEntry> = vm
+        .own_entries()
+        .into_iter()
+        .map(|e| OwnBookEntry {
+            index: e.index as i32,
+            title: SharedString::from(e.title),
+            labelled: e.labelled,
+            address: SharedString::from(e.address),
+        })
+        .collect();
+    g.set_own_rows(ModelRc::new(VecModel::from(own)));
+    g.set_own_note(SharedString::from(vm.own_note()));
+    g.set_own_more(vm.own_more());
+    g.set_form_name_label(SharedString::from(vm.form_name_label()));
+    g.set_form_name_placeholder(SharedString::from(vm.form_name_placeholder()));
     g.set_form_open(vm.form_open());
     g.set_form_heading(SharedString::from(vm.form_heading()));
     g.set_form_name(SharedString::from(vm.form_name()));
@@ -813,5 +1065,157 @@ mod tests {
         let mut vm = AddressBookVm::new();
         vm.begin_edit(3);
         assert!(!vm.form_open(), "no row there");
+    }
+
+    // ── P6-X72: "My addresses" beside the contacts ──────────────────────
+
+    /// One own receiving address as `Core::receive_addresses` returns it.
+    fn own(which: u8, label: Option<&str>) -> rl_core::api::ReceiveAddress {
+        rl_core::api::ReceiveAddress {
+            address: addr(which),
+            index: u32::from(which),
+            label: label.map(str::to_owned),
+            used: false,
+            payments: 0,
+            received_sats: 0,
+            last_used: None,
+        }
+    }
+
+    #[test]
+    fn own_rows_show_the_label_or_no_label_and_stay_out_of_the_contacts() {
+        let mut vm = AddressBookVm::new();
+        assert_eq!(
+            vm.own_note(),
+            "Loading addresses…",
+            "Receive's loading line"
+        );
+        vm.apply_own(Vec::new(), OWN_PAGE, false);
+        assert_eq!(vm.own_note(), "No addresses yet", "Receive's empty line");
+        vm.apply_own(vec![own(2, Some("Savings")), own(0, None)], OWN_PAGE, false);
+        assert_eq!(vm.own_note(), "");
+        let rows = vm.own_entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].title.as_str(), rows[0].labelled),
+            ("Savings", true)
+        );
+        assert_eq!(
+            (rows[1].title.as_str(), rows[1].labelled),
+            ("No label", false)
+        );
+        assert_eq!(rows[1].address, addr(0).display(&Params::MAINNET));
+        assert_eq!(rows[1].index, 1);
+        assert!(!vm.has_entries(), "my addresses never count as contacts");
+        assert!(vm.entries().is_empty());
+        assert_eq!(vm.own_address(0), Some(addr(2).display(&Params::MAINNET)));
+        assert_eq!(vm.own_address(9), None);
+        // Paging: a short page means no "Show more".
+        assert!(!vm.own_more());
+        assert_eq!(vm.own_reload_limit(), OWN_PAGE);
+    }
+
+    #[test]
+    fn own_paging_appends_and_reloads_keep_what_is_loaded() {
+        let mut vm = AddressBookVm::new();
+        vm.apply_own(vec![own(2, None), own(0, None)], 2, false);
+        assert!(vm.own_more(), "a full page may have another");
+        assert_eq!(vm.own_next_page(), (2, OWN_PAGE));
+        vm.apply_own(vec![own(1, None)], OWN_PAGE, true);
+        assert_eq!(vm.own_entries().len(), 3, "appended");
+        assert!(!vm.own_more());
+    }
+
+    #[test]
+    fn my_own_address_cannot_be_added_as_a_contact() {
+        let mut vm = AddressBookVm::new();
+        vm.apply_own(vec![own(2, None)], OWN_PAGE, false);
+        vm.begin_add();
+        vm.set_form_name("Me");
+        vm.set_form_address(addr(2).display(&Params::MAINNET));
+        assert_eq!(
+            vm.form_address_error(),
+            "This is your own address",
+            "flagged live"
+        );
+        assert!(vm.confirm_form().is_none(), "no write for my own address");
+        assert_eq!(vm.form_address_error(), "This is your own address");
+        assert!(!vm.confirm_open(), "no replace question either");
+        // A contact's address still saves.
+        vm.set_form_address(addr(0).display(&Params::MAINNET));
+        assert_eq!(vm.form_address_error(), "");
+        assert!(vm.confirm_form().is_some());
+    }
+
+    #[test]
+    fn a_label_on_my_address_writes_that_address_and_only_its_row() {
+        let mut vm = AddressBookVm::new();
+        vm.apply_book(sample_book());
+        vm.apply_own(vec![own(2, Some("Savings"))], OWN_PAGE, false);
+        vm.begin_own_edit(0);
+        assert!(vm.form_open());
+        assert_eq!(vm.form_heading(), "Edit label");
+        assert_eq!(vm.form_name_label(), "Label", "Receive's field name");
+        assert_eq!(
+            vm.form_name_placeholder(),
+            "Optional",
+            "Receive's placeholder"
+        );
+        assert!(vm.form_address_fixed());
+        assert_eq!(vm.form_name(), "Savings");
+        assert_eq!(vm.form_address(), addr(2).display(&Params::MAINNET));
+
+        // A reload that reorders the rows while the form is open does not
+        // move the write to another address (the form keeps the address).
+        vm.apply_own(vec![own(1, None), own(2, Some("Savings"))], OWN_PAGE, false);
+        vm.set_form_name("  Cold  ");
+        let write = vm.confirm_form().expect("the write is ready");
+        assert_eq!(write.address, addr(2));
+        assert_eq!(write.label.as_deref(), Some("Cold"));
+        vm.begin_write();
+        vm.apply_write_result(Ok(()));
+        assert!(!vm.form_open());
+        let titles: Vec<String> = vm.own_entries().into_iter().map(|e| e.title).collect();
+        assert_eq!(titles, vec!["No label", "Cold"]);
+        assert_eq!(vm.entries().len(), 2, "the contacts are untouched");
+
+        // An empty label clears it (Receive's rule), a bad one is refused.
+        vm.begin_own_edit(1);
+        vm.set_form_name("a".repeat(65));
+        assert!(vm.confirm_form().is_none(), "too long");
+        vm.set_form_name("   ");
+        let write = vm.confirm_form().expect("the clear is ready");
+        assert_eq!(write.label, None, "an empty label clears it");
+        vm.begin_write();
+        vm.apply_write_result(Ok(()));
+        assert_eq!(vm.own_entries()[1].title, "No label");
+        assert_eq!(
+            vm.entries().len(),
+            2,
+            "a cleared own label never deletes a contact"
+        );
+    }
+
+    #[test]
+    fn the_contact_form_keeps_its_own_words() {
+        let mut vm = AddressBookVm::new();
+        vm.apply_book(sample_book());
+        vm.begin_edit(0);
+        assert_eq!(vm.form_name_label(), "Name");
+        assert_eq!(vm.form_name_placeholder(), "Contact name");
+        vm.cancel_form();
+        vm.begin_add();
+        assert_eq!(vm.form_heading(), "New contact");
+        assert_eq!(vm.form_name_label(), "Name");
+        assert!(!vm.form_address_fixed());
+        // An out-of-range own edit is a no-op.
+        vm.cancel_form();
+        vm.begin_own_edit(4);
+        assert!(!vm.form_open());
+        assert_eq!(
+            vm.contact_address(1),
+            Some(sample_book()[1].0.display(&Params::MAINNET))
+        );
+        assert_eq!(vm.contact_address(5), None);
     }
 }

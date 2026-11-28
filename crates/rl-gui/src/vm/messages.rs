@@ -330,6 +330,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::WalletAlreadyHere => "WalletAlreadyHere",
         CoreError::BackupOldFormat => "BackupOldFormat",
         CoreError::BackupInDataFolder => "BackupInDataFolder",
+        CoreError::StillSyncing => "StillSyncing",
         CoreError::Other(_) => "Other",
     }
 }

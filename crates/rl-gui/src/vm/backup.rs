@@ -625,8 +625,6 @@ impl AppVm {
             return;
         };
         let data_dir = self.save_guard_dir();
-        // The wallet's chain (from `set_gui_settings`): its wallets folder.
-        let network = self.receive.network();
         h.clone().call(
             move |core, rt| {
                 // P6-X13 item 1: never into the data folder (Core's live
@@ -635,8 +633,9 @@ impl AppVm {
                 // it itself too, P6-X29). P6-X51: the wallets / chain folder
                 // count wherever a link puts them, and so does a wallet file
                 // that is a link: a Replace never renames over it (Core sees
-                // only the temporary name).
-                if in_data_folder(&dest, data_dir.as_deref(), network) {
+                // only the temporary name). Every chain's folders count
+                // (P6-X51b), so no network is passed (P6-X84).
+                if in_data_folder(&dest, data_dir.as_deref()) {
                     return Err(CoreError::BackupInDataFolder);
                 }
                 // A file there when the dialog answered: the user said
