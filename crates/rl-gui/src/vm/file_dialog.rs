@@ -44,8 +44,6 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rl_core::Chain;
-
 /// P6-X13 item 1: a Save target inside the app's data folder.
 pub const IN_DATA_FOLDER: &str = "Choose a folder outside Raptor Lite's data folder.";
 /// P6-X13 item 3: no dialog could open (Linux without a portal or zenity).
@@ -105,17 +103,17 @@ pub trait FileDialog {
 }
 
 /// P6-X13 item 1: whether a Save to `target` (it may not exist yet) would
-/// write inside the app's data folder `data_dir`, or `network`'s wallets /
-/// chain folder, also when linked elsewhere — Core's live
+/// write inside the app's data folder `data_dir`, or any chain's wallets /
+/// chain folder there (P6-X51b), also when linked elsewhere — Core's live
 /// `<wallet>.sqlite` and its -wal/-shm, gui.toml, the logs. Core's rule
 /// (`rl_core::in_data_folder`, one definition since P6-X29, the same
 /// helper as the backup's own check since P6-X51): all sides compared
 /// canonical (symlinks resolved; on Windows case-insensitive and
-/// `\\?\`-tolerant). Fail closed: no data folder, or a side that can't be
-/// resolved, counts as inside.
+/// `\\?\`-tolerant; on Unix by file identity too, P6-X84). Fail closed: no
+/// data folder, or a side that can't be resolved, counts as inside.
 #[must_use]
-pub fn in_data_folder(target: &Path, data_dir: Option<&Path>, network: Chain) -> bool {
-    data_dir.is_none_or(|d| rl_core::in_data_folder(target, d, network))
+pub fn in_data_folder(target: &Path, data_dir: Option<&Path>) -> bool {
+    data_dir.is_none_or(|d| rl_core::in_data_folder(target, d))
 }
 
 /// P6-X13 item 3: whether rfd can show a dialog on this Linux desktop. rfd
@@ -452,8 +450,7 @@ mod tests {
         let out = root.join("raptor-lite-backups");
         std::fs::create_dir_all(&out).expect("out dir");
         let d = Some(data.as_path());
-        let in_data_folder =
-            |t: &Path, d: Option<&Path>| super::in_data_folder(t, d, Chain::Regtest);
+        let in_data_folder = super::in_data_folder;
 
         assert!(in_data_folder(&wallet, d), "the wallet file itself");
         assert!(in_data_folder(&wallets.join("alpha.sqlite-wal"), d));

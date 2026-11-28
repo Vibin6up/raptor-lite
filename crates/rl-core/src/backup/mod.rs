@@ -88,7 +88,7 @@ impl CoreRuntime {
         // disk), and a target there is beside the live wallet all the same.
         // P6-X51: one helper, shared with the app's Save dialogs and the
         // CLI (`wallets_dir` is `<data_dir>/<network>/wallets`).
-        if in_data_folder(dest, &self.cfg.data_dir, self.cfg.network) {
+        if in_data_folder(dest, &self.cfg.data_dir) {
             return Err(CoreError::BackupInDataFolder);
         }
         if taken(dest) {
@@ -238,18 +238,40 @@ fn store_backup(db: &WalletDb, out: &Path, password: &[u8]) -> Result<usize, Cor
 
 /// Move the finished temporary file to `dest` without replacing anything:
 /// a hard link fails when `dest` exists, atomically. A folder whose file
-/// system has no hard links (FAT, exFAT, some network shares) gets a
-/// check, then a rename.
-fn place_new(mut temp: Leftover, dest: &Path) -> Result<(), CoreError> {
-    match std::fs::hard_link(temp.path(), dest) {
+/// system has no hard links (FAT, exFAT, some network shares) first claims
+/// the name as atomically, with a new empty owner-only file (`create_new`
+/// fails when anything has the name, even a dangling link), then renames
+/// the temporary file over its own claim: no check-then-rename window
+/// (P6-X84, delta a1/a5 T7). A failed rename takes the claim away again.
+fn place_new(temp: Leftover, dest: &Path) -> Result<(), CoreError> {
+    place_new_with(temp, dest, |from, to| std::fs::hard_link(from, to), || {})
+}
+
+/// [`place_new`] with its hard link, and the moment its fallback starts
+/// (before the claim), as parameters for the tests.
+fn place_new_with(
+    mut temp: Leftover,
+    dest: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    fallback: impl FnOnce(),
+) -> Result<(), CoreError> {
+    match link(temp.path(), dest) {
         // The temporary name goes when `temp` drops.
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(CoreError::BackupFileExists),
         Err(_) => {
-            if taken(dest) {
-                return Err(CoreError::BackupFileExists);
+            fallback();
+            match create_owner_only(dest) {
+                Ok(claim) => drop(claim),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(CoreError::BackupFileExists);
+                }
+                Err(e) => return Err(write_error(&e)),
             }
-            std::fs::rename(temp.path(), dest).map_err(|e| write_error(&e))?;
+            if let Err(e) = std::fs::rename(temp.path(), dest) {
+                let _ = std::fs::remove_file(dest);
+                return Err(write_error(&e));
+            }
             temp.disarm();
             Ok(())
         }
@@ -261,13 +283,17 @@ fn place_new(mut temp: Leftover, dest: &Path) -> Result<(), CoreError> {
 /// appended; a dangling symlink is followed by hand. A part under a file
 /// is appended like a missing one (nothing can be made there: a stray
 /// file named `main` must not hide the folders beside it, P6-X51b).
+/// A root that isn't there (`E:\` of an unplugged drive, the target of a
+/// linked chain folder) stands as given: nothing can be written inside a
+/// drive that is gone, and the folders on it still compare by name
+/// (P6-X84, X51b-R C1).
 /// `None` when a part can't be read (permission, a loop): the caller then
 /// refuses.
 fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
     if depth > 40 {
         return None;
     }
-    match std::fs::canonicalize(p) {
+    match canonicalize(p) {
         Ok(c) => Some(c),
         Err(e)
             if matches!(
@@ -275,9 +301,13 @@ fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            let parent = match p.parent() {
-                Some(q) if !q.as_os_str().is_empty() => q,
-                _ => Path::new("."),
+            let Some(parent) = p.parent() else {
+                return p.has_root().then(|| p.to_path_buf());
+            };
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
             };
             // A dangling symlink: where it points may be created inside.
             if let Ok(to) = std::fs::read_link(p) {
@@ -289,6 +319,45 @@ fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
         Err(_) => None,
     }
 }
+
+/// `std::fs::canonicalize`; a test can make a root vanish
+/// ([`test_seam::unplug`]).
+fn canonicalize(p: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if test_seam::unplugged(p) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    std::fs::canonicalize(p)
+}
+
+/// A place's identity on its volume: device and inode, of the entry itself
+/// (a last-part link is not followed). Unix only (P6-X84, X51b-R C2): on a
+/// case-insensitive volume (FAT or exFAT under Linux, macOS by default)
+/// `realpath` keeps the case as typed, so two spellings of one folder or
+/// file differ by name but not here. `None` where nothing is there, and
+/// on Windows (std has no stable file id there; names compare without
+/// case already, [`within`]).
+fn file_id(p: &Path) -> Option<Id> {
+    #[cfg(test)]
+    let folded = test_seam::folded(p);
+    #[cfg(test)]
+    let p = folded.as_deref().unwrap_or(p);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(p)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        None
+    }
+}
+
+/// [`file_id`]'s answer.
+type Id = (u64, u64);
 
 /// `child` is `parent` or inside it, component by component. `windows`:
 /// case-insensitive, `/` and `\` alike, tolerant of the `\\?\` and
@@ -326,39 +395,53 @@ fn win_parts(p: &Path) -> Vec<String> {
 /// compared on their own (either may be a link to another disk, P6-X43),
 /// and so is a wallet file that is itself a link: its real path and its
 /// -wal/-shm/-journal (P6-X51). Every chain's folders count, not only
-/// `_network`'s: the other chain's may be linked away too, and its wallet
-/// file is as live when the app next starts on it (P6-X51b; the
-/// parameter stays for the callers). Both the target's real path and its
-/// landing path (its folder resolved, its own name kept) are compared: a
-/// target that is itself a link, `<data>/gui.toml -> /out/gui.toml`, is
-/// replaced where it is by the final rename (P6-X51b). All sides are
-/// compared canonical (symlinks resolved, a dangling one followed; on
-/// Windows case-insensitive and `\\?\`-tolerant). Fail closed: a side
-/// that can't be resolved, a wallets folder that can't be listed, or an
-/// entry there that can't be resolved and is named like a wallet file,
-/// counts as inside (`on_linked_wallet_file`).
+/// the running one's: the other chain's may be linked away too, and its
+/// wallet file is as live when the app next starts on it (P6-X51b; so
+/// the helper takes no network since P6-X84). Both the target's real
+/// path and its landing path (its folder resolved, its own name kept)
+/// are compared: a target that is itself a link, `<data>/gui.toml ->
+/// /out/gui.toml`, is replaced where it is by the final rename (P6-X51b).
+/// All sides are compared canonical (symlinks resolved, a dangling one
+/// followed, a root that isn't there as given; on Windows
+/// case-insensitive and `\\?\`-tolerant), and on Unix by file identity
+/// too: a protected folder or linked wallet file that is the target or
+/// one of its existing folders by device and inode counts, whatever case
+/// a case-insensitive volume was typed in (`file_id`, P6-X84). Fail
+/// closed: a side that can't be resolved, a wallets folder that can't be
+/// listed, or an entry there that can't be resolved and is named like a
+/// wallet file, counts as inside (`on_linked_wallet_file`).
 /// [`Core::backup_wallet`](crate::api::Core::backup_wallet) refuses such
 /// a target (`BackupInDataFolder`); the app's Save dialogs (backup and
 /// CSV export) and the CLI's `backup` check it too, before Core is asked
 /// (P6-X13; one rule, kept here since P6-X29; one helper for all three
 /// since P6-X51).
 #[must_use]
-pub fn in_data_folder(target: &Path, data_dir: &Path, _network: Chain) -> bool {
+pub fn in_data_folder(target: &Path, data_dir: &Path) -> bool {
     let (Some(t), Some(landing)) = (resolve(target, 0), landing(target)) else {
         return true;
     };
     let windows = cfg!(windows);
     let sides = [t.as_path(), landing.as_path()];
+    // Each side and every existing folder on its way, by identity.
+    let ids: Vec<Id> = sides
+        .iter()
+        .flat_map(|s| s.ancestors())
+        .filter_map(file_id)
+        .collect();
+    let on_the_way = |p: &Path| file_id(p).is_some_and(|id| ids.contains(&id));
     let wallets = |c: &Chain| data_dir.join(c.name()).join("wallets");
     let folders = Chain::ALL
         .iter()
         .flat_map(|c| [data_dir.join(c.name()), wallets(c)]);
     std::iter::once(data_dir.to_path_buf())
         .chain(folders)
-        .any(|d| resolve(&d, 0).is_none_or(|d| sides.iter().any(|s| within(s, &d, windows))))
+        .any(|d| {
+            resolve(&d, 0)
+                .is_none_or(|d| sides.iter().any(|s| within(s, &d, windows)) || on_the_way(&d))
+        })
         || Chain::ALL
             .iter()
-            .any(|c| on_linked_wallet_file(&sides, &wallets(c), windows))
+            .any(|c| on_linked_wallet_file(&sides, &on_the_way, &wallets(c), windows))
 }
 
 /// Where a rename to `target` lands: its folder resolved, its own name
@@ -387,8 +470,16 @@ const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// An entry that can't be read or resolved refuses only when it is named
 /// like a wallet file or its sidecar (Core counts it, [`wallet_named`]);
 /// any other is passed over, so one broken link can't block every backup
-/// and export (P6-X51b).
-fn on_linked_wallet_file(sides: &[&Path], wallets: &Path, windows: bool) -> bool {
+/// and export (P6-X51b). On Unix the real place also counts by identity
+/// (`on_the_way`: it is a side or one of a side's folders; a hard link to
+/// it counts as the file, the stricter reading), and so does a sidecar
+/// name there in any case ([`is_sidecar_by_id`]; P6-X84).
+fn on_linked_wallet_file(
+    sides: &[&Path],
+    on_the_way: &dyn Fn(&Path) -> bool,
+    wallets: &Path,
+    windows: bool,
+) -> bool {
     let entries = match std::fs::read_dir(wallets) {
         Ok(e) => e,
         Err(e)
@@ -417,6 +508,8 @@ fn on_linked_wallet_file(sides: &[&Path], wallets: &Path, windows: bool) -> bool
         if sides
             .iter()
             .any(|t| within(t, &real, windows) || is_sidecar(t, &real, windows))
+            || on_the_way(&real)
+            || file_id(&real).is_some_and(|id| sides.iter().any(|t| is_sidecar_by_id(t, id)))
         {
             return true;
         }
@@ -460,6 +553,36 @@ fn is_sidecar(t: &Path, file: &Path, windows: bool) -> bool {
                     .is_some_and(|rest| SIDECARS.iter().any(|s| rest == s.as_bytes()))
         }
         _ => false,
+    }
+}
+
+/// Unix: `t` is named like one of [`SIDECARS`] (any case) after a name
+/// that opens the file with identity `id` from `t`'s own folder: on a
+/// case-insensitive volume `ALPHA.SQLITE-WAL` is `alpha.sqlite`'s WAL
+/// (P6-X84, X51b-R C2). On a case-sensitive one only the file's own name
+/// opens it, and `alpha.sqlite-WAL` beside it refuses too, as
+/// [`wallet_named`] reads names without case on every host (the stricter
+/// reading). Never on Windows ([`file_id`]).
+fn is_sidecar_by_id(t: &Path, id: Id) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (Some(dir), Some(name)) = (t.parent(), t.file_name()) else {
+            return false;
+        };
+        let name = name.as_bytes();
+        SIDECARS.iter().any(|s| {
+            name.len() > s.len() && {
+                let (stem, suffix) = name.split_at(name.len() - s.len());
+                suffix.eq_ignore_ascii_case(s.as_bytes())
+                    && file_id(&dir.join(OsStr::from_bytes(stem))) == Some(id)
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (t, id);
+        false
     }
 }
 
@@ -687,10 +810,12 @@ fn restore_io_error(e: &io::Error) -> CoreError {
 }
 
 /// Test seam: a failure injected, or a file made to appear, between the
-/// write and the move.
+/// write and the move; a vanished root and a case-insensitive volume for
+/// [`in_data_folder`] (P6-X84).
 #[cfg(test)]
 pub(crate) mod test_seam {
-    use std::path::PathBuf;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -733,6 +858,41 @@ pub(crate) mod test_seam {
         *APPEAR
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+    }
+
+    thread_local! {
+        /// This thread's [`unplug`]ged root.
+        static GONE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// This thread's [`fold_case_under`] folder.
+        static FOLD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// P6-X84 (X51b-R C1): on this thread `canonicalize` finds nothing at
+    /// or under `root`, as for the drive of a junction that was unplugged
+    /// (`None` plugs it back). Per thread: the path-rule tests run in
+    /// parallel, outside `core::test_guard`.
+    pub(crate) fn unplug(root: Option<PathBuf>) {
+        GONE.with(|g| *g.borrow_mut() = root);
+    }
+
+    pub(super) fn unplugged(p: &Path) -> bool {
+        GONE.with(|g| g.borrow().as_ref().is_some_and(|r| p.starts_with(r)))
+    }
+
+    /// P6-X84 (X51b-R C2): on this thread a file identity under `dir` is
+    /// looked up with the rest of the path in lower case, as a
+    /// case-insensitive volume finds it (`None` turns it off).
+    pub(crate) fn fold_case_under(dir: Option<PathBuf>) {
+        FOLD.with(|f| *f.borrow_mut() = dir);
+    }
+
+    pub(super) fn folded(p: &Path) -> Option<PathBuf> {
+        FOLD.with(|f| {
+            let f = f.borrow();
+            let dir = f.as_ref()?;
+            let rest = p.strip_prefix(dir).ok()?;
+            Some(dir.join(rest.to_string_lossy().to_lowercase()))
+        })
     }
 
     pub(super) fn fail_point() -> Result<(), CoreError> {
