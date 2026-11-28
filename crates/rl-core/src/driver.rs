@@ -651,6 +651,10 @@ impl LiveDriver {
         // hand it to the scanner around each scan window (teardown
         // clears the slot again).
         crate::spv::set_scan_pause_token(Some(Arc::clone(&driver.scan_pause)));
+        // P6-X69: and the stop flag, so a scan inside a steady round (an
+        // import made while the app runs, a growth re-check) ends at its
+        // next batch boundary when the app closes.
+        crate::spv::set_scan_stop_token(Some(Arc::clone(&driver.stop)));
         // P5-FX-017c-F1: the runtime's steady finality retry runs on
         // this driver's pacer and clock (`ensure_spv` picks the
         // registration up when it builds the runtime).
@@ -1016,6 +1020,7 @@ impl LiveDriver {
         // the bridge slot so a later Core in this process does not inherit
         // a stale token.
         crate::spv::set_scan_pause_token(None);
+        crate::spv::set_scan_stop_token(None);
         match small_runtime() {
             Ok(rt) => rt.block_on(core.shutdown()),
             Err(e) => {
@@ -1132,8 +1137,12 @@ pub(crate) fn small_runtime() -> Result<Runtime, CoreError> {
 /// The cached snapshot's phase is [`SyncPhase::SteadyState`] (the pump's
 /// wait condition; `false` before a `Core` exists or after shutdown).
 fn steady_state_reached() -> bool {
+    // P6-X69: or the startup sequence finished with a re-check still owed
+    // (it then reports `Scanning`, honestly, and never `SteadyState`): the
+    // rounds are what finish that re-check, so the pump must start.
     crate::core::with_runtime(|rt| Ok(rt.events.snapshot().sync.phase == SyncPhase::SteadyState))
         .unwrap_or(false)
+        || crate::spv::spv_startup_done()
 }
 
 /// The failing phase's pacer key (P5-FX-017c), from the cached

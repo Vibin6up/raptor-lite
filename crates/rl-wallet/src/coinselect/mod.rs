@@ -103,6 +103,16 @@ pub const MAX_STANDARD_TX_SIZE: usize = 100_000;
 pub const DUST_P2PKH: u64 =
     ((INPUT_SIZE_P2PKH + OUTPUT_SIZE_P2PKH) as u64) * FeeRate::DUST_RELAY / 1_000;
 
+/// P6-X81 (dust): the largest incoming payment that the existing uneconomic
+/// rule rejects at the wallet's default rate — `consolidate::is_economic(v,
+/// INPUT_SIZE_P2PKH, FeeRate::MINIMUM)` fails, i.e. a payment of at most the
+/// fee its own 148-byte input costs at 1 sat/vB (`= 148` sat). This is that
+/// rule evaluated once, not a new threshold: a payment of at most this many
+/// sats cannot pay for moving itself, so the ledger books it frozen
+/// ([`crate::ledger::FLAG_FROZEN`]) and sends and the default consolidation
+/// never move it on its own.
+pub const DUST_LIMIT_SATS: u64 = (INPUT_SIZE_P2PKH as u64) * FeeRate::MINIMUM.sat_per_kb() / 1_000;
+
 // ── Fees ────────────────────────────────────────────────────────────────────
 
 /// Fee rate in sat/kB — Core's unit (spec 12: min relay 1,000 sat/kB,

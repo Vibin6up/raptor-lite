@@ -786,12 +786,20 @@ impl SpvSide for LiveSide {
                         scan.push(PumpScanBatch {
                             events: Self::scan_batch_events(&batch),
                             resume,
+                            // P6-X69: the runtime settles the withheld
+                            // entries from their full blocks and raises
+                            // the marker past the settled ones.
+                            scanned: batch.scanned,
+                            withheld: batch.withheld.clone(),
                         });
                         if batch.done {
                             break;
                         }
                         cursor = batch.scanned + 1;
                     }
+                    // P6-X69: the app is closing (the scanner saw the
+                    // stop at its batch boundary): not a failure.
+                    Err(_) if rl_spv::scan::scanner::stop_requested() => break,
                     Err(e) => {
                         eprintln!("live pump: scan failed: {e}");
                         break;
@@ -809,11 +817,17 @@ impl SpvSide for LiveSide {
         // startup's settle over the same watch had its look there).
         let mut mempool_skipped = false;
         if plan.mempool_step {
-            match self.mempool() {
-                Ok(mp) => tail = mp.events,
-                Err(e) => {
-                    mempool_skipped = true;
-                    eprintln!("live pump: mempool step failed: {e}");
+            if rl_spv::scan::scanner::stop_requested() {
+                // P6-X69: not on the way out. The step was due and did not
+                // run, so for P6-X80 this round had no mempool look.
+                mempool_skipped = true;
+            } else {
+                match self.mempool() {
+                    Ok(mp) => tail = mp.events,
+                    Err(e) => {
+                        mempool_skipped = true;
+                        eprintln!("live pump: mempool step failed: {e}");
+                    }
                 }
             }
         }

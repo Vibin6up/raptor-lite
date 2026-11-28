@@ -63,6 +63,15 @@ pub(crate) fn first_locked(
     params: &Params,
     tip: Option<u64>,
 ) -> Option<OutPoint> {
+    // P6-X88b C6: don't clone the whole selectable list before we know there
+    // is a collateral coin at all (a wallet with thousands of coins confirms
+    // often); the early-out mirrors [`split_locked`].
+    if !views
+        .iter()
+        .any(|v| lock::is_collateral_coin(v, params, tip))
+    {
+        return None;
+    }
     let mut rows = views.to_vec();
     let locked = split_locked(&mut rows, db, params, tip);
     inputs

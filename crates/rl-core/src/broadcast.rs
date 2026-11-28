@@ -58,16 +58,6 @@ pub const NOTHING_RECORDED: &str = "Nothing was recorded; you can send again";
 /// followed by [`NOTHING_RECORDED`] and the GUI's Priority offer.
 pub const FEE_TOO_LOW: &str = "Two network peers refused the send: its fee was too low";
 
-/// The peer's reject reason says the fee was too low (P6-V06): one of
-/// Core's `REJECT_INSUFFICIENTFEE` reasons appears in it. rl-spv's
-/// [`rl_spv::broadcast::is_fee_reason`] holds the list, so the reject
-/// votes (which report a fee reason only when every reject was one,
-/// P6-X28) and this classifier agree.
-#[must_use]
-pub fn is_fee_too_low(reason: &str) -> bool {
-    rl_spv::broadcast::is_fee_reason(reason)
-}
-
 /// The tx went out to one of the two senders only (P6-V40b).
 pub const ONE_PEER_WARNING: &str = "Sent to one peer only — the second peer did not take it";
 
@@ -93,7 +83,7 @@ pub const CONFLICT_WARNING: &str = "Another transaction is spending the same coi
 const MEMPOOL_CONFLICT: &str = "txn-mempool-conflict";
 
 /// P6-X79: the peer's reject reason says another spend of the same coins
-/// is in its mempool (read from the cleaned text, like [`is_fee_too_low`]).
+/// is in its mempool (read from the cleaned text that `shown_reason` gives).
 #[must_use]
 pub fn is_conflict_reason(reason: &str) -> bool {
     shown_reason(reason).contains(MEMPOOL_CONFLICT)
@@ -238,12 +228,16 @@ impl Broadcaster for P2pBroadcaster {
 
 /// A broadcast failure as Core reports it. A peer's reject keeps only its
 /// cleaned text ([`shown_reason`], P6-X06 finding 115): the send's failure
-/// line, the fee classifier ([`is_fee_too_low`]) and a consolidation's last
-/// reason all read this one string.
+/// line and a consolidation's last reason read this one string. P6-X83:
+/// whether it was a fee refusal is rl-spv's typed flag (every vote had the
+/// fee code), carried as it is; nothing reads it from the text.
 fn core_error(e: rl_spv::broadcast::BroadcastError) -> CoreError {
     match e {
-        rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {
-            CoreError::BroadcastRejected(shown_reason(&reason))
+        rl_spv::broadcast::BroadcastError::Rejected { reason, fee, .. } => {
+            CoreError::BroadcastRejected {
+                reason: shown_reason(&reason),
+                fee,
+            }
         }
         other => CoreError::Io(other.to_string()),
     }
@@ -356,7 +350,8 @@ mod tests {
     /// only — a bidi override (U+202E), an isolate (U+2066), zero-width
     /// characters (U+200B, U+FEFF) and controls are dropped — in the
     /// warning and in the rejection the failure line and a consolidation
-    /// show. The fee classifier reads the same cleaned text; the cap holds.
+    /// show. The cap holds. P6-X83: the fee flag is carried as rl-spv set
+    /// it, whatever the text says.
     #[test]
     fn a_peers_reject_text_keeps_printable_ascii_only() {
         let hostile = "tx: min\u{200B} relay \u{202E}fee not met\u{2066}\t!\u{FEFF}";
@@ -371,23 +366,43 @@ mod tests {
             panic!("one warning: {w:?}");
         };
         assert!(m.contains(&format!("({clean})")), "warning: {m:?}");
-        let rejected = |reason: String| {
+        let rejected = |reason: String, fee: bool| {
             core_error(rl_spv::broadcast::BroadcastError::Rejected {
                 endpoint: "127.0.0.1:1".into(),
                 reason,
+                fee,
             })
         };
-        let e = rejected(hostile.into());
-        let CoreError::BroadcastRejected(r) = &e else {
+        let e = rejected(hostile.into(), true);
+        let CoreError::BroadcastRejected { reason: r, fee } = &e else {
             panic!("a reject stays BroadcastRejected: {e:?}");
         };
         assert_eq!(r, clean, "the rejection carries the cleaned text");
-        assert!(is_fee_too_low(r));
-        let e = rejected(format!("tx: {}", "x".repeat(500)));
+        assert!(*fee, "the fee flag is carried");
+        let e = rejected(format!("tx: {}", "x".repeat(500)), false);
         assert!(
-            matches!(&e, CoreError::BroadcastRejected(r) if r.len() == rl_spv::broadcast::REASON_MAX),
+            matches!(&e, CoreError::BroadcastRejected { reason: r, fee: false } if r.len() == rl_spv::broadcast::REASON_MAX),
             "capped: {e:?}"
         );
+        // P6-X83: a fee-looking text with no fee code stays a plain refusal.
+        assert_eq!(
+            rejected("tx: mempool full".into(), false),
+            CoreError::BroadcastRejected {
+                reason: "tx: mempool full".into(),
+                fee: false
+            }
+        );
+    }
+
+    /// P6-X83 (X56 review C3): wrapping a broadcaster that already records
+    /// would lose every caveat (the inner layer takes the notes and stays
+    /// silent), so a debug build refuses it where it is built.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "already records own sends")]
+    fn a_second_recording_layer_is_refused_in_debug_builds() {
+        let once = crate::spv::RecordingBroadcaster::new(Arc::new(FakeBroadcaster));
+        let _twice = crate::spv::RecordingBroadcaster::new(Arc::new(once));
     }
 
     /// P6-X79 item 2: a peer's double-spend reject (0x12
