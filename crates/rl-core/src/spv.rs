@@ -329,11 +329,54 @@ fn set_sync_step(step: Option<String>) {
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = step;
 }
 
+/// P6-X60: the running header extension's `(fetched, total)` headers, or
+/// `None`. A wallet that starts below the header store's base (an older
+/// birthday, a key import) waits for the header pass to extend the store
+/// down first — minutes on mainnet, while the scan numbers cannot move.
+/// rl-spv's slot, read here so the GUI keeps its one dependency; the
+/// observer [`crate::live::wire_live_side`] registers re-sends the sync
+/// progress on every change.
+pub fn spv_header_extension() -> Option<(u64, u64)> {
+    rl_spv::live::header_extension_progress()
+}
+
+/// P6-X60 (Michael: "we don't want them to get messed up from a secondary
+/// scan they don't know is going on"): the growth rescan pass running now
+/// (2 and up; 0 = none), for the progress screens' "Pass 2" line. A
+/// process-global slot like [`SYNC_STEP`]; a slot of its own because the
+/// passes' withheld checks set and clear the step mid-pass.
+static SCAN_PASS: AtomicU32 = AtomicU32::new(0);
+
+/// P6-X60: the growth rescan's pass number (2 and up) while one runs.
+pub fn spv_scan_pass() -> Option<u32> {
+    match SCAN_PASS.load(Ordering::Acquire) {
+        0 | 1 => None,
+        n => Some(n),
+    }
+}
+
+/// P6-X60: the pass slot for pass index `pass` of a pass loop (0-based),
+/// or clear it (`None`).
+fn set_scan_pass(pass: Option<u64>) {
+    let n = pass.map_or(0, |p| u32::try_from(p + 1).unwrap_or(u32::MAX));
+    SCAN_PASS.store(n, Ordering::Release);
+}
+
+/// P6-X60: clears the pass slot when a pass loop ends on any path (an
+/// error return included).
+struct ScanPassClear;
+
+impl Drop for ScanPassClear {
+    fn drop(&mut self) {
+        set_scan_pass(None);
+    }
+}
+
 /// P6-F014b: re-emit the cached `SyncProgress` (unchanged) so the UI
 /// refreshes mid-pass and picks up the step slot — nothing about the
 /// numbers moves. Best-effort: with no runtime in the slot there is
 /// nothing to publish to, same as `set_retry_report`.
-fn nudge_sync_progress() {
+pub(crate) fn nudge_sync_progress() {
     let _ = crate::core::with_runtime(|rt| {
         let s = rt.events.snapshot().sync;
         rt.events.emit(Event::Sync(s));
@@ -2014,8 +2057,13 @@ impl SpvRuntime {
                         self.apply_scan_batch(&events)?;
                         scanned = resume;
                     } else {
+                        // P6-X60: the pass slot clears however the loop ends.
+                        let _pass_clear = ScanPassClear;
                         for pass in 0..SCAN_GROWTH_MAX_PASSES {
                             bump(|c| c.passes += 1);
+                            // P6-X60: the last batch's progress waits for the
+                            // pass decision (below).
+                            let mut last_batch: Option<(u64, Option<u64>)> = None;
                             // P6-F011 (Fable 011, Michael 11-18): set when a batch's
                             // `mark_paid` grew the window MID-PASS (step 1 handed the
                             // new elements to the running session). At the pass end
@@ -2218,15 +2266,23 @@ impl SpvRuntime {
                                 // this progress carries the live count
                                 // (a peer may have joined or dropped).
                                 self.publish_peers_startup();
+                                if sc.done {
+                                    // P6-X60: the range's top. Said only
+                                    // once the pass decision below knows no
+                                    // rescan follows: before, this line
+                                    // ("Scanning 100 of 100") went out ahead
+                                    // of a growth pass, the import screen
+                                    // settled on it and Home read synced
+                                    // while the rescan ran unseen.
+                                    last_batch = Some((sc.scanned, eta));
+                                    break;
+                                }
                                 self.emit_sync(
                                     SyncPhase::Scanning,
                                     sc.scanned,
                                     self.tip.height,
                                     eta,
                                 );
-                                if sc.done {
-                                    break;
-                                }
                                 cursor = sc.scanned + 1;
                             }
                             if paused {
@@ -2238,7 +2294,14 @@ impl SpvRuntime {
                             }
                             withheld = batch;
                             let grown = wallet.watch().map_err(Self::map_side)?;
-                            if grew_between_batches || watch_gained(&watch, &grown) {
+                            let grows = grew_between_batches || watch_gained(&watch, &grown);
+                            self.emit_pass_end(
+                                last_batch,
+                                grows && pass + 1 < SCAN_GROWTH_MAX_PASSES,
+                                pass,
+                                start,
+                            );
+                            if grows {
                                 // A batch marked new addresses: the same
                                 // rescan of the range follows (the pass
                                 // loop). `grew_between_batches` covers the
@@ -5150,8 +5213,13 @@ impl SpvRuntime {
                 self.rollback_scanned_height(start.saturating_sub(1))?;
                 let mut grown = grown;
                 let mut paused = false;
+                // P6-X60: the pass slot clears however the loop ends.
+                let _pass_clear = ScanPassClear;
                 for pass in 0..SCAN_GROWTH_MAX_PASSES {
                     bump(|c| c.passes += 1);
+                    // P6-X60: the last batch's progress waits for the pass
+                    // decision (below), as in the startup loop.
+                    let mut last_batch: Option<(u64, Option<u64>)> = None;
                     // P5-FX-004a: the appeared-wallet rescan streams in
                     // height BATCHES like the startup scan (Fable 004
                     // item c): every batch is applied — payees marked,
@@ -5257,16 +5325,22 @@ impl SpvRuntime {
                         let eta = (sync_batches >= 2).then(|| {
                             Self::scan_eta(start, sc.scanned, self.tip.height, sync_started)
                         });
-                        self.emit_sync(SyncPhase::Scanning, sc.scanned, self.tip.height, eta);
                         if sc.done {
                             // P6-X45b: the appear scan reached its end and
-                            // reported it itself; the Sync its `Tip` put on
-                            // the tab (`scan_sync_owed`) is not owed.
+                            // reports it itself (below); the Sync its `Tip`
+                            // put on the tab (`scan_sync_owed`) is not owed.
                             if appear_start.is_some() {
                                 self.scan_sync_owed = false;
                             }
+                            // P6-X60: the range's top, said once the pass
+                            // decision knows no rescan follows (see the
+                            // startup loop) — before, the import screen
+                            // settled here and routed on while the rescan
+                            // ran unseen.
+                            last_batch = Some((sc.scanned, eta));
                             break;
                         }
+                        self.emit_sync(SyncPhase::Scanning, sc.scanned, self.tip.height, eta);
                         cursor = sc.scanned + 1;
                     }
                     if paused {
@@ -5276,14 +5350,29 @@ impl SpvRuntime {
                         // batch boundary).
                         break;
                     }
-                    if more.is_empty() {
+                    // P6-X60: decide first whether a rescan follows, so the
+                    // pass's last line says the right thing.
+                    let wider = if more.is_empty() {
+                        None
+                    } else {
+                        Some(wallet.watch().map_err(Self::map_side)?)
+                    };
+                    let grows = wider
+                        .as_ref()
+                        .is_some_and(|w| grew_between_batches || watch_gained(&grown, w));
+                    self.emit_pass_end(
+                        last_batch,
+                        grows && pass + 1 < SCAN_GROWTH_MAX_PASSES,
+                        pass,
+                        start,
+                    );
+                    let Some(wider) = wider else {
                         // P6-X19: the whole range is stored with the final
                         // window — the floor is settled.
                         self.settle_growth_floor(start)?;
                         break; // fixed point: nothing new paid this pass
-                    }
-                    let wider = wallet.watch().map_err(Self::map_side)?;
-                    if grew_between_batches || watch_gained(&grown, &wider) {
+                    };
+                    if grows {
                         // P6-X19: the next pass (or, at the cap, the next
                         // round) still owes the range a re-cover; no rollback
                         // runs between two passes here, so the floor is what
@@ -5464,7 +5553,9 @@ impl SpvRuntime {
         let mut dropped = Vec::new();
         let mut first_err = None;
         for id in &due {
-            if self.own_row_gone(id) {
+            // P6-X79: a Conflicted row (a send that lost a double spend)
+            // has nothing to drop either; it just leaves the registry.
+            if self.own_row_settled(id) {
                 self.own.drop(*id);
                 self.hidden_start.remove(id);
                 continue;
@@ -5793,6 +5884,33 @@ impl SpvRuntime {
         self.ledger
             .as_ref()
             .is_some_and(|l| matches!(l.status_of(id), Ok(None)))
+    }
+
+    /// P6-X79: the ledger holds `id` as `Conflicted` (it lost a double
+    /// spend). Such a send is never re-sent and never dropped (the ledger
+    /// refuses to drop it). A read error is not "conflicted".
+    fn own_row_conflicted(&self, id: &Txid) -> bool {
+        self.ledger
+            .as_ref()
+            .is_some_and(|l| matches!(l.status_of(id), Ok(Some(TxStatus::Conflicted))))
+    }
+
+    /// P6-X79: a registry entry with nothing left to send or drop: its row
+    /// is gone (an undone send, P6-X26) or `Conflicted`.
+    fn own_row_settled(&self, id: &Txid) -> bool {
+        self.own_row_gone(id) || self.own_row_conflicted(id)
+    }
+
+    /// P6-X79 item 3: a peer reported the own send `id` as a double spend
+    /// (0x12 `txn-mempool-conflict`). Its ledger row is marked so its own
+    /// change is not offered to new sends while it stays unconfirmed (see
+    /// [`Ledger::note_conflict_reported`]); the send itself, its holds and
+    /// the balances do not change, so nothing is emitted. No ledger: no-op.
+    pub fn note_conflict_reported(&mut self, id: Txid) -> Result<(), CoreError> {
+        if let Some(l) = &mut self.ledger {
+            l.note_conflict_reported(&id).map_err(map_ledger)?;
+        }
+        Ok(())
     }
 
     /// P6-X26: settle an undo that was queued while this runtime was checked
@@ -6851,11 +6969,31 @@ impl SpvRuntime {
         } else {
             None
         };
+        // P6-X79: the unmined sends a `Mined` apply marks Conflicted (they
+        // hold an input of the mined tx), read BEFORE the apply: the apply
+        // releases their holds. The ledger decides; this only follows it.
+        let mined_losers = match ev {
+            LedgerEvent::Mined { tx, .. } => l.unmined_holders(tx).map_err(map_ledger)?,
+            _ => Vec::new(),
+        };
         l.apply(ev).map_err(map_ledger)?;
         // P6-V41a: inside the batch transaction the apply is a savepoint
         // that commits with the batch; on its own it is one transaction.
         if !self.batch_tx_open {
             bump(|c| c.txs_committed += 1);
+        }
+        // P6-X79: a send that lost (a mined double spend, or a `Conflict`)
+        // leaves the rebroadcast registry and the hidden-tx clock at once:
+        // it is never re-sent, and the 48 h drop has nothing left to do.
+        let conflict = match ev {
+            LedgerEvent::Conflict { txid, .. } => Some(*txid),
+            _ => None,
+        };
+        for id in mined_losers.iter().chain(conflict.as_ref()) {
+            if self.own_row_conflicted(id) {
+                self.own.drop(*id);
+                self.hidden_start.remove(id);
+            }
         }
         // P6-A2g (Fable 022 item 2): inside an open scan batch the ledger
         // apply still runs per event, but the balance computation and every
@@ -6868,6 +7006,8 @@ impl SpvRuntime {
             if let Some(id) = txid {
                 batch.push(id);
             }
+            // P6-X79: the losers' new state rides the closing pass too.
+            batch.extend(mined_losers);
             return Ok(());
         }
         // The mutable borrow above ends at `l.apply` (NLL), so the reads below
@@ -6907,6 +7047,11 @@ impl SpvRuntime {
         // nothing flips.
         if let Some(ids) = tip_flips {
             self.emit_rolled(&ids, &|s| s.status != crate::api::TxStatus::Confirmed);
+        }
+        // P6-X79: each send this `Mined` apply marked Conflicted shows its
+        // new state at once (its row is no longer "Unconfirmed 0/6").
+        if !mined_losers.is_empty() {
+            self.emit_rolled(&mined_losers, &|_| true);
         }
         Ok(())
     }
@@ -7156,6 +7301,31 @@ impl SpvRuntime {
         let rate = done / elapsed; // heights per second
         let remaining = target.saturating_sub(scanned) as f64;
         (remaining / rate).ceil() as u64
+    }
+
+    /// P6-X60: the end of growth pass `pass` (0-based; the startup scan's
+    /// or the pump's rescan loop). `last` is the pass's final batch,
+    /// `(scanned, eta)`, which the batch loop held back. With a rescan to
+    /// follow (`again`) the screens see the next pass start at the range's
+    /// floor with the pass slot set, never the range's top; otherwise the
+    /// slot clears and the final batch's line goes out. So nothing reads
+    /// "scanned to the top" (the import screen's settle, Home's synced)
+    /// until the last pass has ended.
+    fn emit_pass_end(&self, last: Option<(u64, Option<u64>)>, again: bool, pass: u64, start: u64) {
+        if again {
+            set_scan_pass(Some(pass + 1));
+            self.emit_sync(
+                SyncPhase::Scanning,
+                start.saturating_sub(1),
+                self.tip.height,
+                None,
+            );
+        } else {
+            set_scan_pass(None);
+            if let Some((scanned, eta)) = last {
+                self.emit_sync(SyncPhase::Scanning, scanned, self.tip.height, eta);
+            }
+        }
     }
 
     fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64, eta_secs: Option<u64>) {
@@ -8356,8 +8526,9 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
         let mut txs = Vec::new();
         if due {
             for (id, tx) in spv.own.unmined() {
-                if spv.own_row_gone(&id) {
-                    // P6-X26 belt: an undone send (no row) is never re-sent.
+                if spv.own_row_settled(&id) {
+                    // P6-X26 belt: an undone send (no row) is never re-sent;
+                    // P6-X79: nor is one that lost a double spend.
                     spv.own.drop(id);
                     spv.hidden_start.remove(&id);
                 } else if !skip.contains(&id) {
@@ -8551,11 +8722,14 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
             spv.apply_hidden_catchup(fetched)
         })
     })
-    .await?;
+    .await;
+    // P6-X60: cleared on the error path too — the first-scan screens hold
+    // their settle while a step shows, so a leaked label would hold them.
     if has_work {
         set_sync_step(None);
         nudge_sync_progress();
     }
+    let confirmed = confirmed?;
     // P4-B1-F11 decision 2: persist what the pass left unfetched after
     // the pass (the per-batch writes already track it; this covers a pass
     // whose batches all failed and never applied). An empty plan fetched
@@ -8859,6 +9033,37 @@ pub(crate) fn spv_announce_own(tx: &RawTx) {
             .announce_own(tx)
     }) {
         eprintln!("spv_announce_own: {e}");
+    }
+}
+
+/// P6-X79 item 3: a peer answered the own send `id` with Core's
+/// double-spend reject ([`crate::broadcast::conflict_reported`]). Mark its
+/// ledger row so its own change is not offered to new sends while it stays
+/// unconfirmed: on the runtime's ledger when it has one, else on the wallet
+/// db (the runtime checked out, never wired, or not attached yet: the same
+/// split as `spv_record_own`). Soft-fails (the send is out, recorded and
+/// holding its coins; the mark only narrows coin selection): logged.
+/// Public for the driver tests (both branches); the recorder calls it.
+pub fn spv_note_conflict_reported(id: Txid) {
+    if let Err(e) = crate::core::with_runtime(|rt| {
+        if stale_driver_thread() {
+            return Ok(());
+        }
+        if !rt.spv_out
+            && let Some(spv) = rt.spv.as_mut()
+            && spv.ledger.is_some()
+        {
+            return spv.note_conflict_reported(id);
+        }
+        let Some(db) = rt.db.as_ref() else {
+            return Ok(()); // no wallet: nothing to mark
+        };
+        let mut ledger = open_ledger(db.path(), rt.params)
+            .map_err(|e| CoreError::Other(format!("conflict mark ledger open: {e}")))?;
+        ledger.note_conflict_reported(&id).map_err(map_ledger)?;
+        Ok(())
+    }) {
+        eprintln!("spv_note_conflict_reported: {e}");
     }
 }
 
@@ -9331,6 +9536,13 @@ impl Broadcaster for RecordingBroadcaster {
             match recorded {
                 OwnRecord::New => spv_announce_own(tx),
                 OwnRecord::Known | OwnRecord::NoWallet => spv_register_own(tx),
+            }
+            // P6-X79 item 3: a peer reported a double spend. The send stays
+            // (a 0x12 never undoes it), but its own change is kept out of
+            // the next sends while it is unconfirmed. A rebroadcast's report
+            // marks it too (silently, like its other notes).
+            if crate::broadcast::conflict_reported(&notes) {
+                spv_note_conflict_reported(id);
             }
             // P6-X53 (fix-check T3, a1 Fable F4): a steady rebroadcast of a
             // send the wallet already knew is silent on success; the first
@@ -15679,5 +15891,103 @@ mod v41a_tests {
 
         spv.pump(&watch).expect("a quiet round");
         assert_eq!(side.prunes().len(), at_start + 1, "not repeated");
+    }
+
+    // ---- P6-X60: no "scanned to the top" before the last growth pass ----
+
+    /// The `Scanning` lines as `(height, target)`.
+    fn x60_scan_lines(syncs: &[SyncProgress]) -> Vec<(u32, u32)> {
+        syncs
+            .iter()
+            .filter(|p| p.phase == SyncPhase::Scanning)
+            .map(|p| (p.height, p.target_height))
+            .collect()
+    }
+
+    /// The scan lines at or past their target (what the import screen
+    /// settles on and Home reads as synced) must be exactly one: the last.
+    fn x60_assert_one_top_line_and_last(lines: &[(u32, u32)]) {
+        let tops: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, (h, t))| *t > 0 && h >= t)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            tops,
+            vec![lines.len() - 1],
+            "one line at the top, the last one: {lines:?}"
+        );
+    }
+
+    /// P6-X60 (Michael: "we don't want them to get messed up from a
+    /// secondary scan they don't know is going on"). The startup scan's
+    /// pass 1 books the payment to external 45, the window grows and the
+    /// range is scanned again. Before, pass 1's last batch said "Scanning
+    /// 100 of 100" ahead of the pass decision: the import screen settled
+    /// on it and Home read synced while pass 2 ran unseen. Now the only
+    /// line at the top is the last pass's, and the rescan is seen to start
+    /// again from the range's floor.
+    #[test]
+    fn p6_x60_startup_growth_rescan_reports_the_top_only_after_the_last_pass() {
+        let fx = Fixture::new("x60-start-grow");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(50, vec![near]);
+        txs.insert(60, vec![far]);
+        let side = Arc::new(ScriptSide::new(100, 25, txs));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the rescan booked the payment to external 60"
+        );
+        let calls = side.calls.load(Ordering::SeqCst);
+        assert!(
+            calls > 4,
+            "more than one pass of 4 batches ran ({calls} batches)"
+        );
+        let lines = x60_scan_lines(&x52a_syncs(&mut rx));
+        x60_assert_one_top_line_and_last(&lines);
+        assert!(
+            lines.windows(2).any(|w| w[1].0 < w[0].0),
+            "the rescan starts again from the floor: {lines:?}"
+        );
+    }
+
+    /// P6-X60, the GUI's own order: a wallet imported while the app runs
+    /// (the appear round) whose window grows in its scan. Before, every
+    /// pass ended with "Scanning 100 of 100" ahead of the pass decision:
+    /// the import screen settled on the first one and routed on while the
+    /// rescans ran unseen. Now the only line at the top is the last
+    /// pass's.
+    #[test]
+    fn p6_x60_appear_growth_rescan_reports_the_top_only_after_the_last_pass() {
+        let fx = Fixture::new("x60-appear-grow");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(50, vec![near]);
+        txs.insert(60, vec![far]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let wallet = X52aLateWallet::new(&fx);
+        let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&wallet)
+            .expect("the wallet-less startup completes");
+        wallet.open.store(true, Ordering::SeqCst);
+        x52a_syncs(&mut rx);
+        spv.pump(&wallet).expect("the appear round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the rescan booked the payment to external 60"
+        );
+        assert_eq!(fx.scanned_height(), Some(100));
+        let lines = x60_scan_lines(&x52a_syncs(&mut rx));
+        assert!(lines.len() > 1, "more than one pass reported: {lines:?}");
+        x60_assert_one_top_line_and_last(&lines);
     }
 }

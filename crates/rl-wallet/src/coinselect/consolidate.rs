@@ -14,9 +14,10 @@
 //!    (`Confirmed` or `Final` — a round spends only confirmed coins, finding
 //!    039 point 4) and holds strictly less than the threshold. A coin that
 //!    costs at least its own value to spend (`amount ≤ input size × rate`,
-//!    [`is_economic`]) is skipped and counted as *uneconomic*; a spendable
-//!    coin not confirmed yet is counted as *unconfirmed*; a coin whose input
-//!    size the planner cannot use is counted, never dropped silently.
+//!    [`is_economic`]) is skipped and counted as *uneconomic*, confirmed or
+//!    not (P6-X61 C1); a spendable coin worth moving but not confirmed yet
+//!    is counted as *unconfirmed*; a coin whose input size the planner
+//!    cannot use is counted, never dropped silently.
 //!    Round 1 holds at most `max_round1_txs` transactions
 //!    ([`CONSOLIDATE_MAX_ROUND1_TXS`] in the spec): the largest coins that
 //!    fit; the rest are counted as *left for the next run*.
@@ -206,15 +207,17 @@ pub struct ConsolidationPlan<D> {
     /// Σ fees over every round in satoshi.
     pub total_fee_sat: u64,
     /// Wallet coins under the threshold that were skipped as uneconomic:
-    /// worth at most their own input fee, or (rarely) the smallest coins
-    /// dropped so every output clears dust (with, then, every coin past
-    /// round 1's cap: smaller still).
+    /// worth at most their own input fee (confirmed or not: P6-X61 C1), or
+    /// (rarely) the smallest coins dropped so every output clears dust
+    /// (with, then, every coin past round 1's cap: smaller still).
     pub uneconomic: usize,
     /// Their total value in satoshi.
     pub uneconomic_sat: u64,
     /// Wallet coins under the threshold that a normal send could spend but
     /// that are not confirmed yet (`Pending`, `Instant`): a round spends
-    /// confirmed coins only.
+    /// confirmed coins only. P6-X61 C1: only coins worth moving at this
+    /// rate ([`is_economic`]); an unconfirmed one that is not counts in
+    /// `uneconomic` (waiting for its block would not bring it into a run).
     pub skipped_unconfirmed: usize,
     /// Economic coins under the threshold beyond round 1's cap
     /// (`max_round1_txs`): the smallest ones, for a later run. Zero in an
@@ -336,14 +339,17 @@ pub fn plan_consolidation<D>(
             plan.bad_input_size += 1;
             continue;
         }
-        if !c.is_eligible() {
-            // Spendable, sized, so only the status keeps it out.
-            plan.skipped_unconfirmed += 1;
-            continue;
-        }
+        // P6-X61 C1: the fee test comes before the status test, so a coin
+        // too small to move counts as uneconomic whether or not it is in a
+        // block yet; "unconfirmed" is then only coins a later run takes.
         if !is_economic(amount, c.input_size, fee_rate) {
             plan.uneconomic += 1;
             plan.uneconomic_sat = plan.uneconomic_sat.saturating_add(amount);
+            continue;
+        }
+        if !c.is_eligible() {
+            // Spendable, sized, economic, so only the status keeps it out.
+            plan.skipped_unconfirmed += 1;
             continue;
         }
         candidates.push(PlanInput {

@@ -2873,3 +2873,78 @@ fn x83_a_panicking_pump_round_puts_the_runtime_back() {
     );
     guard.stop();
 }
+
+// ---------------------------------------------------------------------------
+// P6-X79 item 3: a peer's double-spend report marks the send on disk, with
+// the runtime in the slot or checked out.
+
+fn x79_reported(path: &std::path::Path, txid: Txid) -> bool {
+    Ledger::open(path, Params::REGTEST)
+        .expect("the ledger opens")
+        .conflict_reported(&txid)
+        .expect("conflict_reported")
+}
+
+/// P6-X79 item 3: the recorder's mark for a send a peer reported as a
+/// double spend lands on the wallet's ledger both with the runtime in the
+/// slot (its own ledger) and while a pump round has it checked out (the
+/// wallet db). The send stays Pending and tracked either way. Red before
+/// P6-X79: no mark existed.
+#[test]
+fn x79_a_double_spend_report_marks_the_send_in_and_out_of_the_slot() {
+    let gated = GatedBroadcaster::default();
+    gated.first_ok.store(true, Ordering::SeqCst);
+    gated.later_ok.store(true, Ordering::SeqCst);
+    gated.open.store(true, Ordering::SeqCst);
+    let (guard, side, path) = x26_core("x79-report", Arc::new(gated.clone()));
+
+    // In the slot.
+    let tx = own_tx(79);
+    let txid = tx.txid();
+    assert_eq!(
+        x26_send(&gated, &tx)
+            .join()
+            .expect("the send joins")
+            .expect("sent"),
+        txid
+    );
+    assert!(!x79_reported(&path, txid), "a plain send is not marked");
+    rl_core::spv::spv_note_conflict_reported(txid);
+    assert!(
+        x79_reported(&path, txid),
+        "marked through the runtime's ledger"
+    );
+    assert_eq!(x26_row(&path, txid), Some(TxStatus::Pending));
+    assert!(
+        rl_core::spv::spv_own_tracked(txid),
+        "the send stays tracked"
+    );
+
+    // Checked out: the mark goes to the wallet db.
+    let tx2 = own_tx(80);
+    let txid2 = tx2.txid();
+    assert_eq!(
+        x26_send(&gated, &tx2)
+            .join()
+            .expect("the send joins")
+            .expect("sent"),
+        txid2
+    );
+    side.hang.store(true, Ordering::SeqCst);
+    let pump = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+    x26_wait("the checkout", || side.pump_active());
+    rl_core::spv::spv_note_conflict_reported(txid2);
+    assert!(
+        x79_reported(&path, txid2),
+        "marked on the wallet db while out"
+    );
+    assert_eq!(x26_row(&path, txid2), Some(TxStatus::Pending));
+
+    side.release();
+    pump.join().expect("the pump round joins");
+    assert!(x79_reported(&path, txid2), "the put-back keeps the mark");
+    assert!(rl_core::spv::spv_own_tracked(txid2));
+    guard.stop();
+}

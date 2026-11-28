@@ -2225,6 +2225,10 @@ struct ExtensionCount<'a> {
     have: AtomicU64,
     peak: AtomicU64,
     progressed: &'a AtomicBool,
+    /// P6-X60: the pass's header count (`b − a`) while the count is shown
+    /// on the progress screens ([`header_extension_progress`]); `None`
+    /// for a count nobody shows.
+    shown_total: Option<u64>,
 }
 
 impl<'a> ExtensionCount<'a> {
@@ -2234,6 +2238,22 @@ impl<'a> ExtensionCount<'a> {
             have: AtomicU64::new(opening),
             peak: AtomicU64::new(opening),
             progressed,
+            shown_total: None,
+        }
+    }
+
+    /// P6-X60: show this count as `(records, total)` through
+    /// [`header_extension_progress`] until the count drops.
+    fn shown(mut self, total: u64) -> Self {
+        self.shown_total = Some(total);
+        self.show();
+        self
+    }
+
+    fn show(&self) {
+        if let Some(total) = self.shown_total {
+            let have = self.have.load(Ordering::Acquire).min(total);
+            show_extension(Some((have, total)));
         }
     }
 
@@ -2243,12 +2263,66 @@ impl<'a> ExtensionCount<'a> {
         if now > self.peak.fetch_max(now, Ordering::AcqRel) {
             self.progressed.store(true, Ordering::Release);
         }
+        self.show();
     }
 
     /// A rewind left `now` records (0: the temp file was deleted).
     fn rewound(&self, now: u64) {
         self.have.store(now, Ordering::Release);
         self.progressed.store(false, Ordering::Release);
+        self.show();
+    }
+}
+
+impl Drop for ExtensionCount<'_> {
+    /// P6-X60: the pass is over (done, cut or failed): nothing is shown.
+    fn drop(&mut self) {
+        if self.shown_total.is_some() {
+            show_extension(None);
+        }
+    }
+}
+
+/// P6-X60: what the progress screens read while a header pass extends
+/// the store down to an older wallet's start (minutes on mainnet, with no
+/// other progress moving): `(records fetched, records to fetch)`. A
+/// process-global slot like the scanner's pause flag — one header pass
+/// runs at a time.
+static EXTENSION_SHOWN: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+
+/// P6-X60: told after every change of [`header_extension_progress`].
+pub type ExtensionObserver = Arc<dyn Fn() + Send + Sync>;
+
+static EXTENSION_OBSERVER: Mutex<Option<ExtensionObserver>> = Mutex::new(None);
+
+/// P6-X60: the running header extension's `(fetched, total)` headers, or
+/// `None` while no extension runs.
+pub fn header_extension_progress() -> Option<(u64, u64)> {
+    *EXTENSION_SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// P6-X60: register (or clear, with `None`) the callback told after every
+/// change of [`header_extension_progress`] — rl-core re-sends its sync
+/// progress so the screens refresh mid-pass. It runs on the header pass's
+/// thread with no lock of this module held.
+pub fn set_extension_observer(observer: Option<ExtensionObserver>) {
+    *EXTENSION_OBSERVER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = observer;
+}
+
+fn show_extension(progress: Option<(u64, u64)>) {
+    *EXTENSION_SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = progress;
+    let observer = EXTENSION_OBSERVER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(observer) = observer {
+        observer();
     }
 }
 
@@ -3063,7 +3137,8 @@ impl LiveNet {
         let progressed = &self.extension_progressed;
         // P6-X52b: has the pass got somewhere
         // (`LiveTip::extension_progressed`)? See [`ExtensionCount`].
-        let count = ExtensionCount::new(start.saturating_sub(a), progressed);
+        // P6-X60: the progress screens show the pass's count meanwhile.
+        let count = ExtensionCount::new(start.saturating_sub(a), progressed).shown(b - a);
         let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
             headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())?;
             count.appended(batch.len() as u64);
@@ -6185,6 +6260,40 @@ mod tests {
         let count = ExtensionCount::new(0, &flag);
         count.appended(1);
         assert!(flag.load(Ordering::Acquire));
+    }
+
+    /// P6-X60: a header extension used to run for minutes with nothing
+    /// to show (the import screen sat at "Importing… starting"). A shown
+    /// count publishes `(records, total)` as it moves, tells the observer
+    /// each time, and clears when the pass ends. A count nobody shows
+    /// (the test above) publishes nothing.
+    #[test]
+    fn x60_a_shown_extension_count_publishes_its_progress() {
+        static HEARD: AtomicUsize = AtomicUsize::new(0);
+        set_extension_observer(Some(Arc::new(|| {
+            HEARD.fetch_add(1, Ordering::SeqCst);
+        })));
+        let flag = AtomicBool::new(false);
+        {
+            let count = ExtensionCount::new(100, &flag).shown(5000);
+            assert_eq!(header_extension_progress(), Some((100, 5000)));
+            count.appended(2000);
+            assert_eq!(header_extension_progress(), Some((2100, 5000)));
+            count.rewound(1);
+            assert_eq!(header_extension_progress(), Some((1, 5000)));
+        }
+        assert_eq!(header_extension_progress(), None, "the pass ended");
+        assert_eq!(
+            HEARD.load(Ordering::SeqCst),
+            4,
+            "start, append, rewind, end"
+        );
+        set_extension_observer(None);
+        let count = ExtensionCount::new(0, &flag);
+        count.appended(1);
+        drop(count);
+        assert_eq!(header_extension_progress(), None);
+        assert_eq!(HEARD.load(Ordering::SeqCst), 4);
     }
 
     /// P3-G-F1 regression: a fresh mainnet store cold-opens at the newest

@@ -3,6 +3,14 @@
 // and pick-for-Send (a row's Send hands the address to the Send screen; the
 // app VM records it as the recipient — src/vm/mod.rs).
 //
+// P6-X72 (Michael 11-27): two clearly labelled groups — "Addresses I send
+// to" (the saved contacts) and "My addresses" (this wallet's receiving
+// addresses, `Core::receive_addresses`, newest first as Receive lists them).
+// Every row says which group it is in beyond the heading: a "Contact" or
+// "Mine" tag, and its own copy action ("Copy contact address …" / "Copy my
+// address …"). My addresses carry copy + label edit only — never Send, never
+// Delete.
+//
 // Layout + bindings only (PLAN §7 rule 1): every string is pre-formatted by
 // src/vm/address_book.rs (`sync_to_global`), and the screen binds the
 // `AddressBook` global. The whole screen scrolls (the tx-detail pattern —
@@ -23,6 +31,16 @@ export struct BookEntry {
     address: string,
 }
 
+/// One "My addresses" row (P6-X72 — the VM builds it from
+/// `Core::receive_addresses`): the label or "No label" (`labelled` = false
+/// draws it muted, Receive's rule), the display address and the row's index.
+export struct OwnBookEntry {
+    index: int,
+    title: string,
+    labelled: bool,
+    address: string,
+}
+
 /// The address book's view state (the VM writes; the form fields mirror the
 /// VM through their edited callbacks — typing never goes straight to a Core
 /// call; Save / Cancel / the row actions fire the callbacks the app wires to
@@ -30,10 +48,23 @@ export struct BookEntry {
 export global AddressBook {
     // The rows, in book order (address display string).
     in property<[BookEntry]> rows;
+    // P6-X72: "My addresses" — this wallet's receiving addresses, newest
+    // first (Receive's order).
+    in property<[OwnBookEntry]> own-rows;
+    // The line where my addresses would be ("" while rows show) — Receive's
+    // "Loading addresses…" / "No addresses yet".
+    in property<string> own-note: "";
+    // Another page of my addresses may exist ("Show more").
+    in property<bool> own-more: false;
     // Whether the add/edit form is open.
     in property<bool> form-open: false;
-    // The form's heading ("New contact" / "Edit contact").
+    // The form's heading ("New contact" / "Edit contact" / "Edit label").
     in property<string> form-heading: "";
+    // The name field's label and placeholder (P6-X72: a contact's "Name" /
+    // "Contact name"; a label on my address uses Receive's "Label" /
+    // "Optional").
+    in property<string> form-name-label: "Name";
+    in property<string> form-name-placeholder: "Contact name";
     // The name field (the VM mirrors it through name-edited).
     in-out property<string> form-name: "";
     // The address field (the VM mirrors it through address-edited and
@@ -78,6 +109,34 @@ export global AddressBook {
     callback delete-clicked(int);
     // A row's Send fired — pick for Send (argument = the row index).
     callback use-clicked(int);
+    // P6-X72: a contact row's copy icon (argument = the row index).
+    callback copy-clicked(int);
+    // P6-X72: my row's copy icon (argument = the own-row index).
+    callback own-copy-clicked(int);
+    // P6-X72: my row's label edit (argument = the own-row index).
+    callback own-edit-clicked(int);
+    // P6-X72: "Show more" under my addresses.
+    callback own-more-requested;
+}
+
+// P6-X72: the group tag on every row ("Contact" / "Mine"), drawn like
+// Receive's status chip; my addresses' tag is in the accent colour.
+component BookTag inherits Rectangle {
+    in property<string> text;
+    in property<bool> mine: false;
+    width: tag-t.preferred-width + Theme.s3;
+    height: Theme.s5;
+    border-radius: self.height / 2;
+    border-color: root.mine ? Theme.accent : Theme.border;
+    border-width: Theme.s1 / 2;
+    tag-t := Text {
+        text: root.text;
+        color: root.mine ? Theme.accent-text : Theme.muted;
+        font-size: Theme.t-caption;
+        font-weight: root.mine ? 600 : 400;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.text;
+    }
 }
 
 export component AddressBookScreen inherits Rectangle {
@@ -99,7 +158,7 @@ export component AddressBookScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            // Header: the screen title and the "Add" action.
+            // Header: the screen title.
             header := HorizontalLayout {
                 spacing: Theme.s3;
                 cross-axis-alignment: center;
@@ -116,14 +175,6 @@ export component AddressBookScreen inherits Rectangle {
 
                 header-spacer := Rectangle {
                     horizontal-stretch: 1;
-                }
-
-                add-b := KitButton {
-                    text: "Add";
-                    disabled: AddressBook.busy;
-                    clicked => {
-                        AddressBook.add-requested();
-                    }
                 }
             }
 
@@ -157,8 +208,8 @@ export component AddressBookScreen inherits Rectangle {
                     }
 
                     name-f := KitAddressInput {
-                        label: "Name";
-                        placeholder: "Contact name";
+                        label: AddressBook.form-name-label;
+                        placeholder: AddressBook.form-name-placeholder;
                         value <=> AddressBook.form-name;
                         error: AddressBook.form-name-error;
                         text-edited(new-text) => {
@@ -200,7 +251,45 @@ export component AddressBookScreen inherits Rectangle {
                 }
             }
 
-            // Empty state.
+            // ── Group 1 (P6-X72): "Addresses I send to" — the saved
+            // contacts, with the "Add" action beside the title.
+            if !AddressBook.form-open:
+            contacts-head := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+                contacts-title-t := Text {
+                    text: "Addresses I send to";
+                    color: Theme.text;
+                    font-size: Theme.t-subtitle;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                }
+
+                add-b := KitButton {
+                    text: "Add";
+                    disabled: AddressBook.busy;
+                    clicked => {
+                        AddressBook.add-requested();
+                    }
+                }
+            }
+
+            if !AddressBook.form-open:
+            contacts-caption-t := Text {
+                width: parent.width - 2 * Theme.s4;
+                text: "Addresses you saved to pay. Coins sent to them leave this wallet.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            // The contacts' empty state.
             if !AddressBook.form-open && AddressBook.rows.length == 0:
             empty-t := Text {
                 text: "No saved addresses yet";
@@ -239,12 +328,26 @@ export component AddressBookScreen inherits Rectangle {
                     address: item.address;
                     address-accessible: "Contact address";
 
+                    contact-tag := BookTag {
+                        text: "Contact";
+                    }
+
                     send-b := KitButton {
                         secondary: true;
                         text: "Send";
                         disabled: AddressBook.busy;
                         clicked => {
                             AddressBook.use-clicked(item.index);
+                        }
+                    }
+
+                    row-copy-b := KitIconButton {
+                        icon: "⧉";
+                        accessible-text: "Copy contact address " + item.label;
+                        tooltip: "Copy contact address";
+                        tooltip-end: true;
+                        clicked => {
+                            AddressBook.copy-clicked(item.index);
                         }
                     }
 
@@ -264,6 +367,88 @@ export component AddressBookScreen inherits Rectangle {
                         clicked => {
                             AddressBook.delete-clicked(item.index);
                         }
+                    }
+                }
+            }
+
+            // ── Group 2 (P6-X72): "My addresses" — this wallet's receiving
+            // addresses (Receive's list): copy + label edit, never Delete.
+            if !AddressBook.form-open:
+            own-title-t := Text {
+                text: "My addresses";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            if !AddressBook.form-open:
+            own-caption-t := Text {
+                width: parent.width - 2 * Theme.s4;
+                text: "This wallet's receiving addresses. Coins sent to them come to you.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            if !AddressBook.form-open && AddressBook.own-note != "":
+            own-note-t := Text {
+                text: AddressBook.own-note;
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            if !AddressBook.form-open:
+            own-list := VerticalLayout {
+                spacing: Theme.s2;
+                alignment: start;
+                cross-axis-alignment: stretch;
+
+                for item in AddressBook.own-rows : own-row := KitAddressRow {
+                    title: item.title;
+                    title-muted: !item.labelled;
+                    address: item.address;
+                    address-accessible: "My address";
+
+                    own-tag := BookTag {
+                        text: "Mine";
+                        mine: true;
+                    }
+
+                    own-copy-b := KitIconButton {
+                        icon: "⧉";
+                        accessible-text: "Copy my address " + item.address;
+                        tooltip: "Copy my address";
+                        tooltip-end: true;
+                        clicked => {
+                            AddressBook.own-copy-clicked(item.index);
+                        }
+                    }
+
+                    own-edit-b := KitIconButton {
+                        icon: "✎";
+                        accessible-text: "Edit label of " + item.address;
+                        disabled: AddressBook.busy;
+                        clicked => {
+                            AddressBook.own-edit-clicked(item.index);
+                        }
+                    }
+                }
+            }
+
+            if !AddressBook.form-open && AddressBook.own-more:
+            own-more-row := HorizontalLayout {
+                alignment: center;
+                own-more-b := KitButton {
+                    text: "Show more";
+                    secondary: true;
+                    clicked => {
+                        AddressBook.own-more-requested();
                     }
                 }
             }

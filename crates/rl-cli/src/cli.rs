@@ -1867,7 +1867,7 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    if rl_core::in_data_folder(&a.out, &data_dir, cli.network.chain()) {
+    if rl_core::in_data_folder(&a.out, &data_dir) {
         return report_error(BACKUP_IN_DATA_DIR, a.json, EXIT_USAGE);
     }
     if fs::symlink_metadata(&a.out).is_ok() {
@@ -4133,10 +4133,11 @@ fn consolidate_flow(
     // signed. P6-X44: over round 1, the only round this run signs and sends
     // (a later run plans, and is bounded, on its own).
     let round1 = plan.rounds.first().copied();
-    let more_rounds = plan.rounds.len() > 1;
-    // P6-X47b (P6-X44-d1 F4): the plan's count of inputs not confirmed yet
-    // also asks for the "run again" warning after a run that sent anything.
-    let unconfirmed = plan.skipped_unconfirmed;
+    // P6-X61 C1: Core's rule for the "run again" warning (more rounds, or
+    // two or more inputs for a next run once the unconfirmed ones confirm);
+    // C2: the inputs past this run's cap, named at the end.
+    let again = plan.run_again_after();
+    let left = plan.left_for_next_run;
     if let Err(m) = check_fee_bound(round1.map_or(0, |r| r.fee_sats), req.allow_high_fee) {
         return report_error(&m, json, EXIT_USAGE);
     }
@@ -4196,19 +4197,19 @@ fn consolidate_flow(
             ),
         );
     }
-    follow_run(calls, json, more_rounds, unconfirmed, out)
+    follow_run(calls, json, again, left, out)
 }
 
 /// Follow a confirmed run to its end: one line per progress change, Stop
 /// on the first Ctrl-C, the end line, then [`consolidation_exit_code`].
-/// `more_rounds`: the plan had more than one round; `unconfirmed`: the
-/// plan's `skipped_unconfirmed` (P6-X44, P6-X47b: with either, a run that
-/// sent anything ends with [`RUN_AGAIN_WARNING`]).
+/// `again`: the plan's [`ConsolidationPlan::run_again_after`] (P6-X44,
+/// P6-X47b, P6-X61: a run that sent anything then ends with
+/// [`RUN_AGAIN_WARNING`]); `left`: its `left_for_next_run` (P6-X61 C2).
 fn follow_run(
     calls: &dyn ConsolidationCalls,
     json: bool,
-    more_rounds: bool,
-    unconfirmed: u32,
+    again: bool,
+    left: u32,
     out: &mut dyn Write,
 ) -> i32 {
     let mut last: Option<ConsolidationProgress> = None;
@@ -4223,7 +4224,7 @@ fn follow_run(
             );
         };
         if let Some(end) = status.progress.end {
-            print_end(out, &status, end, more_rounds, unconfirmed, json);
+            print_end(out, &status, end, again, left, json);
             return consolidation_exit_code(end);
         }
         if last != Some(status.progress) {
@@ -4449,17 +4450,21 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
 /// (P6-X44 C4: a stopped or partly refused run leaves outputs under the
 /// threshold too) (`--json`: the end object's `warning`, else `null`).
 /// P6-X47b (Michael 11-26, P6-X44-d1 F4): also after a one-round run while
-/// the plan counted inputs that are not confirmed yet (`unconfirmed`).
+/// the plan counted inputs that are not confirmed yet; P6-X61 C1: only when
+/// they and this run's outputs under the threshold make two or more — Core's
+/// [`ConsolidationPlan::run_again_after`], passed as `again`. P6-X61 C2:
+/// with inputs left past this run's cap (`left`), the line after the head
+/// says so in the plan summary's words (`--json`: `left_for_next_run`).
 fn print_end(
     out: &mut dyn Write,
     s: &ConsolidationStatus,
     end: ConsolidationEnd,
-    more_rounds: bool,
-    unconfirmed: u32,
+    again: bool,
+    left: u32,
     json: bool,
 ) {
     let p = &s.progress;
-    let warning = ((more_rounds || unconfirmed > 0) && p.sent > 0).then_some(RUN_AGAIN_WARNING);
+    let warning = (again && p.sent > 0).then_some(RUN_AGAIN_WARNING);
     if json {
         let txs: Vec<Value> = s
             .txs
@@ -4484,6 +4489,7 @@ fn print_end(
                 "progress": progress_json(p),
                 "txs": txs,
                 "last_reason": s.last_reason,
+                "left_for_next_run": left,
                 "warning": warning,
             }),
         );
@@ -4509,6 +4515,9 @@ fn print_end(
         ),
     };
     line_out(out, &head);
+    if left > 0 {
+        line_out(out, &left_for_next_run(left));
+    }
     if let Some(r) = &s.last_reason {
         line_out(out, &format!("last refusal: {r}"));
     }
@@ -4526,6 +4535,16 @@ fn print_end(
     }
     if let Some(w) = warning {
         line_out(out, w);
+    }
+}
+
+/// P6-X61 C2: the inputs a run capped at 100 transactions left for the next
+/// one, in the GUI plan summary's words.
+fn left_for_next_run(n: u32) -> String {
+    if n == 1 {
+        "1 input is left for the next run.".to_string()
+    } else {
+        format!("{n} inputs are left for the next run.")
     }
 }
 
@@ -6900,6 +6919,94 @@ mod tests {
         let (code, out) = flow(&s, &req(true, false, false));
         assert_eq!(code, EXIT_STORE, "{out}");
         assert!(!out.contains("Warning:"), "Failed: no warning:\n{out}");
+    }
+
+    /// P6-X61 C1: after a one-round run, a lone unconfirmed input worth
+    /// moving is nothing to combine, so no warning in either mode; with one
+    /// of this run's outputs still under the threshold they make two, and
+    /// the warning comes. Red: the warning keyed on any unconfirmed count.
+    #[test]
+    fn a_lone_unconfirmed_input_is_no_reason_to_run_again() {
+        let one_round = |unconfirmed: u32, under: u32| {
+            let mut p = plan_of(&[(1, 3, 500)]);
+            p.skipped_unconfirmed = unconfirmed;
+            p.remaining_under_threshold = under;
+            p
+        };
+        let s = Scripted::new(
+            one_round(1, 0),
+            vec![st(1, Some(ConsolidationEnd::Completed))],
+        );
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_OK, "{out}");
+        assert!(
+            !out.contains("Warning:"),
+            "a lone unconfirmed input:\n{out}"
+        );
+        let s = Scripted::new(
+            one_round(1, 0),
+            vec![st(1, Some(ConsolidationEnd::Completed))],
+        );
+        let (_, lines) = flow(&s, &req(true, true, false));
+        let end: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        assert_eq!(end["warning"], Value::Null, "{lines}");
+
+        let s = Scripted::new(
+            one_round(1, 1),
+            vec![st(1, Some(ConsolidationEnd::Completed))],
+        );
+        let (_, out) = flow(&s, &req(true, false, false));
+        assert_eq!(out.lines().last(), Some(WARNING), "two inputs:\n{out}");
+    }
+
+    /// P6-X61 C2: a one-round run capped at 100 transactions, with inputs
+    /// left over, says so right after the end's head in the plan summary's
+    /// words (`--json`: the end's `left_for_next_run`), with no "run again"
+    /// warning (those inputs need no wait); none left, no line. Red: the end
+    /// said nothing of them.
+    #[test]
+    fn inputs_left_past_the_cap_are_named_at_the_end() {
+        let capped = |left: u32| {
+            let mut p = plan_of(&[(100, 50_000, 180_000)]);
+            p.left_for_next_run = left;
+            p
+        };
+        let s = Scripted::new(
+            capped(2_500),
+            vec![st(3, Some(ConsolidationEnd::Completed))],
+        );
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_OK, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        let head = lines
+            .iter()
+            .position(|l| l.starts_with("done: "))
+            .expect("the end's head");
+        assert_eq!(
+            lines.get(head + 1),
+            Some(&"2500 inputs are left for the next run."),
+            "{out}"
+        );
+        assert!(!out.contains("Warning:"), "no wait is needed:\n{out}");
+
+        let s = Scripted::new(capped(1), vec![st(3, Some(ConsolidationEnd::Completed))]);
+        let (_, out) = flow(&s, &req(true, false, false));
+        assert!(
+            out.contains("\n1 input is left for the next run.\n"),
+            "{out}"
+        );
+
+        let s = Scripted::new(
+            capped(2_500),
+            vec![st(3, Some(ConsolidationEnd::Completed))],
+        );
+        let (_, lines) = flow(&s, &req(true, true, false));
+        let end: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        assert_eq!(end["left_for_next_run"], 2_500, "{lines}");
+
+        let s = Scripted::new(capped(0), vec![st(3, Some(ConsolidationEnd::Completed))]);
+        let (_, out) = flow(&s, &req(true, false, false));
+        assert!(!out.contains("left for the next run"), "{out}");
     }
 
     /// Michael's words (11-26), as the GUI's popup says them.
