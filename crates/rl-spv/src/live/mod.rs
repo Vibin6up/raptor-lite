@@ -249,6 +249,20 @@ pub const SCAN_BATCH_BLOCKS: u64 = 2000;
 /// to spare.
 pub const SCAN_PERSIST_BLOCKS: u64 = 500;
 
+/// P6-X64a (W1): the event cap of the open scan batch. Once the main
+/// pass is done, the later scanner passes (the minted-outpoint rescan,
+/// the growth rescans, the missing-tx defence, the audit) deliver
+/// events WITHOUT advancing the contiguous frontier, so a batch that
+/// closed only on the frontier or `done` accumulated every false
+/// positive of every remaining pass into one open batch — several GB
+/// on a long-history restore (X64-DIAG W1). The frontier close stays
+/// the usual rule; this closes and hands over a batch by EVENT COUNT
+/// as well: the close reports the unchanged frontier with `done` as
+/// the scanner's (false when the cap fired), and every caller already
+/// resumes at `scanned + 1` — what is scanned, and in what order, is
+/// unchanged (a transport boundary, not a re-scan).
+pub const SCAN_BATCH_MAX_EVENTS: usize = 5_000;
+
 /// Errors of the live side. No variant carries key material (AGENTS.md
 /// rule 8).
 #[derive(Debug, Error)]
@@ -784,7 +798,10 @@ struct ScanSession {
     /// frontier would fix the off-by-one but is not worth the change).
     frontier: u64,
     /// Events accumulated for the open batch (bounded by the batch size
-    /// — never the whole scan, P4-A6-1).
+    /// — never the whole scan, P4-A6-1; and by [`SCAN_BATCH_MAX_EVENTS`]
+    /// events — P6-X64a: once the main pass is done the later scanner
+    /// passes deliver without advancing the frontier, so the event cap
+    /// keeps the open batch bounded while they drain).
     events: Vec<ScanEvent>,
     /// Withheld entries already handed to a batch: the scanner's list is
     /// append-only but its entries arrive out of height order, so a
@@ -4060,8 +4077,16 @@ impl LiveNet {
     /// covering watch keeps every element the session's filters already
     /// hold (the new elements are a strict superset).
     fn watch_covers(inner: &WatchSet, outer: &WatchSet) -> bool {
-        inner.hash160s.iter().all(|h| outer.hash160s.contains(h))
-            && inner.outpoints.iter().all(|o| outer.outpoints.contains(o))
+        // P6-X64a: this check runs on every growth hand-over (every
+        // batch that books a receive grows the watch) and the sets can
+        // be large — membership goes through set copies instead of a
+        // per-element `Vec::contains` walk (O(n²) → O(n)).
+        let outer_h: std::collections::HashSet<&rl_primitives::hash::Hash160> =
+            outer.hash160s.iter().collect();
+        let outer_o: std::collections::HashSet<&rl_primitives::tx::OutPoint> =
+            outer.outpoints.iter().collect();
+        inner.hash160s.iter().all(|h| outer_h.contains(h))
+            && inner.outpoints.iter().all(|o| outer_o.contains(o))
     }
 
     /// Drive the open batch to its boundary: step the scanner until the
@@ -4072,18 +4097,23 @@ impl LiveNet {
     /// cut mid-batch loses at most the last < 500 fully-scanned
     /// blocks.)
     fn drive_batch(&self, sess: &mut ScanSession) -> Result<LiveScanBatch, LiveError> {
-        let mut sink = BatchSink {
-            events: &mut sess.events,
-        };
         loop {
-            let done = sess.scanner.step(&mut sink).map_err(|e| match e {
-                // P5-A0-3: the scanner's batch-boundary cancel keeps
-                // its type through the live layer (the session tears
-                // down; the caller resumes from its last persisted
-                // boundary — nothing half-written).
-                ScanError::Cancelled => LiveError::Cancelled,
-                e => LiveError::Scan(e.to_string()),
-            })?;
+            // The sink borrows `sess.events` mutably, so it is scoped to
+            // the step — the borrow ends with the block, before the
+            // event-count cap below reads the session (P6-X64a).
+            let done = {
+                let mut sink = BatchSink {
+                    events: &mut sess.events,
+                };
+                sess.scanner.step(&mut sink).map_err(|e| match e {
+                    // P5-A0-3: the scanner's batch-boundary cancel keeps
+                    // its type through the live layer (the session tears
+                    // down; the caller resumes from its last persisted
+                    // boundary — nothing half-written).
+                    ScanError::Cancelled => LiveError::Cancelled,
+                    e => LiveError::Scan(e.to_string()),
+                })
+            }?;
             // The frontier only moves forward: advance it across every
             // height that is now fully confirmed (out-of-order progress
             // does not matter — a hole below the frontier keeps it put).
@@ -4096,6 +4126,12 @@ impl LiveNet {
             } else {
                 0
             };
+            // P6-X64a (W1): also closes the batch by EVENT count — once
+            // the main pass is done, the later passes deliver without
+            // advancing the frontier, and without the cap the terminal
+            // batch would collect them all (see
+            // [`SCAN_BATCH_MAX_EVENTS`]).
+            //
             // P6-A2d: close every `SCAN_PERSIST_BLOCKS` fully-scanned
             // blocks (the `scanned_height` persistence unit) — not only
             // at the scanner's 2,000-block context boundary. The
@@ -4103,7 +4139,10 @@ impl LiveNet {
             // out-of-order progress crosses it; the close reports the
             // frontier as-is (a persistence ahead of the mark is safe —
             // every block below it is fully scanned and booked).
-            if done || blocks_done >= SCAN_PERSIST_BLOCKS {
+            if done
+                || blocks_done >= SCAN_PERSIST_BLOCKS
+                || sess.events.len() >= SCAN_BATCH_MAX_EVENTS
+            {
                 return Ok(self.close_batch(sess, done));
             }
         }
@@ -7354,6 +7393,486 @@ mod tests {
         );
         assert!(batches[10].done, "the last batch ends the scan");
         assert!(batches[..10].iter().all(|b| !b.done));
+    }
+
+    // ----------------------------------------------------------------
+    // P6-X64a — capped scan batches; no redundant minted pass
+    // ----------------------------------------------------------------
+
+    use crate::scan::scanner::p2pkh_hash160;
+    use rl_primitives::hash::sha256;
+    use rl_primitives::tx::{OutPoint, TxOut};
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+
+    /// A deterministic receive: one P2PKH output paying `h160`
+    /// (distinct `nlocktime` => distinct txid).
+    fn repro_receive_tx(seed: u32, h160: Hash160) -> RawTx {
+        let mut script = vec![0x76u8, 0xa9, 0x14];
+        script.extend_from_slice(h160.as_bytes());
+        script.extend_from_slice(&[0x88u8, 0xac]);
+        RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut {
+                value: 1_000_000_000,
+                script,
+            }],
+            nlocktime: seed,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    /// `n` blocks at dat heights `1..=n`: `per_block` deterministic noise
+    /// txs each, plus `extras[h - 1]` (the extra txs of that block).
+    /// Returns the txs indexed by txid for the scripted peer.
+    fn repro_chain_extras(
+        n: u64,
+        per_block: u32,
+        extras: &[Vec<RawTx>],
+    ) -> (Vec<ReproBlock>, HashMap<Hash256, RawTx>) {
+        let mut prev = Hash256::ZERO;
+        let mut blocks = Vec::with_capacity(n as usize);
+        let mut by_txid = HashMap::with_capacity((n as usize) * (per_block as usize + 1).max(1));
+        for h in 0..n {
+            let txs: Vec<RawTx> = (0..per_block)
+                .map(|i| repro_make_tx((h as u32) * 100 + i))
+                .collect();
+            let txs = {
+                let mut t = txs;
+                t.extend_from_slice(&extras[h as usize]);
+                t
+            };
+            for t in &txs {
+                by_txid.insert(t.txid(), t.clone());
+            }
+            let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
+            let header = BlockHeader {
+                version: 3,
+                prev_block: prev,
+                merkle_root: merkle_root(&ids),
+                time: 1_700_000_000 + (h * 10) as u32,
+                bits: 0x1d00_ffff,
+                nonce: h as u32,
+            };
+            let hash = header.hash();
+            blocks.push(ReproBlock { header, ids });
+            prev = hash;
+        }
+        (blocks, by_txid)
+    }
+
+    /// A scripted scan peer that, like Core, matches every block's txs
+    /// against the installed filter (an output's P2PKH hash160 or an
+    /// input's outpoint in the filter) plus a deterministic ~2%
+    /// false-positive set that is fresh per load (the PMT lists a txid
+    /// when sha256(nTweak ‖ txid) % 50 == 0 — each reload under a fresh
+    /// nTweak matches a different 2% of the chain, like the real
+    /// filter's false positives). Serves the whole chain for its
+    /// lifetime (`exhausted()` is always false). `load_counter` and
+    /// `add_counter` count filter loads and filteradd elements across
+    /// both peers, so a test can count passes behaviourally (one load
+    /// per peer per pass: main, second, defence, audit).
+    struct FpPeer {
+        blocks: Vec<ReproBlock>,
+        by_txid: HashMap<Hash256, RawTx>,
+        pending: std::collections::VecDeque<ScanMessage>,
+        filter: Option<BloomFilter>,
+        load_counter: std::sync::Arc<AtomicUsize>,
+        add_counter: std::sync::Arc<AtomicUsize>,
+    }
+
+    impl FpPeer {
+        fn new(
+            blocks: Vec<ReproBlock>,
+            by_txid: HashMap<Hash256, RawTx>,
+            load_counter: std::sync::Arc<AtomicUsize>,
+            add_counter: std::sync::Arc<AtomicUsize>,
+        ) -> Self {
+            FpPeer {
+                blocks,
+                by_txid,
+                pending: std::collections::VecDeque::new(),
+                filter: None,
+                load_counter,
+                add_counter,
+            }
+        }
+
+        /// Core's matching rule against the installed filter.
+        fn matches(&self, tx: &RawTx) -> bool {
+            let Some(filter) = self.filter.as_ref() else {
+                return false;
+            };
+            for out in &tx.outputs {
+                if p2pkh_hash160(&out.script).is_some_and(|h| filter.contains(h.as_bytes())) {
+                    return true;
+                }
+            }
+            for input in &tx.inputs {
+                if filter.contains(&policy::outpoint_bytes(&input.prev_out)) {
+                    return true;
+                }
+            }
+            let mut data = [0u8; 36];
+            data[..4].copy_from_slice(&filter.n_tweak().to_le_bytes());
+            data[4..].copy_from_slice(tx.txid().as_bytes());
+            (sha256(&data)[0] as u64).is_multiple_of(50)
+        }
+    }
+
+    impl ScanPeer for FpPeer {
+        fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+            self.filter = Some(filter.clone());
+            self.load_counter.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            for h in heights {
+                let b = &self.blocks[(*h - 1) as usize];
+                let mask: Vec<bool> = b
+                    .ids
+                    .iter()
+                    .map(|id| self.by_txid.get(id).is_some_and(|t| self.matches(t)))
+                    .collect();
+                let pmt = PartialMerkleTree::build(&b.ids, &mask);
+                let mut e = Encoder::new();
+                pmt.encode(&mut e).unwrap();
+                let raw = e.finish();
+                let mut d = Decoder::new(&raw);
+                self.pending
+                    .push_back(ScanMessage::MerkleBlock(MerkleBlock {
+                        header: repro_header_bytes(&b.header),
+                        mtree: WirePmt::decode(&mut d).unwrap(),
+                    }));
+            }
+            Ok(())
+        }
+
+        fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+            for id in txids {
+                let t = self
+                    .by_txid
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| repro_make_tx(0));
+                self.pending.push_back(ScanMessage::Tx(t));
+            }
+            Ok(())
+        }
+
+        fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+            self.add_counter.fetch_add(items.len(), Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            self.pending.pop_front()
+        }
+
+        fn exhausted(&self) -> bool {
+            false
+        }
+    }
+
+    /// P6-X64a (W1): a long many-receive scan (20k blocks × 20 txs,
+    /// receives early in the chain, a growth rescan armed late). The
+    /// later scanner passes (the minted second pass, the growth rescan,
+    /// the defence window, the audit) deliver events without advancing
+    /// the contiguous frontier, so before the event cap the terminal
+    /// batch accumulates all of them — O(passes × chain length) — while
+    /// every earlier batch closes at its 500-block frontier. The cap
+    /// closes the open batch just like the frontier: the caller resumes
+    /// at `scanned + 1` and the scanner keeps its internal state, so
+    /// this is transport only (no header/PoW/merkle re-verification, no
+    /// re-requested blocks). On the pre-fix tree the last batch holds
+    /// well over the cap; after it, every batch stays at most
+    /// `SCAN_BATCH_MAX_EVENTS`. Prints the fingerprint (the same txs
+    /// booked, the same final marker) for the before/after comparison.
+    #[test]
+    fn capped_scan_batches_bound_the_terminal_batch() {
+        const N_BLOCKS: u64 = 20_000;
+        const NOISE: u32 = 20;
+        const CAP: usize = 5_000; // = SCAN_BATCH_MAX_EVENTS (P6-X64a)
+
+        let dir = repro_temp_dir("x64a-cap");
+        let watch_h = Hash160::from_stored([11u8; 20]);
+        let receives: Vec<RawTx> = (0..3u32)
+            .map(|k| repro_receive_tx(10_000_000 + k, watch_h))
+            .collect();
+        let mut extras = vec![Vec::new(); N_BLOCKS as usize];
+        for (k, h) in [100u64, 150, 200].iter().enumerate() {
+            extras[(*h - 1) as usize].push(receives[k].clone());
+        }
+        let (blocks, by_txid) = repro_chain_extras(N_BLOCKS, NOISE, &extras);
+
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(N_BLOCKS));
+
+        let watch = WatchSet {
+            hash160s: vec![watch_h],
+            outpoints: Vec::new(),
+        };
+        let loads = std::sync::Arc::new(AtomicUsize::new(0));
+        let adds = std::sync::Arc::new(AtomicUsize::new(0));
+        let peers: Vec<Box<dyn ScanPeer>> = (0..MIN_SCAN_PEERS)
+            .map(|_| {
+                Box::new(FpPeer::new(
+                    blocks.clone(),
+                    by_txid.clone(),
+                    loads.clone(),
+                    adds.clone(),
+                )) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch.clone(),
+            [9u8; 32],
+            StdRng::seed_from_u64(1),
+            Box::new(|| 1_700_000_000),
+            1,
+            ScanControl::default(),
+        )
+        .unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
+        };
+
+        let mut batches = Vec::new();
+        let mut guard = 0;
+        let mut growth_armed = false;
+        loop {
+            guard += 1;
+            assert!(guard < 500, "scan did not finish in {guard} batches");
+            let b = net.drive_batch(&mut sess).unwrap();
+            // Arm the growth rescan late (a grown-watch handover): the
+            // re-request covers the whole requested range — nearly the
+            // full chain — under a fresh nTweak, so a fresh 2% of the
+            // 400k txs false-positives into the terminal batches.
+            if !growth_armed && b.scanned >= 18_000 {
+                growth_armed = true;
+                let grown = WatchSet {
+                    hash160s: vec![watch_h],
+                    outpoints: vec![OutPoint {
+                        txid: Hash256::from_stored([42u8; 32]),
+                        vout: 0,
+                    }],
+                };
+                sess.scanner.extend_watch(&grown).unwrap();
+                sess.watch = grown;
+            }
+            let done = b.done;
+            batches.push(b);
+            if done {
+                break;
+            }
+        }
+
+        let delivered: Vec<(u64, Hash256)> = batches
+            .iter()
+            .flat_map(|b| b.events.iter())
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx { tx, height, .. } => Some((*height, tx.txid())),
+                _ => None,
+            })
+            .collect();
+        let withheld: Vec<(Hash256, u64)> = batches
+            .iter()
+            .flat_map(|b| b.withheld.iter().copied())
+            .collect();
+        let mut joined = String::new();
+        for (h, t) in &delivered {
+            joined.push_str(&format!("{h}:{}\n", t.to_display_hex()));
+        }
+        let fp = Hash256::of(joined.as_bytes()).to_display_hex();
+        let max_events = batches.iter().map(|b| b.events.len()).max().unwrap_or(0);
+        eprintln!(
+            "X64a-cap: batches={} delivered={} withheld={} last_scanned={} max_batch_events={} fingerprint={fp}",
+            batches.len(),
+            delivered.len(),
+            withheld.len(),
+            batches.last().unwrap().scanned,
+            max_events
+        );
+        // No wallet tx in the scanned range can be missed: every
+        // receive is delivered.
+        for r in &receives {
+            assert!(
+                delivered.iter().any(|(_, t)| *t == r.txid()),
+                "receive {} missed",
+                r.txid().to_display_hex()
+            );
+        }
+        assert!(batches.last().unwrap().done, "the last batch ends the scan");
+        assert_eq!(
+            batches.last().unwrap().scanned,
+            N_BLOCKS,
+            "the scan reaches the tip"
+        );
+        // W1: every batch — especially the terminal one draining the
+        // later passes — stays within the event cap.
+        for (i, b) in batches.iter().enumerate() {
+            assert!(
+                b.events.len() <= CAP,
+                "batch {} holds {} events (cap {CAP})",
+                i,
+                b.events.len()
+            );
+        }
+        assert!(
+            max_events <= CAP,
+            "peak batch size {max_events} exceeds the cap {CAP}"
+        );
+    }
+
+    /// P6-X64a (4a): a watch that already holds the receive's outpoint
+    /// (rl-core's second pass books every receive into the initial
+    /// watch — its `minted`/`received` bookkeeping). The re-delivered
+    /// receive must not "mint" again: no mint height, no filteradd, no
+    /// redundant whole-range second pass. Passes are counted
+    /// behaviourally — one filter load per peer per pass (main, second,
+    /// defence, audit). On the pre-fix tree the re-mint arms a second
+    /// pass (8 loads, 1 filteradd); after it, 6 loads and 0 filteradds.
+    #[test]
+    fn redelivered_receive_already_in_the_watch_mints_nothing() {
+        const N_BLOCKS: u64 = 1_000;
+        const NOISE: u32 = 10;
+
+        let dir = repro_temp_dir("x64a-nomint");
+        let watch_h = Hash160::from_stored([13u8; 20]);
+        let rx = repro_receive_tx(20_000_000, watch_h);
+        let rx_outpoint = OutPoint {
+            txid: rx.txid(),
+            vout: 0,
+        };
+        let mut extras = vec![Vec::new(); N_BLOCKS as usize];
+        extras[99].push(rx.clone());
+        let (blocks, by_txid) = repro_chain_extras(N_BLOCKS, NOISE, &extras);
+
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(N_BLOCKS));
+
+        // The receive is already booked: its hash160 and its outpoint
+        // are in the initial watch.
+        let watch = WatchSet {
+            hash160s: vec![watch_h],
+            outpoints: vec![rx_outpoint],
+        };
+        let loads = std::sync::Arc::new(AtomicUsize::new(0));
+        let adds = std::sync::Arc::new(AtomicUsize::new(0));
+        let peers: Vec<Box<dyn ScanPeer>> = (0..MIN_SCAN_PEERS)
+            .map(|_| {
+                Box::new(FpPeer::new(
+                    blocks.clone(),
+                    by_txid.clone(),
+                    loads.clone(),
+                    adds.clone(),
+                )) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch.clone(),
+            [10u8; 32],
+            StdRng::seed_from_u64(2),
+            Box::new(|| 1_700_000_000),
+            1,
+            ScanControl::default(),
+        )
+        .unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
+        };
+
+        let mut batches = Vec::new();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 200, "scan did not finish in {guard} batches");
+            let b = net.drive_batch(&mut sess).unwrap();
+            let done = b.done;
+            batches.push(b);
+            if done {
+                break;
+            }
+        }
+        let delivered: Vec<Hash256> = batches
+            .iter()
+            .flat_map(|b| b.events.iter())
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+                _ => None,
+            })
+            .collect();
+        // Nothing missed: the receive is still delivered, the scan
+        // reaches the tip.
+        assert!(delivered.contains(&rx.txid()), "receive missed");
+        assert!(batches.last().unwrap().done);
+        assert_eq!(batches.last().unwrap().scanned, N_BLOCKS);
+        // Loads per peer: main 2 (initial + the periodic reload at
+        // RELOAD_EVERY_BLOCKS=500 over this 1000-block pass), defence 2
+        // (same shape over its window), audit 1 (its re-salt) = 5. A
+        // redundant minted pass (a re-delivered receive whose outpoint
+        // is already watched triggering a whole-range second pass)
+        // would add 2 more (initial + reload) — 7.
+        assert_eq!(
+            loads.load(Ordering::Relaxed),
+            MIN_SCAN_PEERS * 5,
+            "no redundant minted pass (expected {} filter loads, got {})",
+            MIN_SCAN_PEERS * 5,
+            loads.load(Ordering::Relaxed)
+        );
+        // No redundant filteradd of an already-watched outpoint.
+        assert_eq!(
+            adds.load(Ordering::Relaxed),
+            0,
+            "no filteradd of an already-watched outpoint"
+        );
     }
 
     /// P6-A2d (Fable 023 / P5 report open issue 6), test (a): a scan cut

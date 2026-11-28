@@ -1,0 +1,6 @@
+# P6-X64a (rl-spv scanner: capped scan batches, no redundant minted pass, HashSets in hot paths)
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/scan_regtest.rs
+.cards/P6-X64a.*
+RETRY-NOTES-p6-x64a-scanmem.md
