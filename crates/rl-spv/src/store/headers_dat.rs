@@ -36,6 +36,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use crate::store::checkpoints::Checkpoint;
 use crate::store::error::StoreError;
@@ -609,7 +610,10 @@ pub(crate) fn del_meta(conn: &rusqlite::Connection, key: &str) -> Result<(), Sto
     Ok(())
 }
 
-/// Read a `meta` value (`None` when absent).
+/// Read a `meta` value (`None` when absent). Swallows SQL errors —
+/// kept for the callers that only want the value or nothing. A reader
+/// that must distinguish a damaged table from an absent key uses
+/// [`get_meta_strict`].
 pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT value FROM meta WHERE key = ?1",
@@ -617,6 +621,23 @@ pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String>
         |row| row.get::<_, String>(0),
     )
     .ok()
+}
+
+/// P6-X82 (X45d review C8): read a `meta` value, surfacing SQL errors
+/// instead of swallowing them ([`get_meta`]). `Ok(None)` when absent.
+pub(crate) fn get_meta_strict(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> Result<Option<String>, StoreError> {
+    match conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        rusqlite::params![key],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(StoreError::Sql(e)),
+    }
 }
 
 // ── Downward extension (Fable 016 / PLAN §5.4) ────────────────────────
@@ -840,6 +861,29 @@ pub fn read_extension_progress(
         sync_dir(dir)?;
         return Ok(None);
     }
+    // P6-X82 (X45c-d1 review C4): the resume looks past record 0 —
+    // every record must link to its predecessor (record 0's hash is
+    // the anchor's, checked above). A torn write or a rewritten record
+    // in the MIDDLE of the file would otherwise be resumed into: the
+    // fetch would start from a cursor the chain no longer holds. The
+    // file is deleted and the extension starts fresh, as for a foreign
+    // anchor.
+    let mut prev = anchor_hash;
+    for i in 1..whole {
+        let Some(h) = rec(i).ok() else {
+            drop(f);
+            fs::remove_file(&path).map_err(StoreError::Io)?;
+            sync_dir(dir)?;
+            return Ok(None);
+        };
+        if h.prev_block != prev {
+            drop(f);
+            fs::remove_file(&path).map_err(StoreError::Io)?;
+            sync_dir(dir)?;
+            return Ok(None);
+        }
+        prev = h.hash();
+    }
     let from = whole.saturating_sub(61);
     let mut window = Vec::with_capacity((whole - from) as usize);
     let mut cursor = BlockHash::ZERO;
@@ -994,9 +1038,29 @@ pub fn finish_extension(
 }
 
 /// P6-X45d (X45c-d1 review C4): the meta key a finish sets while its
-/// rename is in flight: `"<new base> <source file name>"`. The committed
+/// rename is in flight: `"<new base> <source file name> <records>"`
+/// (the record count the source holds — X45d review C5: the recovery
+/// checks the dat against it once the source is gone). The committed
 /// `base_height` keeps the old base until the rename has landed.
 pub const EXTEND_PENDING_KEY: &str = "extend_pending";
+
+/// P6-X82 (X45d review C9): serializes a swap ([`swap_in`]) against a
+/// recovery ([`recover_pending_extension`]): the recovery's base read
+/// and marker resolution must not interleave with a swap's marker
+/// write, rename, and base commit. One store owner per process makes
+/// the two exclusive in practice; the lock keeps them so in a test
+/// (or a future multi-threaded owner) too.
+static EXTENSION_SWAP_LOCK: Mutex<()> = Mutex::new(());
+
+/// Hold [`EXTENSION_SWAP_LOCK`] across `f`. A poisoned lock (a holder
+/// panicked — only tests hold it here) recovers its guard: the
+/// serialized region is re-run, never lost.
+fn with_extension_swap_lock<T>(f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    let _guard = EXTENSION_SWAP_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    f()
+}
 
 /// P6-X45d (X45c-d1 review C4): rename `src` (a file in `dir`) over
 /// `headers.dat`, then commit `new_base`, so that no failure or crash
@@ -1008,8 +1072,9 @@ pub const EXTEND_PENDING_KEY: &str = "extend_pending";
 /// no longer sat above the cover. Now:
 /// 1. the pending marker ([`EXTEND_PENDING_KEY`]) is written;
 ///    `base_height` still names the old base, which matches the dat;
-/// 2. the rename; one that fails removes the marker again and returns
-///    the error (meta and dat both still old);
+/// 2. the rename; one that fails removes the marker again (best-effort,
+///    X45d review C2) and returns the error (meta and dat both still
+///    old);
 /// 3. the directory sync (the rename durable), then the base commit and
 ///    the marker's removal.
 ///
@@ -1023,23 +1088,40 @@ fn swap_in(
     src: &str,
     new_base: u64,
 ) -> Result<(), StoreError> {
-    set_meta(conn, EXTEND_PENDING_KEY, &format!("{new_base} {src}"))?;
-    if let Err(e) = fs::rename(dir.join(src), dir.join("headers.dat")) {
-        // Nothing moved. The marker must not outlive this call: a later
-        // removal of the source would read as a landed rename.
-        del_meta(conn, EXTEND_PENDING_KEY)?;
-        return Err(StoreError::Io(e));
-    }
-    sync_dir(dir)?;
-    commit_pending_base(conn, new_base)
+    with_extension_swap_lock(|| {
+        // X45d review C5: how many records the new dat will hold once
+        // the rename lands — the recovery compares the dat to it.
+        let records = fs::metadata(dir.join(src)).map_err(StoreError::Io)?.len() / RECORD_SIZE;
+        set_meta(
+            conn,
+            EXTEND_PENDING_KEY,
+            &format!("{new_base} {src} {records}"),
+        )?;
+        if let Err(e) = fs::rename(dir.join(src), dir.join("headers.dat")) {
+            // Nothing moved. The marker must not outlive this call: a
+            // later removal of the source would read as a landed
+            // rename. Best-effort (X45d review C2): the rename error
+            // stands, and a marker that survives here reads as an
+            // unlanded rename on the next open (the source is still
+            // there) — the same old base, so dropping it then is
+            // harmless.
+            let _ = del_meta(conn, EXTEND_PENDING_KEY);
+            return Err(StoreError::Io(e));
+        }
+        sync_dir(dir)?;
+        commit_pending_base(conn, new_base)
+    })
 }
 
-/// Commit a landed swap's base, then drop the pending marker. A crash
-/// between the two leaves the marker with its source gone, which the
-/// next open resolves to the same base (idempotent).
+/// Commit a landed swap's base, then drop the pending marker
+/// (best-effort, X45d review C2). A crash between the two leaves the
+/// marker with its source gone, which the next open resolves to the
+/// same base (idempotent); a failed drop does the same — the base is
+/// committed either way.
 fn commit_pending_base(conn: &rusqlite::Connection, new_base: u64) -> Result<(), StoreError> {
     set_meta(conn, "base_height", &new_base.to_string())?;
-    del_meta(conn, EXTEND_PENDING_KEY)
+    let _ = del_meta(conn, EXTEND_PENDING_KEY);
+    Ok(())
 }
 
 /// P6-X45d (X45c-d1 review C4): resolve a finish that a crash stopped
@@ -1054,30 +1136,75 @@ fn commit_pending_base(conn: &rusqlite::Connection, new_base: u64) -> Result<(),
 /// - The source gone: the rename landed, the dat holds the new layout;
 ///   the marker's base is committed and returned.
 ///
+/// P6-X82 (X45d review C5): the marker also carries the RECORD COUNT
+/// the source held. When the source is gone but the dat does not hold
+/// that many records, the rename did not land on THIS dat (something
+/// else sits in its place): committing the marker's base over it would
+/// shift every height. The old base stays and the marker drops. Markers
+/// without a count (two fields, written before the count was recorded)
+/// keep the old resolution: the source's absence decides.
+///
+/// P6-X82 (X45d review C8): the base and the marker are read through
+/// [`get_meta_strict`] — a SQL error is surfaced, not swallowed into
+/// "no marker" (which would resolve the recovery around a damaged
+/// meta table).
+///
+/// P6-X82 (X45d review C9): the whole resolution runs under
+/// [`EXTENSION_SWAP_LOCK`], the base read included, so it cannot
+/// interleave with a [`swap_in`].
+///
 /// A marker that does not parse, or names another file, is a typed
 /// error (disk data never picks the file to look at).
 pub(crate) fn recover_pending_extension(
     dir: &Path,
     conn: &rusqlite::Connection,
-    base: u64,
 ) -> Result<u64, StoreError> {
-    let Some(marker) = get_meta(conn, EXTEND_PENDING_KEY) else {
-        return Ok(base);
-    };
-    let bad = || StoreError::MissingMeta {
-        key: EXTEND_PENDING_KEY,
-    };
-    let (new_base, src) = marker.split_once(' ').ok_or_else(bad)?;
-    let new_base = new_base.parse::<u64>().map_err(|_| bad())?;
-    if src != EXTEND_FINAL_FILE && src != EXTEND_TMP_FILE {
-        return Err(bad());
-    }
-    if dir.join(src).try_exists().map_err(StoreError::Io)? {
-        del_meta(conn, EXTEND_PENDING_KEY)?;
-        return Ok(base);
-    }
-    commit_pending_base(conn, new_base)?;
-    Ok(new_base)
+    with_extension_swap_lock(|| {
+        let base = get_meta_strict(conn, "base_height")?
+            .ok_or(StoreError::MissingMeta { key: "base_height" })?
+            .parse::<u64>()
+            .map_err(|_| StoreError::MissingMeta { key: "base_height" })?;
+        let Some(marker) = get_meta_strict(conn, EXTEND_PENDING_KEY)? else {
+            return Ok(base);
+        };
+        let bad = || StoreError::MissingMeta {
+            key: EXTEND_PENDING_KEY,
+        };
+        let parts: Vec<&str> = marker.split(' ').collect();
+        let (new_base, src, records) = match parts.as_slice() {
+            // Two fields: the layout before the record count was
+            // recorded (X45d and earlier).
+            [nb, s] => (nb, *s, None),
+            [nb, s, r] => (nb, *s, Some(r.parse::<u64>().map_err(|_| bad())?)),
+            _ => return Err(bad()),
+        };
+        let new_base = new_base.parse::<u64>().map_err(|_| bad())?;
+        if src != EXTEND_FINAL_FILE && src != EXTEND_TMP_FILE {
+            return Err(bad());
+        }
+        if dir.join(src).try_exists().map_err(StoreError::Io)? {
+            // The rename never landed: keep the old base. The marker's
+            // drop is best-effort (X45d review C2): a marker that
+            // survives here still reads as an unlanded rename (the
+            // source is there) — the same old base.
+            let _ = del_meta(conn, EXTEND_PENDING_KEY);
+            return Ok(base);
+        }
+        if let Some(records) = records {
+            let have = fs::metadata(dir.join("headers.dat"))
+                .map_err(StoreError::Io)?
+                .len()
+                / RECORD_SIZE;
+            if have != records {
+                // The rename did not land on this dat: keep the old
+                // base (best-effort marker drop, as above).
+                let _ = del_meta(conn, EXTEND_PENDING_KEY);
+                return Ok(base);
+            }
+        }
+        commit_pending_base(conn, new_base)?;
+        Ok(new_base)
+    })
 }
 
 /// Fsync a directory, so entries created in, renamed into or removed
@@ -1101,4 +1228,83 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 
 fn fsync_file(f: &File) -> Result<(), StoreError> {
     f.sync_data().map_err(StoreError::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch directory for one test (unique per pid+name).
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("rl-x82-hd-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).expect("scratch dir");
+        p
+    }
+
+    /// P6-X82 (X45d review C8): `get_meta_strict` surfaces a SQL error
+    /// instead of swallowing it (`get_meta` still swallows — kept for
+    /// the callers that only want the value or nothing).
+    #[test]
+    fn x82_get_meta_strict_surfaces_sql_errors() {
+        let conn = rusqlite::Connection::open_in_memory().expect("memory db");
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)", ())
+            .expect("meta table");
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('base_height', '7')",
+            (),
+        )
+        .expect("row");
+        assert_eq!(
+            get_meta_strict(&conn, "base_height").expect("read"),
+            Some("7".into())
+        );
+        assert_eq!(get_meta(&conn, "base_height"), Some("7".into()));
+        assert_eq!(get_meta_strict(&conn, "absent").expect("absent"), None);
+        assert_eq!(get_meta(&conn, "absent"), None);
+
+        // A damaged table: the strict read fails, the lenient one does
+        // not — exactly the difference the recovery needs.
+        conn.execute("DROP TABLE meta", ()).expect("damage");
+        assert!(matches!(
+            get_meta_strict(&conn, "base_height"),
+            Err(StoreError::Sql(_))
+        ));
+        assert_eq!(get_meta(&conn, "base_height"), None);
+    }
+
+    /// P6-X82 (X45d review C9): a recovery cannot run while a swap
+    /// holds the lock — it WAITS for it (here: a held guard for ~400 ms
+    /// delays the recovery's base read past a 250 ms mark).
+    #[test]
+    fn x82_a_recovery_waits_for_a_swap_holding_the_lock() {
+        let dir = scratch("recover-wait");
+        let conn = rusqlite::Connection::open_in_memory().expect("memory db");
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)", ())
+            .expect("meta table");
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('base_height', '42')",
+            (),
+        )
+        .expect("row");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = EXTENSION_SWAP_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            tx.send(()).expect("holder signalled");
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        });
+        rx.recv().expect("lock held");
+        let start = std::time::Instant::now();
+        let base = recover_pending_extension(&dir, &conn).expect("recovery");
+        let waited = start.elapsed();
+        assert_eq!(base, 42);
+        assert!(
+            waited >= std::time::Duration::from_millis(250),
+            "the recovery ran before the swap let go ({waited:?})"
+        );
+        holder.join().expect("holder");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

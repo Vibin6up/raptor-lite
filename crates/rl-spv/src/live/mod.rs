@@ -1492,6 +1492,16 @@ pub mod shared_store {
         /// The directory has no initialised store yet (`chain.sqlite`
         /// missing) — the cold-open path belongs to the header run.
         MissingStore(PathBuf),
+        /// P6-X82 (X45d review C2): `chain.sqlite` exists but holds no
+        /// checkpoint rows — an uninitialised store whose cold start
+        /// never seeded them (`Store::open` re-validates the table on
+        /// every open, so this surfaces until
+        /// [`crate::store::Store::open_cold`] seeds the rows). Like
+        /// [`Self::MissingStore`] it is one of the two UNINITIALISED
+        /// shapes the header run may cold-open through — and no other
+        /// `Store::open` failure may (a corrupt dat or a SQL error
+        /// there would be papered over by a cold open).
+        Uninitialised(PathBuf),
         /// Anything else the open failed with (io, sqlite, corruption).
         Other(String),
     }
@@ -1500,6 +1510,13 @@ pub mod shared_store {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
                 Self::MissingStore(dir) => write!(f, "no chain store in {}", dir.display()),
+                Self::Uninitialised(dir) => {
+                    write!(
+                        f,
+                        "no initialised store in {} (checkpoint rows missing)",
+                        dir.display()
+                    )
+                }
                 Self::Other(msg) => write!(f, "{msg}"),
             }
         }
@@ -1601,8 +1618,18 @@ pub mod shared_store {
             }
             let store = match Store::open(&entry.dir) {
                 Ok(s) => s,
+                // The two UNINITIALISED shapes (X45d review C2): no
+                // `chain.sqlite`, or one whose checkpoint table the
+                // cold start never seeded. Each keeps its own variant
+                // so the header run can cold-open through exactly these
+                // — every other open failure (a corrupt dat, a SQL
+                // error) is not an uninitialised store, and a cold open
+                // there would overwrite, not repair.
                 Err(StoreError::MissingStore { .. }) => {
                     return Err(ShareError::MissingStore(entry.dir.clone()));
+                }
+                Err(StoreError::MissingCheckpoint { .. }) => {
+                    return Err(ShareError::Uninitialised(entry.dir.clone()));
                 }
                 Err(e) => return Err(ShareError::Other(e.to_string())),
             };
@@ -1852,6 +1879,14 @@ pub async fn extend_headers<F: SegmentFetcher>(
     // header that did not link.
     let mut best = local;
     let mut excused: HashSet<String> = HashSet::new();
+    // P6-X82 (X45c-d1 review C1): the peer whose served headers the
+    // current cursor stands on (`None`: the cursor is a checkpoint
+    // record — the anchor or a rewind — no peer can be blamed for it).
+    // A first header that does not link to a cursor the SAME peer
+    // served contradicts a record it stood behind: that is bad data
+    // (banned above the no-ban zone), unlike a cursor poisoned by a
+    // foreign peer (which cannot know the cursor — never bannable).
+    let mut cursor_peer: Option<String> = None;
 
     // Fresh start: fetch and verify the anchor (the checkpoint row at
     // `a`, or genesis) before any batch — the same check the driver's
@@ -2105,9 +2140,22 @@ pub async fn extend_headers<F: SegmentFetcher>(
                             window.extend_from_slice(&prefix);
                             local += batch.len() as u64;
                             cursor = batch.last().map_or(cursor, |h| h.hash());
+                            // The cursor now stands on this peer's last
+                            // header: it can be blamed for what does not
+                            // link to it (P6-X82, X45c-d1 review C1).
+                            cursor_peer = Some(ep.to_string());
                             if local > best {
                                 best = local;
                                 stalls = 0;
+                            }
+                            // P6-X82 (X45c-d1 review C5): a single-header
+                            // reply that does not reach the segment's end
+                            // yields the head to the next peer — a slow
+                            // peer must not hold the head for the whole
+                            // pass (a full or final batch keeps it: the
+                            // peer is doing as well as any other).
+                            if batch.len() == 1 && local < seg_end {
+                                rotate(&mut head, order.len());
                             }
                         }
                         Err(e) => {
@@ -2153,7 +2201,19 @@ pub async fn extend_headers<F: SegmentFetcher>(
                             let rewind = local > seg_start
                                 && (cursor_suspect
                                     || matches!(&e, SyncError::SegmentMismatch { .. }));
-                            if fail_height >= ban_zone_top && !time_too_new && !cursor_suspect {
+                            // P6-X82 (X45c-d1 review C1): a first header
+                            // that does not link to the cursor is bad
+                            // data when the cursor stands on THIS peer's
+                            // own record — it contradicted a header it
+                            // served. A cursor poisoned by a foreign
+                            // peer stays unbannable (it cannot know a
+                            // foreign cursor).
+                            let self_link_fail =
+                                cursor_suspect && cursor_peer.as_deref() == Some(&ep.to_string());
+                            if fail_height >= ban_zone_top
+                                && !time_too_new
+                                && (!cursor_suspect || self_link_fail)
+                            {
                                 ban.ban(&ep.to_string(), fail_height);
                             }
                             if rewind {
@@ -2190,6 +2250,9 @@ pub async fn extend_headers<F: SegmentFetcher>(
                                     bits: h.bits,
                                 }));
                                 cursor = last.hash();
+                                // The cursor is the checkpoint record
+                                // again: no peer stands behind it.
+                                cursor_peer = None;
                                 local = seg_start;
                             } else {
                                 eprintln!("extend: bad batch from {ep}: {e} — next peer");
@@ -2212,18 +2275,19 @@ pub async fn extend_headers<F: SegmentFetcher>(
 
 /// The record count of one `extend_down` pass's temp file, and the
 /// pass's [`LiveTip::extension_progressed`] flag (P6-X45c, X45b review
-/// C2 side note; fix round, X45c review C3).
+/// C2 side note; fix round, X45c review C3; P6-X82, X45c-d1 review C3).
 ///
-/// A pass has progressed when its temp file holds more records than it
-/// ever held before in this pass, the count it opened with included.
-/// Records fetched again after a rewind earn nothing until they pass
-/// that peak. (Before the fix round the count was held against the
-/// FEWEST records of the pass: a pass that resumed at 2001 records, was
-/// taken back to 1 and fetched the same 2000 headers again reported
-/// progress, and the pacing never backed off.)
+/// A pass has progressed when its temp file holds more records than the
+/// count it OPENED with. Records fetched again after a rewind earn
+/// nothing until they pass that opening count. Holding the count
+/// against the pass's peak (the fix round) still failed a pass whose
+/// file a forged prefix had pushed past the honest total: taken back to
+/// one record and refetched, the honest re-fetch ended below the forged
+/// peak and reported no progress. The opening count is the honest
+/// bar: the pass started there, and anywhere above it moved.
 struct ExtensionCount<'a> {
     have: AtomicU64,
-    peak: AtomicU64,
+    opening: u64,
     progressed: &'a AtomicBool,
     /// P6-X60: the pass's header count (`b − a`) while the count is shown
     /// on the progress screens ([`header_extension_progress`]); `None`
@@ -2236,7 +2300,7 @@ impl<'a> ExtensionCount<'a> {
     fn new(opening: u64, progressed: &'a AtomicBool) -> Self {
         Self {
             have: AtomicU64::new(opening),
-            peak: AtomicU64::new(opening),
+            opening,
             progressed,
             shown_total: None,
         }
@@ -2260,16 +2324,18 @@ impl<'a> ExtensionCount<'a> {
     /// `n` verified records were appended.
     fn appended(&self, n: u64) {
         let now = self.have.fetch_add(n, Ordering::AcqRel) + n;
-        if now > self.peak.fetch_max(now, Ordering::AcqRel) {
+        if now > self.opening {
             self.progressed.store(true, Ordering::Release);
         }
         self.show();
     }
 
-    /// A rewind left `now` records (0: the temp file was deleted).
+    /// A rewind left `now` records (0: the temp file was deleted). The
+    /// flag follows the opening count: a rewind that leaves the file
+    /// above where the pass started keeps the progress it made.
     fn rewound(&self, now: u64) {
         self.have.store(now, Ordering::Release);
-        self.progressed.store(false, Ordering::Release);
+        self.progressed.store(now > self.opening, Ordering::Release);
         self.show();
     }
 }
@@ -2551,18 +2617,41 @@ pub async fn fetch_checkpoint_window<F: SegmentFetcher>(
 }
 
 /// P5-FX-016f: the fresh-directory probe shape — the store does not
-/// exist yet (`MissingStore`), or exists without checkpoint rows (the
-/// cold init has not seeded them: `Store::open` re-validates the table
-/// on every open, so `MissingCheckpoint` surfaces until
-/// [`crate::store::Store::open_cold`] seeds the rows). A probe that hits
-/// this shape skips silently — a fresh dir must not log
+/// exist yet (`MissingStore`), or exists without checkpoint rows
+/// (`Uninitialised`; the cold init has not seeded them, and
+/// `Store::open` re-validates the table on every open, so the shape
+/// surfaces until [`crate::store::Store::open_cold`] seeds the rows). A
+/// probe that hits this shape skips silently — a fresh dir must not log
 /// `missing Core checkpoint at height 5145` before its cold init. Every
 /// other error still logs (a hash mismatch or real corruption is not an
 /// uninitialised store).
+///
+/// P6-X82 (X45d review C2): the checkpoint-less shape is now its own
+/// variant instead of an `Other` string match — the same distinction
+/// the header run's cold-open decision uses.
 fn smartnode_probe_skip(e: &shared_store::ShareError) -> bool {
     use shared_store::ShareError;
-    matches!(e, ShareError::MissingStore(_))
-        || matches!(e, ShareError::Other(m) if m.contains("missing Core checkpoint"))
+    matches!(e, ShareError::MissingStore(_)) || matches!(e, ShareError::Uninitialised(_))
+}
+
+/// P6-X82 (X45d review C2): the header run's store. The cold open is
+/// the FIRST pass's path — it seeds the checkpoint rows and the base.
+/// It belongs to the uninitialised shapes only (`MissingStore`: no
+/// `chain.sqlite`; `Uninitialised`: one without checkpoint rows): every
+/// other `Store::open` failure (a corrupt dat, a SQL error, ...) is
+/// surfaced — a cold open there would overwrite a damaged store, not
+/// repair it (before, every `Store::open` error fell back to
+/// `open_cold`). With a non-empty warm window the dat opens 60 records
+/// below the base so the pre-headers precede the base record.
+fn header_run_store(dir: &Path, cold_base: u64) -> Result<Store, LiveError> {
+    use shared_store::ShareError;
+    match shared_store::SharedStore::for_dir(dir).take_store() {
+        Ok(s) => Ok(s),
+        Err(ShareError::MissingStore(_)) | Err(ShareError::Uninitialised(_)) => {
+            Store::open_cold(dir, cold_base).map_err(|e| LiveError::Store(e.to_string()))
+        }
+        Err(e) => Err(LiveError::Store(e.to_string())),
+    }
 }
 
 impl LiveNet {
@@ -5761,18 +5850,7 @@ impl LiveNet {
             // what grows it), so a quiet-tip run pays no re-read. The
             // run closes its handle (flush + checkpoint) at the end;
             // the pool reopens after, when the dat has grown anyway.
-            let mut store = match crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
-                .take_store()
-            {
-                Ok(s) => s,
-                // First pass: SqliteAddressStore already created
-                // chain.sqlite with no checkpoint rows — open_cold seeds
-                // them on a cold DB. With a non-empty warm window the dat
-                // opens 60 records below the base so the pre-headers
-                // precede the base record.
-                Err(_) => Store::open_cold(&self.store_dir, pre_window_base)
-                    .map_err(|e| LiveError::Store(e.to_string()))?,
-            };
+            let mut store = header_run_store(&self.store_dir, pre_window_base)?;
             // P3-B4-10 (PLAN §5.10): reorg across restarts — BEFORE
             // syncing, ask the connected peers where our stored tip
             // went (a fresh process's `TipState` cannot see an
@@ -6246,20 +6324,44 @@ mod tests {
         // The next batch passes the opening count: progress.
         count.appended(2000);
         assert!(flag.load(Ordering::Acquire));
-        // Taken back and fetched again up to the peak: none, until a
-        // batch passes it.
+        // Taken back and fetched again up to where the pass passed:
+        // above the opening count is progress again (P6-X82, X45c-d1
+        // review C3 — the pass's forged-record peak no longer shadows
+        // the honest re-fetch).
         count.rewound(1);
         assert!(!flag.load(Ordering::Acquire), "a rewind clears it");
         count.appended(2000);
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "2001 again: where the pass started"
+        );
         count.appended(2000);
-        assert!(!flag.load(Ordering::Acquire), "4001 again: the old peak");
-        count.appended(1);
-        assert!(flag.load(Ordering::Acquire));
+        assert!(flag.load(Ordering::Acquire), "4001: above the opening 2001");
         // A plain pass (no rewind) progresses with its first batch.
         let flag = AtomicBool::new(false);
         let count = ExtensionCount::new(0, &flag);
         count.appended(1);
         assert!(flag.load(Ordering::Acquire));
+    }
+
+    /// P6-X82 (X45c-d1 review C3). A forged prefix pushes the file past
+    /// the honest total (8001 records), a bad batch takes it back to the
+    /// single anchor, and the honest refetch ends at 6001 records: below
+    /// the forged peak, above the OPENING count. The pass got somewhere
+    /// — it must report progress (the peak held it at "none").
+    #[test]
+    fn x82_forged_records_then_a_rewind_report_progress_at_the_opening_gain() {
+        let flag = AtomicBool::new(false);
+        let count = ExtensionCount::new(1, &flag);
+        count.appended(8000);
+        assert!(flag.load(Ordering::Acquire), "8001 > the opening 1");
+        count.rewound(1);
+        assert!(!flag.load(Ordering::Acquire), "the rewind clears it");
+        count.appended(6000);
+        assert!(
+            flag.load(Ordering::Acquire),
+            "6001 > the opening 1: progress (below the forged peak 8001)"
+        );
     }
 
     /// P6-X60: a header extension used to run for minutes with nothing
@@ -6325,8 +6427,9 @@ mod tests {
         assert!(!guard_chain_stored(7, 8, 0, 1_463_932));
     }
 
-    /// P5-FX-016f (item 4): the fresh-directory probe shape — no store yet,
-    /// or a store whose checkpoint table is not seeded yet — skips
+    /// P5-FX-016f (item 4): the fresh-directory probe shape — no store
+    /// yet (`MissingStore`), or a store whose checkpoint table is not
+    /// seeded yet (`Uninitialised`, P6-X82: its own variant now) — skips
     /// silently; every other error still logs.
     #[test]
     fn smartnode_probe_skip_fresh_dir_shapes() {
@@ -6334,8 +6437,8 @@ mod tests {
         assert!(smartnode_probe_skip(&ShareError::MissingStore(
             PathBuf::from("/x")
         )));
-        assert!(smartnode_probe_skip(&ShareError::Other(
-            "missing Core checkpoint at height 5145".to_string()
+        assert!(smartnode_probe_skip(&ShareError::Uninitialised(
+            PathBuf::from("/x")
         )));
         assert!(!smartnode_probe_skip(&ShareError::Other(
             "hash mismatch for Core checkpoint".to_string()
@@ -6343,6 +6446,76 @@ mod tests {
         assert!(!smartnode_probe_skip(&ShareError::Other(
             "disk full".to_string()
         )));
+    }
+
+    /// P6-X82 (X45d review C2): the header run cold-opens only an
+    /// UNINITIALISED store. A fresh directory (no `chain.sqlite`) and a
+    /// store with no checkpoint rows both get the cold open; a store
+    /// whose open fails any OTHER way (here: a dropped `meta` table, a
+    /// SQL error) is surfaced — and never cold-opened over, which would
+    /// have overwritten the damaged store.
+    #[test]
+    fn x82_the_header_run_cold_opens_only_an_uninitialised_store() {
+        use crate::store::Store;
+        let tmp =
+            std::env::temp_dir().join(format!("rl-x82-header-run-store-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let fresh = tmp.join("fresh");
+        let seeded = tmp.join("seeded");
+        let damaged = tmp.join("damaged");
+        let _ = std::fs::create_dir_all(&fresh);
+        let _ = std::fs::create_dir_all(&seeded);
+        let _ = std::fs::create_dir_all(&damaged);
+
+        // 1. Fresh dir: no `chain.sqlite` at all — the cold open runs
+        // and seeds the checkpoint rows + base.
+        let store = header_run_store(&fresh, 100).expect("fresh dir cold-opens");
+        assert_eq!(base_of(&store), 100);
+        drop(store);
+
+        // 2. A store with rows: the pool opens it warm — no cold open
+        // needed, nothing re-seeded.
+        {
+            let s = Store::open_cold(&seeded, 100).expect("seed the warm dir");
+            drop(s);
+        }
+        let store = header_run_store(&seeded, 100).expect("seeded store opens warm");
+        assert_eq!(base_of(&store), 100);
+        drop(store);
+
+        // 3. A damaged store: the meta table is dropped, so `Store::open`
+        // fails with a SQL error — not an uninitialised shape. The
+        // header run must surface it, NOT cold-open over the damage.
+        {
+            let store = Store::open_cold(&damaged, 100).expect("seed the damaged dir first");
+            store
+                .db()
+                .execute("DROP TABLE meta", ())
+                .expect("damage the store");
+        }
+        let err = header_run_store(&damaged, 200).expect_err("a SQL error is surfaced");
+        match err {
+            LiveError::Store(msg) => assert!(!msg.is_empty()),
+            other => panic!("expected the store error to surface as a store error, got {other:?}"),
+        }
+        // The cold open must NOT have repaired/overwritten the damage:
+        // a plain open of the same directory still fails the same way.
+        assert!(Store::open(&damaged).is_err());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The store's persisted base (the test's stand-in for a base
+    /// accessor; `Store` exposes no getter).
+    fn base_of(store: &crate::store::Store) -> u64 {
+        let v = store
+            .db()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'base_height'",
+                (),
+                |r| r.get::<_, String>(0),
+            )
+            .expect("base_height row");
+        v.parse().expect("numeric base")
     }
 
     /// `height` is `Some(h)` only when the lock is live — an unverified

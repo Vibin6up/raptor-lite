@@ -1,0 +1,11 @@
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/headers.rs
+crates/rl-spv/src/chain/header_chain.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/src/store/mod.rs
+crates/rl-spv/src/store/error.rs
+crates/rl-spv/tests/it/header_backfill.rs
+crates/rl-spv/tests/it/main.rs
+.cards/P6-X82.owns
+RETRY-NOTES-p6-x82-headerlows.md

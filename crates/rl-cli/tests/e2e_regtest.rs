@@ -23,6 +23,9 @@
 //! 7. Two-step unlock (P6-V18): a wallet with 2FA turned on through the
 //!    Core API in-process; a wrong code sends nothing, the right code by
 //!    `--code` and by `$RL_2FA_CODE` sends.
+//! 8. P6-X83 (X56 review): `send` prints its caveat once. Every endpoint
+//!    sits behind a relay that drops the node's `inv` frames, so no echo
+//!    arrives and the broadcast comes back Unconfirmed after its 30 s budget.
 //!
 //! `$E2E_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset; unset
 //! defaults to the acceptance set {1, 2, 3, 4, 5}. The scenarios share one
@@ -69,6 +72,8 @@ use assert_cmd::Command;
 use rl_core::Chain;
 use rl_core::api::{Core, CoreConfig, SecretString};
 use rl_core::totp::{TotpSecret, step_at};
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1933,7 +1938,7 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5, 6, 7]));
+    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
         scenario_1_full_mode(dir, &nodes, &endpoints);
@@ -1956,6 +1961,9 @@ fn e2e_regtest_scenarios() {
     if want(7) {
         scenario_7_two_step_unlock_send(dir, &nodes, &endpoints);
     }
+    if want(8) {
+        scenario_8_send_prints_its_caveat_once(dir, &nodes);
+    }
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
     xtask_ok(&["mode", "full"]);
@@ -1965,8 +1973,118 @@ fn e2e_regtest_scenarios() {
     println!("scenarios {only:?} green; harness restored to full mode");
 }
 
-/// `$E2E_ONLY` ("1,2,3,4,5,6,7") narrows the run to a scenario subset. Unset
-/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5, 6, 7}.
+/// P6-X83: a loopback relay in front of one node's P2P port. It passes every
+/// frame both ways except the node's `inv` frames, so the wallet never sees a
+/// relay echo through it. Returns the relay's port; its threads live until
+/// the test process ends.
+fn inv_dropping_relay(node_port: u16) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the relay binds");
+    let port = listener.local_addr().expect("the relay's address").port();
+    std::thread::spawn(move || {
+        for wallet in listener.incoming().flatten() {
+            let Ok(node) = TcpStream::connect(("127.0.0.1", node_port)) else {
+                continue;
+            };
+            let (Ok(mut up_from), Ok(mut up_to)) = (wallet.try_clone(), node.try_clone()) else {
+                continue;
+            };
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut up_from, &mut up_to);
+                let _ = up_to.shutdown(Shutdown::Write);
+            });
+            std::thread::spawn(move || {
+                let _ = forward_without_inv(node, wallet);
+            });
+        }
+    });
+    port
+}
+
+/// The node-to-wallet half of [`inv_dropping_relay`]: whole P2P frames (a
+/// 24-byte header: magic, 12-byte command, payload length, checksum), `inv`
+/// dropped.
+fn forward_without_inv(mut from: TcpStream, mut to: TcpStream) -> std::io::Result<()> {
+    let mut header = [0u8; 24];
+    loop {
+        from.read_exact(&mut header)?;
+        let len = u32::from_le_bytes([header[16], header[17], header[18], header[19]]) as usize;
+        let mut payload = vec![0u8; len];
+        from.read_exact(&mut payload)?;
+        if &header[4..16] == b"inv\0\0\0\0\0\0\0\0\0" {
+            continue;
+        }
+        to.write_all(&header)?;
+        to.write_all(&payload)?;
+    }
+}
+
+/// Scenario 8 (P6-X83, X56 review): **`send` prints its caveat once.** All
+/// three endpoints sit behind [`inv_dropping_relay`]s: both senders take the
+/// tx, but no relay echo reaches the wallet, so the broadcast comes back
+/// Unconfirmed after its 30 s budget with one caveat, printed exactly once
+/// (a second recording layer, the X56 bug, swallowed it). It runs last: the
+/// relays' ports reach the address book, which scenario 5 reads.
+fn scenario_8_send_prints_its_caveat_once(dir: &str, nodes: &[Node]) {
+    println!("[scenario 8] send with no relay echo: the caveat prints once");
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "getnewaddress did not return a bare address string".to_string())
+        })
+        .expect("node0 answers getnewaddress");
+    let relayed: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .take(3)
+        .map(|n| format!("127.0.0.1:{}", inv_dropping_relay(n.p2p_port)))
+        .collect();
+    let out = cli(&[
+        "send",
+        &node_addr,
+        &SEND_SATS.to_string(),
+        "--yes",
+        "--password",
+        PASSWORD,
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        &relayed.join(","),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the send with no relay echo failed:\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let txid = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("broadcast: "))
+        .expect("send prints the txid")
+        .trim()
+        .to_string();
+    let printed = |caveat: &str| stdout.lines().filter(|l| l.starts_with(caveat)).count();
+    assert_eq!(
+        printed(rl_core::broadcast::UNCONFIRMED_WARNING),
+        1,
+        "the Unconfirmed caveat prints once:\n{stdout}"
+    );
+    assert_eq!(
+        printed(rl_core::broadcast::ONE_PEER_WARNING),
+        0,
+        "both senders took the tx:\n{stdout}"
+    );
+
+    // Leave the mempool clean for the harness restore.
+    mocktime(700);
+    mine_tx(&[&txid]);
+}
+
+/// `$E2E_ONLY` ("1,2,3,4,5,6,7,8") narrows the run to a scenario subset. Unset
+/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5, 6, 7, 8}.
 /// Scenario 4 (reorg across restarts) needs a FRESH harness per full run:
 /// its mainnet round-trip leaves InstantSend unrecoverable on the same
 /// mesh, so run `regtest down && up` between full runs.

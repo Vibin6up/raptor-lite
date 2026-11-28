@@ -68,6 +68,7 @@ pub use error::LedgerError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::coinselect::DUST_LIMIT_SATS;
 use rl_primitives::address::Address;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
@@ -1420,6 +1421,20 @@ impl Ledger {
         Ok(rows)
     }
 
+    /// P6-X81 (dust): the unspent coins with the frozen bit set, in ledger
+    /// order. No status filter: a frozen pending (untrusted-unconfirmed)
+    /// coin is exactly what the Dust list must show so its user can
+    /// unfreeze it, and a frozen Conflicted/Dropped row still says "this
+    /// payment came in and was frozen". Spent coins are gone. The flags
+    /// are untouched (unlike [`Self::selectable_utxos`]'s maturity
+    /// recompute): the Dust list shows the coin as booked.
+    pub fn frozen_coins(&self) -> Result<Vec<UtxoView>, LedgerError> {
+        Ok(Self::utxo_rows(self.db.conn())?
+            .into_iter()
+            .filter(|row| row.spent_by.is_none() && row.flags & FLAG_FROZEN != 0)
+            .collect())
+    }
+
     /// Record verified header times (height, nTime) for the futures time
     /// trigger (spec 05 §3.5): at [`LedgerEvent::Mined`] the confirming
     /// block's recorded header time lands in `transactions.time` (the
@@ -2654,6 +2669,44 @@ fn amounts_for(conn: &Connection, tx: &RawTx) -> Result<(u64, u64, u64), LedgerE
     Ok((amount_in, amount_out, amount_in.saturating_sub(amount_out)))
 }
 
+/// P6-X81 (dust): an incoming payment of at most [`DUST_LIMIT_SATS`] sats
+/// cannot pay the fee of moving itself at the wallet's default rate — the
+/// existing uneconomic rule, not a new threshold — so it is booked frozen
+/// ([`FLAG_FROZEN`]): sends and the default consolidation never move it on
+/// its own, and the Dust list under Tools can unfreeze it or sweep it alone.
+///
+/// Own change is never dust: a tx spending a coin this wallet tracks pays
+/// itself (the output to our address is change), and coinbase, asset,
+/// future-locked and immature outputs keep their own semantics.
+fn freeze_dust_on_incoming(
+    conn: &Connection,
+    tx: &RawTx,
+    flags: u32,
+    is_coinbase: bool,
+    value: u64,
+) -> Result<u32, LedgerError> {
+    if is_coinbase
+        || flags & (FLAG_ASSET | FLAG_FUTURE_LOCKED | FLAG_IMMATURE) != 0
+        || value > DUST_LIMIT_SATS
+    {
+        return Ok(flags);
+    }
+    for input in &tx.inputs {
+        let tracked: bool = conn.query_row_cached(
+            "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
+            params![
+                input.prev_out.txid.as_bytes().to_vec(),
+                input.prev_out.vout as i64
+            ],
+            |r| r.get(0),
+        )?;
+        if tracked {
+            return Ok(flags);
+        }
+    }
+    Ok(flags | FLAG_FROZEN)
+}
+
 /// Record the outputs of `tx` that pay our addresses (while unconfirmed, so
 /// no height). `INSERT OR IGNORE`: an existing row keeps its (further-along)
 /// state; explicit transitions happen in `on_mined` / `on_tip`.
@@ -2668,7 +2721,8 @@ fn upsert_incoming_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
-        let (flags, transfer) = output_flags(tx, vout, out);
+        let (base_flags, transfer) = output_flags(tx, vout, out);
+        let flags = freeze_dust_on_incoming(conn, tx, base_flags, is_coinbase == 1, out.value)?;
         let known: bool = conn.query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
@@ -2710,7 +2764,8 @@ fn upsert_mined_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
-        let (flags, transfer) = output_flags(tx, vout, out);
+        let (base_flags, transfer) = output_flags(tx, vout, out);
+        let flags = freeze_dust_on_incoming(conn, tx, base_flags, is_coinbase == 1, out.value)?;
         let known: bool = conn.query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],

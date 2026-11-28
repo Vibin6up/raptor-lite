@@ -610,7 +610,8 @@ const FEE_REASON: &str = "tx: min relay fee not met";
 
 /// A broadcaster that refuses every send with `reason` while it is set
 /// (`CoreError::BroadcastRejected`, the P2P broadcaster's error for a
-/// peer's reject) and accepts otherwise; it keeps every tx it saw.
+/// peer's reject; its `fee` flag, the wire code 0x42 since P6-X83, is set
+/// for [`FEE_REASON`]) and accepts otherwise; it keeps every tx it saw.
 #[derive(Default)]
 struct Refuser {
     reason: Mutex<Option<String>>,
@@ -637,7 +638,10 @@ impl Broadcaster for Refuser {
         let id = tx.txid();
         Box::pin(async move {
             match reason {
-                Some(r) => Err(CoreError::BroadcastRejected(r)),
+                Some(r) => Err(CoreError::BroadcastRejected {
+                    fee: r == FEE_REASON,
+                    reason: r,
+                }),
                 None => Ok(id),
             }
         })
@@ -696,7 +700,7 @@ async fn a_fee_refusal_redrafts_at_priority_over_the_same_inputs() {
     assert_eq!(d.miner_fee_sats, u64::from(d.size_bytes), "{d:?}");
     let e = core.confirm(d.id, pw()).await.unwrap_err();
     assert!(
-        matches!(&e, CoreError::BroadcastRejected(r) if r == FEE_REASON),
+        matches!(&e, CoreError::BroadcastRejected { reason: r, fee: true } if r == FEE_REASON),
         "{e:?}"
     );
     let refused = refuser.seen()[0].clone();
@@ -1150,7 +1154,10 @@ impl Broadcaster for GatedRefuser {
         Box::pin(async move {
             self.entered.notify_one();
             self.open.notified().await;
-            Err(CoreError::BroadcastRejected(FEE_REASON.into()))
+            Err(CoreError::BroadcastRejected {
+                reason: FEE_REASON.into(),
+                fee: true,
+            })
         })
     }
 }
@@ -1187,7 +1194,10 @@ async fn p6_x01_a_fee_refusal_after_a_lock_offers_nothing() {
         core.unlock(pw()).await.unwrap();
         refuser.open.notify_one();
     });
-    assert!(matches!(r, Err(CoreError::BroadcastRejected(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(CoreError::BroadcastRejected { .. })),
+        "{r:?}"
+    );
     assert!(matches!(
         core.redraft_at_priority(d.id).await,
         Err(CoreError::UnknownDraft)
@@ -1232,7 +1242,7 @@ async fn refused_then_richer(
         .unwrap();
     assert_eq!(d.inputs.len(), 2, "{d:?}");
     let e = core.confirm(d.id, pw()).await.unwrap_err();
-    assert!(matches!(&e, CoreError::BroadcastRejected(_)), "{e:?}");
+    assert!(matches!(&e, CoreError::BroadcastRejected { .. }), "{e:?}");
     let refused = refuser.seen()[0].clone();
     let addr = core.receive_address(None).await;
     feed_ledger(
@@ -1418,7 +1428,7 @@ async fn x78_a_draft_made_before_the_refusal_cannot_confirm_after_it() {
     refuser.refuse(Some(BAD_REASON));
     assert!(matches!(
         core.confirm(d1.id, pw()).await,
-        Err(CoreError::BroadcastRejected(_))
+        Err(CoreError::BroadcastRejected { .. })
     ));
     refuser.refuse(None);
     let e = core

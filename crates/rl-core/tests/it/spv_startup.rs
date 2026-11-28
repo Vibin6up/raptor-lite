@@ -29,8 +29,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime,
-    SpvSide, WalletWatch,
+    ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanBatch, ScanPhase, SpvError,
+    SpvEvent, SpvRuntime, SpvSide, WalletWatch,
 };
 use rl_core::{
     Address, Chain, Params,
@@ -1454,8 +1454,10 @@ fn a_round_with_no_fork_scans_exactly_once() {
 // round's range until the window stops growing
 // ---------------------------------------------------------------------------
 
-/// Scripted side for the growth tests: `pump` drains the queued round
-/// events; every `scan` returns the fixed scan events (the same payments
+/// Scripted side for the growth tests: the round's scan step delivers the
+/// queued round events as one batch that moves the marker to the tip (the
+/// live side's shape; P6-X69: the growth re-check covers what the marker
+/// passed); every `scan` returns the fixed scan events (the same payments
 /// on every pass — it is the wallet that decides whether they grow the
 /// window again) and records the (watch, start) per call; `extend_watch`
 /// records the grown set it was handed.
@@ -1527,7 +1529,23 @@ impl SpvSide for GrowSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
-        self.round_events.lock().unwrap().drain(..).collect()
+        Vec::new()
+    }
+
+    fn pump_round(&self) -> PumpRound {
+        let events: Vec<SpvEvent> = self.round_events.lock().unwrap().drain(..).collect();
+        if events.is_empty() {
+            return PumpRound::default();
+        }
+        PumpRound {
+            scan: vec![PumpScanBatch {
+                events,
+                resume: self.scanned,
+                scanned: self.scanned,
+                withheld: Vec::new(),
+            }],
+            ..PumpRound::default()
+        }
     }
 
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
@@ -1621,9 +1639,11 @@ fn grow_fixture(tag: &str) -> (PathBuf, Ledger) {
 
 /// P4F-13 (Fable F017): the round's payment pays the window's last
 /// address; the wallet grows, the grown set is handed to the side
-/// (`extend_watch`) and the round's range is re-scanned pass by pass
+/// (`extend_watch`) and the round's range is checked again pass by pass
 /// with the wider set until the window stops growing — three passes
-/// here — persisting the resume point as it goes.
+/// here. P6-X69: by the re-check, in the same round, with the resume
+/// point left at the tip (before: the marker went back to the round's
+/// floor and the range was scanned again as a first scan).
 #[test]
 fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
     let (db_path, ledger) = grow_fixture("p4f13-grow");
@@ -1712,17 +1732,25 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
     assert_eq!(
         db.settings_get("scanned_height").unwrap().as_deref(),
         Some("44"),
-        "the final pass's scanned tip is the persisted resume point"
+        "the resume point stays at the tip"
+    );
+    assert_eq!(
+        db.settings_get("scan_growth_floor")
+            .unwrap()
+            .filter(|s| !s.is_empty()),
+        None,
+        "the re-check finished: nothing is owed"
     );
 }
 
 /// P4F-13 (Fable F017): a wallet whose window never stops growing
-/// cannot spin the round forever — the rescan is bounded by the
-/// startup scan's pass cap. P6-F011 (fable 011, Michael 11-18): the cap
-/// ends the round with a warning and the progress KEPT — the resume
-/// point stays where the last finished batch left it (here: the tip)
-/// instead of rolling back to the round's floor, and the round no
-/// longer fails.
+/// cannot spin the round forever — the re-check is bounded by the pass
+/// cap. P6-F011 (fable 011, Michael 11-18): the progress is KEPT — the
+/// resume point stays at the tip and the round does not fail. P6-X69:
+/// the passes are the re-check's, its floor stays stored (the next round
+/// goes on). Review r1 C9: the cap is said once, with the "still
+/// growing" warning (a one-shot caller would otherwise wait on `Scanning`
+/// without a word); a later round that reaches the cap again adds none.
 #[test]
 fn pump_round_growth_is_bounded_by_the_pass_cap() {
     let (db_path, ledger) = grow_fixture("p4f13-cap");
@@ -1754,28 +1782,42 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
     });
 
     rt.pump(&wallet)
-        .expect("the cap warns and keeps progress — it no longer errors");
+        .expect("the round completes at the pass cap");
     let mut warnings = Vec::new();
     while let Ok(ev) = ev_rx.try_recv() {
         if let Event::Warning(CoreWarning::Message(m)) = ev {
             warnings.push(m);
         }
     }
+    assert_eq!(warnings.len(), 1, "one warning at the cap: {warnings:?}");
     assert!(
-        warnings.iter().any(|w| w.contains("still growing")),
-        "the cap ends with a warning naming the growth run-away: {warnings:?}"
+        warnings[0].contains("still growing after 8 passes"),
+        "{warnings:?}"
     );
     assert_eq!(
         side.scan_calls.load(Ordering::SeqCst),
         8,
-        "the rescan spends exactly the pass cap (SCAN_GROWTH_MAX_PASSES)"
+        "the re-check spends exactly the pass cap (SCAN_GROWTH_MAX_PASSES)"
     );
+    // The next round reaches the cap again and does not repeat it.
+    rt.pump(&wallet).expect("the next round completes too");
+    assert_eq!(side.scan_calls.load(Ordering::SeqCst), 16);
+    while let Ok(ev) = ev_rx.try_recv() {
+        assert!(
+            !matches!(ev, Event::Warning(CoreWarning::Message(_))),
+            "the cap is said once: {ev:?}"
+        );
+    }
     let db = rl_store::WalletDb::open(&db_path).unwrap();
     assert_eq!(
         db.settings_get("scanned_height").unwrap().as_deref(),
         Some("44"),
-        "progress kept: the resume point sits where the last finished \
-         batch left it (the tip) — not rolled back to the round's floor"
+        "progress kept: the resume point sits at the tip"
+    );
+    assert_eq!(
+        db.settings_get("scan_growth_floor").unwrap().as_deref(),
+        Some("41"),
+        "the floor stays stored: the next round goes on with the re-check"
     );
 }
 

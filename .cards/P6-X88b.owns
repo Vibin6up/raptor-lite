@@ -1,0 +1,7 @@
+# P6-X88b: consolidation confirm asks the collateral lock (C1); lock the final 1.8M on mainnet whatever the tip (C2); first_locked early-out (C6)
+.cards/P6-X88b.owns
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/src/collateral.rs
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/smartnode/lock.rs
+crates/rl-core/tests/it/collateral_lock.rs
