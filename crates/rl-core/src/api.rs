@@ -20,7 +20,7 @@ pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, U
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
 use rl_primitives::network::Chain;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, Txid};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -231,6 +231,22 @@ pub enum CoreError {
     /// stops every later start. Refused before the password is judged
     /// (delta review a3 F1, P6-X29).
     BackupInDataFolder,
+    /// P6-X88 (contract change, card brief): a draft needs a LOCKED
+    /// smartnode collateral coin — the locked coin would cover what the
+    /// spendable coins cannot ("Not enough funds" says so), or a coin
+    /// locked after its draft was made reached the confirm. The outpoint
+    /// names the coin. Unlocking is per coin
+    /// ([`Core::set_collateral_locked`]).
+    CollateralLocked {
+        /// The locked collateral coin.
+        outpoint: OutPoint,
+    },
+    /// [`Core::plan_consolidation`]: the wallet's scan has not settled yet
+    /// (the latest sync below its target, or a range below the store base
+    /// not covered: the onboarding screens' gate), so the coin list may
+    /// still change: no plan is made until it settles (P6-X61, Michael
+    /// 11-27). Nothing is stored.
+    StillSyncing,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -390,6 +406,15 @@ impl std::fmt::Display for CoreError {
             CoreError::BackupInDataFolder => {
                 write!(f, "Choose a folder outside Raptor Lite's data folder.")
             }
+            // P6-X88: plain words the GUI shows as they are.
+            CoreError::CollateralLocked { .. } => write!(
+                f,
+                "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+            ),
+            CoreError::StillSyncing => write!(
+                f,
+                "The wallet is still syncing. Consolidation can start once it is synced."
+            ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -1091,6 +1116,29 @@ pub struct ConsolidationPlan {
     pub empty: Option<ConsolidationEmpty>,
 }
 
+impl ConsolidationPlan {
+    /// Whether the run-again warning applies after a run of this plan that
+    /// sent at least one transaction (the GUI and the CLI ask this; P6-X44,
+    /// P6-X47b). The plan has later rounds, or (P6-X61 C1) the inputs a
+    /// next run could combine once this run's transactions confirm — the
+    /// unconfirmed coins worth moving (`skipped_unconfirmed`; a coin too
+    /// small to move counts as uneconomic) plus this run's outputs still
+    /// under the threshold (`remaining_under_threshold`: at most one in a
+    /// one-round plan) — number two or more. A lone unconfirmed coin, or
+    /// unconfirmed dust, is not worth another run. The coins past the cap
+    /// (`left_for_next_run`) are confirmed and need no wait: the end says
+    /// so on its own (C2).
+    #[must_use]
+    pub fn run_again_after(&self) -> bool {
+        self.rounds.len() > 1
+            || (self.skipped_unconfirmed > 0
+                && self
+                    .skipped_unconfirmed
+                    .saturating_add(self.remaining_under_threshold)
+                    >= 2)
+    }
+}
+
 /// Where one transaction of a run stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsolidationTxState {
@@ -1180,6 +1228,22 @@ pub struct ConsolidationStatus {
     pub txs: Vec<ConsolidationTx>,
     /// The last refusal or failure, as the network or the transport said it.
     pub last_reason: Option<String>,
+}
+
+/// P6-X88 (contract change, card brief): one smartnode collateral coin of
+/// the wallet ([`Core::collateral_coins`]): unspent, mined, not a coinbase,
+/// not an asset, and exactly the payable collateral (1,800,000 RTM on
+/// mainnet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollateralCoin {
+    /// The coin.
+    pub outpoint: OutPoint,
+    /// The wallet address holding it.
+    pub address: String,
+    /// Its value in satoshi.
+    pub amount_sats: u64,
+    /// No send path selects it while `true` (the default).
+    pub locked: bool,
 }
 
 /// Wallet settings persisted per wallet (PLAN §4.7 `set_settings`).
@@ -2029,6 +2093,32 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
+    // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
+
+    /// The wallet's smartnode collateral coins, each with its lock state
+    /// (P6-X88, contract change). A coin of exactly the payable collateral
+    /// (1,800,000 RTM on mainnet) that is mined, not a coinbase and not an
+    /// asset is LOCKED by default: no draft path selects it (Send, Send
+    /// max, asset sends, futures, sweeps, input consolidation) until it is
+    /// unlocked with [`Self::set_collateral_locked`]. Reads the ledger
+    /// only; no key is needed. Errors: `NoWallet`, ledger read errors.
+    pub async fn collateral_coins(&self) -> Result<Vec<CollateralCoin>, CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::collateral_coins(rt))
+    }
+
+    /// Lock (`true`) or unlock (`false`) ONE collateral coin, persisted in
+    /// the wallet (P6-X88, contract change). There is no global off.
+    /// Errors: `NoWallet`; `Other("That coin is no longer a smartnode
+    /// collateral in this wallet.")` for a coin that is not one of
+    /// [`Self::collateral_coins`] now; the store's write error.
+    pub async fn set_collateral_locked(
+        &self,
+        outpoint: OutPoint,
+        locked: bool,
+    ) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::set_locked(rt, outpoint, locked))
+    }
+
     // input consolidation (P6-V24a, finding 039; consolidation spec §2)
 
     /// Plan an input consolidation: every coin a normal send could spend
@@ -2051,7 +2141,11 @@ impl Core {
     /// Errors: `NoWallet`; `WalletLocked` (also a watch-only wallet);
     /// `Other("Enter an amount above zero.")`; `Other("Choose one of this
     /// wallet's own addresses.")`; the fee-rate texts of `draft_send`;
-    /// `Other("An input consolidation is already running.")`.
+    /// `Other("An input consolidation is already running.")`;
+    /// `StillSyncing` while a sync this process started has not settled
+    /// (P6-X61: the latest sync below its target or an uncovered range, the
+    /// onboarding screens' gate; before any sync, as in the CLI's one-shot
+    /// `consolidate`, the stored state is used).
     pub async fn plan_consolidation(
         &self,
         threshold_sats: u64,
@@ -2490,6 +2584,7 @@ mod tests {
             CoreError::ClockOff,
             CoreError::SpendingWindowClosed,
             CoreError::WalletFileChanged,
+            CoreError::StillSyncing,
         ]);
         for e in &errors {
             let msg = e.to_string();
@@ -3489,6 +3584,60 @@ mod tests {
         for e in &events {
             assert_eq!(e, &e.clone());
         }
+    }
+
+    /// P6-X61 C1: the run-again warning after a run that sent something.
+    /// Later rounds: yes. A one-round plan: only when the unconfirmed coins
+    /// worth moving plus this run's outputs still under the threshold
+    /// number two or more — a lone unconfirmed coin is nothing to combine
+    /// (the old rule warned on any count above zero); none at all, no
+    /// warning, whatever is left past the cap (that is C2's own line).
+    #[test]
+    fn the_run_again_warning_needs_two_inputs_for_a_next_run() {
+        let plan = |rounds: usize, unconfirmed: u32, under: u32, left: u32| ConsolidationPlan {
+            id: Some(PlanId(1)),
+            threshold_sats: 200 * 100_000_000,
+            destination: Address::p2pkh(rl_primitives::hash::Hash160::from_stored([7; 20])),
+            destination_label: None,
+            fee_rate_sats_per_vb: 1,
+            coins: 2,
+            total_in_sats: 2,
+            total_fee_sats: 1,
+            rounds: vec![
+                ConsolidationRound {
+                    txs: 1,
+                    inputs: 2,
+                    fee_sats: 1,
+                };
+                rounds
+            ],
+            result_coins: 1,
+            skipped_uneconomic: 9,
+            skipped_unconfirmed: unconfirmed,
+            left_for_next_run: left,
+            remaining_under_threshold: under,
+            empty: None,
+        };
+        assert!(plan(2, 0, 0, 0).run_again_after(), "later rounds");
+        assert!(plan(3, 0, 1, 0).run_again_after(), "later rounds");
+        assert!(plan(1, 2, 0, 0).run_again_after(), "two unconfirmed coins");
+        assert!(
+            plan(1, 1, 1, 0).run_again_after(),
+            "one unconfirmed coin and this run's output under the threshold"
+        );
+        assert!(
+            !plan(1, 1, 0, 0).run_again_after(),
+            "a lone unconfirmed coin"
+        );
+        assert!(
+            !plan(1, 1, 0, 50).run_again_after(),
+            "a lone unconfirmed coin; the coins past the cap need no wait"
+        );
+        assert!(!plan(1, 0, 1, 0).run_again_after(), "nothing unconfirmed");
+        assert!(
+            !plan(1, 0, 0, 50).run_again_after(),
+            "only the coins past the cap"
+        );
     }
 
     #[test]

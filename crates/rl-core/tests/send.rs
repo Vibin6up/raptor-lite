@@ -2376,3 +2376,159 @@ async fn regtest_uncompressed_wif_send_at_min_relay_e2e() {
     assert!(seen, "the node never accepted the 1 sat/vB send {want}");
     core.shutdown().await;
 }
+
+/// P6-X78: refuses the first send the way two peers' rejects do
+/// (`BroadcastRejected`, nothing reached a node), then hands every later
+/// send to the real P2P broadcaster.
+struct RefuseFirst {
+    inner: P2pBroadcaster,
+    refused: std::sync::atomic::AtomicBool,
+}
+
+impl rl_core::broadcast::Broadcaster for RefuseFirst {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<rl_primitives::tx::Txid, CoreError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        if !self.refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(CoreError::BroadcastRejected(
+                    "tx: bad-txns-in-belowout".into(),
+                ))
+            });
+        }
+        rl_core::broadcast::Broadcaster::broadcast(&self.inner, tx)
+    }
+}
+
+/// Fund `addr` with `rtm` whole RTM from the harness, mine it, and feed
+/// the mined funding tx to the wallet's ledger.
+fn fund_mine_feed(dir: &Path, addr: &Address, rtm: &str) {
+    let before = mempool_ids();
+    let f = xtask_regtest("fund", &[&addr.display(&Params::REGTEST), rtm]);
+    assert!(
+        f.status.success(),
+        "fund failed:\n{}",
+        String::from_utf8_lossy(&f.stderr)
+    );
+    let new: Vec<String> = mempool_ids()
+        .into_iter()
+        .filter(|t| !before.contains(t))
+        .collect();
+    assert_eq!(new.len(), 1, "one new mempool tx after funding: {new:?}");
+    let m = xtask_regtest("mine", &["1"]);
+    assert!(m.status.success(), "mine failed");
+    let raw = xtask_regtest("rpc", &["0", "getrawtransaction", &new[0], "true"]);
+    assert!(raw.status.success(), "getrawtransaction failed");
+    let txv = parse_json(&raw.stdout);
+    let bytes = hex_decode(txv["hex"].as_str().expect("funding tx hex"));
+    let funding = RawTx::decode(&mut Decoder::new(&bytes)).unwrap();
+    let bh = Hash256::from_display_hex(txv["blockhash"].as_str().expect("blockhash")).unwrap();
+    feed_ledger(dir, &funding, txv["height"].as_u64().expect("height"), bh);
+}
+
+/// P6-X78 regtest: a send two peers refused, then a larger coin arrives;
+/// the retry spends the refused send's coin (the free pick would take the
+/// larger coin alone), the review sheet says only one can go through, and
+/// a real node accepts and mines it.
+#[tokio::test]
+async fn regtest_x78_a_retry_after_a_refusal_spends_its_coin_e2e() {
+    let _lock = lock().await;
+    let _ = xtask_regtest("down", &[]);
+    let up = xtask_regtest("up", &[]);
+    assert!(
+        up.status.success(),
+        "regtest up failed:\n{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let _env_down_on_exit = HarnessDown;
+    let env = regtest_env();
+    let pw = || SecretString::new("Kp4!zW9#mQ2x".to_string());
+
+    let (core, dir) = start_wallet("x78e2e").await;
+    let addr = core.receive_address(None).await;
+    fund_mine_feed(&dir, &addr, "1");
+    let eps: Vec<(String, u16)> = env["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n["role"] == "smartnode")
+        .take(3)
+        .map(|n| {
+            (
+                "127.0.0.1".to_string(),
+                n["p2p_port"].as_u64().unwrap() as u16,
+            )
+        })
+        .collect();
+    assert_eq!(eps.len(), 3, "the env needs three smartnodes: {env}");
+    rl_core::set_broadcaster(std::sync::Arc::new(rl_core::RecordingBroadcaster::new(
+        std::sync::Arc::new(RefuseFirst {
+            inner: P2pBroadcaster::from_params(&Params::REGTEST, eps),
+            refused: std::sync::atomic::AtomicBool::new(false),
+        }),
+    )))
+    .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    let send = |sats: u64| SendRequest {
+        to: imported_key(0x48).1,
+        amount: SendAmount::Sats(sats),
+        label: None,
+        fee_rate_sats_per_vb: Some(1),
+        future: None,
+    };
+
+    let d1 = core
+        .draft_send(send(50_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("draft 1: {e}"));
+    let refused_in = d1.inputs[0].value_sats;
+    assert_eq!(refused_in, Some(100_000_000), "{d1:?}");
+    let e = core.confirm(d1.id, pw()).await.unwrap_err();
+    assert!(matches!(&e, CoreError::BroadcastRejected(_)), "{e:?}");
+
+    fund_mine_feed(&dir, &addr, "5");
+    let d2 = core
+        .draft_send(send(50_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("draft 2: {e}"));
+    assert!(
+        d2.inputs.iter().any(|i| i.value_sats == refused_in),
+        "the retry spends the refused send's coin: {d2:?}"
+    );
+    assert!(
+        d2.warnings.iter().any(|w| w
+            == "This send spends a coin of a send the network refused, so only one of the two can ever go through"),
+        "{d2:?}"
+    );
+    let txid = core
+        .confirm(d2.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm 2: {e}"));
+    let want = txid.to_string();
+    let mut seen = false;
+    for _ in 0..30 {
+        if mempool_ids().contains(&want) {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert!(seen, "the node never accepted the retry {want}");
+    let m = xtask_regtest("mine", &["1"]);
+    assert!(m.status.success(), "mine failed");
+    let raw = xtask_regtest("rpc", &["0", "getrawtransaction", &want, "true"]);
+    assert!(raw.status.success(), "getrawtransaction failed");
+    let txv = parse_json(&raw.stdout);
+    assert!(
+        txv["blockhash"].as_str().is_some(),
+        "the retry is mined: {txv}"
+    );
+    core.shutdown().await;
+}

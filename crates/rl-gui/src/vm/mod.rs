@@ -27,6 +27,7 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod collateral; // P6-X88: Tools → Smartnode collateral (the lock list)
 pub mod date_pick; // P6-V45: the kit date picker's date math
 pub mod export; // P6-V46: Tools → Export transactions (CSV)
 pub mod file_dialog;
@@ -288,12 +289,25 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// through …" and "Sent to one peer only …". The user must not miss them
 /// (a re-send could pay twice), so their toast stays until dismissed, like
 /// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
-/// after 4 s. The texts stay Core's. P6-X79: so does a peer's double-spend
-/// report ("Another transaction is spending the same coins …").
+/// after 4 s. The texts stay Core's. P6-X61 (X53-d1 N2): the caution
+/// sentence must END the message, in Core's two forms — the refusal that
+/// kept its record ("… {MAY_STILL_GO_THROUGH}.") and the Unconfirmed
+/// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
+/// only quotes it (a peer's reason, say) is not one. P6-X79: a peer's
+/// double-spend report ("Another transaction is spending the same coins …")
+/// is one too, in Core's words.
 fn is_send_caveat(message: &str) -> bool {
-    message == rl_core::broadcast::ONE_PEER_WARNING
-        || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
-        || message == rl_core::broadcast::CONFLICT_WARNING
+    use rl_core::broadcast::{
+        COINS_RESERVED, CONFLICT_WARNING, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING,
+    };
+    let caution_ends = |m: &str| m.ends_with(MAY_STILL_GO_THROUGH);
+    message == ONE_PEER_WARNING
+        || message == CONFLICT_WARNING
+        || message.strip_suffix('.').is_some_and(caution_ends)
+        || message
+            .strip_suffix(COINS_RESERVED)
+            .and_then(|m| m.strip_suffix(". "))
+            .is_some_and(caution_ends)
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -605,6 +619,8 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
+    /// The Tools "Smartnode collateral" list (P6-X88).
+    Collateral(collateral::CollateralResult),
     /// A Next draft failed (`send::post_draft_failure`): its message, and
     /// for a send refused as too large (P6-V26, finding 026 part b) the
     /// form's "Open Input Consolidation" offer. `epoch` is the send count
@@ -759,6 +775,7 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
+            Self::Collateral(r) => write!(f, "Collateral({r:?})"),
             Self::SendDraftFailed {
                 epoch,
                 message,
@@ -1007,6 +1024,8 @@ pub struct AppVm {
     backup: backup::BackupVm,
     /// The welcome screen's "Restore from a backup file" form (P6-V26b).
     restore_backup: backup::RestoreBackupVm,
+    /// The Tools page's "Smartnode collateral" list (P6-X88).
+    collateral: collateral::CollateralVm,
     /// The system's Save/Open dialogs (P6-V48): [`file_dialog::NoDialog`]
     /// until `bootstrap` installs [`file_dialog::RfdDialog`]; the tests
     /// install a [`file_dialog::ScriptedDialog`] ([`AppVm::set_file_dialog`]).
@@ -1226,6 +1245,8 @@ impl AppVm {
         let tools_door = handle
             .clone()
             .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
+        // P6-X88: the collateral list's door over the same handle.
+        let collateral_vm = collateral::CollateralVm::new(handle.clone());
         Self {
             app,
             router: router::RouterVm::start(initial),
@@ -1301,6 +1322,7 @@ impl AppVm {
             second_factor: second_factor::SecondFactorVm::default(),
             backup: backup::BackupVm::default(),
             restore_backup: backup::RestoreBackupVm::default(),
+            collateral: collateral_vm,
             file_dialog: Box::new(file_dialog::NoDialog),
             export: export::ExportVm::default(),
             export_source: Box::new(export::CoreSource),
@@ -1581,6 +1603,8 @@ impl AppVm {
             // P6-V26b: the backup section suggests a file and reads whether
             // two-step unlock is on (its code box).
             self.enter_backup();
+            // P6-X88: the smartnode collateral list is read again.
+            self.enter_collateral();
         }
         if s == Screen::SecondFactorSetup {
             // P6-V21: the setup page asks Core for a fresh setup.
@@ -3406,6 +3430,7 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
+                VmResult::Collateral(r) => self.apply_collateral_result(r),
                 VmResult::SendDraftFailed {
                     epoch,
                     message,
@@ -7264,6 +7289,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     second_factor::wire_second_factor(app, vm);
     backup::wire_backup(app, vm);
     export::wire_export(app, vm);
+    collateral::wire_collateral(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
@@ -8384,6 +8410,32 @@ mod tests {
         });
         assert_eq!(plain_unconfirmed.len(), 1);
         assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
+    }
+
+    /// P6-X61 (X53-d1 N2): a message is a send caveat only when it ENDS
+    /// with the caution sentence, in Core's two forms (the refusal that
+    /// kept its record, the Unconfirmed warning), or is the one-peer line;
+    /// a text that only quotes the sentence is not. Red with `contains`:
+    /// the quoting texts were sticky caveats.
+    #[test]
+    fn a_send_caveat_ends_with_the_caution() {
+        use rl_core::broadcast::{
+            COINS_RESERVED, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING, REFUSED_BY_TWO_PEERS,
+        };
+        let kept = format!("{REFUSED_BY_TWO_PEERS} (tx: bad-txns). {MAY_STILL_GO_THROUGH}.");
+        let unconfirmed =
+            format!("Sent. A peer rejected it (x). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}");
+        for caveat in [kept.as_str(), unconfirmed.as_str(), ONE_PEER_WARNING] {
+            assert!(is_send_caveat(caveat), "{caveat:?}");
+        }
+        for other in [
+            format!("A peer said ({MAY_STILL_GO_THROUGH}.) and more"),
+            format!("{MAY_STILL_GO_THROUGH}. Something else."),
+            format!("{MAY_STILL_GO_THROUGH} (quoted)"),
+            format!("{MAY_STILL_GO_THROUGH}. {COINS_RESERVED} later"),
+        ] {
+            assert!(!is_send_caveat(&other), "{other:?}");
+        }
     }
 
     /// P6-X79 item 2: a peer's double-spend report after a send ("Another
