@@ -1611,6 +1611,10 @@ enum X45dReply {
     BadBits,
     /// No headers.
     Empty,
+    /// The honest batch from height 1 — the peer does not know the
+    /// locator (as Core answers for an unknown one): its first header
+    /// does not link to it.
+    Unlinked,
     /// The request fails.
     Fail,
 }
@@ -1673,6 +1677,7 @@ impl SegmentFetcher for X45dFetcher {
             let n = max.min(X45D_PER_CALL);
             let res = match reply {
                 X45dReply::Empty => Ok(Vec::new()),
+                X45dReply::Unlinked => Ok(honest.iter().take(n).copied().collect()),
                 X45dReply::Fail => Err(SyncError::FetchBlock {
                     hash: format!("{locator}"),
                     reason: "stub: the request failed".to_string(),
@@ -2190,4 +2195,398 @@ fn x45d_a_temp_file_that_cannot_be_removed_does_not_fail_a_landed_swap() {
     drop(store);
     let mut store = Store::open(&dir).unwrap();
     x45d_assert_heights(&mut store, &chain, X45B_TOP - 1, 16);
+}
+
+// ---- P6-X82 (X45c-d1 and X45d reviews) ----
+
+/// A peer that answers `getheaders` with at most `per_call` headers of
+/// its honest chain (a slow peer's reply shape).
+#[derive(Clone)]
+struct X82SlowFetcher {
+    honest: Arc<Vec<BlockHeader>>,
+    per_call: usize,
+    cap: usize,
+    calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
+}
+
+impl X82SlowFetcher {
+    fn new(chain: &[BlockHeader], per_call: usize, cap: usize) -> Self {
+        Self {
+            honest: Arc::new(chain.to_vec()),
+            per_call,
+            cap,
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl SegmentFetcher for X82SlowFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        _start_height: u64,
+        max: usize,
+        _stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let who = format!("{}:{}", endpoint.host, endpoint.port);
+        let honest = Arc::clone(&self.honest);
+        let n = self.per_call.min(max);
+        let cap = self.cap;
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            let known = honest.iter().position(|h| h.hash() == locator);
+            let first = known.map_or(0, |i| i + 1);
+            let n_headers = honest.iter().skip(first).take(n).count();
+            let res = Ok(honest.iter().skip(first).take(n).copied().collect());
+            let mut calls = calls.lock().unwrap();
+            calls.push((who, first as u64, n_headers as u64));
+            assert!(
+                calls.len() <= cap,
+                "the extension asked {} times: it does not end",
+                calls.len()
+            );
+            res
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let chain = Arc::clone(&self.honest);
+        Box::pin(async move {
+            chain
+                .iter()
+                .find(|h| h.hash() == hash)
+                .copied()
+                .ok_or_else(|| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "stub chain has no such header".to_string(),
+                })
+        })
+    }
+}
+
+/// A fresh extension over `[A..X45D_TOP)` with the first two peers and
+/// the production temp-file hooks (the [`x45d_run`] shape).
+fn x82_run(
+    fetcher: &X82SlowFetcher,
+    dir: &std::path::Path,
+    rows: &[Checkpoint],
+    policy: &PowPolicy,
+    bans: &RecordBans,
+) -> Result<u64, SyncError> {
+    let dir = dir.to_path_buf();
+    let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
+        headers_dat::append_extension_records(&dir, batch).map_err(|e| e.to_string())
+    };
+    let mut rewind = |through: u64| -> Result<Vec<BlockHeader>, String> {
+        headers_dat::rewind_extension_records(&dir, through - A + 1).map_err(|e| e.to_string())
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(extend_headers(
+            fetcher,
+            &endpoints()[..2],
+            rows,
+            A,
+            X45D_TOP,
+            A,
+            Vec::new(),
+            BlockHash::ZERO,
+            X45D_TOP + 10,
+            &MAINNET,
+            policy,
+            Params::MAINNET.genesis_hash,
+            Instant::now() + std::time::Duration::from_secs(60),
+            bans,
+            &mut persist,
+            &mut rewind,
+        ))
+}
+
+/// P6-X82 (X45c-d1 review C1). H serves two linked batches, then answers
+/// a follow-up from its own genesis: its first header does not link to
+/// the cursor H ITSELF just served. A cursor poisoned by ANOTHER peer is
+/// never bannable (X45c C2: the suspect peer cannot know a foreign
+/// cursor) — but a peer that contradicts a record it stood behind serves
+/// bad data: ban it at the failing height (75, above `A + 61`). Rewound
+/// to the row and asked again once, it serves the honest chain on and
+/// completes the extension.
+#[test]
+fn x82_a_peer_that_poisons_its_own_cursor_is_banned() {
+    use X45dReply::{Honest, Unlinked};
+    let chain = x45d_chain(X45D_TOP + 10);
+    let table = x45d_rows(&chain);
+    let dir = tmp_dir("x82-own-cursor");
+    let bans = RecordBans::new();
+    let pol = policy(&bans);
+    let h = PEERS[0];
+    let fetcher = X45dFetcher::new(&chain, &[(h, &[Honest, Honest, Unlinked], Honest)]);
+    let res = x45d_run(&fetcher, &dir, table.as_slice(), &pol, &bans);
+    let calls = fetcher.calls.lock().unwrap().clone();
+    assert_eq!(
+        res.expect("the peer completes after its own cursor is re-asked"),
+        X45D_TOP - 1
+    );
+    assert_eq!(
+        bans.taken(),
+        [(h.to_string(), 75)],
+        "a first header unlinked to the peer's own cursor is bad data (75 >= A + 61; {calls:?})"
+    );
+    assert_eq!(
+        x45b_temp(&dir),
+        x45b_bytes(&chain[A as usize..X45D_TOP as usize]),
+        "the temp file holds the honest records, each once"
+    );
+    assert_eq!(
+        calls,
+        [
+            (h.to_string(), 5, 35),
+            (h.to_string(), 40, 35),
+            // Unlinked at 75 against its own cursor: banned, taken back
+            // to A, asked again (its first excuse).
+            (h.to_string(), 75, 35),
+            (h.to_string(), 5, 35),
+            (h.to_string(), 40, 35),
+            (h.to_string(), 75, 35),
+            (h.to_string(), 110, 35),
+            (h.to_string(), 145, 35),
+            (h.to_string(), 180, 20),
+        ],
+        "asked again from the row, the peer completes"
+    );
+}
+
+/// P6-X82 (X45c-d1 review C5). Both peers answer with a single header
+/// per call (a slow reply). A reply of one header that does not reach
+/// the segment's end must yield the head to the next peer: before, the
+/// first peer held the head for the whole pass (195 single-header calls
+/// from the same endpoint); now the two alternate, and neither is
+/// rotated away for good (each takes turns again and again).
+#[test]
+fn x82_single_header_replies_yield_the_head() {
+    let chain = x45d_chain(X45D_TOP + 10);
+    let table = x45d_rows(&chain);
+    let dir = tmp_dir("x82-slow");
+    let bans = RecordBans::new();
+    let pol = policy(&bans);
+    let fetcher = X82SlowFetcher::new(&chain, 1, 400);
+    let res = x82_run(&fetcher, &dir, table.as_slice(), &pol, &bans);
+    assert_eq!(
+        res.expect("two slow peers complete the extension"),
+        X45D_TOP - 1
+    );
+    assert_eq!(bans.taken(), [], "slow replies are not bad data");
+    let calls = fetcher.calls.lock().unwrap().clone();
+    // Record A (the anchor) is already stored: the pass fetches
+    // A+1..=X45D_TOP-1, one header per call.
+    let total = (X45D_TOP - A - 1) as usize;
+    assert_eq!(calls.len(), total, "one header per call");
+    for (i, (who, _, n)) in calls.iter().enumerate() {
+        assert_eq!(*n, 1, "call {i}: a single-header reply");
+        if i > 0 {
+            assert_ne!(who, &calls[i - 1].0, "call {i}: the head changed");
+        }
+    }
+    let (h, p1) = (PEERS[0].to_string(), PEERS[1].to_string());
+    // Strict alternation from the first peer: it makes one call more
+    // than its rival (195 = 98 + 97) — neither is rotated away for
+    // good, the first slow peer takes turns again and again.
+    assert_eq!(
+        calls.iter().filter(|c| c.0 == h).count(),
+        total / 2 + total % 2,
+        "the first slow peer takes turns again (never rotated away for good)"
+    );
+    assert_eq!(calls.iter().filter(|c| c.0 == p1).count(), total / 2);
+    assert_eq!(
+        x45b_temp(&dir),
+        x45b_bytes(&chain[A as usize..X45D_TOP as usize]),
+        "the temp file holds the honest records, each once"
+    );
+}
+
+/// P6-X82 (X45c-d1 review C4). A resume looks past record 0: a middle
+/// record that does not link to its predecessor (a torn write, or a
+/// rewrite) is not resumed into — the fetch would start from a cursor
+/// the chain no longer holds. The temp file is deleted and the
+/// extension starts fresh at the anchor.
+#[test]
+fn x82_a_resumed_temp_file_with_a_broken_middle_record_is_not_resumed() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-broken-middle");
+    // Honest records 4..=10, but the slot at height 7 holds the header
+    // at 8 (its prev_block names 7, not 6): a break in the middle.
+    let mut recs = chain[A as usize..=10].to_vec();
+    recs[7 - A as usize] = chain[8];
+    headers_dat::append_extension_records(&dir, &recs).unwrap();
+    let res = headers_dat::read_extension_progress(&dir, A, chain[A as usize].hash()).unwrap();
+    assert!(
+        res.is_none(),
+        "a broken middle record is not resumed: {res:?}"
+    );
+    assert!(
+        !dir.join(headers_dat::EXTEND_TMP_FILE).exists(),
+        "the file is deleted"
+    );
+}
+
+/// P6-X82 (X45d review C5). The pending marker records how many records
+/// the new dat holds. When the rename's source is gone but the dat does
+/// not hold that many records, the rename did not land on THIS dat
+/// (something else sits in its place): the old base stays, the marker
+/// drops, and the open succeeds. Before, the marker's base was committed
+/// over whatever the dat held.
+#[test]
+fn x82_a_marker_whose_record_count_does_not_match_the_dat_keeps_the_old_base() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-count-mismatch");
+    let store = x45c_top_store(&dir, &chain);
+    // A process that died mid-swap: its marker says the new dat holds
+    // 13 records; the on-disk dat holds 5 (the swap's rename never
+    // landed on this dat).
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!(
+            "{} {} {}",
+            A,
+            headers_dat::EXTEND_FINAL_FILE,
+            X45B_TOP - A + 5
+        ),
+    );
+    drop(store);
+    let mut store = Store::open(&dir).expect("the store reopens");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    assert!(!x45d_pending(&store), "the marker is dropped");
+}
+
+/// P6-X82 (X45d: missing test). A pending marker that names the LEGACY
+/// swap source (the temp file itself, renamed over the dat) is resolved
+/// the same way: source still there means the rename never landed — the
+/// old base stays, the marker drops, and the fetched prefix resumes.
+#[test]
+fn x82_a_legacy_marker_with_its_source_present_keeps_the_old_base() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-legacy-present");
+    let store = x45c_top_store(&dir, &chain);
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    // A process that died right after writing the marker (two fields,
+    // the layout before the record count was recorded).
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!("{} {}", X45B_TOP - A, headers_dat::EXTEND_TMP_FILE),
+    );
+    drop(store);
+    let mut store = Store::open(&dir).expect("the store reopens");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    assert!(!x45d_pending(&store), "the marker is resolved");
+    let (start, _, _) = headers_dat::read_extension_progress(&dir, A, chain[A as usize].hash())
+        .unwrap()
+        .expect("the fetched prefix resumes");
+    assert_eq!(start, X45B_TOP);
+}
+
+/// P6-X82 (X45d: missing test). A leftover pending marker may not
+/// survive a cold open: `open_cold` sets the base itself, so the marker
+/// is dropped (X45d did this; pin it).
+#[test]
+fn x82_a_leftover_marker_does_not_survive_a_cold_open() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-cold-marker");
+    let store = x45c_top_store(&dir, &chain);
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!("{} {}", X45B_TOP - A, headers_dat::EXTEND_FINAL_FILE),
+    );
+    drop(store);
+    let mut store = Store::open_cold(&dir, X45B_TOP).expect("the cold open");
+    assert!(!x45d_pending(&store), "the marker is dropped");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+}
+
+/// P6-X82 (X45d: missing test). A crash between the base commit and the
+/// marker delete leaves both under the NEW base: the reopen resolves the
+/// marker idempotently (the same base is committed again) and drops it.
+#[test]
+fn x82_a_crash_between_the_base_commit_and_the_marker_delete_reopens() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-commit-crash");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A, &[]).unwrap();
+    // The swap landed and its base is committed; the process died before
+    // dropping the marker (three fields, the new layout: the new dat
+    // holds 13 records).
+    x45d_crash_meta(
+        &store,
+        A,
+        &format!(
+            "{} {} {}",
+            A,
+            headers_dat::EXTEND_TMP_FILE,
+            X45B_TOP - A + 5
+        ),
+    );
+    drop(store);
+    let mut store = Store::open(&dir).expect("the store reopens");
+    x45d_assert_heights(&mut store, &chain, A, 16);
+    assert!(!x45d_pending(&store), "the marker is dropped");
+    drop(store);
+    let mut store = Store::open(&dir).expect("a second reopen");
+    x45d_assert_heights(&mut store, &chain, A, 16);
+}
+
+/// P6-X82 (X45d: missing test). A pending marker and an armed prune
+/// sidecar left by one crash are both resolved by the next open: the
+/// marker resolves first (it decides which layout the dat holds), then
+/// the stale sidecar (its old base no longer matches the store's base)
+/// is dropped.
+#[test]
+fn x82_a_marker_and_a_stale_prune_sidecar_are_both_resolved() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82-sidecar");
+    let store = x45c_top_store(&dir, &chain);
+    let current = store.dat.raw_records().to_vec();
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    headers_dat::finish_extension(&dir, store.db(), &current, X45B_TOP - A, A, &[]).unwrap();
+    // A prune armed while the store sat at the pre-extension base
+    // (stale now: the base moved), and the swap's marker, whose source
+    // is gone.
+    std::fs::write(
+        dir.join(rl_spv::store::prune::PRUNE_PENDING_FILE),
+        format!("{}\n{}\n{}", X45B_TOP, X45B_TOP + 2, 5),
+    )
+    .unwrap();
+    x45d_crash_meta(
+        &store,
+        A,
+        &format!(
+            "{} {} {}",
+            A,
+            headers_dat::EXTEND_TMP_FILE,
+            X45B_TOP - A + 5
+        ),
+    );
+    drop(store);
+    let mut store = Store::open(&dir).expect("the store reopens");
+    x45d_assert_heights(&mut store, &chain, A, 16);
+    assert!(!x45d_pending(&store), "the marker is resolved");
+    assert!(
+        !dir.join(rl_spv::store::prune::PRUNE_PENDING_FILE).exists(),
+        "the stale sidecar is dropped"
+    );
 }
