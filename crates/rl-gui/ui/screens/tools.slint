@@ -24,6 +24,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitChipRow, KitField, KitListRow } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint";
 import { ToolsBackupCard } from "tools-backup.slint"; // P6-V26b: the first section
+import { ToolsDustCard } from "tools-dust.slint"; // P6-X81: the Dust section
 import { ToolsExport, ToolsExportCard, ToolsExportSheet } from "tools-export.slint"; // P6-V46
 import { ToolsCollateralCard } from "tools-collateral.slint"; // P6-X88
 
@@ -237,6 +238,9 @@ export component ToolsScreen inherits Rectangle {
                 }
                 // P6-X88: "Smartnode collateral" (only with such a coin).
                 collateral-section := ToolsCollateralCard { }
+                // P6-X81: "Dust" (frozen dust: Unfreeze / Sweep alone, the
+                // include-dust toggle and its privacy note).
+                dust-section := ToolsDustCard { }
 
                 card := Rectangle {
                     background: Theme.surface;

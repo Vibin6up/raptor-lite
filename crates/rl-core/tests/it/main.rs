@@ -26,6 +26,7 @@ mod asset_meta;
 mod collateral_lock;
 mod core_guard;
 mod driver;
+mod dust;
 mod events;
 mod fast_restore;
 mod fee_ceiling;
