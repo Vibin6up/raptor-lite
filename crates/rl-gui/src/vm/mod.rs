@@ -598,6 +598,12 @@ pub enum VmResult {
     /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
     /// `TxChanged` flushes keep upserting from then on.
     HomeHistory(Vec<TxSummary>),
+    /// P6-X80: `Core::held_sends` landed (read on Home entry): the
+    /// question about an OLD backup's unconfirmed sends, or `None` (a failed
+    /// read shows no card; the next Home entry reads again).
+    HeldSends(Option<rl_core::api::HeldSends>),
+    /// P6-X80: `Core::answer_held_sends` landed.
+    HeldSendsAnswered(Result<(), CoreError>),
     /// A price lookup landed (P5-FX-012 item 2; P6-X39): lookups off hide
     /// the fiat lines (PLAN §6.10); on without a price, Home shows `≈ —`;
     /// a price feeds the Home line and the Send form's fiat line alike.
@@ -767,6 +773,8 @@ impl fmt::Debug for VmResult {
                 write!(f, "ConfirmLanded {{ refusal: {refusal:?} }}")
             }
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
+            Self::HeldSends(held) => write!(f, "HeldSends({held:?})"),
+            Self::HeldSendsAnswered(res) => write!(f, "HeldSendsAnswered({res:?})"),
             Self::FiatPrice { epoch, reply } => {
                 // The price value is fine to show (not a secret).
                 write!(f, "FiatPrice {{ epoch: {epoch}, reply: {reply:?} }}")
@@ -1358,6 +1366,46 @@ impl AppVm {
         self.issue_price();
         // P6-V21: the nudge card or line may need Core's two-step state.
         self.two_step_on_home();
+        // P6-X80: the old-backup question (a restore lands on the lock
+        // screen; its unlock enters Home).
+        self.issue_held_sends();
+    }
+
+    /// P6-X80: read the question about a restored OLD backup's unconfirmed
+    /// sends (`Core::held_sends`); it lands as [`VmResult::HeldSends`].
+    /// No-op without a handle (node-less UI tests).
+    pub(crate) fn issue_held_sends(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.held_sends()),
+            move |res| {
+                let _ = tx.send(VmResult::HeldSends(flatten_result(res).ok().flatten()));
+            },
+        );
+    }
+
+    /// P6-X80: the card's answer — `true` for "Send again", `false` for
+    /// "Don't send" (`Core::answer_held_sends`; it lands as
+    /// [`VmResult::HeldSendsAnswered`]). One answer at a time; the buttons
+    /// wait while it is out.
+    pub fn answer_held_sends(&mut self, send_again: bool) {
+        self.note_activity();
+        if self.home.held_answer().is_some() || self.home.held_sends().is_none() {
+            return;
+        }
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        self.home.set_held_answer(Some(send_again));
+        h.call(
+            move |core, rt| rt.block_on(core.answer_held_sends(send_again)),
+            move |res| {
+                let _ = tx.send(VmResult::HeldSendsAnswered(flatten_result(res)));
+            },
+        );
+        self.sync_home();
     }
 
     /// Fire the Home seed `Core::history` call (P5-FX-012 item 1): the five
@@ -3459,6 +3507,23 @@ impl AppVm {
                                 .set_too_many_coins();
                             self.sync_send_form();
                         }
+                    }
+                }
+                VmResult::HeldSends(held) => {
+                    self.sections.home.dirty = true;
+                    self.home.set_held_sends(held);
+                }
+                VmResult::HeldSendsAnswered(res) => {
+                    self.sections.home.dirty = true;
+                    self.home.set_held_answer(None);
+                    match res {
+                        Ok(()) => self.home.set_held_sends(None),
+                        // The card stays: the user can answer again.
+                        Err(_) => self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: home::HELD_SENDS_NOT_SAVED.to_owned(),
+                            sticky: false,
+                        }),
                     }
                 }
                 VmResult::HomeHistory(rows) => {
@@ -7565,6 +7630,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>()
         .on_resume_scan_requested(move || {
             with_vm(&v, |vm| vm.resume_scan());
+        });
+    // P6-X80: the old-backup question's answers ("Send again" = true).
+    let v = vm.clone();
+    app.global::<HomeGlobal>()
+        .on_held_sends_answered(move |send_again| {
+            with_vm(&v, |vm| vm.answer_held_sends(send_again));
         });
     // Welcome screen (P5-FX-002a item 1): the three choices are forward
     // navigation into the onboarding flows (a wallet-less start routes
