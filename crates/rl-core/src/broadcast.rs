@@ -71,13 +71,50 @@ pub fn is_fee_too_low(reason: &str) -> bool {
 /// The tx went out to one of the two senders only (P6-V40b).
 pub const ONE_PEER_WARNING: &str = "Sent to one peer only — the second peer did not take it";
 
+/// What the user is told when a peer answered the send with Core's
+/// double-spend reject (P6-X79, drafted in the a1 fix-check, v1.1 brief):
+/// another transaction already spends one of its coins in that peer's
+/// mempool. The send stays recorded and its coins stay held (a peer's 0x12
+/// never undoes it, P6-X28) until one of the two confirms, or the 48 h drop.
+pub const CONFLICT_WARNING: &str = "Another transaction is spending the same coins, so this \
+     payment will probably not go through. Check Activity before sending again. The coins stay \
+     reserved until one of them confirms (up to 48 h)";
+
+/// Core's reject reason (code 0x12) for a tx that spends a coin a mempool
+/// tx already spends (validation.cpp:660). Core's other 0x12 reasons
+/// (`txn-already-in-mempool`, `txn-already-known`) mean the peer holds this
+/// very tx, so they are no conflict.
+const MEMPOOL_CONFLICT: &str = "txn-mempool-conflict";
+
+/// P6-X79: the peer's reject reason says another spend of the same coins
+/// is in its mempool (read from the cleaned text, like [`is_fee_too_low`]).
+#[must_use]
+pub fn is_conflict_reason(reason: &str) -> bool {
+    shown_reason(reason).contains(MEMPOOL_CONFLICT)
+}
+
+/// P6-X79: the send went out but a peer reported it as a double spend
+/// (Unconfirmed with a conflict reason). The recorder then keeps its own
+/// change out of coin selection while it stays unconfirmed.
+#[must_use]
+pub fn conflict_reported(notes: &SendNotes) -> bool {
+    notes.unconfirmed
+        && notes
+            .reject_reason
+            .as_deref()
+            .is_some_and(is_conflict_reason)
+}
+
 /// The warnings a sent tx's [`SendNotes`] raise (P6-V40b): each one rides
-/// `Event::Warning`, never a failure — the send went out.
+/// `Event::Warning`, never a failure — the send went out. P6-X79: a peer's
+/// double-spend reject raises [`CONFLICT_WARNING`] instead of the generic
+/// reject text.
 #[must_use]
 pub fn send_warnings(notes: &SendNotes) -> Vec<CoreWarning> {
     let mut out = Vec::new();
     if notes.unconfirmed {
         out.push(CoreWarning::Message(match &notes.reject_reason {
+            Some(r) if is_conflict_reason(r) => CONFLICT_WARNING.to_owned(),
             Some(r) => format!(
                 "{UNCONFIRMED_WARNING}. A peer rejected it ({}). {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}",
                 shown_reason(r)
@@ -345,6 +382,54 @@ mod tests {
             matches!(&e, CoreError::BroadcastRejected(r) if r.len() == rl_spv::broadcast::REASON_MAX),
             "capped: {e:?}"
         );
+    }
+
+    /// P6-X79 item 2: a peer's double-spend reject (0x12
+    /// `txn-mempool-conflict`) raises the conflict text, as drafted, in
+    /// place of "may still go through"; the recorder reads the same notes
+    /// as "conflict reported". Core's other 0x12 reasons (the peer holds
+    /// this very tx) and any other reject keep the generic text.
+    #[test]
+    fn a_double_spend_reject_raises_the_conflict_warning() {
+        let conflict = SendNotes {
+            unconfirmed: true,
+            reject_reason: Some("tx: txn-mempool-conflict".into()),
+            ..SendNotes::default()
+        };
+        assert_eq!(
+            send_warnings(&conflict),
+            vec![CoreWarning::Message(
+                "Another transaction is spending the same coins, so this payment will \
+                 probably not go through. Check Activity before sending again. The coins \
+                 stay reserved until one of them confirms (up to 48 h)"
+                    .to_owned()
+            )]
+        );
+        assert!(conflict_reported(&conflict));
+        for other in [
+            "tx: txn-already-in-mempool",
+            "tx: txn-already-known",
+            "tx: bad-txns",
+        ] {
+            let notes = SendNotes {
+                unconfirmed: true,
+                reject_reason: Some(other.into()),
+                ..SendNotes::default()
+            };
+            assert!(!conflict_reported(&notes), "{other}");
+            let w = send_warnings(&notes);
+            let [CoreWarning::Message(m)] = w.as_slice() else {
+                panic!("one warning: {w:?}");
+            };
+            assert!(m.contains(MAY_STILL_GO_THROUGH), "{other}: {m}");
+        }
+        // An accepted send carries no reason; a reason alone (not
+        // Unconfirmed) is no report.
+        assert!(!conflict_reported(&SendNotes::default()));
+        assert!(!conflict_reported(&SendNotes {
+            reject_reason: Some("tx: txn-mempool-conflict".into()),
+            ..SendNotes::default()
+        }));
     }
 
     #[tokio::test]
