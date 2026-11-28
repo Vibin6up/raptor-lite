@@ -2585,3 +2585,74 @@ fn a_refused_only_server_falls_back_like_an_unreachable_one() {
     assert!(refusal_messages(&dead_events).is_empty());
     let _ = std::fs::remove_dir_all(&pin_dir);
 }
+
+/// A TLS-route listener (port 50002 on a free 127.x.y.z) that accepts the
+/// TCP connection through the kernel backlog and then never says a word:
+/// the TLS handshake waits for a reply that never comes.
+fn silent_tls_listener(salt: u32) -> (String, TcpListener) {
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos()
+        ^ std::process::id().rotate_left(7)
+        ^ salt.rotate_left(17);
+    for i in 0..64u32 {
+        let x = seed.wrapping_add(i.wrapping_mul(2_654_435_761));
+        let ip = format!(
+            "127.{}.{}.{}",
+            100 + x % 100,
+            (x >> 8) % 250 + 1,
+            (x >> 16) % 250 + 1
+        );
+        if let Ok(l) = TcpListener::bind((ip.as_str(), 50002)) {
+            return (format!("{ip}:50002"), l);
+        }
+    }
+    panic!("a free 127.x.y.z:50002");
+}
+
+/// P6-X63b (the GUI's quick fallback): two servers that accept the TCP
+/// connection but never finish the TLS handshake. The transport's own
+/// bounds are 15 s per handshake, so the fast path used to wait 30 s
+/// before the P2P scan; the shared connect budget caps it at about 10 s.
+/// The P2P scan then books the wallet as the unreachable case does, and
+/// the warning says no server was reachable (the GUI shows its plain
+/// "using the peer-to-peer network instead" line for it).
+#[test]
+fn silent_servers_fall_back_to_p2p_within_the_connect_budget() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let (s1, _l1) = silent_tls_listener(1);
+    let (s2, _l2) = silent_tls_listener(2);
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db, _rt) = run_runtime_with(
+        "x63b-silent",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![s1, s2],
+            socks5: None,
+        }),
+        &[a, b],
+        None,
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(14),
+        "the P2P fallback waited {took:?} for silent servers (budget about 10 s)"
+    );
+    assert!(!calls.is_empty(), "the P2P scan runs");
+    let warns = disagreements(&events);
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(
+        warns[0].starts_with("no reachable electrum server"),
+        "{warns:?}"
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}

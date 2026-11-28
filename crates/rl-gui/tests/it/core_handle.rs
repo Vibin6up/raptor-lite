@@ -893,3 +893,71 @@ fn named_thread_count(name: &str) -> usize {
     }
     n
 }
+
+/// P6-X63b: `restart_then` runs its step on the NEW Core (here: a
+/// snapshot read, the new data dir's wallet-less Core answers) once, on
+/// the core-restart thread before the startup spawns, and hands the value
+/// back through `on_done`; a refused restart (an unparseable proxy) never
+/// runs it and reports the refusal. A Fast restore/import creates its
+/// wallet in that step, so the startup's Scan phase adopts it.
+#[test]
+fn restart_then_runs_the_step_on_the_new_core_only() {
+    let _guard = core_lock();
+    let dir = temp_dir("restart-then-a");
+    let dir2 = temp_dir("restart-then-b");
+    let cfg = regtest_cfg(dir.clone());
+    let (core, driver) =
+        LiveDriver::start(cfg.clone(), Some(vec![("127.0.0.1".to_string(), 18445)]))
+            .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    handle.note_config(cfg.clone());
+
+    // Refused: the step never runs.
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut bad = cfg.clone();
+    bad.socks5 = Some("socks5://not-a-proxy".into());
+    let (tx, rx) = mpsc::channel();
+    let ran_bad = Arc::clone(&ran);
+    handle.restart_then(
+        bad,
+        move |_core, _rt| {
+            ran_bad.fetch_add(1, Ordering::SeqCst);
+            7u32
+        },
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let res = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the refused restart reports");
+    assert!(res.is_err(), "the unparseable proxy fails the restart");
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "a refused restart runs no step"
+    );
+
+    // Started: the step runs once on the new Core and its value returns.
+    let (tx, rx) = mpsc::channel();
+    let ran_ok = Arc::clone(&ran);
+    handle.restart_then(
+        regtest_cfg(dir2.clone()),
+        move |core, _rt| {
+            ran_ok.fetch_add(1, Ordering::SeqCst);
+            core.snapshot().sync.phase
+        },
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let res = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the restart reports");
+    let phase = res.expect("the restart succeeds");
+    assert_eq!(phase, SyncPhase::Idle, "the step ran before any sync");
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "the step runs exactly once");
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

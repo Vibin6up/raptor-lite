@@ -717,8 +717,16 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
         v.onboarding_restore().words_ok()
     });
 
-    // Birthday "I don't know" (default) = full history; mode Private (default)
-    // = P2P only — exactly what a live sync needs.
+    // Birthday "I don't know" (default) = full history; mode Private = P2P
+    // only — exactly what a live sync needs. P6-X63b: Fast is the default
+    // now (Michael 11-27), so the test picks Private through its card.
+    click_clear(&app, "Private");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(
+        app.global::<rl_gui::OnboardingRestore>().get_mode_sel(),
+        0,
+        "the Private card is picked"
+    );
     click_clear(&app, "Restore wallet");
 
     // Restored → the route goes to the services screen (P5-FX-002a item 5).
@@ -729,26 +737,58 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
     });
 }
 
+/// P6-X63b: an Electrum server nothing answers — a closed local port (bound
+/// once for a free number, then released: the connect is refused at once).
+fn closed_electrum_server() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap_or_else(|e| panic!("bind a local port: {e}"));
+    let port = l
+        .local_addr()
+        .unwrap_or_else(|e| panic!("local addr: {e}"))
+        .port();
+    drop(l);
+    format!("127.0.0.1:{port}")
+}
+
 /// Phase 3: import a WIF (whose coin the harness funds) and see its coin.
-fn phase_import(handle: &CoreHandle) {
+///
+/// P6-X63b: the import is FAST (the default) and its Electrum servers can't
+/// be reached (a closed local port; Settings → Enable Electrum off, as the
+/// startup config below says): the Core restarts with the fast path on, the
+/// wallet is created BEFORE the new startup runs, the startup's Scan phase
+/// tries the servers (the only place the fast path runs — proof the import
+/// was routed there, not through the pump's appear path), finds none, and
+/// the P2P scan runs instead with the plain line on screen.
+fn phase_import(handle: &CoreHandle, dir: &Path) {
     let (app, vm) = fresh_app(handle, Screen::OnboardingImport);
     let pump = Pumped::start(handle);
+    {
+        let mut base = regtest_cfg(dir.to_path_buf());
+        base.electrum_servers = vec![closed_electrum_server()];
+        assert!(!base.electrum_enabled, "the setting stays off");
+        vm.lock().expect("vm lock").set_base_config(base);
+    }
 
     // The "Import wallet" button sits below the Flickable's fold in the
     // default 480x693 test window, where the testing backend reports it as
     // clipped; give the window room for the whole form so every element in
     // the flow stays reachable without scrolling (the headless import test
-    // resizes the same way).
+    // resizes the same way). P6-X63b: the mode cards made it taller.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 900.0,
+            height: 1100.0,
         }));
     for _ in 0..8 {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     }
 
-    // Pick the WIF source row, fill the form, import.
+    // Pick the WIF source row, fill the form, import (Fast preselected).
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>().get_mode_sel(),
+        1,
+        "Fast is preselected on the import screen (P6-X63b)"
+    );
     click_clear(&app, "WIF");
     fill_id_fields(&app, "live-import");
     ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
@@ -757,10 +797,66 @@ fn phase_import(handle: &CoreHandle) {
         .set_accessible_value(WIF);
     click_clear(&app, "Import wallet");
 
-    // The import lands on Home (a post-onboarding route).
+    // The Fast import restarts the Core and creates the wallet on the new
+    // one before its startup runs.
     pump_until(&vm, &pump, Duration::from_secs(90), |v| {
-        matches!(v.route(), Screen::Home) || !v.onboarding_import().import_in_flight()
+        !v.onboarding_import().import_in_flight()
     });
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            v.onboarding_import().created(),
+            "the Fast import landed: {:?}",
+            v.onboarding_import().error()
+        );
+    }
+    let imported_at = Instant::now();
+    // The restart replaced the event bus: a new pump (as main.rs rewires).
+    let pump = Pumped::start(handle);
+    // The startup's fast attempt finds no server; the P2P scan runs and the
+    // plain line shows while the import screen is up; the scan settles and
+    // the route moves on (services, decision 2).
+    let saw_line = std::cell::Cell::new(false);
+    let unreachable_after = std::cell::Cell::new(None::<Duration>);
+    pump_until(&vm, &pump, Duration::from_secs(180), |v| {
+        if unreachable_after.get().is_none()
+            && rl_core::spv::spv_fast_restore_status()
+                == Some(rl_core::spv::FastRestoreStatus::Unreachable)
+        {
+            unreachable_after.set(Some(imported_at.elapsed()));
+        }
+        if v.route() == Screen::OnboardingImport {
+            let shown = ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
+                .next()
+                .and_then(|e| e.accessible_value())
+                .map(|s| s.to_string());
+            if shown.as_deref() == Some(rl_gui::vm::scan_steps::FALLBACK_LINE) {
+                saw_line.set(true);
+            }
+        }
+        v.route() == Screen::OnboardingServices
+    });
+    mark(&format!(
+        "phase3 fast import: unreachable after {:?}, line seen {}",
+        unreachable_after.get(),
+        saw_line.get()
+    ));
+    assert_eq!(
+        rl_core::spv::spv_fast_restore_status(),
+        Some(rl_core::spv::FastRestoreStatus::Unreachable),
+        "the startup Scan phase ran the fast path and found no server"
+    );
+    assert!(
+        vm.lock()
+            .expect("vm lock")
+            .onboarding_import()
+            .fell_back_unreachable(),
+        "the import screen took the fallback"
+    );
+    assert!(
+        saw_line.get(),
+        "the plain fallback line showed on the import screen"
+    );
 
     // No extra address derivation needed before the restart: the import
     // flow itself persists the imported address row (`persist_imported_addresses`
@@ -988,7 +1084,7 @@ fn phase3(dir: &Path) -> bool {
     let connect = read_p2p_ports().unwrap_or_else(|e| panic!("harness ports: {e}"));
     let handle = start_core(dir.to_path_buf(), connect.clone());
     wait_steady_before_ui(&handle, "phase3 core#1");
-    phase_import(&handle);
+    phase_import(&handle, dir);
     handle.stop();
     let handle = start_core(dir.to_path_buf(), connect.clone());
     // The restarted Core opens the imported wallet LOCKED: its key lives

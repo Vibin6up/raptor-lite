@@ -1002,11 +1002,25 @@ On a reorg (never past a ChainLock): roll the ledger back to the fork point, mar
 "Unconfirmed", re-scan the new branch, and emit `TxChanged` for each. Coinbase/futures maturity is
 recomputed from the new heights.
 
-### 5.11 Electrum accelerator (optional, off by default; offered prominently on Restore)
+### 5.11 Electrum accelerator (optional; Fast is the default on Restore and Import, steady-state sync stays P2P)
 
 - The curated servers are one list, `rl_core::CURATED_ELECTRUM_SERVERS` (`x1.raptoreum.com:50002`,
   `x2.raptoreum.com:50002`), used by the CLI's default and the GUI's prefilled server box (P6-V15). In the
-  GUI an empty box with Electrum on means the curated list; Electrum stays off by default.
+  GUI an empty box with Electrum on means the curated list; the Settings → Network switch stays off by
+  default, so steady-state sync is P2P only.
+- **Fast is the default first scan in the GUI** (P6-X63b, Michael 11-27: "Default: Fast, on BOTH the
+  import and the restore-from-words screens"). Both screens show the same Private / Fast cards
+  (`ui/components/mode-cards.slint`), with Fast preselected. Fast works with the Settings switch off: it
+  turns Electrum on **for that restore or import only** (the curated servers when the box is empty), never
+  turns the switch on and never writes `gui.toml`, so the next launch is P2P only again. The GUI restarts
+  the Core with the fast path on and creates the wallet before the new startup runs
+  (`CoreHandle::restart_then`), so the startup Scan phase is the one that asks the servers (the only place
+  the fast path runs; the pump's appear path never does).
+- **Quick fallback** (P6-X63b): all the servers together get 10 s to connect and finish the TLS handshake
+  (`ELECTRUM_CONNECT_BUDGET`). If none does, the startup runs the P2P scan with no error screen and no
+  question, and the waiting screen shows one plain line: "Couldn't reach the Electrum servers. Using the
+  peer-to-peer network instead (slower, more private)." A failure after a server connected keeps the old
+  rule: `ElectrumDisagreement` (the warning) and the P2P scan.
 
 - Uses `blockchain.scripthash.get_history`/`listunspent`/`subscribe`, `blockchain.transaction.get`,
   `blockchain.transaction.get_merkle`.
@@ -1287,7 +1301,9 @@ transactions not sent yet; what was sent is ordinary own transactions.
 ### 6.9 Import and restore
 
 - Words → choose birthday ("I created it around …" month picker, or "unknown → full history") → choose
-  "Private (P2P)" or "Fast (Electrum, verified)".
+  "Private (P2P)" or "Fast (Electrum, verified)". The import screen (dump file, WIF, xpub) offers the same
+  choice; Fast is preselected on both (P6-X63b, §5.11). The waiting screen lists the steps (done, now,
+  next), the current step's bar with its X of Y, and a weighted total bar that never goes back.
 - `dumpwallet` file: parse mnemonic/HD seed/xprv, chain counters (exact scan range), WIF lines with times
   (birthday = earliest key time − 1 day), labels → address book.
 - Single WIF: imported key; scan from a user-given date or full history.
