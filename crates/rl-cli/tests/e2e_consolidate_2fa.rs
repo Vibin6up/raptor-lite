@@ -454,9 +454,19 @@ fn wait_tip(core: &Core, nodes: &[Node]) {
     );
 }
 
+/// P6-X61: Core plans only once the scan has settled (the GUI's Tools card
+/// asks again every 5 s meanwhile), and a block's scan may still be in
+/// flight right after its balance shows; wait up to a minute.
 fn plan(rt: &Runtime, core: &Core) -> ConsolidationPlan {
-    rt.block_on(core.plan_consolidation(BELOW_SATS, None, None))
-        .unwrap_or_else(|e| panic!("plan_consolidation: {e:?}"))
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match rt.block_on(core.plan_consolidation(BELOW_SATS, None, None)) {
+            Err(CoreError::StillSyncing) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            r => return r.unwrap_or_else(|e| panic!("plan_consolidation: {e:?}")),
+        }
+    }
 }
 
 fn window_left(core: &Core) -> Option<u32> {
