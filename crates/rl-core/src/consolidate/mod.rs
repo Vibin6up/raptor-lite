@@ -48,6 +48,9 @@ use crate::send::{self, Reviewed, WantedCoin};
 use crate::wallet_runtime::CoreRuntime;
 
 pub(crate) use plan::plan;
+// P6-X77: the send guard reuses X61's settled state verbatim — one
+// re-export so `send.rs` checks the same predicate consolidation does.
+pub(crate) use plan::scan_settled;
 use run::{RunState, RunTx};
 
 /// A run is in progress (planning or confirming refuses).

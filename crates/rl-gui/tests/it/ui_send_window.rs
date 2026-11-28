@@ -31,7 +31,7 @@ use rl_core::api::{
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
 use rl_gui::vm::{self as vm, AppVm, VmResult, router::Screen};
-use rl_gui::{App, Router, SendReview, TopStrip};
+use rl_gui::{App, Router, SendForm, SendReview, TopStrip};
 use slint::ComponentHandle;
 use slint::LogicalPosition;
 use slint::platform::{Key, WindowEvent};
@@ -2199,4 +2199,153 @@ fn clearing_hours_after_typing_them_leaves_blocks_only() {
     assert!(!build_on(&s), "no trigger: Build is off");
     type_in(&s.app, "Hours", "");
     assert!(!build_on(&s), "both empty: Build is off");
+}
+
+// ── P6-X77 (Michael 11-27): Send and Send all wait until a new wallet's
+// first scan has settled ──
+
+/// While the first scan still runs, Core refuses the Next draft
+/// (`CoreError::FirstScanPending`): the form stays on its route (no
+/// sheet), the toast says so in Core's own sentence, and Next works again
+/// (the refusal is retryable). The refusal lands through the production
+/// shape — the door's callback posts `SendDraftFailed`, then
+/// `land_plain_draft` (the event-loop body the testing backend never
+/// runs) decides the sheet does not open.
+#[test]
+fn a_send_refused_while_the_first_scan_runs_says_so_and_stays_on_the_form() {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000); // 10 RTM
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "1");
+    click(&s.app, "Next");
+    let asked = s.send.lock().unwrap().send_epoch();
+    assert_eq!(s.door.calls().drafts, 1, "one draft asked for");
+    assert_eq!(
+        s.door.calls().draft_amounts[0],
+        rl_core::api::SendAmount::Sats(100_000_000),
+        "a typed 1 RTM is a Sats request"
+    );
+
+    // The refusal lands: the door's callback (the production closure —
+    // it posts the failure tagged with this Next's send count), then its
+    // event-loop body.
+    let e = CoreError::FirstScanPending;
+    let done = s
+        .door
+        .draft_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the draft's callback");
+    done(Err(e.clone()));
+    let tx = s.tx();
+    assert!(
+        !send::land_plain_draft(&s.app, &s.send, &s.review, Some(&tx), asked, Err(e.clone())),
+        "no sheet opens for a refused draft"
+    );
+    s.pump();
+
+    assert_eq!(s.route(), 9, "still the Send form — no review sheet");
+    assert!(
+        !s.review.lock().unwrap().has_draft(),
+        "nothing on the sheet"
+    );
+    assert!(
+        s.app.get_toast_visible(),
+        "the message shows: {:?}",
+        s.app.get_toast_message()
+    );
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        "The wallet is still syncing. You can send once it is synced.",
+        "Core's own sentence, verbatim"
+    );
+    assert!(
+        next_enabled(&s),
+        "Next is on again — the send can be retried"
+    );
+    assert!(
+        !s.send.lock().unwrap().offer_consolidation(),
+        "no consolidation offer for this refusal"
+    );
+}
+
+/// The same shape with "Send all" on (P6-M4a's real kit switch): the
+/// `SendAmount::Max` request is refused too — Core refuses Send and Send
+/// all alike while the first scan runs — and the toast carries the same
+/// sentence.
+#[test]
+fn a_send_all_refused_while_the_first_scan_runs_says_so_and_stays_on_the_form() {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000); // 10 RTM
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    // "Send all" (a real control): the amount box goes idle and the
+    // request becomes `SendAmount::Max` (Core sizes it).
+    click(&s.app, "Send all");
+    assert!(s.app.global::<SendForm>().get_max(), "Send all is on");
+    assert!(
+        !find(&s.app, "Amount (RTM)")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the box is read-only while Send all is on"
+    );
+    assert!(next_enabled(&s), "Max counts as a valid amount");
+    click(&s.app, "Next");
+    let asked = s.send.lock().unwrap().send_epoch();
+    // Toggling Send all fired the sweep PREVIEW draft through the door
+    // (`fire_sweep_preview`, P6-M4a — nothing is broadcast), then the
+    // real Next: two `SendAmount::Max` requests, the door keeps the
+    // last callback (the Next's).
+    assert_eq!(s.door.calls().drafts, 2, "the sweep preview + the Next");
+    assert_eq!(
+        s.door.calls().draft_amounts.as_slice(),
+        [rl_core::api::SendAmount::Max, rl_core::api::SendAmount::Max],
+        "Send all sweeps — Core sizes it (preview and Next alike)"
+    );
+
+    // The refusal lands (the same production shape as the Sats form).
+    let e = CoreError::FirstScanPending;
+    let done = s
+        .door
+        .draft_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the draft's callback");
+    done(Err(e.clone()));
+    let tx = s.tx();
+    assert!(
+        !send::land_plain_draft(&s.app, &s.send, &s.review, Some(&tx), asked, Err(e.clone())),
+        "no sheet opens for a refused draft"
+    );
+    s.pump();
+
+    assert_eq!(s.route(), 9, "still the Send form — no review sheet");
+    assert!(
+        !s.review.lock().unwrap().has_draft(),
+        "nothing on the sheet"
+    );
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        "The wallet is still syncing. You can send once it is synced.",
+        "the same sentence the Sats form got"
+    );
+    assert!(
+        next_enabled(&s),
+        "Next is on again — the send can be retried"
+    );
+    assert!(
+        s.app.global::<SendForm>().get_max(),
+        "Send all is still on — the form kept the user's choice"
+    );
 }

@@ -2176,6 +2176,12 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // P6-X88: Core's own sentence ("Not enough funds: this send needs
         // the locked smartnode collateral. …"), worded in messages.rs.
         CoreError::CollateralLocked { .. } => messages::COLLATERAL_LOCKED.to_owned(),
+        // P6-X77 (Michael 11-27): a first scan still running — the coin
+        // list may still change, so Send and Send all are refused until it
+        // settles. Core's own sentence (the same Display text).
+        CoreError::FirstScanPending => {
+            "The wallet is still syncing. You can send once it is synced.".to_owned()
+        }
         other => format!("Send failed: {other}"),
     }
 }
@@ -6660,6 +6666,23 @@ mod tests {
                 available_sats: 100_000_000_000,
             }),
             "Not enough funds: the send needs 1,000,000.5 RTM but only 1,000 RTM is spendable"
+        );
+    }
+
+    /// P6-X77 (Michael 11-27): a first scan still running — the send
+    /// form's words are Core's own sentence, verbatim (the same Display
+    /// text; the toast shows it before any review sheet).
+    #[test]
+    fn first_scan_pending_says_the_same_words_as_core() {
+        assert_eq!(
+            confirm_error_message(&CoreError::FirstScanPending),
+            "The wallet is still syncing. You can send once it is synced."
+        );
+        // The same sentence Core itself prints (the CLI shows that
+        // Display text through its error fallback).
+        assert_eq!(
+            CoreError::FirstScanPending.to_string(),
+            "The wallet is still syncing. You can send once it is synced."
         );
     }
 

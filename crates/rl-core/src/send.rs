@@ -1031,6 +1031,20 @@ fn draft_send_from(
     let imported = rt.imported.as_ref();
     require_keys(rt)?;
 
+    // P6-X77 (Michael 11-27): refuse Send (fixed amount — `Max` dispatches
+    // to `draft_send_max` above, which carries the same guard) while a
+    // newly restored or imported wallet's FIRST scan runs (re-check passes
+    // included) — the coin list may still change, so nothing is drafted
+    // until it settles. X61's exact settled state (the consolidation
+    // guard's): the latest sync has reached its target and no range below
+    // the store base is left uncovered. A later catch-up of a few blocks
+    // reads "still syncing" only while its batch runs (the same window
+    // X61 shows) — the first-scan debt never refuses a send again. Fail
+    // closed like X61: the stored state, whatever it is.
+    if !crate::consolidate::scan_settled(&rt.events.snapshot().sync) {
+        return Err(CoreError::FirstScanPending);
+    }
+
     // 1. Coins: the ledger's selectable utxos (`DraftContext`). P6-V03
     //    (finding 025): each coin carries its REAL input size — 180 B on an
     //    uncompressed imported key's address, 148 B otherwise — so the
@@ -1338,6 +1352,13 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     purge_expired_drafts(rt);
     let keychain = rt.keychain.as_ref();
     require_keys(rt)?;
+    // P6-X77: the same first-scan guard as `draft_send_from` — Send all is
+    // its own builder (line: the `Max` arm returns here), so it needs the
+    // same refusal while the first scan (re-check passes included) has
+    // not finished checking the wallet's coins.
+    if !crate::consolidate::scan_settled(&rt.events.snapshot().sync) {
+        return Err(CoreError::FirstScanPending);
+    }
     let db = wallet_db(rt)?;
 
     // 1. Coins: the ledger's selectable utxos (`DraftContext`) — ALL of

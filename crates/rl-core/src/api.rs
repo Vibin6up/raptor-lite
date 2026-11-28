@@ -247,6 +247,15 @@ pub enum CoreError {
     /// still change: no plan is made until it settles (P6-X61, Michael
     /// 11-27). Nothing is stored.
     StillSyncing,
+    /// [`Core::draft_send`] (Send and Send all): a newly restored or
+    /// imported wallet's FIRST scan — re-check passes included — has not
+    /// settled yet, so the coin list may still change: no draft is made
+    /// until it settles (P6-X77, Michael 11-27). The same settled state as
+    /// [`CoreError::StillSyncing`] (X61): the latest sync below its
+    /// target, or a range below the store base not covered. Later
+    /// catch-ups of a few blocks never refuse — they leave the latest
+    /// report at its target. Nothing is stored.
+    FirstScanPending,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -414,6 +423,12 @@ impl std::fmt::Display for CoreError {
             CoreError::StillSyncing => write!(
                 f,
                 "The wallet is still syncing. Consolidation can start once it is synced."
+            ),
+            // P6-X77: the send form's words for the same unsettled state
+            // (the first scan's coin list may still change).
+            CoreError::FirstScanPending => write!(
+                f,
+                "The wallet is still syncing. You can send once it is synced."
             ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
@@ -1903,6 +1918,12 @@ impl Core {
     /// with a typed error when spork 22 is unknown (no sync yet), when both
     /// triggers are absent, or when `updatable_by_destination` is set (the
     /// v0 builder hardcodes it `false`, spec 05 §3.5).
+    ///
+    /// `FirstScanPending` (P6-X77, Michael 11-27) while a newly restored
+    /// or imported wallet's first scan runs (re-check passes included):
+    /// the coin list may still change, so Send and Send all are refused
+    /// until it settles — X61's settled state (`StillSyncing` for
+    /// consolidation). Later catch-ups of a few blocks never refuse.
     pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }
@@ -2630,6 +2651,7 @@ mod tests {
             CoreError::SpendingWindowClosed,
             CoreError::WalletFileChanged,
             CoreError::StillSyncing,
+            CoreError::FirstScanPending,
         ]);
         for e in &errors {
             let msg = e.to_string();

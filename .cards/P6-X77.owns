@@ -1,0 +1,14 @@
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/first_scan_send.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/tests/it/ui_send_window.rs
+# Disclosure — not in the card's owns list, added by this run:
+crates/rl-gui/src/vm/messages.rs
+# (one-line `kind()` arm: the new `CoreError::FirstScanPending` variant makes that match exhaustive — compile-required)
+crates/rl-core/src/consolidate/mod.rs
+# (one-line `pub(crate) use plan::scan_settled;` re-export so `send.rs` reuses X61's exact settled state — the card says "don't build a second one"; `plan` is a private module)
+RETRY-NOTES-P6-X77.md
+.cards/P6-X77.owns
