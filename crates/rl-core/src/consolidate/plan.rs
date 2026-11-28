@@ -8,12 +8,15 @@ use rl_wallet::coinselect::consolidate::{
 use std::collections::HashSet;
 
 use rl_primitives::tx::OutPoint;
+use rl_wallet::coinselect::consolidate::is_economic;
 use rl_wallet::coinselect::{self, Coin, FeeRate};
 use rl_wallet::ledger::{Ledger, TxStatus};
 
 use super::{RUNNING, n32, store_plan};
 use crate::Address;
-use crate::api::{ConsolidationEmpty, ConsolidationPlan, ConsolidationRound, CoreError};
+use crate::api::{
+    ConsolidationEmpty, ConsolidationPlan, ConsolidationRound, CoreError, SyncProgress,
+};
 use crate::send::{self, DraftContext};
 use crate::wallet_runtime::{CHAIN_EXTERNAL, CoreRuntime};
 
@@ -26,8 +29,9 @@ const NOT_OWN: &str = "Choose one of this wallet's own addresses.";
 /// Plan an input consolidation (`Core::plan_consolidation`).
 ///
 /// Order (spec §2.2): a zero threshold and a run in progress are refused
-/// first; then `NoWallet`, `WalletLocked` (also a watch-only wallet), the
-/// coins, the fee rate, and the destination.
+/// first; then `NoWallet`, `WalletLocked` (also a watch-only wallet),
+/// `StillSyncing` (P6-X61: [`scan_settled`]), the coins, the fee rate, and
+/// the destination.
 pub(crate) fn plan(
     rt: &mut CoreRuntime,
     threshold_sats: u64,
@@ -42,6 +46,12 @@ pub(crate) fn plan(
     }
     let db = send::wallet_db(rt)?;
     send::require_keys(rt)?;
+    // P6-X61 (Michael 11-27): while the scan has not settled the coin list
+    // may still change (a coin the scan has not reached yet, a spend it has
+    // not seen), so no plan is made: the caller says to wait.
+    if !scan_settled(&rt.events.snapshot().sync) {
+        return Err(CoreError::StillSyncing);
+    }
     // The selectable coins, less every reserved one (`load`) and every coin
     // a confirm in flight holds (P6-V33: its own-broadcast hold lands only
     // when the broadcast returns).
@@ -54,8 +64,10 @@ pub(crate) fn plan(
         .flat_map(|d| d.inputs.iter().map(|i| i.outpoint))
         .collect();
     // P6-X44 C3: the unspent `Pending` coins the selectable list leaves out
-    // (a run's own new outputs among them), counted as not confirmed yet.
-    let pending_unlisted = unlisted_pending(rt, db, &ctx, &held, threshold_sats)?;
+    // (a run's own new outputs among them), counted as not confirmed yet —
+    // P6-X61 C1: those worth moving; the others count as uneconomic.
+    let (pending_unlisted, pending_dust) =
+        unlisted_pending(rt, db, &ctx, &held, threshold_sats, rate)?;
     let coins: Vec<ConsolidationCoin> = ctx
         .coins()
         .into_iter()
@@ -112,7 +124,7 @@ pub(crate) fn plan(
         total_fee_sats: p.total_fee_sat,
         rounds,
         result_coins,
-        skipped_uneconomic: n32(p.uneconomic),
+        skipped_uneconomic: n32(p.uneconomic).saturating_add(pending_dust),
         skipped_unconfirmed: n32(p.skipped_unconfirmed).saturating_add(pending_unlisted),
         left_for_next_run: n32(p.left_for_next_run),
         remaining_under_threshold: n32(p.remaining_under_threshold),
@@ -139,13 +151,19 @@ pub(crate) fn plan(
 /// a normal send could not spend once confirmed (immature, future-locked,
 /// an asset, frozen) is not counted, nor one already listed, held by a
 /// send being confirmed, or reserved by a consolidation.
+///
+/// P6-X61 C1: returns `(worth moving, too small to move)` at `rate` (the
+/// planner's [`is_economic`] at the coin's real input size): only the first
+/// are "not confirmed yet" (a later run takes them); the second count as
+/// uneconomic, as the planner counts its own unconfirmed dust.
 fn unlisted_pending(
     rt: &CoreRuntime,
     db: &rl_store::WalletDb,
     ctx: &DraftContext,
     held: &HashSet<OutPoint>,
     threshold_sats: u64,
-) -> Result<u32, CoreError> {
+    rate: FeeRate,
+) -> Result<(u32, u32), CoreError> {
     let reserved = rt.consolidation.reserved();
     let listed: HashSet<OutPoint> = ctx
         .views
@@ -157,7 +175,7 @@ fn unlisted_pending(
         .collect();
     let rows =
         Ledger::utxos_on(db.conn()).map_err(|e| CoreError::Other(format!("ledger utxos: {e}")))?;
-    let n = rows
+    let (economic, dust): (Vec<_>, Vec<_>) = rows
         .iter()
         .filter(|v| {
             let op = OutPoint {
@@ -172,8 +190,23 @@ fn unlisted_pending(
                 && !held.contains(&op)
                 && !reserved.contains(&op)
         })
-        .count();
-    Ok(n32(n))
+        .partition(|v| is_economic(v.amount_sat, ctx.coin(v).input_size, rate));
+    Ok((n32(economic.len()), n32(dust.len())))
+}
+
+/// P6-X61 (Michael 11-27): the wallet's scan has settled, so its coin list
+/// is the one a plan may spend. Exactly the onboarding screens' "first scan
+/// done" gate (`onboarding_restore::scan_settled` in rl-gui): the latest
+/// sync has reached its target and no range below the store base is left
+/// uncovered, whatever its phase — an appear scan's last batch reports
+/// `Scanning` at the tip and no steady state after it, so the phase alone
+/// would refuse a settled wallet until the next block. Before any sync
+/// (`Idle` at 0/0: the CLI's one-shot `consolidate` starts none) the
+/// stored ledger plans, as before. Whatever makes the onboarding gate
+/// stricter in the latest sync's report (P6-X60's hidden second pass) makes
+/// this one stricter too; keep the two the same.
+pub(crate) fn scan_settled(p: &SyncProgress) -> bool {
+    p.uncovered_below.is_none() && p.height >= p.target_height
 }
 
 /// The resolved rate in sat/vB (every rate here is a whole number of them).

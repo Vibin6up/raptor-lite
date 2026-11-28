@@ -1,0 +1,181 @@
+// P6-X88 (SMARTNODE-CORE-SPEC F5, T1-1): the Tools page's "Smartnode
+// collateral" section. Each coin of exactly a smartnode collateral is
+// locked: no send, sweep or consolidation spends it. A row shows the coin's
+// amount and short outpoint with one Unlock / Lock button; Unlock asks first,
+// in plain words, because spending the coin ends its smartnode. The section
+// shows only when the wallet holds such a coin.
+//
+// Layout + bindings only (PLAN §7): the VM (src/vm/collateral.rs) owns every
+// string and the list; the buttons report the row index.
+import { Theme } from "../theme.slint";
+import { KitButton } from "../components/kit.slint";
+
+/// One collateral coin of the list.
+export struct ToolsCollateralRow {
+    /// "1,800,000 RTM".
+    amount: string,
+    /// The short outpoint: "1a2b3c4d…9f8e:1".
+    outpoint: string,
+    /// "Locked" / "Unlocked: a send can spend it".
+    state: string,
+    /// The coin is locked (the button reads "Unlock"; else "Lock").
+    locked: bool,
+}
+
+/// The section's view state (the VM writes; the card reads).
+export global ToolsCollateral {
+    in property<[ToolsCollateralRow]> rows;
+    // The row whose Unlock is asking for confirmation; -1 = none.
+    in property<int> confirm-index: -1;
+    // The error line under the list; empty = none.
+    in property<string> error;
+    // A lock change is on its way to Core: the buttons are disabled.
+    in property<bool> busy;
+    callback unlock-pressed(int);
+    callback lock-pressed(int);
+    callback unlock-confirmed;
+    callback unlock-cancelled;
+}
+
+/// The section card (in the Tools column; its own bottom gap, none while
+/// the wallet holds no collateral coin).
+export component ToolsCollateralCard inherits VerticalLayout {
+    padding-bottom: ToolsCollateral.rows.length > 0 ? Theme.s3 : 0;
+
+    if ToolsCollateral.rows.length > 0: Rectangle {
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: collateral-lay.preferred-height;
+
+        collateral-lay := VerticalLayout {
+            width: parent.width;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            alignment: start;
+
+            Text {
+                text: "Smartnode collateral";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            Text {
+                text: "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it.";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            for row[i] in ToolsCollateral.rows: VerticalLayout {
+                spacing: Theme.s2;
+
+                HorizontalLayout {
+                    spacing: Theme.s3;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: Theme.s1 / 2;
+
+                        Text {
+                            text: row.amount;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
+
+                        Text {
+                            text: row.outpoint;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
+
+                        Text {
+                            text: row.state;
+                            color: row.locked ? Theme.muted : Theme.warning;
+                            font-size: Theme.t-caption;
+                            wrap: word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        KitButton {
+                            text: row.locked ? "Unlock" : "Lock";
+                            secondary: true;
+                            disabled: ToolsCollateral.busy || ToolsCollateral.confirm-index >= 0;
+                            clicked => {
+                                if row.locked {
+                                    ToolsCollateral.unlock-pressed(i);
+                                } else {
+                                    ToolsCollateral.lock-pressed(i);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if ToolsCollateral.confirm-index == i: VerticalLayout {
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode.";
+                        color: Theme.danger;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.s2;
+
+                        KitButton {
+                            text: "Unlock this coin";
+                            disabled: ToolsCollateral.busy;
+                            clicked => {
+                                ToolsCollateral.unlock-confirmed();
+                            }
+                        }
+
+                        KitButton {
+                            text: "Keep it locked";
+                            secondary: true;
+                            disabled: ToolsCollateral.busy;
+                            clicked => {
+                                ToolsCollateral.unlock-cancelled();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ToolsCollateral.error != "": Text {
+                text: ToolsCollateral.error;
+                color: Theme.danger;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+        }
+    }
+}
