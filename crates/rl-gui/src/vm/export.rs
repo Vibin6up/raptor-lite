@@ -636,21 +636,49 @@ pub fn write_file_atomic(dest: &Path, replace: bool, bytes: &[u8]) -> Result<(),
 /// F3): a hard link fails when `dest` exists — a file, a folder, a
 /// dangling link — atomically, with no check-then-rename window (rl-core's
 /// backup `place_new` rule). A folder whose file system has no hard links
-/// (FAT, exFAT, some network shares) gets that check, then a rename.
+/// (FAT, exFAT, some network shares) first claims the name as atomically,
+/// with a new empty owner-only file (`create_new` fails when anything has
+/// the name), then renames over its own claim; a failed rename takes the
+/// claim away again (P6-X84, delta a1/a5 T7).
 fn place(temp: &Path, dest: &Path, replace: bool) -> Result<(), ExportError> {
+    place_with(
+        temp,
+        dest,
+        replace,
+        |from, to| std::fs::hard_link(from, to),
+        || {},
+    )
+}
+
+/// [`place`] with its hard link, and the moment its fallback starts
+/// (before the claim), as parameters for the tests.
+fn place_with(
+    temp: &Path,
+    dest: &Path,
+    replace: bool,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    fallback: impl FnOnce(),
+) -> Result<(), ExportError> {
     let write = |e: std::io::Error| ExportError::Write(e.kind());
     if replace {
         return std::fs::rename(temp, dest).map_err(write);
     }
-    match std::fs::hard_link(temp, dest) {
+    match link(temp, dest) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ExportError::Exists),
         Err(_) => {
-            // Anything with this name, even a dangling link.
-            if std::fs::symlink_metadata(dest).is_ok() {
-                return Err(ExportError::Exists);
+            fallback();
+            match create_private(dest) {
+                Ok(claim) => drop(claim),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(ExportError::Exists);
+                }
+                Err(e) => return Err(write(e)),
             }
-            std::fs::rename(temp, dest).map_err(write)
+            std::fs::rename(temp, dest).map_err(|e| {
+                let _ = std::fs::remove_file(dest);
+                write(e)
+            })
         }
     }
 }
@@ -1685,7 +1713,7 @@ impl AppVm {
                     // (X43-R C1): the wallets / chain folder count wherever
                     // a link puts them, so a Replace never renames the CSV
                     // over a linked wallet file.
-                    if in_data_folder(&dest, data_dir.as_deref(), network) {
+                    if in_data_folder(&dest, data_dir.as_deref()) {
                         return Err(ExportError::DataFolder);
                     }
                     let csv = csv_text(&data, &*zone);
@@ -2382,6 +2410,59 @@ mod tests {
             &["theirs.csv"]
         };
         assert_eq!(names, expect, "no temporary file stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X84 (delta a1/a5 T7): on a file system without hard links a new
+    /// file claims its name before the rename, so a file that appears at
+    /// its path once the fallback starts is kept: `Exists`, its bytes as
+    /// they were. With nothing there the file is placed and no claim stays
+    /// behind; a rename that fails takes its claim away. Red (the X23
+    /// fallback: check, then rename, the file appearing between): "theirs"
+    /// is replaced and the call answers `Ok`.
+    #[test]
+    fn without_hard_links_a_file_that_appears_at_its_path_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "rl-export-nolinks-{}-{}",
+            std::process::id(),
+            temp_name()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let no_links = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        };
+        let temp = dir.join("ours.tmp");
+        let dest = dir.join("theirs.csv");
+        std::fs::write(&temp, b"ours").expect("temp");
+        let raced = place_with(&temp, &dest, false, no_links, || {
+            std::fs::write(&dest, b"theirs").expect("their file");
+        });
+        assert_eq!(raced, Err(ExportError::Exists));
+        assert_eq!(std::fs::read(&dest).expect("read"), b"theirs", "kept");
+
+        let free = dir.join("ours.csv");
+        assert_eq!(place_with(&temp, &free, false, no_links, || {}), Ok(()));
+        assert_eq!(std::fs::read(&free).expect("read"), b"ours");
+
+        let lost = place_with(
+            &dir.join("gone.tmp"),
+            &dir.join("x.csv"),
+            false,
+            no_links,
+            || {},
+        );
+        assert!(matches!(lost, Err(ExportError::Write(_))), "{lost:?}");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["ours.csv", "theirs.csv"],
+            "no claim or temporary file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

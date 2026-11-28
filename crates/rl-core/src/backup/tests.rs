@@ -757,7 +757,7 @@ fn windows_paths_compare_without_case_or_verbatim_prefix() {
         std::os::unix::fs::symlink(d.join("b"), &a).unwrap();
         std::os::unix::fs::symlink(&a, d.join("b")).unwrap();
         assert!(
-            super::in_data_folder(&std::env::temp_dir().join("x.rlbackup"), &a, Chain::Regtest),
+            super::in_data_folder(&std::env::temp_dir().join("x.rlbackup"), &a),
             "an unresolvable data folder refuses"
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -794,8 +794,7 @@ fn in_data_folder_counts_linked_wallets_chain_and_wallet_file() {
     let beta = real_file_dir.join("beta.sqlite");
     std::fs::write(&beta, b"db").unwrap();
     symlink(&beta, real_wallets.join("beta.sqlite")).unwrap();
-    let net = Chain::Regtest;
-    let inside = |p: &Path| super::in_data_folder(p, &data, net);
+    let inside = |p: &Path| super::in_data_folder(p, &data);
 
     for p in [
         data.join("x.csv"),
@@ -817,21 +816,11 @@ fn in_data_folder_counts_linked_wallets_chain_and_wallet_file() {
     ] {
         assert!(!inside(&p), "outside: {}", p.display());
     }
-    // On mainnet the linked regtest folder still counts (P6-X51b), by its
-    // real place, by the link's name and beside the linked wallet file.
-    for p in [
-        real_chain.join("x.csv"),
-        real_wallets.join("alpha.sqlite"),
-        data.join("regtest").join("wallets").join("alpha.sqlite"),
-        beta.clone(),
-        real_file_dir.join("beta.sqlite-wal"),
-    ] {
-        assert!(
-            super::in_data_folder(&p, &data, Chain::Mainnet),
-            "mainnet: {}",
-            p.display()
-        );
-    }
+    // The live wallet file by the link's name counts too (whichever chain
+    // runs: the helper takes none since P6-X84).
+    assert!(inside(
+        &data.join("regtest").join("wallets").join("alpha.sqlite")
+    ));
     // A wallets folder that can't be listed refuses (fail closed).
     let locked = root.join("locked");
     std::fs::create_dir_all(locked.join("regtest").join("wallets")).unwrap();
@@ -839,7 +828,7 @@ fn in_data_folder_counts_linked_wallets_chain_and_wallet_file() {
     std::fs::set_permissions(&w, Permissions::from_mode(0o300)).unwrap();
     let listable = std::fs::read_dir(&w).is_ok(); // root reads anyway
     assert_eq!(
-        super::in_data_folder(&disk.join("x.csv"), &locked, net),
+        super::in_data_folder(&disk.join("x.csv"), &locked),
         !listable,
         "an unlistable wallets folder refuses"
     );
@@ -852,7 +841,8 @@ fn in_data_folder_counts_linked_wallets_chain_and_wallet_file() {
 /// disk, and one mainnet wallet file there is itself a link. The live
 /// file, a new name and the chain folder at the real place, the live file
 /// by the link's name, and the linked file's real path and its sidecar
-/// all refuse, on either chain; a folder beside the disk is fine. A stray
+/// all refuse, whichever chain runs (the helper takes none since P6-X84);
+/// a folder beside the disk is fine. A stray
 /// file named `main` holds no chain and blocks nothing beside it. Red:
 /// the running network's folders only (`Chain::ALL` back to
 /// `[network]`): every mainnet target answers `false` on regtest; the
@@ -872,38 +862,32 @@ fn in_data_folder_counts_the_other_chains_linked_folders() {
     let linked = files.join("w2.sqlite");
     std::fs::write(&linked, b"db").unwrap();
     symlink(&linked, real_wallets.join("w2.sqlite")).unwrap();
-    for net in Chain::ALL {
-        for p in [
-            real_wallets.join("mainw.sqlite"),
-            real_wallets.join("copy.sqlite"),
-            disk.join("main").join("x.csv"),
-            data.join("main").join("wallets").join("mainw.sqlite"),
-            linked.clone(),
-            files.join("w2.sqlite-wal"),
-        ] {
-            assert!(
-                super::in_data_folder(&p, &data, net),
-                "{net}: inside: {}",
-                p.display()
-            );
-        }
-        for p in [disk.join("x.csv"), files.join("w3.csv")] {
-            assert!(
-                !super::in_data_folder(&p, &data, net),
-                "{net}: outside: {}",
-                p.display()
-            );
-        }
+    for p in [
+        real_wallets.join("mainw.sqlite"),
+        real_wallets.join("copy.sqlite"),
+        disk.join("main").join("x.csv"),
+        data.join("main").join("wallets").join("mainw.sqlite"),
+        linked.clone(),
+        files.join("w2.sqlite-wal"),
+    ] {
+        assert!(super::in_data_folder(&p, &data), "inside: {}", p.display());
+    }
+    for p in [disk.join("x.csv"), files.join("w3.csv")] {
+        assert!(
+            !super::in_data_folder(&p, &data),
+            "outside: {}",
+            p.display()
+        );
     }
     let stray = root.join("stray");
     std::fs::create_dir_all(stray.join("regtest").join("wallets")).unwrap();
     std::fs::write(stray.join("main"), b"not a folder").unwrap();
     assert!(
-        !super::in_data_folder(&disk.join("x.csv"), &stray, Chain::Regtest),
+        !super::in_data_folder(&disk.join("x.csv"), &stray),
         "a stray file named main blocks nothing"
     );
     assert!(
-        super::in_data_folder(&stray.join("main"), &stray, Chain::Regtest),
+        super::in_data_folder(&stray.join("main"), &stray),
         "the stray file itself is inside"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -936,15 +920,11 @@ fn a_target_that_is_itself_a_link_counts_where_it_lands() {
         data.join("regtest").join("peers.dat"),
         real_chain.join("peers.dat"),
     ] {
-        assert!(
-            super::in_data_folder(&p, &data, Chain::Regtest),
-            "inside: {}",
-            p.display()
-        );
+        assert!(super::in_data_folder(&p, &data), "inside: {}", p.display());
     }
     for p in [out.join("gui.toml"), out.join("peers.dat")] {
         assert!(
-            !super::in_data_folder(&p, &data, Chain::Regtest),
+            !super::in_data_folder(&p, &data),
             "outside: {}",
             p.display()
         );
@@ -971,7 +951,7 @@ fn one_broken_entry_in_the_wallets_folder_blocks_only_by_a_wallet_name() {
     symlink(wallets.join("junk2"), wallets.join("junk")).unwrap();
     symlink(wallets.join("junk"), wallets.join("junk2")).unwrap();
     let target = out.join("x.rlbackup");
-    let inside = |d: &Path| super::in_data_folder(&target, d, Chain::Regtest);
+    let inside = |d: &Path| super::in_data_folder(&target, d);
     assert!(!inside(&data), "a loop named junk blocks nothing");
     for name in ["beta.sqlite", "beta.sqlite-wal", "Beta.SQLITE-journal"] {
         let (a, b) = (wallets.join(name), wallets.join("loop"));
@@ -1004,7 +984,7 @@ fn only_the_three_sidecars_beside_a_linked_wallet_file_count() {
     let real = files.join("alpha.sqlite");
     std::fs::write(&real, b"db").unwrap();
     std::os::unix::fs::symlink(&real, wallets.join("alpha.sqlite")).unwrap();
-    let inside = |n: &str| super::in_data_folder(&files.join(n), &data, Chain::Regtest);
+    let inside = |n: &str| super::in_data_folder(&files.join(n), &data);
     for n in [
         "alpha.sqlite",
         "alpha.sqlite-wal",
@@ -1072,6 +1052,146 @@ fn a_linked_wallet_files_sidecars_compare_without_case() {
         unix,
         false
     ));
+}
+
+/// P6-X84 (X51b-R C1): a root that isn't there (the drive of a junctioned
+/// chain folder, unplugged) stands as given, so the folders on it still
+/// compare by name and a target elsewhere is fine. Simulated with every
+/// root gone on this thread (`test_seam::unplug`; on Linux every path
+/// shares `/`, a Windows drive root can't vanish here). Red: `resolve`
+/// answers `None` at the root (it has no file name), and every target
+/// counts as inside.
+#[cfg(unix)]
+#[test]
+fn a_missing_drive_root_resolves_as_given() {
+    let gone = PathBuf::from(format!("/rl-x84-gone-{}", std::process::id()));
+    let data = gone.join("data");
+    test_seam::unplug(Some(PathBuf::from("/")));
+    let root = super::resolve(Path::new("/"), 0);
+    let main = super::resolve(&data.join("main"), 0);
+    let elsewhere = super::in_data_folder(&gone.join("out").join("x.csv"), &data);
+    let on_it = [
+        data.join("main").join("wallets").join("w.sqlite"),
+        data.join("regtest").join("x.csv"),
+        data.join("x.csv"),
+    ]
+    .map(|p| super::in_data_folder(&p, &data));
+    test_seam::unplug(None);
+    assert_eq!(root.as_deref(), Some(Path::new("/")), "the root as given");
+    assert_eq!(main, Some(data.join("main")));
+    assert!(!elsewhere, "a target in another folder is fine");
+    assert_eq!(on_it, [true; 3], "the folders on the missing drive count");
+}
+
+/// P6-X84 (X51b-R C2): on a case-insensitive volume (exFAT or FAT under
+/// Linux, macOS by default) a differently cased name for a linked chain
+/// or wallets folder, a linked wallet file or its sidecar is the same
+/// place: compared by file identity it counts, though not by name. The
+/// volume is simulated by looking identities up without case under the
+/// test's folder (`test_seam::fold_case_under`). On the real
+/// case-sensitive volume the same names are other places and fine, except
+/// a sidecar name in another case beside the real file (the stricter
+/// reading). Red: names only (`file_id` answering `None`): every
+/// differently cased target answers `false`.
+#[cfg(unix)]
+#[test]
+fn a_case_insensitive_volume_compares_by_file_identity() {
+    use std::os::unix::fs::symlink;
+    let root = fresh_dir("x84-case");
+    let (data, disk, files) = (root.join("data"), root.join("disk"), root.join("files"));
+    let real_wallets = disk.join("regtest").join("wallets");
+    for d in [&data, &real_wallets, &files] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    symlink(disk.join("regtest"), data.join("regtest")).unwrap();
+    std::fs::write(real_wallets.join("alpha.sqlite"), b"db").unwrap();
+    let beta = files.join("beta.sqlite");
+    std::fs::write(&beta, b"db").unwrap();
+    symlink(&beta, real_wallets.join("beta.sqlite")).unwrap();
+    let inside = |p: &PathBuf| super::in_data_folder(p, &data);
+    let other_case = [
+        disk.join("REGTEST").join("x.csv"),
+        disk.join("Regtest").join("Wallets").join("alpha.sqlite"),
+        disk.join("REGTEST").join("not-yet").join("x.csv"),
+        root.join("FILES").join("BETA.sqlite"),
+        files.join("BETA.SQLITE-WAL"),
+        root.join("Files").join("beta.sqlite-Journal"),
+    ];
+    let fine = [
+        disk.join("x.csv"),
+        root.join("FILES").join("gamma.csv"),
+        files.join("BETA.sqlite.rlbackup"),
+        root.join("DISK").join("other").join("x.csv"),
+    ];
+    test_seam::fold_case_under(Some(root.clone()));
+    let folded = other_case.each_ref().map(inside);
+    let folded_fine = fine.each_ref().map(inside);
+    test_seam::fold_case_under(None);
+    for (p, v) in other_case.iter().zip(folded) {
+        assert!(v, "case-insensitive: inside: {}", p.display());
+    }
+    for (p, v) in fine.iter().zip(folded_fine) {
+        assert!(!v, "case-insensitive: outside: {}", p.display());
+    }
+    for p in other_case.iter().chain(&fine) {
+        assert!(!inside(p), "case-sensitive: outside: {}", p.display());
+    }
+    assert!(
+        inside(&files.join("beta.sqlite-WAL")),
+        "a sidecar name in another case beside the real file"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// P6-X84 (delta a1/a5 T7, the backup twin of the CSV fallback): on a
+/// file system without hard links the backup claims its name before the
+/// rename, so a file that appears there once the fallback starts is kept:
+/// `BackupFileExists`, its bytes as they were, no temporary file left.
+/// With nothing there the backup is placed, owner-only, and no claim
+/// stays beside it; a rename that fails takes its claim away. Red (the
+/// X29 fallback: check, then rename, the file appearing between): the
+/// late file is replaced and the call answers `Ok`.
+#[test]
+fn without_hard_links_a_file_that_appears_at_the_target_is_kept() {
+    use std::io::Write as _;
+    let out = fresh_dir("x84-nolinks");
+    let no_links =
+        |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::Unsupported.into()) };
+    let temp = |bytes: &[u8]| {
+        let (t, mut f) = super::Leftover::create(&out, super::TEMP_PREFIX).unwrap();
+        f.write_all(bytes).unwrap();
+        t
+    };
+    let dest = out.join("alpha.rlbackup");
+    let err = super::place_new_with(temp(b"ours"), &dest, no_links, || {
+        std::fs::write(&dest, test_seam::LATE_FILE).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err, CoreError::BackupFileExists);
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        test_seam::LATE_FILE,
+        "the late file was replaced"
+    );
+    assert_eq!(entries(&out), vec!["alpha.rlbackup"], "a temporary file");
+
+    let free = out.join("beta.rlbackup");
+    super::place_new_with(temp(b"ours"), &free, no_links, || {}).unwrap();
+    assert_eq!(std::fs::read(&free).unwrap(), b"ours");
+    assert_owner_only(&free);
+    assert_eq!(entries(&out), vec!["alpha.rlbackup", "beta.rlbackup"]);
+
+    let lost = temp(b"ours");
+    std::fs::remove_file(lost.path()).unwrap();
+    let err =
+        super::place_new_with(lost, &out.join("gamma.rlbackup"), no_links, || {}).unwrap_err();
+    assert!(matches!(err, CoreError::Io(_)), "{err:?}");
+    assert_eq!(
+        entries(&out),
+        vec!["alpha.rlbackup", "beta.rlbackup"],
+        "the claim stayed"
+    );
+    let _ = std::fs::remove_dir_all(&out);
 }
 
 // ---------------------------------------------------------------------------

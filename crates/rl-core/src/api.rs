@@ -241,6 +241,12 @@ pub enum CoreError {
         /// The locked collateral coin.
         outpoint: OutPoint,
     },
+    /// [`Core::plan_consolidation`]: the wallet's scan has not settled yet
+    /// (the latest sync below its target, or a range below the store base
+    /// not covered: the onboarding screens' gate), so the coin list may
+    /// still change: no plan is made until it settles (P6-X61, Michael
+    /// 11-27). Nothing is stored.
+    StillSyncing,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -404,6 +410,10 @@ impl std::fmt::Display for CoreError {
             CoreError::CollateralLocked { .. } => write!(
                 f,
                 "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+            ),
+            CoreError::StillSyncing => write!(
+                f,
+                "The wallet is still syncing. Consolidation can start once it is synced."
             ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
@@ -1104,6 +1114,29 @@ pub struct ConsolidationPlan {
     pub remaining_under_threshold: u32,
     /// Set exactly when `rounds` is empty.
     pub empty: Option<ConsolidationEmpty>,
+}
+
+impl ConsolidationPlan {
+    /// Whether the run-again warning applies after a run of this plan that
+    /// sent at least one transaction (the GUI and the CLI ask this; P6-X44,
+    /// P6-X47b). The plan has later rounds, or (P6-X61 C1) the inputs a
+    /// next run could combine once this run's transactions confirm — the
+    /// unconfirmed coins worth moving (`skipped_unconfirmed`; a coin too
+    /// small to move counts as uneconomic) plus this run's outputs still
+    /// under the threshold (`remaining_under_threshold`: at most one in a
+    /// one-round plan) — number two or more. A lone unconfirmed coin, or
+    /// unconfirmed dust, is not worth another run. The coins past the cap
+    /// (`left_for_next_run`) are confirmed and need no wait: the end says
+    /// so on its own (C2).
+    #[must_use]
+    pub fn run_again_after(&self) -> bool {
+        self.rounds.len() > 1
+            || (self.skipped_unconfirmed > 0
+                && self
+                    .skipped_unconfirmed
+                    .saturating_add(self.remaining_under_threshold)
+                    >= 2)
+    }
 }
 
 /// Where one transaction of a run stands.
@@ -2108,7 +2141,11 @@ impl Core {
     /// Errors: `NoWallet`; `WalletLocked` (also a watch-only wallet);
     /// `Other("Enter an amount above zero.")`; `Other("Choose one of this
     /// wallet's own addresses.")`; the fee-rate texts of `draft_send`;
-    /// `Other("An input consolidation is already running.")`.
+    /// `Other("An input consolidation is already running.")`;
+    /// `StillSyncing` while a sync this process started has not settled
+    /// (P6-X61: the latest sync below its target or an uncovered range, the
+    /// onboarding screens' gate; before any sync, as in the CLI's one-shot
+    /// `consolidate`, the stored state is used).
     pub async fn plan_consolidation(
         &self,
         threshold_sats: u64,
@@ -2547,6 +2584,7 @@ mod tests {
             CoreError::ClockOff,
             CoreError::SpendingWindowClosed,
             CoreError::WalletFileChanged,
+            CoreError::StillSyncing,
         ]);
         for e in &errors {
             let msg = e.to_string();
@@ -3546,6 +3584,60 @@ mod tests {
         for e in &events {
             assert_eq!(e, &e.clone());
         }
+    }
+
+    /// P6-X61 C1: the run-again warning after a run that sent something.
+    /// Later rounds: yes. A one-round plan: only when the unconfirmed coins
+    /// worth moving plus this run's outputs still under the threshold
+    /// number two or more — a lone unconfirmed coin is nothing to combine
+    /// (the old rule warned on any count above zero); none at all, no
+    /// warning, whatever is left past the cap (that is C2's own line).
+    #[test]
+    fn the_run_again_warning_needs_two_inputs_for_a_next_run() {
+        let plan = |rounds: usize, unconfirmed: u32, under: u32, left: u32| ConsolidationPlan {
+            id: Some(PlanId(1)),
+            threshold_sats: 200 * 100_000_000,
+            destination: Address::p2pkh(rl_primitives::hash::Hash160::from_stored([7; 20])),
+            destination_label: None,
+            fee_rate_sats_per_vb: 1,
+            coins: 2,
+            total_in_sats: 2,
+            total_fee_sats: 1,
+            rounds: vec![
+                ConsolidationRound {
+                    txs: 1,
+                    inputs: 2,
+                    fee_sats: 1,
+                };
+                rounds
+            ],
+            result_coins: 1,
+            skipped_uneconomic: 9,
+            skipped_unconfirmed: unconfirmed,
+            left_for_next_run: left,
+            remaining_under_threshold: under,
+            empty: None,
+        };
+        assert!(plan(2, 0, 0, 0).run_again_after(), "later rounds");
+        assert!(plan(3, 0, 1, 0).run_again_after(), "later rounds");
+        assert!(plan(1, 2, 0, 0).run_again_after(), "two unconfirmed coins");
+        assert!(
+            plan(1, 1, 1, 0).run_again_after(),
+            "one unconfirmed coin and this run's output under the threshold"
+        );
+        assert!(
+            !plan(1, 1, 0, 0).run_again_after(),
+            "a lone unconfirmed coin"
+        );
+        assert!(
+            !plan(1, 1, 0, 50).run_again_after(),
+            "a lone unconfirmed coin; the coins past the cap need no wait"
+        );
+        assert!(!plan(1, 0, 1, 0).run_again_after(), "nothing unconfirmed");
+        assert!(
+            !plan(1, 0, 0, 50).run_again_after(),
+            "only the coins past the cap"
+        );
     }
 
     #[test]

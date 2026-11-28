@@ -521,6 +521,47 @@ fn unconfirmed_and_bad_size_coins_are_counted_not_dropped_silently() {
     );
 }
 
+/// P6-X61 C1: a coin too small to move at the plan's rate counts as
+/// uneconomic whether or not it is in a block yet, so "not confirmed yet"
+/// (what the run-again warning counts) holds only coins a later run would
+/// take. The candidates are the same: nothing unconfirmed is spent.
+#[test]
+fn an_unconfirmed_coin_too_small_to_move_counts_as_uneconomic() {
+    let rate = FeeRate::MINIMUM;
+    // 148 bytes at 1 sat/vB: a coin of 148 sat or less costs its own value.
+    let fee = fee_for_size(rate, 148);
+    let coins = vec![
+        ok(0, COIN),
+        ok(1, COIN),
+        // Unconfirmed dust: uneconomic, not unconfirmed.
+        coin(2, fee, TxStatus::Pending, 0, 148),
+        coin(3, 100, TxStatus::Instant, 0, 148),
+        // Unconfirmed and worth moving: unconfirmed.
+        coin(4, COIN, TxStatus::Pending, 0, 148),
+        // Confirmed dust: uneconomic, as before.
+        coin(5, 50, TxStatus::Confirmed, 0, 148),
+    ];
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
+    check_tx_rules(&plan);
+    assert_eq!(plan.coins, 2, "the two confirmed economic coins");
+    assert_eq!(plan.skipped_unconfirmed, 1, "only the coin worth moving");
+    assert_eq!(plan.uneconomic, 3, "the three dust coins, confirmed or not");
+    assert_eq!(plan.uneconomic_sat, fee + 100 + 50);
+    let spent = round1_sources(&plan);
+    assert!(
+        coins[2..]
+            .iter()
+            .all(|c| !spent.contains(&InputSource::Coin(outpoint(c))))
+    );
+
+    // A lone unconfirmed dust coin next to an empty plan: nothing for a
+    // later run, so nothing counted as not confirmed yet.
+    let coins = vec![coin(0, 100, TxStatus::Pending, 0, 148)];
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
+    assert_eq!(plan.empty_reason, Some(EmptyReason::NoCoins));
+    assert_eq!((plan.skipped_unconfirmed, plan.uneconomic), (0, 1));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -572,18 +613,29 @@ proptest! {
         }
         prop_assert_eq!(seen.len(), plan.coins);
         prop_assert_eq!(spent_sat, plan.total_in_sat);
+        // P6-X61 C1: spendable unconfirmed coins under the threshold too
+        // small to move count as uneconomic; they are no candidates.
+        let unconfirmed_dust: Vec<u64> = coins.iter()
+            .filter(|c| c.coin.flags & (FLAG_IMMATURE | FLAG_FUTURE_LOCKED | FLAG_ASSET | FLAG_FROZEN) == 0)
+            .filter(|c| matches!(c.coin.status, TxStatus::Pending | TxStatus::Instant))
+            .filter(|c| c.coin.amount_sat < threshold)
+            .filter(|c| !is_economic(c.coin.amount_sat, c.input_size, rate))
+            .map(|c| c.coin.amount_sat)
+            .collect();
+        let uneconomic = plan.uneconomic - unconfirmed_dust.len();
+        let uneconomic_sat = plan.uneconomic_sat - unconfirmed_dust.iter().sum::<u64>();
         // The lone coin of a OneCoin plan is the only candidate neither spent
         // nor counted uneconomic or for a next run.
         let (lone, lone_sat) = if plan.empty_reason == Some(EmptyReason::OneCoin) {
-            let rest = candidates.values().sum::<u64>() - plan.uneconomic_sat - plan.left_for_next_run_sat;
+            let rest = candidates.values().sum::<u64>() - uneconomic_sat - plan.left_for_next_run_sat;
             prop_assert!(candidates.values().any(|a| *a == rest), "the rest is one coin");
             (1usize, rest)
         } else {
             (0, 0)
         };
-        prop_assert_eq!(seen.len() + plan.uneconomic + plan.left_for_next_run + lone, candidates.len());
+        prop_assert_eq!(seen.len() + uneconomic + plan.left_for_next_run + lone, candidates.len());
         prop_assert_eq!(
-            spent_sat + plan.uneconomic_sat + plan.left_for_next_run_sat + lone_sat,
+            spent_sat + uneconomic_sat + plan.left_for_next_run_sat + lone_sat,
             candidates.values().sum::<u64>()
         );
 
@@ -606,12 +658,13 @@ proptest! {
                 .min();
             prop_assert!(left.iter().all(|a| Some(*a) <= min_spent));
         }
-        // Spendable but unconfirmed coins under the threshold are counted;
-        // every size here is valid.
+        // Spendable but unconfirmed coins under the threshold worth moving
+        // are counted (P6-X61 C1); every size here is valid.
         let unconfirmed = coins.iter()
             .filter(|c| c.coin.flags & (FLAG_IMMATURE | FLAG_FUTURE_LOCKED | FLAG_ASSET | FLAG_FROZEN) == 0)
             .filter(|c| matches!(c.coin.status, TxStatus::Pending | TxStatus::Instant))
             .filter(|c| c.coin.amount_sat < threshold)
+            .filter(|c| is_economic(c.coin.amount_sat, c.input_size, rate))
             .count();
         prop_assert_eq!(plan.skipped_unconfirmed, unconfirmed);
         prop_assert_eq!(plan.bad_input_size, 0);
@@ -641,8 +694,8 @@ proptest! {
             .sum();
         prop_assert_eq!(plan.total_in_sat, unspent_out + plan.total_fee_sat);
         match plan.empty_reason {
-            Some(EmptyReason::NoCoins) => prop_assert_eq!(candidates.len() - plan.uneconomic, 0),
-            Some(EmptyReason::OneCoin) => prop_assert_eq!(candidates.len() - plan.uneconomic, 1),
+            Some(EmptyReason::NoCoins) => prop_assert_eq!(candidates.len() - uneconomic, 0),
+            Some(EmptyReason::OneCoin) => prop_assert_eq!(candidates.len() - uneconomic, 1),
             None => prop_assert!(plan.coins >= 2),
         }
     }

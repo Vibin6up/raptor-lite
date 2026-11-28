@@ -353,6 +353,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::BackupOldFormat => "BackupOldFormat",
         CoreError::BackupInDataFolder => "BackupInDataFolder",
         CoreError::CollateralLocked { .. } => "CollateralLocked",
+        CoreError::StillSyncing => "StillSyncing",
         CoreError::Other(_) => "Other",
     }
 }

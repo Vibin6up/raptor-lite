@@ -1,0 +1,15 @@
+# P6-X61 (consolidation run-again warning, cap leftovers, refused retry, scan guard)
+.cards/P6-X61.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_consolidate_2fa.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/src/consolidate/plan.rs
+crates/rl-core/src/consolidate/run.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-wallet/src/coinselect/consolidate.rs
+crates/rl-wallet/tests/it/consolidate.rs
