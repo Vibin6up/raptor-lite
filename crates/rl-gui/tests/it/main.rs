@@ -35,6 +35,7 @@ mod ui_address_book;
 mod ui_assets;
 mod ui_backup;
 mod ui_brand;
+mod ui_collateral;
 mod ui_components;
 mod ui_cookbook;
 mod ui_date_picker;
