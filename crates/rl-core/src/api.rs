@@ -20,7 +20,8 @@ pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, U
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
 use rl_primitives::network::Chain;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, Txid};
+use rl_wallet::ledger::{Ledger, LedgerError};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -231,6 +232,16 @@ pub enum CoreError {
     /// stops every later start. Refused before the password is judged
     /// (delta review a3 F1, P6-X29).
     BackupInDataFolder,
+    /// P6-X88 (contract change, card brief): a draft needs a LOCKED
+    /// smartnode collateral coin — the locked coin would cover what the
+    /// spendable coins cannot ("Not enough funds" says so), or a coin
+    /// locked after its draft was made reached the confirm. The outpoint
+    /// names the coin. Unlocking is per coin
+    /// ([`Core::set_collateral_locked`]).
+    CollateralLocked {
+        /// The locked collateral coin.
+        outpoint: OutPoint,
+    },
     /// [`Core::plan_consolidation`]: the wallet's scan has not settled yet
     /// (the latest sync below its target, or a range below the store base
     /// not covered: the onboarding screens' gate), so the coin list may
@@ -396,6 +407,11 @@ impl std::fmt::Display for CoreError {
             CoreError::BackupInDataFolder => {
                 write!(f, "Choose a folder outside Raptor Lite's data folder.")
             }
+            // P6-X88: plain words the GUI shows as they are.
+            CoreError::CollateralLocked { .. } => write!(
+                f,
+                "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+            ),
             CoreError::StillSyncing => write!(
                 f,
                 "The wallet is still syncing. Consolidation can start once it is synced."
@@ -1215,6 +1231,22 @@ pub struct ConsolidationStatus {
     pub last_reason: Option<String>,
 }
 
+/// P6-X88 (contract change, card brief): one smartnode collateral coin of
+/// the wallet ([`Core::collateral_coins`]): unspent, mined, not a coinbase,
+/// not an asset, and exactly the payable collateral (1,800,000 RTM on
+/// mainnet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollateralCoin {
+    /// The coin.
+    pub outpoint: OutPoint,
+    /// The wallet address holding it.
+    pub address: String,
+    /// Its value in satoshi.
+    pub amount_sats: u64,
+    /// No send path selects it while `true` (the default).
+    pub locked: bool,
+}
+
 /// Wallet settings persisted per wallet (PLAN §4.7 `set_settings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -1295,6 +1327,19 @@ pub struct Core {
     services: tokio::sync::Mutex<Option<rl_services::ServiceClient>>,
     /* runtime, services — internal; frozen surface only */
     _private: (),
+}
+
+/// A frozen coin on the wallet's Dust list (P6-X81).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DustCoin {
+    pub txid: Txid,
+    pub vout: u32,
+    /// The display address of the output.
+    pub address: String,
+    pub amount_sat: u64,
+    /// The ledger status, mapped the way history rows map it
+    /// (`Pending` reads `Unconfirmed`).
+    pub status: TxStatus,
 }
 
 impl Core {
@@ -2062,6 +2107,110 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
+    // dust (P6-X81): the Dust list — frozen dust, Unfreeze, Sweep alone
+
+    /// The wallet's frozen coins (P6-X81), in ledger order. Incoming dust
+    /// payments are booked frozen automatically; this lists them for the
+    /// Dust screen (Unfreeze, Sweep alone). A frozen pending coin is
+    /// listed too — the user must be able to unfreeze it without waiting
+    /// for confirmation.
+    ///
+    /// Errors: `NoWallet`; `Other` wrapping the ledger's typed error.
+    pub async fn list_dust(&self) -> Result<Vec<DustCoin>, CoreError> {
+        crate::core::with_runtime(|rt| {
+            let db = crate::send::wallet_db(rt)?;
+            let ledger = Ledger::open_read_only(db.path(), rt.params)
+                .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+            let rows = ledger
+                .frozen_coins()
+                .map_err(|e: LedgerError| CoreError::Other(format!("frozen coins: {e}")))?;
+            Ok(rows
+                .into_iter()
+                .map(|v| DustCoin {
+                    txid: v.txid,
+                    vout: v.vout,
+                    address: v.address,
+                    amount_sat: v.amount_sat,
+                    status: match v.status {
+                        rl_wallet::ledger::TxStatus::Unverified => TxStatus::Unverified,
+                        rl_wallet::ledger::TxStatus::Pending => TxStatus::Unconfirmed,
+                        rl_wallet::ledger::TxStatus::Instant => TxStatus::Instant,
+                        rl_wallet::ledger::TxStatus::Confirmed => TxStatus::Confirmed,
+                        rl_wallet::ledger::TxStatus::Final => TxStatus::Final,
+                        rl_wallet::ledger::TxStatus::Conflicted => TxStatus::Conflicted,
+                        rl_wallet::ledger::TxStatus::Dropped => TxStatus::Dropped,
+                    },
+                })
+                .collect())
+        })
+    }
+
+    /// Unfreeze one coin (P6-X81, from the Dust list): it becomes
+    /// selectable again — Send and consolidation may take it.
+    ///
+    /// Errors: `NoWallet`; `Other("unknown coin: <txid>:<vout>")` when the
+    /// outpoint is not a coin this wallet holds (the ledger's typed error,
+    /// no secret material).
+    pub async fn unfreeze_coin(&self, txid: Txid, vout: u32) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| {
+            let db = crate::send::wallet_db(rt)?;
+            let ledger = Ledger::open(db.path(), rt.params)
+                .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+            ledger
+                .unfreeze_coin(&txid, vout)
+                .map_err(|e: LedgerError| CoreError::Other(e.to_string()))
+        })
+    }
+
+    /// Sweep ONE dust coin alone (P6-X81, from the Dust list): that single
+    /// coin by itself through the normal send review — the returned
+    /// [`Draft`] carries the fee the move will pay, so the user sees it
+    /// before confirming with [`Self::confirm`]. Never mixed with other
+    /// coins; a move that cannot clear the dust threshold refuses with
+    /// the same text a send would (`Other("The fee is higher than the
+    /// amount you are sending.")`-shaped, checked at the size rule).
+    ///
+    /// `to_internal`: `true` = the internal (change) chain, `false` = a
+    /// fresh external (receive) address — the same rule as
+    /// [`Self::sweep`].
+    ///
+    /// Errors: `NoWallet`, `WalletLocked`, the coin-change refusal and
+    /// the draft-refusal texts of [`Self::sweep`].
+    pub async fn sweep_dust(
+        &self,
+        txid: Txid,
+        vout: u32,
+        to_internal: bool,
+    ) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::sweep_one_dust(rt, &txid, vout, to_internal))
+    }
+
+    // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
+
+    /// The wallet's smartnode collateral coins, each with its lock state
+    /// (P6-X88, contract change). A coin of exactly the payable collateral
+    /// (1,800,000 RTM on mainnet) that is mined, not a coinbase and not an
+    /// asset is LOCKED by default: no draft path selects it (Send, Send
+    /// max, asset sends, futures, sweeps, input consolidation) until it is
+    /// unlocked with [`Self::set_collateral_locked`]. Reads the ledger
+    /// only; no key is needed. Errors: `NoWallet`, ledger read errors.
+    pub async fn collateral_coins(&self) -> Result<Vec<CollateralCoin>, CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::collateral_coins(rt))
+    }
+
+    /// Lock (`true`) or unlock (`false`) ONE collateral coin, persisted in
+    /// the wallet (P6-X88, contract change). There is no global off.
+    /// Errors: `NoWallet`; `Other("That coin is no longer a smartnode
+    /// collateral in this wallet.")` for a coin that is not one of
+    /// [`Self::collateral_coins`] now; the store's write error.
+    pub async fn set_collateral_locked(
+        &self,
+        outpoint: OutPoint,
+        locked: bool,
+    ) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::set_locked(rt, outpoint, locked))
+    }
+
     // input consolidation (P6-V24a, finding 039; consolidation spec §2)
 
     /// Plan an input consolidation: every coin a normal send could spend
@@ -2096,7 +2245,22 @@ impl Core {
         fee_rate_sats_per_vb: Option<u32>,
     ) -> Result<ConsolidationPlan, CoreError> {
         crate::core::with_runtime(|rt| {
-            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb)
+            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb, false)
+        })
+    }
+
+    /// Plan a consolidation with the Dust list's "include dust" toggle ON
+    /// (P6-X81): frozen dust coins join round 1 alongside the normal coins.
+    /// Off by default — `plan_consolidation` never holds frozen coins.
+    /// Privacy: spending dust with real coins links the addresses.
+    pub async fn plan_consolidation_including_dust(
+        &self,
+        threshold_sats: u64,
+        destination: Option<Address>,
+        fee_rate_sats_per_vb: Option<u32>,
+    ) -> Result<ConsolidationPlan, CoreError> {
+        crate::core::with_runtime(|rt| {
+            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb, true)
         })
     }
 
@@ -2481,6 +2645,51 @@ impl Core {
     ) -> Result<WalletInfo, CoreError> {
         let pw = Zeroizing::new(password.as_bytes().to_vec());
         crate::core::with_runtime(|rt| rt.restore_backup(&src, &name, &pw))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6-X80 (the v1.1 design from the pass C review, Michael 11-26; rc.2 card
+// 11-27): an old backup's unconfirmed own sends are not re-sent silently.
+// Additive contract change.
+
+/// The unconfirmed own sends a restored backup brought back that were made
+/// 48 h or more before the restore, held back until the user answers
+/// ([`Core::held_sends`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldSends {
+    /// How many of them are still unconfirmed.
+    pub count: u32,
+    /// When the oldest of them was made (unix seconds).
+    pub since: i64,
+}
+
+impl Core {
+    /// The question a restored OLD backup leaves (P6-X80): `Some` while the
+    /// backup's unconfirmed own sends made 48 h or more before the restore
+    /// wait for the user's answer and at least one of them is still
+    /// unconfirmed. They may have been dropped already on the copy the
+    /// backup came from, and the user may have paid again since; until
+    /// [`Self::answer_held_sends`] says "send again", the wallet does not
+    /// re-send them (the default), and the 48 h rule waits for the answer
+    /// too: they stay pending and their coins reserved, so the question is
+    /// still there when the user unlocks. Younger sends in a backup are
+    /// re-sent as before.
+    /// `None` with nothing to ask; `NoWallet` without a wallet. Works while
+    /// locked (no secret is read).
+    pub async fn held_sends(&self) -> Result<Option<HeldSends>, CoreError> {
+        crate::core::with_runtime(|rt| rt.held_sends())
+    }
+
+    /// Answer [`Self::held_sends`] (P6-X80). `send_again`: the held sends
+    /// are re-sent from the next steady round, each with a fresh 48 h clock
+    /// (as a send made now); this needs an unlocked wallet (`WalletLocked`
+    /// otherwise). `false`: they are never re-sent by this wallet, also after
+    /// a restart; the 48 h rule settles them (the next sweep drops one no
+    /// peer relays and frees its coins). The question is gone either
+    /// way. With nothing asked this is `Ok(())` and changes nothing.
+    pub async fn answer_held_sends(&self, send_again: bool) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| rt.answer_held_sends(send_again))
     }
 }
 
