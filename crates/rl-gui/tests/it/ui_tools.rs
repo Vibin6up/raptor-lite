@@ -31,7 +31,8 @@ use i_slint_backend_testing::{
 use rl_core::api::{
     AssetSendRequest, Balances, ConsolidationEnd, ConsolidationPlan, ConsolidationProgress,
     ConsolidationRound, ConsolidationStatus, ConsolidationTx, ConsolidationTxState, CoreError,
-    CoreWarning, Draft, DraftId, PlanId, ReceiveAddress, RunId, SecretString, SendRequest,
+    CoreWarning, Draft, DraftId, DustCoin, PlanId, ReceiveAddress, RunId, ScriptView, SecretString,
+    SendRequest, TxStatus,
 };
 use rl_core::broadcast::ONE_PEER_WARNING;
 use rl_core::{Address, Chain, Params, Txid};
@@ -117,6 +118,14 @@ struct Fake {
     unused_err: Mutex<Option<CoreError>>,
     unused_calls: AtomicU32,
     now: AtomicI64,
+    /// P6-X81: the Dust list — the rows `list_dust` returns, the Unfreeze
+    /// and Sweep-alone outpoints it received (in order), and a sweep error.
+    dust_rows: Mutex<Vec<DustCoin>>,
+    unfrozen: Mutex<Vec<(Txid, u32)>>,
+    swept: Mutex<Vec<(Txid, u32)>>,
+    sweep_err: Mutex<Option<CoreError>>,
+    /// P6-X81: each plan's `include_dust` (in call order).
+    dust_plans: Mutex<Vec<bool>>,
 }
 
 fn row(a: &str, index: u32, label: Option<&str>, used: bool) -> ReceiveAddress {
@@ -160,6 +169,11 @@ impl Fake {
             unused_err: Mutex::new(None),
             unused_calls: AtomicU32::new(0),
             now: AtomicI64::new(T0),
+            dust_rows: Mutex::new(Vec::new()),
+            unfrozen: Mutex::new(Vec::new()),
+            swept: Mutex::new(Vec::new()),
+            sweep_err: Mutex::new(None),
+            dust_plans: Mutex::new(Vec::new()),
         })
     }
 
@@ -169,6 +183,28 @@ impl Fake {
 
     fn set_status(&self, s: ConsolidationStatus) {
         *self.status.lock().unwrap() = Some(s);
+    }
+
+    /// P6-X81: give the fake frozen dust rows.
+    fn set_dust(&self, rows: Vec<DustCoin>) {
+        *self.dust_rows.lock().unwrap() = rows;
+    }
+
+    fn unfrozen(&self) -> Vec<(Txid, u32)> {
+        self.unfrozen.lock().unwrap().clone()
+    }
+
+    fn swept(&self) -> Vec<(Txid, u32)> {
+        self.swept.lock().unwrap().clone()
+    }
+
+    fn set_sweep_err(&self, e: Option<CoreError>) {
+        *self.sweep_err.lock().unwrap() = e;
+    }
+
+    /// P6-X81: each plan's `include_dust` (in call order).
+    fn include_dust_plans(&self) -> Vec<bool> {
+        self.dust_plans.lock().unwrap().clone()
     }
 
     /// A plan with numbers the GUI cannot derive: 039's example at 200 RTM,
@@ -265,12 +301,15 @@ impl ToolsDoor for Fake {
         threshold_sats: u64,
         destination: Option<Address>,
         fee_rate: Option<u32>,
+        include_dust: bool,
         done: ToolsDone<ConsolidationPlan>,
     ) {
         self.plans
             .lock()
             .unwrap()
             .push((threshold_sats, destination.clone(), fee_rate));
+        // P6-X81: the toggle's state, in call order.
+        self.dust_plans.lock().unwrap().push(include_dust);
         if let Some(e) = self.plan_err.lock().unwrap().clone() {
             done(Err(e));
             return;
@@ -321,8 +360,70 @@ impl ToolsDoor for Fake {
         done(err.map_or_else(|| Ok(addr(UNUSED)), Err));
     }
 
+    // P6-X81: the Dust list.
+
+    fn list_dust(&self, done: ToolsDone<Vec<DustCoin>>) {
+        done(Ok(self.dust_rows.lock().unwrap().clone()));
+    }
+
+    fn unfreeze(&self, txid: Txid, vout: u32, done: ToolsDone<()>) {
+        self.unfrozen.lock().unwrap().push((txid, vout));
+        // The row leaves the list (Core unfreezes the coin).
+        let mut rows = self.dust_rows.lock().unwrap();
+        rows.retain(|c| (c.txid, c.vout) != (txid, vout));
+        done(Ok(()));
+    }
+
+    fn sweep(&self, txid: Txid, vout: u32, done: ToolsDone<Draft>) {
+        self.swept.lock().unwrap().push((txid, vout));
+        if let Some(e) = self.sweep_err.lock().unwrap().clone() {
+            done(Err(e));
+            return;
+        }
+        done(Ok(sweep_draft(7)));
+    }
+
     fn now_unix(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
+    }
+}
+
+/// P6-X81: one frozen-dust row (a `tag`-keyed outpoint, `amount_sat` sats).
+fn dust_coin(tag: u8, vout: u32, address: &str, amount_sat: u64, status: TxStatus) -> DustCoin {
+    DustCoin {
+        txid: Txid::of(&[tag, vout as u8]),
+        vout,
+        address: address.to_owned(),
+        amount_sat,
+        status,
+    }
+}
+
+/// P6-X81: a sweep-alone draft — that one coin (148 sats) by itself to an
+/// unused own address, a 100-sat fee the review shows.
+fn sweep_draft(id: u64) -> Draft {
+    Draft {
+        id: DraftId(id),
+        inputs: vec![ScriptView {
+            script: vec![0x16, 0x00, 0x14],
+            address: None,
+            value_sats: Some(148),
+            is_ours: true,
+            asset: None,
+        }],
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(addr(FRESH)),
+            value_sats: Some(48),
+            is_ours: true,
+            asset: None,
+        }],
+        miner_fee_sats: 100,
+        special_fee_sats: None,
+        size_bytes: 150,
+        warnings: Vec::new(),
+        change_index: Some(0),
+        asset_change_index: None,
     }
 }
 
@@ -2286,6 +2387,124 @@ fn send_all_too_large_opens_input_consolidation() {
 }
 
 // ---- P6-V47: the review sheet asks for what the Send sheet asks for ------
+
+/// The Dust section on the Tools page (P6-X81): the frozen dust is listed
+/// with its Unfreeze / Sweep alone buttons; Unfreeze fires the door (and
+/// the row leaves the list); Sweep alone opens the shared send review
+/// (route 10 over Tools) showing the fee; the "Include dust in
+/// consolidation" toggle is off by default and flips (the re-plan carries
+/// the new state).
+#[test]
+fn the_dust_section_unfreezes_and_sweeps_the_frozen_coins() {
+    let (app, vm, fake) = setup();
+    // The shared send review (bootstrap's binding; without it a sweep
+    // draft opens nothing): the same `wire_send` the running app makes.
+    let door: Arc<dyn ReviewDoor> = Arc::new(TooLarge);
+    let (_send_vm, review) = vm::wire_send(&app, Chain::Mainnet, door, Some(&vm));
+    vm.lock().unwrap().set_asset_review(review);
+    // Two frozen dust coins: one confirmed, one unconfirmed.
+    fake.set_dust(vec![
+        dust_coin(0x51, 0, FIRST, 148, TxStatus::Confirmed),
+        dust_coin(0x52, 3, FRESH, 90, TxStatus::Unconfirmed),
+    ]);
+    // A taller window keeps the Dust section (after export) above the fold.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 2600.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    open_tools(&app);
+
+    // The section renders: the label, both rows (amount, full address,
+    // status) and their buttons.
+    assert!(says(&app, "Dust"), "the section's label");
+    assert!(
+        !says(&app, "No frozen dust"),
+        "the rows replace the empty line"
+    );
+    for (amount, address, status) in [
+        ("0.00000148 RTM", FIRST, "Confirmed"),
+        ("0.0000009 RTM", FRESH, "Unconfirmed"),
+    ] {
+        assert!(says(&app, amount), "the row's amount ({amount})");
+        assert!(says(&app, address), "the row's full address");
+        assert!(says(&app, status), "the row's status");
+    }
+    assert_eq!(
+        fake.include_dust_plans(),
+        vec![false],
+        "the entry plan went out without the dust"
+    );
+
+    // The toggle is off by default; flipping it re-plans with the new state.
+    let toggle = |app: &App| get(app, "Include dust in consolidation", AccessibleRole::Switch);
+    assert_eq!(
+        toggle(&app).accessible_checked(),
+        Some(false),
+        "off by default"
+    );
+    click(app.as_ref(), &toggle(&app));
+    tick(1);
+    assert_eq!(
+        toggle(&app).accessible_checked(),
+        Some(true),
+        "the toggle flipped on"
+    );
+    assert_eq!(
+        fake.include_dust_plans(),
+        vec![false, true],
+        "the re-plan carries the new state"
+    );
+
+    // Unfreeze the first row: the door got its outpoint; the list refreshes
+    // and the row is gone (one row left, still not empty).
+    press(&app, "Unfreeze");
+    tick(1);
+    assert_eq!(
+        fake.unfrozen(),
+        vec![(Txid::of(&[0x51, 0]), 0)],
+        "the door got the row's outpoint"
+    );
+    assert!(!says(&app, FIRST), "the unfrozen row left the list");
+    assert!(says(&app, FRESH), "the other row stayed");
+
+    // A refused sweep: the error toasts (Core's words, prefixed), no sheet,
+    // the row stays.
+    fake.set_sweep_err(Some(CoreError::Other("the node refused".into())));
+    press(&app, "Sweep alone");
+    tick(1);
+    assert!(
+        says(&app, "Send failed: the node refused"),
+        "the error toast"
+    );
+    assert_eq!(
+        vm.lock().unwrap().route(),
+        Screen::Tools,
+        "a refused sweep opens nothing"
+    );
+    assert!(says(&app, FRESH), "the row stayed");
+    fake.set_sweep_err(None);
+
+    // Sweep alone the remaining row: the draft lands through the shared send
+    // review — route 10 over Tools, the sheet's title, and its fee (100 sats).
+    press(&app, "Sweep alone");
+    tick(1);
+    assert_eq!(
+        fake.swept(),
+        vec![(Txid::of(&[0x52, 3]), 3), (Txid::of(&[0x52, 3]), 3)],
+        "both presses reached the door"
+    );
+    assert_eq!(
+        vm.lock().unwrap().route(),
+        Screen::SendReview,
+        "the sheet over the Tools page"
+    );
+    assert!(says(&app, "Review send"), "the sheet's title");
+    assert!(says(&app, "Miner fee 0.000001"), "the fee the review shows");
+}
 
 /// P6-V47: the consolidation review sheet takes the two-step code the way
 /// the Send review sheet does (P6-V19b). Its mode comes from Core's lock
