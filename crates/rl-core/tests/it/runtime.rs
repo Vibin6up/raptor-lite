@@ -800,3 +800,263 @@ async fn spv_mark_address_used_takes_the_runtime_lock_once() {
     handle.join().unwrap();
     core.stop();
 }
+
+// ---------------------------------------------------------------------------
+// (e) P6-X79: a send that lost a double spend
+
+/// Our send over `coins` (vout 0 each): pays `value` to a stranger and, with
+/// `change`, that much to `change_to`.
+fn x79_spend(coins: &[&RawTx], value: u64, change: Option<(u64, &Hash160)>) -> RawTx {
+    let mut outputs = vec![TxOut {
+        value,
+        script: p2pkh_script(&Hash160::of(&[0x55u8; 20])),
+    }];
+    if let Some((v, h)) = change {
+        outputs.push(TxOut {
+            value: v,
+            script: p2pkh_script(h),
+        });
+    }
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: coins
+            .iter()
+            .map(|c| TxIn {
+                prev_out: OutPoint {
+                    txid: c.txid(),
+                    vout: 0,
+                },
+                script_sig: Vec::new(),
+                sequence: 0xffff_ffff,
+            })
+            .collect(),
+        outputs,
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+/// The coin `(txid, 0)`'s spender, read through a second connection.
+fn x79_spent_by(path: &Path, txid: Txid) -> Option<Txid> {
+    Ledger::open(path, Params::REGTEST)
+        .expect("ledger open")
+        .utxos()
+        .expect("utxos")
+        .into_iter()
+        .find(|v| v.txid == txid && v.vout == 0)
+        .expect("coin row")
+        .spent_by
+        .map(|(t, _)| t)
+}
+
+fn x79_drain(rx: &mut broadcast::Receiver<Event>) -> Vec<Event> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        out.push(ev);
+    }
+    out
+}
+
+/// P6-X79 item 1, a regtest double spend on the runtime: our send T spends
+/// coins A and B; a competing T' spending A only is mined by the scan. T is
+/// Conflicted by that one `Mined` apply, B is free at once, T leaves the
+/// rebroadcast registry (never re-sent, nothing for the 48 h drop) and the
+/// stream shows T's new state. Red before P6-X79: T stayed Pending and
+/// tracked, B held by T, no `TxChanged` for T.
+#[test]
+fn p6_x79_a_mined_double_spend_settles_the_lost_send_at_once() {
+    const T0: u64 = 1_000_000;
+    let h = Hash160::of(&[0x79u8; 20]);
+    let (dir, ledger) = make_ledger("x79-lost", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, mut rx) = broadcast::channel::<Event>(256);
+    let clock = Arc::new(AtomicU64::new(T0));
+    let clock_for_rt = clock.clone();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        Box::new(move || clock_for_rt.load(Ordering::SeqCst)),
+        Some(ledger),
+    );
+    rt.on_event(SpvEvent::Tip {
+        height: 100,
+        hash: Hash256::of(&[1u8; 32]),
+        pow_verified_through: 100,
+        chainlocked_height: None,
+        agreed: true,
+    })
+    .unwrap();
+    let a = fund_tx(&h, 5_000, 0x71);
+    let b = fund_tx(&h, 3_000, 0x72);
+    for coin in [&a, &b] {
+        rt.on_event(SpvEvent::ScanTx {
+            tx: coin.clone(),
+            height: 100,
+            block_hash: Hash256::of(&[1u8; 32]),
+        })
+        .unwrap();
+    }
+    let t = x79_spend(&[&a, &b], 7_900, None);
+    rt.register_own(&t).unwrap();
+    assert!(rt.own().is_tracked(t.txid()));
+    assert_eq!(x79_spent_by(&path, b.txid()), Some(t.txid()));
+    x79_drain(&mut rx);
+
+    // The other spend of A lands in a block.
+    let rival = x79_spend(&[&a], 4_900, None);
+    rt.on_event(SpvEvent::ScanTx {
+        tx: rival.clone(),
+        height: 101,
+        block_hash: Hash256::of(&[2u8; 32]),
+    })
+    .unwrap();
+
+    status_is(&path, &t.txid(), TxStatus::Conflicted);
+    status_is(&path, &rival.txid(), TxStatus::Confirmed);
+    assert_eq!(x79_spent_by(&path, a.txid()), Some(rival.txid()));
+    assert_eq!(x79_spent_by(&path, b.txid()), None, "B is free at once");
+    assert!(
+        !rt.own().is_tracked(t.txid()),
+        "a lost send leaves the rebroadcast registry"
+    );
+    let evs = x79_drain(&mut rx);
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            Event::TxChanged(s)
+                if s.txid == t.txid() && s.status == rl_core::api::TxStatus::Conflicted
+        )),
+        "the stream shows the lost send's new state: {evs:?}"
+    );
+
+    // 48 h on: nothing to drop, no error.
+    clock.store(T0 + OWN_DROP_SECS + 1, Ordering::SeqCst);
+    assert_eq!(rt.tick().expect("no refused drop"), Vec::<Txid>::new());
+    status_is(&path, &t.txid(), TxStatus::Conflicted);
+}
+
+/// P6-X79: a send already Conflicted on disk that the registry still holds
+/// (written behind the runtime) is a settled entry: the 48 h sweep takes it
+/// out of the registry without an error, and the sends due beside it still
+/// drop. Red before P6-X79: the ledger refused its drop and the sweep
+/// reported that error on every tick.
+#[test]
+fn p6_x79_tick_settles_a_conflicted_entry_quietly() {
+    const T0: u64 = 1_000_000;
+    let h = Hash160::of(&[0x7au8; 20]);
+    let (dir, ledger) = make_ledger("x79-tick", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let clock = Arc::new(AtomicU64::new(T0));
+    let clock_for_rt = clock.clone();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        Box::new(move || clock_for_rt.load(Ordering::SeqCst)),
+        Some(ledger),
+    );
+    let lost = fund_tx(&h, 1_000, 0x73);
+    let live = fund_tx(&h, 2_000, 0x74);
+    rt.register_own(&lost).unwrap();
+    rt.register_own(&live).unwrap();
+    Ledger::open(&path, Params::REGTEST)
+        .expect("ledger open")
+        .apply(&LedgerEvent::Conflict {
+            txid: lost.txid(),
+            by: live.txid(),
+        })
+        .expect("conflict applies");
+    clock.store(T0 + OWN_DROP_SECS + 1, Ordering::SeqCst);
+    let dropped = rt.tick().expect("a Conflicted entry is no error");
+    assert_eq!(dropped, vec![live.txid()]);
+    status_is(&path, &lost.txid(), TxStatus::Conflicted);
+    status_is(&path, &live.txid(), TxStatus::Dropped);
+    assert!(rt.own().is_empty(), "both entries left the registry");
+}
+
+/// P6-X79 item 3 on the runtime: a peer's double-spend report keeps the
+/// send's own change out of coin selection while the send stays Pending and
+/// tracked (its coins held, the balances unchanged). Red before P6-X79: no
+/// such mark existed and the change stayed selectable.
+#[test]
+fn p6_x79_a_reported_double_spend_keeps_its_change_out_of_selection() {
+    let h = Hash160::of(&[0x7bu8; 20]);
+    let chg = Hash160::of(&[0x7cu8; 20]);
+    let (dir, ledger) = make_ledger("x79-report", &h);
+    let path = dir.join("wallet.sqlite");
+    ledger
+        .db()
+        .conn()
+        .execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address)\
+             VALUES (0, 1, 0, ?1)",
+            rusqlite::params![Address::p2pkh(chg).display(&Params::REGTEST)],
+        )
+        .unwrap();
+    let side = Arc::new(RecorderSide::new());
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        clock_fixed(1_000_000),
+        Some(ledger),
+    );
+    rt.on_event(SpvEvent::Tip {
+        height: 100,
+        hash: Hash256::of(&[1u8; 32]),
+        pow_verified_through: 100,
+        chainlocked_height: None,
+        agreed: true,
+    })
+    .unwrap();
+    let a = fund_tx(&h, 5_000, 0x75);
+    rt.on_event(SpvEvent::ScanTx {
+        tx: a.clone(),
+        height: 100,
+        block_hash: Hash256::of(&[1u8; 32]),
+    })
+    .unwrap();
+    let t = x79_spend(&[&a], 3_000, Some((1_900, &chg)));
+    rt.register_own(&t).unwrap();
+    let selectable = |path: &Path| {
+        Ledger::open(path, Params::REGTEST)
+            .expect("ledger open")
+            .selectable_utxos()
+            .expect("selectable")
+            .iter()
+            .any(|v| v.txid == t.txid() && v.vout == 1)
+    };
+    let available = |path: &Path| {
+        Ledger::open(path, Params::REGTEST)
+            .expect("ledger open")
+            .balances()
+            .expect("balances")
+            .available
+    };
+    assert!(selectable(&path), "precondition: the own change is offered");
+    assert_eq!(available(&path), 1_900);
+
+    rt.note_conflict_reported(t.txid()).unwrap();
+
+    assert!(
+        !selectable(&path),
+        "the reported send's change is not offered"
+    );
+    status_is(&path, &t.txid(), TxStatus::Pending);
+    assert!(rt.own().is_tracked(t.txid()), "the send stays tracked");
+    assert_eq!(
+        x79_spent_by(&path, a.txid()),
+        Some(t.txid()),
+        "A stays held"
+    );
+    assert_eq!(available(&path), 1_900, "the balances do not move");
+}

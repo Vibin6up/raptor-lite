@@ -17,11 +17,9 @@
 
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
-// The empty-state "Send a future" link opens Send through the rail's pick
-// (Nav.item-selected; Screen::Send = 9 — src/vm/router.rs).
-import { Nav } from "../components/nav-rail.slint";
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
-import { KitTextButton } from "../components/kit.slint"; // P6-V28
+// P6-X76a: the page's one "Send a future" (beside the title).
+import { KitButton } from "../components/kit.slint";
 
 /// One lock row (the VM formats: the amount, the recipient (outgoing rows
 /// only — short form, full on hover), the unlock rule in words, the
@@ -46,6 +44,10 @@ export global Futures {
     // Fired every `Theme.m-normal` while the screen is visible (the time
     // countdown's wall-clock tick — decision 1).
     callback ticked;
+    // P6-X76a (Michael's rc.1 notes): the page's one "Send a future" (the
+    // button beside the title): the VM opens Send as a future send
+    // (`AppVm::send_future`, src/vm/mod.rs).
+    callback send-future-pressed;
 }
 
 // One lock row, sized to the viewport (P5-B1-F1 blocker 1, P5-B1-F3):
@@ -233,13 +235,31 @@ export component FuturesScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            title-t := Text {
-                text: "Futures";
-                color: Theme.text;
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Futures";
+            // P6-X76a (Michael's rc.1 notes): the page's ONE "Send a
+            // future", a button beside the title (it was a text link under
+            // each empty section, gone once both had rows). It opens Send
+            // as a future send.
+            title-row := HorizontalLayout {
+                spacing: Theme.s3;
+
+                title-t := Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: "Futures";
+                    color: Theme.text;
+                    font-size: Theme.t-page;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Futures";
+                }
+
+                send-future-btn := KitButton {
+                    horizontal-stretch: 0;
+                    text: "Send a future";
+                    clicked => {
+                        Futures.send-future-pressed();
+                    }
+                }
             }
 
             // Decision 2: the one-line first-sight explanation (PLAN §7.1 —
@@ -270,30 +290,16 @@ export component FuturesScreen inherits Rectangle {
             }
 
             // Empty state (ui-design-pass part 2): one line of t-body muted
-            // plus a "Send a future" text link to Send. The kit has no link
-            // button variant — accent Text + TouchArea (the TouchArea is a
-            // pure gesture item in 1.18.1, sized to its wrapper; the wrapper
-            // is content-sized so only the text itself is clickable).
+            // (P6-X76a: its "Send a future" link moved to the one button
+            // beside the title).
             if Futures.incoming.length == 0:
             incoming-empty := VerticalLayout {
-                spacing: Theme.s1;
-
                 incoming-empty-t := Text {
                     text: "No incoming locks";
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
                     accessible-label: "No incoming locks";
-                }
-
-                // P6-V28 (finding 031): a KitTextButton — a tab stop that
-                // Space/Return press (the bare TouchArea was not).
-                incoming-link-touch := KitTextButton {
-                    text: "Send a future";
-                    font-weight: 600;
-                    clicked => {
-                        Nav.item-selected(9);
-                    }
                 }
             }
 
@@ -319,27 +325,15 @@ export component FuturesScreen inherits Rectangle {
             }
 
             // Empty state (ui-design-pass part 2): the same shape as the
-            // incoming one — the link opens Send (the rail's pick).
+            // incoming one.
             if Futures.outgoing.length == 0:
             outgoing-empty := VerticalLayout {
-                spacing: Theme.s1;
-
                 outgoing-empty-t := Text {
                     text: "No outgoing locks";
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
                     accessible-label: "No outgoing locks";
-                }
-
-                // P6-V28 (finding 031): a KitTextButton — a tab stop that
-                // Space/Return press (the bare TouchArea was not).
-                outgoing-link-touch := KitTextButton {
-                    text: "Send a future";
-                    font-weight: 600;
-                    clicked => {
-                        Nav.item-selected(9);
-                    }
                 }
             }
 

@@ -1,0 +1,13 @@
+# P6-X60 (import screen stuck at "Importing… starting": restore line-set + bar, extension and second-pass progress, no settle while a growth rescan runs)
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/ui/components/scan-progress.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+.cards/P6-X60.*
