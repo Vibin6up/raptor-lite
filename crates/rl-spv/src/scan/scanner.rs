@@ -578,6 +578,15 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// [`super::super::bloom::policy::load`] sizes and partitions them
     /// like any other element.
     minted: Vec<OutPoint>,
+    /// P6-X64a: set copies of the watch's element lists and of
+    /// [`Self::minted`] for the per-tx membership checks (`handle_tx`'s
+    /// touches/audit walk and the mint check, `extend_watch`). The
+    /// `Vec`s keep the order callers rely on (filteradd order, the
+    /// pass-2 load); the sets exist only so `contains` is O(1) instead
+    /// of an O(n) walk on the hot path (X64-DIAG HashSets).
+    watch_outpoints_set: HashSet<OutPoint>,
+    watch_hash160s_set: HashSet<Hash160>,
+    minted_set: HashSet<OutPoint>,
     /// Heights fully confirmed under the CURRENT pass's loads. Reset when
     /// any later pass begins; [`Self::progress`] stays global so no
     /// height is reported twice and progress never goes backwards.
@@ -788,6 +797,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // Construction time anchors every peer's PLAN §5.3 stall clock
         // (read before moving the clock into the struct).
         let t0 = (clock)();
+        // P6-X64a: the set copies for the per-tx membership checks,
+        // built before `watch` moves into the struct.
+        let watch_outpoints_set: HashSet<OutPoint> = watch.outpoints.iter().copied().collect();
+        let watch_hash160s_set: HashSet<Hash160> = watch.hash160s.iter().copied().collect();
         let mut s = Self {
             headers,
             peers,
@@ -827,6 +840,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             phase: 0,
             mint_height: None,
             minted: Vec::new(),
+            watch_outpoints_set,
+            watch_hash160s_set,
+            minted_set: HashSet::new(),
             pass_done: BTreeSet::new(),
             // The first requests below run `request_batch`, which
             // brings the counter up with the mask (P6-F013).
@@ -1422,6 +1438,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             watch.outpoints.len()
         );
         self.watch = watch;
+        // P6-X64a: the pass-2 load REPLACES the watch's outpoints (the
+        // minted set), so rebuild the set copy from the new watch.
+        self.watch_outpoints_set = self.watch.outpoints.iter().copied().collect();
+        self.watch_hash160s_set = self.watch.hash160s.iter().copied().collect();
         self.begin_rescan(lo, self.tip, 1, &live, &live)
     }
 
@@ -1731,14 +1751,18 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// rescan is dropped — start a fresh scanner to re-scan.
     pub fn extend_watch(&mut self, new: &WatchSet) -> Result<(), ScanError> {
         let mut added: Vec<Vec<u8>> = Vec::new();
+        // P6-X64a: membership via the set copies (the per-element
+        // `Vec::contains` walks here were O(n²) across the growth
+        // hand-overs — X64-DIAG HashSets); the sets track the `Vec`s,
+        // which keep their order.
         for h in &new.hash160s {
-            if !self.watch.hash160s.contains(h) {
+            if self.watch_hash160s_set.insert(*h) {
                 self.watch.hash160s.push(*h);
                 added.push(h.as_bytes().to_vec());
             }
         }
         for o in &new.outpoints {
-            if self.watch.outpoints.contains(o) {
+            if !self.watch_outpoints_set.insert(*o) {
                 continue;
             }
             let mut e = Encoder::new();
@@ -1747,7 +1771,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 // A fixed-size outpoint cannot fail to encode; if it
                 // ever does, the peers keep the old share rather than
                 // dropping the element.
-                Err(_) => continue,
+                Err(_) => {
+                    self.watch_outpoints_set.remove(o);
+                    continue;
+                }
             }
             self.watch.outpoints.push(*o);
             added.push(e.finish());
@@ -2767,33 +2794,69 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // in the filter (P3-A4-4C).
         let mints = watched_outpoint_values(&tx, &self.watch);
         if !mints.is_empty() {
-            tlog!(
-                "TRACE mint txid={txid} height={height} phase={} mints={}",
-                self.phase,
-                mints.len()
-            );
+            // Record ALL of `mints` in the minted record, exactly as on
+            // main: `begin_second_pass` replaces the watch's outpoints
+            // with `minted`, so an already-watched outpoint a
+            // re-delivered receive re-mints must stay in it — otherwise,
+            // once any NEW outpoint mints in the session, pass 2 (and
+            // the defence and audit loads after it) drop every
+            // already-watched outpoint from `watch` and
+            // `watch_outpoints_set`, and the missing-tx defence and the
+            // audit stop seeing spends of the wallet's unspent coins
+            // (X64a review F1).
             for m in &mints {
-                tlog!("TRACE mint-outpoint txid={txid} out={m:?}");
-            }
-            self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
-            for m in &mints {
-                if !self.minted.contains(m) {
+                if self.minted_set.insert(*m) {
                     self.minted.push(*m);
                 }
             }
-            let adds = watched_outpoints(&tx, &self.watch);
-            // P4-A2-3 (Fable F25): the minted outpoints go by `filteradd` to
-            // the ONE peer whose current-load share holds each one — never to
-            // every live peer (see `send_to_share_peers`).
-            if !adds.is_empty() {
-                self.send_to_share_peers(&adds, false)?;
+            // P6-X64a (4a): but only an outpoint that is NOT already in
+            // the watch "mints": it alone arms the second pass and
+            // `filteradd`s. An already-watched outpoint is in every
+            // filter load since the session start (or, if it joined
+            // through `extend_watch`, is covered by the growth rescan),
+            // so its spends are matched by the running pass — and
+            // re-minting it would arm a redundant whole-range second
+            // pass (X64-DIAG 4a: rl-core's second pass re-delivers
+            // every booked receive, and each re-delivery used to
+            // "mint" again and rescan the chain).
+            let new_mints: Vec<OutPoint> = mints
+                .iter()
+                .filter(|m| !self.watch_outpoints_set.contains(m))
+                .copied()
+                .collect();
+            if !new_mints.is_empty() {
+                tlog!(
+                    "TRACE mint txid={txid} height={height} phase={} mints={}",
+                    self.phase,
+                    new_mints.len()
+                );
+                for m in &new_mints {
+                    tlog!("TRACE mint-outpoint txid={txid} out={m:?}");
+                }
+                self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
+                // P4-A2-3 (Fable F25): the NEW minted outpoints go by
+                // `filteradd` to the ONE peer whose current-load share
+                // holds each one — never to every live peer (see
+                // `send_to_share_peers`). The wire bytes are the same
+                // layout `watched_outpoints` writes (`outpoint_bytes`).
+                let adds: Vec<Vec<u8>> = new_mints
+                    .iter()
+                    .map(|m| outpoint_bytes(m).to_vec())
+                    .collect();
+                if !adds.is_empty() {
+                    self.send_to_share_peers(&adds, false)?;
+                }
             }
         }
         // Does this tx touch watched material? (P3-A4-10: the defence
         // adjudication below needs it before `tx` moves into the event.)
+        // A re-delivered receive still TOUCHES the watch — it pays a
+        // watched hash160 — even when its outpoint is already in it
+        // (P6-X64a (4a) only stops the redundant MINT, not the touch).
         let touches_watch = !mints.is_empty()
             || tx.inputs.iter().any(|i| {
-                self.watch.outpoints.contains(&i.prev_out) || self.minted.contains(&i.prev_out)
+                self.watch_outpoints_set.contains(&i.prev_out)
+                    || self.minted_set.contains(&i.prev_out)
             });
         // The watch elements this tx touches (wire bytes), computed
         // before `tx` moves: the audit adjudication below attributes a
@@ -2803,13 +2866,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             let mut elems = Vec::new();
             for o in &tx.outputs {
                 if let Some(h) = p2pkh_hash160(&o.script)
-                    && self.watch.hash160s.contains(&h)
+                    && self.watch_hash160s_set.contains(&h)
                 {
                     elems.push(h.as_bytes().to_vec());
                 }
             }
             for i in &tx.inputs {
-                if self.watch.outpoints.contains(&i.prev_out) || self.minted.contains(&i.prev_out) {
+                if self.watch_outpoints_set.contains(&i.prev_out)
+                    || self.minted_set.contains(&i.prev_out)
+                {
                     elems.push(outpoint_bytes(&i.prev_out).to_vec());
                 }
             }
