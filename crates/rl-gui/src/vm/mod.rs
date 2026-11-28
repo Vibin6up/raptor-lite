@@ -27,6 +27,7 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod collateral; // P6-X88: Tools → Smartnode collateral (the lock list)
 pub mod date_pick; // P6-V45: the kit date picker's date math
 pub mod export; // P6-V46: Tools → Export transactions (CSV)
 pub mod file_dialog;
@@ -618,6 +619,8 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
+    /// The Tools "Smartnode collateral" list (P6-X88).
+    Collateral(collateral::CollateralResult),
     /// A Next draft failed (`send::post_draft_failure`): its message, and
     /// for a send refused as too large (P6-V26, finding 026 part b) the
     /// form's "Open Input Consolidation" offer. `epoch` is the send count
@@ -772,6 +775,7 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
+            Self::Collateral(r) => write!(f, "Collateral({r:?})"),
             Self::SendDraftFailed {
                 epoch,
                 message,
@@ -1020,6 +1024,8 @@ pub struct AppVm {
     backup: backup::BackupVm,
     /// The welcome screen's "Restore from a backup file" form (P6-V26b).
     restore_backup: backup::RestoreBackupVm,
+    /// The Tools page's "Smartnode collateral" list (P6-X88).
+    collateral: collateral::CollateralVm,
     /// The system's Save/Open dialogs (P6-V48): [`file_dialog::NoDialog`]
     /// until `bootstrap` installs [`file_dialog::RfdDialog`]; the tests
     /// install a [`file_dialog::ScriptedDialog`] ([`AppVm::set_file_dialog`]).
@@ -1239,6 +1245,8 @@ impl AppVm {
         let tools_door = handle
             .clone()
             .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
+        // P6-X88: the collateral list's door over the same handle.
+        let collateral_vm = collateral::CollateralVm::new(handle.clone());
         Self {
             app,
             router: router::RouterVm::start(initial),
@@ -1314,6 +1322,7 @@ impl AppVm {
             second_factor: second_factor::SecondFactorVm::default(),
             backup: backup::BackupVm::default(),
             restore_backup: backup::RestoreBackupVm::default(),
+            collateral: collateral_vm,
             file_dialog: Box::new(file_dialog::NoDialog),
             export: export::ExportVm::default(),
             export_source: Box::new(export::CoreSource),
@@ -1594,6 +1603,8 @@ impl AppVm {
             // P6-V26b: the backup section suggests a file and reads whether
             // two-step unlock is on (its code box).
             self.enter_backup();
+            // P6-X88: the smartnode collateral list is read again.
+            self.enter_collateral();
         }
         if s == Screen::SecondFactorSetup {
             // P6-V21: the setup page asks Core for a fresh setup.
@@ -3419,6 +3430,7 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
+                VmResult::Collateral(r) => self.apply_collateral_result(r),
                 VmResult::SendDraftFailed {
                     epoch,
                     message,
@@ -7277,6 +7289,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     second_factor::wire_second_factor(app, vm);
     backup::wire_backup(app, vm);
     export::wire_export(app, vm);
+    collateral::wire_collateral(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());

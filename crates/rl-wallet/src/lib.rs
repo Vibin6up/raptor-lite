@@ -14,6 +14,7 @@
 //! - [`import`] — the import surface (P2-B3): `dumpwallet` parser,
 //!   standalone WIF import, birthday computation. Labels / scan ranges /
 //!   birthday ride in a result struct for B4-1 to persist.
+//! - [`smartnode`] — the smartnode collateral lock (P6-X88).
 //!
 //! Storage is out of scope here (B4-1 owns persistence); this module is the
 //! in-memory key layer that reads/writes it.
@@ -23,3 +24,4 @@ pub mod coinselect;
 pub mod import;
 pub mod keys;
 pub mod ledger;
+pub mod smartnode;

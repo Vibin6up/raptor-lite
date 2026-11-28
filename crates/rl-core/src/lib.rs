@@ -11,6 +11,8 @@ pub mod asset_meta;
 // The encrypted wallet-file backup and its restore (P6-V23, finding 065 A).
 mod backup;
 pub mod broadcast;
+// The smartnode collateral lock (P6-X88).
+mod collateral;
 // Input consolidation, plan + confirm (P6-V24a, finding 039).
 mod consolidate;
 mod core;
@@ -171,6 +173,9 @@ pub use crate::spv::spv_own_tracked;
 pub use rl_primitives::address::Address;
 pub use rl_primitives::block::BlockHash;
 pub use rl_primitives::network::{Chain, Params};
+/// P6-X88 (contract change): the outpoint type of
+/// [`api::CoreError::CollateralLocked`] and [`api::CollateralCoin`].
+pub use rl_primitives::tx::OutPoint;
 pub use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
 
 /// P6-V30 (finding 068 item 1, 055 item 2): the one amount module (`COIN`,

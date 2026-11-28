@@ -490,11 +490,21 @@ pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 /// already excludes spent coins and the untrusted unconfirmed (P3-H6,
 /// Fable F17); the coin flags are left to `Coin::is_spendable`.
 pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
+    selectable_with_tip(db, params).map(|(views, _)| views)
+}
+
+/// [`selectable_views`] plus the ledger's tip height, which the smartnode
+/// collateral lock reads the payable amount at (P6-X88).
+pub(crate) fn selectable_with_tip(
+    db: &WalletDb,
+    params: Params,
+) -> Result<(Vec<UtxoView>, Option<u64>), CoreError> {
     let ledger = Ledger::open(db.path(), params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
-    ledger
+    let views = ledger
         .selectable_utxos()
-        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
+    Ok((views, ledger.chain().tip_height))
 }
 
 /// Block (a): what every draft path reads first — the selectable ledger
@@ -506,6 +516,10 @@ pub(crate) struct DraftContext {
     pub(crate) views: Vec<UtxoView>,
     /// Addresses of the uncompressed imported keys.
     uncompressed: HashSet<String>,
+    /// P6-X88: the locked smartnode collaterals `load` left out of
+    /// `views` (ledger order), for Send max's line and the "Not enough
+    /// funds" refusal ([`crate::collateral::cover`]).
+    pub(crate) locked: Vec<UtxoView>,
 }
 
 impl DraftContext {
@@ -515,8 +529,15 @@ impl DraftContext {
     /// consolidation holds — the round-1 inputs while it signs, the inputs
     /// of every signed transaction not sent yet — is left out, so no draft
     /// path can select a coin a signed round needs.
+    ///
+    /// P6-X88 (smartnode collateral lock): a LOCKED collateral coin is
+    /// moved out of `views` into `locked` here, the one choke point, so no
+    /// draft path (Send, Send max, asset sends, futures, sweeps, input
+    /// consolidation) can select it. An unreadable lock state locks every
+    /// collateral (fail closed).
     pub(crate) fn load(rt: &CoreRuntime, db: &WalletDb) -> Result<Self, CoreError> {
-        let mut views = selectable_views(db, rt.params)?;
+        let (mut views, tip) = selectable_with_tip(db, rt.params)?;
+        let locked = crate::collateral::split_locked(&mut views, db, &rt.params, tip);
         let reserved = rt.consolidation.reserved();
         if !reserved.is_empty() {
             views.retain(|v| {
@@ -530,7 +551,15 @@ impl DraftContext {
         Ok(Self {
             views,
             uncompressed,
+            locked,
         })
+    }
+
+    /// P6-X88: `outpoint` is a locked smartnode collateral.
+    pub(crate) fn is_locked(&self, outpoint: &OutPoint) -> bool {
+        self.locked
+            .iter()
+            .any(|v| v.txid == outpoint.txid && v.vout == outpoint.vout)
     }
 
     /// The address belongs to an uncompressed imported key: a coin there
@@ -1067,6 +1096,11 @@ fn draft_send_from(
         }
         let mut picked = Vec::with_capacity(only.len());
         for op in only {
+            // P6-X88: a coin locked since the refused send is the typed
+            // refusal, never a substitute.
+            if ctx.is_locked(op) {
+                return Err(CoreError::CollateralLocked { outpoint: *op });
+            }
             let coin = coins
                 .iter()
                 .find(|c| c.outpoint == *op)
@@ -1077,7 +1111,9 @@ fn draft_send_from(
     } else {
         crate::refused_sends::pick(&refused, select_with)
     }
-    .map_err(map_select)?;
+    // P6-X88: "Not enough funds" names a locked collateral that would
+    // cover the send.
+    .map_err(|e| crate::collateral::cover(map_select(e), &ctx.locked))?;
     // P6-X78: checked on the result, whatever path chose it — the
     // re-draft's fixed coins included (fail closed).
     if !crate::refused_sends::covers_coins(&sel.coins, &refused) {
@@ -1325,6 +1361,15 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         }
     }
     if coins.is_empty() {
+        // P6-X88: only a locked collateral holds funds: the typed refusal.
+        if let Some(first) = ctx.locked.first() {
+            return Err(CoreError::CollateralLocked {
+                outpoint: OutPoint {
+                    txid: first.txid,
+                    vout: first.vout,
+                },
+            });
+        }
         // The refusal looks at the FILTERED list (finding 001): nothing at
         // all vs. coins that are not spendable yet, named.
         let detail = if ctx.views.is_empty() {
@@ -1377,7 +1422,8 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
 
     // 5. Fee: on the one-output size of step 3.
     let total: u64 = coins.iter().map(|c| c.amount_sat).sum();
-    let (fee, amount) = exact_output(total, size, rate, "Max")?;
+    let (fee, amount) = exact_output(total, size, rate, "Max")
+        .map_err(|e| crate::collateral::cover(e, &ctx.locked))?;
 
     // 6. Output: the single payment to the destination — no change output,
     //    so there is no destination to reserve (`dest` stays `None`).
@@ -1416,11 +1462,13 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        // Finding 001: the non-spendable coins left in place, each named;
-        // Addendum-1 F: then how many were too small to move.
+        // P6-X88: first the one line for the locked smartnode collaterals
+        // left out; finding 001: the non-spendable coins left in place,
+        // each named; Addendum-1 F: then how many were too small to move.
         // P6-X78: then that only one of it and a refused send can confirm.
-        warnings: skipped
+        warnings: crate::collateral::left_out_line(&ctx.locked.iter().collect::<Vec<_>>())
             .into_iter()
+            .chain(skipped)
             .chain(too_small)
             .chain(refused_note)
             .collect(),
@@ -1743,10 +1791,14 @@ pub(crate) fn draft_asset_send(
         coinselect::fee_for_size(rate, fee_size(n_rtm, rtm_bytes, rtm_change))
     };
     if rtm_coins.is_empty() {
-        return Err(CoreError::InsufficientFunds {
-            required_sats: fee_of(1, coinselect::INPUT_SIZE_P2PKH, false),
-            available_sats: 0,
-        });
+        // P6-X88: a locked collateral that would pay the fee is named.
+        return Err(crate::collateral::cover(
+            CoreError::InsufficientFunds {
+                required_sats: fee_of(1, coinselect::INPUT_SIZE_P2PKH, false),
+                available_sats: 0,
+            },
+            &ctx.locked,
+        ));
     }
     // Pass A: the smallest RTM coin that covers the fee (no
     // fragmentation when one coin suffices). The coin's value picks the
@@ -1825,10 +1877,13 @@ pub(crate) fn draft_asset_send(
             }
         }
         if rtm_change == 0 && sum < fee_of(rtm_inputs.len(), rtm_bytes, false) {
-            return Err(CoreError::InsufficientFunds {
-                required_sats: fee_of(rtm_inputs.len(), rtm_bytes, false),
-                available_sats: sum,
-            });
+            return Err(crate::collateral::cover(
+                CoreError::InsufficientFunds {
+                    required_sats: fee_of(rtm_inputs.len(), rtm_bytes, false),
+                    available_sats: sum,
+                },
+                &ctx.locked,
+            ));
         }
     }
     // P6-X78: checked on the result (fail closed), then said on the sheet.
@@ -2574,7 +2629,18 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // orphan to consensus, a foreign pending coin is one peer's word, an
     // own unmined broadcast's hold marks its inputs spent.
     let db = wallet_db(rt)?;
-    let selectable = selectable_views(db, rt.params)?;
+    let (selectable, tip) = selectable_with_tip(db, rt.params)?;
+    // P6-X88: a smartnode collateral locked after the draft was made is
+    // never signed (the draft is already removed, as for a stale one).
+    if let Some(outpoint) = crate::collateral::first_locked(
+        &selectable,
+        stored.inputs.iter().map(|i| i.outpoint),
+        db,
+        &rt.params,
+        tip,
+    ) {
+        return Err(CoreError::CollateralLocked { outpoint });
+    }
     // P6-V32 (finding 071): the RTM value of every spent coin, read from
     // the ledger row (an asset coin carries 0 RTM by rule), not from the
     // stored draft — the last check computes the real fee from these.
@@ -2957,6 +3023,14 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         }
         coins.push(coin);
     }
+    // P6-X88: a locked smartnode collateral on an imported address stays
+    // where it is; the sweep says so in one line.
+    let locked_here: Vec<&UtxoView> = ctx
+        .locked
+        .iter()
+        .filter(|v| imported_pkh.contains_key(&v.address))
+        .collect();
+    skipped.extend(crate::collateral::left_out_line(&locked_here));
     if coins.is_empty() {
         let detail = if skipped.is_empty() {
             "the ledger holds no spendable utxo on an imported address".to_string()
