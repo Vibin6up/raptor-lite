@@ -1527,6 +1527,12 @@ impl ShotCtx {
         self.require_regtest()?.rt_asset_unique_sheet()
     }
 
+    /// The asset scenes' last check before the draw (see
+    /// [`World::rt_asset_sheet_recheck`]); `unique` picks the NFT variant.
+    pub fn rt_asset_sheet_recheck(&mut self, unique: bool) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_asset_sheet_recheck(unique)
+    }
+
     /// Adds `n` address-book entries through the product's own add-contact flow (one
     /// is a long 64-char contact name — the product's name limit — to exercise
     /// clipping).
@@ -1636,6 +1642,14 @@ fn parse_electrum_list(v: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// True when the asset review sheet is ON SCREEN: the sheet's global says an
+/// asset draft is open AND the router shows the sheet. P6-X85-F1: the global
+/// alone is not enough — `use_regtest` sends a re-render back to Home while the
+/// draft is still held, so `sheet-open` stays true behind another screen.
+fn asset_sheet_on_screen(route: Screen, sheet_open: bool, is_asset: bool) -> bool {
+    route == Screen::SendReview && sheet_open && is_asset
 }
 
 /// The per-run asset-name suffix: four uppercase letters/digits derived from
@@ -2604,7 +2618,12 @@ impl World {
     /// Drives the product to the fungible-asset review sheet: the plain asset
     /// selected (row click), its send form filled through the detail screen's own
     /// callbacks (faucet + amount), and the send fired (the asset sheet opens).
-    /// Idempotent: a re-render with the sheet already open does nothing.
+    /// A no-op only when the sheet is ON SCREEN (route AND globals). P6-X85-F1:
+    /// on every render after the first, `use_regtest` has sent the world Home
+    /// with the draft still held, so `sheet-open` is stale-true behind another
+    /// route; the draft is closed through the product's own cancel and the
+    /// sheet re-driven (as send_review.rs does). Trusting the global drew the
+    /// asset detail on variants 2–4.
     ///
     /// P6-X85: with the harness's regtest Electrum server (the runner's
     /// default) the metadata verifies — the Electrum rung is the ladder's only
@@ -2619,6 +2638,12 @@ impl World {
     /// filled, prints the reason and renders that (the way
     /// `rt_asset_unique_sheet` degrades).
     fn rt_asset_sheet(&mut self) -> Result<(), ShotError> {
+        if self.rt_asset_sheet_shown(false)? {
+            return Ok(());
+        }
+        // A held draft off screen (this scene's last render, or the previous
+        // scene's sheet): close it first, so the global cannot stay stale-true.
+        self.rt_sheet_cancel()?;
         let selected = {
             let app = self.app()?;
             // The detail must be ON SCREEN, not merely remembered: an
@@ -2629,14 +2654,6 @@ impl World {
         };
         if !selected {
             self.rt_asset_select()?;
-        }
-        let open = {
-            let app = self.app()?;
-            let s = app.global::<rl_gui::SendReview>();
-            s.get_sheet_open() && s.get_is_asset()
-        };
-        if open {
-            return Ok(());
         }
         let faucet = self.rt_faucet_address()?;
         {
@@ -2682,10 +2699,10 @@ impl World {
         self.app()?
             .global::<rl_gui::AssetDetail>()
             .invoke_send_requested();
-        self.pump("asset sheet open", 60, |_| {
+        self.pump("asset sheet open", 60, |g| {
             self.app().is_ok_and(|app| {
                 let s = app.global::<rl_gui::SendReview>();
-                s.get_sheet_open() && s.get_is_asset()
+                asset_sheet_on_screen(g.route(), s.get_sheet_open(), s.get_is_asset())
             })
         })
     }
@@ -2694,30 +2711,24 @@ impl World {
     /// the harness, selected, its unique id filled, and the send fired. Returns
     /// `true` when the unique sheet is open (render it) and `false` when the
     /// product/harness could not reach that state (the Assets list is left on
-    /// screen instead, with the reason printed).
+    /// screen instead, with the reason printed). A no-op only when the unique
+    /// sheet is ON SCREEN (P6-X85-F1, see [`World::rt_asset_sheet`]): a draft
+    /// held behind Home after `use_regtest` is cancelled and re-driven.
     fn rt_asset_unique_sheet(&mut self) -> Result<bool, ShotError> {
-        {
-            let app = self.app()?;
-            let s = app.global::<rl_gui::SendReview>();
-            let d = app.global::<rl_gui::AssetDetail>();
-            if s.get_sheet_open() && s.get_is_asset() && d.get_is_unique() {
-                return Ok(true);
-            }
-            if s.get_sheet_open() {
-                s.invoke_cancel_pressed();
-                self.pump("sheet closed", 30, |_| !s.get_sheet_open())?;
-            }
+        if self.rt_asset_sheet_shown(true)? {
+            return Ok(true);
         }
+        self.rt_sheet_cancel()?;
         let uid = self.rt_asset_nft()?;
         match uid {
             Some(_) => {
                 self.app()?
                     .global::<rl_gui::AssetDetail>()
                     .invoke_send_requested();
-                self.pump("unique sheet open", 60, |_| {
+                self.pump("unique sheet open", 60, |g| {
                     self.app().is_ok_and(|app| {
                         let s = app.global::<rl_gui::SendReview>();
-                        s.get_sheet_open() && s.get_is_asset()
+                        asset_sheet_on_screen(g.route(), s.get_sheet_open(), s.get_is_asset())
                     })
                 })?;
                 Ok(true)
@@ -2727,6 +2738,54 @@ impl World {
                 Ok(false)
             }
         }
+    }
+
+    /// True when the asset review sheet is on screen now: route AND globals
+    /// (see [`asset_sheet_on_screen`]); `unique` also asks for the NFT variant.
+    fn rt_asset_sheet_shown(&self, unique: bool) -> Result<bool, ShotError> {
+        let route = self.route_now()?;
+        let app = self.app()?;
+        let s = app.global::<rl_gui::SendReview>();
+        let on = asset_sheet_on_screen(route, s.get_sheet_open(), s.get_is_asset());
+        Ok(on && (!unique || app.global::<rl_gui::AssetDetail>().get_is_unique()))
+    }
+
+    /// P6-X85-F1: the asset scenes' last check before the draw. With the
+    /// harness's Electrum server on, both sheets are reachable, so a draw that
+    /// would show another route fails the scene with that route printed
+    /// (variants 2–4 used to draw Home or the asset detail silently). A late
+    /// queued result can still move the route during the settle ticks, so the
+    /// sheet is re-driven once first (as send_review.rs rechecks). Without
+    /// Electrum the degraded draws (the detail with the form filled, the
+    /// Assets list) are the expected ones: nothing to check.
+    fn rt_asset_sheet_recheck(&mut self, unique: bool) -> Result<(), ShotError> {
+        if self.electrum.is_empty() || self.rt_asset_sheet_shown(unique)? {
+            return Ok(());
+        }
+        let scene = if unique {
+            "asset-review-sheet-unique"
+        } else {
+            "asset-review-sheet"
+        };
+        println!(
+            "{scene}: recheck route={:?}: the sheet is not on screen, re-driving once",
+            self.route_now()?
+        );
+        if unique {
+            self.rt_asset_unique_sheet()?;
+        } else {
+            self.rt_asset_sheet()?;
+        }
+        self.pump_ticks(10);
+        if self.rt_asset_sheet_shown(unique)? {
+            return Ok(());
+        }
+        Err(format!(
+            "{scene}: Electrum is on but the review sheet is not on screen before the draw \
+             (route={:?})",
+            self.route_now()?
+        )
+        .into())
     }
 
     /// Issues an NFT through the harness and selects it; when the product can hold
@@ -3186,5 +3245,25 @@ mod electrum_world_tests {
         let cfg = live.cfg();
         assert!(cfg.electrum_enabled);
         assert_eq!(cfg.electrum_servers, live.electrum);
+    }
+
+    /// P6-X85-F1: the asset review sheet counts as open only while the router
+    /// shows it. A held draft behind Home or the asset detail (a re-render
+    /// after `use_regtest` sent the world Home) is NOT on screen, so the scene
+    /// must cancel and re-drive instead of drawing the wrong route.
+    #[test]
+    fn the_asset_sheet_counts_as_open_only_on_the_send_review_route() {
+        use super::{Screen, asset_sheet_on_screen};
+        assert!(asset_sheet_on_screen(Screen::SendReview, true, true));
+        assert!(!asset_sheet_on_screen(Screen::Home, true, true), "held draft behind Home");
+        assert!(
+            !asset_sheet_on_screen(Screen::AssetDetail, true, true),
+            "held draft behind the asset detail"
+        );
+        assert!(!asset_sheet_on_screen(Screen::SendReview, false, true));
+        assert!(
+            !asset_sheet_on_screen(Screen::SendReview, true, false),
+            "a plain (non-asset) sheet"
+        );
     }
 }

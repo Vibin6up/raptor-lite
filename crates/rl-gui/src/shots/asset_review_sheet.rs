@@ -18,11 +18,15 @@
 //!   its unique variant. When the harness cannot issue/send the unit, the scene
 //!   keeps the Assets list on screen and prints why.
 //!
-//! Idempotent per scene re-render: each entry is a no-op when its sheet is
-//! already open; when the route moved off the detail (an unrelated send's
-//! confirm resets the router to Home — P5-FX-010) the fungible entry re-rails
-//! through `rt_asset_select` first, so the form is never filled into a screen
-//! that is not rendered.
+//! Per scene re-render: each entry is a no-op only when its sheet is ON SCREEN
+//! (the route shows the sheet AND its global says an asset draft is open).
+//! P6-X85-F1: `use_regtest` sends every render after the first back to Home
+//! with the draft still held, so the global alone is stale-true; the entry
+//! cancels that draft and re-drives (as send_review.rs does). With Electrum
+//! on, a draw on any other route fails the scene. When the route moved off
+//! the detail (an unrelated send's confirm resets the router to Home —
+//! P5-FX-010) the fungible entry re-rails through `rt_asset_select` first, so
+//! the form is never filled into a screen that is not rendered.
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
@@ -46,6 +50,8 @@ pub fn render(
     ctx.use_regtest()?;
     ctx.rt_asset_sheet()?;
     ctx.pump_ticks(10);
+    // P6-X85-F1: with Electrum on, the draw must show the sheet's route.
+    ctx.rt_asset_sheet_recheck(false)?;
     ctx.draw(window, dark, width, height)
 }
 
@@ -61,12 +67,15 @@ pub fn render_unique(
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     ctx.use_regtest()?;
     let drafted = ctx.rt_asset_unique_sheet()?;
+    ctx.pump_ticks(10);
+    // P6-X85-F1 (and review C3): with Electrum on, the unique sheet must be on
+    // screen; an undrafted unit or another route fails the scene here.
+    ctx.rt_asset_sheet_recheck(true)?;
     if !drafted {
         println!(
             "asset-review-sheet-unique: rendered the Assets list instead \
              (the unique sheet could not be drafted — see the reason above)"
         );
     }
-    ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }
