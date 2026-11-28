@@ -6,11 +6,13 @@
 //! under any circumstances until you … unlock them". Core does this with
 //! `AutoLockSmartnodeCollaterals` (`wallet.cpp:5009-5023` @458a069) and
 //! `lockunspent`. Raptor Lite has no node records yet, so the rule here is
-//! the amount alone: a coin of EXACTLY the payable collateral that is
-//! confirmed, not a coinbase and not an asset ([`is_collateral_coin`]) is
-//! locked by default. The user unlocks (and locks again) one coin at a
-//! time; the coins unlocked are the only state, kept in the wallet's
-//! `settings` table under [`UNLOCKED_KEY`]. There is no global off.
+//! the amount alone: a coin of EXACTLY the payable collateral — or the
+//! chain's final (forever) amount, whatever the tip (P6-X88b C2) — that is
+//! confirmed, not a coinbase and not an asset
+//! ([`is_collateral_coin`]) is locked by default. The user unlocks (and
+//! locks again) one coin at a time; the coins unlocked are the only state,
+//! kept in the wallet's `settings` table under [`UNLOCKED_KEY`]. There is
+//! no global off.
 //!
 //! Fail closed: when that setting cannot be read or parsed,
 //! [`read_unlocked`] answers `None` and every collateral coin is locked
@@ -72,10 +74,28 @@ pub fn payable_collateral_sat(params: &Params, tip_height: Option<u64>) -> u64 {
         .map_or(0, |(_, amount)| *amount)
 }
 
+/// The chain's final (`INT_MAX`) collateral amount, in satoshi (mainnet
+/// 1,800,000 RTM; regtest 1,800 RTM). P6-X88b C2: a coin of the FINAL amount
+/// is a collateral whatever the ledger tip — a confirmed 1,800,000 RTM coin
+/// is a live smartnode's collateral even when the tip still sits below
+/// 264,720, where [`payable_collateral_sat`] reads an earlier step.
+#[must_use]
+pub fn final_collateral_sat(params: &Params) -> u64 {
+    let schedule: &[(u64, u64)] = match params.chain {
+        Chain::Mainnet => &MAINNET_COLLATERALS,
+        Chain::Regtest => &REGTEST_COLLATERALS,
+    };
+    schedule
+        .iter()
+        .find(|(last, _)| *last == FOREVER)
+        .map_or(0, |(_, amount)| *amount)
+}
+
 /// The coin looks like a smartnode collateral: unspent, mined (`Confirmed`
-/// or `Final`), not a coinbase, not an asset output, and EXACTLY the
-/// payable collateral at `tip_height`. One satoshi more or less is a
-/// normal coin.
+/// or `Final`), not a coinbase, not an asset output, and EXACTLY the payable
+/// collateral at `tip_height` — or, P6-X88b C2, exactly the chain's final
+/// (forever) amount, so a live 1.8M mainnet collateral stays locked whatever
+/// the tip. One satoshi more or less is a normal coin.
 #[must_use]
 pub fn is_collateral_coin(v: &UtxoView, params: &Params, tip_height: Option<u64>) -> bool {
     v.spent_by.is_none()
@@ -84,7 +104,8 @@ pub fn is_collateral_coin(v: &UtxoView, params: &Params, tip_height: Option<u64>
         && !v.is_coinbase
         && v.flags & FLAG_ASSET == 0
         && v.asset_id.is_none()
-        && v.amount_sat == payable_collateral_sat(params, tip_height)
+        && (v.amount_sat == payable_collateral_sat(params, tip_height)
+            || v.amount_sat == final_collateral_sat(params))
 }
 
 /// The coins the user unlocked.
@@ -246,6 +267,47 @@ mod tests {
             &view(1_500_000 * COIN),
             &MAIN,
             Some(2_000_000)
+        ));
+    }
+
+    #[test]
+    fn the_final_collateral_is_locked_whatever_the_tip() {
+        // P6-X88b C2: the 1,800,000 RTM coin is the chain's final (forever)
+        // collateral. A confirmed one must stay locked even when the ledger
+        // tip sits below 264,720, where the payable amount is an earlier step.
+        assert!(is_locked(
+            &view(1_800_000 * COIN),
+            &MAIN,
+            Some(0),
+            Some(&Unlocked::new())
+        ));
+        assert!(is_locked(
+            &view(1_800_000 * COIN),
+            &MAIN,
+            Some(100_000),
+            Some(&Unlocked::new())
+        ));
+        // The payable amount of each era is still locked as before (the
+        // schedule is untouched).
+        assert!(is_locked(
+            &view(600_000 * COIN),
+            &MAIN,
+            Some(0),
+            Some(&Unlocked::new())
+        ));
+        assert!(is_locked(
+            &view(800_000 * COIN),
+            &MAIN,
+            Some(100_000),
+            Some(&Unlocked::new())
+        ));
+        // An old intermediate amount is a normal coin at a low tip: it is
+        // neither that era's payable amount nor the final one.
+        assert!(!is_locked(
+            &view(1_500_000 * COIN),
+            &MAIN,
+            Some(100_000),
+            Some(&Unlocked::new())
         ));
     }
 

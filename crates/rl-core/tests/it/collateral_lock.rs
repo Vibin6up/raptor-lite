@@ -413,3 +413,34 @@ async fn consolidation_leaves_the_locked_collateral() {
     assert_eq!(plan.coins, 5, "the five small coins only");
     assert_eq!(plan.total_in_sats, 5 * RTM);
 }
+
+#[tokio::test]
+async fn a_coin_locked_after_its_consolidation_plan_is_never_signed() {
+    let mut fx = Fx::hd("consollock").await;
+    let t = fx.fund(&[COLLATERAL, RTM, RTM, RTM, RTM, RTM]).await;
+    let op = OutPoint { txid: t, vout: 0 };
+    // Unlocked first, so the collateral is a selectable coin and the plan
+    // takes it (it is under the threshold, like the small coins).
+    fx.set_locked(op, false).await;
+    let plan = fx
+        .core()
+        .plan_consolidation(2_000 * RTM, None, None)
+        .await
+        .unwrap();
+    assert_eq!(plan.coins, 6, "the unlocked collateral joins the plan");
+    assert_eq!(plan.total_in_sats, COLLATERAL + 5 * RTM);
+    // Locked again inside the plan's draft TTL: the confirm must refuse it
+    // before anything is signed or broadcast (P6-X88b C1).
+    fx.set_locked(op, true).await;
+    let cap = Arc::new(Capture::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(cap.clone()))).unwrap();
+    assert_eq!(
+        fx.core()
+            .confirm_consolidation(plan.id.unwrap(), SecretString::new(PW.to_string()))
+            .await
+            .unwrap_err(),
+        locked_err(t, 0),
+        "the locked collateral is refused before signing"
+    );
+    assert!(cap.0.lock().unwrap().is_empty(), "nothing broadcast");
+}
