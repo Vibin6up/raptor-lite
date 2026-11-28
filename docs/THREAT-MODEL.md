@@ -122,8 +122,8 @@ PLAN §13 rates bloom privacy "weak by nature — Certain".
 
 The Electrum accelerator's Settings switch is off by default, so steady-state
 sync is P2P only (PLAN §5.11). The GUI's restore-from-words and import screens
-preselect **Fast** (P6-X63b, Michael 11-27: "Default: Fast, on BOTH the import
-and the restore-from-words screens"): unless the user picks Private, that one
+preselect **Fast** (P6-X63b, Michael 11-27: "they will prefer the speed of
+electrum and they should be steered to it"): unless the user picks Private, that one
 first scan asks the Electrum servers, even with the switch off. The servers
 then see the user's IP address and the addresses the wallet asks about (a VPN
 or the SOCKS5 setting hides the IP; the addresses are what Fast trades for

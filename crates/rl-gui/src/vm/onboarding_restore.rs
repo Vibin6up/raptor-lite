@@ -338,8 +338,8 @@ pub struct OnboardingRestoreVm {
 
 impl OnboardingRestoreVm {
     /// A fresh form: 12-word default, "I don't know" birthday, Fast mode
-    /// (P6-X63b, Michael 11-27: "Default: Fast, on BOTH the import and the
-    /// restore-from-words screens"); the picker range ends at the current
+    /// (P6-X63b, Michael 11-27: "they will prefer the speed of electrum and
+    /// they should be steered to it"); the picker range ends at the current
     /// month (the clock, P5-A2-2-F1).
     pub fn new() -> Self {
         Self::with_now(system_now())

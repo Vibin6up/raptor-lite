@@ -152,8 +152,12 @@ const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 /// runs — no error screen, no question. The transport's own 15 s connect
 /// and 15 s handshake bounds apply per server, so two silent servers
 /// used to hold a restore up to a minute before the fallback; this caps
-/// the wait at about 10 s in total. Once a server has connected, a
-/// failure mid-exchange keeps the exchange deadline above (today's rule).
+/// the wait at about 10 s in total. Until a server connects, each attempt
+/// gets a fair share of what is left (split over it and the untried
+/// servers after it), so a silent first server cannot spend the whole
+/// budget and leave the next one untried: the fallback is for NONE of
+/// them connecting. Once a server has connected, a failure mid-exchange
+/// keeps the exchange deadline above (today's rule).
 pub const ELECTRUM_CONNECT_BUDGET: Duration = Duration::from_secs(10);
 
 /// P6-X63b: the start of the message an Electrum fast restore that
@@ -4458,14 +4462,24 @@ impl SpvRuntime {
                     }
                 };
                 // P6-V31: a refused TLS key is an unreachable server.
-                // P6-X63b: before the first connect, the attempt gets what
-                // is left of the shared connect budget.
+                // P6-X63b: before the first connect, the attempt gets a
+                // fair share of what is left of the shared connect budget:
+                // what is left, split over this server and the untried
+                // ones after it (review C1). One silent server (SYNs
+                // dropped, a hung TLS handshake) then cannot spend the
+                // whole budget and leave the next server untried. A
+                // server that fails fast leaves its share to the rest;
+                // the last one gets all that is left.
+                let untried = u32::try_from(cfg.servers.len() - idx)
+                    .unwrap_or(u32::MAX)
+                    .max(1);
+                let connect_share = connect_left / untried;
                 let connect =
                     ElectrumClient::connect_pinned(&endpoint, self.electrum_pins.as_ref());
                 let attempt = if connected_once {
                     Ok(connect.await)
                 } else {
-                    tokio::time::timeout(connect_left, connect).await
+                    tokio::time::timeout(connect_share, connect).await
                 };
                 let mut client = match attempt {
                     Ok(Ok(c)) => {
@@ -4483,7 +4497,7 @@ impl SpvRuntime {
                     }
                     Err(_elapsed) => {
                         last_error = Some(FastRestoreError::Unreachable(format!(
-                            "{server}: no connection within the {ELECTRUM_CONNECT_BUDGET:?} connect budget"
+                            "{server}: no connection within its {connect_share:?} share of the {ELECTRUM_CONNECT_BUDGET:?} connect budget"
                         )));
                         continue;
                     }

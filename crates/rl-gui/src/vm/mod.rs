@@ -3905,8 +3905,6 @@ impl AppVm {
         self.request_core_lock();
     }
 
-    /// The current route (for tests and shots).
-    #[must_use]
     /// P6-X63b: a first-scan screen (restore or import) is showing its
     /// progress step — where the P2P fallback line takes the place of the
     /// Electrum warning toast.
@@ -3915,6 +3913,8 @@ impl AppVm {
             || self.onboarding_import.step() == onboarding_import::Step::Importing
     }
 
+    /// The current route (for tests and shots).
+    #[must_use]
     pub fn route(&self) -> Screen {
         self.router.current()
     }

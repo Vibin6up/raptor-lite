@@ -961,3 +961,55 @@ fn restart_then_runs_the_step_on_the_new_core_only() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+/// P6-X63b review C2: a panic in `restart_then`'s step (a rule-5 bug in
+/// the Fast restore's wallet creation) comes back as an error value, and
+/// the NEW Core still runs: a later call reaches it. The old code let the
+/// panic unwind through the restart, which had already taken both slots,
+/// so the new pair dropped and every later call said `NotStarted`.
+#[test]
+fn restart_then_step_panic_keeps_the_new_core() {
+    let _guard = core_lock();
+    let dir = temp_dir("restart-then-panic-a");
+    let dir2 = temp_dir("restart-then-panic-b");
+    let cfg = regtest_cfg(dir.clone());
+    let (core, driver) =
+        LiveDriver::start(cfg.clone(), Some(vec![("127.0.0.1".to_string(), 18445)]))
+            .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    handle.note_config(cfg);
+
+    let (tx, rx) = mpsc::channel();
+    handle.restart_then(
+        regtest_cfg(dir2.clone()),
+        |_core, _rt| {
+            panic!("x63b-step-panic");
+        },
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let res: Result<u32, CoreError> = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the restart reports");
+    let Err(CoreError::Other(msg)) = res else {
+        panic!("the step's panic must arrive as an error value: {res:?}");
+    };
+    assert!(msg.contains("x63b-step-panic"), "{msg}");
+
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let snap = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the snapshot result arrives");
+    assert!(
+        snap.is_ok(),
+        "the new Core still runs after its step panicked: {:?}",
+        snap.err()
+    );
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

@@ -507,7 +507,9 @@ impl CoreHandle {
     /// handle's runtime; its value comes back through `on_done`. It runs
     /// only when the NEW config started: a refused or failed restart
     /// drops it unrun (its captured secrets drop with it) and reports
-    /// the restart's error.
+    /// the restart's error. A panicking step reports `CoreError::Other`
+    /// with the panic message, and the new pair is still installed and
+    /// runs, as for any success (review C2).
     pub fn restart_then<T, F>(
         &self,
         cfg: CoreConfig,
@@ -575,7 +577,20 @@ impl CoreHandle {
                                 // P6-X63b: the caller's step on the new
                                 // Core runs first (a Fast restore's wallet
                                 // must exist when the startup scans).
-                                let value = before_startup(&core, &inner.runtime);
+                                // Review C2: its own catch — both slots
+                                // were taken above, so a panic unwinding
+                                // to the outer catch would drop the new
+                                // pair and leave the app with no Core.
+                                let value = catch_unwind(AssertUnwindSafe(|| {
+                                    before_startup(&core, &inner.runtime)
+                                }))
+                                .map_err(|payload| {
+                                    let msg = panic_message(&payload);
+                                    tracing::error!(
+                                        "core handle: the restart step panicked: {msg}"
+                                    );
+                                    CoreError::Other(msg)
+                                });
                                 driver.spawn_startup();
                                 driver.spawn_pump(PUMP_EVERY);
                                 *core_slot = Some(core);
@@ -584,7 +599,7 @@ impl CoreHandle {
                                     .last_config
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner()) = Some(next_config);
-                                (Ok(value), true)
+                                (value, true)
                             }
                             Err(RestartError::Kept { pair: (core, driver), error }) => {
                                 // Pre-teardown refusal (an unparseable

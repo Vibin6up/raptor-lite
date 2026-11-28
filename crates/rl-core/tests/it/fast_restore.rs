@@ -2656,3 +2656,74 @@ fn silent_servers_fall_back_to_p2p_within_the_connect_budget() {
     assert_eq!(utxo_rows(&db).len(), 2);
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }
+
+/// P6-X63b review C1: the connect budget is shared, but a silent FIRST
+/// server (SYNs dropped, or a hung TLS handshake) must not spend all of
+/// it: each untried server gets a fair share of what is left, so the
+/// honest second server is still tried inside the budget and the restore
+/// comes from it. No P2P scan and no `ElectrumDisagreement` (the GUI's
+/// "couldn't reach the Electrum servers" line would be untrue while one
+/// server is up). The completeness cross-check then cannot reach the
+/// silent server and keeps the restore with its "not cross-checked"
+/// warning. The old code gave the first attempt the whole 10 s, never
+/// tried the second server, and ran the P2P scan.
+#[test]
+fn silent_first_server_restores_from_the_second_within_the_budget() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let (s1, _l1) = silent_tls_listener(3);
+    let fe2 = FakeElectrum::start(honest_state(&sc, tables));
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db, _rt) = run_runtime_with(
+        "x63b-silent-first",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![s1, fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+        None,
+    );
+    let took = started.elapsed();
+    assert!(
+        calls.is_empty(),
+        "the restore must come from server 2, not the P2P scan: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "server 2 was reachable, so no fallback warning: {:?}",
+        disagreements(&events)
+    );
+    assert_eq!(fe2.history_requests().len(), 2, "{:?}", fe2.calls());
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+    // Server 1's share (5 s of the 10 s budget), then the cross-check's
+    // own try at it (the transport's 15 s handshake bound): about 20 s.
+    // Before P6-X63b it was 15 s + 15 s.
+    assert!(
+        took < Duration::from_secs(28),
+        "the restore from server 2 took {took:?}"
+    );
+}

@@ -1008,8 +1008,9 @@ recomputed from the new heights.
   `x2.raptoreum.com:50002`), used by the CLI's default and the GUI's prefilled server box (P6-V15). In the
   GUI an empty box with Electrum on means the curated list; the Settings → Network switch stays off by
   default, so steady-state sync is P2P only.
-- **Fast is the default first scan in the GUI** (P6-X63b, Michael 11-27: "Default: Fast, on BOTH the
-  import and the restore-from-words screens"). Both screens show the same Private / Fast cards
+- **Fast is the default first scan in the GUI** (P6-X63b, Michael 11-27 15:1x: "I don't think anyone
+  cares about using electrum from the team so maybe we default to that … Most users will not and they will
+  prefer the speed of electrum and they should be steered to it"). Both screens show the same Private / Fast cards
   (`ui/components/mode-cards.slint`), with Fast preselected. Fast works with the Settings switch off: it
   turns Electrum on **for that restore or import only** (the curated servers when the box is empty), never
   turns the switch on and never writes `gui.toml`, so the next launch is P2P only again. The GUI restarts
