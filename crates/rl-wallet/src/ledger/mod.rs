@@ -27,8 +27,9 @@
 //!   once), so it keeps holding its inputs while Pending; coinbase/future
 //!   maturity recomputes from the new tip (§5.10).
 //! - [`LedgerEvent::Conflict`] — an unconfirmed tx lost a conflict to `by`
-//!   → Conflicted (the loser stays terminal and releases the inputs it
-//!   held).
+//!   → Conflicted (the loser releases the inputs it held and stays
+//!   Conflicted, unless a reorg puts it in a block: then `Mined` confirms
+//!   it, P6-X79 review C1).
 //! - [`LedgerEvent::Dropped`] — an unconfirmed tx went 48 h unseen (the 48 h
 //!   clock is owned by the Broadcaster, P3-B3-2) → Dropped (and releases
 //!   the inputs it held).
@@ -225,8 +226,9 @@ pub enum LedgerEvent {
     Reorg { fork_height: u64 },
     /// An unconfirmed tx (`txid`) lost a conflict: `by` (typically a mined
     /// tx) spends one of its inputs. The loser moves
-    /// Unverified/Pending/Instant → `Conflicted` and stays terminal —
-    /// only a reorg can resurrect anything (PLAN §6.3 "conflict seen").
+    /// Unverified/Pending/Instant → `Conflicted` and stays there — only a
+    /// reorg can resurrect it: a block that then holds it confirms it
+    /// (`Mined`, P6-X79 review C1; PLAN §6.3 "conflict seen").
     Conflict { txid: Txid, by: Txid },
     /// An unconfirmed tx went 48 h unseen (PLAN §5.9): Unverified/Pending/
     /// Instant → `Dropped`, terminal. The 48 h clock itself is owned by the
@@ -1834,9 +1836,43 @@ impl Ledger {
                     },
                 )?;
             }
-            // Final, Conflicted and Dropped: untouched by a re-announcement.
-            // A mined tx we already called conflicted/dropped is anomalous
-            // (its inputs were taken by a mined tx / it aged out) — leaving
+            Some(row) if row.status == TxStatus::Conflicted => {
+                // P6-X79 review C1: a send we marked Conflicted because a
+                // competitor was mined, now in a block itself — a reorg
+                // swapped the winner's block for one that holds this tx (in
+                // a double-spend race the competing blocks each hold one
+                // spend; RTM mainnet has no working ChainLocks to stop it).
+                // The chain is the proof, as for a Pending tx: Confirmed at
+                // this height, its `conflicted-by:` note cleared, and its
+                // outputs (Conflicted since `on_conflict`) back to Pending so
+                // `upsert_mined_utxos` below books them Confirmed. The
+                // override below then takes its inputs back, and the loser
+                // loop marks the old winner (Pending since the reorg)
+                // Conflicted. Without this the payment that confirmed read
+                // Conflicted for good and its change counted nowhere.
+                update_tx_row(
+                    conn,
+                    &txid,
+                    &TxUpdate {
+                        status: TxStatus::Confirmed,
+                        height: Some(height as i64),
+                        block_hash: Some(bh.clone()),
+                        time: block_time,
+                        amount_in,
+                        amount_out,
+                        fee,
+                        relay: row.relay_peer_count,
+                    },
+                )?;
+                conn.execute_cached(
+                    "UPDATE transactions SET memo = NULL
+                     WHERE txid = ?1 AND memo LIKE 'conflicted-by:%'",
+                    params![txid.as_bytes().to_vec()],
+                )?;
+                sync_utxo_status(conn, &txid, TxStatus::Conflicted, TxStatus::Pending)?;
+            }
+            // Final and Dropped: untouched by a re-announcement. A mined tx
+            // we already called dropped is anomalous (it aged out) — leaving
             // it alone is the §6.3-conservative choice.
             Some(_) => {}
         }

@@ -7,3 +7,4 @@ crates/rl-core/tests/it/runtime.rs
 crates/rl-gui/src/vm/mod.rs
 crates/rl-wallet/src/ledger/mod.rs
 crates/rl-wallet/tests/it/ledger_own_broadcast.rs
+crates/rl-wallet/tests/it/ledger_props.rs

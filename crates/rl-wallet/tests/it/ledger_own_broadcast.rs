@@ -1031,8 +1031,8 @@ fn x79_a_mined_competitor_marks_the_loser_conflicted_at_once() {
         "nothing holds the winner's input any more"
     );
 
-    // A reorg that unmines the winner leaves the loser Conflicted (terminal)
-    // and the winner Pending, still holding its coin.
+    // A reorg that unmines the winner leaves the loser Conflicted (until a
+    // block holds it) and the winner Pending, still holding its coin.
     ledger
         .apply(&LedgerEvent::Reorg { fork_height: 100 })
         .unwrap();
@@ -1046,6 +1046,60 @@ fn x79_a_mined_competitor_marks_the_loser_conflicted_at_once() {
     );
     assert_eq!(spent_by_coin(&ledger, a.txid(), 0), Some((c.txid(), 0)));
     assert_eq!(spent_by_coin(&ledger, a2.txid(), 0), None);
+
+    // Review C1 (fix round 1): the new branch's block holds OUR send instead
+    // (in a double-spend race the two competing blocks each hold a different
+    // spend). The chain is the proof: T is Confirmed, its `conflicted-by:`
+    // note goes, the old winner is now the loser (Conflicted by T), both
+    // inputs are T's again, and T's change is back in the balance and the
+    // selectable list. Red before the fix: T stayed Conflicted and its
+    // change counted nowhere (Available 0), until a rebuild from the seed.
+    ledger.apply(&mined(&t, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert_eq!(
+        ledger.status_of(&t.txid()).unwrap(),
+        Some(TxStatus::Confirmed),
+        "a Conflicted send that a block holds is Confirmed"
+    );
+    assert_eq!(memo_of(&ledger, t.txid()), None, "its conflict note goes");
+    assert_eq!(
+        ledger.status_of(&c.txid()).unwrap(),
+        Some(TxStatus::Conflicted),
+        "the old winner lost now"
+    );
+    assert_eq!(
+        memo_of(&ledger, c.txid()),
+        Some(format!("conflicted-by:{}", t.txid().to_display_hex()))
+    );
+    assert_eq!(spent_by_coin(&ledger, a.txid(), 0), Some((t.txid(), 0)));
+    assert_eq!(spent_by_coin(&ledger, a2.txid(), 0), Some((t.txid(), 1)));
+    assert!(!selectable(&ledger, a2.txid(), 0), "A2 is spent by T");
+    assert!(selectable(&ledger, t.txid(), 1), "T's change is spendable");
+    let settled = Balances {
+        available: 1900,
+        pending: 0,
+        instant: 0,
+        locked: 0,
+        maturing: 0,
+    };
+    assert_eq!(
+        ledger.balances().unwrap(),
+        settled,
+        "Available is T's change"
+    );
+    assert!(ledger.unmined_holders(&t).unwrap().is_empty());
+
+    // A rescan re-applies the same block: nothing moves.
+    ledger.apply(&mined(&t, 101)).unwrap();
+    assert_eq!(
+        ledger.status_of(&t.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(
+        ledger.status_of(&c.txid()).unwrap(),
+        Some(TxStatus::Conflicted)
+    );
+    assert_eq!(ledger.balances().unwrap(), settled);
 }
 
 /// Item 1, the normal path untouched: our own send mined conflicts nothing,
