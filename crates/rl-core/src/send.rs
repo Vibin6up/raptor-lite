@@ -486,15 +486,11 @@ pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 }
 
 /// The ledger's selectable utxos (read-only open on the same WAL file; the
-/// handle is dropped before any write path). `Ledger::selectable_utxos`
-/// already excludes spent coins and the untrusted unconfirmed (P3-H6,
-/// Fable F17); the coin flags are left to `Coin::is_spendable`.
-pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
-    selectable_with_tip(db, params).map(|(views, _)| views)
-}
-
-/// [`selectable_views`] plus the ledger's tip height, which the smartnode
-/// collateral lock reads the payable amount at (P6-X88).
+/// handle is dropped before any write path) plus the ledger's tip height,
+/// which the smartnode collateral lock reads the payable amount at
+/// (P6-X88). `Ledger::selectable_utxos` already excludes spent coins and the
+/// untrusted unconfirmed (P3-H6, Fable F17); the coin flags are left to
+/// `Coin::is_spendable`.
 pub(crate) fn selectable_with_tip(
     db: &WalletDb,
     params: Params,
