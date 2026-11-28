@@ -813,17 +813,29 @@ impl SpvSide for LiveSide {
         // skips it when it reuses the startup's settle over an unchanged watch
         // (the plan above decided that); every other round runs it as before.
         let mut tail = Vec::new();
-        // P6-X69: not on the way out.
-        if plan.mempool_step && !rl_spv::scan::scanner::stop_requested() {
-            match self.mempool() {
-                Ok(mp) => tail = mp.events,
-                Err(e) => eprintln!("live pump: mempool step failed: {e}"),
+        // P6-X80: a failed step is no mempool look (a round that reuses the
+        // startup's settle over the same watch had its look there).
+        let mut mempool_skipped = false;
+        if plan.mempool_step {
+            if rl_spv::scan::scanner::stop_requested() {
+                // P6-X69: not on the way out. The step was due and did not
+                // run, so for P6-X80 this round had no mempool look.
+                mempool_skipped = true;
+            } else {
+                match self.mempool() {
+                    Ok(mp) => tail = mp.events,
+                    Err(e) => {
+                        mempool_skipped = true;
+                        eprintln!("live pump: mempool step failed: {e}");
+                    }
+                }
             }
         }
         PumpRound {
             head: events,
             scan,
             tail,
+            mempool_skipped,
         }
     }
 

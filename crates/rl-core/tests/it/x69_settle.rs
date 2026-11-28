@@ -182,6 +182,7 @@ impl SpvSide for RoundSide {
             head,
             scan,
             tail: Vec::new(),
+            mempool_skipped: false,
         }
     }
     fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
