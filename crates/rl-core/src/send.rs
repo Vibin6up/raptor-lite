@@ -218,6 +218,12 @@ pub(crate) struct StoredDraft {
     /// of a fixed amount — no future wrapper, not fee-included, not Max,
     /// not an asset — where "same recipient, same amount" is well defined.
     pub resend: Option<Resend>,
+    /// P6-X78: the draft is bound by the refused-send rule (an RTM send of
+    /// any kind, Send all, an asset send — not a sweep): `prepare_confirm`
+    /// refuses it as stale unless it spends a coin of every send the
+    /// network refused in the last 48 h that is still offered — e.g. a
+    /// draft made before such a refusal.
+    pub guarded: bool,
 }
 
 /// P6-V06 (finding 004, Michael 11-22): the request of a plain RTM send —
@@ -484,11 +490,21 @@ pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 /// already excludes spent coins and the untrusted unconfirmed (P3-H6,
 /// Fable F17); the coin flags are left to `Coin::is_spendable`.
 pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
+    selectable_with_tip(db, params).map(|(views, _)| views)
+}
+
+/// [`selectable_views`] plus the ledger's tip height, which the smartnode
+/// collateral lock reads the payable amount at (P6-X88).
+pub(crate) fn selectable_with_tip(
+    db: &WalletDb,
+    params: Params,
+) -> Result<(Vec<UtxoView>, Option<u64>), CoreError> {
     let ledger = Ledger::open(db.path(), params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
-    ledger
+    let views = ledger
         .selectable_utxos()
-        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
+    Ok((views, ledger.chain().tip_height))
 }
 
 /// Block (a): what every draft path reads first — the selectable ledger
@@ -500,6 +516,10 @@ pub(crate) struct DraftContext {
     pub(crate) views: Vec<UtxoView>,
     /// Addresses of the uncompressed imported keys.
     uncompressed: HashSet<String>,
+    /// P6-X88: the locked smartnode collaterals `load` left out of
+    /// `views` (ledger order), for Send max's line and the "Not enough
+    /// funds" refusal ([`crate::collateral::cover`]).
+    pub(crate) locked: Vec<UtxoView>,
 }
 
 impl DraftContext {
@@ -509,8 +529,15 @@ impl DraftContext {
     /// consolidation holds — the round-1 inputs while it signs, the inputs
     /// of every signed transaction not sent yet — is left out, so no draft
     /// path can select a coin a signed round needs.
+    ///
+    /// P6-X88 (smartnode collateral lock): a LOCKED collateral coin is
+    /// moved out of `views` into `locked` here, the one choke point, so no
+    /// draft path (Send, Send max, asset sends, futures, sweeps, input
+    /// consolidation) can select it. An unreadable lock state locks every
+    /// collateral (fail closed).
     pub(crate) fn load(rt: &CoreRuntime, db: &WalletDb) -> Result<Self, CoreError> {
-        let mut views = selectable_views(db, rt.params)?;
+        let (mut views, tip) = selectable_with_tip(db, rt.params)?;
+        let locked = crate::collateral::split_locked(&mut views, db, &rt.params, tip);
         let reserved = rt.consolidation.reserved();
         if !reserved.is_empty() {
             views.retain(|v| {
@@ -524,7 +551,15 @@ impl DraftContext {
         Ok(Self {
             views,
             uncompressed,
+            locked,
         })
+    }
+
+    /// P6-X88: `outpoint` is a locked smartnode collateral.
+    pub(crate) fn is_locked(&self, outpoint: &OutPoint) -> bool {
+        self.locked
+            .iter()
+            .any(|v| v.txid == outpoint.txid && v.vout == outpoint.vout)
     }
 
     /// The address belongs to an uncompressed imported key: a coin there
@@ -780,10 +815,13 @@ fn exact_output(
 /// uses ([`coinselect::consolidate::is_economic`]). Returns the draft note
 /// "N coins too small to move were left", or `None` when none was. When
 /// every coin is that small none is left out, so the usual refusal (the
-/// fee is more than the total) names the shortfall.
-fn leave_too_small(coins: &mut Vec<Coin>, rate: FeeRate) -> Option<String> {
-    let economic =
-        |c: &Coin| coinselect::consolidate::is_economic(c.amount_sat, c.input_size, rate);
+/// fee is more than the total) names the shortfall. A coin of `keep`
+/// (P6-X78: a refused send's coin Send all must spend) is never left.
+fn leave_too_small(coins: &mut Vec<Coin>, rate: FeeRate, keep: &[Coin]) -> Option<String> {
+    let economic = |c: &Coin| {
+        keep.iter().any(|k| k.outpoint == c.outpoint)
+            || coinselect::consolidate::is_economic(c.amount_sat, c.input_size, rate)
+    };
     let small = coins.iter().filter(|c| !economic(c)).count();
     if small == 0 || small == coins.len() {
         return None;
@@ -820,9 +858,18 @@ fn store_draft(
             reviewed: None,
             confirming: false,
             resend: None,
+            guarded: false,
         },
     );
     id
+}
+
+/// P6-X78: bind the stored draft `id` to the refused-send rule
+/// ([`StoredDraft::guarded`]).
+fn guard_draft(rt: &mut CoreRuntime, id: DraftId) {
+    if let Some(stored) = rt.drafts.get_mut(&id) {
+        stored.guarded = true;
+    }
 }
 
 /// Lift a scratch view into the frozen [`crate::api::ScriptView`].
@@ -1017,6 +1064,28 @@ fn draft_send_from(
     // fee on the full tx incl. the 84-byte payload (P4-B1-1). P6-M4b: a
     // fee-included total is covered by `select_fee_included` — the fee is
     // sized for the final tx and taken out of the recipient output.
+    // P6-X78: for 48 h after a send the network refused, the selection
+    // spends a coin of it (of each, when several are live), so a retry can
+    // only conflict with it: the free pick when it already does, else one
+    // coin of each forced in (`refused_sends::pick`). With none live the
+    // free pick is the only pick.
+    let refused = crate::refused_sends::groups(rt, db, &coins)?;
+    let select_with = |forced: &[Coin]| {
+        if let Some(sf) = special_fee_sats {
+            coinselect::select_future_forced(
+                &coins,
+                forced,
+                amount.saturating_add(sf),
+                rate,
+                Some(change_index),
+                FUTURE_PAYLOAD_LEN,
+            )
+        } else if fee_included {
+            coinselect::select_fee_included_forced(&coins, forced, amount, rate, Some(change_index))
+        } else {
+            coinselect::select_forced(&coins, forced, amount, rate, Some(change_index))
+        }
+    };
     let sel = if let Some(only) = only {
         // P6-V06 (money rule): the re-draft spends exactly the refused
         // transaction's inputs, so at most one of the two can confirm.
@@ -1027,6 +1096,11 @@ fn draft_send_from(
         }
         let mut picked = Vec::with_capacity(only.len());
         for op in only {
+            // P6-X88: a coin locked since the refused send is the typed
+            // refusal, never a substitute.
+            if ctx.is_locked(op) {
+                return Err(CoreError::CollateralLocked { outpoint: *op });
+            }
             let coin = coins
                 .iter()
                 .find(|c| c.outpoint == *op)
@@ -1034,20 +1108,17 @@ fn draft_send_from(
             picked.push(coin.clone());
         }
         coinselect::select_all(&picked, amount, rate, Some(change_index))
-    } else if let Some(sf) = special_fee_sats {
-        coinselect::select_future(
-            &coins,
-            amount.saturating_add(sf),
-            rate,
-            Some(change_index),
-            FUTURE_PAYLOAD_LEN,
-        )
-    } else if fee_included {
-        coinselect::select_fee_included(&coins, amount, rate, Some(change_index))
     } else {
-        coinselect::select(&coins, amount, rate, Some(change_index))
+        crate::refused_sends::pick(&refused, select_with)
     }
-    .map_err(map_select)?;
+    // P6-X88: "Not enough funds" names a locked collateral that would
+    // cover the send.
+    .map_err(|e| crate::collateral::cover(map_select(e), &ctx.locked))?;
+    // P6-X78: checked on the result, whatever path chose it — the
+    // re-draft's fixed coins included (fail closed).
+    if !crate::refused_sends::covers_coins(&sel.coins, &refused) {
+        return Err(CoreError::Other(crate::refused_sends::NOT_COVERED.into()));
+    }
 
     // P6-M4b: the recipient share is the fee-included total minus the fee
     // of the selected tx. Below the P2PKH dust threshold it would build a
@@ -1107,6 +1178,10 @@ fn draft_send_from(
             "fee included: total {amount} sat = recipient {payment} sat + fee {} sat (the fee comes out of the recipient's output)",
             sel.fee_sat
         ));
+    }
+    // P6-X78: the review sheet states that only one of the two can confirm.
+    if !refused.is_empty() {
+        warnings.push(crate::broadcast::SPENDS_A_REFUSED_COIN.to_string());
     }
 
     // 6. Outputs: payment first, change last (internal chain index from
@@ -1180,6 +1255,7 @@ fn draft_send_from(
     // 7. Store the draft and shape the frozen `Draft`. P6-V06: a plain
     //    fixed-amount send keeps its request for a fee-refusal re-draft.
     let id = store_draft(rt, inputs, outputs, dest, future_params, None);
+    guard_draft(rt, id);
     if special_fee_sats.is_none()
         && !fee_included
         && let Some(stored) = rt.drafts.get_mut(&id)
@@ -1285,6 +1361,15 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         }
     }
     if coins.is_empty() {
+        // P6-X88: only a locked collateral holds funds: the typed refusal.
+        if let Some(first) = ctx.locked.first() {
+            return Err(CoreError::CollateralLocked {
+                outpoint: OutPoint {
+                    txid: first.txid,
+                    vout: first.vout,
+                },
+            });
+        }
         // The refusal looks at the FILTERED list (finding 001): nothing at
         // all vs. coins that are not spendable yet, named.
         let detail = if ctx.views.is_empty() {
@@ -1301,7 +1386,19 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     //    same ladder as `draft_send` (`resolve_rate`). Addendum-1 F: the
     //    coins worth no more than their own input fee are left, counted.
     let rate = resolve_rate(db, req.fee_rate_sats_per_vb)?;
-    let too_small = leave_too_small(&mut coins, rate);
+    // P6-X78: Send all spends a coin of every live refused send — the
+    // largest of each is kept even when it is too small to move.
+    let refused = crate::refused_sends::groups(rt, db, &coins)?;
+    let too_small = leave_too_small(
+        &mut coins,
+        rate,
+        &crate::refused_sends::forced_for(&refused),
+    );
+    if !crate::refused_sends::covers_coins(&coins, &refused) {
+        return Err(CoreError::Other(crate::refused_sends::NOT_COVERED.into()));
+    }
+    let refused_note =
+        (!refused.is_empty()).then(|| crate::broadcast::SPENDS_A_REFUSED_COIN.to_string());
 
     // 3. Size: every (spendable) coin into one output, each input at its
     //    real size (P4F-4 / finding 025: an uncompressed imported key
@@ -1325,7 +1422,8 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
 
     // 5. Fee: on the one-output size of step 3.
     let total: u64 = coins.iter().map(|c| c.amount_sat).sum();
-    let (fee, amount) = exact_output(total, size, rate, "Max")?;
+    let (fee, amount) = exact_output(total, size, rate, "Max")
+        .map_err(|e| crate::collateral::cover(e, &ctx.locked))?;
 
     // 6. Output: the single payment to the destination — no change output,
     //    so there is no destination to reserve (`dest` stays `None`).
@@ -1346,6 +1444,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
 
     // 7. Store the draft and shape the frozen `Draft`.
     let id = store_draft(rt, inputs, outputs, None, None, None);
+    guard_draft(rt, id);
 
     // The miner fee is `inputs − output`; by construction `total −
     // amount == fee`, so the draft shows amount + fee = the spendable
@@ -1363,9 +1462,16 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        // Finding 001: the non-spendable coins left in place, each named;
-        // Addendum-1 F: then how many were too small to move.
-        warnings: skipped.into_iter().chain(too_small).collect(),
+        // P6-X88: first the one line for the locked smartnode collaterals
+        // left out; finding 001: the non-spendable coins left in place,
+        // each named; Addendum-1 F: then how many were too small to move.
+        // P6-X78: then that only one of it and a refused send can confirm.
+        warnings: crate::collateral::left_out_line(&ctx.locked.iter().collect::<Vec<_>>())
+            .into_iter()
+            .chain(skipped)
+            .chain(too_small)
+            .chain(refused_note)
+            .collect(),
         // Max spends everything into the one payment output — no change.
         change_index: None,
         asset_change_index: None,
@@ -1513,6 +1619,10 @@ pub(crate) fn draft_asset_send(
         .map(|v| ctx.coin(v))
         .filter(|c| c.is_spendable())
         .collect();
+    // P6-X78: the RTM fee coins include a coin of every send the network
+    // refused in the last 48 h that is still offered (step 8).
+    let refused = crate::refused_sends::groups(rt, db, &rtm_coins)?;
+    let forced = crate::refused_sends::forced_for(&refused);
 
     // 3. Fee rate (sat/vB): request > settings > MINIMUM preset (same
     //    priority as `draft_send`; floor/ceiling in one helper, P6-F005).
@@ -1681,10 +1791,14 @@ pub(crate) fn draft_asset_send(
         coinselect::fee_for_size(rate, fee_size(n_rtm, rtm_bytes, rtm_change))
     };
     if rtm_coins.is_empty() {
-        return Err(CoreError::InsufficientFunds {
-            required_sats: fee_of(1, coinselect::INPUT_SIZE_P2PKH, false),
-            available_sats: 0,
-        });
+        // P6-X88: a locked collateral that would pay the fee is named.
+        return Err(crate::collateral::cover(
+            CoreError::InsufficientFunds {
+                required_sats: fee_of(1, coinselect::INPUT_SIZE_P2PKH, false),
+                available_sats: 0,
+            },
+            &ctx.locked,
+        ));
     }
     // Pass A: the smallest RTM coin that covers the fee (no
     // fragmentation when one coin suffices). The coin's value picks the
@@ -1696,7 +1810,8 @@ pub(crate) fn draft_asset_send(
     // underflows; P4F-3). A sub-dust change output would itself be a node
     // rejection — the same drop rule as `draft_send`. Pass B: a
     // largest-first prefix until the fee is covered (`largest_first`'s
-    // shape).
+    // shape). P6-X78: with refused-send coins to spend, pass A is skipped
+    // and pass B takes those coins first — all of them, then on as usual.
     let mut rtm_inputs: Vec<Coin> = Vec::new();
     let mut rtm_change: u64 = 0;
     let mut asc = rtm_coins.clone();
@@ -1709,6 +1824,7 @@ pub(crate) fn draft_asset_send(
     if let Some(c) = asc
         .iter()
         .find(|c| c.amount_sat >= fee_of(1, c.input_size, false))
+        .filter(|_| forced.is_empty())
     {
         let c = c.clone();
         let f_no = fee_of(1, c.input_size, false);
@@ -1723,7 +1839,11 @@ pub(crate) fn draft_asset_send(
         }
         rtm_inputs.push(c);
     } else {
-        let mut desc = rtm_coins.clone();
+        let mut desc: Vec<Coin> = rtm_coins
+            .iter()
+            .filter(|c| !forced.iter().any(|f| f.outpoint == c.outpoint))
+            .cloned()
+            .collect();
         desc.sort_by(|a, b| {
             b.amount_sat
                 .cmp(&a.amount_sat)
@@ -1732,10 +1852,13 @@ pub(crate) fn draft_asset_send(
         });
         let mut sum: u64 = 0;
         let mut rtm_bytes: usize = 0;
-        for c in desc {
+        for c in forced.iter().cloned().chain(desc) {
             rtm_inputs.push(c.clone());
             sum += c.amount_sat;
             rtm_bytes += c.input_size;
+            if rtm_inputs.len() < forced.len() {
+                continue;
+            }
             let fee_chg = fee_of(rtm_inputs.len(), rtm_bytes, true);
             if sum >= fee_chg {
                 let surplus = sum - fee_chg;
@@ -1754,11 +1877,21 @@ pub(crate) fn draft_asset_send(
             }
         }
         if rtm_change == 0 && sum < fee_of(rtm_inputs.len(), rtm_bytes, false) {
-            return Err(CoreError::InsufficientFunds {
-                required_sats: fee_of(rtm_inputs.len(), rtm_bytes, false),
-                available_sats: sum,
-            });
+            return Err(crate::collateral::cover(
+                CoreError::InsufficientFunds {
+                    required_sats: fee_of(rtm_inputs.len(), rtm_bytes, false),
+                    available_sats: sum,
+                },
+                &ctx.locked,
+            ));
         }
+    }
+    // P6-X78: checked on the result (fail closed), then said on the sheet.
+    if !crate::refused_sends::covers_coins(&rtm_inputs, &refused) {
+        return Err(CoreError::Other(crate::refused_sends::NOT_COVERED.into()));
+    }
+    if !refused.is_empty() {
+        warnings.push(crate::broadcast::SPENDS_A_REFUSED_COIN.to_string());
     }
     // P6-V03 (finding 026): the standard size limit, on the final shape.
     let rtm_bytes_total: usize = rtm_inputs.iter().map(|c| c.input_size).sum();
@@ -1870,6 +2003,7 @@ pub(crate) fn draft_asset_send(
         None,
         Some((req.asset_id.clone(), asset_meta)),
     );
+    guard_draft(rt, id);
 
     // The MINER fee: what the RTM coins leave behind after the change
     // (always ≥ the sized fee — pass A/B guarantee it; an exact-hit or
@@ -2495,7 +2629,18 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // orphan to consensus, a foreign pending coin is one peer's word, an
     // own unmined broadcast's hold marks its inputs spent.
     let db = wallet_db(rt)?;
-    let selectable = selectable_views(db, rt.params)?;
+    let (selectable, tip) = selectable_with_tip(db, rt.params)?;
+    // P6-X88: a smartnode collateral locked after the draft was made is
+    // never signed (the draft is already removed, as for a stale one).
+    if let Some(outpoint) = crate::collateral::first_locked(
+        &selectable,
+        stored.inputs.iter().map(|i| i.outpoint),
+        db,
+        &rt.params,
+        tip,
+    ) {
+        return Err(CoreError::CollateralLocked { outpoint });
+    }
     // P6-V32 (finding 071): the RTM value of every spent coin, read from
     // the ledger row (an asset coin carries 0 RTM by rule), not from the
     // stored draft — the last check computes the real fee from these.
@@ -2527,6 +2672,28 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         if !live {
             // The draft is already removed: it can never confirm, and its
             // reserved change index is released with it.
+            return Err(CoreError::Other("draft is stale: inputs changed".into()));
+        }
+    }
+    // P6-X78: a send the network refused since the draft was made binds it
+    // too — the draft must spend a coin of every live refused send the
+    // ledger still offers (the coins a draft may select: these rows
+    // without the consolidation's), else it is stale like any draft whose
+    // coins changed.
+    if stored.guarded {
+        let offered: Vec<Coin> = selectable
+            .iter()
+            .filter(|v| {
+                !reserved.contains(&OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                })
+            })
+            .map(Coin::from)
+            .collect();
+        let refused = crate::refused_sends::groups(rt, db, &offered)?;
+        let spends: Vec<OutPoint> = stored.inputs.iter().map(|i| i.outpoint).collect();
+        if !crate::refused_sends::covers(&spends, &refused) {
             return Err(CoreError::Other("draft is stale: inputs changed".into()));
         }
     }
@@ -2655,6 +2822,8 @@ pub(crate) fn note_refusal(
     draft: DraftId,
     sent: &Result<rl_primitives::tx::Txid, CoreError>,
 ) {
+    // P6-X78: a refusal binds every send of the next 48 h to its coins.
+    crate::refused_sends::note(rt, draft, sent);
     let refused = match sent {
         Err(CoreError::BroadcastRejected(reason)) if crate::broadcast::is_fee_too_low(reason) => rt
             .drafts
@@ -2854,6 +3023,14 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         }
         coins.push(coin);
     }
+    // P6-X88: a locked smartnode collateral on an imported address stays
+    // where it is; the sweep says so in one line.
+    let locked_here: Vec<&UtxoView> = ctx
+        .locked
+        .iter()
+        .filter(|v| imported_pkh.contains_key(&v.address))
+        .collect();
+    skipped.extend(crate::collateral::left_out_line(&locked_here));
     if coins.is_empty() {
         let detail = if skipped.is_empty() {
             "the ledger holds no spendable utxo on an imported address".to_string()
@@ -2870,7 +3047,7 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
     //    Addendum-1 F: the coins worth no more than their own input fee
     //    are left, counted.
     let rate = resolve_rate(db, None)?;
-    let too_small = leave_too_small(&mut coins, rate);
+    let too_small = leave_too_small(&mut coins, rate, &[]);
 
     // 4. Size/fee/target: one payment output, no change, each input at its
     //    real size (P4F-4). P6-V03 (finding 026): refused over the standard
@@ -4042,6 +4219,58 @@ mod tests {
                     "output beyond MAX_MONEY: {o:?}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn x78_an_asset_send_pays_its_fee_from_a_refused_coin() {
+            let _g = crate::core::test_guard();
+            // P6-X78: pass A's smallest covering fee coin is the 1 RTM one;
+            // a send the network refused 10 minutes ago spent the 10 RTM
+            // one, so the asset send pays its fee from that coin instead,
+            // and says only one of the two can go through.
+            let (core, dir) = start_unlocked("x78-asset").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: FUNGIBLE_ID.into(),
+                is_unique: false,
+                unique_id: None,
+                amount: 2_550_000_000,
+            };
+            feed_mined_tx_two_rtm(&dir, &addr, &t, RTM, 10 * RTM);
+            cache_row(&dir, FUNGIBLE_ID, MetaSource::Verified);
+            let ledger = Ledger::open(ledger_path(&dir), Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open: {e}"));
+            let big = ledger
+                .utxos()
+                .unwrap_or_else(|e| panic!("utxos: {e}"))
+                .into_iter()
+                .find(|u| u.amount_sat == 10 * RTM)
+                .unwrap_or_else(|| panic!("the 10 RTM coin"));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_else(|e| panic!("clock: {e}"))
+                .as_secs();
+            WalletDb::open(ledger_path(&dir))
+                .unwrap_or_else(|e| panic!("db open: {e}"))
+                .settings_set(
+                    "send.refused_recent",
+                    &format!("{} {}:{}", now - 600, big.txid, big.vout),
+                )
+                .unwrap_or_else(|e| panic!("settings_set: {e}"));
+            let d = core
+                .draft_asset_send(req(foreign_addr(), FUNGIBLE_ID, 550_000_000, vec![]))
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            assert_eq!(d.inputs.len(), 2, "{d:?}");
+            assert!(d.inputs[0].asset.is_some(), "{d:?}");
+            assert_eq!(d.inputs[1].value_sats, Some(10 * RTM), "{d:?}");
+            assert!(
+                d.warnings.iter().any(|w| w
+                    == "This send spends a coin of a send the network refused, so only one of the two can ever go through"),
+                "{d:?}"
+            );
+            rtm_invariants_hold(&d);
+            core.shutdown().await;
         }
 
         #[tokio::test]

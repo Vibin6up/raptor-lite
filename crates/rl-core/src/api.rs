@@ -20,7 +20,7 @@ pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, U
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
 use rl_primitives::network::Chain;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, Txid};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -231,6 +231,16 @@ pub enum CoreError {
     /// stops every later start. Refused before the password is judged
     /// (delta review a3 F1, P6-X29).
     BackupInDataFolder,
+    /// P6-X88 (contract change, card brief): a draft needs a LOCKED
+    /// smartnode collateral coin — the locked coin would cover what the
+    /// spendable coins cannot ("Not enough funds" says so), or a coin
+    /// locked after its draft was made reached the confirm. The outpoint
+    /// names the coin. Unlocking is per coin
+    /// ([`Core::set_collateral_locked`]).
+    CollateralLocked {
+        /// The locked collateral coin.
+        outpoint: OutPoint,
+    },
     /// [`Core::plan_consolidation`]: the wallet's scan has not settled yet
     /// (the latest sync below its target, or a range below the store base
     /// not covered: the onboarding screens' gate), so the coin list may
@@ -396,6 +406,11 @@ impl std::fmt::Display for CoreError {
             CoreError::BackupInDataFolder => {
                 write!(f, "Choose a folder outside Raptor Lite's data folder.")
             }
+            // P6-X88: plain words the GUI shows as they are.
+            CoreError::CollateralLocked { .. } => write!(
+                f,
+                "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+            ),
             CoreError::StillSyncing => write!(
                 f,
                 "The wallet is still syncing. Consolidation can start once it is synced."
@@ -1213,6 +1228,22 @@ pub struct ConsolidationStatus {
     pub txs: Vec<ConsolidationTx>,
     /// The last refusal or failure, as the network or the transport said it.
     pub last_reason: Option<String>,
+}
+
+/// P6-X88 (contract change, card brief): one smartnode collateral coin of
+/// the wallet ([`Core::collateral_coins`]): unspent, mined, not a coinbase,
+/// not an asset, and exactly the payable collateral (1,800,000 RTM on
+/// mainnet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollateralCoin {
+    /// The coin.
+    pub outpoint: OutPoint,
+    /// The wallet address holding it.
+    pub address: String,
+    /// Its value in satoshi.
+    pub amount_sats: u64,
+    /// No send path selects it while `true` (the default).
+    pub locked: bool,
 }
 
 /// Wallet settings persisted per wallet (PLAN §4.7 `set_settings`).
@@ -2062,6 +2093,32 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
+    // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
+
+    /// The wallet's smartnode collateral coins, each with its lock state
+    /// (P6-X88, contract change). A coin of exactly the payable collateral
+    /// (1,800,000 RTM on mainnet) that is mined, not a coinbase and not an
+    /// asset is LOCKED by default: no draft path selects it (Send, Send
+    /// max, asset sends, futures, sweeps, input consolidation) until it is
+    /// unlocked with [`Self::set_collateral_locked`]. Reads the ledger
+    /// only; no key is needed. Errors: `NoWallet`, ledger read errors.
+    pub async fn collateral_coins(&self) -> Result<Vec<CollateralCoin>, CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::collateral_coins(rt))
+    }
+
+    /// Lock (`true`) or unlock (`false`) ONE collateral coin, persisted in
+    /// the wallet (P6-X88, contract change). There is no global off.
+    /// Errors: `NoWallet`; `Other("That coin is no longer a smartnode
+    /// collateral in this wallet.")` for a coin that is not one of
+    /// [`Self::collateral_coins`] now; the store's write error.
+    pub async fn set_collateral_locked(
+        &self,
+        outpoint: OutPoint,
+        locked: bool,
+    ) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| crate::collateral::set_locked(rt, outpoint, locked))
+    }
+
     // input consolidation (P6-V24a, finding 039; consolidation spec §2)
 
     /// Plan an input consolidation: every coin a normal send could spend
@@ -2481,6 +2538,51 @@ impl Core {
     ) -> Result<WalletInfo, CoreError> {
         let pw = Zeroizing::new(password.as_bytes().to_vec());
         crate::core::with_runtime(|rt| rt.restore_backup(&src, &name, &pw))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6-X80 (the v1.1 design from the pass C review, Michael 11-26; rc.2 card
+// 11-27): an old backup's unconfirmed own sends are not re-sent silently.
+// Additive contract change.
+
+/// The unconfirmed own sends a restored backup brought back that were made
+/// 48 h or more before the restore, held back until the user answers
+/// ([`Core::held_sends`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldSends {
+    /// How many of them are still unconfirmed.
+    pub count: u32,
+    /// When the oldest of them was made (unix seconds).
+    pub since: i64,
+}
+
+impl Core {
+    /// The question a restored OLD backup leaves (P6-X80): `Some` while the
+    /// backup's unconfirmed own sends made 48 h or more before the restore
+    /// wait for the user's answer and at least one of them is still
+    /// unconfirmed. They may have been dropped already on the copy the
+    /// backup came from, and the user may have paid again since; until
+    /// [`Self::answer_held_sends`] says "send again", the wallet does not
+    /// re-send them (the default), and the 48 h rule waits for the answer
+    /// too: they stay pending and their coins reserved, so the question is
+    /// still there when the user unlocks. Younger sends in a backup are
+    /// re-sent as before.
+    /// `None` with nothing to ask; `NoWallet` without a wallet. Works while
+    /// locked (no secret is read).
+    pub async fn held_sends(&self) -> Result<Option<HeldSends>, CoreError> {
+        crate::core::with_runtime(|rt| rt.held_sends())
+    }
+
+    /// Answer [`Self::held_sends`] (P6-X80). `send_again`: the held sends
+    /// are re-sent from the next steady round, each with a fresh 48 h clock
+    /// (as a send made now); this needs an unlocked wallet (`WalletLocked`
+    /// otherwise). `false`: they are never re-sent by this wallet, also after
+    /// a restart; the 48 h rule settles them (the next sweep drops one no
+    /// peer relays and frees its coins). The question is gone either
+    /// way. With nothing asked this is `Ok(())` and changes nothing.
+    pub async fn answer_held_sends(&self, send_again: bool) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| rt.answer_held_sends(send_again))
     }
 }
 

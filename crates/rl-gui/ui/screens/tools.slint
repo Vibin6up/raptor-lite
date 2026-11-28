@@ -25,6 +25,7 @@ import { KitButton, KitChipRow, KitField, KitListRow } from "../components/kit.s
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint";
 import { ToolsBackupCard } from "tools-backup.slint"; // P6-V26b: the first section
 import { ToolsExport, ToolsExportCard, ToolsExportSheet } from "tools-export.slint"; // P6-V46
+import { ToolsCollateralCard } from "tools-collateral.slint"; // P6-X88
 
 /// One transaction of a running consolidation (the progress list).
 export struct ToolsTxRow {
@@ -234,6 +235,8 @@ export component ToolsScreen inherits Rectangle {
                     ask: root.export-ask;
                     shown: root.visible;
                 }
+                // P6-X88: "Smartnode collateral" (only with such a coin).
+                collateral-section := ToolsCollateralCard { }
 
                 card := Rectangle {
                     background: Theme.surface;

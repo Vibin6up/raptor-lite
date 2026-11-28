@@ -95,6 +95,9 @@ pub(crate) struct CoreRuntime {
     /// inputs (`send::note_refusal` / `send::redraft_at_priority`; memory
     /// only).
     pub(crate) refused_for_fee: Option<(DraftId, crate::send::Refused)>,
+    /// P6-X78: refused sends whose settings-row write failed — kept for
+    /// the session so the 48 h rule still binds (`refused_sends::note`).
+    pub(crate) refused_unsaved: Vec<crate::refused_sends::RefusedSend>,
     /// P6-V24a (finding 039): the input consolidation slot — the one
     /// pending plan, the signing hold and the run (memory only).
     pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
@@ -167,6 +170,10 @@ pub(crate) struct CoreRuntime {
     /// steady rebroadcast skips them, so that attempt alone decides whether
     /// the record stands or is undone.
     pub(crate) own_in_flight: Vec<rl_primitives::tx::Txid>,
+    /// P6-X80: a "Send again" for an old backup's held sends (those
+    /// recorded at or before this time) answered while `spv_out`; the
+    /// put-back gives them their fresh 48 h clock before the round's tick.
+    pub(crate) held_released: Option<u64>,
     /// P6-V41a (finding 057 item 1): bumped by [`Self::watch_changed`]
     /// wherever the watch set's inputs change in memory — a new or dropped
     /// watch-only xpub, the imported keys, the wallet db. The sync driver's
@@ -237,6 +244,7 @@ impl CoreRuntime {
             drafts: HashMap::new(),
             next_draft_id: 1,
             refused_for_fee: None,
+            refused_unsaved: Vec::new(),
             consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,
@@ -255,6 +263,7 @@ impl CoreRuntime {
             pending_used: Vec::new(),
             pending_undone: Vec::new(),
             own_in_flight: Vec::new(),
+            held_released: None,
             watch_rev: 0,
             watch_cache: None,
         };
