@@ -204,11 +204,13 @@ fn fiat_lines_per_decision_1() {
 
 #[test]
 fn countdown_blocks_only() {
-    // confirmed 100, maturity 10, tip 105 → 5 blocks left.
+    // confirmed 100, maturity 10, tip 105 → 10 - (105 + 1 - 100) = 4 blocks
+    // left (review C3: the spend lands in the NEXT block).
     let l = lock(Some(10), None, Some(100), Some(1_700_000_000), false);
-    assert_eq!(countdown(&l, Some(105), 1_700_001_000), "in 5 blocks");
-    // Tip past maturity but the flag says no: clamped at zero, not negative.
-    assert_eq!(countdown(&l, Some(150), 1_700_001_000), "in 0 blocks");
+    assert_eq!(countdown(&l, Some(105), 1_700_001_000), "in 4 blocks");
+    // Tip past maturity but the flag says no: the floor is the smallest step
+    // ("in 1 block"), never "in 0 blocks" (review C3).
+    assert_eq!(countdown(&l, Some(150), 1_700_001_000), "in 1 block");
     // No tip seen yet: the block trigger is off (mirrors future_mature).
     assert_eq!(countdown(&l, None, 1_700_001_000), "Locked");
 }
@@ -225,10 +227,10 @@ fn countdown_time_only() {
 #[test]
 fn countdown_both_triggers_whichever_first() {
     // maturity 10 from confirmed 100; lock_time 7200 from confirmed 1 h ago.
-    // At tip 105: 5 blocks vs 5400 s (45 block-equivalents) → the block
+    // At tip 105: 4 blocks vs 5400 s (45 block-equivalents) → the block
     // countdown wins (the time trigger is far away).
     let l = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
-    assert_eq!(countdown(&l, Some(105), 1_700_001_800), "in 5 blocks");
+    assert_eq!(countdown(&l, Some(105), 1_700_001_800), "in 4 blocks");
     // At tip 109: 1 block vs 5400 s → the block countdown (singular form,
     // P5-A3-F1 decision 5).
     assert_eq!(countdown(&l, Some(109), 1_700_001_800), "in 1 block");
@@ -254,7 +256,7 @@ fn countdown_confirmed_time_none_disables_the_time_trigger() {
     );
     // Both triggers, unknown confirmation time → the block countdown.
     let both = lock(Some(10), Some(7200), Some(100), None, false);
-    assert_eq!(countdown(&both, Some(105), 1_700_001_000), "in 5 blocks");
+    assert_eq!(countdown(&both, Some(105), 1_700_001_000), "in 4 blocks");
     // Unconfirmed (no confirming block at all) still waits on confirmation.
     let unconfirmed = lock(Some(10), Some(7200), None, None, false);
     assert_eq!(
@@ -269,9 +271,9 @@ fn countdown_already_mature_is_the_flag() {
     // countdown never recomputes maturity.
     let l = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), true);
     assert_eq!(countdown(&l, Some(200), 1_800_000_000), "Spendable");
-    // Flag no, triggers elapsed: clamped zeros, not "Spendable".
+    // Flag no, triggers elapsed: the one-block floor, not "Spendable".
     let l2 = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
-    assert_eq!(countdown(&l2, Some(200), 1_800_000_000), "in 0 blocks");
+    assert_eq!(countdown(&l2, Some(200), 1_800_000_000), "in 1 block");
 }
 
 // ── P6-V15 (finding 024): Home's peers pill ──────────────────────────────────────
