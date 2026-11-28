@@ -1,0 +1,2 @@
+# P6-X85 acceptance: the regtest Electrum server's offline tests (no node, one loopback socket; -B keeps __pycache__ out of the tree).
+python3 -B tools/regtest/test_rl_electrum.py

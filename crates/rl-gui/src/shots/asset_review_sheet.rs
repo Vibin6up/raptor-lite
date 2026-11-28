@@ -6,11 +6,13 @@
 //!
 //! * Fungible: the asset detail's own send form (a real faucet recipient and an
 //!   amount in the asset's decimals) filled, the send fired, and the sheet opens
-//!   with its asset row (fee lines, total, confirm row). In regtest the asset
-//!   can never become Verified (the ladder's only `Verified` writer is the
-//!   Electrum rung and the shots world has no Electrum server), so the scene
-//!   instead renders the detail with the form filled and prints the reason
-//!   (Michael 11-21, option B); the sheet path stays for a verified asset.
+//!   with its asset row (fee lines, total, confirm row). P6-X85: the runner
+//!   starts the harness's regtest Electrum server, so the asset becomes
+//!   Verified (the ladder's only `Verified` writer is the Electrum rung) and the
+//!   real sheet renders; a gate that never opens fails the scene. Without that
+//!   server (`RL_SHOTS_REGTEST_ELECTRUM` unset) the asset can never verify, so
+//!   the scene renders the detail with the form filled and prints the reason
+//!   (Michael 11-21, option B).
 //! * Unique (NFT): the NFT unit held by the wallet, its unique id filled through
 //!   the detail's own callback (send-ready), the send fired, the sheet opens in
 //!   its unique variant. When the harness cannot issue/send the unit, the scene
@@ -28,12 +30,12 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use std::rc::Rc;
 
 /// Render the fungible asset review sheet (regtest) at `(width, height)` in
-/// `dark` mode. When the product shows the selected asset as unverified with
-/// sending disabled (PLAN §6.8 — regtest can never verify an asset: the
-/// ladder's only `Verified` writer is the Electrum rung, and the shots world
-/// has no Electrum server), the scene leaves the asset detail on screen with
-/// the form filled, prints the reason and renders that (Michael 11-21, option
-/// B). The sheet path stays for a verified asset.
+/// `dark` mode. P6-X85: with the harness's regtest Electrum server the asset
+/// verifies and the real sheet renders. Without it (PLAN §6.8 — the ladder's
+/// only `Verified` writer is the Electrum rung) the product shows the selected
+/// asset as unverified with sending disabled, and the scene leaves the asset
+/// detail on screen with the form filled, prints the reason and renders that
+/// (Michael 11-21, option B).
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,

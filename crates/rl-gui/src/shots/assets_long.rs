@@ -4,7 +4,10 @@
 //! The list is long enough to scroll the Flickable column: this scene issues
 //! enough EXTRA assets (on top of this run's SHOTS asset) to reach
 //! `TARGET_ROWS` rows, including one with an ultra-long name — its row is the
-//! clipping check (a long name must clip, not overflow the row).
+//! clipping check (a long name must clip, not overflow the row). P6-X85: with
+//! the harness's regtest Electrum server (the runner's default) each issued row
+//! is waited for under its real, verified name, so the list shows real names
+//! (the long one included), not asset ids.
 //!
 //! Idempotent per scene re-render and per reused env: the long-name row is
 //! issued only when it is absent, and the short top-up only issues while the

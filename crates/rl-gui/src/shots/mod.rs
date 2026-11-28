@@ -32,7 +32,11 @@
 //! The runner passes the harness P2P ports to the binary through the
 //! `RL_SHOTS_REGTEST_PORTS` env var (comma-separated `host:port` pairs); without it
 //! the data scenes print `E2E-SKIP:` (from `ui_shots.rs`) and the offline scenes still
-//! render.
+//! render. P6-X85: it also starts the harness's regtest Electrum server and passes
+//! its endpoints through `RL_SHOTS_REGTEST_ELECTRUM`; the live regtest world then
+//! turns Electrum on, so the asset ladder's Verified rung resolves real names and
+//! the asset scenes reach the real review sheet. Without it those scenes degrade to
+//! the unverified detail (option B, see `rt_asset_sheet`).
 //!
 //! The render functions are driven by a shared [`ShotCtx`] (the two worlds + the
 //! product-path stage helpers); they return typed errors and never install a platform.
@@ -664,6 +668,10 @@ struct World {
     /// The idle auto-lock is off in this world (the live regtest world only,
     /// see [`World::cfg`]).
     auto_lock_off: bool,
+    /// P6-X85: the harness's regtest Electrum servers (the live regtest world
+    /// only, from `RL_SHOTS_REGTEST_ELECTRUM`). Empty = Electrum off, the
+    /// product default (see [`World::cfg`]).
+    electrum: Vec<String>,
 }
 
 /// The shared shot world: the offline mainnet world, the live regtest world (only when
@@ -727,6 +735,9 @@ impl ShotCtx {
                     .map_err(|e| format!("create {}: {e}", dir.display()))?;
                 let mut world = World::new(WorldKind::Regtest(ports), dir);
                 world.auto_lock_off = true;
+                world.electrum = parse_electrum_list(
+                    &std::env::var("RL_SHOTS_REGTEST_ELECTRUM").unwrap_or_default(),
+                );
                 Some(world)
             }
             _ => None,
@@ -1617,6 +1628,16 @@ fn parse_port_list(v: &str) -> Vec<(String, u16)> {
         .collect()
 }
 
+/// Parses `RL_SHOTS_REGTEST_ELECTRUM` (P6-X85): the harness's regtest Electrum
+/// endpoints, comma-separated `host:port`; unset or empty = none.
+fn parse_electrum_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The per-run asset-name suffix: four uppercase letters/digits derived from
 /// the process id and boot time (stable for the life of this process, unique
 /// across runs sharing a long-lived env — see [`World::asset_name`]).
@@ -1645,6 +1666,7 @@ impl World {
             asset_suffix: asset_name_suffix(),
             issued_assets: Vec::new(),
             auto_lock_off: false,
+            electrum: Vec::new(),
         }
     }
 
@@ -1738,6 +1760,13 @@ impl World {
             WorldKind::Regtest(ports) => {
                 cfg.network = Chain::Regtest;
                 cfg.connect = ports.clone();
+                // P6-X85: the harness's regtest Electrum server, when the runner
+                // started one — the metadata ladder's Verified rung, so the asset
+                // scenes show real names and reach the real review sheet.
+                if !self.electrum.is_empty() {
+                    cfg.electrum_enabled = true;
+                    cfg.electrum_servers = self.electrum.clone();
+                }
             }
         }
         cfg
@@ -2015,6 +2044,8 @@ impl World {
     /// The regtest world's full lifecycle: a fresh dir → steady → onboarding create
     /// through services (fiat off) → Done → a second bootstrap on the same dir (the
     /// clean startup scan of the created wallet) → lock → unlock → home → steady.
+    /// With the harness's Electrum server (P6-X85) that start scan is the fast
+    /// restore, and a third bootstrap follows (see Phase C below).
     /// Mirrors `tests/ui_onboarding_live.rs` core#1/core#2. Idempotent: an
     /// already-unlocked running world is left as-is (made sure it is on Home).
     fn stage_rt_unlocked_home(&mut self) -> Result<(), ShotError> {
@@ -2047,7 +2078,25 @@ impl World {
         self.boot()?;
         self.pump("boot to lock", 30, |v| v.route() == Screen::Lock)?;
         self.unlock()?;
-        self.wait_steady("regtest steady after unlock")
+        self.wait_steady("regtest steady after unlock")?;
+        if !self.electrum.is_empty() {
+            // P6-X85: with Electrum on, the Phase B start scan of the new wallet
+            // is the Electrum fast restore. After a fast restore the product
+            // never hands the wallet's watch set to the live side (rl-core
+            // `spv.rs` sets only its own watch; the side's `last_watch` is set
+            // by `scan_batch`/`extend_watch` alone), so the startup mempool
+            // phase and every steady round of that process skip the wallet and
+            // a later payment never shows. Phase C — one more bootstrap on the
+            // same dir: the scanned height is now stored, so the start scan is
+            // the P2P one and the live side watches the wallet. Drop this once
+            // the product hands the watch over after a fast restore.
+            self.stop();
+            self.boot()?;
+            self.pump("boot to lock", 30, |v| v.route() == Screen::Lock)?;
+            self.unlock()?;
+            self.wait_steady("regtest steady after the fast-restore reboot")?;
+        }
+        Ok(())
     }
 
     /// Runs a regtest harness verb (`cargo xtask regtest <args>` from the workspace
@@ -2429,11 +2478,33 @@ impl World {
             self.set_issued(name, step, &id);
         }
         if step < 3 {
+            if !self.electrum.is_empty() {
+                self.rt_wait_synced_to_node_tip("synced past the asset's block")?;
+            }
             self.harness(&["send-asset", &id, amount, &addr])?;
             step = 3;
             self.set_issued(name, step, &id);
         }
         Ok(id)
+    }
+
+    /// P6-X85: waits until the product's synced height (the Home pill's
+    /// `SyncProgress`, emitted after each header pass) reaches node0's tip. With
+    /// Electrum on, the asset scenes call it before the asset reaches the wallet:
+    /// the product resolves a newly held asset the moment it appears, and its
+    /// Verified rung proves the NewAsset tx against a HELD header — a resolve
+    /// that runs while the header pass still trails the create block fails, and
+    /// the product retries an asset only every `ASSET_RESOLVE_RETRY_SECS` (10
+    /// minutes), far past the scene's wait.
+    fn rt_wait_synced_to_node_tip(&self, what: &str) -> Result<(), ShotError> {
+        let out = self.harness(&["rpc", "0", "getblockcount"])?;
+        let tip: u32 = out
+            .trim()
+            .parse()
+            .map_err(|e| format!("{what}: node0 getblockcount {:?}: {e}", out.trim()))?;
+        self.pump(what, asset_row_wait_secs(), move |v| {
+            v.home().sync().is_some_and(|s| s.height >= tip)
+        })
     }
 
     /// The harness asset sequence behind [`Self::rt_assets`]: create a plain asset
@@ -2457,12 +2528,18 @@ impl World {
         let diag = app.global::<rl_gui::Assets>();
         let target_id = id.clone();
         let target_name = name.to_string();
+        // P6-X85: with the harness's Electrum server the row must carry the
+        // real, verified name (the ladder's Verified rung), not the asset id.
+        let verified_only = !self.electrum.is_empty();
         let res = self.pump("asset row", asset_row_wait_secs(), move |_| {
             (0..probe.get_rows().row_count()).any(|i| {
-                probe
-                    .get_rows()
-                    .row_data(i)
-                    .is_some_and(|r| r.asset_id == target_id || r.name == target_name)
+                probe.get_rows().row_data(i).is_some_and(|r| {
+                    if verified_only {
+                        r.name == target_name && !r.unverified
+                    } else {
+                        r.asset_id == target_id || r.name == target_name
+                    }
+                })
             })
         });
         if let Err(e) = res {
@@ -2529,14 +2606,18 @@ impl World {
     /// callbacks (faucet + amount), and the send fired (the asset sheet opens).
     /// Idempotent: a re-render with the sheet already open does nothing.
     ///
-    /// PLAN §6.8 degradation (Michael 11-21, option B): the Send button's
-    /// verified-only gate (`send-enabled`) can never flip on in regtest — the
-    /// metadata ladder's only `Verified` writer is the Electrum rung and the
-    /// shots world has no Electrum server. When the product therefore shows the
-    /// selected asset with sending disabled, the scene does NOT stall the 60 s
-    /// ready pump: it leaves the asset detail on screen with the form filled,
-    /// prints the reason and renders that (the way `rt_asset_unique_sheet`
-    /// degrades). The sheet path stays for a verified asset.
+    /// P6-X85: with the harness's regtest Electrum server (the runner's
+    /// default) the metadata verifies — the Electrum rung is the ladder's only
+    /// `Verified` writer — so the Send button's verified-only gate
+    /// (`send-enabled`) opens: the scene waits for it and fails if it never
+    /// opens, then fires the send and the real sheet opens.
+    ///
+    /// PLAN §6.8 degradation (Michael 11-21, option B), kept for a world
+    /// without Electrum: there the gate can never open, so when the product
+    /// shows the selected asset with sending disabled, the scene does NOT stall
+    /// the 60 s ready pump: it leaves the asset detail on screen with the form
+    /// filled, prints the reason and renders that (the way
+    /// `rt_asset_unique_sheet` degrades).
     fn rt_asset_sheet(&mut self) -> Result<(), ShotError> {
         let selected = {
             let app = self.app()?;
@@ -2574,6 +2655,14 @@ impl World {
         // unverified state the detail screen shows ("Metadata unverified —
         // sending disabled").
         self.pump_ticks(5);
+        if !self.electrum.is_empty() {
+            // P6-X85: Electrum is on — the asset must verify; a gate that never
+            // opens is a scene failure, not the degraded render.
+            self.pump("asset metadata verified", asset_row_wait_secs(), |_| {
+                self.app()
+                    .is_ok_and(|app| app.global::<rl_gui::AssetDetail>().get_send_enabled())
+            })?;
+        }
         let unverified = {
             let app = self.app()?;
             let d = app.global::<rl_gui::AssetDetail>();
@@ -3071,5 +3160,31 @@ mod auto_lock_world_tests {
         let mut live = World::new(WorldKind::Regtest(vec![("127.0.0.1".to_string(), 1)]), dir);
         live.auto_lock_off = true;
         assert_eq!(live.cfg().auto_lock_minutes, 0);
+    }
+}
+
+#[cfg(test)]
+mod electrum_world_tests {
+    use super::{World, WorldKind, parse_electrum_list};
+
+    /// P6-X85: the runner's `RL_SHOTS_REGTEST_ELECTRUM` list turns Electrum on
+    /// in the live regtest world with exactly those servers; without it every
+    /// world keeps the product default (off).
+    #[test]
+    fn the_regtest_electrum_list_turns_electrum_on_in_the_live_world_only() {
+        assert_eq!(
+            parse_electrum_list(" 127.0.0.1:40001, 127.0.0.1:40002 ,"),
+            vec!["127.0.0.1:40001".to_string(), "127.0.0.1:40002".to_string()]
+        );
+        assert!(parse_electrum_list("").is_empty());
+        let dir = std::env::temp_dir().join("rl-ui-shots-x85-unit");
+        let port = vec![("127.0.0.1".to_string(), 1)];
+        let plain = World::new(WorldKind::Regtest(port.clone()), dir.clone());
+        assert!(!plain.cfg().electrum_enabled, "the product default is off");
+        let mut live = World::new(WorldKind::Regtest(port), dir);
+        live.electrum = parse_electrum_list("127.0.0.1:40001,127.0.0.1:40002");
+        let cfg = live.cfg();
+        assert!(cfg.electrum_enabled);
+        assert_eq!(cfg.electrum_servers, live.electrum);
     }
 }
