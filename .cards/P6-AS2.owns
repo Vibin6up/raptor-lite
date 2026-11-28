@@ -1,0 +1,3 @@
+# P6-AS2 (ASSET-CREATE-SPEC card A2): sign_compact + signed_message_digest (asset mint signatures).
+.cards/P6-AS2.owns
+crates/rl-primitives/src/ecdsa.rs

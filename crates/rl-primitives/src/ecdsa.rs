@@ -239,6 +239,51 @@ pub fn recover_compact(digest: &[u8; 32], sig: &[u8]) -> Result<PublicKey, Ecdsa
         .map_err(|_| EcdsaError::RecoveryFailed)
 }
 
+/// Message magic prefix of Core's message signatures
+/// (`src/util/validation.cpp:20`, develop@458a069).
+const MESSAGE_MAGIC: &[u8] = b"DarkCoin Signed Message:\n";
+
+/// Compact recoverable signature — Core's `CKey::SignCompact`
+/// (`src/key.cpp:237-251`, develop@458a069), as produced by Core's
+/// `signmessage` RPC and by the asset-mint authorization
+/// (`CMintAssetTx`, `providertx.cpp:369-374`).
+///
+/// Layout: `[27 + recid + (4 if compressed else 0), r: 32 BE, s: 32 BE]` —
+/// the exact inverse of [`recover_compact`]: recovery yields the signer's
+/// public key, and the header byte carries the key form (compressed base
+/// 31, uncompressed base 27) that callers compare against a stored address.
+///
+/// Determinism and low-S match Core exactly: libsecp256k1's recoverable
+/// signing path uses the RFC 6979 nonce and normalizes S to the low half
+/// of the order internally, so output is byte-identical across runs and
+/// always low-S (S <= [`HALF_ORDER`]).
+pub fn sign_compact(
+    digest: &[u8; 32],
+    secret: &SecretKey,
+    compressed: bool,
+) -> Result<[u8; 65], EcdsaError> {
+    let msg = Message::from_digest_slice(digest).map_err(|_| EcdsaError::MalformedDer)?;
+    let sig = Secp256k1::signing_only().sign_ecdsa_recoverable(&msg, secret);
+    let (recid, rs) = sig.serialize_compact();
+    let mut out = [0u8; 65];
+    out[0] = 27 + recid.to_i32() as u8 + if compressed { 4 } else { 0 };
+    out[1..].copy_from_slice(&rs);
+    Ok(out)
+}
+
+/// Core's message-signature digest (`CMessageSigner::SignMessage`,
+/// `src/messagesigner.cpp:24-30`): the sha256d of
+/// `varstr("DarkCoin Signed Message:\n") ‖ varstr(message)` — the same
+/// construction `rl_spv::sporks::message_hash` applies to spork sign
+/// strings. Feeds [`sign_compact`] and [`recover_compact`] for wallet
+/// message signatures and asset-mint authorization (spec §1.3).
+pub fn signed_message_digest(message: &[u8]) -> [u8; 32] {
+    let mut enc = crate::encoding::Encoder::new();
+    enc.var_bytes(MESSAGE_MAGIC);
+    enc.var_bytes(message);
+    crate::hash::sha256d(&enc.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +526,169 @@ mod tests {
             Ok(pk) => assert_ne!(pk, pubk),
             Err(other) => panic!("unexpected variant from recover_compact: {other:?}"),
         }
+    }
+
+    #[test]
+    fn core_regtest_signmessage_vector() {
+        // Vector captured from regtest Core (faucet wallet, develop@458a069):
+        //   importprivkey <test_key WIF>
+        //   signmessage yaJiNZTc3Xn6xPJf6WxL1kp8yeDaC2TeQa "P6-AS2 asset mint vector"
+        //     -> H/rAGmUSRvBm/qtgZza3lqNDvdg9FF3YHTVhrfyegRcKDLxjQQvVVnlNb6jDhGhE0E0hyJdY3AQdrS7W92o5azQ=
+        //   verifymessage <same addr> -> true
+        //   verifymessage <different addr> -> false
+        //   verifymessage <different message> -> false
+        // (full RPC transcript in the P6-AS2 completion report)
+        let key = test_key();
+        let pubk = key.public_key(&Secp256k1::signing_only());
+        let msg = b"P6-AS2 asset mint vector";
+        const CORE_SIG: [u8; 65] = [
+            0x1F, 0xFA, 0xC0, 0x1A, 0x65, 0x12, 0x46, 0xF0, 0x66, 0xFE, 0xAB, 0x60, 0x67, 0x36,
+            0xB7, 0x96, 0xA3, 0x43, 0xBD, 0xD8, 0x3D, 0x14, 0x5D, 0xD8, 0x1D, 0x35, 0x61, 0xAD,
+            0xFC, 0x9E, 0x81, 0x17, 0x0A, 0x0C, 0xBC, 0x63, 0x41, 0x0B, 0xD5, 0x56, 0x79, 0x4D,
+            0x6F, 0xA8, 0xC3, 0x84, 0x68, 0x44, 0xD0, 0x4D, 0x21, 0xC8, 0x97, 0x58, 0xDC, 0x04,
+            0x1D, 0xAD, 0x2E, 0xD6, 0xF7, 0x6A, 0x39, 0x6B, 0x34,
+        ];
+        // Header byte 0x1f = 31 = 27 + recid(0) + 4 (compressed wallet key).
+        assert_eq!(CORE_SIG[0], 31);
+        // 1. Our digest + Core's signature recover the expected key (proves
+        //    signed_message_digest matches Core's CHashWriter form).
+        let digest = signed_message_digest(msg);
+        assert_eq!(
+            recover_compact(&digest, &CORE_SIG).unwrap(),
+            pubk,
+            "Core sig must recover the vector key"
+        );
+        assert_eq!(
+            crate::hash::hash160(&recover_compact(&digest, &CORE_SIG).unwrap().serialize()),
+            crate::hash::hash160(&pubk.serialize()),
+            "key id must match (Core compares GetID)"
+        );
+        // 2. Our sign_compact reproduces Core's 65 bytes byte for byte
+        //    (both sides: libsecp256k1 recoverable sign + RFC 6979).
+        assert_eq!(sign_compact(&digest, &key, true).unwrap(), CORE_SIG);
+    }
+
+    #[test]
+    fn sign_compact_roundtrip_compressed_and_uncompressed() {
+        let key = test_key();
+        let pubk = key.public_key(&Secp256k1::signing_only());
+        let d = digest(11);
+        for &compressed in &[true, false] {
+            let sig = sign_compact(&d, &key, compressed).unwrap();
+            // Header: compressed base 31, uncompressed base 27, recid 0..=3
+            // (Core key.cpp:249: 27 + rec + (fCompressed ? 4 : 0)).
+            let base = if compressed { 31 } else { 27 };
+            let recid = sig[0] as i32 - base;
+            assert!((0..=3).contains(&recid), "header byte {}", sig[0]);
+            // Exact inverse of recover_compact: same key id (hash160 of the
+            // recovered pubkey equals the signer's — Core compares ids this
+            // way in CHashSigner::VerifyHash).
+            let recovered = recover_compact(&d, &sig).unwrap();
+            assert_eq!(recovered, pubk, "compressed={compressed}");
+            assert_eq!(
+                crate::hash::hash160(&recovered.serialize()),
+                crate::hash::hash160(&pubk.serialize()),
+                "key id must match, compressed={compressed}"
+            );
+        }
+    }
+
+    #[test]
+    fn sign_compact_is_low_s_and_deterministic() {
+        let key = test_key();
+        for i in 0..50u8 {
+            let sig = sign_compact(&digest(i), &key, true).unwrap();
+            let mut s = [0u8; 32];
+            s.copy_from_slice(&sig[33..65]);
+            assert!(
+                le_bytes_le(&s, &HALF_ORDER),
+                "digest {i}: compact S must be in the low half"
+            );
+            // RFC 6979: byte-identical on re-sign (same as Core's
+            // secp256k1_nonce_function_rfc6979 path).
+            assert_eq!(
+                sign_compact(&digest(i), &key, true).unwrap(),
+                sig,
+                "digest {i}: must be deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn sign_compact_wrong_key_recover_mismatch() {
+        let key = test_key();
+        let other = SecretKey::from_slice(&[0x42u8; 32]).unwrap();
+        let d = digest(21);
+        // A signature by `key` must never recover to `other`'s key, in
+        // either header form — the mint authorization's rejection shape.
+        for &compressed in &[true, false] {
+            let sig = sign_compact(&d, &key, compressed).unwrap();
+            let recovered = recover_compact(&d, &sig).unwrap();
+            assert_ne!(
+                recovered,
+                other.public_key(&Secp256k1::signing_only()),
+                "compressed={compressed}: must not recover the wrong signer"
+            );
+            assert_ne!(
+                crate::hash::hash160(&recovered.serialize()),
+                crate::hash::hash160(&other.public_key(&Secp256k1::signing_only()).serialize())
+            );
+        }
+        // And the right signer recovers exactly.
+        let sig = sign_compact(&d, &other, true).unwrap();
+        assert_eq!(
+            recover_compact(&d, &sig).unwrap(),
+            other.public_key(&Secp256k1::signing_only())
+        );
+    }
+
+    #[test]
+    fn message_sign_recover_roundtrip() {
+        let key = test_key();
+        let pubk = key.public_key(&Secp256k1::signing_only());
+        let msg = b"ASSET|RTMq123|RTMq456|100|0123456789abcdef";
+        let d = signed_message_digest(msg);
+        for &compressed in &[true, false] {
+            let sig = sign_compact(&d, &key, compressed).unwrap();
+            assert_eq!(
+                recover_compact(&d, &sig).unwrap(),
+                pubk,
+                "compressed={compressed}"
+            );
+        }
+    }
+
+    #[test]
+    fn signed_message_digest_matches_core_construction() {
+        // The magic is 25 bytes ("DarkCoin Signed Message:\n" incl. \n) →
+        // one-byte varint 0x19.
+        assert_eq!(MESSAGE_MAGIC.len(), 25);
+        // Hand-assembled, exactly as CHashWriter serializes
+        // (varstr(magic) ‖ varstr(message)), double-SHA256'd.
+        let mut manual = Vec::with_capacity(25 + 1 + 3);
+        manual.push(0x19);
+        manual.extend_from_slice(MESSAGE_MAGIC);
+        manual.push(0x03);
+        manual.extend_from_slice(b"123");
+        assert_eq!(signed_message_digest(b"123"), crate::hash::sha256d(&manual));
+        // Empty message: varstr("") is a single 0x00 byte.
+        let mut empty = Vec::with_capacity(25 + 1);
+        empty.push(0x19);
+        empty.extend_from_slice(MESSAGE_MAGIC);
+        empty.push(0x00);
+        assert_eq!(signed_message_digest(b""), crate::hash::sha256d(&empty));
+        // A 300-byte message crosses the 1-byte varint limit (0xFD u16 LE)
+        // — long mint sign strings take this path.
+        let long = vec![0x5Au8; 300];
+        let mut long_manual = Vec::with_capacity(25 + 3 + 300);
+        long_manual.push(0x19);
+        long_manual.extend_from_slice(MESSAGE_MAGIC);
+        long_manual.push(0xFD);
+        long_manual.extend_from_slice(&300u16.to_le_bytes());
+        long_manual.extend_from_slice(&long);
+        assert_eq!(
+            signed_message_digest(&long),
+            crate::hash::sha256d(&long_manual)
+        );
     }
 }
