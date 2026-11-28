@@ -7454,6 +7454,11 @@ impl AppVm {
     /// Write the `Home` global now (counted for the P6-V41b test hook).
     fn write_home(&mut self) {
         self.home_syncs += 1;
+        // P6-X69c: X69's settled-state slot is the ONLY source of Home's
+        // "not final yet" note (design §3.3) — poll it in; the slot is
+        // sticky (`None` before any scan phase ran in this process), so
+        // the VM keeps a test-seam value the app never overrides.
+        self.home.set_scan_state(rl_core::spv::spv_scan_state());
         home::sync_to_global(&self.app, &self.home, home::unix_now());
     }
 

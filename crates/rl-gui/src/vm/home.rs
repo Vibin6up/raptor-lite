@@ -21,6 +21,7 @@ use rl_core::Txid;
 use rl_core::api::{
     Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
 };
+use rl_core::spv::ScanState;
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -88,6 +89,63 @@ pub enum FiatLine {
 /// question (the card stays, so the user can answer again).
 pub const HELD_SENDS_NOT_SAVED: &str = "Your answer was not saved. Try again.";
 
+/// P6-X69c: the plain note Home shows under the balance while X69's
+/// settled-state slot (`rl_core::spv::spv_scan_state`) is unsettled — the
+/// balance is what the scan has found SO FAR, not final (design §2: "Home
+/// shows what is found so far under a plain note"; §8 item 4, Michael's
+/// words).
+pub const UNSETTLED_NOTE: &str = "Still scanning. This balance is not final yet.";
+
+/// P6-X69c: Home's two status lines under the balance, from X69's
+/// settled-state slot — NEVER inferred from a timer or the balance (design
+/// §3.3):
+///
+/// - `Initial`: the first scan is running → [`UNSETTLED_NOTE`] only (the
+///   scan's own progress words belong to the onboarding screens — X60/X63b
+///   own those, not Home).
+/// - `Recheck`: the balance is not final → [`UNSETTLED_NOTE`], plus the
+///   re-check's real numbers "Checking for spent coins, X of Y" (X = the
+///   cursor, Y = the marker — the sync progress the re-check emits per
+///   batch); without a `Scanning` progress yet, the bare words (never a
+///   lie about numbers that are not there).
+/// - `CatchUp`: everything stored is final → no note; while new blocks are
+///   being added (a `Scanning` progress below its target) the transient
+///   "Catching up N new blocks" (N = the gap); once caught up, nothing.
+/// - `Settled` / `None` (no scan phase in this process yet): nothing.
+///
+/// Returns `(note, words)`; an empty string = the line is removed from the
+/// screen.
+#[must_use]
+pub fn scan_note_lines(state: Option<ScanState>, sync: Option<&SyncProgress>) -> (String, String) {
+    match state {
+        Some(ScanState::Initial) => (UNSETTLED_NOTE.to_owned(), String::new()),
+        Some(ScanState::Recheck) => {
+            let words = match sync {
+                Some(s) if s.phase == SyncPhase::Scanning && s.target_height > 0 => {
+                    format!(
+                        "Checking for spent coins, {} of {}",
+                        format::group_digits(u64::from(s.height)),
+                        format::group_digits(u64::from(s.target_height))
+                    )
+                }
+                _ => "Checking for spent coins".to_owned(),
+            };
+            (UNSETTLED_NOTE.to_owned(), words)
+        }
+        Some(ScanState::CatchUp) => match sync {
+            Some(s) if s.phase == SyncPhase::Scanning && s.target_height > s.height => {
+                let n = s.target_height - s.height;
+                (
+                    String::new(),
+                    format!("Catching up {} new blocks", format::group_digits(n.into())),
+                )
+            }
+            _ => (String::new(), String::new()),
+        },
+        Some(ScanState::Settled) | None => (String::new(), String::new()),
+    }
+}
+
 /// The home view model: the latest balances + sync progress, the fiat line
 /// and the recent rows (upserted per `TxChanged`, sorted
 /// (timestamp desc, txid), capped at [`RECENT_LIMIT`] — decision 3).
@@ -142,6 +200,13 @@ pub struct HomeVm {
     /// P6-X80: the answer that is out ("Send again" = `true`); its buttons
     /// wait until it lands.
     held_answer: Option<bool>,
+    /// P6-X69c: X69's settled-state slot (`rl_core::spv::spv_scan_state`) —
+    /// the ONLY source of [`scan_note_lines`] (never inferred from a timer
+    /// or the balance). The app polls the slot into it on every home write
+    /// (`AppVm::write_home`); the slot is sticky — `None` means no scan
+    /// phase has run in the process yet (a node-less app / test), so the
+    /// poll never overrides a value a test seam set.
+    scan_state: Option<ScanState>,
 }
 
 impl Default for HomeVm {
@@ -181,6 +246,7 @@ impl HomeVm {
             show_peers: true,
             held_sends: None,
             held_answer: None,
+            scan_state: None,
         }
     }
 
@@ -354,6 +420,23 @@ impl HomeVm {
     /// (`None`: the card stays and its buttons work again).
     pub fn set_held_answer(&mut self, answer: Option<bool>) {
         self.held_answer = answer;
+    }
+
+    /// P6-X69c: X69's settled-state slot value, or `None` before any scan
+    /// phase has run in the process (no note then — a node-less app never
+    /// claims a balance is not final).
+    #[must_use]
+    pub const fn scan_state(&self) -> Option<ScanState> {
+        self.scan_state
+    }
+
+    /// P6-X69c: the app polls `rl_core::spv::spv_scan_state()` into this on
+    /// every home write. The slot is sticky — the poll keeps a `None`
+    /// reading (it only overrides on `Some`), so the tests' seam survives.
+    pub fn set_scan_state(&mut self, state: Option<ScanState>) {
+        if state.is_some() {
+            self.scan_state = state;
+        }
     }
 
     /// The sync pill's `(text, syncing, detail)` for the latest progress and
@@ -548,6 +631,13 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_peers_text(SharedString::from(text));
     g.set_peers_tone(tone);
     g.set_peers_label(SharedString::from(label));
+    // P6-X69c: the two status lines under the balance — from X69's
+    // settled-state slot ONLY (the VM field `AppVm::write_home` keeps
+    // current; never inferred from a timer or the balance). An empty
+    // string removes the line on the screen.
+    let (note, words) = scan_note_lines(vm.scan_state(), vm.sync.as_ref());
+    g.set_scan_note_text(SharedString::from(note));
+    g.set_scan_progress_text(SharedString::from(words));
     // Decision 3: the five newest rows (already sorted + capped by the VM).
     let rows: Vec<ActivityRow> = vm
         .rows(now)
@@ -803,6 +893,14 @@ mod tests {
         }
     }
 
+    /// The sync progress of the [`progress`] helper — for the pure
+    /// functions that take the progress itself (P6-X69c: `scan_note_lines`).
+    fn sp(phase: SyncPhase, height: u32, target: u32) -> SyncProgress {
+        progress(phase, height, target)
+            .sync
+            .expect("the helper sets sync")
+    }
+
     /// P6-M15 (Michael 11-21): the session's first settled steady state
     /// latches; from then on the per-block round at the tip reads Synced
     /// (the height following the scan), and a real gap reads Syncing.
@@ -860,5 +958,130 @@ mod tests {
         assert_eq!(vm.sync_pill(None).0, "Synced · #1,000");
         vm.apply_flush(&progress(SyncPhase::Scanning, 1_000, 1_002));
         assert_eq!(vm.sync_pill(None).0, "Synced · #1,000");
+    }
+
+    /// P6-X69c: the note lines follow X69's settled-state slot exactly —
+    /// never inferred from a timer or the balance (design §3.3, §8 item 4):
+    /// - `Initial`: the plain note only (the first scan's own words belong to
+    ///   the onboarding screens — X60/X63b own those);
+    /// - `Recheck`: the note + the re-check's real numbers ("Checking for
+    ///   spent coins, X of Y" — the cursor of the marker);
+    /// - `CatchUp`: the balance IS final — no note; the transient words
+    ///   "Catching up N new blocks" while new blocks are added, nothing once
+    ///   caught up;
+    /// - `Settled` / `None` (no scan phase in this process yet): nothing.
+    #[test]
+    fn scan_note_lines_follow_x69_slot() {
+        use rl_core::spv::ScanState;
+
+        // Settled and "no scan yet": nothing, whatever the numbers say.
+        assert_eq!(
+            scan_note_lines(Some(ScanState::Settled), None),
+            (String::new(), String::new())
+        );
+        assert_eq!(scan_note_lines(None, None), (String::new(), String::new()));
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::Settled),
+                Some(&sp(SyncPhase::Scanning, 10, 20))
+            ),
+            (String::new(), String::new()),
+            "settled beats any leftover scanning numbers"
+        );
+
+        // Initial: the note only.
+        assert_eq!(
+            scan_note_lines(Some(ScanState::Initial), None),
+            (UNSETTLED_NOTE.to_owned(), String::new())
+        );
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::Initial),
+                Some(&sp(SyncPhase::Scanning, 1_000, 1_000_000))
+            ),
+            (UNSETTLED_NOTE.to_owned(), String::new()),
+            "no progress words on Home while the first scan runs"
+        );
+
+        // Recheck: the note + the real numbers (the cursor of the marker,
+        // from the re-check's per-batch progress).
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::Recheck),
+                Some(&sp(SyncPhase::Scanning, 12_345, 31_000_000))
+            ),
+            (
+                UNSETTLED_NOTE.to_owned(),
+                "Checking for spent coins, 12,345 of 31,000,000".to_owned()
+            )
+        );
+        // No progress flushed yet (or a stale steady-state one before the
+        // first re-check batch): the words without numbers — never a lie.
+        assert_eq!(
+            scan_note_lines(Some(ScanState::Recheck), None),
+            (
+                UNSETTLED_NOTE.to_owned(),
+                "Checking for spent coins".to_owned()
+            )
+        );
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::Recheck),
+                Some(&sp(SyncPhase::SteadyState, 31_000_000, 31_000_000))
+            ),
+            (
+                UNSETTLED_NOTE.to_owned(),
+                "Checking for spent coins".to_owned()
+            ),
+            "a stale steady-state flush carries no cursor"
+        );
+
+        // CatchUp: the balance is final — no note; the transient words while
+        // new blocks are added (N = the gap), nothing once caught up.
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::CatchUp),
+                Some(&sp(SyncPhase::Scanning, 30_999_950, 31_000_000))
+            ),
+            (String::new(), "Catching up 50 new blocks".to_owned())
+        );
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::CatchUp),
+                Some(&sp(SyncPhase::Scanning, 31_000_000, 31_000_000))
+            ),
+            (String::new(), String::new()),
+            "caught up: no words"
+        );
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::CatchUp),
+                Some(&sp(SyncPhase::SteadyState, 31_000_000, 31_000_000))
+            ),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            scan_note_lines(Some(ScanState::CatchUp), None),
+            (String::new(), String::new())
+        );
+    }
+
+    /// P6-X69c: the VM carries X69's slot value (`None` before any scan
+    /// phase ran in the process — a node-less app never shows the note);
+    /// the app polls the slot into it on every home write.
+    #[test]
+    fn scan_state_defaults_none_and_the_setter_flips_it() {
+        use rl_core::spv::ScanState;
+        let mut vm = HomeVm::new();
+        assert_eq!(vm.scan_state(), None);
+        vm.set_scan_state(Some(ScanState::Recheck));
+        assert_eq!(vm.scan_state(), Some(ScanState::Recheck));
+        assert_eq!(
+            scan_note_lines(vm.scan_state(), Some(&sp(SyncPhase::Scanning, 5, 10))),
+            (
+                UNSETTLED_NOTE.to_owned(),
+                "Checking for spent coins, 5 of 10".to_owned()
+            )
+        );
     }
 }
