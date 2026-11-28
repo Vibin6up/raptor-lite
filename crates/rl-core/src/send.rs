@@ -51,7 +51,7 @@ use rl_primitives::tx::{AssetMeta, AssetTransfer, FutureTx, OutPoint, RawTx, TxO
 use rl_store::WalletDb;
 use rl_wallet::builder::{self, BuildError, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, AssetCoin, Coin, FeeRate};
-use rl_wallet::keys::Keychain;
+use rl_wallet::keys::{Keychain, MAX_DERIVATION_INDEX};
 use rl_wallet::ledger::{FLAG_ASSET, Ledger, LedgerError, UtxoView};
 use rusqlite::{Connection, params};
 
@@ -621,7 +621,8 @@ fn reserve_index(rt: &CoreRuntime, db: &WalletDb, chain: DerivedChain) -> Result
     while reserved.contains(&index) {
         index += 1;
     }
-    Ok(index)
+    // P6-X62: never an index past the derivation cap.
+    crate::wallet_runtime::allocatable(index)
 }
 
 /// P6-V33 (finding 073): the stored indexes of `chain` (account 0) whose
@@ -643,7 +644,11 @@ fn unpaid_indexes(db: &WalletDb, chain: i64) -> Result<Vec<u32>, CoreError> {
         let i = r.map_err(|e| CoreError::Io(e.to_string()))?;
         // A corrupt negative or oversized index is skipped, never a panic
         // (AGENTS rule 5); the fallback path still finds a fresh index.
-        if let Ok(i) = u32::try_from(i) {
+        // P6-X62: an index at or past the derivation cap is oversized too
+        // (the fallback's `next_*_index` then refuses the changed file).
+        if let Ok(i) = u32::try_from(i)
+            && i < MAX_DERIVATION_INDEX
+        {
             out.push(i);
         }
     }
@@ -2152,16 +2157,24 @@ pub(crate) fn keymap(
         for internal in [false, true] {
             let chain: i64 = if internal { 1 } else { 0 };
             let m = max_idx(chain)?;
-            // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap.
-            let top = (if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64;
+            // P6-X62 (X17-R item 8): a stored row at or past the derivation
+            // cap is a changed file; before, the map derived every address
+            // up to it (a hang, then out of memory, at every draft).
+            if m >= i64::from(MAX_DERIVATION_INDEX) {
+                return Err(CoreError::WalletFileChanged);
+            }
+            // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap,
+            // never past the cap (P6-X62; real wallets sit far below it).
+            let top = ((if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64)
+                .min(u64::from(MAX_DERIVATION_INDEX));
             for idx in 0..top {
                 let addr = match via_index {
                     Some(wo) => wo
                         .address(internal, idx as u32, &rt.params)
-                        .map_err(|e| CoreError::Other(e.to_string()))?,
+                        .map_err(crate::core::map_key)?,
                     None => kc
                         .address(ACCOUNT, internal, idx as u32, &rt.params)
-                        .map_err(|e| CoreError::Other(e.to_string()))?,
+                        .map_err(crate::core::map_key)?,
                 };
                 let kp = rl_wallet::builder::KeyPath {
                     account: ACCOUNT,
@@ -5211,6 +5224,93 @@ mod tests {
             })
             .unwrap();
             core.shutdown().await;
+        }
+    }
+
+    /// P6-X62 (X17-R item 8): the send key map and the change index stop at
+    /// the derivation cap. Test helpers panic on failure (clippy.toml
+    /// intent).
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod x62 {
+        use super::*;
+
+        /// Move the wallet's one external row to `index` (its text stays).
+        fn set_row_index(index: i64) {
+            crate::core::with_runtime(|rt| {
+                rt.db
+                    .as_ref()
+                    .unwrap()
+                    .conn()
+                    .execute(
+                        "UPDATE addresses SET derivation_index = ?1 WHERE chain = ?2",
+                        rusqlite::params![index, crate::wallet_runtime::CHAIN_EXTERNAL],
+                    )
+                    .map_err(|e| CoreError::Io(e.to_string()))
+            })
+            .unwrap();
+        }
+
+        /// A stored row at or past the cap is a changed file for the key map
+        /// (a draft's step 4) and for the next change index, at once. Before
+        /// the cap the key map derived every address up to the row: minutes
+        /// at the cap, out of memory near 2^31. Below the cap the map is as
+        /// before: `0..=row + 20` external, `0..20` internal.
+        #[tokio::test]
+        async fn the_key_map_refuses_a_row_past_the_cap() {
+            let _g = crate::core::test_guard();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir =
+                std::env::temp_dir().join(format!("rl-send-x62-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let core = Core::start(CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: vec![],
+                paranoid: false,
+            })
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            core.create_wallet(CreateWallet {
+                name: "w".into(),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+                passphrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            core.receive_address(None).await;
+
+            let map_len = || {
+                crate::core::with_runtime(|rt| keymap(rt.keychain.as_ref(), rt).map(|m| m.len()))
+            };
+            assert_eq!(map_len().unwrap(), 21 + 20, "one row at index 0");
+            for past in [MAX_DERIVATION_INDEX, 5_000_000, (1 << 31) - 1] {
+                set_row_index(i64::from(past));
+                let t = std::time::Instant::now();
+                assert_eq!(
+                    map_len(),
+                    Err(CoreError::WalletFileChanged),
+                    "row at {past}"
+                );
+                let next = crate::core::with_runtime(|rt| {
+                    let db = rt.db.as_ref().unwrap();
+                    reserve_index(rt, db, DerivedChain::External)
+                });
+                assert_eq!(next, Err(CoreError::WalletFileChanged), "next at {past}");
+                assert!(
+                    t.elapsed() < std::time::Duration::from_secs(2),
+                    "row at {past}: took {:?}",
+                    t.elapsed()
+                );
+            }
+            set_row_index(100);
+            assert_eq!(map_len().unwrap(), 121 + 20, "one row at index 100");
+            core.shutdown().await;
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

@@ -17,7 +17,7 @@ import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
-import { KitIconButton } from "../components/kit.slint"; // P6-X36: Maturing's "i"
+import { KitHoverZone, KitHoverTip } from "../components/kit.slint"; // P6-X71: balance tips
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -51,9 +51,8 @@ export global Home {
     // P6-X36 (Michael 11-26): maturing rewards — mining and smartnode rewards
     // under 101 confirmations, apart from Locked (futures). The three small
     // balances always show ("0 RTM" when empty) so the card never jumps.
+    // P6-X71: each balance explains itself on hover (the card's tips).
     in property<string> maturing-text: "0 RTM";
-    // The Maturing note under the row, opened and closed by its "i" button.
-    in-out property<bool> maturing-note-open: false;
     // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_pill.
     in property<string> sync-text: "Syncing 0 %";
     // The pill's detail line (Fable 020 item 4): the backoff's last_error
@@ -133,9 +132,10 @@ component HomeFiatLine inherits Rectangle {
 // label over the body-600 amount (today's Pending/Locked style), aligned
 // left, centre or right inside its own natural width; or, `stacked` (the
 // narrow card), the label on the left and the amount on the right of one
-// line. The row is as tall as today's label + amount pair: Maturing's "i"
-// button (the kit icon's 24 px) is centred on the label line and may reach a
-// few px past it into the spacing, so the card does not grow.
+// line. P6-X71 (Michael 11-27): the whole figure is a hover zone — the
+// pointer on the title or the amount (or Tab) asks for its sentence, which
+// the screen's tip box shows. No "i" button any more, so Maturing's title
+// centres like the others.
 component BalanceFigure inherits Rectangle {
     in property<string> label: "";
     in property<string> amount: "";
@@ -143,13 +143,12 @@ component BalanceFigure inherits Rectangle {
     in property<string> name: "";
     in property<TextHorizontalAlignment> align: TextHorizontalAlignment.left;
     in property<bool> stacked: false;
-    // Maturing's "i" button after the label (a press fires `info-clicked`).
-    in property<bool> info: false;
-    in property<string> info-label: "";
-    callback info-clicked;
+    // P6-X71: the sentence, and where the pointer and the keyboard are.
+    in property<string> tip: "";
+    out property<bool> hovered: zone.hovered;
+    out property<bool> keyboard-focused: zone.keyboard-focused;
 
-    property<length> info-w: root.info ? Theme.s5 + Theme.s1 : 0px;
-    property<length> head-w: label-t.preferred-width + root.info-w;
+    property<length> head-w: label-t.preferred-width;
     // The width one-row placement needs, whatever the mode (the owner's
     // fit test reads it; it never depends on the owner's width).
     out property<length> natural-width: max(root.head-w, amount-t.preferred-width);
@@ -165,6 +164,19 @@ component BalanceFigure inherits Rectangle {
         : root.align == TextHorizontalAlignment.center ? (root.width - root.head-w) / 2
         : root.width - root.head-w;
 
+    // P6-X71: under the texts (they ignore the pointer, so it reaches the
+    // zone). The zone is the figure's one element for assistive tech: the
+    // name carries the amount (P6-G33: "Pending balance 0.5 RTM", not just
+    // "Pending balance") and the sentence is its description. Stacked lines
+    // touch, so there the ring hugs the line.
+    zone := KitHoverZone {
+        width: root.width;
+        height: root.height;
+        tip: root.tip;
+        ring-gap: root.stacked ? 0px : Theme.s1;
+        accessible-label: root.name + root.amount;
+    }
+
     label-t := Text {
         x: root.head-x;
         y: 0px;
@@ -177,27 +189,13 @@ component BalanceFigure inherits Rectangle {
         accessible-role: none;
     }
 
-    if root.info : info-btn := KitIconButton {
-        x: root.head-x + label-t.preferred-width + Theme.s1;
-        y: (root.line-h - self.height) / 2;
-        width: Theme.s5;
-        height: Theme.s5;
-        icon: "i";
-        accessible-text: root.info-label;
-        clicked => {
-            root.info-clicked();
-        }
-    }
-
     amount-t := Text {
         x: root.stacked ? root.width - self.width : 0px;
         y: root.stacked ? 0px : root.line-h + Theme.s1;
         width: root.stacked ? self.preferred-width : root.width;
         height: root.stacked ? root.line-h : self.preferred-height;
-        accessible-role: AccessibleRole.content-info;
-        // P6-G33 (062 item 1): the name carries the amount — a screen-reader
-        // user hears "Pending balance 0.5 RTM", not just "Pending balance".
-        accessible-label: root.name + self.text;
+        // P6-X71: the zone reads the name with the amount.
+        accessible-role: none;
         text: root.amount;
         color: Theme.text;
         font-size: Theme.t-body;
@@ -228,9 +226,58 @@ component AvailableCard inherits Rectangle {
     }
     in property<string> pending: "";
     in property<string> locked: "";
-    // P6-X36: maturing rewards, and whether the Maturing note is open.
+    // P6-X36: maturing rewards.
     in property<string> maturing: "";
-    in-out property<bool> note-open: false;
+
+    // P6-X71 (Michael 11-27, replacing Maturing's "i" note): each balance
+    // explains itself while the pointer is on its title or amount, or Tab
+    // has reached it — one short sentence each. Available's second sentence
+    // goes with the ≈ line (no line, no sentence about it).
+    property<string> available-tip: root.fiat != ""
+        ? "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+        : "Coins you can spend now.";
+    property<string> locked-tip: "Coins in futures that unlock after a set number of blocks or a set time.";
+    property<string> maturing-tip: "Mining or smartnode rewards. They can be spent after 101 confirmations.";
+    property<string> pending-tip: "Incoming coins in transactions that are not in a block yet.";
+    // Available also answers a pointer on a figure ≈ line (a figure has no
+    // tip of its own; the `≈ —` placeholder keeps X39's).
+    property<bool> available-hovered: avail-zone.hovered || (root.fiat-hovered && root.fiat-tip == "");
+    // The item that asks (0 Available, 1 Locked, 2 Maturing, 3 Pending,
+    // -1 none): the pointer's first, else the keyboard's.
+    property<int> tip-item: root.available-hovered ? 0
+        : locked-fig.hovered ? 1
+        : maturing-fig.hovered ? 2
+        : pending-fig.hovered ? 3
+        : avail-zone.keyboard-focused ? 0
+        : locked-fig.keyboard-focused ? 1
+        : maturing-fig.keyboard-focused ? 2
+        : pending-fig.keyboard-focused ? 3
+        : -1;
+    // The screen draws the box over everything (a box inside the card would
+    // sit under the buttons below it): the sentence, and the item's box in
+    // window coordinates.
+    out property<bool> tip-shown: root.tip-item >= 0;
+    out property<string> tip-text: root.tip-item == 0 ? root.available-tip
+        : root.tip-item == 1 ? root.locked-tip
+        : root.tip-item == 2 ? root.maturing-tip
+        : root.tip-item == 3 ? root.pending-tip
+        : "";
+    out property<length> tip-x: root.tip-item == 1 ? locked-fig.absolute-position.x
+        : root.tip-item == 2 ? maturing-fig.absolute-position.x
+        : root.tip-item == 3 ? pending-fig.absolute-position.x
+        : avail-zone.absolute-position.x;
+    out property<length> tip-y: root.tip-item == 1 ? locked-fig.absolute-position.y
+        : root.tip-item == 2 ? maturing-fig.absolute-position.y
+        : root.tip-item == 3 ? pending-fig.absolute-position.y
+        : avail-zone.absolute-position.y;
+    out property<length> tip-width: root.tip-item == 1 ? locked-fig.width
+        : root.tip-item == 2 ? maturing-fig.width
+        : root.tip-item == 3 ? pending-fig.width
+        : avail-zone.width;
+    out property<length> tip-height: root.tip-item == 1 ? locked-fig.height
+        : root.tip-item == 2 ? maturing-fig.height
+        : root.tip-item == 3 ? pending-fig.height
+        : avail-zone.height;
 
     min-width: Theme.s8;
     border-radius: Theme.r-lg;
@@ -245,10 +292,21 @@ component AvailableCard inherits Rectangle {
     // card's bottom). The second row's text undercounts in the preferred
     // pass, so the binding re-resolves when the fonts measure in.
     height: self.preferred-height;
-    // Combined reading for assistive tech (the kit card's pattern): title +
-    // amount, one element — the inner texts are role:none.
-    accessible-role: AccessibleRole.content-info;
-    accessible-label: amount != "" ? "Available " + amount : "Available";
+
+    // P6-X71: Available's hover zone — row 1 (the title and the amount) —
+    // drawn UNDER the row, so the fiat line keeps its own pointer (X39). Its
+    // explicit geometry keeps it out of the card's size. It carries the
+    // combined reading for assistive tech (the kit card's pattern: title +
+    // amount, one element — the inner texts are role:none), with the
+    // sentence as its description.
+    avail-zone := KitHoverZone {
+        x: body.x;
+        y: body.y;
+        width: body.width;
+        height: body.height;
+        tip: root.available-tip;
+        accessible-label: root.amount != "" ? "Available " + root.amount : "Available";
+    }
 
     // The layout is NOT `height: parent.height` (that fills the card and
     // routes the rows' heights through the layout-cache into the card's own
@@ -271,7 +329,7 @@ component AvailableCard inherits Rectangle {
                 spacing: Theme.s1;
                 horizontal-stretch: 1;
 
-                Text {
+                title-t := Text {
                     accessible-role: none;
                     text: "Available";
                     color: Theme.muted;
@@ -335,8 +393,11 @@ component AvailableCard inherits Rectangle {
                 // P6-G33 (062 item 1): the name carries the locked amount.
                 name: "Locked futures balance ";
                 align: TextHorizontalAlignment.left;
+                tip: root.locked-tip;
             }
 
+            // P6-X71: no "i" button and no note under the row (the hover tip
+            // replaces both), so the title centres over the amount.
             maturing-fig := BalanceFigure {
                 x: parent.one-row ? (parent.width - self.width) / 2 : 0px;
                 y: parent.one-row ? 0px : locked-fig.stack-height + Theme.s1;
@@ -346,11 +407,7 @@ component AvailableCard inherits Rectangle {
                 amount: root.maturing;
                 name: "Maturing balance ";
                 align: TextHorizontalAlignment.center;
-                info: true;
-                info-label: "What Maturing means";
-                info-clicked => {
-                    root.note-open = !root.note-open;
-                }
+                tip: root.maturing-tip;
             }
 
             pending-fig := BalanceFigure {
@@ -362,20 +419,8 @@ component AvailableCard inherits Rectangle {
                 amount: root.pending;
                 name: "Pending balance ";
                 align: TextHorizontalAlignment.right;
+                tip: root.pending-tip;
             }
-        }
-
-        // P6-X36: the Maturing note, opened by the "i" button (the app's info
-        // pattern: a press shows it, a second press hides it). Wrapped, so it
-        // fits the 480 px card.
-        if root.note-open : maturing-note := Text {
-            text: "New mining and smartnode rewards. They can be spent once they are 101 blocks old (about 3½ hours).";
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            font-weight: 400;
-            wrap: word-wrap;
-            accessible-role: AccessibleRole.content-info;
-            accessible-label: self.text;
         }
     }
 
@@ -604,7 +649,6 @@ export component HomeScreen inherits Rectangle {
                     pending: Home.pending-text;
                     locked: Home.locked-text;
                     maturing: Home.maturing-text;
-                    note-open <=> Home.maturing-note-open;
                 }
 
                 // Send / Receive: forward navigation (the VM pushes the routes).
@@ -756,5 +800,20 @@ export component HomeScreen inherits Rectangle {
         viewport-height: page-flick.height;
         content-height: page-flick.content-height;
         viewport-y <=> page-flick.content-y;
+    }
+
+    // P6-X71 (Michael 11-27): the balance card's tip, drawn LAST so the box
+    // sits over the card, the buttons and the rows near the item (a box inside
+    // the card would draw under the Send/Receive row). Under the item when it
+    // fits, above it when not, slid sideways to stay inside the screen.
+    balance-tip := KitHoverTip {
+        text: available.tip-text;
+        shown: available.tip-shown;
+        anchor-x: available.tip-x - root.absolute-position.x;
+        anchor-y: available.tip-y - root.absolute-position.y;
+        anchor-width: available.tip-width;
+        anchor-height: available.tip-height;
+        area-width: root.width;
+        area-height: root.height;
     }
 }

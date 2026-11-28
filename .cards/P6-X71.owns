@@ -1,0 +1,7 @@
+# P6-X71 (Home balance tips on hover / keyboard focus; Maturing "i" icon and note removed)
+.cards/P6-X71.owns
+crates/rl-gui/ui/components/hover-tip.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_home_price.rs

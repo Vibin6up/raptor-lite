@@ -27,7 +27,7 @@
 
 use std::cell::Cell;
 
-use rl_core::api::{CoreError, ReceiveAddress};
+use rl_core::api::{AddressSource, CoreError, ReceiveAddress};
 use rl_core::{Address, Chain};
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
@@ -53,6 +53,64 @@ pub struct ReceiveData {
     /// The address's saved own label (`Core::own_labels`, looked up in the
     /// same command pass); `None` = unlabelled.
     pub label: Option<String>,
+}
+
+/// What a "New address" press shows INSTEAD of a new address (P6-X74,
+/// Michael 11-27): the press is never a silent no-op.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NewAddressPanel {
+    /// No panel: the press makes an address.
+    #[default]
+    None,
+    /// The wallet holds imported keys beside its own key chain and the
+    /// warning was not acknowledged yet: new addresses come from the
+    /// wallet's own keys, not the imported key, so back up first. `words`:
+    /// the wallet has recovery words ("Show words" is offered).
+    ImportedKeyWarning {
+        /// The wallet holds recovery words.
+        words: bool,
+    },
+    /// The wallet holds imported keys only (no key chain of its own): it
+    /// cannot make new addresses — the panel says why and names the safe
+    /// path (a new wallet with words, then send to it).
+    NoNewAddresses,
+}
+
+impl NewAddressPanel {
+    /// The panel a "New address" press shows for this wallet (pure): no
+    /// chain → [`Self::NoNewAddresses`]; a chain beside imported keys,
+    /// not yet acknowledged → [`Self::ImportedKeyWarning`]; else none.
+    #[must_use]
+    pub fn for_source(src: &AddressSource) -> Self {
+        if !src.hd_chain {
+            Self::NoNewAddresses
+        } else if src.imported_keys && !src.imported_warning_seen {
+            Self::ImportedKeyWarning { words: src.words }
+        } else {
+            Self::None
+        }
+    }
+
+    /// The screen's `panel` value: "" / "warning" / "none".
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::ImportedKeyWarning { .. } => "warning",
+            Self::NoNewAddresses => "none",
+        }
+    }
+}
+
+/// One receive command pass's outcome (P6-X74): an address, or — for a
+/// "New address" press in a wallet holding imported keys — the panel to
+/// show instead.
+#[derive(Clone, Debug)]
+pub enum ReceiveOutcome {
+    /// The address (and its symbol and label).
+    Address(ReceiveData),
+    /// No address was made: show this panel.
+    Panel(NewAddressPanel),
 }
 
 /// One row of "Your addresses" as the screen shows it (every string
@@ -107,6 +165,9 @@ pub struct ReceiveVm {
     amount_error: String,
     /// The "New address" brake line (P5-FX-018, Michael's D7).
     new_address_error: String,
+    /// The panel a "New address" press opened instead of an address
+    /// (P6-X74).
+    panel: NewAddressPanel,
     /// "Your addresses", newest first (`Core::receive_addresses`).
     rows: Vec<ReceiveAddress>,
     /// Whether the last page came back full (another may exist).
@@ -134,6 +195,7 @@ impl Default for ReceiveVm {
             label_error: String::new(),
             amount_error: String::new(),
             new_address_error: String::new(),
+            panel: NewAddressPanel::None,
             rows: Vec::new(),
             more: false,
             list_loaded: false,
@@ -183,6 +245,27 @@ impl ReceiveVm {
     pub fn begin_fetch(&mut self) {
         self.in_flight = true;
         self.new_address_error.clear();
+        self.panel = NewAddressPanel::None;
+    }
+
+    /// A "New address" press landed as a panel instead of an address
+    /// (P6-X74): the call is over ("New address" stays disabled while the
+    /// panel asks).
+    pub fn show_panel(&mut self, panel: NewAddressPanel) {
+        self.in_flight = false;
+        self.panel = panel;
+    }
+
+    /// Close the "New address" panel (Cancel / OK, a backup button, or the
+    /// screen was entered again).
+    pub fn close_panel(&mut self) {
+        self.panel = NewAddressPanel::None;
+    }
+
+    /// The open "New address" panel ([`NewAddressPanel::None`] = none).
+    #[must_use]
+    pub fn panel(&self) -> NewAddressPanel {
+        self.panel
     }
 
     /// Apply one address outcome — exactly what the command thread delivers
@@ -599,6 +682,11 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     g.set_hint(vm.hint().into());
     g.set_link_active(vm.payment_link().is_some());
     g.set_new_address_error(vm.new_address_error().into());
+    g.set_panel(vm.panel.as_str().into());
+    g.set_panel_words(matches!(
+        vm.panel,
+        NewAddressPanel::ImportedKeyWarning { words: true }
+    ));
     g.set_busy(vm.in_flight);
     g.set_more(vm.more());
     g.set_list_note(vm.list_note().into());
@@ -1110,5 +1198,57 @@ mod tests {
         }));
         assert_eq!(vm.new_address_error(), "");
         assert_eq!(vm.address_text(), second_text);
+    }
+
+    /// P6-X74: which panel a "New address" press shows, by wallet kind.
+    #[test]
+    fn the_new_address_panel_follows_the_wallets_keys() {
+        let src = |hd_chain, imported_keys, words, imported_warning_seen| AddressSource {
+            hd_chain,
+            imported_keys,
+            words,
+            imported_warning_seen,
+        };
+        // Imported keys only (a WIF import): no new addresses, ever.
+        assert_eq!(
+            NewAddressPanel::for_source(&src(false, true, false, false)),
+            NewAddressPanel::NoNewAddresses
+        );
+        assert_eq!(
+            NewAddressPanel::for_source(&src(false, true, false, true)),
+            NewAddressPanel::NoNewAddresses,
+            "an acknowledgement never turns a WIF wallet into a chain"
+        );
+        // A chain beside imported keys: the warning until acknowledged.
+        assert_eq!(
+            NewAddressPanel::for_source(&src(true, true, true, false)),
+            NewAddressPanel::ImportedKeyWarning { words: true }
+        );
+        assert_eq!(
+            NewAddressPanel::for_source(&src(true, true, false, false)),
+            NewAddressPanel::ImportedKeyWarning { words: false }
+        );
+        assert_eq!(
+            NewAddressPanel::for_source(&src(true, true, true, true)),
+            NewAddressPanel::None
+        );
+        // A plain wallet (created, words or xpub restore): no panel.
+        assert_eq!(
+            NewAddressPanel::for_source(&src(true, false, true, false)),
+            NewAddressPanel::None
+        );
+
+        // The panel ends the call; a fresh request closes it.
+        let mut vm = ReceiveVm::new();
+        vm.begin_fetch();
+        vm.show_panel(NewAddressPanel::NoNewAddresses);
+        assert!(!vm.in_flight(), "the panel ends the call");
+        assert_eq!(vm.panel().as_str(), "none");
+        vm.begin_fetch();
+        assert_eq!(
+            vm.panel(),
+            NewAddressPanel::None,
+            "a fresh request closes it"
+        );
     }
 }

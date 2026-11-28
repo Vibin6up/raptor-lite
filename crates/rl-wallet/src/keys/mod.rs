@@ -13,7 +13,7 @@ pub mod watch_only;
 
 pub use derivation::{AccountCounters, Keychain, network_kind};
 pub use errors::KeyError;
-pub use gap::{DEFAULT_GAP, GapError, GapPolicy};
+pub use gap::{DEFAULT_GAP, GapError, GapPolicy, MAX_DERIVATION_INDEX};
 pub use imported::{ImportedAccount, ImportedKey};
 pub use mnemonic::Mnemonic;
 pub use watch_only::WatchOnly;

@@ -70,6 +70,8 @@ struct Calls {
     drafts: usize,
     /// P6-X47: the amount each `draft_send` asked for.
     draft_amounts: Vec<rl_core::api::SendAmount>,
+    /// P6-X76a: the future terms each `draft_send` carried (`None` = plain).
+    draft_futures: Vec<Option<rl_core::api::FutureParams>>,
     confirm: Vec<(DraftId, bool)>,
     unlocked: Vec<DraftId>,
     with_code: Vec<(DraftId, bool)>,
@@ -100,6 +102,7 @@ impl ReviewDoor for FakeDoor {
         let mut calls = self.calls();
         calls.drafts += 1;
         calls.draft_amounts.push(req.amount);
+        calls.draft_futures.push(req.future);
         drop(calls);
         *self.draft_done.lock().unwrap() = Some(on_done);
     }
@@ -1950,4 +1953,253 @@ fn every_mode_fits_at_1024x700_and_480x360() {
             }
         }
     }
+}
+
+// ── P6-X76a: sending a future (Michael's rc.1 notes, 11-27) ───────────────
+
+/// The Send form's line while it sends a future (P6-X76a).
+const FUTURE_FORM_NOTE: &str = "This send is a Future. After Next, you choose when it unlocks.";
+/// The terms' one plain line (P6-X76a; Core's `validateFutureCoin`: either
+/// trigger unlocks).
+const FUTURE_RULE_LINE: &str =
+    "Set blocks, a time, or both. With both, it unlocks at whichever comes first.";
+
+/// The rail's Futures, clicked (a real control): the Futures page shows.
+fn open_futures(s: &Setup) {
+    let row = ElementHandle::find_by_accessible_label(s.app.as_ref(), "Futures")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+        .expect("the rail's Futures row");
+    input::click(s.app.as_ref(), &row);
+    flush();
+    s.pump();
+    assert_eq!(s.route(), 8, "the Futures page");
+}
+
+/// The Futures page's one "Send a future", clicked: the Send form shows
+/// (the price answer the form's entry asks for is delivered, as in
+/// [`go_to_send`]).
+fn send_a_future(s: &Setup) {
+    open_futures(s);
+    let buttons: Vec<ElementHandle> =
+        ElementHandle::find_by_accessible_label(s.app.as_ref(), "Send a future").collect();
+    assert_eq!(
+        buttons.len(),
+        1,
+        "one \"Send a future\" on the Futures page (not one per section)"
+    );
+    assert_eq!(buttons[0].accessible_role(), Some(AccessibleRole::Button));
+    input::click(s.app.as_ref(), &buttons[0]);
+    flush();
+    let _ = s.tx().send(VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply::off(),
+    });
+    s.pump();
+    assert_eq!(s.route(), 9, "the Send form");
+}
+
+/// Fill the form shown (a valid address, 1 RTM of 10 RTM), click Next and
+/// land the plain draft: the review sheet opens.
+fn fill_and_next(s: &Setup) {
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "1");
+    click(&s.app, "Next");
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the draft started"
+    );
+    open_sheet(s);
+}
+
+/// The future terms the last `draft_send` carried: (blocks, seconds).
+fn last_terms(s: &Setup) -> Option<(Option<i32>, Option<i32>)> {
+    s.door
+        .calls()
+        .draft_futures
+        .last()
+        .copied()
+        .flatten()
+        .map(|p| (p.maturity, p.lock_time))
+}
+
+/// Build future send is on.
+fn build_on(s: &Setup) -> bool {
+    find(&s.app, "Build future send")
+        .accessible_enabled()
+        .unwrap_or(false)
+}
+
+/// P6-X76a item 1: the Futures page has ONE "Send a future" (a button near
+/// the top, none under Incoming or Outgoing). It opens Send as a future:
+/// the title and a line say so, Send all and Fee included are off (Core
+/// builds no future with the fee taken out of the amount), and the review
+/// sheet arrives with "Make this a Future" already on, its terms open and
+/// Confirm waiting for them. Cancel keeps the form a future send; Send from
+/// Home is a plain send again. Red before P6-X76a: two links (one per empty
+/// section), and Send opened as the plain form.
+#[test]
+fn send_a_future_opens_send_as_a_future_with_the_switch_on() {
+    let s = setup(status(false, true, Some(190)));
+    send_a_future(&s);
+    assert!(shown(&s.app, "Send a future"), "the form's title says so");
+    assert!(shown(&s.app, FUTURE_FORM_NOTE), "the form's line says so");
+    for switch in ["Send all", "Fee included"] {
+        assert_eq!(
+            find(&s.app, switch).accessible_enabled(),
+            Some(false),
+            "{switch} is off for a future"
+        );
+    }
+    fill_and_next(&s);
+    let on = find(&s.app, "Make this a Future");
+    assert_eq!(on.accessible_checked(), Some(true), "the switch is on");
+    assert!(shown(&s.app, "Unlock after (blocks)"), "the terms are open");
+    assert!(shown(&s.app, FUTURE_RULE_LINE), "the rule's line shows");
+    assert_eq!(
+        find(&s.app, "Confirm and send").accessible_enabled(),
+        Some(false),
+        "no plain send from Send a future while the switch is on"
+    );
+    type_in(&s.app, "Unlock after (blocks)", "5");
+    click(&s.app, "Build future send");
+    assert_eq!(
+        last_terms(&s),
+        Some((Some(5), None)),
+        "the rebuild asks for the future"
+    );
+
+    // Cancel: back on the form, still a future send.
+    click(&s.app, "Cancel");
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the form");
+    assert!(shown(&s.app, FUTURE_FORM_NOTE), "still a future send");
+
+    // Back to Home, then Home's Send: a plain send again.
+    for _ in 0..3 {
+        if s.route() == 5 {
+            break;
+        }
+        input::press_key(s.app.as_ref(), Key::Escape);
+        flush();
+        s.pump();
+    }
+    assert_eq!(s.route(), 5, "Home");
+    go_to_send(&s);
+    assert!(!shown(&s.app, FUTURE_FORM_NOTE), "a plain send");
+    assert_eq!(
+        find(&s.app, "Send all").accessible_enabled(),
+        Some(true),
+        "Send all is back"
+    );
+    click(&s.app, "Next");
+    open_sheet(&s);
+    assert_eq!(
+        find(&s.app, "Make this a Future").accessible_checked(),
+        Some(false),
+        "the plain sheet's switch is off"
+    );
+}
+
+/// P6-X76a item 4: blocks only, a time only and both each build their own
+/// future through the sheet's real boxes; with both the line says either
+/// one unlocks it (Core 458a069 `validateFutureCoin`: `isBlockMature ||
+/// isTimeMature`). Red before P6-X76a: the rule's line was not on the
+/// sheet, and the both-triggers line did not say "whichever comes first".
+#[test]
+fn blocks_only_time_only_and_both_build_their_own_future() {
+    type Terms = Option<(Option<i32>, Option<i32>)>;
+    let cases: [(&str, &str, Terms); 3] = [
+        ("5", "", Some((Some(5), None))),
+        ("", "1", Some((None, Some(3_600)))),
+        ("5", "1", Some((Some(5), Some(3_600)))),
+    ];
+    for (blocks, hours, want) in cases {
+        let s = setup(status(false, true, Some(190)));
+        filled_form_sheet(&s);
+        click(&s.app, "Make this a Future");
+        assert!(shown(&s.app, FUTURE_RULE_LINE), "the rule's line shows");
+        if !blocks.is_empty() {
+            type_in(&s.app, "Unlock after (blocks)", blocks);
+        }
+        if !hours.is_empty() {
+            type_in(&s.app, "Hours", hours);
+        }
+        let line = s.app.global::<SendReview>().get_lock_line().to_string();
+        let both = !blocks.is_empty() && !hours.is_empty();
+        assert_eq!(
+            line.contains(", whichever comes first"),
+            both,
+            "{blocks:?}/{hours:?}: {line}"
+        );
+        click(&s.app, "Build future send");
+        assert_eq!(last_terms(&s), want, "{blocks:?}/{hours:?}");
+    }
+}
+
+/// P6-X76a item 3 ("it gets stuck telling me Hours: must be more than
+/// zero"): blocks and hours typed, then the hours taken away again, by
+/// Backspace or by a 0. No line, Build stays on, and the future built is
+/// blocks only. The reverse (a 0 in the blocks with a time) builds a time
+/// only. Only no trigger at all, or a negative value, is refused. Red
+/// before P6-X76a: "0" showed "Hours: Must be more than zero" and turned
+/// Build off.
+#[test]
+fn clearing_hours_after_typing_them_leaves_blocks_only() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "5");
+    type_in(&s.app, "Hours", "1");
+    assert!(build_on(&s), "blocks and hours: Build is on");
+
+    input::backspace_in(s.app.as_ref(), &find(&s.app, "Hours"), 1);
+    flush();
+    assert_eq!(
+        s.review.lock().unwrap().hours_text(),
+        "",
+        "the box is empty"
+    );
+    assert_eq!(s.review.lock().unwrap().future_error(), "", "no line");
+    assert!(build_on(&s), "hours cleared: Build is on");
+
+    type_in(&s.app, "Hours", "0");
+    assert!(
+        !shown(&s.app, "Hours: Must be more than zero"),
+        "a 0 in Hours is no time, not an error"
+    );
+    assert_eq!(s.review.lock().unwrap().future_error(), "", "no line");
+    assert!(build_on(&s), "0 hours: Build is on");
+    click(&s.app, "Build future send");
+    assert_eq!(last_terms(&s), Some((Some(5), None)), "blocks only");
+
+    // The reverse: a 0 in the blocks with a time set.
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "0");
+    type_in(&s.app, "Hours", "1");
+    assert_eq!(s.review.lock().unwrap().future_error(), "", "no line");
+    click(&s.app, "Build future send");
+    assert_eq!(last_terms(&s), Some((None, Some(3_600))), "a time only");
+
+    // Only no trigger at all, or a negative value, is refused.
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Hours", "-1");
+    assert!(shown(&s.app, "Hours: Digits only"), "a negative value");
+    assert!(!build_on(&s), "negative: Build is off");
+    type_in(&s.app, "Hours", "0");
+    assert!(
+        shown(&s.app, "Hours: Must be more than zero"),
+        "a 0 and nothing else sets no trigger"
+    );
+    assert!(!build_on(&s), "no trigger: Build is off");
+    type_in(&s.app, "Hours", "");
+    assert!(!build_on(&s), "both empty: Build is off");
 }
