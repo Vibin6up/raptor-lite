@@ -1,0 +1,8 @@
+# P6-X74 ("New address" in a wallet made by importing a key: the once-per-wallet warning, or why there are none)
+.cards/P6-X74.owns
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/tests/it/ui_receive.rs
+crates/rl-gui/ui/screens/receive.slint
