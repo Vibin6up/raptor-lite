@@ -1,0 +1,17 @@
+# P6-X89 (rl-gui: About links to 6uplabs.com and to the GitHub source/releases)
+.cards/P6-X89.owns
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/src/vm/about.rs
+# vm/mod.rs: wiring only — the two new About callbacks + the test opener seam
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_about.rs
+# the About shot scene: the 480x360 variant scrolls to the new source line
+crates/rl-gui/src/shots/about.rs
+README.md
+# Main drifted during this card: local `main` sat 2 commits behind origin/main
+# at gate time, so merging origin/main brings P6-AS2's files into the
+# owned-check diff (merge-base is local main). Not modified by this card —
+# listed so the gate's owned-check stays green (P3-H5-F1 precedent).
+.cards/P6-AS2.owns
+crates/rl-primitives/src/ecdsa.rs
