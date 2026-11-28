@@ -434,45 +434,61 @@ fn empty_wallet_shows_empty_sections() {
     assert!(section(&app, true).is_empty(), "no outgoing rows");
 }
 
-// ── P6-UI2d: the empty state's "Send a future" link opens Send ─────────────
+// ── P6-X76a: one "Send a future" button near the top opens Send ───────────
 
 /// One layout pass (the send-form UI tests' flush).
 fn flush() {
     slint::platform::update_timers_and_animations();
 }
 
-/// P6-UI2d (ui-design-pass part 2): each empty state is one line of muted
-/// text plus a "Send a future" text link, and the link opens Send (the
-/// rail's pick — `Screen::Send = 9`, src/vm/router.rs). The test clicks the
-/// link through the pointer (`mock_single_click` — the gate's click-rule
-/// step). Element-id lookup (P5-A2-3): the label would also match the inert
-/// `Text` declared earlier in the traversal; the id addresses the
-/// `TouchArea` directly.
+/// P6-X76a item 1 (replaces P6-UI2d's two empty-state links): the page has
+/// ONE "Send a future", a button beside the title, whether the sections are
+/// empty or not; none sits under Incoming or Outgoing. A pointer click on
+/// it opens Send. Red before P6-X76a: two text links, one per empty
+/// section, and none once both sections had rows.
 #[test]
-fn empty_state_link_opens_send() {
+fn one_send_a_future_button_opens_send() {
     let (app, vm) = app_on_futures();
-
-    // An empty wallet: both empty states render, each with its link.
+    let now = 1_700_000_000i64;
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    vm.lock().expect("vm lock").apply_futures(Vec::new(), 105);
-    assert!(
-        ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::outgoing-link-touch")
-            .next()
-            .is_some(),
-        "the outgoing empty state's link is on screen"
-    );
+    for locks in [
+        Vec::new(),
+        vec![
+            lock(1, 150_000_000, Some(10), None, Some(100), Some(now - 3_600)),
+            outgoing(
+                2,
+                400_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(now - 3_600),
+                "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+            ),
+        ],
+    ] {
+        let rows = locks.len();
+        vm.lock().expect("vm lock").apply_futures(locks, 105);
+        flush();
+        let found: Vec<ElementHandle> =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Send a future").collect();
+        assert_eq!(found.len(), 1, "{rows} rows: one Send a future on the page");
+        assert!(
+            ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::send-future-btn")
+                .next()
+                .is_some(),
+            "{rows} rows: it is the button near the top"
+        );
+    }
 
-    let link =
-        ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::incoming-link-touch")
-            .next()
-            .unwrap_or_else(|| panic!("the incoming empty state's link is on screen"));
-    link.mock_single_click(PointerEventButton::Left);
+    let button = ElementHandle::find_by_accessible_label(app.as_ref(), "Send a future")
+        .next()
+        .expect("the button");
+    button.mock_single_click(PointerEventButton::Left);
     flush();
-
     assert_eq!(
         app.get_route_mirror(),
         Screen::Send.discriminant(),
-        "the link opened Send (the rail's pick, Screen::Send = 9)"
+        "the button opened Send"
     );
 }
 
