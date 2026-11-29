@@ -9,19 +9,25 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{SyncPhase, SyncProgress};
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, PumpRound, ScanBatch, ScanPhase, SpvError, SpvEvent,
-    SpvRuntime, SpvSide, WalletWatch,
+    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, PumpRound, ScanBatch,
+    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
 };
-use rl_core::{Chain, Params, api::Event};
+use rl_core::{Address, Chain, Params, api::Event};
+use rl_primitives::block::{Block, BlockHeader};
 use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::merkle::merkle_root_mutated;
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
 use rl_spv::bloom::policy::WatchSet;
+use rl_spv::store::Store;
 use rl_wallet::ledger::Ledger;
 use tokio::sync::broadcast;
 
@@ -502,4 +508,352 @@ fn x69_r1_a_paused_scan_does_not_read_settled() {
     assert_eq!(flag(&db_path).as_deref(), Some("0"), "settled");
 
     rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+// ---- P6-X69e (X69 review C3's paused start; X69-d1's C2 test) ----
+
+/// The wallet's address, and one a payment to it derives.
+const PAYEE: Hash160 = Hash160::from_stored([0xA7; 20]);
+const FAR: Hash160 = Hash160::from_stored([0xB7; 20]);
+
+/// A payment to `payee`; `prev` is what it spends.
+fn pay(payee: &Hash160, prev: OutPoint) -> RawTx {
+    let mut script = vec![0x76, 0xa9, 0x14];
+    script.extend_from_slice(payee.as_bytes());
+    script.extend_from_slice(&[0x88, 0xac]);
+    RawTx {
+        version: 2,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: prev,
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            script,
+            value: 100_000_000,
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+fn outpoint(txid: Hash256) -> OutPoint {
+    OutPoint { txid, vout: 0 }
+}
+
+/// The wallet as the product reads it: its addresses and the ledger's
+/// unspent coins. Records the floor each scan-path mark came with.
+struct BookWallet {
+    ledger_path: PathBuf,
+    widens: bool,
+    hashes: Mutex<Vec<Hash160>>,
+    floors: Mutex<Vec<u64>>,
+}
+
+impl BookWallet {
+    fn new(db_path: &Path, widens: bool) -> Self {
+        let ledger_path = db_path.with_file_name("ledger.sqlite");
+        let ledger = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                rusqlite::params![Address::p2pkh(PAYEE).display(&Params::REGTEST)],
+            )
+            .unwrap();
+        Self {
+            ledger_path,
+            widens,
+            hashes: Mutex::new(vec![PAYEE]),
+            floors: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl WalletWatch for BookWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        let ledger = Ledger::open(&self.ledger_path, Params::REGTEST).unwrap();
+        let outpoints = ledger
+            .db()
+            .conn()
+            .prepare("SELECT txid FROM utxos WHERE spent_by_txid IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .unwrap()
+            .map(|t| outpoint(Hash256::from_stored(t.unwrap().try_into().unwrap())))
+            .collect();
+        Ok(WatchSet {
+            hash160s: self.hashes.lock().unwrap().clone(),
+            outpoints,
+        })
+    }
+
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn mark_paid(&self, _hash: &Hash160) -> Result<(), SpvError> {
+        let mut hashes = self.hashes.lock().unwrap();
+        if self.widens && !hashes.contains(&FAR) {
+            hashes.push(FAR);
+        }
+        Ok(())
+    }
+
+    fn mark_paid_floored(&self, hash: &Hash160, floor: u64) -> Result<bool, SpvError> {
+        self.floors.lock().unwrap().push(floor);
+        self.mark_paid(hash).map(|()| false)
+    }
+}
+
+/// [`BaseSide`]'s phases; 20-block batches that deliver `txs` as a peer's
+/// filter would (an address or a spent coin of the watch it was handed),
+/// and report `withheld`. `pause_in_first`: the user pauses during the
+/// first batch. `extend_watch` refuses a closing app.
+struct TxSide {
+    base: BaseSide,
+    txs: Vec<(u64, RawTx)>,
+    withheld: Vec<(Hash256, u64)>,
+    pause_in_first: Option<Arc<AtomicBool>>,
+    watch: Arc<Mutex<WatchSet>>,
+}
+
+impl SpvSide for TxSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.base.headers()
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        self.base.sml(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError> {
+        self.base.chainlock(tip)
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.base.scan(watch, start)
+    }
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        self.base.scan_batch(watch, start)?;
+        *self.watch.lock().unwrap() = watch.clone();
+        if let Some(pause) = &self.pause_in_first
+            && self.base.starts.lock().unwrap().len() == 1
+        {
+            pause.store(true, Ordering::SeqCst);
+        }
+        let end = (start + 19).min(TIP);
+        let hit = |tx: &RawTx| {
+            let pays = |h: &Hash160| tx.outputs[0].script[3..23] == h.as_bytes()[..];
+            watch.hash160s.iter().any(pays) || watch.outpoints.contains(&tx.inputs[0].prev_out)
+        };
+        Ok(ScanBatch {
+            scanned: end,
+            events: (self.txs.iter())
+                .filter(|(h, tx)| (start..=end).contains(h) && hit(tx))
+                .map(|(h, tx)| SpvEvent::ScanTx {
+                    tx: tx.clone(),
+                    height: *h,
+                    block_hash: Hash256::of(&h.to_le_bytes()),
+                })
+                .collect(),
+            withheld: (self.withheld.iter())
+                .filter(|(_, h)| (start..=end).contains(h))
+                .copied()
+                .collect(),
+            done: end >= TIP,
+        })
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        self.base.mempool()
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn pump_round(&self) -> PumpRound {
+        PumpRound::default()
+    }
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        if rl_spv::scan::scanner::stop_requested() {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "cancelled by the stop".into(),
+            });
+        }
+        *self.watch.lock().unwrap() = watch.clone();
+        Ok(())
+    }
+}
+
+/// [`floor_fixture`]'s wallet files with a runtime over a [`TxSide`]: the
+/// runtime, the wallet db's path and the set the side last ran with.
+fn tx_fixture(
+    tag: &str,
+    side: impl FnOnce(BaseSide, Arc<Mutex<WatchSet>>) -> TxSide,
+) -> (SpvRuntime, PathBuf, Arc<Mutex<WatchSet>>) {
+    let (_rt, _rx, db_path, base, starts) = floor_fixture(tag, 0);
+    let watch = Arc::new(Mutex::new(WatchSet::default()));
+    let side = side(BaseSide { base, starts }, watch.clone());
+    let (ev_tx, _) = broadcast::channel::<Event>(256);
+    let ledger = Ledger::open(db_path.with_file_name("ledger.sqlite"), Params::REGTEST).unwrap();
+    let rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    (rt, db_path, watch)
+}
+
+fn set(db_path: &Path, key: &str, value: &str) {
+    rl_store::WalletDb::open(db_path)
+        .unwrap()
+        .settings_set(key, value)
+        .unwrap();
+}
+
+fn booked(db_path: &Path, tx: &RawTx) -> bool {
+    let path = db_path.with_file_name("ledger.sqlite");
+    let ledger = Ledger::open(path, Params::REGTEST).unwrap();
+    ledger.status_of(&tx.txid()).unwrap().is_some()
+}
+
+/// C3, the paused start: the user pauses right after the first batch booked
+/// a coin. The floor is stored, and the runtime and its side (the mempool
+/// phase runs while paused) hold the coin. Resumed, the re-check finds its
+/// spend in the same blocks.
+#[test]
+fn x69e_c3_a_start_paused_after_a_coin_keeps_its_floor_and_its_watch() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pause = Arc::new(AtomicBool::new(false));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let coin = pay(&PAYEE, outpoint(Hash256::of(&[0xC3; 32])));
+    let spend = pay(&FAR, outpoint(coin.txid()));
+    let (mut rt, db_path, side_watch) = tx_fixture("x69e-c3-pause", |base, watch| TxSide {
+        base,
+        txs: vec![(5, coin.clone()), (8, spend.clone())],
+        withheld: Vec::new(),
+        pause_in_first: Some(pause.clone()),
+        watch,
+    });
+    set(&db_path, "scanned_height", "");
+    set(&db_path, "scan_growth_floor", "");
+    let wallet = BookWallet::new(&db_path, false);
+
+    rt.startup(&wallet).expect("the paused startup completes");
+    assert!(booked(&db_path, &coin));
+    assert_eq!(setting(&db_path, "scanned_height").as_deref(), Some("20"));
+    assert_eq!(setting(&db_path, "scan_growth_floor").as_deref(), Some("0"));
+    let held = vec![outpoint(coin.txid())];
+    assert_eq!(rt.watch().outpoints, held, "the runtime's set");
+    assert_eq!(side_watch.lock().unwrap().outpoints, held, "the side's set");
+
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    assert!(booked(&db_path, &spend), "the spend is found");
+    assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+
+    rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+/// Serves one block; the app is closed while it is fetched.
+struct StopFetcher {
+    hash: Hash256,
+    block: Block,
+    stop: Arc<AtomicBool>,
+}
+
+impl HiddenBlockFetcher for StopFetcher {
+    fn fetch<'a>(
+        &'a self,
+        hash: Hash256,
+    ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>> {
+        assert_eq!(hash, self.hash);
+        self.stop.store(true, Ordering::SeqCst);
+        let block = self.block.clone();
+        Box::pin(async move { Ok(block) })
+    }
+}
+
+/// C2: the re-check (floor 50, resumed at its cursor 60) settles a withheld
+/// payment at its pass end and the app is closed during the fetch. `Held`,
+/// not an error; the floor is stored and the cursor is empty, whether the
+/// payment widens the window or only adds its coin (a spend of which may lie
+/// in 51..=60). Its mark carries the floor.
+#[test]
+fn x69e_c2_a_stop_during_the_pass_end_fetch_leaves_no_cursor() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    const AT: u64 = 65;
+    for widens in [true, false] {
+        let paid = pay(&PAYEE, outpoint(Hash256::of(&[0xC2; 32])));
+        let coinbase = RawTx {
+            inputs: Vec::new(),
+            ..pay(&FAR, outpoint(Hash256::ZERO))
+        };
+        let txs = vec![coinbase, paid.clone()];
+        let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
+        let mut header = BlockHeader {
+            version: 0,
+            prev_block: Hash256::ZERO,
+            merkle_root: merkle_root_mutated(&ids).0,
+            time: 1_614_369_600,
+            bits: 0,
+            nonce: 0,
+        };
+        let (rt, db_path, _) = tx_fixture("x69e-c2", |base, watch| TxSide {
+            base,
+            txs: Vec::new(),
+            withheld: vec![(paid.txid(), AT)],
+            pause_in_first: None,
+            watch,
+        });
+        let chain_dir = db_path.with_file_name("chain");
+        std::fs::create_dir_all(&chain_dir).unwrap();
+        let mut store = Store::open_cold(&chain_dir, 1).unwrap();
+        for h in 1..=AT {
+            store.append(&header).unwrap();
+            if h < AT {
+                header.prev_block = header.hash();
+            }
+        }
+        store.dat.flush().unwrap();
+        drop(store);
+        set(&db_path, "scan_recheck_through", "60");
+        let wallet = BookWallet::new(&db_path, widens);
+        let stop = Arc::new(AtomicBool::new(false));
+        rl_spv::scan::scanner::set_stop_flag(Some(Arc::clone(&stop)));
+        let fetcher: Arc<dyn HiddenBlockFetcher> = Arc::new(StopFetcher {
+            hash: header.hash(),
+            block: Block {
+                header,
+                transactions: txs,
+            },
+            stop: stop.clone(),
+        });
+        let mut rt = rt
+            .with_chain_dir(chain_dir)
+            .with_hidden_fetcher(Some(fetcher))
+            .with_watch(wallet.watch().unwrap());
+
+        rt.pump(&wallet).expect("a stop is not a scan failure");
+        rl_spv::scan::scanner::set_stop_flag(None);
+        assert!(stop.load(Ordering::SeqCst), "the block was fetched");
+        assert!(booked(&db_path, &paid), "widens {widens}");
+        assert_eq!(*wallet.floors.lock().unwrap(), vec![FLOOR], "the mark's");
+        assert_eq!(
+            setting(&db_path, "scan_growth_floor").as_deref(),
+            Some("50")
+        );
+        assert_eq!(
+            setting(&db_path, "scan_recheck_through"),
+            None,
+            "widens {widens}: the next start re-checks from the floor"
+        );
+    }
 }
