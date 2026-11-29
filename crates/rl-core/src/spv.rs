@@ -5816,6 +5816,9 @@ impl SpvRuntime {
         if recheck_ran || step_moved {
             self.emit_steady(self.tip.height);
         }
+        // P6-X77-f1: a round that owes no report can still be the one that
+        // settles the scan.
+        self.note_settled();
         self.round_prev_tip = None;
         self.appear_round = false;
         // P4F-5 decision 1: each steady round re-runs the asset-metadata
@@ -8040,26 +8043,64 @@ impl SpvRuntime {
             }
             None => {
                 self.scan_sync_owed = false;
-                if self.wallet_db.is_some() && !self.watch.is_empty() {
-                    // Review r1 C5: `scan_owes` answers "nothing" for a
-                    // paused scan, and the startup asks with `behind` 0,
-                    // so a marker an unserved height still caps passes
-                    // too. Neither is settled: the slot and the log line
-                    // say so only with the stored marker at the tip.
-                    let settled = !rl_spv::scan::scanner::scan_paused()
-                        && self.stored_marker().is_some_and(|m| m >= tip);
-                    if settled {
-                        if spv_scan_state() != Some(ScanState::Settled) {
-                            eprintln!("scan: settled at {tip}");
-                        }
-                        set_scan_state(ScanState::Settled);
-                    } else {
-                        set_scan_state(ScanState::CatchUp);
-                    }
+                // Review r1 C5: `scan_owes` answers "nothing" for a paused
+                // scan, and the startup asks with `behind` 0, so a marker
+                // an unserved height still caps passes too. Neither is
+                // settled.
+                if self.wallet_db.is_some() && !self.watch.is_empty() && !self.note_settled() {
+                    set_scan_state(ScanState::CatchUp);
                 }
                 self.emit_sync(SyncPhase::SteadyState, tip, tip, None);
             }
         }
+    }
+
+    /// P6-X77-f1 (X77 Fable review C1, and its second round's C2): the ONE
+    /// place the scan reads settled: not paused, nothing owed up to the
+    /// tip ([`Self::scan_owes`]) and the stored marker at the tip. The
+    /// saved first-scan flag is cleared and the slot says `Settled` (one
+    /// log line per change). Returns whether the scan is settled. No event
+    /// is sent here.
+    ///
+    /// Called where a report is due ([`Self::emit_steady`]) and at the end
+    /// of every pump round: a round whose scan step brings the marker to
+    /// the tip owes no report of its own (the `Tip`, or a startup with a
+    /// short marker, said steady already; an appear scan that ended speaks
+    /// for itself), so reports alone would leave a restored wallet's sends
+    /// refused, and the slot on "catching up", until some later round.
+    ///
+    /// The flag is written only when it is set: a created wallet (no key)
+    /// and a settled one (`"0"`) get no write. A failed clear is not
+    /// settled: sends stay refused (fail closed) and the next round tries
+    /// again.
+    fn note_settled(&mut self) -> bool {
+        let Some(path) = self.wallet_db.clone() else {
+            return false;
+        };
+        let tip = self.tip.height;
+        if self.watch.is_empty()
+            || self.attach_failing
+            || rl_spv::scan::scanner::scan_paused()
+            || self.scan_owes(tip).is_some()
+            || self.stored_marker().is_none_or(|m| m < tip)
+        {
+            return false;
+        }
+        let key = crate::send::FIRST_SCAN_PENDING_KEY;
+        if self.read_setting(&path, key).is_some_and(|v| v != "0")
+            && let Err(e) = self.write_setting(&path, key, "0")
+        {
+            eprintln!(
+                "scan: clearing the first-scan flag failed ({e}) — sends stay refused until a \
+                 later round clears it"
+            );
+            return false;
+        }
+        if spv_scan_state() != Some(ScanState::Settled) {
+            eprintln!("scan: settled at {tip}");
+        }
+        set_scan_state(ScanState::Settled);
+        true
     }
 
     fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64, eta_secs: Option<u64>) {
@@ -16361,6 +16402,83 @@ mod v41a_tests {
         // And only once: a quiet round sends nothing.
         spv.pump(&wallet).expect("a quiet round completes");
         assert!(x52a_syncs(&mut rx).is_empty());
+    }
+
+    /// P6-X77-f1 (round 2, C2): the saved first-scan flag of a restored
+    /// wallet, as the wallet file holds it.
+    fn x77_flag(fx: &Fixture) -> Option<String> {
+        WalletDb::open(&fx.path)
+            .expect("wallet db opens")
+            .settings_get(crate::send::FIRST_SCAN_PENDING_KEY)
+            .expect("settings read")
+    }
+
+    fn x77_set_flag(fx: &Fixture, value: &str) {
+        WalletDb::open(&fx.path)
+            .expect("wallet db opens")
+            .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, value)
+            .expect("settings write");
+    }
+
+    /// P6-X77-f1 (round 2, C2): the round whose scan step brings the marker
+    /// to the tip clears the first-scan flag, though it owes no report (a
+    /// Fast restore from a server a block behind, a lifted withheld cap).
+    /// A value no writer produces refuses sends like `"1"`, and is cleared
+    /// the same way. Red when only `emit_steady` clears it.
+    #[test]
+    fn x77_the_round_that_reaches_the_tip_clears_the_first_scan_flag() {
+        for value in ["1", "2"] {
+            let fx = Fixture::new("x77-reach");
+            let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
+            spv.startup(&watch).expect("the startup completes");
+            x77_set_flag(&fx, value);
+
+            // The tip moves on; this round's scan step is empty.
+            side.tip.store(101, Ordering::SeqCst);
+            side.head.lock().expect("head lock").push(x52a_tip(101));
+            side.no_scan.store(true, Ordering::SeqCst);
+            spv.pump(&watch).expect("the short round completes");
+            assert_eq!(fx.scanned_height(), Some(100));
+            assert_eq!(x77_flag(&fx).as_deref(), Some(value), "behind the tip");
+
+            // The quiet round that reads the block.
+            side.no_scan.store(false, Ordering::SeqCst);
+            spv.pump(&watch).expect("the catch-up round completes");
+            assert_eq!(fx.scanned_height(), Some(101));
+            assert_eq!(x77_flag(&fx).as_deref(), Some("0"), "at the tip");
+            x52a_syncs(&mut rx);
+
+            // And from the same round's own `Tip` too.
+            x77_set_flag(&fx, value);
+            side.tip.store(102, Ordering::SeqCst);
+            side.head.lock().expect("head lock").push(x52a_tip(102));
+            spv.pump(&watch).expect("the tip round completes");
+            assert_eq!(fx.scanned_height(), Some(102));
+            assert_eq!(x77_flag(&fx).as_deref(), Some("0"), "a one-block round");
+            assert_eq!(x52a_syncs(&mut rx).len(), 1, "no extra report");
+        }
+    }
+
+    /// P6-X77-f1 (round 2, C2): an in-app restore whose first scan finds
+    /// nothing to widen (an empty wallet, a spent key) clears the flag in
+    /// its own round. Red when only `emit_steady` clears it.
+    #[test]
+    fn x77_an_appear_scan_that_ends_clears_the_first_scan_flag() {
+        let fx = Fixture::new("x77-appear");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let wallet = X52aLateWallet::new(&fx);
+        let (mut spv, _rx) = x52a_spv(&fx, side.clone(), None);
+        spv.startup(&wallet)
+            .expect("the wallet-less startup completes");
+        x77_set_flag(&fx, "1");
+        wallet.open.store(true, Ordering::SeqCst);
+        side.tip.store(101, Ordering::SeqCst);
+        side.head.lock().expect("head lock").push(x52a_tip(101));
+        spv.pump(&wallet).expect("the appear round completes");
+        assert_eq!(fx.scanned_height(), Some(101));
+        assert_eq!(x77_flag(&fx).as_deref(), Some("0"));
     }
 
     /// Item 7b, the other side: an appear scan that reaches its end in the

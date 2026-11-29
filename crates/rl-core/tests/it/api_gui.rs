@@ -739,7 +739,7 @@ async fn a_default_send_pays_size_times_one_sat() {
     let _lock = lock().await;
     let dir = fresh_dir("deffee");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(&core, &dir).await;
 
     let a1 = core.receive_address(None).await;
     feed_ledger(
@@ -789,7 +789,11 @@ fn start_core_in(dir: &Path) -> CoreOnly {
 }
 
 /// Restore a wallet from the BIP39 vector under the password "pw".
-async fn restore_vector_wallet(core: &Core) {
+/// P6-X77-f1: also clears the saved first-scan-pending flag the restore
+/// wrote — these tests stand for settled wallets (they fund
+/// synthetically, never run the first scan). Must match
+/// `FIRST_SCAN_PENDING_KEY` in `crates/rl-core/src/send.rs`.
+async fn restore_vector_wallet(core: &Core, dir: &Path) {
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
         password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
@@ -801,6 +805,10 @@ async fn restore_vector_wallet(core: &Core) {
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+    let db =
+        rl_store::WalletDb::open(ledger_path(dir)).unwrap_or_else(|e| panic!("open ledger: {e}"));
+    db.settings_set("first_scan_pending", "0")
+        .unwrap_or_else(|e| panic!("settings_set: {e}"));
 }
 
 #[tokio::test]
@@ -808,7 +816,7 @@ async fn export_words_wrong_password_typed_right_password_vector() {
     let _lock = lock().await;
     let dir = fresh_dir("exportw");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // Wrong password: the typed error, before any word is read.
     match core
@@ -923,7 +931,7 @@ async fn max_send_spendable_total_single_output() {
     let _lock = lock().await;
     let dir = fresh_dir("maxsend");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // Two spendable coins on fresh receive addresses.
     let a1 = core.receive_address(None).await;
@@ -970,7 +978,7 @@ async fn max_send_refuses_insufficient_funds() {
     let _lock = lock().await;
     let dir = fresh_dir("maxinsuf");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // One 100-sat coin: the one-output miner fee (192 B × 1 sat/vB = 192,
     // the Minimum default since P6-V06) outstrips it. P6-X81: an incoming
@@ -1005,7 +1013,7 @@ async fn max_send_refuses_sub_dust_result() {
     let _lock = lock().await;
     let dir = fresh_dir("maxdust");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // One 700-sat coin: the 192-sat fee (192 B × 1 sat/vB, the Minimum
     // default since P6-V06; was 800 sat at 2 sat/vB) leaves 508 sats —
@@ -1121,7 +1129,7 @@ async fn max_send_leaves_out_immature_coinbase() {
     let _lock = lock().await;
     let dir = fresh_dir("maximm");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // One spendable coin…
     let a1 = core.receive_address(None).await;
@@ -1161,7 +1169,7 @@ async fn max_send_leaves_out_frozen_coin() {
     let _lock = lock().await;
     let dir = fresh_dir("maxfrz");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // One spendable coin…
     let a1 = core.receive_address(None).await;
@@ -1200,7 +1208,7 @@ async fn max_send_leaves_out_asset_coin() {
     let _lock = lock().await;
     let dir = fresh_dir("maxast");
     let core = start_core_in(&dir);
-    restore_vector_wallet(core.core()).await;
+    restore_vector_wallet(core.core(), &dir).await;
 
     // One spendable RTM coin…
     let a1 = core.receive_address(None).await;
