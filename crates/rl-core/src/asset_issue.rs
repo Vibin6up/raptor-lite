@@ -726,9 +726,10 @@ fn asset_states(db: &WalletDb, params: &crate::Params) -> Result<Vec<AssetState>
             let supply = u64::from(mints_confirmed).checked_mul(units_per_mint(&create.payload));
             let mint_pending = of().filter(|m| !m.confirmed).any(|m| {
                 m.is_own
-                    || supply.is_some_and(|s| {
-                        mint_signed_by_owner(&create.payload, s, &m.payload, params)
-                    })
+                    || m.inputs_match
+                        && supply.is_some_and(|s| {
+                            mint_signed_by_owner(&create.payload, s, &m.payload, params)
+                        })
             });
             AssetState {
                 mints_confirmed,
@@ -741,14 +742,43 @@ fn asset_states(db: &WalletDb, params: &crate::Params) -> Result<Vec<AssetState>
 
 /// The owner of a create when this wallet signs with its key — an HD
 /// receive row whose key gives it, or an imported key ([`resolve_owner`]'s
-/// rule); `None` otherwise (fail closed).
+/// rule); `None` otherwise (fail closed). P6-AS7 (spec R3): after a restore
+/// an owner address that was never paid has no row, so the look-ahead
+/// window is asked too.
 fn own_owner(rt: &CoreRuntime, db: &WalletDb, h: Hash160) -> Result<Option<Owner>, CoreError> {
     let text = Address::p2pkh(h).display(&rt.params);
     match resolve_owner(rt, db, &OwnerChoice::Address(text)) {
         Ok(o) => Ok(Some(o)),
-        Err(CoreError::Other(m)) if m == NOT_OWN_OWNER => Ok(None),
+        Err(CoreError::Other(m)) if m == NOT_OWN_OWNER => look_ahead_owner(rt, h),
         Err(e) => Err(e),
     }
+}
+
+/// The receive address of hash `h` inside the scan's look-ahead window
+/// (derived again: its key must give the hash).
+fn look_ahead_owner(rt: &CoreRuntime, h: Hash160) -> Result<Option<Owner>, CoreError> {
+    let (Some(kc), Some(wo)) = (rt.keychain.as_ref(), rt.watch_only.as_ref()) else {
+        return Ok(None);
+    };
+    wo.extend_window(false, rt.gap.window(false).end)
+        .map_err(crate::core::map_key)?;
+    let Some((false, index)) = wo.lookup(&h) else {
+        return Ok(None);
+    };
+    if receive_hash(kc, index)? != h {
+        return Ok(None);
+    }
+    Ok(Some(Owner {
+        address: Address::p2pkh(h),
+        key: KeySource::KeyPath(KeyPath {
+            account: DEFAULT_ACCOUNT,
+            internal: false,
+            index,
+        }),
+        key_id: h,
+        new_index: None,
+        imported: false,
+    }))
 }
 
 /// Synced to the tip: the live sync follows the tip, no history below the
@@ -757,12 +787,28 @@ fn own_owner(rt: &CoreRuntime, db: &WalletDb, h: Hash160) -> Result<Option<Owner
 /// (P6-AS6, A5 review C2): `SteadyState` is also emitted on a new tip
 /// before that round's scan and for a paused scan, so the scan slot must
 /// say the stored marker is at the tip with nothing owed (X69's
-/// `ScanState::Settled`).
-fn is_synced(rt: &CoreRuntime) -> bool {
+/// `ScanState::Settled`). Mints are not in filtered blocks, so the
+/// full-block catch-up that runs after the scan must owe nothing either
+/// ([`catch_up_owed`]).
+fn is_synced(rt: &CoreRuntime, db: &WalletDb) -> bool {
     let s = rt.events.snapshot().sync;
     s.phase == SyncPhase::SteadyState
         && s.uncovered_below.is_none()
         && crate::spv::spv_scan_state() == Some(crate::spv::ScanState::Settled)
+        && !catch_up_owed(db)
+}
+
+/// P6-AS7 (A6 review C5): the full-block catch-up for hidden transactions
+/// still has blocks of this scan range to fetch. Its own record says so:
+/// `catchup_unchecked_from` holds the lowest height it has not checked,
+/// written before the scan starts and emptied once every one is
+/// (`SpvRuntime::persist_catchup_unchecked`). A record that cannot be read
+/// counts as owed.
+fn catch_up_owed(db: &WalletDb) -> bool {
+    !matches!(
+        db.settings_get("catchup_unchecked_from"),
+        Ok(v) if v.as_deref().is_none_or(str::is_empty)
+    )
 }
 
 /// Whole units per mint: `amount / COIN`, Core's own integer division for
@@ -888,7 +934,7 @@ pub(crate) fn draft_asset_mint(
     if state.mints_confirmed >= u32::from(p.max_mint_count) {
         return Err(refuse(all_used(p.max_mint_count)));
     }
-    if !is_synced(rt) {
+    if !is_synced(rt, db) {
         return Err(refuse(NOT_SYNCED));
     }
     let fee = gate_fee(send::spork22_asset_fee_rt(rt))?;
@@ -1116,7 +1162,7 @@ pub(crate) fn sign_mint(
     if !unchanged {
         return Err(refuse(MINT_CHANGED));
     }
-    if !is_synced(rt) {
+    if !is_synced(rt, db) {
         return Err(refuse(NOT_SYNCED));
     }
     sign_mint_with(

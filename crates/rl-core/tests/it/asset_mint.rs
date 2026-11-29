@@ -39,27 +39,28 @@ use crate::asset_create::{
 };
 use crate::core_guard::CoreOnly;
 
-const NOT_OWNED: &str = "This wallet doesn't own this asset, so it can't mint it.";
-const WAITING_FIRST_BLOCK: &str = "Waiting for the asset's first block.";
-const MINT_PENDING: &str = "A mint is waiting for a block.";
-const NOT_SYNCED: &str = "The wallet is still syncing. Wait for sync to finish, then mint.";
+pub(crate) const NOT_OWNED: &str = "This wallet doesn't own this asset, so it can't mint it.";
+pub(crate) const WAITING_FIRST_BLOCK: &str = "Waiting for the asset's first block.";
+pub(crate) const MINT_PENDING: &str = "A mint is waiting for a block.";
+pub(crate) const NOT_SYNCED: &str =
+    "The wallet is still syncing. Wait for sync to finish, then mint.";
 const MINT_CHANGED: &str =
     "The asset's mints changed while you were reviewing. Nothing was sent. Review again.";
 const S_E3: &str = "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again.";
 const S_E5: &str = "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block.";
 
-fn pw() -> SecretString {
+pub(crate) fn pw() -> SecretString {
     SecretString::new(PASSWORD.to_string())
 }
 
-fn h160(a: &Address) -> Hash160 {
+pub(crate) fn h160(a: &Address) -> Hash160 {
     match a {
         Address::P2pkh(h) => *h,
         other => panic!("P2PKH-only test: {other:?}"),
     }
 }
 
-fn p2pkh(h: Hash160) -> Vec<u8> {
+pub(crate) fn p2pkh(h: Hash160) -> Vec<u8> {
     let mut script = vec![0x76u8, 0xa9, 0x14];
     script.extend_from_slice(h.as_bytes());
     script.extend_from_slice(&[0x88, 0xac]);
@@ -68,7 +69,7 @@ fn p2pkh(h: Hash160) -> Vec<u8> {
 
 /// A plain root payload as this wallet's create writes it: 1,000 units
 /// per mint, 2 decimals, fee 100.
-fn payload(name: &str, owner: Hash160, target: Hash160, max_mints: u16) -> NewAssetTx {
+pub(crate) fn payload(name: &str, owner: Hash160, target: Hash160, max_mints: u16) -> NewAssetTx {
     NewAssetTx {
         version: 1,
         name: name.to_string(),
@@ -95,7 +96,7 @@ fn payload(name: &str, owner: Hash160, target: Hash160, max_mints: u16) -> NewAs
 
 /// A version-3 special tx of `tx_type` paying `to` one RTM from a coin no
 /// wallet here knows (`n` keeps the txids apart).
-fn special(tx_type: u16, extra_payload: Vec<u8>, to: Hash160, n: u32) -> RawTx {
+pub(crate) fn special(tx_type: u16, extra_payload: Vec<u8>, to: Hash160, n: u32) -> RawTx {
     RawTx {
         version: 3,
         tx_type,
@@ -118,7 +119,7 @@ fn special(tx_type: u16, extra_payload: Vec<u8>, to: Hash160, n: u32) -> RawTx {
 
 /// A create of any origin (it pays this wallet, so the ledger keeps it)
 /// and its asset id.
-fn crafted_create(p: &NewAssetTx, to: Hash160, n: u32) -> (RawTx, String) {
+pub(crate) fn crafted_create(p: &NewAssetTx, to: Hash160, n: u32) -> (RawTx, String) {
     let mut tx = special(8, vec![], to, n);
     let p = NewAssetTx {
         inputs_hash: inputs_hash(&tx.inputs),
@@ -132,7 +133,7 @@ fn crafted_create(p: &NewAssetTx, to: Hash160, n: u32) -> (RawTx, String) {
 /// A mint of `asset_id` of any origin with a signature nobody made. In a
 /// block it still counts (the block is the proof); outside one it is
 /// nothing (P6-AS6, A5 review C1).
-fn crafted_mint(asset_id: &str, to: Hash160, n: u32) -> RawTx {
+pub(crate) fn crafted_mint(asset_id: &str, to: Hash160, n: u32) -> RawTx {
     let mut tx = special(10, vec![], to, n);
     tx.extra_payload = MintAssetTx {
         version: 1,
@@ -145,13 +146,13 @@ fn crafted_mint(asset_id: &str, to: Hash160, n: u32) -> RawTx {
     tx
 }
 
-fn wallet_path(dir: &Path) -> PathBuf {
+pub(crate) fn wallet_path(dir: &Path) -> PathBuf {
     dir.join("regtest").join("wallets").join("w.sqlite")
 }
 
 /// Write `txs` as mined at `height` and move the tip there, as the sync
 /// would.
-fn mine(dir: &Path, txs: &[&RawTx], height: u64) {
+pub(crate) fn mine(dir: &Path, txs: &[&RawTx], height: u64) {
     let mut ledger = Ledger::open(wallet_path(dir), Params::REGTEST).unwrap();
     for tx in txs {
         ledger
@@ -178,7 +179,7 @@ fn seen(dir: &Path, tx: &RawTx) {
 
 /// Write `tx` as seen in the mempool by `peers` peers (1: one peer's word,
 /// status Unverified).
-fn seen_by(dir: &Path, tx: &RawTx, peers: u32) {
+pub(crate) fn seen_by(dir: &Path, tx: &RawTx, peers: u32) {
     let mut ledger = Ledger::open(wallet_path(dir), Params::REGTEST).unwrap();
     ledger
         .apply(&LedgerEvent::SeenUnconfirmed {
@@ -209,27 +210,27 @@ fn payment(out: TxOut, n: u32) -> RawTx {
 
 /// Synced as the live sync reports it: steady state at `height` and the
 /// scan settled at the tip (P6-AS6, A5 review C2: a mint needs both).
-async fn synced(core: &Core, height: u32) {
+pub(crate) async fn synced(core: &Core, height: u32) {
     core.test_publish_sync(SyncPhase::SteadyState, height).await;
     core.test_set_scan_state(ScanState::Settled);
 }
 
 /// Wire a recording stand-in that answers `reject` (or the txid).
-fn wire(reject: Option<&str>) -> Arc<Answer> {
+pub(crate) fn wire(reject: Option<&str>) -> Arc<Answer> {
     let answer = Arc::new(Answer::new(reject));
     rl_core::set_broadcaster(Arc::new(RecordingBroadcaster::new(answer.clone())))
         .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
     answer
 }
 
-fn refusal(r: Result<AssetMintDraft, CoreError>) -> String {
+pub(crate) fn refusal(r: Result<AssetMintDraft, CoreError>) -> String {
     match r {
         Err(CoreError::Other(m)) => m,
         other => panic!("expected a refusal sentence, got {other:?}"),
     }
 }
 
-fn confirm_refusal(r: Result<Txid, CoreError>) -> String {
+pub(crate) fn confirm_refusal(r: Result<Txid, CoreError>) -> String {
     match r {
         Err(CoreError::Other(m)) => m,
         other => panic!("expected a refusal sentence, got {other:?}"),
@@ -250,7 +251,7 @@ fn meta_source(dir: &Path, id: &str) -> Option<String> {
 /// An HD wallet with 500 RTM, spork 22 at 100 RTM, and a crafted create
 /// of `name` owned by its first address (target the same) in a block at
 /// height 6, synced. Returns the core, its dir, the owner hash and the id.
-async fn crafted_wallet(
+pub(crate) async fn crafted_wallet(
     tag: &str,
     name: &str,
     max_mints: u16,

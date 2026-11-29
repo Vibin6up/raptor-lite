@@ -1,0 +1,24 @@
+# P6-AS7 (restore and reorg proof for asset create / mint; A6 review C4, C5)
+crates/rl-core/src/asset_issue.rs
+crates/rl-wallet/src/ledger/issue_query.rs
+crates/rl-core/tests/it/asset_issue_restore.rs
+crates/rl-core/tests/it/asset_mint.rs
+crates/rl-core/tests/it/hidden_catchup.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-cli/tests/e2e_asset_issue.rs
+.cards/P6-AS7.owns
+.cards/P6-AS7.*
+# predecessor P6-AS6 (landing first), not touched by this card
+crates/rl-cli/src/cli.rs
+crates/rl-cli/src/asset_issue.rs
+crates/rl-cli/tests/e2e_asset_issue.rs
+crates/rl-cli/tests/e2e_onescan.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/asset_mint.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-wallet/src/builder/asset_issue.rs
+crates/rl-wallet/src/ledger/issue_query.rs
+.cards/P6-AS6.owns
+.cards/P6-AS6.*
