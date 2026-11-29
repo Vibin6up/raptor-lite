@@ -119,6 +119,7 @@ fn summary() -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }

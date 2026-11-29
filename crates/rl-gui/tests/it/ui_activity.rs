@@ -44,6 +44,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         label: None,
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }
@@ -58,6 +59,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         label: Some(label.to_owned()),
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }
@@ -696,14 +698,17 @@ fn activity_filters_switch() {
         .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
     let fut = activity(&app).get_rows();
     assert_eq!(fut.row_count(), 1, "Futures shows the lock row");
+    // P6-X111: the lock row carries its badge in the countdown slot.
+    let row0 = fut.row_data(0).expect("row 0");
+    let word = row0.badge_word.as_str().to_owned();
+    assert_eq!(
+        row0.badge_kind.as_str(),
+        "future",
+        "the lock row's badge kind ({word})"
+    );
     assert!(
-        fut.row_data(0)
-            .expect("row 0")
-            .countdown
-            .as_str()
-            .starts_with("unlocks in "),
-        "the unlock countdown renders ({})",
-        fut.row_data(0).expect("row 0").countdown.as_str()
+        word.starts_with("Locked"),
+        "the unlock badge renders ({word})"
     );
 
     // Assets (chip 4): the per-asset rows, titled by the asset name.
@@ -2387,7 +2392,7 @@ fn future_row_carries_the_lock_badge() {
                 .get_rows()
                 .row_data(r)
                 .expect("row")
-                .future_label
+                .badge_kind
                 .as_str(),
             "",
             "no badge before the locks arrive"
@@ -2400,48 +2405,36 @@ fn future_row_carries_the_lock_badge() {
         .apply_aux(vec![future_lock(90, 0, 10_000)], vec![]);
 
     let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
-    assert_eq!(r0.future_label.as_str(), "Future locked");
-    assert!(r0.future_locked, "the closed padlock");
-    // Review C6: the pill says only the state — the time shows once, in the
-    // countdown slot.
-    assert_eq!(r0.future_short.as_str(), "Future · locked");
-    assert_eq!(
-        r0.countdown.as_str(),
-        "unlocks in ~2 h 46 min",
-        "the time left ({})",
-        r0.countdown.as_str()
-    );
+    assert_eq!(r0.badge_kind.as_str(), "future");
+    assert!(!r0.badge_unlocked, "the closed padlock");
+    // P6-X111: the pill says the state with the time left.
+    assert_eq!(r0.badge_word.as_str(), "Locked: 2 h 46 min");
     let r1 = activity(&app).get_rows().row_data(1).expect("row 1");
-    assert_eq!(
-        r1.future_label.as_str(),
-        "",
-        "a non-future row has no badge"
-    );
-    assert!(!r1.future_locked);
-    assert_eq!(r1.future_short.as_str(), "");
-    assert_eq!(r1.countdown.as_str(), "");
+    assert_eq!(r1.badge_kind.as_str(), "", "a non-future row has no badge");
+    assert_eq!(r1.badge_word.as_str(), "");
+    assert!(!r1.badge_unlocked);
 
     // Core's flag flips: the padlock opens, and the mature INCOMING coin
-    // keeps "Spendable" (the rows' established word).
+    // keeps "Spendable" (the rows' established word, in the detail's badge
+    // line; the pill reads the state only).
     let mut mature = future_lock(90, 0, 10_000);
     mature.spendable = true;
     vm.lock().expect("vm lock").apply_aux(vec![mature], vec![]);
     let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
-    assert_eq!(r0.future_label.as_str(), "Future unlocked");
-    assert!(!r0.future_locked);
-    assert_eq!(r0.future_short.as_str(), "Future · unlocked");
-    assert_eq!(r0.countdown.as_str(), "Spendable");
+    assert_eq!(r0.badge_kind.as_str(), "future");
+    assert!(r0.badge_unlocked);
+    assert_eq!(r0.badge_word.as_str(), "Unlocked");
 }
 
-/// Review P6-X76b r1 (C1) — the owner's case: an UNCONFIRMED outgoing future
-/// (5 blocks + 1 hour, -20 RTM) shows the SHORT text ("after confirmation:
-/// 5 blocks / 1 h"), not the 375.6 px sentence, so at 480x360 the amount
-/// stays inside the row, the long title keeps a positive width, and the
-/// corner pill overlaps neither of them (the review measured the long
-/// sentence pushing "-20.00000000 RTM" about 110 px past the row edge and
-/// squeezing the title to nothing). The same row holds at 1024x700.
+/// The owner's case (P6-X111): an UNCONFIRMED outgoing future (5 blocks +
+/// 1 hour, -20 RTM) carries its lock badge in the countdown slot — at the
+/// card's widths (480, 560, 757 and 1280 px) the amount stays whole and
+/// inside the row, the long title keeps a positive width, and the pill
+/// overlaps neither of them (the review measured the long sentence pushing
+/// "-20.00000000 RTM" about 110 px past the row edge and squeezing the title
+/// to nothing); under the row's 560 px width the pill shows its icon only.
 #[test]
-fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
+fn the_unconfirmed_future_row_fits_its_row_at_480_560_757_and_1280() {
     let (app, vm) = app_on_activity();
     let _wide = EightPlaces::set();
     let amount = "-20.00000000 RTM";
@@ -2455,8 +2448,8 @@ fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
         .apply_activity_page(None, &[row]);
 
     // The lock lands through the badge read — unconfirmed (no confirming
-    // height, no confirming time), both triggers present: the short
-    // after-confirmation text in the row's countdown slot.
+    // height, no confirming time), both triggers present: the pill says the
+    // rule.
     let unconfirmed = FutureLock {
         txid,
         amount_sats: 2_000_000_000,
@@ -2473,9 +2466,9 @@ fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
         .apply_aux(vec![unconfirmed], vec![]);
 
     let r0 = activity(&app).get_rows().row_data(0).expect("row 0");
-    assert_eq!(r0.countdown.as_str(), "after confirmation: 5 blocks / 1 h");
-    assert_eq!(r0.future_label.as_str(), "Future locked");
-    assert_eq!(r0.future_short.as_str(), "Future · locked");
+    assert_eq!(r0.badge_kind.as_str(), "future");
+    assert!(!r0.badge_unlocked);
+    assert_eq!(r0.badge_word.as_str(), "Locked: 5 blocks / 1 h");
 
     let rect = |e: &ElementHandle| {
         let (p, s) = (e.absolute_position(), e.size());
@@ -2490,7 +2483,14 @@ fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
         )
     };
 
-    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+    // The card's widths: 480 (the minimum window), 560 (the row breakpoint,
+    // the row still under 560 px wide), 757 and 1280.
+    for (w, h) in [
+        (480.0_f32, 360.0),
+        (560.0, 360.0),
+        (757.0, 500.0),
+        (1280.0, 700.0),
+    ] {
         app.window()
             .set_size(slint::WindowSize::Logical(slint::LogicalSize {
                 width: w,
@@ -2511,10 +2511,27 @@ fn the_unconfirmed_future_row_fits_its_row_at_1024_and_480() {
         let amount_el = ElementHandle::find_by_accessible_label(app.as_ref(), amount)
             .next()
             .unwrap_or_else(|| panic!("{at}: {amount} renders"));
-        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Future · locked")
+        // The pill reads its full word even when it shows the icon only
+        // (narrow), so the accessible label finds it at every width.
+        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Locked: 5 blocks / 1 h")
             .next()
-            .unwrap_or_else(|| panic!("{at}: the corner pill renders"));
+            .unwrap_or_else(|| panic!("{at}: the row badge renders"));
         let (title_r, amount_r, pill_r) = (rect(&title_el), rect(&amount_el), rect(&pill));
+
+        // Under the row's 560 px width the pill shows its icon ONLY — its
+        // box stays small; above it the word joins the icon (a wide box).
+        let narrow_row = row.2 < 560.0;
+        assert_eq!(
+            (pill_r.2 < 40.0),
+            narrow_row,
+            "{at}: the pill is {:.1} px wide ({})",
+            pill_r.2,
+            if narrow_row {
+                "icon-only expected"
+            } else {
+                "word expected"
+            }
+        );
 
         // The amount: whole (not clipped) and inside the row.
         let (ax, ay, aw, ah) = amount_r;

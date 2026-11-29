@@ -9202,6 +9202,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         });
         let lock = FutureLock {
@@ -9217,8 +9218,10 @@ mod tests {
         };
         vm.apply_future_badges(vec![lock.clone()]);
         let r = vm.home().rows(now).into_iter().next().expect("the row");
-        assert_eq!(r.future_label, "Future locked");
-        assert_eq!(r.countdown, "unlocks in ~1 block (~2 min)");
+        // P6-X111: the future's lock is the row's one badge.
+        assert_eq!(r.badge_kind, "future");
+        assert!(!r.badge_unlocked);
+        assert_eq!(r.badge_word, "Locked: 1 block");
 
         // A new tip arrives (the flush's moved-wallet path — it asks for the
         // read, which issues nothing node-less). Mirror its flight state:
@@ -9257,8 +9260,9 @@ mod tests {
         assert!(vm.pump_results(), "the result is dispatched");
 
         let r = vm.home().rows(now).into_iter().next().expect("the row");
-        assert_eq!(r.future_label, "Future unlocked");
-        assert!(!r.future_locked, "the padlock opens");
-        assert_eq!(r.countdown, "Spendable");
+        // P6-X111: the padlock opens — the same badge, unlocked state.
+        assert_eq!(r.badge_kind, "future");
+        assert!(r.badge_unlocked, "the padlock opens");
+        assert_eq!(r.badge_word, "Unlocked");
     }
 }

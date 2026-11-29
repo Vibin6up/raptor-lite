@@ -1770,6 +1770,7 @@ mod tests {
             instant_locked: false,
             consolidation,
             issue: None,
+            reward: None,
         }
     }
 

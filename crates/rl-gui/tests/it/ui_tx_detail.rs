@@ -47,6 +47,7 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
             label: Some("alice".to_owned()),
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -615,6 +616,7 @@ fn activity_row_tap_opens_detail() {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }],
     );
@@ -669,6 +671,7 @@ fn received_detail() -> TxDetail {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -703,6 +706,7 @@ fn sent_detail() -> TxDetail {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {

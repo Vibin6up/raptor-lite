@@ -39,6 +39,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }
@@ -279,6 +280,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                reward: None,
                 issue: None,
             },
         ],
@@ -1736,7 +1738,7 @@ fn home_recent_row_shows_the_futures_badge() {
     let rows = home().get_rows();
     assert_eq!(rows.row_count(), 2, "two rows");
     assert_eq!(
-        rows.row_data(0).expect("row 0").future_label.as_str(),
+        rows.row_data(0).expect("row 0").badge_kind.as_str(),
         "",
         "no badge before the locks arrive"
     );
@@ -1757,26 +1759,26 @@ fn home_recent_row_shows_the_futures_badge() {
         }]);
 
     let r0 = home().get_rows().row_data(0).expect("row 0");
-    assert_eq!(r0.future_label.as_str(), "Future locked");
-    assert!(r0.future_locked, "the closed padlock");
-    assert_eq!(r0.future_short.as_str(), "Future · locked");
-    assert_eq!(r0.countdown.as_str(), "unlocks in ~9 blocks (~18 min)");
+    assert_eq!(r0.badge_kind.as_str(), "future");
+    assert!(!r0.badge_unlocked, "the closed padlock");
+    assert_eq!(r0.badge_word.as_str(), "Locked: 9 blocks");
 
     // The non-future row keeps no badge at all.
     let r1 = home().get_rows().row_data(1).expect("row 1");
-    assert_eq!(r1.future_label.as_str(), "");
-    assert!(!r1.future_locked);
-    assert_eq!(r1.future_short.as_str(), "");
-    assert_eq!(r1.countdown.as_str(), "");
+    assert_eq!(r1.badge_kind.as_str(), "");
+    assert_eq!(r1.badge_word.as_str(), "");
+    assert!(!r1.badge_unlocked);
 }
 
-/// Review P6-X76b r1 (C1) — the same row on HOME: an unconfirmed outgoing
-/// future (5 blocks + 1 hour, -20 RTM) shows the SHORT text, so at 480x360
-/// the amount stays inside the row, the long title keeps a positive width,
-/// and the corner pill overlaps neither of them (mirrors Activity's check —
-/// the two screens share KitHistoryRow, so a drift on either reds this).
+/// The same row on HOME (P6-X111): an unconfirmed outgoing future (5 blocks
+/// plus 1 hour, -20 RTM) carries its lock badge in the countdown slot — at
+/// the card's widths (480, 560, 757 and 1280 px) the amount stays inside the
+/// row, the long title keeps a positive width, and the pill overlaps neither
+/// of them; under the row's 560 px width it shows its icon only (mirrors
+/// Activity's check — the two screens share KitHistoryRow, so a drift on
+/// either reds this).
 #[test]
-fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
+fn the_unconfirmed_future_home_row_fits_its_row_at_480_560_757_and_1280() {
     let (app, vm) = app_on_home();
     let home = || app.global::<rl_gui::Home>();
     let settle = || {
@@ -1806,6 +1808,7 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         label: Some(title.to_owned()),
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     };
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
@@ -1833,9 +1836,10 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         }]);
 
     let r0 = home().get_rows().row_data(0).expect("row 0");
-    assert_eq!(r0.countdown.as_str(), "after confirmation: 5 blocks / 1 h");
-    assert_eq!(r0.future_label.as_str(), "Future locked");
-    assert_eq!(r0.future_short.as_str(), "Future · locked");
+    // P6-X111: unconfirmed, both triggers — the pill says the rule.
+    assert_eq!(r0.badge_kind.as_str(), "future");
+    assert!(!r0.badge_unlocked);
+    assert_eq!(r0.badge_word.as_str(), "Locked: 5 blocks / 1 h");
 
     let rect = |e: &ElementHandle| {
         let (p, s) = (e.absolute_position(), e.size());
@@ -1849,7 +1853,14 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         )
     };
 
-    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+    // The card's widths: 480 (the minimum window), 560 (the row breakpoint,
+    // the row still under 560 px wide), 757 and 1280.
+    for (w, h) in [
+        (480.0_f32, 360.0),
+        (560.0, 360.0),
+        (757.0, 500.0),
+        (1280.0, 700.0),
+    ] {
         app.window()
             .set_size(slint::WindowSize::Logical(slint::LogicalSize {
                 width: w,
@@ -1869,11 +1880,27 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         let amount_el = ElementHandle::find_by_accessible_label(app.as_ref(), amount)
             .next()
             .unwrap_or_else(|| panic!("{at}: {amount} renders"));
-        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Future · locked")
+        // The pill reads its full word even when it shows the icon only
+        // (narrow), so the accessible label finds it at every width.
+        let pill = ElementHandle::find_by_accessible_label(app.as_ref(), "Locked: 5 blocks / 1 h")
             .next()
-            .unwrap_or_else(|| panic!("{at}: the corner pill renders"));
+            .unwrap_or_else(|| panic!("{at}: the row badge renders"));
         let (title_r, amount_r, pill_r) = (rect(&title_el), rect(&amount_el), rect(&pill));
 
+        // Under the row's 560 px width the pill shows its icon ONLY — its
+        // box stays small; above it the word joins the icon (a wide box).
+        let narrow_row = row.2 < 560.0;
+        assert_eq!(
+            (pill_r.2 < 40.0),
+            narrow_row,
+            "{at}: the pill is {:.1} px wide ({})",
+            pill_r.2,
+            if narrow_row {
+                "icon-only expected"
+            } else {
+                "word expected"
+            }
+        );
         let (ax, _ay, aw, _ah) = amount_r;
         assert!(
             ax >= row.0 - 0.5 && ax + aw <= row.0 + row.2 + 0.5,

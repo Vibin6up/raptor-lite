@@ -13,7 +13,6 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
-import { FutureRow } from "../components/future-badge.slint"; // P6-X76b
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
@@ -30,14 +29,12 @@ export struct ActivityRow {
     instant-locked: bool,
     title: string,
     subtitle: string,
-    // P6-X76b: the future row's countdown slot ("unlocks in ~6 blocks
-    // (~12 min)" / "Spendable" / "Waiting for confirmation" — empty on
-    // non-future rows; the VM joins the Futures page lock by txid).
-    countdown: string,
-    // P6-X76b: the row's lock badge words ("" = not a future).
-    future-label: string,
-    future-locked: bool,
-    future-short: string,
+    // P6-X111: the row badge in the countdown slot ("" = none): "future"
+    // (the lock — badge-unlocked picks the shape and colour), "mined" (the
+    // pickaxe), "node" (the server); badge-word carries its words.
+    badge-kind: string,
+    badge-word: string,
+    badge-unlocked: bool,
     trailing: string,
     // P6-V28: the row opens this transaction (display hex), as an Activity row does.
     txid: string,
@@ -868,9 +865,10 @@ export component HomeScreen inherits Rectangle {
                             : 0px;
 
                         // The five newest rows (the VM keeps them sorted and
-                        // capped — decision 3). P6-X76b: a future row carries
-                        // its lock badge and time left (FutureRow).
-                        for row[idx] in Home.rows: FutureRow {
+                        // capped — decision 3). P6-X111: a special row
+                        // (future / mined / node reward) carries its badge in
+                        // the countdown slot (the shared KitHistoryRow).
+                        for row[idx] in Home.rows: KitHistoryRow {
                             // P6-V35 (Fable 036): the shared history row —
                             // Activity uses the same component, so the two
                             // can no longer drift. P6-V28: it opens the
@@ -886,10 +884,9 @@ export component HomeScreen inherits Rectangle {
                             instant-locked: row.instant-locked;
                             title: row.title;
                             subtitle: row.subtitle;
-                            countdown: row.countdown;
-                            future-label: row.future-label;
-                            future-locked: row.future-locked;
-                            future-short: row.future-short;
+                            badge-kind: row.badge-kind;
+                            badge-word: row.badge-word;
+                            badge-unlocked: row.badge-unlocked;
                             trailing: row.trailing;
                             // The row's width is the page column's inner
                             // width (an explicit width, outside the rows'

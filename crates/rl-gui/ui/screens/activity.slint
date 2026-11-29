@@ -14,27 +14,26 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
-import { FutureRow } from "../components/future-badge.slint"; // P6-X76b
 import { ListView } from "std-widgets.slint";
 import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
 /// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
 /// so the badge reads "Confirmed 3" — Claude 11-10), the title (label / asset
-/// name / "Raptoreum"), the relative-time subtitle, the countdown ("" for
-/// non-future rows) and the signed net amount.
+/// name / "Raptoreum"), the relative-time subtitle, the row badge ("future" /
+/// "mined" / "node", "" for a normal payment) and the signed net amount.
 export struct ActivityItem {
     badge-status: BadgeStatus,
     badge-label: string,
     instant-locked: bool,
     title: string,
     subtitle: string,
-    countdown: string,
-    // P6-X76b: the future row's lock badge ("Future locked"/"Future
-    // unlocked", "" = not a future; the short form on narrow rows).
-    future-label: string,
-    future-locked: bool,
-    future-short: string,
+    // P6-X111: the row badge in the countdown slot ("" = none): "future"
+    // (the lock — badge-unlocked picks the shape and colour), "mined" (the
+    // pickaxe), "node" (the server); badge-word carries its words.
+    badge-kind: string,
+    badge-word: string,
+    badge-unlocked: bool,
     trailing: string,
     txid: string,
 }
@@ -271,9 +270,10 @@ export component ActivityScreen inherits Rectangle {
             // P6-V35 (Fable 036): the shared KitHistoryRow (Home uses the same
             // component) — the amount at its natural width, right-aligned to
             // the row's padding, never cut off; the label elides instead.
-            // The row tap opens the tx detail (P5-B1-3). P6-X76b: a future
-            // row adds its lock badge (FutureRow).
-            for item[idx] in Activity.rows : cell := FutureRow {
+            // The row tap opens the tx detail (P5-B1-3). P6-X111: a special
+            // row (future / mined / node reward) carries its badge in the
+            // countdown slot.
+            for item[idx] in Activity.rows : cell := KitHistoryRow {
                 focused-row: list-nav.ring-shown && list-nav.current == idx;
                 badge-status: item.badge-status;
                 // The VM's full status word ("Unconfirmed n/6" / "Confirmed").
@@ -281,10 +281,9 @@ export component ActivityScreen inherits Rectangle {
                 instant-locked: item.instant-locked;
                 title: item.title;
                 subtitle: item.subtitle;
-                countdown: item.countdown;
-                future-label: item.future-label;
-                future-locked: item.future-locked;
-                future-short: item.future-short;
+                badge-kind: item.badge-kind;
+                badge-word: item.badge-word;
+                badge-unlocked: item.badge-unlocked;
                 trailing: item.trailing;
                 tappable: true;
                 clicked => {

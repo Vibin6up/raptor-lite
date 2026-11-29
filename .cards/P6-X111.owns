@@ -1,0 +1,36 @@
+# P6-X111: row badges (futures, mined, node rewards) — rl-wallet reward kind,
+# rl-core RewardTag in TxSummary, rl-gui KitRowBadge in the countdown slot
+# (Home + Activity), words, icons, legend, tests, ui-shots.
+crates/rl-wallet/src/smartnode/mod.rs
+crates/rl-wallet/src/smartnode/reward.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/events.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/it/ui_a11y_names.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_decimals.rs
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_nav.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_time_settings.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-gui/ui/components/future-badge.slint
+crates/rl-gui/ui/components/history-row.slint
+crates/rl-gui/ui/components/icons.slint
+crates/rl-gui/ui/components/row-badge.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+# the owns file itself (P0-01 precedent):
+.cards/P6-X111.owns

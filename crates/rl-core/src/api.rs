@@ -844,6 +844,25 @@ pub enum IssueKind {
     },
 }
 
+/// The reward kind a COINBASE (tx type 5) pays this wallet (P6-X111): its
+/// outputs that pay a known address of ours are classified with
+/// [`rl_wallet::smartnode::reward::classify_reward`] at the tx's height —
+/// with no known nodes in v1 (an empty `NodeSet`, so `SmartnodeLikely`
+/// reads as a smartnode reward and everything else as the miner's own
+/// output). A LABEL only: balance, maturity and coin selection never read
+/// it. Row badge words: "Mined" / "Node reward" / both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewardTag {
+    /// A paying output is the miner's own (the coinbase's big output).
+    Mined,
+    /// A paying output sits in the smartnode window (at least the 20 %
+    /// share of the block subsidy at that height, under the miner's share).
+    Node,
+    /// One paying output of each kind: the wallet's miner output and a
+    /// smartnode-window output.
+    MinedAndNode,
+}
+
 /// One row of history (PLAN §4.7 `TxChanged(TxSummary)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxSummary {
@@ -881,6 +900,13 @@ pub struct TxSummary {
     /// Activity titles such a row "Created asset X" / "Minted X"; the tx
     /// detail's kind line shows the same words.
     pub issue: Option<IssueKind>,
+    /// The reward tag (P6-X111): a coinbase (tx type 5) that pays this
+    /// wallet at a known height — filled the same way
+    /// [`Self::consolidation`] and [`Self::issue`] are (the same raw bytes,
+    /// no second decode). `None` for every other tx, for a coinbase with no
+    /// height (unconfirmed) and for a coinbase none of whose outputs pay
+    /// this wallet.
+    pub reward: Option<RewardTag>,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -4040,6 +4066,7 @@ mod tests {
                 instant_locked: false,
                 consolidation: false,
                 issue: None,
+                reward: None,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

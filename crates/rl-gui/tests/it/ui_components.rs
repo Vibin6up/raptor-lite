@@ -1788,6 +1788,8 @@ const ICON_KEYS: &[&str] = &[
     "+", "←", "✕", "✎", "⧉", "i", "🗕", "🗖", "🗗",
     // P6-V10 (findings 016 / 011): the top strip's Home and the lock/unlock padlocks.
     "⌂", "🔒", "🔓",
+    // P6-X111: the row badges' pickaxe (mining reward) and server (node reward).
+    "⛏", "🖧",
 ];
 
 /// Fewest differing pixels an icon must draw in its box (the smallest shape, "i", draws
@@ -2822,6 +2824,7 @@ fn g34_detail_200(label: String) -> TxDetail {
             label: Some(label),
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
