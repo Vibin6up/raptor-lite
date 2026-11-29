@@ -1,0 +1,41 @@
+// Kit PopPos (P6-X109, the owner, 11-29: "make ONE component or function do this and
+// use it everywhere"): the one shared placement for every help popup in the app — the
+// balance tips (hover-tip.slint), the icon buttons' tooltips (icon-button.slint's
+// KitTooltip), the fiat line's tip (home.slint) and the asset-create info box.
+//
+// The rule: a popup opens right beside its hovered item — 8 px (Theme.s2) BELOW it,
+// left edges aligned. It slides LEFT only as far as needed to stay inside the area
+// (the window, or the screen), keeping an 8 px margin on the edges; when the area
+// leaves no room below, it goes ABOVE the item (8 px over its top).
+//
+// The area is given in the popup's own coordinate space: its origin in that space
+// (`area-x`/`area-y` — negative where the popup's parent sits inside a bigger window,
+// e.g. a button in the top strip) and its size. A size of 0 on an axis means "no
+// constraint" on that axis: the popup is placed beside its item alone (a caller that
+// knows no area), so old call sites keep their position without passing anything.
+//
+// Pure functions, no state: callers bind their box's `x`/`y` to these, and
+// tests/it/ui_pop_pos.rs pins the rule from Rust.
+
+import { Theme } from "../theme.slint";
+
+export global PopPos {
+    // The x of a popup of width `pop-width` whose item starts at `item-x`: the item's
+    // left edge, slid left only as far as needed to keep the popup inside the area
+    // (8 px margins). No area on this axis (`area-width <= 0`) → the item's edge.
+    public pure function x(item-x: length, pop-width: length, area-x: length, area-width: length) -> length {
+        if (area-width <= 0px) { return item-x; }
+        let right-edge = area-x + area-width - Theme.s2 - pop-width;
+        return max(area-x + Theme.s2, min(item-x, right-edge));
+    }
+    // The y of a popup of height `pop-height` whose item spans `item-y`..`item-y +
+    // item-height`: 8 px below it; above it (8 px over its top) when the area leaves
+    // no room below. No area on this axis (`area-height <= 0`) → below, unclamped.
+    public pure function y(item-y: length, item-height: length, pop-height: length,
+        area-y: length, area-height: length) -> length {
+        let below = item-y + item-height + Theme.s2;
+        if (area-height <= 0px) { return below; }
+        if (below + pop-height <= area-y + area-height - Theme.s2) { return below; }
+        return max(area-y + Theme.s2, item-y - Theme.s2 - pop-height);
+    }
+}

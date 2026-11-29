@@ -1,0 +1,14 @@
+.cards/P6-X109.owns
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/hover-tip.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/pop-pos.slint
+crates/rl-gui/ui/components/tooltip.slint
+crates/rl-gui/ui/components/window-size.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/src/shots/home_tips.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_pop_pos.rs

@@ -502,11 +502,15 @@ component AvailableCard inherits Rectangle {
     // P6-X39: the fiat placeholder's tip (the kit tooltip, after its 300 ms delay),
     // drawn here as the card's LAST child so it sits over the big amount and the
     // Pending row instead of under them (a child draws before its later siblings).
-    // Under row 1, from the title column's left edge. Its explicit x/y keep it out
-    // of the card's size.
+    // P6-X109: beside the line by the shared PopPos rule — 8 px below it, left edge
+    // aligned. Its anchor is the title column (the line is its last child: same left
+    // edge, same bottom); no area — the line sits at the card's left edge and the box
+    // is narrower than the smallest window, so it never needs clamping. Its explicit
+    // anchor keeps it out of the card's size.
     fiat-tip-box := KitTooltip {
-        x: Theme.s5;
-        y: body.y + body.height + Theme.s1;
+        anchor-x: title-col.absolute-position.x - root.absolute-position.x;
+        anchor-y: title-col.absolute-position.y - root.absolute-position.y;
+        anchor-height: title-col.height;
         text: root.fiat-tip;
         shown: root.fiat-hovered && root.fiat != "";
     }

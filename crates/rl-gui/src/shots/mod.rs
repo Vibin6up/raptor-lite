@@ -65,6 +65,7 @@ pub mod futures;
 pub mod home;
 pub mod home_error; // P6-W6b
 pub mod home_price_unavailable; // P6-X39
+pub mod home_tips; // P6-X109
 pub mod kit_1;
 pub mod kit_2;
 pub mod lock;
@@ -387,6 +388,23 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: home_error::render,
+    },
+    // P6-X109 item 2: the help popups open beside the hovered item (one shared
+    // PopPos placement everywhere). Both scenes hover a balance row on the
+    // offline world and draw after the kit's 300 ms hover delay: the Available
+    // tip beside its row (the rc.2 bug: it used to open over the Maturing
+    // column) and the Maturing tip beside its own row.
+    Shot {
+        name: "home-tip-available",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: home_tips::render_available,
+    },
+    Shot {
+        name: "home-tip-maturing",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: home_tips::render_maturing,
     },
     Shot {
         name: "lock",

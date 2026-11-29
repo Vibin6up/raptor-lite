@@ -10,6 +10,7 @@ import "fonts/Inter-Medium.ttf";   // weight 500 (body)
 import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
 import "fonts/Inter-Bold.ttf";     // weight 700 (amount)
 import { Theme } from "theme.slint"; // bindings reach the tokens by name…
+import { WindowSize } from "components/window-size.slint"; // P6-X109: the popups clamp to it
 export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
 import { SendForm } from "screens/send.slint"; // P5-FX-007: the mirrors bind it
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
@@ -126,6 +127,19 @@ export component App inherits Window {
     // screens' own `forward-focus` (e.g. the lock field) then pull it where
     // the VM points (`focus-lock-field()`).
     forward-focus: scope;
+
+    // P6-X109: keep the shared window size in step with this window — the help
+    // popups clamp to it (components/window-size.slint).
+    init => {
+        WindowSize.width = self.width;
+        WindowSize.height = self.height;
+    }
+    changed width => {
+        WindowSize.width = self.width;
+    }
+    changed height => {
+        WindowSize.height = self.height;
+    }
 
     // The desktop rail breakpoint (P5-FX-002a item 2): at 720 px and up the
     // left rail sits in-flow on the main screens; below, the top bar's menu
