@@ -27,7 +27,7 @@ exclude = ["vendor/dash-pkc"]
 
 [workspace.package]
 edition = "2024"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 license = "MIT"
 # The ONE publisher constant (finding 051 split 3, P6-G19): the installer's
 # Publisher, the exe's version information and the About page all read it,

@@ -9,7 +9,7 @@ description = "Electrum 1.4 accelerator client; every result verified before use
 # P4-A1-1: hash types + the scripthash definition (AGENTS.md rule 7; PLAN §4.3
 # layering: rl-electrum sits on rl-primitives; rl-spv keeps its own electrumx.rs
 # copy for gen_checkpoints/scan_probe — copied here, not moved).
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.1" }
+rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
 # Newline-delimited JSON-RPC over TCP/TLS/SOCKS5 (PLAN §5.11). `time` is the

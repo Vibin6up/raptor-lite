@@ -6,9 +6,9 @@ license.workspace = true
 description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLock/IS verification, sporks, bloom scanning (PLAN §4.2)."
 
 [dependencies]
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.1" }
-rl-p2p = { path = "../rl-p2p", version = "1.0.0-rc.1" }
-rl-bls = { path = "../rl-bls", version = "1.0.0-rc.1" } # P3-A1-1: SML quorum history (rl_bls::Quorum)
+rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
+rl-p2p = { path = "../rl-p2p", version = "1.0.0-rc.2" }
+rl-bls = { path = "../rl-bls", version = "1.0.0-rc.2" } # P3-A1-1: SML quorum history (rl_bls::Quorum)
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
@@ -24,7 +24,7 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread
 # P2-A5-1: production `PowHasher` for the sync driver and `sync_probe`
 # (real GhostRider hashing). Also used by the dev smoke test in
 # tests/pow_policy.rs.
-rl-ghostrider = { path = "../rl-ghostrider", version = "1.0.0-rc.1" }
+rl-ghostrider = { path = "../rl-ghostrider", version = "1.0.0-rc.2" }
 # P3-A4-2: caller-supplied RNG for the scan privacy policy (bloom::policy) —
 # random nTweak per load + decoy hash160s. Already allowlisted
 # (deps-allowlist.toml) and already in Cargo.lock via rl-wallet; no new dep.
