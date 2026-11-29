@@ -392,7 +392,7 @@ impl CoreRuntime {
                     .map_err(map_key)?
                     .to_string();
 
-                let (db, path) = self.open_new_db(&req.name)?;
+                let (db, path) = self.open_restored_db(&req.name)?;
                 let mut secrets = VaultSecrets::new(
                     m.words().as_str().as_bytes().to_vec(),
                     pass.as_str().as_bytes().to_vec(),
@@ -416,7 +416,7 @@ impl CoreRuntime {
                     .map_err(map_key)?;
                 let xpub = wo.root().to_string();
 
-                let (db, path) = self.open_new_db(&req.name)?;
+                let (db, path) = self.open_restored_db(&req.name)?;
                 let mut secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
                 let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
                 if let Err(e) = r {
@@ -461,7 +461,7 @@ impl CoreRuntime {
                     .unwrap_or_default();
                 let mut secrets = VaultSecrets::new(mn, pass, wifs);
 
-                let (db, db_path) = self.open_new_db(&req.name)?;
+                let (db, db_path) = self.open_restored_db(&req.name)?;
                 let r = persist_dump_restore(
                     &db,
                     req.password.as_bytes(),
@@ -505,7 +505,7 @@ impl CoreRuntime {
                 // restore carries no user date). Parse before creating files.
                 let imp = import_wif(wif, &self.params, None, None).map_err(map_import)?;
 
-                let (db, path) = self.open_new_db(&req.name)?;
+                let (db, path) = self.open_restored_db(&req.name)?;
                 // Store the original WIF string — it round-trips exactly.
                 let secrets =
                     VaultSecrets::new(Vec::new(), Vec::new(), vec![wif.as_bytes().to_vec()]);
@@ -1389,6 +1389,19 @@ impl CoreRuntime {
         Ok((db, path))
     }
 
+    /// [`Self::open_new_db`] for a restore or a key import: its FIRST scan is
+    /// pending until the runtime declares the scan settled (P6-X77-f1).
+    /// The flag is the file's first write, before the keys: a crash or a
+    /// power cut in between never leaves a restored wallet without it.
+    fn open_restored_db(&self, name: &str) -> Result<(WalletDb, PathBuf), CoreError> {
+        let (db, path) = self.open_new_db(name)?;
+        if let Err(e) = db.settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1") {
+            discard_wallet_files(&path);
+            return Err(map_store(e));
+        }
+        Ok((db, path))
+    }
+
     /// Read the stored account-xpub row.
     ///
     /// v0 shortcut — superseded by the P3-B4 snapshot: single-process read
@@ -1693,7 +1706,8 @@ fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), 
         }
     };
     db.settings_set("scan_from", &from.to_string())
-        .map_err(map_store)
+        .map_err(map_store)?;
+    Ok(())
 }
 
 /// P6-A2n: persist a created wallet's birthday — its creation time

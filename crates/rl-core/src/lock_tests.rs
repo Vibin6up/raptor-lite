@@ -95,6 +95,17 @@ fn wallet_path(dir: &Path) -> PathBuf {
         .join(format!("{NAME}.sqlite"))
 }
 
+/// P6-X77-f1 (X77 Fable review C1): the fixture wallets are pre-funded with
+/// mined coins — their first scan is settled, so clear the saved first-scan
+/// flag a restore writes (the literal key must stay equal to
+/// `FIRST_SCAN_PENDING_KEY` in src/send.rs; the constant is private).
+fn settle_first_scan(dir: &Path) {
+    WalletDb::open(wallet_path(dir))
+        .unwrap()
+        .settings_set("first_scan_pending", "0")
+        .unwrap();
+}
+
 /// Records what it was asked to broadcast and answers with the txid.
 #[derive(Default)]
 struct FakeBroadcaster {
@@ -147,6 +158,8 @@ impl Wallet {
             db.store_vault_with_params(PASSWORD.as_bytes(), &secrets, &LIGHT_KDF)
                 .unwrap();
         }
+        // P6-X77-f1: settled fixture (see settle_first_scan).
+        settle_first_scan(&dir);
         let w = Self::wire(core, dir);
         let addr = w.core.receive_address(None).await;
         w.fund(&addr, 100 * RTM);
@@ -738,6 +751,8 @@ async fn imported_wallet(tag: &str) -> Wallet {
     })
     .await
     .unwrap();
+    // P6-X77-f1: settled fixture (see settle_first_scan).
+    settle_first_scan(&dir);
     Wallet::wire(core, dir)
 }
 
@@ -1598,6 +1613,8 @@ async fn reset_with_words_needs_the_passphrase_of_a_passphrase_wallet() {
     })
     .await
     .unwrap();
+    // P6-X77-f1: settled fixture (see settle_first_scan).
+    settle_first_scan(&dir);
     let w = Wallet::wire(core, dir);
     let _secret = enable(&w.core).await;
     w.core.lock().await;
