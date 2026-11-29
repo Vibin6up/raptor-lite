@@ -38,9 +38,9 @@ use rl_primitives::asset_tx::{
     ASSET_PAYLOAD_VERSION, MintAssetTx, NewAssetTx, asset_id_for_txid, is_valid_root_name,
     mint_sign_string,
 };
-use rl_primitives::ecdsa::{EcdsaError, recover_compact};
-use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder, write_varint};
-use rl_primitives::hash::{Hash160, sha256d};
+use rl_primitives::ecdsa::{EcdsaError, recover_compact, signed_message_digest};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
+use rl_primitives::hash::Hash160;
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{AssetTransfer, RawTx, TxIn, TxOut, TxType, Txid, inputs_hash};
@@ -69,9 +69,6 @@ pub const MAX_AMOUNT_UNITS: i64 = 21_000_000_000;
 /// prove the wallet holds that key before a create is sent (spec §3.2
 /// step 4).
 const OWNER_CHECK_MESSAGE: &str = "Raptor Lite asset owner key check";
-
-/// `strMessageMagic` (util/validation.cpp:20).
-const MESSAGE_MAGIC: &[u8] = b"DarkCoin Signed Message:\n";
 
 /// The owner key's compact message signer: `(digest, secret, compressed)`
 /// to the 65-byte `[header, r, s]` of Core's `CKey::SignCompact` (header
@@ -381,7 +378,7 @@ pub fn verify_new_asset(
     if p.owner_address != owner.key_id {
         return Err(IssueError::OwnerMismatch);
     }
-    let digest = signed_message_digest(OWNER_CHECK_MESSAGE);
+    let digest = signed_message_digest(OWNER_CHECK_MESSAGE.as_bytes());
     let sig =
         sign_compact(&digest, &owner.secret, owner.compressed()).map_err(IssueError::Signer)?;
     if recovered_key_id(&digest, &sig) != Some(p.owner_address) {
@@ -496,7 +493,7 @@ pub fn build_mint_with(
         params,
     );
     let sig = sign_compact(
-        &signed_message_digest(&message),
+        &signed_message_digest(message.as_bytes()),
         &owner.secret,
         owner.compressed(),
     )
@@ -592,7 +589,9 @@ fn check_mint_tx(
         &m,
         params,
     );
-    if recovered_key_id(&signed_message_digest(&message), &m.sig) != Some(asset.owner_address) {
+    if recovered_key_id(&signed_message_digest(message.as_bytes()), &m.sig)
+        != Some(asset.owner_address)
+    {
         return Err(IssueError::MintSignature);
     }
     Ok(())
@@ -682,6 +681,9 @@ fn read_creating_tx(creating_tx: &RawTx) -> Result<(NewAssetTx, String), IssueEr
     if creating_tx.tx_type != TxType::NewAsset.to_u8() as u16 {
         return Err(IssueError::NotACreate);
     }
+    // A type-8 payload under any version but 3 is not a special tx at all
+    // (A3 review L1): Core reads it as a plain tx and never made an asset.
+    check_shape(creating_tx, TxType::NewAsset)?;
     let asset = NewAssetTx::from_payload(&creating_tx.extra_payload)
         .map_err(|e| IssueError::Payload(e.to_string()))?;
     check_plain_root(&asset)?;
@@ -833,19 +835,6 @@ fn unsigned_vins(inputs: &[SpendInput]) -> Vec<TxIn> {
             sequence: FINAL_SEQUENCE,
         })
         .collect()
-}
-
-/// `CMessageSigner` digest: SHA256d(varstr(magic) ‖ varstr(message))
-/// (messagesigner.cpp:24-30). Card A2 adds the same function to
-/// `rl_primitives::ecdsa`; this private copy only hashes and is checked
-/// against Core's own mint signatures in the tests.
-fn signed_message_digest(message: &str) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(MESSAGE_MAGIC.len() + message.len() + 10);
-    write_varint(MESSAGE_MAGIC.len() as u64, &mut buf);
-    buf.extend_from_slice(MESSAGE_MAGIC);
-    write_varint(message.len() as u64, &mut buf);
-    buf.extend_from_slice(message.as_bytes());
-    sha256d(&buf)
 }
 
 /// The key id a compact signature recovers to over `digest`, hashed in the
@@ -1239,6 +1228,14 @@ mod tests {
             ),
             (
                 |p| p.external_payout_script = vec![0x51],
+                IssueError::NotPlainRoot("external chain fields"),
+            ),
+            (
+                |p| p.external_txid = Txid::from_stored([7; 32]),
+                IssueError::NotPlainRoot("external chain fields"),
+            ),
+            (
+                |p| p.external_confirmations = 1,
                 IssueError::NotPlainRoot("external chain fields"),
             ),
             (
@@ -1649,8 +1646,91 @@ mod tests {
             script: asset_script(target, &"cd".repeat(32), amount),
         };
         assert_eq!(
-            check(&[wrong_id, ch]),
+            check(&[wrong_id, ch.clone()]),
             Err(IssueError::MintOutput("names another asset"))
+        );
+        // A3 review L2: a unique transfer of the right asset, target and
+        // amount is still not a mint output.
+        let unique = AssetTransfer {
+            asset_id: id.clone(),
+            is_unique: true,
+            unique_id: Some(0),
+            amount,
+        };
+        let unique_out = TxOut {
+            value: 0,
+            script: Script::p2pkh_asset_transfer(target, &unique)
+                .expect("asset script")
+                .as_bytes()
+                .to_vec(),
+        };
+        assert_eq!(
+            check(&[unique_out, ch]),
+            Err(IssueError::MintOutput("is a unique transfer"))
+        );
+    }
+
+    /// A3 review L1 + L2: the mint self-check refuses a tx of the wrong
+    /// shape, a payload whose inputs hash is not the tx's, and a gated fee
+    /// outside 1..=255; the builder refuses a creating tx that is not
+    /// version 3.
+    #[test]
+    fn mint_refuses_a_wrong_shape_inputs_hash_gated_fee_or_creating_version() {
+        let kc = kc();
+        let creating = build_create(&kc, &request(&kc));
+        let good = build_mint(&kc, &mint_req(&creating), &sign).expect("mint builds");
+        let outs = good.outputs.clone();
+        let check = |tx_type: TxType, payload: Vec<u8>| {
+            let tx = craft(&kc, 7, &outs, tx_type, payload);
+            check_mint(&kc, &tx, &creating, 0, 100)
+        };
+        assert_eq!(check(TxType::MintAsset, good.extra_payload.clone()), Ok(()));
+        assert_eq!(
+            check(TxType::Future, good.extra_payload.clone()),
+            Err(IssueError::WrongTxShape {
+                version: 3,
+                tx_type: 7,
+                want: 10
+            })
+        );
+        // A version-2 tx: the shape check comes first (its signatures were
+        // made for version 3, so the full check stops at them).
+        let mut v2 = good.clone();
+        v2.version = 2;
+        assert!(matches!(
+            check_mint_tx(&v2, &creating, 0, 100, &Params::REGTEST),
+            Err(IssueError::WrongTxShape { version: 2, .. })
+        ));
+        assert!(check_mint(&kc, &v2, &creating, 0, 100).is_err());
+        let mut m = MintAssetTx::from_payload(&good.extra_payload).expect("payload decodes");
+        m.inputs_hash = Hash256::ZERO;
+        assert_eq!(
+            check(TxType::MintAsset, m.to_payload()),
+            Err(IssueError::InputsHashMismatch)
+        );
+        for gated in [0, 256] {
+            assert_eq!(
+                check_mint(&kc, &good, &creating, 0, gated),
+                Err(IssueError::BadFee(gated))
+            );
+        }
+        let mut creating_v2 = creating.clone();
+        creating_v2.version = 2;
+        assert_eq!(
+            build_mint(&kc, &mint_req(&creating_v2), &sign),
+            Err(IssueError::WrongTxShape {
+                version: 2,
+                tx_type: 8,
+                want: 8
+            })
+        );
+        assert_eq!(
+            check_mint(&kc, &good, &creating_v2, 0, 100),
+            Err(IssueError::WrongTxShape {
+                version: 2,
+                tx_type: 8,
+                want: 8
+            })
         );
     }
 
