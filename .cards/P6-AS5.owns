@@ -1,0 +1,16 @@
+# P6-AS5 (owned assets + mint in the core: ledger query, mint draft, confirm, reject sentences; A3 review fixes)
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/tests/it/asset_create.rs
+crates/rl-core/tests/it/asset_mint.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-wallet/src/builder/asset_issue.rs
+crates/rl-wallet/src/ledger/issue_query.rs
+crates/rl-wallet/src/ledger/mod.rs
+.cards/P6-AS4.owns
+.cards/P6-AS5.owns

@@ -60,6 +60,7 @@
 //! [`UtxoView::asset_id`]), never in these RTM balances.
 
 mod error;
+pub mod issue_query;
 #[cfg(test)]
 mod query_tests;
 
