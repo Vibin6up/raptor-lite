@@ -20,6 +20,11 @@ pub fn render(
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     ctx.use_regtest()?;
+    // P6-X90: a row exists only once the wallet books the world's
+    // funding (home's fixture) — ensure it first (idempotent when a
+    // prior scene funded the world); otherwise "activity row" waits
+    // for a row that never comes.
+    ctx.rt_ensure_world_funded()?;
     ctx.rt_open_tx_detail()?;
     ctx.pump_ticks(20);
     ctx.draw(window, dark, width, height)

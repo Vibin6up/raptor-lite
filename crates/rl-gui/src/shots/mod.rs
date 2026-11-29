@@ -1451,11 +1451,22 @@ impl ShotCtx {
         self.require_regtest()?.rt_faucet_address()
     }
 
-    /// Funds the regtest world's receive address with `rtm` RTM through the harness
-    /// (fund → mine-tx → settle) and waits for the confirmed balance to show it in
-    /// the product.
+    /// Funds this world's receive address with `rtm` RTM through the harness (fund →
+    /// mine-tx → settle) and waits for the confirmed balance to show it in the
+    /// product.
     pub fn rt_fund(&mut self, rtm: f64) -> Result<(), ShotError> {
         self.require_regtest()?.rt_fund(rtm)
+    }
+
+    /// Ensures the world's funding fixture (home's 5 RTM) shows in the product:
+    /// takes the receive address, then funds — a no-op when the confirmed
+    /// balance already shows the fixture (P6-X90). Scenes whose preconditions
+    /// need spendable funds or booked rows call this first: on a slow machine
+    /// home's own gate can expire before the faucet payment lands, leaving a
+    /// later scene an unfunded world, and a standalone run never runs home at
+    /// all.
+    pub fn rt_ensure_world_funded(&mut self) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_ensure_world_funded()
     }
 
     /// A real plain send through the product's send form (see [`World::rt_plain_send`]).
@@ -2242,6 +2253,20 @@ impl World {
         })
     }
 
+    /// The funded balance this world's scenes expect (RTM) — home's fixture
+    /// amount (`home::render`); see [`Self::rt_ensure_world_funded`].
+    const FUNDED_RTM: f64 = 5.0;
+
+    /// Takes the receive address (idempotent — its text is already there once
+    /// a prior scene visited Receive) and ensures the funded balance:
+    /// `rt_fund` no-ops when the confirmed balance already shows the fixture,
+    /// otherwise it funds through the harness and waits for the product to
+    /// show it (a state wait — never a sleep).
+    fn rt_ensure_world_funded(&mut self) -> Result<(), ShotError> {
+        let _addr = self.rt_receive_address()?;
+        self.rt_fund(Self::FUNDED_RTM)
+    }
+
     /// Mines a broadcasted tx (`mine-tx`) and lets the chain settle (`settle`) —
     /// the product then sees it confirmed on its next sync tick.
     fn rt_mine_settle(&self, txid: &str) -> Result<(), ShotError> {
@@ -2288,7 +2313,10 @@ impl World {
         let s = app.global::<rl_gui::SendReview>();
         // A failed draft surfaces as a toast (the sheet never opens): sample the
         // toast line while waiting so the timeout carries the Core error text.
-        let deadline = Instant::now() + Duration::from_secs(90);
+        // P6-X90: the draft round-trip includes P6-X77's first-scan gate — on a
+        // slow machine the wallet's first scan (and this draft's read behind it)
+        // can outlast 90 s; the state wait stands, the guard widens to 180 s.
+        let deadline = Instant::now() + Duration::from_secs(180);
         let mut last_toast = String::new();
         loop {
             self.tick_once();
@@ -2303,7 +2331,7 @@ impl World {
                 // P6-X55: a Next the form refused fires no draft and no toast;
                 // its reason is the form's own error line.
                 return Err(format!(
-                    "draft sheet open: state not reached within 90s (new toast: {last_toast:?}; toast before Next: {toast_before:?}; form next-enabled={}, custom-error={:?})",
+                    "draft sheet open: state not reached within 180s (new toast: {last_toast:?}; toast before Next: {toast_before:?}; form next-enabled={}, custom-error={:?})",
                     f.get_next_enabled(),
                     f.get_custom_error().as_str()
                 )
@@ -2353,7 +2381,13 @@ impl World {
         f.invoke_amount_edited(amt.into());
         f.invoke_label_edited(label.into());
         f.invoke_preset_changed(preset as i32);
-        self.pump("send form ready", 60, |_| f.get_next_enabled())
+        // P6-X90: a state wait on `next_enabled`, not a sleep — the bound is
+        // only the guard against a genuinely stuck VM. The shot world's fresh
+        // wallet runs its first scan (P6-X77's fail-closed send gate) while
+        // these fills happen, and the flush that pushes the form's state can
+        // trail them on a slow machine; 60 s was too tight (the P6-X76b-d1
+        // builder's run SCENE-FAILed here) — 180 s stands.
+        self.pump("send form ready", 180, |_| f.get_next_enabled())
     }
 
     /// P6-V05: turns the form's Send all switch on or off through the
@@ -2956,20 +2990,24 @@ impl World {
     fn rt_open_tx_detail(&mut self) -> Result<(), ShotError> {
         let app = self.app()?;
         if self.route_now()? == Screen::TxDetail {
-            return self.pump("tx detail loaded", 90, |_| {
+            return self.pump("tx detail loaded", 180, |_| {
                 app.global::<rl_gui::TxDetail>().get_found()
             });
         }
         self.rail(Screen::Activity)?;
         let a = app.global::<rl_gui::Activity>();
-        self.pump("activity row", 120, |_| a.get_rows().row_count() >= 1)?;
+        // P6-X90: state wait on the first page landing — the read behind it is
+        // a Core door call that on a slow machine (the P6-X76b-d1 builder's
+        // run SCENE-FAILed here) can outlast 120 s. The wait stays a state
+        // wait; only the guard widens (300 s).
+        self.pump("activity row", 300, |_| a.get_rows().row_count() >= 1)?;
         let row = a.get_rows().row_data(0).ok_or_else(|| {
             Box::<dyn std::error::Error>::from("no activity row 0 for the detail")
         })?;
         let txid = row.txid.as_str().to_string();
         a.invoke_row_clicked(txid.into());
         let d = app.global::<rl_gui::TxDetail>();
-        self.pump("tx detail loaded", 90, |_| d.get_found())
+        self.pump("tx detail loaded", 180, |_| d.get_found())
     }
 
     /// A never-opened wallet: one bootstrap (first route: the welcome screen).
