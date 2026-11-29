@@ -20,20 +20,20 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rl_core::api::Event;
 use rl_core::spv::{
     ClPhase, HeaderPhase, HiddenBlockFetcher, MempoolPhase, PumpRound, PumpScanBatch, ScanBatch,
-    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide,
+    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::block::Block;
-use rl_primitives::hash::Hash256;
-use rl_primitives::tx::{RawTx, Txid};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, TxStatus};
@@ -61,6 +61,68 @@ struct RoundSide {
     db_path: PathBuf,
     withheld: Vec<(Hash256, u64)>,
     asks: Mutex<Vec<(bool, u64)>>,
+    x69e: X69e,
+}
+
+/// P6-X69e: what the tests at the end of this file add to the side (the
+/// default is the T1-T5 side).
+#[derive(Default)]
+struct X69e {
+    /// Transactions in blocks: every batch over their height whose watch
+    /// matches one (an output's address, a spent coin) delivers it, or
+    /// reports it withheld (`true`).
+    txs: Mutex<Vec<(u64, RawTx, bool)>>,
+    /// The set the live side's step 2 and mempool phase run with: the last
+    /// one a scan or `extend_watch` was handed.
+    last_watch: Mutex<WatchSet>,
+    /// The session's later passes: one entry per ask at `tip + 1`, with
+    /// the transaction it delivers. Only the last of them is `done`.
+    late: Mutex<VecDeque<(u64, RawTx)>>,
+    /// The session never says `done`.
+    never_done: AtomicBool,
+    /// `prune_after_scan` calls.
+    prunes: AtomicU64,
+}
+
+impl X69e {
+    fn batch(
+        &self,
+        hashes: &[Hash256],
+        start: u64,
+        end: u64,
+    ) -> (Vec<SpvEvent>, Vec<(Hash256, u64)>) {
+        let watch = self.last_watch.lock().unwrap();
+        let (mut events, mut withheld) = (Vec::new(), Vec::new());
+        for (height, tx, held) in self.txs.lock().unwrap().iter() {
+            let pays = watch.hash160s.iter().any(|h| pays(tx, h));
+            let spends = tx
+                .inputs
+                .iter()
+                .any(|i| watch.outpoints.contains(&i.prev_out));
+            if !(start..=end).contains(height) || !(pays || spends) {
+                continue;
+            }
+            match *held {
+                true => withheld.push((tx.txid(), *height)),
+                false => events.push(scan_tx(hashes, *height, tx)),
+            }
+        }
+        (events, withheld)
+    }
+}
+
+fn pays(tx: &RawTx, h: &Hash160) -> bool {
+    tx.outputs
+        .iter()
+        .any(|o| o.script.len() == 25 && o.script[3..23] == h.as_bytes()[..])
+}
+
+fn scan_tx(hashes: &[Hash256], height: u64, tx: &RawTx) -> SpvEvent {
+    SpvEvent::ScanTx {
+        tx: tx.clone(),
+        height,
+        block_hash: hashes[(height - 1) as usize],
+    }
 }
 
 impl RoundSide {
@@ -120,7 +182,8 @@ impl SpvSide for RoundSide {
             withheld: Vec::new(),
         })
     }
-    fn scan_batch(&self, _watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        *self.x69e.last_watch.lock().unwrap() = watch.clone();
         let nth = {
             let mut asks = self.asks.lock().unwrap();
             asks.push((false, start));
@@ -137,11 +200,20 @@ impl SpvSide for RoundSide {
             0 => tip,
             step => (start + step - 1).min(tip),
         };
+        let (mut events, gated) = self.x69e.batch(&self.hashes, start, end);
+        let mut late = self.x69e.late.lock().unwrap();
+        if start > tip
+            && let Some((height, tx)) = late.pop_front()
+        {
+            events.push(scan_tx(&self.hashes, height, &tx));
+        }
+        let mut withheld = self.withheld_in(start, end);
+        withheld.extend(gated);
         Ok(ScanBatch {
             scanned: end,
-            events: Vec::new(),
-            withheld: self.withheld_in(start, end),
-            done: end >= tip,
+            events,
+            withheld,
+            done: end >= tip && late.is_empty() && !self.x69e.never_done.load(Ordering::SeqCst),
         })
     }
     fn mempool(&self) -> Result<MempoolPhase, SpvError> {
@@ -165,14 +237,16 @@ impl SpvSide for RoundSide {
         {
             let start = marker + 1;
             self.asks.lock().unwrap().push((true, start));
-            let withheld = self.withheld_in(start, tip);
+            let (events, gated) = self.x69e.batch(&self.hashes, start, tip);
+            let mut withheld = self.withheld_in(start, tip);
+            withheld.extend(gated);
             let resume = withheld
                 .iter()
                 .map(|(_, h)| h.saturating_sub(1))
                 .min()
                 .map_or(tip, |cap| cap.min(tip));
             scan.push(PumpScanBatch {
-                events: Vec::new(),
+                events,
                 resume,
                 scanned: tip,
                 withheld,
@@ -185,8 +259,12 @@ impl SpvSide for RoundSide {
             mempool_skipped: false,
         }
     }
-    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        *self.x69e.last_watch.lock().unwrap() = watch.clone();
         Ok(())
+    }
+    fn prune_after_scan(&self, _min_wallet_tx: Option<u64>) {
+        self.x69e.prunes.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -307,6 +385,7 @@ impl Rig {
             db_path: db_path.clone(),
             withheld,
             asks: Mutex::new(Vec::new()),
+            x69e: X69e::default(),
         });
         let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(256);
         let rt = SpvRuntime::new(
@@ -627,4 +706,413 @@ fn c7_withheld_height_without_a_stored_header_keeps_the_cap() {
         "the next round asks for the capped height again"
     );
     assert_eq!(rig.fetches(30), 1, "the settled block is not fetched again");
+}
+
+// ---- P6-X69e (X69 review C3, C4; X69-d1's C8 test; X64a review F2) ----
+
+/// Not in the wallet's window until a payment to [`PAYEE`] widens it.
+const FAR: Hash160 = Hash160::from_stored([0xF4; 20]);
+
+/// `prev`'s output 0 spent to a third party: only a watch that holds the
+/// coin's outpoint finds it.
+fn spend_of(prev: &RawTx) -> RawTx {
+    let mut tx = third_party_tx();
+    tx.inputs[0].prev_out = OutPoint {
+        txid: prev.txid(),
+        vout: 0,
+    };
+    tx
+}
+
+/// The wallet as the product reads it: its addresses, and the ledger's
+/// unspent coins. With `widens`, a payment to [`PAYEE`] derives [`FAR`].
+struct BookWallet {
+    ledger_path: PathBuf,
+    widens: bool,
+    hashes: Mutex<Vec<Hash160>>,
+    /// The process dies at this many marks (0: never).
+    dies_at_mark: AtomicU64,
+    marks: AtomicU64,
+}
+
+impl BookWallet {
+    fn new(rig: &Rig, widens: bool) -> Self {
+        rig.ledger_conn(|c| {
+            c.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 1, ?1)",
+                rusqlite::params![Address::p2pkh(FAR).display(&Params::REGTEST)],
+            )
+            .unwrap()
+        });
+        Self {
+            ledger_path: rig.ledger_path.clone(),
+            widens,
+            hashes: Mutex::new(vec![PAYEE]),
+            dies_at_mark: AtomicU64::new(0),
+            marks: AtomicU64::new(0),
+        }
+    }
+}
+
+impl WalletWatch for BookWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        let ledger = Ledger::open(&self.ledger_path, Params::REGTEST).unwrap();
+        let outpoints = ledger
+            .db()
+            .conn()
+            .prepare("SELECT txid, vout FROM utxos WHERE spent_by_txid IS NULL")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?)))
+            .unwrap()
+            .map(|row| {
+                let (txid, vout) = row.unwrap();
+                OutPoint {
+                    txid: Hash256::from_stored(txid.try_into().unwrap()),
+                    vout,
+                }
+            })
+            .collect();
+        Ok(WatchSet {
+            hash160s: self.hashes.lock().unwrap().clone(),
+            outpoints,
+        })
+    }
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        let nth = self.marks.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_ne!(nth, self.dies_at_mark.load(Ordering::SeqCst), "the kill");
+        let mut hashes = self.hashes.lock().unwrap();
+        if self.widens && *hash == PAYEE && !hashes.contains(&FAR) {
+            hashes.push(FAR);
+        }
+        Ok(())
+    }
+}
+
+impl Rig {
+    fn ledger_conn<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        f(Ledger::open(&self.ledger_path, Params::REGTEST)
+            .unwrap()
+            .db()
+            .conn())
+    }
+
+    fn booked(&self, tx: &RawTx) -> bool {
+        matches!(
+            self.status(&tx.txid()),
+            Some(TxStatus::Confirmed | TxStatus::Final)
+        )
+    }
+
+    fn unspent(&self) -> i64 {
+        self.ledger_conn(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM utxos WHERE spent_by_txid IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    }
+
+    fn setting(&self, key: &str) -> Option<String> {
+        WalletDb::open(&self.db_path)
+            .unwrap()
+            .settings_get(key)
+            .unwrap()
+            .filter(|v| !v.is_empty())
+    }
+
+    fn set(&self, key: &str, value: &str) {
+        WalletDb::open(&self.db_path)
+            .unwrap()
+            .settings_set(key, value)
+            .unwrap();
+    }
+
+    fn txs(&self, txs: &[(u64, &RawTx, bool)]) {
+        *self.side.x69e.txs.lock().unwrap() = txs
+            .iter()
+            .map(|(h, tx, held)| (*h, (*tx).clone(), *held))
+            .collect();
+    }
+
+    /// The starts the runtime's own scan (not step 2) has asked for.
+    fn scan_starts(&self) -> Vec<u64> {
+        let asks = self.side.asks();
+        asks.iter().filter(|a| !a.0).map(|a| a.1).collect()
+    }
+}
+
+/// C3: a peer error right after the first batch that books a coin (a first
+/// scan at the app's start, and one of a wallet that appeared mid-run),
+/// before the next batch's watch read. A spend of that coin, in the same
+/// batch's blocks, needs the re-check, so the floor must be stored. Before,
+/// it was not: the scan went on above the batch and the coin stayed on offer.
+#[test]
+fn x69e_c3_a_cut_after_the_first_coin_batch_leaves_the_floor() {
+    for startup in [true, false] {
+        let fp = third_party_tx();
+        let shape = Shape {
+            step: 10,
+            ..Shape::default()
+        };
+        let mut rig = Rig::build("x69e-c3", 12, &fp, None, false, true, shape);
+        let wallet = BookWallet::new(&rig, false);
+        let coin = pay_tx(&PAYEE, 0xC3);
+        let spend = spend_of(&coin);
+        rig.txs(&[(5, &coin, false), (8, &spend, false)]);
+        let go = |rig: &mut Rig| match startup {
+            true => rig.rt.startup(&wallet),
+            false => rig.rt.pump(&wallet),
+        };
+
+        rig.side.fail_on_ask.store(2, Ordering::SeqCst);
+        assert!(go(&mut rig).is_err(), "cut after batch 1..=10");
+        assert_eq!(rig.marker(), 10, "the batch's resume point stands");
+        assert!(rig.booked(&coin));
+        assert_eq!(rig.unspent(), 1);
+        assert_eq!(growth_floor(&rig.db_path), Some(0), "startup {startup}");
+
+        rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+        go(&mut rig).expect("the resumed scan completes");
+        rig.rt.pump(&wallet).expect("a round completes");
+        assert!(rig.booked(&spend), "startup {startup}: the spend is found");
+        assert_eq!(rig.unspent(), 0);
+        assert_eq!(rig.marker(), 40);
+        assert_eq!(growth_floor(&rig.db_path), None, "the re-check is done");
+    }
+}
+
+/// C3, the steady round: step 2 (21..=40) books a coin and the process dies
+/// before the round's end stores the floor (at its mark of the coin's
+/// address, the second). And only for a coin that is not booked yet: the
+/// same blocks asked again (a lowered marker) owe no re-check.
+#[test]
+fn x69e_c3_a_round_cut_after_step_2_booked_a_coin_leaves_the_floor() {
+    let fp = third_party_tx();
+    let mut rig = Rig::new("x69e-c3-step2", 12, &fp, Some(20), true, true);
+    let wallet = BookWallet::new(&rig, false);
+    let coin = pay_tx(&PAYEE, 0xC4);
+    let spend = spend_of(&coin);
+    rig.txs(&[(25, &coin, false), (30, &spend, false)]);
+    rig.side.extend_watch(&wallet.watch().unwrap()).unwrap();
+
+    wallet.dies_at_mark.store(2, Ordering::SeqCst);
+    let round = std::panic::AssertUnwindSafe(|| rig.rt.pump(&wallet));
+    assert!(std::panic::catch_unwind(round).is_err(), "killed");
+    assert!(rig.booked(&coin));
+    assert_eq!(rig.marker(), 40);
+    assert_eq!(growth_floor(&rig.db_path), Some(20));
+
+    rig.rt.pump(&wallet).expect("the next round completes");
+    assert!(rig.booked(&spend), "the spend is found");
+    assert_eq!(rig.unspent(), 0);
+    assert_eq!(rig.scan_starts(), vec![21], "one re-check of the range");
+    assert_eq!(growth_floor(&rig.db_path), None);
+
+    rig.set("scanned_height", "20");
+    rig.rt.pump(&wallet).expect("the re-asked round completes");
+    assert_eq!(rig.side.asks().last(), Some(&(true, 21)));
+    assert_eq!(rig.scan_starts(), vec![21], "nothing new was booked");
+    assert_eq!(rig.marker(), 40);
+}
+
+/// C4: a wallet restored while the app runs, its first scan cut at block 40.
+/// The rest (41..=100) finds a payment that widens the window by an address
+/// also paid at block 10. With the round's own floor (40) the re-check never
+/// reached block 10. A wallet whose first scan has settled only re-checks
+/// what the round added.
+#[test]
+fn x69e_c4_a_resumed_first_scan_rechecks_from_the_wallets_start() {
+    for (pending, first) in [("1", 1), ("0", 41)] {
+        let fp = third_party_tx();
+        let shape = Shape {
+            len: 100,
+            stored: 100,
+            tip: 100,
+            step: 10,
+            ..Shape::default()
+        };
+        let mut rig = Rig::build("x69e-c4", 95, &fp, None, false, true, shape);
+        rig.set("first_scan_pending", pending);
+        let wallet = BookWallet::new(&rig, true);
+        let low = pay_tx(&FAR, 0xC5);
+        let near = pay_tx(&PAYEE, 0xC6);
+        rig.txs(&[(10, &low, false), (80, &near, false)]);
+
+        rig.side.fail_on_ask.store(5, Ordering::SeqCst);
+        assert!(rig.rt.pump(&wallet).is_err(), "the first scan is cut");
+        assert_eq!(rig.marker(), 40);
+        assert_eq!(growth_floor(&rig.db_path), None, "nothing grew yet");
+        let cut = rig.scan_starts().len();
+
+        rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+        while rig.marker() < 100 || growth_floor(&rig.db_path).is_some() {
+            rig.rt.pump(&wallet).expect("the round completes");
+        }
+        assert!(rig.booked(&near));
+        assert_eq!(rig.booked(&low), first == 1, "pending {pending}");
+        assert_eq!(
+            rig.scan_starts()[cut..].iter().min(),
+            Some(&first),
+            "pending {pending}: the re-check's first block"
+        );
+        assert_eq!(rig.setting("first_scan_pending").as_deref(), Some("0"));
+    }
+}
+
+/// C4, in the re-check itself: a first scan's re-check (from 50, owed for a
+/// coin) books a payment that widens the window. It goes on from the
+/// wallet's start, and only then is the floor cleared.
+#[test]
+fn x69e_c4_a_recheck_that_widens_goes_on_from_the_wallets_start() {
+    let mut rig = f2_rig("x69e-c4-recheck");
+    rig.set("first_scan_pending", "1");
+    let wallet = BookWallet::new(&rig, true);
+    let low = pay_tx(&FAR, 0xC7);
+    let near = pay_tx(&PAYEE, 0xC9);
+    rig.txs(&[(10, &low, false)]);
+    *rig.side.x69e.late.lock().unwrap() = VecDeque::from([(55, near.clone())]);
+
+    rig.rt.pump(&wallet).expect("the round completes");
+    let starts = rig.scan_starts();
+    assert_eq!(starts[..5], [51, 61, 71, 81, 91]);
+    assert_eq!(starts[5], 1, "{starts:?}");
+    assert!(rig.booked(&near) && rig.booked(&low));
+    assert_eq!(growth_floor(&rig.db_path), None);
+    assert_eq!(rig.marker(), 90);
+}
+
+/// C8: the re-check at the end of a first scan meets a height no endpoint
+/// serves: the marker goes below it and the floor is cleared. The headers
+/// the next scan starts from must not be pruned. (Served, they are.)
+#[test]
+fn x69e_c8_no_prune_while_an_unserved_height_caps_the_marker() {
+    for (unserved, marker, prunes) in [(true, 29, 0), (false, 40, 1)] {
+        let fp = third_party_tx();
+        let mut rig = Rig::new("x69e-c8", 12, &fp, None, false, true);
+        let wallet = BookWallet::new(&rig, false);
+        let coin = pay_tx(&PAYEE, 0xC8);
+        let spend = spend_of(&coin);
+        rig.txs(&[(5, &coin, false), (30, &spend, unserved)]);
+
+        rig.rt.startup(&wallet).expect("the startup completes");
+        assert_eq!(rig.scan_starts(), vec![1, 1], "the pass, its re-check");
+        assert_eq!(growth_floor(&rig.db_path), None);
+        assert_eq!(rig.marker(), marker);
+        let got = rig.side.x69e.prunes.load(Ordering::SeqCst);
+        assert_eq!(got, prunes, "unserved {unserved}");
+    }
+}
+
+/// A settled marker at 90 with a re-check owed from 50, in 10-block batches.
+fn f2_rig(tag: &str) -> Rig {
+    let shape = Shape {
+        len: 90,
+        stored: 90,
+        tip: 90,
+        step: 10,
+        floor: Some(50),
+        ..Shape::default()
+    };
+    Rig::build(tag, 12, &third_party_tx(), Some(90), true, true, shape)
+}
+
+/// F2: the batch that reaches the range's top is capped, not done: the
+/// session's later passes still deliver. The re-check asks on until `done`.
+/// A coin they book is a gain like any other: the range goes once more and
+/// finds its spend. Before, the session was left at block 90.
+#[test]
+fn x69e_f2_the_recheck_drains_the_sessions_later_passes() {
+    let mut rig = f2_rig("x69e-f2");
+    let wallet = BookWallet::new(&rig, false);
+    let coin = pay_tx(&PAYEE, 0xF2);
+    let spend = spend_of(&coin);
+    let later = pay_tx(&PAYEE, 0xF3);
+    rig.txs(&[(75, &spend, false)]);
+    *rig.side.x69e.late.lock().unwrap() = VecDeque::from([(55, coin.clone()), (60, later.clone())]);
+
+    rig.rt.pump(&wallet).expect("the round completes");
+    assert_eq!(
+        rig.scan_starts(),
+        vec![51, 61, 71, 81, 91, 91, 51, 61, 71, 81],
+        "drained to done, then once more with the coins"
+    );
+    assert!(rig.booked(&coin) && rig.booked(&later) && rig.booked(&spend));
+    assert_eq!(rig.unspent(), 1);
+    assert_eq!(rig.marker(), 90);
+    assert_eq!(growth_floor(&rig.db_path), None);
+}
+
+/// F2: a cut right after a later pass booked a coin. The cursor stood one
+/// batch behind the top (80), past the coin's spend at 75: it must not
+/// stand for it.
+#[test]
+fn x69e_f2_a_cut_after_a_late_coin_rechecks_from_the_floor() {
+    let mut rig = f2_rig("x69e-f2-cut");
+    let wallet = BookWallet::new(&rig, false);
+    let coin = pay_tx(&PAYEE, 0xF4);
+    let spend = spend_of(&coin);
+    let later = pay_tx(&PAYEE, 0xF5);
+    rig.txs(&[(75, &spend, false)]);
+    *rig.side.x69e.late.lock().unwrap() = VecDeque::from([(55, coin.clone()), (60, later)]);
+
+    rig.side.fail_on_ask.store(6, Ordering::SeqCst);
+    assert!(
+        rig.rt.pump(&wallet).is_err(),
+        "cut after the first late batch"
+    );
+    assert!(rig.booked(&coin));
+    assert_eq!(growth_floor(&rig.db_path), Some(50));
+    assert_eq!(rig.setting("scan_recheck_through"), None, "the cursor");
+
+    rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+    rig.rt.pump(&wallet).expect("the next round completes");
+    assert!(rig.booked(&spend), "the spend is found");
+    assert_eq!(growth_floor(&rig.db_path), None);
+}
+
+/// F2: a session that never says `done` ends at the first batch with no new
+/// block and no event (no endless loop), and a cut while it drains never
+/// reads as a finished re-check.
+#[test]
+fn x69e_f2_a_session_that_never_says_done_ends() {
+    let mut rig = f2_rig("x69e-f2-idle");
+    let wallet = BookWallet::new(&rig, false);
+    rig.side.x69e.never_done.store(true, Ordering::SeqCst);
+    *rig.side.x69e.late.lock().unwrap() = VecDeque::from([(60, third_party_tx())]);
+
+    rig.side.fail_on_ask.store(6, Ordering::SeqCst);
+    assert!(rig.rt.pump(&wallet).is_err(), "cut while it drains");
+    assert_eq!(growth_floor(&rig.db_path), Some(50));
+    assert_eq!(rig.setting("scan_recheck_through").as_deref(), Some("80"));
+
+    rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+    rig.rt.pump(&wallet).expect("the next round completes");
+    assert_eq!(
+        rig.scan_starts(),
+        vec![51, 61, 71, 81, 91, 91, 81, 91],
+        "resumed at the cursor, ended at the idle batch"
+    );
+    assert_eq!(growth_floor(&rig.db_path), None);
+    assert_eq!(rig.marker(), 90);
+}
+
+/// F2: a re-check whose range ends below the tip (a start resumes it before
+/// the main pass) leaves its session at the range's top: the main pass
+/// reads the rest once, not twice.
+#[test]
+fn x69e_f2_a_recheck_below_the_tip_ends_at_its_top() {
+    let mut rig = f2_rig("x69e-f2-below");
+    rig.set("scanned_height", "60");
+    let wallet = BookWallet::new(&rig, false);
+
+    rig.rt.startup(&wallet).expect("the startup completes");
+    assert_eq!(rig.scan_starts(), vec![51, 61, 71, 81]);
+    assert_eq!(growth_floor(&rig.db_path), None);
+    assert_eq!(rig.marker(), 90);
 }

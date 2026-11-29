@@ -95,7 +95,7 @@ pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";
 /// settled marker, `None` (key absent — every wallet that was created,
 /// not restored) = allowed. Written by the restore / import entry points
 /// (`wallet_runtime`) and cleared at the ONE place the runtime declares
-/// the scan settled (`spv::emit_steady`'s settled branch) — `rl sync`
+/// the scan settled (`spv::note_settled`) — `rl sync`
 /// reaches that point, a restart mid-first-scan keeps it set, and a plain
 /// CLI one-shot that never syncs refuses until the user syncs (C1: the
 /// live sync line read all four wrong).

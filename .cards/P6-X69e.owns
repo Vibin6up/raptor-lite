@@ -1,0 +1,47 @@
+# P6-X69e (rl-core scan floors: C3 + C4 + L1 + F2 of the X69 / X64a reviews)
+.cards/P6-X69e*
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/x69_settle.rs
+crates/rl-core/tests/recheck_pause.rs
+# P6-X77 + P6-X77-f1 are this branch's predecessor (this branch is stacked on swarm/p6-x77-sendscan
+# @ 006209cf, landing first; owned-check diffs against merge-base(main, HEAD)): their files,
+# not touched by this card.
+.cards/P6-X77-f1.owns
+.cards/P6-X77.owns
+crates/rl-cli/tests/e2e_first_scan.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/src/consolidate/plan.rs
+crates/rl-core/src/lock_tests.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-core/tests/first_scan_send.rs
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/asset_create.rs
+crates/rl-core/tests/it/asset_mint.rs
+crates/rl-core/tests/it/collateral_lock.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/send.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+# P6-AS6 and P6-X93 landed on origin/main; the shared LOCAL main ref may be older, so owned-check can
+# count the files of the required `git merge origin/main` here. Not touched by this card (P6-X77 precedent).
+.cards/P6-AS6.owns
+crates/rl-cli/src/asset_issue.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_asset_issue.rs
+crates/rl-cli/tests/e2e_onescan.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-wallet/src/builder/asset_issue.rs
+crates/rl-wallet/src/ledger/issue_query.rs
+.cards/P6-X93.owns
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-electrum/fuzz/fuzz_targets/electrum_reply.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs

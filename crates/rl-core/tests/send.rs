@@ -2900,6 +2900,37 @@ async fn first_scan_flag_refuses_the_dust_sweep() {
     core.shutdown().await;
 }
 
+/// P6-X69f (X77-f1 review F5): a future send in a first scan answers with
+/// the first-scan refusal, not the spork-22 one: no sync has stored the spork
+/// row yet either.
+#[tokio::test]
+async fn first_scan_flag_refuses_the_future_send_before_the_spork() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("f1future").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    set_first_scan_flag(&dir, "1");
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::Sats(50_000_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                long_lock: LongLockOverride::None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(e, CoreError::FirstScanPending), "{e:?}");
+    core.shutdown().await;
+}
+
 /// C3: `draft_asset_send` carries the guard BEFORE the verified-metadata
 /// gate (a first scan can still change which asset coins exist).
 #[tokio::test]
