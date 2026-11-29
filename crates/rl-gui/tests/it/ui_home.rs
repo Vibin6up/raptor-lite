@@ -1113,6 +1113,25 @@ fn home_balance_tips_show_on_hover() {
                     tp.y >= zp.y + zs.height || tp.y + ts.height <= zp.y,
                     "{at}: the tip ({tp:?} {ts:?}) leaves the item ({zp:?} {zs:?}) readable"
                 );
+                // P6-X109: beside the item — its left edge (Available's whole-row
+                // zone: the part the pointer is on), moved left only to keep 8 px
+                // to the window's edge; 8 px below it or above it.
+                let item_x = if id == "AvailableCard::amount-t" {
+                    spot.absolute_position().x
+                } else {
+                    zp.x
+                };
+                let want_x = item_x.min(w - 8.0 - ts.width);
+                assert!(
+                    (tp.x - want_x).abs() < 1.0,
+                    "{at}: the tip opens at x {} (want {want_x})",
+                    tp.x
+                );
+                assert!(
+                    (tp.y - (zp.y + zs.height + 8.0)).abs() < 1.0
+                        || (tp.y + ts.height + 8.0 - zp.y).abs() < 1.0,
+                    "{at}: 8 px from the item ({tp:?} {ts:?}, item {zp:?} {zs:?})"
+                );
                 let label = ElementHandle::find_by_element_id(app.as_ref(), "KitHoverTip::label")
                     .next()
                     .unwrap_or_else(|| panic!("{at}: the tip's text"));

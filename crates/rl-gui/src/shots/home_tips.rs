@@ -5,11 +5,9 @@
 //! sizes in the same world).
 //!
 //! The rc.2 report: the Available popup opened over the Maturing column. The
-//! kit's `KitHoverTip` anchors by the hovered element's
-//! `absolute-position` — the old balance-tip call passed the *zone* (the
-//! full-width row) instead of the title/amount the pointer actually sits
-//! over, so the tip centred on a 800 px row and landed a column over. The
-//! fix (this card): every help popup places through the one shared
+//! kit's `KitHoverTip` centred its box on the zone, and Available's zone is
+//! the whole row, so the box landed a column over. The fix (this card): under
+//! the part the pointer is on, and every help popup places through the shared
 //! `PopPos` global (`components/pop-pos.slint`) — 8 px below the item, left
 //! edges aligned, slid left only as far as needed to stay inside the window,
 //! above the item when there is no room below. These two scenes are the

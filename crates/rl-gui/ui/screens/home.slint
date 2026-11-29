@@ -334,9 +334,12 @@ component AvailableCard inherits Rectangle {
         : root.tip-item == 2 ? root.maturing-tip
         : root.tip-item == 3 ? root.pending-tip
         : "";
+    // P6-X109: Available's zone is the whole row (title left, amount right), so
+    // the box opens under the part the pointer is on.
     out property<length> tip-x: root.tip-item == 1 ? locked-fig.absolute-position.x
         : root.tip-item == 2 ? maturing-fig.absolute-position.x
         : root.tip-item == 3 ? pending-fig.absolute-position.x
+        : avail-zone.hovered && avail-zone.pointer-x >= amount-t.x ? amount-t.absolute-position.x
         : avail-zone.absolute-position.x;
     out property<length> tip-y: root.tip-item == 1 ? locked-fig.absolute-position.y
         : root.tip-item == 2 ? maturing-fig.absolute-position.y

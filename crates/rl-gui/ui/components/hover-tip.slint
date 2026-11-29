@@ -35,6 +35,9 @@ export component KitHoverZone inherits FocusScope {
     in property<length> ring-gap: Theme.s1;
 
     out property<bool> hovered: touch.has-hover;
+    // The pointer's x inside the zone (P6-X109: a wide zone puts its tip beside the
+    // part the pointer is on).
+    out property<length> pointer-x: touch.mouse-x;
     out property<bool> keyboard-focused: root.has-focus && root.keyboard-focus;
 
     // Keyboard focus (not a pointer click): the ring and the tip follow it.
