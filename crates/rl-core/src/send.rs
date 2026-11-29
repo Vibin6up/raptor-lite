@@ -2892,6 +2892,21 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             DraftTarget::ImportedAddress => {}
         }
     }
+    // P6-AS7 (A7 review C1): the same for a mint that pays one of this
+    // wallet's own addresses: without a row the minted units would never
+    // show.
+    if let Some((internal, index, address)) =
+        stored.mint.as_ref().and_then(|m| m.target_row.as_ref())
+    {
+        let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let (chain, side) = if *internal {
+            (crate::wallet_runtime::CHAIN_INTERNAL, "internal")
+        } else {
+            (crate::wallet_runtime::CHAIN_EXTERNAL, "external")
+        };
+        persist_derived_target(db, chain, side, *index, address)?;
+        rt.gap.mark_used(*internal, *index);
+    }
     // P6-V33 (addition G): hold the inputs (and the change index) BEFORE
     // the runtime lock is released — the entry goes back as `confirming`
     // until `Core::confirm` sees the broadcast return.

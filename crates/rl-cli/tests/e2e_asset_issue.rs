@@ -73,6 +73,7 @@ macro_rules! early_return {
 
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -595,7 +596,11 @@ fn harness(test: &str) -> Option<Harness> {
     // The harness opens assets (height 830, spork 22) with its own first
     // create; names carry the pid (the harness outlives a run and Core
     // refuses a name twice).
-    let prep_name = format!("RLPREP{}{pid}", test.len());
+    let prep_name = {
+        static PREPS: AtomicUsize = AtomicUsize::new(0);
+        let n = PREPS.fetch_add(1, Ordering::Relaxed);
+        format!("RLPREP{n}X{pid}")
+    };
     let prep = xtask_ok(&["create-asset", &prep_name]);
     assert!(prep.contains("create-asset ok"), "{prep}");
     Some(Harness {

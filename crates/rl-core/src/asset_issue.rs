@@ -685,6 +685,12 @@ pub(crate) struct MintOp {
     pub(crate) mints_confirmed: u32,
     pub(crate) fee: u16,
     pub(crate) owner: KeySource,
+    /// P6-AS7 (A7 review C1): the target's address row as
+    /// `(internal, index, address)` when the target is one of this wallet's
+    /// derived addresses. The confirm stores it before the broadcast, as it
+    /// does the change's: a look-ahead address has no row yet, and the
+    /// ledger keeps an output only for an address that has one.
+    pub(crate) target_row: Option<(bool, u32, String)>,
 }
 
 /// One create of the ledger with its mints.
@@ -799,10 +805,10 @@ fn is_synced(rt: &CoreRuntime, db: &WalletDb) -> bool {
 }
 
 /// P6-AS7 (A6 review C5): the full-block catch-up for hidden transactions
-/// still has blocks of this scan range to fetch. Its own record says so:
-/// `catchup_unchecked_from` holds the lowest height it has not checked,
-/// written before the scan starts and emptied once every one is
-/// (`SpvRuntime::persist_catchup_unchecked`). A record that cannot be read
+/// still has blocks of the startup scan's last 720 (its window) to fetch.
+/// Its own record says so: `catchup_unchecked_from` holds the lowest height
+/// it has not checked, written before the scan starts and emptied once every
+/// one is (`SpvRuntime::persist_catchup_unchecked`). A record that cannot be read
 /// counts as owed.
 fn catch_up_owed(db: &WalletDb) -> bool {
     !matches!(
@@ -949,8 +955,17 @@ pub(crate) fn draft_asset_mint(
     let imported = rt.imported.as_ref();
     let keymap = send::keymap(keychain, rt)?;
     let target = Address::p2pkh(p.target_address);
-    let target_in_wallet = p.target_address == owner.key_id
-        || keymap.contains_key(target.display(&rt.params).as_str());
+    let target_text = target.display(&rt.params);
+    let target_key = if p.target_address == owner.key_id {
+        Some(owner.key)
+    } else {
+        keymap.get(target_text.as_str()).copied()
+    };
+    let target_in_wallet = target_key.is_some();
+    let target_row = match target_key {
+        Some(KeySource::KeyPath(k)) => Some((k.internal, k.index, target_text)),
+        Some(KeySource::Imported(_)) | None => None,
+    };
     let asset_out = mint_output(&p, &wanted).map_err(map_issue)?;
     // The payload's size with its compact signature in place (65 bytes).
     let payload_len = MintAssetTx {
@@ -1081,6 +1096,7 @@ pub(crate) fn draft_asset_mint(
             mints_confirmed,
             fee,
             owner: owner.key,
+            target_row,
         });
     }
     let draft = Draft {
@@ -1791,6 +1807,7 @@ mod tests {
             mints_confirmed: 0,
             fee: 100,
             owner: input.key_source,
+            target_row: None,
         };
         let asset_out = mint_output(&op.payload, &asset_id).unwrap();
         let prevouts = vec![PrevOut {

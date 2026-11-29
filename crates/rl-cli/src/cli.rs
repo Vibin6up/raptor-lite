@@ -2846,6 +2846,11 @@ fn drive_to_steady(
             // round): pump → tip time → hidden-tx catch-up → tick.
             // Best-effort; warnings only (the driver's).
             driver.steady_round(deadline);
+            // P6-AS7: what the round's full blocks showed can owe a check of
+            // the blocks above (a restore): the next round runs it.
+            if rl_core::spv::spv_scan_state() == Some(rl_core::spv::ScanState::Recheck) {
+                driver.steady_round(deadline);
+            }
             // P4F-5 decision 1/3: the sync-side resolver ran with the
             // phases (and the steady round just now) — count what it
             // verified this process (0 with Electrum off / no held

@@ -19,22 +19,25 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rl_core::api::{Core, Event, OwnedAsset};
-use rl_core::spv::{SpvEvent, SpvRuntime};
+use rl_core::spv::{RuntimeWatch, ScanState, SpvEvent, SpvRuntime, WalletWatch, spv_scan_state};
 use rl_core::{Chain, Params};
 use rl_primitives::block::Block;
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::tx::{RawTx, TxOut};
+use rl_primitives::tx::{OutPoint, RawTx, TxOut};
 use rl_spv::bloom::policy::WatchSet;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use rusqlite::Connection;
 use tokio::sync::broadcast;
 
-use crate::asset_create::{COIN, SPORK_100, foreign, fund, hd_wallet, lock, request, seed_spork22};
+use crate::asset_create::{
+    COIN, SPORK_100, foreign, fund, hd_wallet, lock, request, seed_spork22, start_core,
+};
 use crate::asset_mint::{
     MINT_PENDING, NOT_OWNED, NOT_SYNCED, WAITING_FIRST_BLOCK, confirm_refusal, crafted_create,
     crafted_mint, crafted_wallet, h160, mine, p2pkh, payload, pw, refusal, seen_by, special,
     synced, wallet_path, wire,
 };
+use crate::core_guard::CoreOnly;
 use crate::hidden_catchup::{Side, make_chain, tip};
 
 const T0: u32 = 1_614_369_600;
@@ -95,6 +98,31 @@ impl Session {
             .collect();
         let booked = self.spv.apply_hidden_catchup(&fetched).unwrap();
         (plan.iter().map(|(h, _)| *h).collect(), booked)
+    }
+
+    /// The whole range served, booked as the app does it: on the open
+    /// wallet, its address rows and window kept up.
+    fn catch_up_wallet(&mut self) -> usize {
+        let plan = self.spv.plan_hidden_catchup().unwrap().heights;
+        let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+            .iter()
+            .map(|(h, hash)| (*h, *hash, Some(self.blocks[*h as usize].clone())))
+            .collect();
+        self.spv
+            .catch_up_hidden_batch(&RuntimeWatch, &fetched)
+            .unwrap()
+    }
+
+    /// The session stores its scan records in the wallet's file and watches
+    /// what the open wallet does.
+    fn with_wallet(self, dir: &Path) -> Self {
+        Session {
+            spv: self
+                .spv
+                .with_wallet_db(Some(wallet_path(dir)))
+                .with_watch(RuntimeWatch.watch().unwrap()),
+            ..self
+        }
     }
 
     /// The network dropped every block above `fork`.
@@ -212,6 +240,181 @@ async fn a_restored_owner_that_was_never_paid_is_found() {
         .await
         .unwrap_or_else(|e| panic!("mint confirm: {e}"));
     assert_eq!(answer.last().unwrap().tx_type, 10);
+    core.stop();
+}
+
+/// Delete the address rows `sql` names (`?1`), as a restore does not have
+/// them.
+fn forget(dir: &Path, sql: &str, param: &str) -> usize {
+    Connection::open(wallet_path(dir))
+        .unwrap()
+        .execute(&format!("DELETE FROM addresses WHERE {sql}"), [param])
+        .unwrap()
+}
+
+/// The wallet's coin at `tx`:`vout`: its address, its asset, spent or not.
+fn coin(dir: &Path, tx: &RawTx, vout: u32) -> Option<(String, Option<String>, bool)> {
+    Connection::open(wallet_path(dir))
+        .unwrap()
+        .query_row(
+            "SELECT address, asset_id, spent_by_txid IS NOT NULL FROM utxos
+             WHERE txid = ?1 AND vout = ?2",
+            rusqlite::params![tx.txid().as_bytes().to_vec(), vout],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
+}
+
+/// A7 review C1: the mint pays an address of this wallet that has no row
+/// (a restored wallet's look-ahead address). The confirm stores the row, so
+/// the units show: for a target that is the asset's owner, and for one that
+/// is only in the window.
+#[tokio::test]
+async fn minted_units_for_an_own_address_without_a_row_show() {
+    let _lock = lock().await;
+    for (n, owned_by_target) in [true, false].into_iter().enumerate() {
+        let (core, dir) = hd_wallet(&format!("as7-target{n}")).await;
+        seed_spork22(&dir, Some(SPORK_100));
+        let addr = core.receive_address(None).await;
+        fund(&dir, &addr, 500 * COIN, 0);
+        let me = h160(&addr);
+        let target = core
+            .new_receive_address()
+            .await
+            .unwrap_or_else(|e| panic!("a new address: {e}"));
+        let text = target.display(&Params::REGTEST);
+        assert_eq!(forget(&dir, "address = ?1", &text), 1);
+        let owner = if owned_by_target { h160(&target) } else { me };
+        let p = payload("UNSEEN", owner, h160(&target), 5);
+        let (create, id) = crafted_create(&p, me, 1);
+        let mut s = Session::new(&format!("as7-target{n}"), &dir, me, &[vec![create]]);
+        synced(&core, s.top()).await;
+        assert_eq!(s.catch_up(&[]), (vec![1], 1));
+        let answer = wire(None);
+        let d = core.draft_asset_mint(&id).await.unwrap();
+        assert!(d.target_in_wallet, "{owned_by_target}");
+        assert_eq!(
+            forget(&dir, "address = ?1", &text),
+            0,
+            "a draft stores nothing"
+        );
+        core.confirm(d.draft.id, pw())
+            .await
+            .unwrap_or_else(|e| panic!("mint confirm: {e}"));
+        let mint = answer.last().unwrap();
+        mine(&dir, &[&mint], 2);
+        assert_eq!(
+            coin(&dir, &mint, 0),
+            Some((text, Some(id.clone()), false)),
+            "{owned_by_target}"
+        );
+        let held = core.assets().await;
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!((&held[0].asset_id, held[0].balance), (&id, p.amount));
+        core.stop();
+    }
+}
+
+/// A7 review C6: after a restore an address that only hidden txs paid has
+/// no row. The catch-up marks it first, so its coin is recorded, the window
+/// grows, the hidden tx paying an address only the grown window holds is
+/// found in the same blocks, and so is the hidden tx that spends that coin
+/// and pays nobody here. The blocks from the first of them up are owed a
+/// check with the wider window, and the scan is not settled until it ran.
+#[tokio::test]
+async fn hidden_payments_to_addresses_without_a_row_are_booked() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("as7-payees").await;
+    let addr = core.receive_address(None).await;
+    let me = h160(&addr);
+    let window = || RuntimeWatch.watch().unwrap().hash160s;
+    // A look-ahead address that grows the window when it is paid, and an
+    // address only the grown window holds.
+    let before = window();
+    let (first, beyond) = before
+        .iter()
+        .filter(|h| **h != me)
+        .find_map(|h| {
+            RuntimeWatch.mark_paid(h).unwrap();
+            let new = window().into_iter().find(|x| !before.contains(x))?;
+            Some((*h, new))
+        })
+        .expect("an address that grows the window");
+    core.stop();
+    forget(&dir, "address != ?1", &addr.display(&Params::REGTEST));
+    let core = CoreOnly::new(start_core(&dir));
+    assert!(window().contains(&first) && !window().contains(&beyond));
+
+    let (create, id) = crafted_create(&payload("PAYEES", me, me, 5), first, 1);
+    let second = crafted_mint(&id, beyond, 2);
+    let mut spend = crafted_mint(&id, h160(&foreign()), 3);
+    spend.inputs[0].prev_out = OutPoint {
+        txid: second.txid(),
+        vout: 0,
+    };
+    let blocks = [
+        vec![],
+        vec![create.clone()],
+        vec![second.clone()],
+        vec![spend],
+    ];
+    let mut s = Session::new("as7-payees", &dir, me, &blocks).with_wallet(&dir);
+    let top = s.top().to_string();
+    let setting = |key: &str, write: Option<&str>| -> Option<String> {
+        let conn = Connection::open(wallet_path(&dir)).unwrap();
+        if let Some(v) = write {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                [key, v],
+            )
+            .unwrap();
+        }
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .ok()
+    };
+    setting("scanned_height", Some(&top));
+    synced(&core, s.top()).await;
+    assert_eq!(s.catch_up_wallet(), 3);
+    let text = |h: Hash160| rl_core::Address::p2pkh(h).display(&Params::REGTEST);
+    assert_eq!(coin(&dir, &create, 0), Some((text(first), None, false)));
+    assert_eq!(coin(&dir, &second, 0), Some((text(beyond), None, true)));
+    assert!(window().contains(&beyond));
+    assert_eq!(setting("scan_growth_floor", None).as_deref(), Some("1"));
+    assert_eq!(spv_scan_state(), Some(ScanState::Recheck));
+
+    // The same blocks again: nothing new, nothing owed for them.
+    setting("scan_growth_floor", Some(""));
+    let mut again = Session::new("as7-payees-2", &dir, me, &blocks).with_wallet(&dir);
+    assert_eq!(again.catch_up_wallet(), 0);
+    assert_eq!(setting("scan_growth_floor", None).as_deref(), Some(""));
+    core.stop();
+}
+
+/// The wallet's own create or mint has every row from its confirm: its
+/// block is booked and owes no check.
+#[tokio::test]
+async fn an_own_mint_in_a_block_owes_no_check() {
+    let _lock = lock().await;
+    let (core, dir, me, id) = crafted_wallet("as7-ownmint", "OWNMINT", 5).await;
+    let answer = wire(None);
+    let d = core.draft_asset_mint(&id).await.unwrap();
+    core.confirm(d.draft.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("mint confirm: {e}"));
+    let mint = answer.last().unwrap();
+    let mut s = Session::new("as7-ownmint", &dir, me, &[vec![mint]]).with_wallet(&dir);
+    assert_eq!(s.catch_up_wallet(), 1);
+    let floor: Option<String> = Connection::open(wallet_path(&dir))
+        .unwrap()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'scan_growth_floor'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    assert!(floor.as_deref().is_none_or(str::is_empty), "{floor:?}");
     core.stop();
 }
 
