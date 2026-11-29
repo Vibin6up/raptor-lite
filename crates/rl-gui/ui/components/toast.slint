@@ -58,8 +58,14 @@ export component KitToast inherits Rectangle {
         // bottom centre). P6-M4a: at most `root.width − 2 * Theme.s4` wide —
         // the measure Text's natural single-line width up to the cap; a long
         // message wraps and the chip grows in height (never past the window).
+        // P6-X90: Home's Send/Receive row ends 40 px above the bottom of a
+        // minimum-height window, where the `s5` inset put the chip over it.
+        // Below `min-height + s7` the chip ends above that row instead; from
+        // there on two lines fit between the row and the `s5` inset.
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - Theme.s5;
+        y: (root.height < Theme.min-height + Theme.s7
+            ? Theme.min-height - Theme.s7 - Theme.s4 - Theme.s6
+            : root.height - Theme.s5) - self.height;
         width: Math.min(measure-t.width + Theme.s6, root.width - Theme.s4 * 2);
         height: Math.max(Theme.s5, text-t.height + Theme.s1 * 2);
         background: Theme.surface;
