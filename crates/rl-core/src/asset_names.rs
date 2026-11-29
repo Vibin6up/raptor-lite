@@ -13,8 +13,9 @@
 //!    refresh is > 10 minutes old (then it fetches the newest pages until a
 //!    page holds a name already stored — usually one request). The first
 //!    build RESUMES where it stopped (`next_page`, saved after each stored
-//!    page) and is only "complete" once the last page arrives or a page
-//!    stores 0 new names (`build_complete`) — a name stored by
+//!    page) and is only "complete" once the last page arrives
+//!    (`build_complete`); a page whose names are all known stops the call,
+//!    and the next one goes on from there. A name stored by
 //!    [`Core::asset_name_status`] never counts as a finished build. The
 //!    throttle is on the recorded refresh time ALONE (`0 <= now - last <=
 //!    10 min`; a future timestamp does not throttle) — an empty list is
@@ -72,7 +73,7 @@ const REFRESH_TTL_SECS: i64 = 10 * 60;
 pub(crate) const NAME_CAP: i64 = 200_000;
 /// Defensive cap on one build (a hostile `hasNextPage: true` forever must
 /// not loop forever): 200 pages = 20,000 names per call; a longer build
-/// resumes on the next refresh (a 0-new-names page stops it long before).
+/// resumes on the next refresh (an all-known page stops it long before).
 const MAX_PAGES: u32 = 200;
 
 /// The answer to "is this name taken?"
@@ -327,8 +328,7 @@ fn store_last_refresh(conn: &Connection, ts: i64) -> rusqlite::Result<()> {
 }
 
 /// Whether the first full build reached its end (1 = complete; absent reads
-/// as 0 = "not yet"). Only a refresh that stops naturally (the last page, or
-/// a page that stores 0 new names) sets this — a name stored by
+/// as 0 = "not yet"). Only the last page sets this — a name stored by
 /// [`Core::asset_name_status`] NEVER does, so an exact-match-only list still
 /// gets a full build (C2).
 fn build_complete(conn: &Connection) -> rusqlite::Result<i64> {
@@ -539,10 +539,11 @@ impl Core {
     /// Refresh the local asset-name list — the GUI calls it when the Create
     /// screen opens. Off → nothing. While the first build is not complete:
     /// RESUME it at the saved page (a first run starts at 1) and page
-    /// newest-first until the last page arrives or a page stores 0 NEW names
-    /// (at most 200 pages per call — a longer build continues on the next
-    /// call; a name stored by [`Core::asset_name_status`] never counts as a
-    /// finished build). Once complete: incremental — fetch the newest pages
+    /// newest-first until the last page arrives or every name on a page is
+    /// already known (at most 200 pages per call — an unfinished build
+    /// continues on the next call; a name stored by
+    /// [`Core::asset_name_status`] never counts as a finished build). Once
+    /// complete: incremental — fetch the newest pages
     /// until a page holds a name already stored (usually one request). The
     /// throttle is on the recorded refresh time ALONE — `0 <= now - last <=
     /// 10 min` (a future timestamp does not throttle) — so an empty list is
@@ -602,9 +603,9 @@ impl Core {
 
         // (3) The page walk: one request in flight at a time, newest first.
         // A build (the first full build, or a resume of a half-finished
-        // one) starts at the SAVED page and stops when a page stores 0 NEW
-        // names or the last page arrives; the incremental walk starts at 1
-        // and stops at the frontier (a page holding a known name).
+        // one) starts at the SAVED page and stops when every name on a page
+        // is known or the last page arrives; the incremental walk starts at
+        // 1 and stops at the frontier (a page holding a known name).
         let incremental = complete == 1;
         let mut page_no = if incremental { 1 } else { resume_at };
         let mut stored_total = 0u32;
@@ -632,13 +633,17 @@ impl Core {
             let stop = if incremental {
                 frontier || !page.has_next
             } else {
-                // L4: in a build, a page that stores 0 new names IS the
-                // frontier (a repeated page, a junk-only page) — stop
-                // before a hostile hasNextPage loop can run.
-                stored == 0 || !page.has_next
+                // L4: in a build, a page whose names are ALL known (a
+                // repeated page) stops this call before a hostile
+                // hasNextPage loop can run. A page with no root names at all
+                // (100 sub-assets in a row) does not: older roots follow it.
+                (stored == 0 && !page.rows.is_empty()) || !page.has_next
             };
             if stop {
-                build_done = !incremental;
+                // Complete only at the real end: pages shift when assets are
+                // created between two calls, so an all-known page mid-list
+                // must resume at the next one, not end the build.
+                build_done = !incremental && !page.has_next;
                 break;
             }
             // L4: defensive cap on THIS call — a build longer than 200 pages
@@ -650,8 +655,8 @@ impl Core {
         }
 
         // (4) Finalize: the cap, then the refresh time (only on success); a
-        // build that stopped naturally is now COMPLETE — the next refresh is
-        // incremental.
+        // build that reached the last page is now COMPLETE — the next
+        // refresh is incremental.
         crate::core::with_runtime(|rt| {
             let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
             trim_to_cap(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
@@ -1892,14 +1897,84 @@ mod tests {
                 pages: 2,
                 stored: 100
             },
-            "page 2 stored 0 new rows → the build stops there"
+            "every name on page 2 is known → this call stops there"
         );
-        assert_eq!(mock.hits(p3), 0, "page 3 is never fetched");
-        let (_, _, _, comp) = read_meta();
+        assert_eq!(mock.hits(p3), 0, "page 3 is not fetched by this call");
+        let (_, _, nxt, comp) = read_meta();
+        assert_eq!(comp, 0, "hasNextPage was true — the build is not complete");
+        assert_eq!(nxt, 3, "the next call goes on from page 3");
+
+        // The next due call fetches page 3 only (one request per call).
+        crate::core::with_runtime(|rt| {
+            let db = rt.db.as_ref().unwrap();
+            store_last_refresh(db.conn(), now() - (REFRESH_TTL_SECS + 1)).unwrap();
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(
-            comp, 1,
-            "a 0-new-names page is the frontier — the build is complete"
+            core.asset_names_refresh().await.expect("the next call"),
+            RefreshOutcome::Refreshed {
+                pages: 1,
+                stored: 0
+            }
         );
+        assert_eq!((mock.hits(p1), mock.hits(p2), mock.hits(p3)), (1, 1, 1));
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_page_of_only_sub_assets_does_not_end_the_build() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let p2 = "/api/assets?limit=100&page=2&sortBy=first_seen&sortOrder=desc";
+        let p3 = "/api/assets?limit=100&page=3&sortBy=first_seen&sortOrder=desc";
+        // A collection minted in one go: page 2 holds 100 sub-assets and not
+        // one root name. The roots on page 3 must still be fetched.
+        let subs: Vec<serde_json::Value> = (0..PAGE_LIMIT as usize)
+            .map(|i| {
+                serde_json::json!({
+                    "_id": format!("{i:016x}"),
+                    "name": format!("AAA|S{i:03}"),
+                    "isRoot": false,
+                    "first_seen": 95,
+                })
+            })
+            .collect();
+        let subs_page = serde_json::json!({
+            "success": true,
+            "data": subs,
+            "pagination": { "hasNextPage": true },
+        })
+        .to_string();
+        let mock = mock_server(vec![
+            (
+                p1.into(),
+                200,
+                page_body(&["AAA"], 100, true).into_bytes(),
+                None,
+            ),
+            (p2.into(), 200, subs_page.into_bytes(), None),
+            (
+                p3.into(),
+                200,
+                page_body(&["OLD"], 10, false).into_bytes(),
+                None,
+            ),
+        ]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("subsonly").await;
+
+        assert_eq!(
+            core.asset_names_refresh().await.expect("the build"),
+            RefreshOutcome::Refreshed {
+                pages: 3,
+                stored: 2
+            },
+            "the build goes past the sub-asset page to the last page"
+        );
+        let (n, _, _, comp) = read_meta();
+        assert_eq!(n, 2, "both roots are stored");
+        assert_eq!(comp, 1, "the last page completes the build");
         core.shutdown().await;
     }
 }
