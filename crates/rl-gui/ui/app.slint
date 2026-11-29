@@ -38,7 +38,7 @@ import { OnboardingRestoreScreen } from "screens/onboarding-restore.slint";
 import { OnboardingImportScreen } from "screens/onboarding-import.slint";
 import { OnboardingServicesScreen } from "screens/onboarding-services.slint";
 import { HomeScreen } from "screens/home.slint";
-import { ActivityScreen } from "screens/activity.slint";
+import { ActivityScreen, Activity } from "screens/activity.slint";
 import { TxDetailScreen } from "screens/tx-detail.slint";
 import { FuturesScreen } from "screens/futures.slint";
 import { SendScreen } from "screens/send.slint";
@@ -444,6 +444,28 @@ export component App inherits Window {
             x: 0;
             y: 0;
             height: parent.height;
+        }
+
+        // P6-X68 (item 9): the Activity legend's scrim is screen-local (it is
+        // declared inside ActivityScreen), but the chrome is drawn after the
+        // screens in this root — so while the legend is open the in-flow rail
+        // (wide windows) / the top strip (narrow windows) stayed bright next to
+        // the dimmed page. Dim those bands with the legend backdrop's own 45%
+        // black. Plain Rectangles: no TouchArea, mouse-filter off — clicks
+        // pass through to the chrome below.
+        if Activity.legend-open && root.rail-shown: legend-rail-dim := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.rail-w;
+            height: parent.height;
+            background: rgba(0, 0, 0, 0.45);
+        }
+        if Activity.legend-open && root.strip-shown: legend-topbar-dim := Rectangle {
+            x: root.rail-w;
+            y: 0;
+            width: parent.width - root.rail-w;
+            height: root.topbar-h;
+            background: rgba(0, 0, 0, 0.45);
         }
     }
 

@@ -4016,7 +4016,12 @@ impl AppVm {
         if self.security.has_words() {
             let in_front = self.window_in_front();
             self.on_window_front_changed(in_front);
-            self.on_words_tick(now);
+            // P6-X68 ("Hides in 5:01"): a reveal can land in the pump just
+            // above, and its deadline is set from the real clock AT the
+            // apply. Counting it from this tick's `now` — read BEFORE the
+            // pump — shows "Hides in 5:01" on the first ticks, so the
+            // clock is re-read after the pump.
+            self.on_words_tick(Instant::now());
         }
         // P6-V19a: the lock screen's wait counts down (before the guards:
         // the wallet is locked while it runs).

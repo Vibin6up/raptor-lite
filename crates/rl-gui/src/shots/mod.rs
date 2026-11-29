@@ -480,6 +480,18 @@ pub const SCREENS: &[Shot] = &[
         render: assets::render,
     },
     Shot {
+        // P6-W6b long-text scene: a second asset issued through the harness with
+        // a long (40-char) uppercase root-asset name — the Assets row's
+        // clipping check. P6-X68: second Assets render, BEFORE any row-tap
+        // scene (asset-detail's tap retires the first-sight note for good) —
+        // so this one still shows the note. Selection-safe: the row-selecting
+        // scenes pick THIS run's named SHOTS row, not row 0.
+        name: "assets-long",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: assets_long::render,
+    },
+    Shot {
         name: "asset-detail",
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
@@ -545,16 +557,6 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: asset_review_sheet::render_unique,
-    },
-    Shot {
-        // P6-W6b long-text scene: a second asset issued through the harness with
-        // a long (40-char) uppercase root-asset name — the Assets row's
-        // clipping check. LAST of the data scenes: it adds a row, so every
-        // row-selecting scene (asset-detail, the review sheets) renders first.
-        name: "assets-long",
-        phase: Phase::Unlocked,
-        world: ShotWorld::Regtest,
-        render: assets_long::render,
     },
     // P6-W6b restore-vector world (harness-gated like the data scenes): a third
     // world whose wallet is RESTORED from the BIP39 vector mnemonic (not created),

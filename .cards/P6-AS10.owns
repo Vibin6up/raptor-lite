@@ -11,3 +11,17 @@ crates/rl-gui/tests/it/main.rs
 crates/rl-gui/tests/it/ui_assets_mint.rs
 crates/rl-gui/tests/ui_assets_live.rs
 .cards/P6-AS10.owns
+# P6-X68 lands with this card in one gate (its files, from P6-X68.owns):
+crates/rl-gui/src/shots/activity_legend.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/send_all.rs
+crates/rl-gui/src/shots/settings_busy.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/spend_window.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/tools-dust.slint
+crates/rl-gui/ui/screens/tools.slint
+.cards/P6-X68.owns
