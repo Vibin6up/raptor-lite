@@ -45,6 +45,15 @@ const LEAST_TIME: Duration = Duration::from_secs(1);
 /// the peer is measured more than the peer.
 const QUICK_RATE: u64 = SPEED_BLOCKS * 1000;
 
+/// The median of `rates`; 0 for none.
+pub(crate) fn median(rates: &mut [u64]) -> u64 {
+    rates.sort_unstable();
+    match rates.len() {
+        0 => 0,
+        n => (rates[(n - 1) / 2] + rates[n / 2]) / 2,
+    }
+}
+
 /// What a candidate showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Probe {
@@ -98,12 +107,7 @@ impl Ranked {
             .filter_map(|(_, p)| p.rate())
             .filter(|r| *r > 0)
             .collect();
-        rates.sort_unstable();
-        let n = rates.len();
-        let median = match n {
-            0 => 0,
-            _ => (rates[(n - 1) / 2] + rates[n / 2]) / 2,
-        };
+        let median = median(&mut rates);
         let mut out = Self::default();
         let mut slow = Vec::new();
         for (ep, p) in probes {
