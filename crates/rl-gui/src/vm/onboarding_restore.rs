@@ -16,7 +16,7 @@
 //! opens), newest first — P5-A2-2-F1.
 //!
 //! Mode (PLAN §7.2): Private restores on the running Core (P2P only); Fast
-//! (the default since P6-X63b, Michael 11-27) restarts it with the
+//! (the default since P6-X63b, the owner, 11-27) restarts it with the
 //! Electrum fast path on (decision 2 — `fast_restore_config` in
 //! `vm/mod.rs`) and creates the wallet on the new Core before its startup
 //! runs, so the startup's Scan phase takes the fast path. Progress
@@ -28,7 +28,7 @@
 //! settles. Cancel PAUSES the scan through
 //! `LiveDriver::cancel_scan` (never the shutdown flag — P5-FX-004b): once
 //! the vault exists it KEEPS the wallet (the UI converges on it: Home + the
-//! "Scan paused — Resume" banner, Michael D5); before that it returns to
+//! "Scan paused — Resume" banner, the owner D5); before that it returns to
 //! the form — the words + passphrase fields clear with it (P5-FX-014).
 
 use super::messages::{self, WalletSetup};
@@ -64,7 +64,7 @@ pub enum Mode {
     Fast = 1,
 }
 
-/// What a Cancel did (P5-FX-004b, Fable 004 item a — Michael D5).
+/// What a Cancel did (P5-FX-004b, Fable 004 item a — the owner D5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelOutcome {
     /// No restore was in flight — nothing to cancel.
@@ -338,7 +338,7 @@ pub struct OnboardingRestoreVm {
 
 impl OnboardingRestoreVm {
     /// A fresh form: 12-word default, "I don't know" birthday, Fast mode
-    /// (P6-X63b, Michael 11-27: "they will prefer the speed of electrum and
+    /// (P6-X63b, the owner, 11-27: "they will prefer the speed of electrum and
     /// they should be steered to it"); the picker range ends at the current
     /// month (the clock, P5-A2-2-F1).
     pub fn new() -> Self {
@@ -455,7 +455,7 @@ impl OnboardingRestoreVm {
     }
 
     /// The cost line under the birthday picker for the "I don't know
-    /// (full history)" pick (P5-FX-004b item 3 — Michael D3): the option
+    /// (full history)" pick (P5-FX-004b item 3 — the owner D3): the option
     /// itself says what full-history scanning costs. Empty for a picked
     /// month (the birthday bounds the scan — no cost line needed).
     #[must_use]
@@ -866,7 +866,7 @@ impl OnboardingRestoreVm {
 
     /// Cancel fired (the Cancel button on the restoring step).
     ///
-    /// P5-FX-004b, Fable 004 item a — Michael D5: the scan PAUSES, it is
+    /// P5-FX-004b, Fable 004 item a — the owner D5: the scan PAUSES, it is
     /// not shut down (the caller routes through `LiveDriver::cancel_scan`,
     /// never the shutdown flag). Once the vault exists the wallet is KEPT
     /// (`PostVault`) — the AppVm mirrors Core's unlock state, routes Home
@@ -949,7 +949,7 @@ impl OnboardingRestoreVm {
                     // A cancel already returned the form (words wiped);
                     // the wallet arrived anyway: the AppVm mirrors the
                     // unlock, routes Home and shows the paused banner
-                    // (P5-FX-004b, Michael D5).
+                    // (P5-FX-004b, the owner D5).
                     self.step = Step::Form;
                     self.clear_progress_lines();
                     RestoreOutcome::PausedConverge
@@ -1158,7 +1158,7 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     } else if let Some(pass) = ctx.pass {
         // P6-X60: the watch set grew during the last pass (a new coin, whose
         // spends need another look, or a new address), so the scan goes over
-        // the range again — said, not hidden (Michael 11-27). A WIF import
+        // the range again — said, not hidden (the owner, 11-27). A WIF import
         // has one address, so the words must cover both kinds of growth.
         format!("Pass {pass}: checking again for spent coins and new addresses")
     } else if let Some(base) = p.uncovered_below {
@@ -1193,7 +1193,7 @@ pub fn scan_settled(p: &SyncProgress) -> bool {
     p.uncovered_below.is_none() && p.height >= p.target_height
 }
 
-/// The first-scan screens' settle (P6-X60, Michael: "never report synced
+/// The first-scan screens' settle (P6-X60, the owner: "never report synced
 /// until it is synced"): [`scan_settled`] on a scan line (a `Headers` or
 /// `Idle` line at `0 of 0` is not a finished scan), with nothing going on
 /// beside the numbers — no step, no growth rescan pass, no header
@@ -1588,7 +1588,7 @@ mod tests {
 
     #[test]
     fn cancel_once_the_vault_exists_keeps_the_wallet() {
-        // P5-FX-004b card test 1 (VM side, Michael D5): the result landed
+        // P5-FX-004b card test 1 (VM side, the owner D5): the result landed
         // (vault exists, first scan running on the screen) and the user
         // cancels → PostVault: the wallet is KEPT (`created` stays), the
         // screen leaves through the AppVm (Home + the paused banner), the
@@ -1979,7 +1979,7 @@ mod tests {
 
     #[test]
     fn full_history_option_says_what_it_costs() {
-        // P5-FX-004b card test 4 (Michael D3): the "I don't know (full
+        // P5-FX-004b card test 4 (the owner D3): the "I don't know (full
         // history)" row carries its cost; a picked month does not.
         let mut vm = OnboardingRestoreVm::with_now(NOW);
         assert_eq!(
@@ -2066,7 +2066,7 @@ mod tests {
             .map(|r| r.kind.name())
     }
 
-    /// P6-X63b (Michael 11-27): Fast is preselected on the restore screen
+    /// P6-X63b (the owner, 11-27): Fast is preselected on the restore screen
     /// (it was Private), and the request says so.
     #[test]
     fn x63b_restore_defaults_to_fast() {

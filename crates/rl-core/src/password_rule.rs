@@ -7,7 +7,7 @@
 //! two can never disagree. Unlock never runs the rule: an existing wallet
 //! always opens with its existing password, however weak.
 //!
-//! **The rule (Michael, 11-22).** After Unicode NFC normalisation the
+//! **The rule (the owner, 11-22).** After Unicode NFC normalisation the
 //! password needs all five checklist lines:
 //! 1. at least [`MIN_CHARS`] (12) characters;
 //! 2. an upper-case letter; 3. a lower-case letter (Unicode case: an

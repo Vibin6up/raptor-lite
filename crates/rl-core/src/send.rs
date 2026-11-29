@@ -252,7 +252,7 @@ pub(crate) struct StoredDraft {
     pub mint: Option<crate::asset_issue::MintOp>,
 }
 
-/// P6-V06 (finding 004, Michael 11-22): the request of a plain RTM send —
+/// P6-V06 (finding 004, the owner, 11-22): the request of a plain RTM send —
 /// recipient, amount, label and the rate it was drafted at. Never the
 /// coins: the re-draft takes those from the refused transaction itself.
 #[derive(Clone, Debug)]
@@ -816,7 +816,7 @@ pub(crate) fn wanted(coin: &Coin) -> WantedCoin<'static> {
 
 /// The estimated size of "exactly these coins into ONE P2PKH output, no
 /// change", each input at its real size (the one sizing function). Finding
-/// 026 (DECIDED by Michael 11-22): coins that do not fit one standard
+/// 026 (DECIDED by the owner, 11-22): coins that do not fit one standard
 /// transaction are REFUSED — never a partial send.
 fn exact_size(coins: &[Coin]) -> Result<usize, CoreError> {
     let size = coinselect::coins_tx_size(coins, 1);
@@ -1481,7 +1481,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     // 3. Size: every (spendable) coin into one output, each input at its
     //    real size (P4F-4 / finding 025: an uncompressed imported key
     //    pushes 65 bytes, a 180 B input) — the one sizing function.
-    //    Finding 026 (DECIDED by Michael 11-22): when the coins do not fit
+    //    Finding 026 (DECIDED by the owner, 11-22): when the coins do not fit
     //    one standard transaction, Send all REFUSES — it never sends less
     //    than all.
     let size = exact_size(&coins)?;
@@ -2997,7 +2997,7 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
 /// offered by the ledger — the re-draft never substitutes a coin.
 const REDRAFT_COINS_GONE: &str = "the refused send's coins are no longer all available, so it cannot be sent again over the same coins";
 
-/// P6-V06 (finding 004, Michael 11-22): the broadcast of `draft` returned.
+/// P6-V06 (finding 004, the owner, 11-22): the broadcast of `draft` returned.
 /// When the network refused it for its fee
 /// (`BroadcastRejected` with its `fee` flag set, wire code 0x42, P6-X83) and it was a plain fixed-amount
 /// send, remember its inputs and request for ONE [`redraft_at_priority`];
@@ -3027,7 +3027,7 @@ pub(crate) fn note_refusal(
     rt.refused_for_fee = refused.map(|r| (draft, r));
 }
 
-/// P6-V06 (finding 004, Michael 11-22): "Send again at Priority (2
+/// P6-V06 (finding 004, the owner, 11-22): "Send again at Priority (2
 /// sat/vB)". Re-drafts the send the network refused for its fee
 /// (`refused`, remembered by [`note_refusal`]) at the Priority preset over
 /// EXACTLY the refused transaction's inputs, in the same order — same

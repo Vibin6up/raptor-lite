@@ -1676,6 +1676,36 @@ fn an_open_sending_window_needs_no_password() {
     assert!(rig.confirms().is_empty(), "no password confirm");
 }
 
+/// A double click on Confirm with the sending window open (no box) creates
+/// once, the send's way (P6-X101, P6-AS9b-R Q5).
+#[test]
+fn a_double_click_in_the_open_window_creates_once() {
+    let rig = Rig::filled();
+    // Unlocked through the lock screen, as a user is.
+    rig.lock();
+    rig.unlock();
+    assert_eq!(rig.route(), Screen::AssetCreate);
+    *rig.sheet.status.lock().unwrap() = Some(LockStatus {
+        exists: true,
+        unlocked: true,
+        spend_secs_left: Some(190),
+        ..LockStatus::default()
+    });
+    rig.review();
+    assert_eq!(rig.route(), Screen::SendReview);
+    let b = rig.button("Create asset");
+    click(rig.app.as_ref(), &b);
+    b.mock_single_click(PointerEventButton::Left);
+    rig.tick(1);
+    rig.key(Key::Return);
+    assert_eq!(
+        *rig.sheet.unlocked.lock().unwrap(),
+        [DraftId(1)],
+        "one create"
+    );
+    assert!(rig.confirms().is_empty(), "no password confirm");
+}
+
 /// After a success the Assets list shows (the new asset as owned, waiting
 /// for its first block), the form is empty, and the sheet is free.
 #[test]
@@ -1961,8 +1991,23 @@ fn the_form_works_from_the_keyboard() {
     assert!(rig.g().get_owner_open(), "Return opens the list");
     let owner = rig.get("Owner address", AccessibleRole::Combobox);
     assert_eq!(owner.accessible_expanded(), Some(true));
+    // P6-X101 (P6-AS9b-R Q5): the keyboard picks a row, not just opens and
+    // closes the list — Tab takes the first row, Return its press.
+    let row = rig.get(FIRST_ROW, AccessibleRole::ListItem);
+    rig.tab_to(&row, "the first row");
     rig.key(Key::Return);
-    assert!(!rig.g().get_owner_open(), "and closes it");
+    rig.tick(2);
+    assert!(!rig.g().get_owner_open(), "the pick closes the list");
+    assert_eq!(
+        rig.g().get_owner_title().as_str(),
+        "Your first address",
+        "the picked row"
+    );
+    assert_eq!(
+        rig.g().get_owner_short().as_str(),
+        "R9NVxT…6fjaaZ",
+        "the picked row"
+    );
     let review = rig.button("Review");
     rig.tab_to(&review, "Review");
     rig.key(Key::Return);
@@ -1987,6 +2032,14 @@ fn the_form_and_the_sheet_fit_the_minimum_window() {
         assert!(p.x >= 0.0 && p.x + s.width <= 480.5, "{l}: {p:?} {s:?}");
     }
     rig.wheel_text("SendReviewSheet::flick", NOTE);
+    // P6-X101 (P6-AS9b-R Q5): Confirm's bottom edge inside 360 — the sheet's
+    // last control sits on the window's bottom edge, never below it.
+    let c = rig.button("Create asset");
+    let (p, s) = (c.absolute_position(), c.size());
+    assert!(
+        p.x >= 0.0 && p.x + s.width <= 480.5 && p.y + s.height <= 360.0,
+        "{p:?} {s:?}"
+    );
 }
 
 impl Rig {

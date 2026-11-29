@@ -2,7 +2,7 @@
 //!
 //! Screens fire their `copy-requested` callback; the view-model side calls
 //! `Clipboard::copy_text` on the production `ArboardClipboard` (arboard, S0
-//! sign-off, Michael 11-07) or on a fake in tests. Copying is always an explicit
+//! sign-off, the owner, 11-07) or on a fake in tests. Copying is always an explicit
 //! user action — nothing in this crate writes to the clipboard on its own.
 
 /// Error reported by a [`Clipboard`] implementation.

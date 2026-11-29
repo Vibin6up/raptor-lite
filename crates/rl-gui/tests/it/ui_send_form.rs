@@ -476,7 +476,7 @@ fn each_preset_carries_its_exact_rate() {
     }
 }
 
-/// P6-V06 (finding 004, Michael 11-22): the chip row is exactly Minimum
+/// P6-V06 (finding 004, the owner, 11-22): the chip row is exactly Minimum
 /// (the default), Priority and Custom — Economy and Normal are gone.
 /// Minimum is selected on a fresh form and sends `None` (the wallet
 /// default, 1 sat/vB); Priority sends exactly 2 sat/vB; Custom is index 2.
@@ -1022,7 +1022,7 @@ fn custom_fee_zero_blocks_next() {
 }
 
 /// The label reaches the request, and after a CONFIRMED send the GUI
-/// saves it for the payee with `Core::set_label` (P5-FX-009, Michael's
+/// saves it for the payee with `Core::set_label` (P5-FX-009, the owner's
 /// D6) — non-empty labels only.
 #[test]
 fn label_reaches_the_request_and_is_saved_on_confirm() {
@@ -1269,7 +1269,7 @@ fn picked_contact_prefills_the_send_form() {
     );
 }
 
-// ── P6-M4c (FINDINGS M4, Michael 11-21): Fee included ──
+// ── P6-M4c (FINDINGS M4, the owner, 11-21): Fee included ──
 
 /// The "Fee included" switch sits just under the amount box, beside "Send
 /// all", and starts off; a click turns it on, the hint line shows and the
@@ -1549,7 +1549,7 @@ fn next_reads_the_amount_back_from_the_box() {
     assert_eq!(reqs[0].amount, SendAmount::Sats(200_000_000));
 }
 
-/// P6-V05 (Fable 005, Michael's live repro) through the PRODUCTION wiring:
+/// P6-V05 (Fable 005, the owner's live repro) through the PRODUCTION wiring:
 /// type `1`, Send all on (the preview fires and lands), Send all off, Next —
 /// the box shows `1` and the drafted request sends 1 RTM, not the sweep.
 #[test]
@@ -1998,7 +1998,7 @@ fn shown(app: &App, label: &str) -> String {
 
 /// MF-3 (Fable 002 item 1): type an amount, turn Send all on, land the
 /// preview — the read-only box shows the after-fee amount, not the typed `1`.
-/// MF-6 (Fable 005, P6-V05 — Michael's rule): Send all off again — the box
+/// MF-6 (Fable 005, P6-V05 — the owner's rule): Send all off again — the box
 /// returns to the typed `1`, and the box, `SendForm.amount-value` and the
 /// drafted request all say 1 RTM.
 #[test]

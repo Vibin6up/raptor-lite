@@ -359,7 +359,7 @@ fn the_settings_switch_shows_and_hides_the_links_without_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A fresh gui.toml (no key): the links are on (Michael 11-22); regtest
+/// A fresh gui.toml (no key): the links are on (the owner, 11-22); regtest
 /// shows none.
 #[test]
 fn links_are_on_by_default_and_regtest_shows_none() {
@@ -522,7 +522,7 @@ fn the_fee_card_shows_only_with_a_known_fee() {
 
 // ── P6-V13 (finding 017): grouped inputs ───────────────────────────────────
 
-/// Michael's receive: 11 coins from one sender ⇒ one row "×11 inputs", one
+/// The owner's receive: 11 coins from one sender ⇒ one row "×11 inputs", one
 /// copy icon, the heading "Inputs (11)", and the count text fits at 480 px.
 #[test]
 fn eleven_inputs_from_one_address_render_as_one_row_that_fits() {
@@ -643,7 +643,7 @@ fn activity_row_tap_opens_detail() {
     );
 }
 
-// ── P5-FX-018: the label lands on the right address (Michael's D6) ─────────
+// ── P5-FX-018: the label lands on the right address (the owner's D6) ─────────
 
 /// The node-captured mainnet vector addresses (test-vectors/addresses/
 /// mainnet.json — the same three the address-book tests use).
@@ -1208,7 +1208,7 @@ impl rl_gui::clipboard::Clipboard for FakeClipboard {
     }
 }
 
-/// Michael's receive shape (FINDINGS M9/M12): a foreign P2PKH input (rl-core
+/// The owner's receive shape (FINDINGS M9/M12): a foreign P2PKH input (rl-core
 /// named its address from the scriptSig; no value), a foreign input whose
 /// script names no address, the payer's change and our receiving output.
 fn received_with_foreign_inputs() -> TxDetail {
@@ -1348,7 +1348,7 @@ fn an_address_copy_that_fails_toasts_copy_failed() {
 /// At the minimum width the copy icon fits every row: inside the row (the
 /// 32 px icon in the 48 px row), left of the value, and the value inside
 /// the row's right edge — with the "Yours" chip and an eight-decimal amount
-/// (the widest row: Michael's receive had such values).
+/// (the widest row: the owner's receive had such values).
 #[test]
 fn the_copy_icon_fits_each_row_at_minimum_width() {
     let (app, vm) = app_on_tx_detail();

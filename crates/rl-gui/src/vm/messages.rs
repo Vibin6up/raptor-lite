@@ -411,6 +411,12 @@ pub const ASSET_NAME_FREE: &str = "Name looks free.";
 /// Spec 4, the name check: the explorer is off, down or slow. Review stays on.
 pub const ASSET_NAME_UNKNOWN: &str = "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing.";
 
+/// P6-X101 (P6-AS9b-R F1): Core refused the create BEFORE signing — its
+/// draft is stale (the wallet's coins changed while the user was
+/// reviewing). Nothing was sent; the form keeps its fields.
+pub const ASSET_CREATE_STALE: &str =
+    "The wallet's coins changed while you were reviewing. Nothing was sent. Review again.";
+
 /// Spec 4, the create review sheet's note.
 pub const ASSET_CREATE_NOTE: &str =
     "The creation fee is not refundable. The name and decimals can never be changed.";

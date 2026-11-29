@@ -1,4 +1,4 @@
-//! TLS certificate pinning, trust on first use per server (P6-V31, Michael
+//! TLS certificate pinning, trust on first use per server (P6-V31, the owner
 //! 11-22; PLAN §5.11).
 //!
 //! The transport still accepts any certificate *chain* (no public CA is

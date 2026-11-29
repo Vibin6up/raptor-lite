@@ -239,7 +239,7 @@ async fn ipfs_preview_uses_the_configured_gateway() {
     assert_eq!(*m.paths.lock().unwrap(), vec!["/QmPreview", "/QmPreview"]);
 
     // `Ask`: the client fetches too — the caller asked the user first
-    // (first open asks, Michael 11-02).
+    // (first open asks, the owner, 11-02).
     let ask = ServiceClient::new(
         None,
         ServicesSettings {
@@ -807,7 +807,7 @@ async fn fetch_preview_refuses_overdimension_headers() {
 
 #[test]
 fn cid_parse_accepts_v0_and_v1_and_refuses_bogus() {
-    // The card's live-check vector (Michael's RAPTOR_LITE JPEG, CIDv0).
+    // The card's live-check vector (the owner's RAPTOR_LITE JPEG, CIDv0).
     let v0 = "QmWkhq4xH9FTbsHep79f61AVhJE6SNgQ2ovrhxCNxzq5BP";
     let c = Cid::parse(v0).expect("CIDv0 parses");
     assert_eq!(c.as_str(), v0);

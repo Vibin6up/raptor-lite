@@ -1,4 +1,4 @@
-//! Two-step unlock (2FA) enforcement (Fable 066, card P6-V17b; Michael's
+//! Two-step unlock (2FA) enforcement (Fable 066, card P6-V17b; the owner's
 //! decisions 11-22).
 //!
 //! **What it is.** A rule this app enforces *after* the password has opened

@@ -20,7 +20,7 @@ mod consolidate;
 mod core;
 pub mod data_dir;
 pub mod driver;
-// Electrum TLS pin store, trust on first use per server (P6-V31, Michael
+// Electrum TLS pin store, trust on first use per server (P6-V31, the owner
 // 11-22): `<data_dir>/electrum-pins.txt`. Additive.
 pub mod electrum_pins;
 pub mod events;
@@ -55,7 +55,7 @@ pub use crate::backup::in_data_folder;
 /// The live side shared by `rl-cli` and `rl-gui` (P5-A0, Fable 036):
 /// the broadcaster + SPV-side wiring beside a started [`api::Core`],
 /// with the PLAN §5.2 startup sequence and the steady-state pump on
-/// plain threads. Contract addition (PLAN §4.7, Michael 11-07).
+/// plain threads. Contract addition (PLAN §4.7, the owner, 11-07).
 pub use crate::driver::LiveDriver;
 
 /// A failed [`crate::driver::LiveDriver::restart`] (P5-FX-005): the
@@ -89,7 +89,7 @@ pub use crate::live::socks5_addr;
 
 /// Validate (without resolving) a `socks5://host:port` proxy URL — the
 /// one validator the GUI's SOCKS5 field calls instead of its own copy
-/// (P5-FX-005, Michael's D4): the same parser `socks5_addr` uses at
+/// (P5-FX-005, the owner's D4): the same parser `socks5_addr` uses at
 /// start, with `socks5h://` accepted as an alias of `socks5://`.
 pub use crate::live::validate_socks5_url;
 
@@ -101,7 +101,7 @@ pub use crate::live::validate_socks5_url;
 pub const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
 /// The shipped TLS key pins of [`CURATED_ELECTRUM_SERVERS`] (P6-V31; several
-/// per server since P6-X08, Michael 11-24 "Build multi-pin + I ask ops"):
+/// per server since P6-X08, the owner, 11-24 "Build multi-pin + I ask ops"):
 /// one `(server, leaf SubjectPublicKeyInfo SHA-256 in lowercase hex)` line
 /// per accepted key. A server may have several lines (its current key and a
 /// next or backup key); any of them passes, and a shipped key passes even
@@ -121,7 +121,7 @@ pub const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.ra
 /// matches; one with a new key is refused until trusted or until a release
 /// adds its line (the restore falls back meanwhile). Whether the operators'
 /// renewals keep the key, and a second-channel confirmation of both
-/// fingerprints, is Michael's open question to them (11-24). Capture a next
+/// fingerprints, is the owner's open question to them (11-24). Capture a next
 /// key with `openssl s_client -connect <server> -servername <host>
 /// -verify_return_error -verify_hostname <host>` so the chain and the host
 /// name are checked.

@@ -41,7 +41,7 @@ export global SendForm {
     in-out property<string> custom-rate: "";
     in-out property<string> label-value: "";
 
-    // P6-X76a (Michael's rc.1 notes): the form sends a future — the
+    // P6-X76a (the owner's rc.1 notes): the form sends a future — the
     // Futures page's "Send a future" opened it (the VM sets it on every
     // entry to Send). The title and a line say so, Send all and Fee
     // included are off (Core builds no future with the fee taken out of
@@ -55,7 +55,7 @@ export global SendForm {
     in property<bool> fiat-available: false;
     // The RTM result of the current fiat text, under the field.
     in property<string> fiat-result: "";
-    // Fee presets (decision 3; P6-V06, finding 004, Michael 11-22):
+    // Fee presets (decision 3; P6-V06, finding 004, the owner, 11-22):
     // 0 minimum · 1 priority · 2 custom. Minimum sends `None` (wallet
     // default); the rate line shows the chosen rate. The chosen preset
     // renders as the selected chip (accent fill — P5-FX-029: selected is a
@@ -873,7 +873,7 @@ export component SendScreen inherits Rectangle {
                 }
             }
 
-            // P6-V06 (finding 004, Michael 11-22): after the network refused
+            // P6-V06 (finding 004, the owner, 11-22): after the network refused
             // a send for its fee — the offer line and ONE button. Removed, not
             // hidden, while there is no offer (cookbook pattern 6).
             if SendForm.priority-offer : priority-wrap := VerticalLayout {
@@ -894,7 +894,7 @@ export component SendScreen inherits Rectangle {
                 }
             }
 
-            // Label for the destination (P5-FX-009, Michael's D6: the label
+            // Label for the destination (P5-FX-009, the owner's D6: the label
             // reports on every edit — after the send confirms, the GUI saves
             // it for the payee address with Core::set_label).
             label := KitField {

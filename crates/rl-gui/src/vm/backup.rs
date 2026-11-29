@@ -5,7 +5,7 @@
 //! - **Tools → "Back up the wallet file (encrypted)"** ([`BackupVm`], the
 //!   `ToolsBackup` global): the password box, the code box when two-step
 //!   unlock is on (or Core asked for the code), one "Save wallet file…"
-//!   button. P6-V48 (Michael 11-24): the button opens the system's Save
+//!   button. P6-V48 (the owner, 11-24): the button opens the system's Save
 //!   dialog ([`super::file_dialog`]) on the suggested file name; the chosen
 //!   file is then written. Cancel writes nothing and says nothing.
 //! - **Welcome → "Restore from a backup file"** ([`RestoreBackupVm`], the

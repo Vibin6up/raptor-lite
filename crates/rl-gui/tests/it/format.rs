@@ -290,7 +290,7 @@ fn peers(connected: u32, limit: u32, groups: u32) -> Option<rl_core::api::PeerSu
 fn peers_pill_text_and_tone_for_limit_8() {
     use rl_gui::StatusTone::{Bad, Good, Off, Warn};
     use rl_gui::vm::format::peers_pill;
-    // Michael's bands with the limit 8: 6-8 green, 3-5 yellow, 1-2 red, 0 grey.
+    // The owner's bands with the limit 8: 6-8 green, 3-5 yellow, 1-2 red, 0 grey.
     for (n, groups, tone) in [
         (1, 1, Bad),
         (2, 2, Bad),
@@ -301,7 +301,7 @@ fn peers_pill_text_and_tone_for_limit_8() {
     ] {
         let (text, t, _) = peers_pill(peers(n, 8, groups));
         assert_eq!(t, tone, "{n} of 8");
-        // P6-X38 (Michael 11-26): "Peers" stays plural, "Subnet" is singular for 1.
+        // P6-X38 (the owner, 11-26): "Peers" stays plural, "Subnet" is singular for 1.
         let sw = if groups == 1 { "Subnet" } else { "Subnets" };
         assert_eq!(text, format!("{n}/8 Peers - {groups} {sw}"));
     }

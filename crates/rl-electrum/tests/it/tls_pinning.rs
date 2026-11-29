@@ -1,4 +1,4 @@
-//! P6-V31 (Michael 11-22): TLS key pinning, trust on first use per server,
+//! P6-V31 (the owner, 11-22): TLS key pinning, trust on first use per server,
 //! against a local TLS mock with two self-signed keys (fixtures in
 //! `tests/fixtures/tls/`, made with openssl: keys A and B are P-256; cert
 //! A1 and the "renewed" cert A2 share key A with a new serial and new

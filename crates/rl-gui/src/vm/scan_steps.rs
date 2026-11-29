@@ -1,4 +1,4 @@
-//! The first-scan screens' step list and total bar (P6-X63b, Michael
+//! The first-scan screens' step list and total bar (P6-X63b, the owner
 //! 11-27): the restore-from-words and import screens show, under the
 //! phase title, every step of the first sync with its state (done / now /
 //! next), the current step's own bar (the existing bar and its "X of Y"

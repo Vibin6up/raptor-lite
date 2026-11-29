@@ -16,14 +16,14 @@
 //! blocks / ETA / peers lines) comes from `Sync` events (`sync_progress`,
 //! real numbers, P5-FX-020c), and
 //! cancel PAUSES the scan through `LiveDriver::cancel_scan` (P5-FX-004b,
-//! Michael D5 — never the shutdown flag; once the vault exists the wallet
+//! The owner D5 — never the shutdown flag; once the vault exists the wallet
 //! is KEPT and the app converges on Home + the paused banner). A
 //! successful import keeps the screen up through the first scan
 //! (progress + Cancel) and then routes on to the services screen
 //! (decision 2: services comes after create/restore/import —
 //! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
 //!
-//! P6-X63b (Michael 11-27): the restore screen's Private / Fast choice,
+//! P6-X63b (the owner, 11-27): the restore screen's Private / Fast choice,
 //! Fast by default. Fast restarts the Core with the verified-Electrum
 //! fast path on and creates the wallet before its startup runs (the
 //! restore screen's route, `AppVm::request_import`); Private imports in
@@ -111,7 +111,7 @@ pub enum CancelImportOutcome {
     /// Cancelled before the vault existed: back on the form (the AppVm
     /// wipes the WIF field; the typed form state stays for the retry).
     PreVault,
-    /// Cancelled once the vault existed: the wallet is KEPT (Michael D5) —
+    /// Cancelled once the vault existed: the wallet is KEPT (the owner D5) —
     /// the AppVm mirrors Core's unlock state, routes Home and raises the
     /// "Scan paused — Resume" banner.
     PostVault,
@@ -557,7 +557,7 @@ impl OnboardingImportVm {
 
     /// Cancel fired (the Cancel button on the importing step).
     ///
-    /// P5-FX-004b, Fable 004 item a — Michael D5: the scan PAUSES, it is
+    /// P5-FX-004b, Fable 004 item a — the owner D5: the scan PAUSES, it is
     /// not shut down (the caller routes through `LiveDriver::cancel_scan`,
     /// never the shutdown flag). Once the vault exists the wallet is KEPT
     /// (`PostVault`) — the AppVm mirrors Core's unlock state, routes Home
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(vm.bar_fraction(), 0.0);
     }
 
-    /// P6-X60 (Michael: "we don't want them to get messed up from a
+    /// P6-X60 (the owner: "we don't want them to get messed up from a
     /// secondary scan they don't know is going on"). The scan's window
     /// grew mid-pass, so Core rescans the range: while the pass slot says
     /// pass 2 the line says so and nothing settles, even at the target;
@@ -1179,7 +1179,7 @@ mod tests {
 
     // ── P6-X63b: the Private / Fast choice, the steps and the total bar ──
 
-    /// P6-X63b (Michael 11-27): Fast is the default; the request carries the
+    /// P6-X63b (the owner, 11-27): Fast is the default; the request carries the
     /// pick, and Private (picked through `mode_selected`) imports in place.
     #[test]
     fn x63b_fast_is_the_default_and_the_request_carries_the_pick() {

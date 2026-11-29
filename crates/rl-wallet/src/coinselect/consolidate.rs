@@ -6,7 +6,7 @@
 //! built, signed or broadcast here — the Core plan/confirm calls (card V24)
 //! turn every [`PlannedTx`] into a draft through the shared builder.
 //!
-//! The rule (finding 039, decided by Michael 11-22):
+//! The rule (finding 039, decided by the owner, 11-22):
 //!
 //! 1. **Which coins.** A coin a normal send could spend
 //!    ([`Coin::is_spendable`]: not immature, not future-locked, not frozen,

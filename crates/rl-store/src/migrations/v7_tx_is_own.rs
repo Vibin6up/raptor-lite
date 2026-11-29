@@ -1,7 +1,7 @@
 //! Migration 7 — an `is_own` column on `transactions` (P6-W7).
 //!
 //! The startup reload of the own-tx rebroadcast registry (P5-FX-011,
-//! Michael's D8) reads the ledger's unmined `OwnBroadcast` rows, but the
+//! The owner's D8) reads the ledger's unmined `OwnBroadcast` rows, but the
 //! row itself carried no "we broadcast this" marker: an own row is born
 //! `Pending` with a relay count of 0, and a foreign row reaches
 //! `Pending` only with ≥ 2 relayers — so the reload filtered on

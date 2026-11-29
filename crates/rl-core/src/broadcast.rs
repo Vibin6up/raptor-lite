@@ -44,7 +44,7 @@ pub const MAY_STILL_GO_THROUGH: &str =
 pub const COINS_RESERVED: &str = "The coins stay reserved until it confirms (up to 48 h)";
 
 /// What the user is told when the send failed with
-/// [`CoreError::BroadcastRejected`] (P6-X28, Michael 21:1x Q1 = A): two
+/// [`CoreError::BroadcastRejected`] (P6-X28, the owner, 21:1x Q1 = A): two
 /// network peers on different subnets refused it (rl-spv's vote rule), so
 /// the send was undone — followed by the reason and [`NOTHING_RECORDED`].
 pub const REFUSED_BY_TWO_PEERS: &str = "Two network peers refused the send";
@@ -54,7 +54,7 @@ pub const REFUSED_BY_TWO_PEERS: &str = "Two network peers refused the send";
 pub const NOTHING_RECORDED: &str = "Nothing was recorded; you can send again";
 
 /// What the user is told when two network peers refused the send for its
-/// fee (P6-V06 finding 004, Michael 11-22; P6-X28 Q1 = A) — in plain words,
+/// fee (P6-V06 finding 004, the owner, 11-22; P6-X28 Q1 = A) — in plain words,
 /// followed by [`NOTHING_RECORDED`] and the GUI's Priority offer.
 pub const FEE_TOO_LOW: &str = "Two network peers refused the send: its fee was too low";
 

@@ -163,7 +163,7 @@ impl Endpoint {
     /// `CoreConfig.socks5`) into a [`ProxyAddr`]. Any other scheme, a
     /// missing port, or a bad port is rejected.
     ///
-    /// P5-FX-005 (Michael's D4): `socks5h://` is an **alias** of
+    /// P5-FX-005 (the owner's D4): `socks5h://` is an **alias** of
     /// `socks5://` — both mean the proxy resolves names (SOCKS5 ATYP 3),
     /// which the P2P side already does (its targets go to the proxy as
     /// names), so the alias carries no extra behaviour here.

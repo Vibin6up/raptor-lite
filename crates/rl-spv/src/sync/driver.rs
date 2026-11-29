@@ -62,7 +62,7 @@
 //! mark advances. A header whose audit already settled, but is not yet
 //! collected, is not queued again (P6-X66).
 //!
-//! **Tip-height semantics** (operator note 2026-10-29; Michael's 11-08
+//! **Tip-height semantics** (operator note 2026-10-29; the owner's 11-08
 //! decision): `SyncContext.tip_height` is the best-known *network* height —
 //! the consensus height once tip agreement reaches consensus, otherwise
 //! the *lower quartile* of the per-peer announced heights (ascending, one
@@ -601,7 +601,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         })
     }
 
-    /// Best-known network height (operator note 2026-10-29; Michael's
+    /// Best-known network height (operator note 2026-10-29; the owner's
     /// 11-08 decision): the consensus height if tip agreement reached one,
     /// otherwise the **lower quartile** of the per-peer announced heights —
     /// sorted ascending, one entry per peer (not per distinct height),
@@ -1915,7 +1915,7 @@ fn cp_row_hash(cps: &[Checkpoint], height: u64) -> Option<BlockHash> {
 #[cfg(test)]
 mod tests {
     //! P4F-20: `net_tip` keys the PoW window off the **lower quartile** of
-    //! the per-peer announced heights (Michael's 11-08 decision) — sorted
+    //! the per-peer announced heights (the owner's 11-08 decision) — sorted
     //! ascending, one entry per peer, index `(n − 1) / 4` (n ≤ 4 keeps the
     //! lowest, as before), capped by the run's quorum target; a consensus
     //! height, when present, still wins. These fail on the pre-fix tree

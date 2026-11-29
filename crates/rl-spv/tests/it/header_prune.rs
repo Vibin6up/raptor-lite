@@ -460,3 +460,37 @@ fn a_later_deeper_restore_reextends_downward() {
     );
     drop(store);
 }
+
+/// P6-X100 (G2, X82b review item 2): with `base.prune-pending` present and
+/// `headers.dat` gone (item 1's data loss), the open must NOT fail every
+/// time with an Io error from the missing file: a source that is not found
+/// disarms the marker and keeps the base — the header run then reseeds the
+/// empty dat (its G1 cold open). Any other read error stays an error.
+#[test]
+fn a_sidecar_with_a_missing_dat_disarms_and_keeps_the_base() {
+    let chain = build_chain(TIP);
+    let dir = tmp_dir("sidecar-missing-dat");
+    let _store = fixture_store(&dir, &chain);
+    let records_old = TIP - BASE + 1;
+
+    // The prune was armed, then the headers file was lost.
+    write_sidecar(&dir, BASE, TARGET, records_old);
+    std::fs::remove_file(dir.join("headers.dat")).unwrap();
+
+    let store = Store::open(&dir)
+        .expect("a missing dat disarms the sidecar instead of erroring every open");
+    assert_eq!(store.dat.base_height(), BASE, "the base is preserved");
+    assert_eq!(
+        store.dat.len(),
+        0,
+        "the dat reopens empty for the run to reseed"
+    );
+    assert!(!sidecar_path(&dir).exists(), "the marker is disarmed");
+    // The rest of the store is intact: the checkpoint table re-validates on
+    // this very open, and a second open is a plain warm open.
+    assert!(store.checkpoint_table().get(CP_OLD).is_some());
+    drop(store);
+    let store = Store::open(&dir).expect("the second open is a plain warm open");
+    assert_eq!(store.dat.base_height(), BASE);
+    drop(store);
+}

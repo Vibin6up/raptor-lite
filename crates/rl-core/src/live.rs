@@ -41,7 +41,7 @@ use crate::spv::{
 };
 
 /// How long after the startup's mempool settle a first steady round may
-/// still reuse it instead of settling again (P6-A2q, Michael's choice B;
+/// still reuse it instead of settling again (P6-A2q, the owner's choice B;
 /// docs/perf/P6-NEWWALLET.md §2 rows 8–11): seconds earlier in the SAME
 /// process the startup already fetched the peers' mempools (row 8, ~4.6 s),
 /// so a first round within this window skips the second settle (row 11,
@@ -924,7 +924,7 @@ fn socks5_proxy(socks5: Option<&str>) -> Result<Option<std::net::SocketAddr>, Co
 }
 
 /// Validate (WITHOUT resolving) a `socks5://host:port` proxy URL — the
-/// one validator for the GUI's SOCKS5 field (P5-FX-005, Michael's D4):
+/// one validator for the GUI's SOCKS5 field (P5-FX-005, the owner's D4):
 /// it is the SAME parser Core uses at start ([`socks5_addr`]), so the
 /// field cannot accept what `LiveDriver::start` refuses. `socks5h://` is
 /// an accepted **alias** of `socks5://` — both mean the proxy resolves

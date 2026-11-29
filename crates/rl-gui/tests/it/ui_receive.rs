@@ -345,7 +345,7 @@ fn too_many_unused_explains_the_limit_in_the_error_line() {
         "no brake line before a refusal"
     );
 
-    // "New address" hits the 20-unused limit (P5-FX-018, Michael's D7): the
+    // "New address" hits the 20-unused limit (P5-FX-018, the owner's D7): the
     // screen's error line explains the brake — NOT a toast — and the
     // previous address and QR stay.
     vm.lock().expect("vm lock").new_address();
@@ -1241,7 +1241,7 @@ fn has_button(app: &Rc<rl_gui::App>, label: &str) -> bool {
         .any(|e| e.accessible_role() == Some(AccessibleRole::Button))
 }
 
-/// P6-X74 (Michael 11-27, rc.1 notes): a wallet imported from a dumpwallet
+/// P6-X74 (the owner, 11-27, rc.1 notes): a wallet imported from a dumpwallet
 /// file with an HD section holds an imported key AND its own key chain.
 /// Through the real controls: the first "New address" shows the warning and
 /// makes no address; Cancel closes it; the next press warns again, and its

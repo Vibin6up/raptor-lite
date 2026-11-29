@@ -1,4 +1,4 @@
-//! P6-V45 (Michael 11-24): the date math behind the kit's rolling date picker
+//! P6-V45 (the owner, 11-24): the date math behind the kit's rolling date picker
 //! (`KitDatePicker`, `ui/components/date-picker.slint`) — days in a month, the
 //! picker's clamping rule, ordering two dates, and today's UTC calendar day
 //! from a clock reading. The transaction export (P6-V46) uses it for its start

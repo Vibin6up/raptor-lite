@@ -386,6 +386,20 @@ fn parse_fund(out: &str) -> (String, bool) {
     (txid, locked)
 }
 
+/// Pay `addr` directly from the faucet (the controller node) — the
+/// `sendtoaddress` the `fund` verb runs, WITHOUT the verb's 60 s IS-lock
+/// poll (P6-X103). In mainnet mode the lock can never come (spork 2 off),
+/// so the poll only burns the full 60 s; in full mode the quorum may lock
+/// the tx on its own relay and `mine` then confirms it either way (locked
+/// → "confirmed", aged past 600 s → "unconfirmed 1/6"). Returns the txid.
+fn faucet_send(node: &Node, addr: &str, amt_rtm: &str) -> String {
+    let v = rpc(node, "sendtoaddress", json!([addr, amt_rtm]))
+        .unwrap_or_else(|e| panic!("faucet send to {addr} failed: {e}"));
+    v.as_str()
+        .expect("sendtoaddress returns the txid")
+        .to_string()
+}
+
 // ---------------------------------------------------------------------------
 // the follow process
 
@@ -498,6 +512,77 @@ fn wait_confirmed_credit(dir: &str) {
             panic!("confirmed balance never carried the credit (last: {got} sats)");
         }
         std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Poll history until EVERY txid of one paid block shows "confirmed"
+/// (IS-locked — the lock is the proof) or "unconfirmed 1/6" (PoW-
+/// confirmed in the block that just mined — P6-BADGE-2 words). P6-X103:
+/// one shared wait per block of GROWTH_PER_BLOCK instead of serial
+/// per-payment waits — all payments of a block land in the SAME block,
+/// so the same pump round books them together (poll at 2 s; the pump
+/// runs every 5 s). `first_idx` is the block's first address index.
+fn wait_block_booked(dir: &str, block: &[String], first_idx: usize) {
+    let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
+    loop {
+        let out = cli(&[
+            "history",
+            "--data-dir",
+            dir,
+            "--network",
+            "regtest",
+            "--limit",
+            "100",
+            "--json",
+        ]);
+        assert!(
+            out.status.success(),
+            "history failed: stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rows = json_stdout(&out)["transactions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let status: std::collections::HashMap<&str, String> = rows
+            .iter()
+            .filter_map(|r| {
+                r["txid"]
+                    .as_str()
+                    .map(|t| (t, r["status"].as_str().unwrap_or_default().to_string()))
+            })
+            .collect();
+        let missing: Vec<(usize, String)> = block
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| {
+                !matches!(
+                    status.get(block[*k].as_str()).map(|s| s.as_str()),
+                    Some("confirmed") | Some("unconfirmed 1/6")
+                )
+            })
+            .map(|(k, txid)| {
+                (
+                    first_idx + k,
+                    status
+                        .get(txid.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| "absent".into()),
+                )
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "block of payments starting at addr idx {first_idx}: not all booked \
+                 while the follow process ran (missing: {missing:?}) — every payment, \
+                 including the ones past the startup window, must be seen without a \
+                 restart"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2000));
     }
 }
 
@@ -669,6 +754,20 @@ fn follow_regtest() {
 /// the round's range (F017). The pre-fix pump kept the startup window
 /// forever: those payments would never be seen without a restart.
 const GROWTH_PAYMENTS: usize = 60;
+/// Payments mined per block (P6-X103): several per block keeps the same
+/// property — every index ≥ 50 is only inside the window AFTER an
+/// earlier payment's growth (window edge after index i: i + 50 ≫ the
+/// 15 payments of its own block) — while cutting the one-block-at-a-time
+/// mine+wait loop to 4 blocks. Far below the 50-index gap.
+const GROWTH_PER_BLOCK: usize = 15;
+/// Per-payment funding for the growth test (RTM). P6-X103: one fifth of
+/// the base test's 10 — the amount scales the top-up, not the property
+/// (window growth is amount-independent). 60 × 2 + 50 margin = 170 RTM
+/// fits a fresh harness (the faucet starts ~280 RTM, ~238 spendable);
+/// 10 RTM would force a 100-block PoW top-up on every fresh env.
+const GROWTH_FUND_RTM: &str = "2";
+/// The credit per growth payment in sats (2 RTM).
+const GROWTH_CREDIT_SATS: u64 = 200_000_000;
 /// The follow window is generous on purpose: the fund+mine+confirm
 /// loop is the long pole and must not outlive the window; the process
 /// is killed at the end (a clean stop on window end is the base
@@ -689,13 +788,15 @@ fn faucet_rtm(nodes: &[Node]) -> f64 {
 }
 
 /// P4F-13 card test (Fable F017): start follow mode, then pay 60 fresh
-/// addresses past the gap one by one — each funded, mined, and waited
-/// on individually. The addresses are derived from the wallet's xpub
-/// before `follow` starts (P6-V04-F1: `receive` refuses while `follow`
-/// holds the folder — checked here too). Every payment is seen by the
-/// SAME running process: the pump marks each paid own address used,
-/// grows the wallet's gap window, hands the grown set to the scan side
-/// and re-scans the round's range until the window stops growing — so
+/// addresses past the gap in blocks of GROWTH_PER_BLOCK — each block
+/// funded, aged, mined, and waited on (P6-X103; one block at a time
+/// made the 60 × (fund+mine+wait) loop the binary's long pole). The
+/// addresses are derived from the wallet's xpub before `follow` starts
+/// (P6-V04-F1: `receive` refuses while `follow` holds the folder —
+/// checked here too). Every payment is seen by the SAME running
+/// process: the pump marks each paid own address used, grows the
+/// wallet's gap window, hands the grown set to the scan side and
+/// re-scans the round's range until the window stops growing — so
 /// indices 50..59, outside the startup window, are covered once the
 /// window grows.
 #[test]
@@ -728,10 +829,10 @@ fn follow_watch_growth_regtest() {
     assert_eq!(endpoints.len(), 3, "the harness has five nodes: {nodes:?}");
     let endpoints = endpoints.join(",");
 
-    // 60 payments × 10 RTM: make sure the faucet can afford them (a
+    // 60 payments × 2 RTM: make sure the faucet can afford them (a
     // warm env may have handed most of its coins to earlier suites —
     // top it up with PoW rather than failing).
-    let need = GROWTH_PAYMENTS as f64 * FUND_RTM.parse::<f64>().unwrap() + 50.0;
+    let need = GROWTH_PAYMENTS as f64 * GROWTH_FUND_RTM.parse::<f64>().unwrap() + 50.0;
     let mut chunks = 0usize;
     while faucet_rtm(&nodes) < need && chunks < 20 {
         xtask_ok(&["mine", "50"]);
@@ -786,48 +887,42 @@ fn follow_watch_growth_regtest() {
     let err_path = dir_path.join("grow.stderr");
     let mut follow = spawn_follow(dir, &endpoints, GROWTH_FOLLOW_SECS, &out_path, &err_path);
 
-    // Paid one by one in derivation order. Indices 0..49 sit inside the
-    // startup gap window (50); 50..59 are past it and only become watched
-    // once payments mark earlier addresses used and the window grows
-    // during the pump. Each cycle: fund (IS-locked), mine one block, and
-    // wait for the SAME running process to book the tx confirmed — no
-    // restart in between.
+    // Paid in blocks of GROWTH_PER_BLOCK, in derivation order. Indices
+    // 0..49 sit inside the startup gap window (50); 50..59 are past it
+    // and only become watched once payments mark earlier addresses used
+    // and the window grows during the pump. Each block: pay all its
+    // addresses (direct faucet sends — P6-X103 skips the `fund` verb's
+    // 60 s IS poll; in full mode the quorum may still lock some of the
+    // txs on relay, and Core confirms either way: locked → "confirmed",
+    // aged past 600 s → "unconfirmed 1/6"), age the block's txs with
+    // ONE mocktime bump, mine ONE block carrying all of them, and wait
+    // for the SAME running process to book every payment — no restart
+    // in between.
     let mut txids: Vec<String> = Vec::new();
-    for (i, addr) in addrs.iter().enumerate() {
-        let fund_out = xtask_ok(&["fund", addr, FUND_RTM]);
-        let (txid, locked) = parse_fund(&fund_out);
-        if !locked {
-            // P5-A0-F1: the quorum occasionally misses the fund verb's
-            // 60 s IS-lock window (observed at i=29, mesh height ~911 —
-            // 3 of 4 gate runs). The growth property does not depend on
-            // HOW the payment is confirmed, so carry on PoW-confirmed:
-            // Core's miner excludes a non-IS-locked tx younger than
-            // WAIT_FOR_ISLOCK_TIMEOUT (600 s) (IsTxSafeForMining), so
-            // age it past that rule first — the same idiom as the base
-            // test's `mocktime(700)` and the harness mine-tx verb's 601 s
-            // bump — then mine. The confirmation asserts below are
-            // untouched.
-            println!("fund: no IS-lock in 60 s, continuing confirmed");
-            mocktime(700);
-        }
+    for chunk_start in (0..GROWTH_PAYMENTS).step_by(GROWTH_PER_BLOCK) {
+        let block_txids: Vec<String> = addrs[chunk_start..chunk_start + GROWTH_PER_BLOCK]
+            .iter()
+            .map(|addr| faucet_send(&nodes[0], addr, GROWTH_FUND_RTM))
+            .collect();
+        // Ages every tx in the block past IsTxSafeForMining's 600 s
+        // non-IS rule (the same idiom as the base test's `mocktime(700)`
+        // and the harness mine-tx verb's 601 s bump): a tx the quorum
+        // locked is already safe; the rest are now 700 s old on the
+        // mock clock, so the single block below carries all of them.
+        mocktime(700);
         mine(1);
-        // IS-locked payments read "confirmed" from their first block
-        // (the lock is the proof); a PoW-confirmed one reads
-        // "unconfirmed 1/6" (one of six — P6-BADGE-2 words).
-        let st = wait_row_status(dir, &txid, &["confirmed", "unconfirmed 1/6"]);
-        assert!(
-            matches!(st.as_str(), "confirmed" | "unconfirmed 1/6"),
-            "payment {i} (past the startup window for i >= 50) must be seen \
-             by the running process (got {st})"
-        );
-        println!(
-            "growth: payment {}/{} confirmed (addr idx {i})",
-            i + 1,
-            GROWTH_PAYMENTS
-        );
-        txids.push(txid);
-        if i == 0 {
-            // The follow process has booked a payment, so it holds the
+        wait_block_booked(dir, &block_txids, chunk_start);
+        for (k, txid) in block_txids.iter().enumerate() {
+            let i = chunk_start + k;
+            txids.push(txid.clone());
+            println!(
+                "growth: payment {}/{} confirmed (addr idx {i})",
+                i + 1,
+                GROWTH_PAYMENTS
+            );
+        }
+        if chunk_start == 0 {
+            // The follow process has booked payments, so it holds the
             // folder: `receive` (a write) refuses beside it.
             assert_receive_refused(dir);
         }
@@ -874,7 +969,7 @@ fn follow_watch_growth_regtest() {
     );
 
     // The confirmed balance carries the full credit.
-    let target = GROWTH_PAYMENTS as u64 * CREDIT_SATS;
+    let target = GROWTH_PAYMENTS as u64 * GROWTH_CREDIT_SATS;
     let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
     loop {
         let got = confirmed_sats(dir);

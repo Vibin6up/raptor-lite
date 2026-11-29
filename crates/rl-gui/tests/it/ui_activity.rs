@@ -2204,7 +2204,7 @@ fn a_failed_page_toasts_frees_the_list_and_the_next_visit_lands_it() {
 }
 
 /// The screen's line when a page failed and nothing shows (P6-X48 review
-/// C2, Michael 11-26).
+/// C2, the owner, 11-26).
 const LOAD_FAILED: &str = "Couldn't load activity. Open Activity page again to retry.";
 
 /// One history page answered with an error through the app's result
@@ -2231,7 +2231,7 @@ fn shows(app: &rl_gui::App, label: &str) -> bool {
         .is_some()
 }
 
-/// P6-X48 review C2 (Michael 11-26): page 1 fails, so the list is empty.
+/// P6-X48 review C2 (the owner, 11-26): page 1 fails, so the list is empty.
 /// The screen says the load failed and how to retry, not "No activity yet"
 /// (the toast still shows, but it goes away). Entering Activity again
 /// clears the line with the retry, and the page lands.
@@ -2433,7 +2433,7 @@ fn future_row_carries_the_lock_badge() {
     assert_eq!(r0.countdown.as_str(), "Spendable");
 }
 
-/// Review P6-X76b r1 (C1) — Michael's case: an UNCONFIRMED outgoing future
+/// Review P6-X76b r1 (C1) — the owner's case: an UNCONFIRMED outgoing future
 /// (5 blocks + 1 hour, -20 RTM) shows the SHORT text ("after confirmation:
 /// 5 blocks / 1 h"), not the 375.6 px sentence, so at 480x360 the amount
 /// stays inside the row, the long title keeps a positive width, and the

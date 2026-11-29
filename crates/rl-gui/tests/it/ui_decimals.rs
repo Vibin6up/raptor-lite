@@ -1,4 +1,4 @@
-//! P6-X37 (Michael 11-26): Settings > "Decimal places" — the browsed RTM
+//! P6-X37 (the owner, 11-26): Settings > "Decimal places" — the browsed RTM
 //! amounts (Home's balances and recent rows, Activity's rows) follow the
 //! chip at once, gui.toml keeps it across a restart, and the send review
 //! sheet stays exact whatever the pick. All driven by real chip clicks.
@@ -42,7 +42,7 @@ const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
 const BIG: u64 = 123_456_789_012;
 /// 0.009 RTM: "< 0.01 RTM" at 2 places, "0.0090 RTM" at 4.
 const DUST: u64 = 900_000;
-/// 456,400.00623425 RTM (Michael's round-down edge).
+/// 456,400.00623425 RTM (the owner's round-down edge).
 const LOCKED: u64 = 45_640_000_623_425;
 /// 10,032.99999999 RTM maturing (P6-X36's line): "10,032.99 RTM" at 2 places,
 /// never rounded up to 10,033.

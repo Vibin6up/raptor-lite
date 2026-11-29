@@ -139,7 +139,7 @@ pub struct Toast {
 /// toast, not a parade), and the waiting line is capped at
 /// `TOAST_QUEUE_CAP` (the oldest ordinary toast drops).
 ///
-/// P6-X24 (delta a5F7, Michael's Q1): a sticky toast is one the user must
+/// P6-X24 (delta a5F7, the owner's Q1): a sticky toast is one the user must
 /// read (a changed wallet file, an Electrum disagreement, a send's
 /// lone-peer caveat), so it stays on screen until dismissed: a newer toast
 /// waits behind it instead of replacing it (P5-FX-007's rule dropped it
@@ -286,7 +286,7 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
     }
 }
 
-/// P6-X24 (Michael 11-25, Q1 = A; delta a5NW Q1): Core's caveats after a
+/// P6-X24 (the owner, 11-25, Q1 = A; delta a5NW Q1): Core's caveats after a
 /// send that only one peer took or a peer rejected
 /// ([`rl_core::broadcast::send_warnings`]): "… This payment may still go
 /// through …" and "Sent to one peer only …". The user must not miss them
@@ -2343,7 +2343,7 @@ impl AppVm {
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
-                // P6-X04 (finding 123 item 4, Michael 11-24: "Wipe typed
+                // P6-X04 (finding 123 item 4, the owner, 11-24: "Wipe typed
                 // words on onboarding Back"): the typed recovery words and
                 // the passphrase go with the screen too.
                 self.onboarding_restore.wipe_words();
@@ -2669,7 +2669,7 @@ impl AppVm {
     }
 
     /// The "Cancel" button fired while restoring (P5-FX-004b, Fable 004
-    /// item a — Michael D5): the scan PAUSES through
+    /// item a — the owner D5): the scan PAUSES through
     /// `LiveDriver::cancel_scan` — never the driver's shutdown flag (a
     /// stopped driver cannot be resumed, and it left the wallet Core
     /// created behind the form).
@@ -2788,7 +2788,7 @@ impl AppVm {
     /// parity): the scan PAUSES through `LiveDriver::cancel_scan` — never
     /// the driver's shutdown flag.
     ///
-    /// Once the vault exists the wallet is KEPT (Michael D5): the lock
+    /// Once the vault exists the wallet is KEPT (the owner D5): the lock
     /// state mirrors Core, the route goes Home with the "Scan paused —
     /// Resume" banner. Before that the form comes back — the WIF field
     /// clears and its reveal toggle goes back to masked (P5-FX-014; the
@@ -2939,7 +2939,7 @@ impl AppVm {
         self.router.navigate(Screen::OnboardingServices);
     }
 
-    /// A cancel kept the wallet (P5-FX-004b, Michael D5): the vault exists
+    /// A cancel kept the wallet (P5-FX-004b, the owner D5): the vault exists
     /// in Core — already UNLOCKED by `restore_wallet`/`import_wallet` — so
     /// mirror it in the lock VM (its only public transition is the
     /// unlock-result shape, the same as `finish_restore`), go Home, and
@@ -5478,7 +5478,7 @@ impl AppVm {
         self.after_time_setting(res);
     }
 
-    /// A Decimal places chip fired (P6-X37, Michael 11-26: persists at once;
+    /// A Decimal places chip fired (P6-X37, the owner, 11-26: persists at once;
     /// every browsed amount follows without a restart). The row set
     /// `rtm-decimals-choice` (0..=8) before firing; anything else is the
     /// default 2. A failed write toasts and the chips revert on the sync.
@@ -5802,7 +5802,7 @@ impl AppVm {
     /// one is in flight — the button stays disabled in between (the screen
     /// binds `busy`), so this is only reachable with a fresh request.
     ///
-    /// P6-X74 (Michael 11-27): the same pass first asks Core where new
+    /// P6-X74 (the owner, 11-27): the same pass first asks Core where new
     /// addresses come from. A wallet of imported keys only gets the "can't
     /// make new addresses" panel; one holding imported keys beside its own
     /// chain gets the warning until it is acknowledged. Never a silent
@@ -6222,7 +6222,7 @@ impl AppVm {
 
     /// Apply the `receive_address` result (`VmResult::Receive`; node-less UI
     /// tests call this directly as their seed): the fresh address and its
-    /// symbol — or the error. The 20-unused brake (P5-FX-018, Michael's
+    /// symbol — or the error. The 20-unused brake (P5-FX-018, the owner's
     /// D7) is explained by the screen's error line, NOT a toast (the VM
     /// reports it back); every other failure toasts with the previous state
     /// kept. P6-X17 round 2: a changed wallet file says so, and stays
@@ -6506,7 +6506,7 @@ impl AppVm {
         }
     }
 
-    /// P6-X76a (Michael's rc.1 notes): the Futures page's "Send a future"
+    /// P6-X76a (the owner's rc.1 notes): the Futures page's "Send a future"
     /// opens Send as a future send (a forward push, as Home's Send: Back
     /// returns to Futures). The form says so and its review sheet opens
     /// with "Make this a Future" on ([`send::SendVm::set_future_mode`]).
@@ -7381,7 +7381,7 @@ impl AppVm {
         o.set_word_counter(or_.word_counter().into());
         o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
         o.set_birthday_sel(or_.birthday_sel());
-        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+        // The D3 cost hint (P5-FX-004b, the owner D3): shown only while
         // "I don't know" is selected — a full-history scan is costly, so
         // the choice must be informed.
         o.set_birthday_hint(or_.birthday_hint().into());
@@ -8169,7 +8169,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>().on_row_clicked(move |txid| {
         with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
     });
-    // Home "Scan paused — Resume" banner (P5-FX-004b, Michael D5): the
+    // Home "Scan paused — Resume" banner (P5-FX-004b, the owner D5): the
     // button resumes the paused scan — queued on the command thread like
     // cancel (never takes the slot locks `restart` holds).
     let v = vm.clone();
@@ -9017,7 +9017,7 @@ mod tests {
         assert_eq!(q.current(), Some(&sticky("S2")), "S1, the oldest, went");
     }
 
-    /// P6-X24 (Michael 11-25, Q1 = A; delta a5NW Q1): the lone-peer caveats
+    /// P6-X24 (the owner, 11-25, Q1 = A; delta a5NW Q1): the lone-peer caveats
     /// after a send ("may still go through", "sent to one peer only") stay
     /// until dismissed, like the wallet-file-changed toast, so a queued
     /// warning can no longer replace them after 4 s. The texts are Core's,

@@ -2,7 +2,7 @@
 //
 // The screen never names `arboard`: the button's `clicked` fires
 // `copy-requested`, and the view-model side calls `rl_gui::clipboard::Clipboard`
-// on the production `ArboardClipboard` (S0, Michael 11-07) or a FAKE in tests.
+// on the production `ArboardClipboard` (S0, the owner, 11-07) or a FAKE in tests.
 // The outcome lands in `copy-status` — "" is neutral, "copied" renders in
 // `Theme.success`, "copy failed" in `Theme.danger`. Copying is always an
 // explicit user action (PLAN §7 closed-lane rule: nothing reaches the clipboard

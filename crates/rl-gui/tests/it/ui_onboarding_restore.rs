@@ -30,7 +30,7 @@
 //!                              Electrum on + the servers, the restore lands
 //!                              and the first scan settles, route reaches
 //!                              the services screen (P5-FX-002a item 5)
-//!   (h) the futures note  → P5-FX-016i (Michael's 11-14 call): under the
+//!   (h) the futures note  → P5-FX-016i (the owner's 11-14 call): under the
 //!                              Private / Fast rows a caption warns that
 //!                              Private can miss futures and asset txs
 //!                              older than about a day — present for
@@ -449,7 +449,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     );
     assert_eq!(g().get_birthday_sel(), sel_before, "Escape commits no pick");
 
-    // 7. (e) Fast: preselected (P6-X63b, Michael 11-27), the mode row
+    // 7. (e) Fast: preselected (P6-X63b, the owner, 11-27), the mode row
     //    keeps it, and the restart config flips Electrum on with the base
     //    (gui.toml) servers riding along.
     assert_eq!(g().get_mode_sel(), 1, "Fast is preselected (P6-X63b)");
@@ -760,7 +760,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
 
 // ── P5-FX-016i: the private-mode futures note ───────────────────────────────
 
-/// (h) The exact sentence under the Private / Fast rows (Michael's 11-14
+/// (h) The exact sentence under the Private / Fast rows (the owner's 11-14
 /// call: Core never puts tx types 6-10 in filtered blocks, so a P2P
 /// restore only catches them through RL's full-block catch-up — about a
 /// day old at most; Fast sees them via Electrum).
@@ -1045,7 +1045,7 @@ fn birthday_cost_hint_wraps_inside_the_column() {
 /// (P6-UI2f) Private / Fast are two equal cards, each a radio-button with a
 /// mark: a pointer pick selects it (the VM's `mode-selected`), the
 /// accessible state tracks the selection, and the other card un-marks.
-/// P6-X63b (Michael 11-27): Fast is preselected.
+/// P6-X63b (the owner, 11-27): Fast is preselected.
 #[test]
 fn mode_cards_select_radio() {
     let (app, _vm) = note_app();
@@ -1351,7 +1351,7 @@ fn restoring_progress_block_at_minimum_size() {
 
 // ── P6-X04 (closing review 123 item 4): Back wipes the typed words ──────
 
-/// Michael 11-24: "Wipe typed words on onboarding Back". Leaving the
+/// The owner, 11-24: "Wipe typed words on onboarding Back". Leaving the
 /// restore screen with Back (Escape, the same handler) empties the words
 /// box and the passphrase box, as it already did for the password boxes;
 /// the VM's zeroized mirrors and the word counter reset with them.

@@ -4,7 +4,7 @@
 //! The per-round decision lives in [`rl_core::live::round_plan`] (extracted
 //! from `LiveSide::pump` so it is pure over the round's observable inputs).
 //! These scripted tests drive it directly and COUNT which steps run — no live
-//! net, no peers, deterministic. They pin Michael's choice B
+//! net, no peers, deterministic. They pin the owner's choice B
 //! (docs/perf/P6-NEWWALLET.md §2 rows 9–11): the startup ends with its own
 //! header pass + mempool settle, then `rl-cli sync` runs one steady round
 //! before it exits; that round must reuse the startup's work instead of

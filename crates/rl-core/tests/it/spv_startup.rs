@@ -1748,7 +1748,7 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
 
 /// P4F-13 (Fable F017): a wallet whose window never stops growing
 /// cannot spin the round forever — the re-check is bounded by the pass
-/// cap. P6-F011 (fable 011, Michael 11-18): the progress is KEPT — the
+/// cap. P6-F011 (fable 011, the owner, 11-18): the progress is KEPT — the
 /// resume point stays at the tip and the round does not fail. P6-X69:
 /// the passes are the re-check's, its floor stays stored (the next round
 /// goes on). Review r1 C9: the cap is said once, with the "still
@@ -1825,7 +1825,7 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
 }
 
 // ---------------------------------------------------------------------------
-// P5-FX-017b (Fable 017 item 4, Michael's D2): the scan no longer waits for
+// P5-FX-017b (Fable 017 item 4, the owner's D2): the scan no longer waits for
 // SML, sporks or ChainLock. The required chain is headers → scan → mempool →
 // steady; the best-effort finality chain (SML → sporks → ChainLock) runs
 // after headers, a failure skips to the scan, and the steady round retries

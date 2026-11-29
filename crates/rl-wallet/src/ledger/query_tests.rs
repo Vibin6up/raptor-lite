@@ -11,7 +11,7 @@ const REWARD_ADDR: [u8; 20] = [0x5Au8; 20];
 
 /// A smartnode-reward wallet: `n` coinbase coins paying one of our
 /// addresses, mined at heights `1..=n`, tip at `n + 50` (so the newest 50
-/// coins are still immature: a coin needs 101 confirmations, P6-X36). Michael's live consolidation test uses an
+/// coins are still immature: a coin needs 101 confirmations, P6-X36). The owner's live consolidation test uses an
 /// address with 3,000+ such inputs.
 pub(super) fn reward_ledger(ledger: &mut Ledger, n: usize) {
     let params = ledger.params();

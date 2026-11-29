@@ -164,7 +164,24 @@ pub enum Transport {
     Socks5(Socks5Stream<TcpStream>),
 }
 
-/// Connect to `ep`, optionally via `proxy`, within `timeout`.
+/// P6-X102: how long a direct connect to an IP address may take. A peer that
+/// is there answers within one round trip; 4 s leaves room for two lost SYNs
+/// (retransmits at 1 s and 3 s). A dead one used to hold a dial round for the
+/// caller's whole budget (10 s), several times per sync.
+const DIRECT_CONNECT_MAX: Duration = Duration::from_secs(4);
+
+/// The budget of a direct connect to `host`: at most [`DIRECT_CONNECT_MAX`]
+/// for an IP address. A host name keeps `timeout`, which covers its DNS lookup.
+fn direct_budget(host: &str, timeout: Duration) -> Duration {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        timeout.min(DIRECT_CONNECT_MAX)
+    } else {
+        timeout
+    }
+}
+
+/// Connect to `ep`, optionally via `proxy`, within `timeout` (a direct connect
+/// to an IP address: at most 4 s).
 ///
 /// This is the only function in the module that performs a connection;
 /// everything else operates on an already-established [`Transport`].
@@ -175,6 +192,7 @@ pub async fn connect(
 ) -> Result<Transport, TransportError> {
     match proxy {
         Proxy::None => {
+            let timeout = direct_budget(&ep.host, timeout);
             let stream =
                 tokio::time::timeout(timeout, TcpStream::connect((ep.host.as_str(), ep.port)))
                     .await
@@ -497,6 +515,25 @@ mod tests {
     use tokio::sync::oneshot;
 
     const TEST_MAGIC: [u8; 4] = [0x70, 0x8d, 0x8e, 0x8f];
+
+    /// P6-X102: an IP address (v4 or v6) is capped, a shorter budget stands,
+    /// and a host name keeps the caller's budget for its DNS lookup.
+    #[test]
+    fn a_direct_connect_to_an_ip_address_is_capped() {
+        let ten = Duration::from_secs(10);
+        for (host, budget, want) in [
+            ("203.0.113.7", ten, DIRECT_CONNECT_MAX),
+            ("2001:db8::7", ten, DIRECT_CONNECT_MAX),
+            (
+                "203.0.113.7",
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            ),
+            ("seed.example.org", ten, ten),
+        ] {
+            assert_eq!(direct_budget(host, budget), want, "{host}");
+        }
+    }
 
     /// One-shot SOCKS5 proxy that *then plays the target host* on the same
     /// socket (RFC 1928, no-auth method — the `tokio-socks` 0.5.3 no-auth

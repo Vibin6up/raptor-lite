@@ -284,7 +284,7 @@ pub struct FutureBadge {
 pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
     if !is_locked(lock, tip, now) {
         // The rows' established word for a mature INCOMING coin (the green
-        // "Spendable" the row's countdown slot already showed — Michael's
+        // "Spendable" the row's countdown slot already showed — the owner's
         // words stay). An outgoing future pays the recipient, so the wallet
         // has nothing left to count: no word.
         let time_left = if matches!(lock.direction, FutureDirection::Incoming) {

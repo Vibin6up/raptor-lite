@@ -202,7 +202,7 @@ fn explorer_links_round_trip_in_guiconfig() {
     let dir = temp_dir("explorer");
     let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
     let settings = || app.global::<rl_gui::Settings>();
-    // Finding 019 (Michael 11-22): on by default.
+    // Finding 019 (the owner, 11-22): on by default.
     assert!(settings().get_explorer_links(), "on by default");
 
     // The toggle fires the changed callback (a real click on the KitToggle).
@@ -871,7 +871,7 @@ fn services_toggles_round_trip_and_match_onboarding() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// P6-V31 (Michael 11-22): a refused Electrum server on Settings → Network,
+/// P6-V31 (the owner, 11-22): a refused Electrum server on Settings → Network,
 /// through the real controls. The pin file holds only a refusal for
 /// x1.raptoreum.com:50002, so the pin it is held to is the shipped
 /// fingerprint. The plain sentence shows; "Trust the new certificate" asks

@@ -86,14 +86,14 @@ slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
 slint-build = "=1.18.1"
 i-slint-backend-testing = "=1.18.1"
 qrcode = "0.14"
-# P5 S0 (Michael's sign-off 14): ui-shots PNGs, IPFS preview decoding, Receive's Copy, gui.toml.
+# P5 S0 (the owner's sign-off 14): ui-shots PNGs, IPFS preview decoding, Receive's Copy, gui.toml.
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
-# P6-V48 (Michael 11-24): native Save/Open dialogs for the wallet backup and CSV export. Linux uses
+# P6-V48 (the owner, 11-24): native Save/Open dialogs for the wallet backup and CSV export. Linux uses
 # the XDG desktop portal (libdbus loaded at run time, zenity as rfd's fallback): no GTK at build time.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-# P6-V30d (Michael 11-24: jiff 1.0.3, "since it's actually a v1"): local time and zone
+# P6-V30d (the owner, 11-24: jiff 1.0.3, "since it's actually a v1"): local time and zone
 # names on times ("14:30 EST"), replacing our direct chrono + chrono-tz + iana-time-zone
 # (both unmaintained, RUSTSEC-2026-0543/0555); chrono and iana-time-zone still ship
 # through Slint's i-slint-core (`cargo tree -i chrono`). `tz-system` finds the machine's zone;
@@ -116,7 +116,7 @@ tokio-rustls = "0.26.6"
 serde_json = "1.0.154"
 tracing-subscriber = "0.3.23"
 
-# Line tables only in dev/test builds (Michael, 11-10): crash backtraces keep file:line, but the full DWARF
+# Line tables only in dev/test builds (the owner, 11-10): crash backtraces keep file:line, but the full DWARF
 # debug info (78% of an rl-gui test binary: 367 of 473 MB) is dropped, cutting build/link disk writes and
 # target-dir size. Release builds are unaffected. Switch back locally if you need a debugger's variable view.
 [profile.dev]
@@ -167,7 +167,7 @@ opt-level = 1
 # same as release but with thin LTO, one codegen unit and a stripped binary —
 # runtime speed is the goal, and no debug symbols ride along in the AppImage
 # or .deb. The gate's release builds are untouched. v1 has no binary-size
-# budget (PLAN §2.3 note, Michael 11-15): dist prints the sizes, checks nothing.
+# budget (PLAN §2.3 note, the owner, 11-15): dist prints the sizes, checks nothing.
 [profile.dist]
 inherits = "release"
 lto = "thin"

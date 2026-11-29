@@ -220,7 +220,7 @@ export component TxDetailScreen inherits Rectangle {
     background: Theme.bg;
 
     // One scrollable column per state: the full detail does not fit the minimum
-    // window, so the whole screen scrolls. P6-MT1b (M7, Michael's 11-input
+    // window, so the whole screen scrolls. P6-MT1b (M7, the owner's 11-input
     // receive): the state columns are `if` children, and 1.18.1 derives a
     // Flickable's content height only from its NON-repeated layout children
     // (the compiler's flickable pass skips `if`/`for`), so with the columns
@@ -902,7 +902,7 @@ export component TxDetailScreen inherits Rectangle {
         viewport-y <=> flick.content-y;
     }
 
-    // P6-V13 (finding 019, Michael 11-22): the one-time explorer notice — up
+    // P6-V13 (finding 019, the owner, 11-22): the one-time explorer notice — up
     // after the first click on any explorer link, until Open (never again)
     // or Cancel (Escape too). The scrim takes the pointer, so nothing behind
     // it is clickable while the notice is up.

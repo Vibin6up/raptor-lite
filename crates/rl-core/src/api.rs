@@ -49,7 +49,7 @@ pub use crate::second_factor::SecondFactorSetup;
 pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;
 
 /// Fee presets in sat/vB — Minimum (the default) and Priority (PLAN §6.5;
-/// P6-V06, finding 004, Michael 11-22), `FeeRate`'s sat/kB presets
+/// P6-V06, finding 004, the owner, 11-22), `FeeRate`'s sat/kB presets
 /// divided by 1,000: `[1, 2]`.
 pub const FEE_PRESETS_SAT_PER_VB: [u32; 2] = [
     (rl_wallet::coinselect::FeeRate::MINIMUM.sat_per_kb() / 1_000) as u32,
@@ -162,7 +162,7 @@ pub enum CoreError {
         needed: LongLockOverride,
     },
     /// `new_receive_address` refused to allocate: `count` consecutive
-    /// external addresses are already unused (P5-FX-019a, Michael's D7).
+    /// external addresses are already unused (P5-FX-019a, the owner's D7).
     /// The brake keeps every handed-out address inside the words-restore
     /// gap (50), so a restore from the words still reaches a payment.
     TooManyUnused {
@@ -235,7 +235,7 @@ pub enum CoreError {
     /// which only test builds wrote and which cannot be checked for
     /// changes (an unkeyed checksum). It is never read; the user makes a
     /// new backup from the wallet. Nothing was written (closing-review
-    /// finding 201, P6-X02; Michael 11-24).
+    /// finding 201, P6-X02; the owner, 11-24).
     BackupOldFormat,
     /// [`Core::backup_wallet`]: the target is inside the data folder,
     /// where a backup named `*.sqlite` would be a second wallet file that
@@ -255,7 +255,7 @@ pub enum CoreError {
     /// [`Core::plan_consolidation`]: the wallet's scan has not settled yet
     /// (the latest sync below its target, or a range below the store base
     /// not covered: the onboarding screens' gate), so the coin list may
-    /// still change: no plan is made until it settles (P6-X61, Michael
+    /// still change: no plan is made until it settles (P6-X61, the owner
     /// 11-27). Nothing is stored.
     StillSyncing,
     /// [`Core::draft_send`] (Send and Send all), the redraft, the sweeps
@@ -265,7 +265,7 @@ pub enum CoreError {
     /// paused, marker at tip, no floor; reachable by `rl sync`). It survives a restart and covers the cases the live
     /// sync line cannot (restore right before shutdown, a paused first
     /// scan, every app start of an already-settled wallet — X77 review
-    /// C1-C2, Michael 11-28). No key (created or older wallets) is
+    /// C1-C2, the owner, 11-28). No key (created or older wallets) is
     /// allowed; an unreadable ledger refuses (fail closed). The
     /// consolidation plan checks it too and refuses with X61's
     /// [`CoreError::StillSyncing`]. Nothing else is stored.
@@ -373,7 +373,7 @@ impl std::fmt::Display for CoreError {
             CoreError::AlreadyRunning => {
                 write!(f, "Raptor Lite is already running with this wallet folder.")
             }
-            // 026 DECIDED (Michael 11-22): exactly this sentence; the GUI adds the "Open Input Consolidation"
+            // 026 DECIDED (the owner, 11-22): exactly this sentence; the GUI adds the "Open Input Consolidation"
             // button. `coins` stays in the variant for logs and the GUI, not in the message.
             CoreError::TxTooLarge { .. } => write!(
                 f,
@@ -542,7 +542,7 @@ pub struct Balances {
     /// [`Self::maturing_sats`], so the locked total before P6-X36 is
     /// `future_locked_sats + maturing_sats`.
     pub future_locked_sats: u64,
-    /// P6-X36 (contract change, Michael 11-26: a new field, and
+    /// P6-X36 (contract change, the owner, 11-26: a new field, and
     /// [`Self::future_locked_sats`] narrowed to futures): maturing rewards —
     /// coinbase coins (mining and smartnode rewards, operator fees) with
     /// fewer than 101 confirmations, the wallet's spend rule
@@ -1008,7 +1008,7 @@ pub enum SendAmount {
     /// miner fee is sized like `sweep`'s one-output path and the
     /// [`Draft`] shows the resulting amount (Fable 048 — Core sizes Max).
     Max,
-    /// A fee-included fixed total (P6-M4b, Michael 11-21): the value is
+    /// A fee-included fixed total (P6-M4b, the owner, 11-21): the value is
     /// the TOTAL sent — payment plus miner fee — and the fee comes out of
     /// the recipient's output, so the recipient gets `value − fee` and the
     /// round number is what leaves the wallet (the ledger stays clean for
@@ -1694,7 +1694,7 @@ impl Core {
     }
 
     /// Unlock with the password and, when two-step unlock (2FA) is on, a
-    /// current authenticator code (P6-V17b, finding 066; Michael 11-22).
+    /// current authenticator code (P6-V17b, finding 066; the owner, 11-22).
     ///
     /// The password is judged first: a wrong one is `WrongPassword` and
     /// says nothing about the code. Then, with two-step unlock on: no code
@@ -1850,7 +1850,7 @@ impl Core {
     }
 
     /// Lost the authenticator, a wallet with recovery words (P6-V17b;
-    /// Michael 11-22): the password and the words (plus the BIP39
+    /// The owner, 11-22): the password and the words (plus the BIP39
     /// passphrase if the wallet has one) turn two-step unlock off. The
     /// words must give this wallet's own seed; they add no weakness, since
     /// they already control the wallet. The wallet stays as it is — labels,
@@ -1875,7 +1875,7 @@ impl Core {
     }
 
     /// Lost the authenticator, a wallet made only from imported keys
-    /// (P6-V17b; Michael 11-22): the password and the one reset code shown
+    /// (P6-V17b; the owner, 11-22): the password and the one reset code shown
     /// at setup turn two-step unlock off. Only the code's hash is stored,
     /// inside the vault; each new setup makes a new code. Same rules as
     /// [`Self::reset_second_factor_with_words`].
@@ -2032,7 +2032,7 @@ impl Core {
     }
 
     /// The lowest ALLOCATED external address that has never been paid
-    /// (P5-FX-019a, Michael's D7): the address the Receive screen shows on
+    /// (P5-FX-019a, the owner's D7): the address the Receive screen shows on
     /// entry. It allocates only when there is none, so a plain read neither
     /// burns an address nor advances the persisted counter. Typed errors for
     /// a not-started runtime or a missing wallet (no loud-fail, unlike the
@@ -2041,7 +2041,7 @@ impl Core {
         crate::core::with_runtime(|rt| rt.current_receive_address())
     }
 
-    /// Allocate a FRESH receive address (P5-FX-019a, Michael's D7): the
+    /// Allocate a FRESH receive address (P5-FX-019a, the owner's D7): the
     /// "New address" action. Like [`Self::receive_address`] it derives,
     /// persists and advances the counter — but it refuses with
     /// [`CoreError::TooManyUnused`] when 20 consecutive external addresses
@@ -2277,7 +2277,7 @@ impl Core {
     /// lock is untouched (nothing persists the key); the runtime is left
     /// unlocked, as before.
     ///
-    /// P6-V17a (finding 011, Michael 11-22): the password is still checked
+    /// P6-V17a (finding 011, the owner, 11-22): the password is still checked
     /// first, then the one confirm rule applies (see
     /// [`Self::confirm_unlocked`]). For a wallet without two-step unlock
     /// nothing changes for the caller: the right password re-opens the
@@ -2351,7 +2351,7 @@ impl Core {
         sent.map_err(|e| spoken.unwrap_or(e))
     }
 
-    /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael
+    /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, the owner
     /// 11-22; additive contract change): after [`Self::confirm`] or
     /// [`Self::confirm_unlocked`] of `refused` failed with
     /// `BroadcastRejected` for its fee (its `fee` flag, P6-X83), build a NEW draft for
@@ -2385,7 +2385,7 @@ impl Core {
         crate::core::with_runtime(|rt| Ok(rt.lock_status())).unwrap_or_default()
     }
 
-    /// Open the 5-minute spending window (P6-V17a, finding 011; Michael
+    /// Open the 5-minute spending window (P6-V17a, finding 011; the owner
     /// 11-22), or restart it at 5:00. Two-step unlock on: a current
     /// authenticator code opens it, no password. Off: the password does.
     /// The wallet must be unlocked (`WalletLocked`). With "Ask again before
@@ -2578,7 +2578,7 @@ impl Core {
 
     /// Confirm the pending plan with the password: sign and check every
     /// transaction of ROUND 1 now, inside one spending window, then hand
-    /// them to the run. A run is one round (P6-X44, Michael 11-26): a later
+    /// them to the run. A run is one round (P6-X44, the owner, 11-26): a later
     /// round of the plan is information only and is never signed or sent;
     /// when `rounds.len() > 1` the caller tells the user to run again once
     /// a block has confirmed. The password rule is [`Self::confirm`]'s (a
@@ -2867,7 +2867,7 @@ impl Core {
 }
 
 // ---------------------------------------------------------------------------
-// P6-V23 (finding 065 part A; Michael 11-22 and 11-24): the encrypted
+// P6-V23 (finding 065 part A; the owner, 11-22 and 11-24): the encrypted
 // wallet-file backup and its restore. Additive contract change.
 
 /// What [`Core::backup_wallet`] wrote. No path (finding 065: paths stay
@@ -2919,7 +2919,7 @@ impl Core {
     }
 
     /// Restore a backup file made by [`Self::backup_wallet`] as the new
-    /// wallet `name` (finding 065 A; Michael 11-24).
+    /// wallet `name` (finding 065 A; the owner, 11-24).
     ///
     /// In order: the file is read bounded (a regular file under the
     /// store's size cap) and its envelope is authenticated with the
@@ -2963,7 +2963,7 @@ impl Core {
 }
 
 // ---------------------------------------------------------------------------
-// P6-X80 (the v1.1 design from the pass C review, Michael 11-26; rc.2 card
+// P6-X80 (the v1.1 design from the pass C review, the owner, 11-26; rc.2 card
 // 11-27): an old backup's unconfirmed own sends are not re-sent silently.
 // Additive contract change.
 
@@ -3450,7 +3450,7 @@ mod tests {
             let _ = sock.write_all(&out);
         }
 
-        /// The card's live-check vector (Michael's RAPTOR_LITE JPEG CIDv0).
+        /// The card's live-check vector (the owner's RAPTOR_LITE JPEG CIDv0).
         const CARD_CID: &str = "QmWkhq4xH9FTbsHep79f61AVhJE6SNgQ2ovrhxCNxzq5BP";
 
         /// A minimal valid PNG (signature + IHDR): enough for the magic-byte

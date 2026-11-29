@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
-//! GUI budget bench (P5-T3, PLAN §2.3 rows `gui_*`, §11 P5-G — Michael's
+//! GUI budget bench (P5-T3, PLAN §2.3 rows `gui_*`, §11 P5-G — the owner's
 //! sign-off 16): measures the three GUI rows headless with Slint's
 //! software renderer against the REAL Home and Activity screens (P5-B1).
-//! The two timing rows are soft targets (PLAN §2.3, Michael 11-16):
+//! The two timing rows are soft targets (PLAN §2.3, the owner, 11-16):
 //! measured and reported, never a pass/fail — the verdict lives in
 //! `xtask bench --check`; the RAM row stays the enforced limit:
 //!

@@ -1,6 +1,6 @@
 //! The lock state machine: locked / unlocked, the 5-minute spending window
 //! and the "Ask again before sending" switch (Fable 011, card P6-V17a;
-//! Michael's decisions 11-22).
+//! The owner's decisions 11-22).
 //!
 //! ```text
 //! Locked ──unlock──▶ Unlocked { window: Closed | Open }
@@ -49,7 +49,7 @@ pub const SPEND_WINDOW_SECS: u64 = 300;
 /// window: it presents exactly the proof that opens one — the password,
 /// plus the code when two-step unlock is on. Without this a two-step user
 /// would need two different codes, 30 seconds apart, to open the app and
-/// send, and the session-less CLI could not send at all. Michael's call
+/// send, and the session-less CLI could not send at all. The owner's call
 /// (D1 in the spec); `false` makes every window need its own proof.
 pub(crate) const UNLOCK_OPENS_WINDOW: bool = true;
 
@@ -485,7 +485,7 @@ mod tests {
         assert_eq!(w.secs_left(at(0, 1_000)), Some(300));
     }
 
-    /// Michael's D1, pinned at compile time: an unlock opens the window.
+    /// The owner's D1, pinned at compile time: an unlock opens the window.
     const _: () = assert!(UNLOCK_OPENS_WINDOW);
 
     #[test]
