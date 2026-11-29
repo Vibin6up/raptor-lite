@@ -55,5 +55,6 @@ mod send_golden;
 mod single_instance;
 mod spv_startup;
 mod wallet_status;
+mod x108_firstscan;
 mod x69_settle;
 mod xpub_binding;
