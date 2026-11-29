@@ -292,8 +292,10 @@ fn unverified_asset_disables_send() {
     );
     let d = detail(&app);
     assert!(d.0, "the asset is selected");
-    assert_eq!(d.1, "a1b20000…");
-    assert_eq!(d.2, "No metadata");
+    // P6-X68: the heading is the list's fixed title (the id stays in the
+    // sub-line), and the status word matches the badge.
+    assert_eq!(d.1, "Unverified asset");
+    assert_eq!(d.2, "Unverified");
     assert!(!d.3, "PLAN §6.8: sending stays disabled until verified");
     assert_eq!(d.4, "12,000,000", "raw base units on the detail");
 }

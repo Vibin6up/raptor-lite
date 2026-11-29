@@ -105,8 +105,72 @@ verbatim in the completion summary (for Michael).
    (`Card: P6-X68` trailer), push to local origin, kanban_complete with per-item summary,
    G0 last line, clippy result, NEW TEXT VERBATIM.
 
-## Status at checkpoint (iteration 205)
-- No product files modified yet. Only: scratch probe file + main.rs mod line (uncommitted
-  until the WIP commit), base tools PNGs rendered, rc1 shots copied to scratch.
-- No long-lived processes left running except the background probe build
-  (session proc_b6de471134f4, writes /tmp/probe-tools.log). Regtest env DOWN.
+## Status at checkpoint (run 3, iteration ~210, 2026-11-29)
+ALL nine items + preview wording CODE-CHANGED and unit-tested. Nothing committed
+yet except the prior WIP (probe + RETRY-NOTES). `git status`: tools.slint,
+send-review.slint, spend_window.rs, vm/mod.rs, vm/assets.rs, vm/activity.rs,
+vm/tools.rs, shots/mod.rs, shots/activity_legend.rs, tests/it/ui_assets.rs,
+tests/it/ui_tools.rs, ui/app.slint, onboarding-create.slint, ui_tools_probe.rs
+(scratch, delete before final), main.rs (probe mod line, delete before final).
+
+Done this run (beyond the earlier notes):
+- Item 8 FIXED: tools-col's `alignment: start` suppressed cross-axis stretch in
+  1.18.1 (the activity.slint note) — removed; cards now stretch to the 640 column
+  (probe-verified: backup 640, export 640, dust 286→needs re-probe; consolidation
+  card 306→needs re-probe). Title case "Input Consolidation" done (tools.slint:266;
+  line 469 was already).
+- Item 9 FIXED: chrome-level dims in app.slint (legend-rail-dim / legend-topbar-dim,
+  45% black, bound to Activity.legend-open, declared after the rail) +
+  activity_legend scene hides a residual "Sent" toast before revealing (480 overlap).
+- Item 2 REWORKED: the conditional Flickable inset made a 1.18.1 BINDING LOOP
+  (shown←max←content-h←step min-h←width←inset). Now a PERMANENT scrollbar-width
+  gutter on the inner column (onboarding-create.slint ~line 207); steps track
+  parent.width. No loop (cargo check green).
+- Item 3 DONE: sort_rows + insert_base_row wire-DESC + new VM test
+  equal_timestamps_display_in_txid_wire_desc (PASS).
+- Item 6 DONE (Instant::now() after the pump), item 5 DONE, item 4 DONE
+  (assets-long moved before asset-detail in shots/mod.rs), item 1 DONE (· gone).
+- Preview wording DONE: summary_line now "This run: N transactions, each
+  combining up to ceil(inputs/txs) inputs into one output." / 1-tx form
+  "This run: 1 transaction, combining X inputs into one output."; "Run again
+  after they confirm to combine those." iff rounds>1; Fee Estimate kept; skip
+  notes kept. Retargeted: vm/tools.rs unit tests (4 strings) + NEW test
+  the_summary_line_uses_the_plan_numbers (1300 coins/3 txs/0.001926 RTM) +
+  tests/it/ui_tools.rs SUMMARY_* consts (live tests — will run at G0).
+  All unit tests PASS (log /tmp/x68-units.log).
+
+Remaining numbered (smallest first):
+1. Re-run probe (probe_tools_geometry_1024) to confirm dust/consolidation cards
+   are now 640 wide; if NOT, dig (probe log /tmp/probe-tools3.log has pre-fix
+   sizes: backup 640×242, export 640×168, dust 286×298, collateral 640×0).
+2. Three harness scenes: settings-busy (theme chip mirror: set_theme_choice
+   like shots/settings.rs; busy-state: begin_load no-ops once Loaded — force a
+   fresh world or accept best-effort), send-all (post-animation capture),
+   send-review-changed (changed-notice visible). All four scenes ALREADY
+   registered (send-all 495, send-review-changed 510, asset-review-sheet 528
+   SKIP, settings-busy 570).
+3. Render before/after for every touched screen (tools, onboarding-create,
+   activity-legend, asset-detail, assets, settings-light for the toggle knob
+   item 7 — P6-G34 fix already on main; just confirm with a fresh light render),
+   light+dark+480, vision-check. ui-shots needs NO regtest env for scripted
+   scenes (tools is scripted); regtest scenes self-manage (up→render→down).
+   Copy PNGs to scratch immediately (ui-shots dir is shared/stale).
+4. Delete ui_tools_probe.rs + its mod line in tests/it/main.rs.
+5. cargo clippy -p rl-gui --all-targets -- -D warnings; Windows target clippy
+   (x86_64-pc-windows-gnu if installed, else note).
+6. G0 rl-gui: cargo xtask gate card --crate rl-gui --card P6-X68 >
+   /tmp/g0-rl-gui-P6-X68.log 2>&1 (full suite serial; live bins self-manage
+   harness; .cards/P6-X68.owns must exist covering every touched file —
+   CREATE IT: crates/rl-gui/ui/**, src/vm/**, src/shots/**, tests/**,
+   .cards/P6-X68.owns).
+7. Squash to ONE `[P6-X68] rl-gui: …` commit + `Card: P6-X68` trailer (delete
+   RETRY-NOTES first), merge origin/main if it moved, re-gate, push to local
+   origin, kanban_complete (per-item summary, G0 last lines + log paths,
+   clippy result, NEW TEXT VERBATIM).
+New text verbatim (for Michael):
+- "This run: 5 transactions, each combining up to 487 inputs into one output. Run again after they confirm to combine those. Fee Estimate: 0.003 RTM."
+- "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM."
+- "Unverified asset" (asset detail heading, unverified branch) / status "Unverified"
+- "Input Consolidation" (section title, was "Input consolidation")
+- "Hides in" unchanged wording (only the clock is fixed)
+No long-lived processes. Regtest env DOWN. Probe build finished (EXIT=0).

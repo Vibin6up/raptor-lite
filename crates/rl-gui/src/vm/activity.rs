@@ -786,20 +786,22 @@ impl ActivityVm {
         }
     }
 
-    /// Insert a new base-view row at its sorted position (the display order:
-    /// timestamp DESC, txid ASC) by binary search (Fable 022 item 3).
+    /// Insert a new base-view row at its sorted position (Core's display
+    /// order: timestamp DESC, txid wire-DESC) by binary search (Fable 022
+    /// item 3).
     fn insert_base_row(&mut self, row: LoadedRow) {
         let (ts, txid) = (row.summary.timestamp, &row.summary.txid);
         // First index of a row that displays AFTER the new row (a smaller
-        // timestamp, or an equal timestamp with a greater txid) — the new
-        // row belongs just before it. The predicate is a suffix over the
-        // sorted list, so a plain lower bound finds the insertion point.
+        // timestamp, or an equal timestamp with a smaller wire-order txid —
+        // Core's tie-break is `txid DESC`) — the new row belongs just before
+        // it. The predicate is a suffix over the sorted list, so a plain
+        // lower bound finds the insertion point.
         let mut lo = 0usize;
         let mut hi = self.rows.len();
         while lo < hi {
             let mid = (lo + hi) / 2;
             let m = &self.rows[mid].summary;
-            let after = m.timestamp < ts || (m.timestamp == ts && &m.txid > txid);
+            let after = m.timestamp < ts || (m.timestamp == ts && &m.txid < txid);
             if after {
                 hi = mid;
             } else {
@@ -1028,13 +1030,16 @@ impl ActivityVm {
         self.need_first = true;
     }
 
-    /// Sort (timestamp desc, txid) — the home screen's order.
+    /// Sort (Core's display order: timestamp DESC, txid wire-DESC) — the
+    /// home screen's order.
     fn sort_rows(&mut self) {
+        // Core's order (PLAN §4.7): time DESC, txid wire-DESC (the stored
+        // blob's byte order). P6-X68: the tie-break used to be wire-ASC.
         self.rows.sort_by(|a, b| {
             b.summary
                 .timestamp
                 .cmp(&a.summary.timestamp)
-                .then_with(|| a.summary.txid.cmp(&b.summary.txid))
+                .then_with(|| b.summary.txid.cmp(&a.summary.txid))
         });
     }
 
@@ -1832,6 +1837,49 @@ mod tests {
         }
         // Partial page → no next page (and no re-query loop on the cursor).
         assert!(vm.next_page_plan().is_empty());
+    }
+
+    /// P6-X68 (activity-long's equal-timestamp order): the display tie-break
+    /// is Core's `ORDER BY time DESC, txid DESC` — the txid blob is the
+    /// STORED (wire) bytes, so on one timestamp the LARGER wire txid shows
+    /// first. The VM's internal sort/insert used wire-ASC here, which
+    /// scrambled the long equal-timestamp runs.
+    #[test]
+    fn equal_timestamps_display_in_txid_wire_desc() {
+        const TS: i64 = 1_700_000_000;
+        let mk = |i: u32| tx(i, TS, TxStatus::Final, 1);
+        // The sha256d'd txid is not monotone in the id: derive the expected
+        // order from the stored bytes themselves (larger byte sequence
+        // first, exactly how Core's `txid DESC` reads them).
+        let order = |ids: &[u32]| -> Vec<TxSummary> {
+            let rows: Vec<TxSummary> = ids.iter().map(|&i| mk(i)).collect();
+            let mut v = rows;
+            v.sort_by(|a, b| b.txid.cmp(&a.txid));
+            v
+        };
+
+        // The sort: a full equal-timestamp page arrives in any order.
+        let mut vm = ActivityVm::new();
+        vm.apply_page(None, &[mk(1), mk(2), mk(5), mk(9)]);
+        assert_eq!(
+            vm.loaded().iter().map(|r| r.summary.txid).collect::<Vec<_>>(),
+            order(&[1, 2, 5, 9]).into_iter().map(|t| t.txid).collect::<Vec<_>>(),
+            "on one timestamp the larger wire txid shows first (Core's txid DESC)"
+        );
+
+        // The live-insert path (a TxChanged row landing among loaded ones)
+        // agrees with the sort.
+        let mut vm = ActivityVm::new();
+        vm.apply_page(None, &[mk(1), mk(5), mk(9)]);
+        vm.insert_base_row(LoadedRow {
+            summary: mk(7),
+            asset: None,
+        });
+        assert_eq!(
+            vm.loaded().iter().map(|r| r.summary.txid).collect::<Vec<_>>(),
+            order(&[1, 5, 9, 7]).into_iter().map(|t| t.txid).collect::<Vec<_>>(),
+            "the insert lands at its wire-desc sorted position"
+        );
     }
 
     /// Fable 020 item 2 (card test): the search is debounced 200 ms — at

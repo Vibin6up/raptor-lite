@@ -48,7 +48,7 @@ fn probe_tools_geometry_1024() {
         "Combine inputs smaller than",
     ];
     for l in labels {
-        let h = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&**app, l).next();
+        let h = i_slint_backend_testing::ElementHandle::find_by_accessible_label(app.as_ref(), l).next();
         match h {
             Some(e) => {
                 let p = e.absolute_position();
@@ -57,15 +57,31 @@ fn probe_tools_geometry_1024() {
             None => println!("PROBE label={l:?} MISSING"),
         }
     }
-    for id in ["tools-flick", "tools-col", "backup-section", "export-section", "card"] {
-        let h = i_slint_backend_testing::ElementHandle::find_by_element_id(&**app, id).next();
-        match h {
+    for id in [
+        "ToolsScreen::tools-flick",
+        "ToolsScreen::tools-col",
+        "ToolsScreen::card",
+        "card",
+        "ToolsScreen::card-lay",
+        "ToolsScreen::form",
+        "ToolsScreen::dest-box",
+        "ToolsScreen::backup-section",
+        "ToolsScreen::export-section",
+        "ToolsScreen::collateral-section",
+        "ToolsScreen::dust-section",
+        "ToolsDustCard::dust-card",
+        "ToolsBackupCard::backup-card",
+    ] {
+        let h = i_slint_backend_testing::ElementHandle::find_by_element_id(app.as_ref(), id).next();
+        match &h {
             Some(e) => {
                 let p = e.absolute_position();
-                let s = e.size();
-                println!("PROBE id={id:?} pos=({:.0},{:.0}) size=({:.0}x{:.0})", p.x, p.y, s.width, s.height);
+                println!(
+                    "PROBE id={id} pos=({}, {}) size=({}x{})",
+                    p.x, p.y, e.size().width, e.size().height
+                );
             }
-            None => println!("PROBE id={id:?} MISSING"),
+            None => println!("PROBE id={id} MISSING"),
         }
     }
 }

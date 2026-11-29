@@ -202,7 +202,14 @@ export component OnboardingCreateScreen inherits FocusScope {
                 height: parent.height;
 
                 VerticalLayout {
-                    width: parent.width;
+                    // P6-X68 (item 2): the column keeps a permanent
+                    // scrollbar-width gutter so the fields never run under the
+                    // thumb (at the 480 minimum they did). A CONDITIONAL inset
+                    // (`shown ? 8 : 0`) is a binding loop in 1.18.1: shown ←
+                    // maximum ← content-height ← the steps' min-height ← their
+                    // width ← the inset. The constant costs an 8 px right gap
+                    // when no bar shows; the box padding hides it.
+                    width: parent.width - Theme.scrollbar-width;
                     alignment: start;
                     spacing: Theme.s3;
                     cross-axis-alignment: start;
@@ -214,10 +221,10 @@ export component OnboardingCreateScreen inherits FocusScope {
                     // not — 1.18.1 keeps hidden items in the layout at full height, and
                     // the phantom space pushes the active step off-window at small sizes.)
                     step1 := Rectangle {
-                        // P6-UI2f: the form column — capped at `content-max-sheet` (root.col-w),
-                        // centred as a block, left-aligned inside. At the minimum window the
-                        // cap doesn't bind, so the old s8 inset is unchanged there.
-                        width: root.col-w;
+                        // P6-X68 (item 2): track the gutter column (the
+                        // Flickable is full-width; the column inside keeps the
+                        // scrollbar clear).
+                        width: parent.width;
                         visible: Onboarding.step == 0;
                         height: Onboarding.step == 0 ? self.preferred-height : 0;
 
@@ -307,7 +314,8 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                     // ── Step 1: the words, shown once ────────────────────────────────────
                     step2 := Rectangle {
-                        width: root.col-w;
+                        // P6-X68: track the (scrollbar-shrunk) Flickable width.
+                        width: parent.width;
                         visible: Onboarding.step == 1;
                         height: Onboarding.step == 1 ? self.preferred-height : 0;
 
@@ -397,7 +405,8 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                     // ── Step 2: verify three words ───────────────────────────────────────
                     step3 := Rectangle {
-                        width: root.col-w;
+                        // P6-X68: track the (scrollbar-shrunk) Flickable width.
+                        width: parent.width;
                         visible: Onboarding.step == 2;
                         height: Onboarding.step == 2 ? self.preferred-height : 0;
 

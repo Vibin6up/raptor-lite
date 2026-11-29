@@ -1407,17 +1407,20 @@ const UNECONOMIC_NOTE: (&str, &str) = (
 
 /// The summary line from Core's plan, in Michael's words (P6-X35, 11-26),
 /// about THIS RUN, which is round 1 of the plan (P6-X44, one round per
-/// run): round 1's inputs, transactions and fee.
-/// One transaction: "Combines 500 inputs (each under 200 RTM) into 1
-/// output, in 1 transaction. Fee Estimate: 0.00074046 RTM."; several:
-/// "Combines 1,500 inputs (each under 200 RTM) into 1 output, repeatedly in
-/// 3 transactions. Fee Estimate: 0.00222138 RTM." — the threshold is the
-/// one the plan was built with (so the sentence and the plan never
-/// disagree). "into 1 output" is fixed: each transaction makes one. Then
-/// the inputs left out: "12 inputs are worth less than the fee to move
-/// them, so they stay.". An empty plan says "Nothing to consolidate under
-/// 200 RTM." and the same notes (all inputs unconfirmed: waiting for a
-/// block helps).
+/// run): round 1's inputs, transactions and fee. P6-X68 (launch-week
+/// item): the sentence says what ONE run does, with the plan's own numbers.
+/// One transaction: "This run: 1 transaction, combining 500 inputs into
+/// one output. Fee Estimate: 0.00074046 RTM."; several: "This run: 5
+/// transactions, each combining up to 487 inputs into one output. Fee
+/// Estimate: 0.0036 RTM." — "up to N" is the round's biggest share
+/// (ceil(inputs / txs)), since Core spreads the round's inputs over its
+/// transactions and the last one can carry fewer. A plan of two or more
+/// rounds adds "Run again after they confirm to combine those." (the same
+/// condition as [`ONE_RUN_NOTE`]). "into one output" is fixed: each
+/// transaction makes one. Then the inputs left out: "12 inputs are worth
+/// less than the fee to move them, so they stay.". An empty plan says
+/// "Nothing to consolidate under 200 RTM." and the same notes (all inputs
+/// unconfirmed: waiting for a block helps).
 #[must_use]
 pub fn summary_line(p: &ConsolidationPlan) -> String {
     let under = rtm_display(p.threshold_sats);
@@ -1425,19 +1428,28 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
         format!("Nothing to consolidate under {under} RTM.")
     } else {
         let (txs, fee) = round_one(p);
-        let how = if txs <= 1 {
-            "in 1 transaction".to_owned()
-        } else {
+        let inputs = p.rounds.first().map_or(0, |r| r.inputs);
+        let what = if txs <= 1 {
             format!(
-                "repeatedly in {} transactions",
-                group_digits(u64::from(txs))
+                "This run: 1 transaction, combining {} into one output.",
+                count(inputs, "input", "inputs")
+            )
+        } else {
+            // The biggest per-transaction share (the round's inputs spread
+            // over its transactions): ceil(inputs / txs).
+            let n = (inputs + txs - 1) / txs;
+            format!(
+                "This run: {} transactions, each combining up to {} into one output.",
+                group_digits(u64::from(txs)),
+                count(n, "input", "inputs")
             )
         };
-        format!(
-            "Combines {} (each under {under} RTM) into 1 output, {how}. Fee Estimate: {}.",
-            count(p.coins, "input", "inputs"),
-            amount_string(fee),
-        )
+        let mut s = what;
+        if p.rounds.len() > 1 {
+            s.push_str(" Run again after they confirm to combine those.");
+        }
+        s.push_str(&format!(" Fee Estimate: {}.", amount_string(fee)));
+        s
     };
     for (n, (one, many)) in [
         (p.skipped_uneconomic, UNECONOMIC_NOTE),
@@ -2449,12 +2461,15 @@ mod tests {
         }
     }
 
-    /// P6-X35: Michael's words (11-26) on 039's numbers.
+    /// P6-X35: Michael's words (11-26) on 039's numbers; P6-X68: the
+    /// sentence says what ONE run does, with the plan's own numbers.
     #[test]
     fn the_summary_line_is_finding_039s_example() {
+        // 2,431 inputs over 5 transactions: the biggest share is
+        // ceil(2431/5) = 487.
         assert_eq!(
             summary_line(&plan(&[(5, 360_000)])),
-            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay."
+            "This run: 5 transactions, each combining up to 487 inputs into one output. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay."
         );
         let mut more = plan(&[(5, 300_000), (1, 60_000)]);
         more.result_coins = 1;
@@ -2462,11 +2477,11 @@ mod tests {
         more.skipped_unconfirmed = 3;
         more.left_for_next_run = 2;
         // P6-X44: a two-round plan's line is about round 1 (5 transactions,
-        // 0.003 RTM), not the plan's 6 transactions and 0.0036 RTM. Red: the
-        // sums over every round.
+        // 0.003 RTM), not the plan's 6 transactions and 0.0036 RTM, and it
+        // says the run must repeat (P6-X68). Red: the sums over every round.
         assert_eq!(
             summary_line(&more),
-            "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.003 RTM. 1 input is worth less than the fee to move it, so it stays. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
+            "This run: 5 transactions, each combining up to 487 inputs into one output. Run again after they confirm to combine those. Fee Estimate: 0.003 RTM. 1 input is worth less than the fee to move it, so it stays. 3 inputs are not confirmed yet. 2 inputs are left for the next run."
         );
         let mut one = plan(&[(1, 74_046)]);
         one.coins = 500;
@@ -2477,11 +2492,26 @@ mod tests {
         one.skipped_uneconomic = 0;
         assert_eq!(
             summary_line(&one),
-            "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM."
+            "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM."
         );
         assert_eq!(
             short_address("REJf93ABCDEFGHJKLMNPQRSTUVW3anB3e"),
             "REJf93…3anB3e"
+        );
+    }
+
+    /// P6-X68: the preview text with the stand-in door's real plan numbers
+    /// (the tools scenes' Michael 11-26 plan: round 1 = 3 transactions over
+    /// 1,300 coins, fee 192,600 sats; round 2 waits for round 1's outputs).
+    #[test]
+    fn the_summary_line_uses_the_plan_numbers() {
+        let mut two = plan(&[(3, 192_600), (1, 60_000)]);
+        two.rounds[0].inputs = 1_300;
+        two.skipped_uneconomic = 0;
+        // ceil(1300/3) = 434.
+        assert_eq!(
+            summary_line(&two),
+            "This run: 3 transactions, each combining up to 434 inputs into one output. Run again after they confirm to combine those. Fee Estimate: 0.001926 RTM."
         );
     }
 
@@ -2504,14 +2534,15 @@ mod tests {
             summary_line(&empty),
             "Nothing to consolidate under 200 RTM. 7 inputs are not confirmed yet."
         );
-        // The threshold is the plan's own, shown as amounts are.
+        // The threshold is the plan's own (P6-X68: it no longer appears in
+        // the sentence — the card title shows it).
         let mut one = plan(&[(1, 74_046)]);
         one.threshold_sats = 150_050_000_000;
         one.skipped_uneconomic = 0;
         one.result_coins = 1;
         assert_eq!(
             summary_line(&one),
-            "Combines 2,431 inputs (each under 1,500.5 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM."
+            "This run: 1 transaction, combining 2,431 inputs into one output. Fee Estimate: 0.00074046 RTM."
         );
     }
 
