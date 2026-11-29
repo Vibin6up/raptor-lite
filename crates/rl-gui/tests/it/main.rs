@@ -29,7 +29,6 @@ mod docs_labels;
 mod format;
 mod journeys;
 mod ui_a11y_names;
-mod ui_tools_probe; // scratch probe (P6-X68)
 mod ui_about;
 mod ui_activity;
 mod ui_activity_scroll;

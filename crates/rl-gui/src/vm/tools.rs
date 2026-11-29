@@ -2461,7 +2461,7 @@ mod tests {
         }
     }
 
-    /// P6-X35: Michael's words (11-26) on 039's numbers; P6-X68: the
+    /// P6-X35 (11-26) on 039's numbers; P6-X68: the
     /// sentence says what ONE run does, with the plan's own numbers.
     #[test]
     fn the_summary_line_is_finding_039s_example() {
@@ -2501,7 +2501,7 @@ mod tests {
     }
 
     /// P6-X68: the preview text with the stand-in door's real plan numbers
-    /// (the tools scenes' Michael 11-26 plan: round 1 = 3 transactions over
+    /// (the tools scenes' plan of 11-26: round 1 = 3 transactions over
     /// 1,300 coins, fee 192,600 sats; round 2 waits for round 1's outputs).
     #[test]
     fn the_summary_line_uses_the_plan_numbers() {

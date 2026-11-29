@@ -235,7 +235,7 @@ export component ToolsScreen inherits Rectangle {
                 // backup/export reached 640 — their fixed-width pieces already
                 // sat in `HorizontalLayout { alignment: start }` wrappers, whose
                 // max is unbounded. Both narrow cards' fixed-width components now
-                // sit in bare Rectangle wrappers (see tools-dust.slint and the
+                // sit in start-aligned rows (see tools-dust.slint and the
                 // fee chip row below). The column's height is its own
                 // preferred-height, so the old `alignment: start` was a no-op
                 // and is dropped: the cards stay top-packed inside the Flickable.
@@ -257,7 +257,7 @@ export component ToolsScreen inherits Rectangle {
                 card := Rectangle {
                     // P6-X68 (item 8): the card fills the 640 px column because
                     // every child of card-lay has an unbounded max width (the
-                    // fixed-width KitChipRow sits in a bare Rectangle wrapper —
+                    // fixed-width KitChipRow sits in a start-aligned row —
                     // see item 8 below).
                     background: Theme.surface;
                     border-radius: Theme.r-lg;

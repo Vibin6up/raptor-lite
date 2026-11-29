@@ -53,7 +53,7 @@ const SENTENCE: &str =
     "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
 const PRIVACY: &str = "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
 /// The summary (P6-X35, 11-26), from the fake plan's numbers (039's
-/// example), in Michael's words; P6-X68: what ONE run does, with the
+/// example); P6-X68: what ONE run does, with the
 /// plan's own numbers.
 const SUMMARY_200: &str = "This run: 5 transactions, each combining up to 487 inputs into one output. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const SUMMARY_50: &str = "This run: 3 transactions, each combining up to 271 inputs into one output. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
