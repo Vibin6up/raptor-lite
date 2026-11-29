@@ -4421,6 +4421,8 @@ impl AppVm {
     pub fn apply_aux(&mut self, futures: Vec<FutureLock>, assets: Vec<AssetBalance>) {
         // P6-X76b: the same locks feed every screen's future badges.
         self.store_future_locks(futures);
+        // P6-AS8: the same held assets feed the detail screen's kind line.
+        self.tx_detail.set_assets(assets.clone());
         self.activity.set_assets(assets);
         let plan = self.activity.first_page_plan();
         for ctx in plan {
@@ -9095,6 +9097,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            issue: None,
         });
         let lock = FutureLock {
             txid: Txid::of(&[7]),

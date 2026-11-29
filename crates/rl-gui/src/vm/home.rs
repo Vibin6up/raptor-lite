@@ -521,7 +521,7 @@ impl HomeVm {
                     badge: sb.badge,
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
-                    title: format::row_title(t, None),
+                    title: format::row_title(t, None, None),
                     // P6-X37 item 7: "Today - 3:42 PM".
                     subtitle: times.row_time(t.timestamp, now),
                     // P6-X76b (review C1): the row's slot shows the SHORT
@@ -692,6 +692,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            issue: None,
         }
     }
 
@@ -752,6 +753,7 @@ mod tests {
             label: Some("alice".to_owned()),
             instant_locked: false,
             consolidation: false,
+            issue: None,
         };
         vm.apply_tx(&labeled);
         // The confirmation-count reference: under tip 2_000 the row at 101 has

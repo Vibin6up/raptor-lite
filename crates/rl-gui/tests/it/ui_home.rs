@@ -39,6 +39,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
         ],
         ..Default::default()
@@ -1796,6 +1798,7 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         label: Some(title.to_owned()),
         instant_locked: false,
         consolidation: false,
+        issue: None,
     };
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         tip: Some(TipInfo {

@@ -152,6 +152,10 @@ export global TxDetail {
     // The user label ("" = none; the tx's own address is labelled through
     // `Core::set_label` — P5-B2-2 decision 1).
     in property<string> label: "";
+    // P6-AS8: the kind line — an issue tx's words ("Created asset X" /
+    // "Minted X", same as the activity row); "" = not an issue tx (the row
+    // hides).
+    in property<string> kind: "";
     // The tx has an ours address to label (the "Edit label" button shows).
     in property<bool> label-editable: false;
     // The label edit field is open (the read-only line is swapped for it).
@@ -273,6 +277,20 @@ export component TxDetailScreen inherits Rectangle {
                         badge-status: TxDetail.badge-status;
                         label: TxDetail.badge-label;
                         instant-locked: TxDetail.instant-locked;
+                    }
+                }
+
+                // P6-AS8: the kind line for an issue tx — "Created asset X"
+                // / "Minted X" (the same words as the activity row; the VM
+                // formats it). Empty for every other tx → the row hides.
+                if TxDetail.kind != "":
+                kind-row := HorizontalLayout {
+                    kind-t := Text {
+                        text: TxDetail.kind;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
                     }
                 }
 

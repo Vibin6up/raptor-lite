@@ -820,6 +820,28 @@ pub enum TxStatus {
     Dropped,
 }
 
+/// The issue kind of a tx's raw bytes (P6-AS8, asset-create spec §3.4/§4):
+/// an asset create (type 8) or a mint (type 10) — the activity rows read
+/// "Created asset X" / "Minted X" instead of a plain send to self. Filled
+/// from the raw bytes the same way [`TxSummary::consolidation`] is; every
+/// other tx (and a payload that does not decode) is `None` — the row stays
+/// as it read before, never a panic on chain data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueKind {
+    /// An asset create (raw `03 00 08 00`: version 3, type 8): the new
+    /// asset's name, from the decoded `NewAssetTx` payload.
+    Created {
+        /// The created asset's name (UTF-8, from the payload).
+        name: String,
+    },
+    /// A mint (raw `03 00 0a 00`: version 3, type 10): the minted asset's
+    /// id (the creating txid's hex), from the decoded `MintAssetTx` payload.
+    Minted {
+        /// The minted asset's id.
+        asset_id: String,
+    },
+}
+
 /// One row of history (PLAN §4.7 `TxChanged(TxSummary)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxSummary {
@@ -850,6 +872,13 @@ pub struct TxSummary {
     /// is accurate. A 1-input self-send is not one. Activity titles such a
     /// row "Input consolidation".
     pub consolidation: bool,
+    /// The issue kind (P6-AS8, asset-create spec §4): an asset create
+    /// (type 8) or a mint (type 10) decoded from the tx's raw bytes, filled
+    /// the same way [`Self::consolidation`] is; `None` for every other tx
+    /// and for a payload that does not decode (the row stays as today).
+    /// Activity titles such a row "Created asset X" / "Minted X"; the tx
+    /// detail's kind line shows the same words.
+    pub issue: Option<IssueKind>,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -4028,6 +4057,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

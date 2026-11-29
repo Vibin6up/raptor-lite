@@ -225,6 +225,7 @@ fn tx(n: u8, day: Ymd, net_sats: i64, status: TxStatus, label: Option<&str>) -> 
         label: label.map(str::to_owned),
         instant_locked: false,
         consolidation: false,
+        issue: None,
     });
     if net_sats < 0 {
         t.fee_sats = Some(22_600);
@@ -1241,6 +1242,7 @@ fn tx_at(n: u8, unix: i64) -> ExportTx {
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     })
 }
 

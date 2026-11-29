@@ -20,7 +20,7 @@
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::vm::{format, home, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
-use rl_core::api::{FutureLock, ScriptView, TxSummary};
+use rl_core::api::{AssetBalance, FutureLock, IssueKind, ScriptView, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::ModelRc;
@@ -93,6 +93,11 @@ pub struct DetailView {
     pub has_fee: bool,
     /// The user label ("" = none; read-only here, P5-B2-2 adds editing).
     pub label: String,
+    /// The kind line (P6-AS8, asset-create spec §4): an issue tx's words —
+    /// "Created asset {name}" / "Minted {amount} {name}" (the amount at the
+    /// asset's decimals, from the tx's asset transfer) — "" for every other
+    /// tx (the row hides).
+    pub kind: String,
     /// The input rows ([`input_rows`]: repeated amount-less addresses share
     /// a row).
     pub inputs: Vec<ScriptRowView>,
@@ -171,6 +176,10 @@ pub struct TxDetailVm {
     /// P6-X76b: the futures locks (`Core::futures`) — the shown tx, when it
     /// is a future, carries its lock badge.
     futures: Vec<FutureLock>,
+    /// P6-AS8: the held assets (`Core::asset_balances`, the same list the
+    /// activity screen gets) — a mint row's kind line resolves the minted
+    /// asset's name + decimals from it.
+    assets: Vec<AssetBalance>,
 }
 
 /// The browser launcher's shape (a [`BrowserCommand`] in, the spawn result
@@ -194,6 +203,7 @@ impl Default for TxDetailVm {
             network: Chain::Mainnet,
             label_draft: None,
             futures: Vec::new(),
+            assets: Vec::new(),
         }
     }
 }
@@ -691,6 +701,13 @@ impl TxDetailVm {
         self.futures = locks;
     }
 
+    /// P6-AS8: the held assets (the same list the activity screen gets —
+    /// `apply_aux`) — a mint row's kind line resolves the minted asset's
+    /// name + decimals from here.
+    pub fn set_assets(&mut self, assets: Vec<AssetBalance>) {
+        self.assets = assets;
+    }
+
     /// P6-X76b: the shown tx is a future (the tick re-syncs the screen only
     /// then — its time left moves; nothing else on it does).
     #[must_use]
@@ -774,6 +791,25 @@ impl TxDetailVm {
             (None, Some(h)) => format!("Block height: {}", super::futures::group_digits(h)),
             _ => String::new(),
         };
+        // P6-AS8: the kind line — the issue words shared with the activity
+        // row ([`format::issue_kind_words`]). A mint's minted output carries
+        // its transfer (asset id + amount): the name + decimals resolve
+        // against the held assets, the amount formats at them.
+        let (name, amount) = match &s.issue {
+            Some(IssueKind::Minted { .. }) => {
+                let t = d.outputs.iter().find_map(|v| v.asset.as_ref());
+                let meta = t
+                    .and_then(|t| self.assets.iter().find(|a| a.asset_id == t.asset_id))
+                    .and_then(|a| a.meta.as_ref());
+                let name = meta.map(|m| m.name.as_str());
+                let amount = meta
+                    .zip(t)
+                    .map(|(m, t)| super::assets::decimal_amount(t.amount, m.decimals));
+                (name, amount)
+            }
+            _ => (None, None),
+        };
+        let kind = format::issue_kind_words(&s.issue, name, amount.as_deref());
         DetailView {
             found: true,
             loading: self.loading,
@@ -788,6 +824,7 @@ impl TxDetailVm {
             miner_fee,
             special_fee,
             label: s.label.clone().unwrap_or_default(),
+            kind,
             inputs: input_rows(&d.inputs, self.network),
             inputs_title: format!("Inputs ({})", d.inputs.len()),
             outputs: d
@@ -919,6 +956,8 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_miner_fee(SharedString::from(v.miner_fee));
     g.set_special_fee(SharedString::from(v.special_fee));
     g.set_label(SharedString::from(v.label));
+    // P6-AS8: the kind line (an issue tx's words; "" hides the row).
+    g.set_kind(SharedString::from(v.kind));
     // The label edit (P5-B2-2 decision 1, P5-FX-018): editable = the tx has
     // a labelable output (the payee, or our receiving output); editing = the
     // field is up; the field mirrors the draft.
@@ -1076,6 +1115,62 @@ mod tests {
             }),
             (String::new(), false)
         );
+    }
+
+    #[test]
+    fn a_kind_line_shows_the_issue_words() {
+        // P6-AS8 (asset-create spec §4): the kind line reads the issue
+        // words — the create from its payload name, the mint with the held
+        // asset's name + its transfer amount at that asset's decimals,
+        // "Minted asset" when the asset is unknown — "" for every other tx.
+        let held = vec![rl_core::api::AssetBalance {
+            asset_id: "aaa".into(),
+            meta: Some(rl_core::AssetMeta {
+                name: "RLAS1.B4DA".into(),
+                decimals: 2,
+                unique: false,
+            }),
+            balance: 100,
+            unique_ids: Vec::new(),
+        }];
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+
+        // The create names its asset from the payload.
+        let mut d = labelled_detail(None);
+        d.summary.issue = Some(IssueKind::Created {
+            name: "RLAS1.B4DA".into(),
+        });
+        vm.apply(Some(d));
+        assert_eq!(vm.view().kind, "Created asset RLAS1.B4DA");
+
+        // A mint whose asset the wallet holds: name + the minted amount at
+        // its decimals (1_000_000_000 base units = 10 whole at any decimals;
+        // `decimal_amount`'s COIN convention, like the assets screen).
+        let mut d = labelled_detail(None);
+        d.summary.issue = Some(IssueKind::Minted {
+            asset_id: "aaa".into(),
+        });
+        let mut out = script_at(PAYEE_TEST_ADDR, true, Some(10_000));
+        out.asset = Some(rl_core::AssetTransfer {
+            asset_id: "aaa".into(),
+            is_unique: false,
+            unique_id: None,
+            amount: 1_000_000_000,
+        });
+        d.outputs.push(out);
+        vm.apply(Some(d));
+        vm.set_assets(held.clone());
+        assert_eq!(vm.view().kind, "Minted 10 RLAS1.B4DA");
+
+        // The same mint for an asset the wallet does not hold →
+        // "Minted asset" (the short id is not a name).
+        vm.set_assets(Vec::new());
+        assert_eq!(vm.view().kind, "Minted asset");
+
+        // A plain tx carries no kind line (the row hides).
+        vm.apply(Some(labelled_detail(None)));
+        assert_eq!(vm.view().kind, "");
     }
 
     /// A send from our coins: payee + change out, the given inputs/fee.
@@ -1697,6 +1792,7 @@ mod tests {
                 label: Some("alice".to_owned()),
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
             inputs: vec![script(true, true, Some(100_000_000))],
             outputs: vec![script(true, false, Some(50_000_000))],
@@ -1738,6 +1834,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            issue: None,
         };
         vm.apply_tx(&other);
         assert_eq!(vm.view().badge, BadgeStatus::Pending);
@@ -1768,6 +1865,7 @@ mod tests {
                 label: label.map(str::to_owned),
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
             inputs: vec![script(false, false, Some(2_000))],
             outputs: vec![script(true, true, Some(1_000))],
@@ -1827,6 +1925,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
             inputs: vec![script(true, true, Some(2_000))],
             outputs: vec![
@@ -1865,6 +1964,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
             inputs: vec![script(true, true, Some(1_000))],
             outputs: vec![script(true, true, Some(900))],

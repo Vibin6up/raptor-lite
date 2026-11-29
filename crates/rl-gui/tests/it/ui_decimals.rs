@@ -114,6 +114,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 
