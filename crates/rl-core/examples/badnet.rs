@@ -1334,8 +1334,25 @@ fn run() -> Result<u8, String> {
 
     let mut electrum = Electrum::connect()?;
 
-    // --- Headers (through the REAL peers, as the app would).
-    let hnet = LiveNet::new(Chain::Mainnet, &chain_dir, eps_tuples(&peers), None)
+    // --- Headers. Through the GOOD proxies only, as the card allows:
+    // the header pass settles its handshaken peers into this data dir's
+    // address book, and the scan nets dial their own endpoints PLUS that
+    // book (LiveNet tier-3 dial list). Real peers here would leak into
+    // the scan's dial list and break the proxies-as-the-ONLY-endpoints
+    // rehearsal; loopback proxies stay inside the proxy set.
+    let header_eps: Vec<(String, u16)> = proxies
+        .iter()
+        .zip(modes.iter())
+        .filter(|(_, m)| matches!(m, Mode::Good))
+        .map(|(p, _)| {
+            let a = p.listen_addr();
+            (a.ip().to_string(), a.port())
+        })
+        .collect();
+    if header_eps.len() < 2 {
+        return Err("the header pass needs at least two 'good' peers in --mode".to_string());
+    }
+    let hnet = LiveNet::new(Chain::Mainnet, &chain_dir, header_eps, None)
         .map_err(|e| format!("header LiveNet: {e}"))?;
     let mut tip = hnet.headers().map_err(|e| format!("header pass 1: {e}"))?;
     let mut lo = tip.height.saturating_sub(args.blocks);
@@ -1676,11 +1693,6 @@ fn run() -> Result<u8, String> {
 /// Blocks/s of a pass for the report.
 fn blocks_s_of(p: &PassResult, hi: u64, lo: u64) -> f64 {
     (hi - lo) as f64 / p.wall.as_secs_f64().max(1e-9)
-}
-
-/// The peers as `LiveNet::new` wants them.
-fn eps_tuples(peers: &[Endpoint]) -> Vec<(String, u16)> {
-    peers.iter().map(|e| (e.host.clone(), e.port)).collect()
 }
 
 /// The entry point: exit 0 with `RESULT: OK`, exit 1 with
