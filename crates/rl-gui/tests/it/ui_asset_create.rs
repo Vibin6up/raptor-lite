@@ -356,6 +356,12 @@ struct Rig {
 /// only yields visible elements: the window holds all of it (the fit test
 /// and the shots cover the real sizes).
 fn setup(choices: Vec<AssetOwnerChoice>) -> Rig {
+    setup_at(choices, Screen::Assets)
+}
+
+/// [`setup`] opened on `start` instead of the Assets screen (P6-X105: the
+/// onboarding services tests start on that screen).
+fn setup_at(choices: Vec<AssetOwnerChoice>, start: Screen) -> Rig {
     // Once for the test's thread (some tests build more than one app).
     thread_local!(static BACKEND: () = init_no_event_loop());
     BACKEND.with(|()| ());
@@ -365,7 +371,7 @@ fn setup(choices: Vec<AssetOwnerChoice>) -> Rig {
         app.clone(),
         None,
         Duration::ZERO,
-        Screen::Assets,
+        start,
     )));
     let fake = Fake::new(choices);
     {
@@ -2183,4 +2189,81 @@ fn off_holds_from_the_click_on() {
     assert_eq!(rig.route(), Screen::SendReview);
     assert_eq!(rig.fake.calls().refreshes, 0);
     assert!(rig.fake.explorer_asked().is_empty());
+}
+
+// ── P6-X105: the asset-name check on the "Outbound services" screen ────────
+// The screen's fourth card (between the update card and the IPFS card) reuses
+// the Settings > Services door: one read when the screen's settings land, and
+// a write at once when the switch moves. These drive that screen with the fake
+// door.
+
+/// The Outbound services screen, with the fake door.
+fn services_rig() -> Rig {
+    setup_at(wallet(), Screen::OnboardingServices)
+}
+
+/// The row shows what Core holds (read in for the screen), on and off.
+#[test]
+fn the_onboarding_services_row_shows_the_stored_value() {
+    let rig = setup(wallet());
+    // What Core holds: off. A settings entry reads it once; the onboarding
+    // card carries the same value.
+    rig.fake.calls().name_check = false;
+    rig.settings();
+    assert!(
+        !rig.app
+            .global::<rl_gui::OnboardingServices>()
+            .get_name_check(),
+        "the onboarding card carries Core's off"
+    );
+    // And on, on the next visit.
+    rig.fake.calls().name_check = true;
+    rig.rail("Home", Screen::Home);
+    rig.settings();
+    assert!(
+        rig.app
+            .global::<rl_gui::OnboardingServices>()
+            .get_name_check(),
+        "the onboarding card carries Core's on"
+    );
+}
+
+/// Off writes its position at once — one write — and the toggle keeps it.
+#[test]
+fn the_onboarding_toggle_off_writes_once_and_holds() {
+    let rig = services_rig();
+    rig.size(1024.0, 1600.0);
+    assert!(rig.switch_on(), "on by default");
+    rig.flip();
+    assert_eq!(rig.fake.calls().written, [false], "one write");
+    assert!(!rig.switch_on(), "and it holds off");
+}
+
+/// A refused write shows Core's position again and says so.
+#[test]
+fn a_refused_onboarding_write_reverts_to_cores_position() {
+    let rig = services_rig();
+    rig.size(1024.0, 1600.0);
+    rig.fake.calls().name_check = true;
+    rig.fake.calls().refuse_write = true;
+    rig.flip();
+    assert!(rig.switch_on(), "reverted to Core's on");
+    assert!(!rig.toast().is_empty(), "and it said so");
+    assert_eq!(
+        rig.fake.calls().written,
+        [false],
+        "the refused write went out"
+    );
+}
+
+/// The Done button saves the services screen but not the name check.
+#[test]
+fn done_does_not_write_the_name_check() {
+    let rig = services_rig();
+    rig.size(1024.0, 1600.0);
+    rig.press("Done");
+    assert!(
+        rig.fake.calls().written.is_empty(),
+        "Done did not touch the name check"
+    );
 }

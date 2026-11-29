@@ -1656,18 +1656,33 @@ fn services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window()
     );
 }
 
-/// M1 (services) at the design size: the cards fit, so no bar — Done is
-/// visible without scrolling.
+/// P6-X105: the fourth card (the asset-name check) makes the services list a
+/// little taller than the 1024×700 design viewport — before it fit without a
+/// bar. Now the bar shows and Done needs a short drag into view (the minimum-
+/// size behaviour, a full scroll, is the other test's job).
 #[test]
-fn services_fit_the_design_window_without_the_bar() {
+fn services_the_fourth_card_needs_a_short_scroll_at_the_design_size() {
     let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
+    let viewport = app.get_services_scroll_viewport_height();
+    let content = app.get_services_scroll_content_height();
     assert!(
-        !app.get_services_scroll_bar_shown(),
-        "no bar at the design size"
+        content > viewport,
+        "the four cards run a little past the design viewport (viewport {viewport}, content {content})"
     );
     assert!(
+        app.get_services_scroll_bar_shown(),
+        "the bar shows at the design size"
+    );
+    // The overflow is small: Done is a short drag away, not a full page.
+    let maximum = app.get_services_scroll_maximum();
+    assert!(
+        (0.0..150.0).contains(&maximum),
+        "only a short scroll to Done at the design size (max {maximum})"
+    );
+    drag_track_to_bottom(&app);
+    assert!(
         label_present(&app, "Done"),
-        "Done is visible unscrolled at the design size"
+        "Done is reachable at the design size"
     );
 }
 
@@ -1759,7 +1774,12 @@ fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
 #[test]
 fn services_labelless_toggles_announce_their_card_titles() {
     let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
-    for name in ["Show RTM prices", "Check for updates"] {
+    for name in [
+        "Show RTM prices",
+        "Check for updates",
+        // P6-X105: the fourth card's toggle announces its (long, wrapped) title.
+        "Check asset names with the Raptoreum explorer",
+    ] {
         let roles = ElementHandle::find_by_accessible_label(app.as_ref(), name)
             .map(|el| el.accessible_role())
             .collect::<Vec<_>>();

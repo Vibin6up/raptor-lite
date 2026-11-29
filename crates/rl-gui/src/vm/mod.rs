@@ -3228,6 +3228,10 @@ impl AppVm {
                     // showing, after the back-off (P6-V41b).
                     if res.is_ok() {
                         self.services_retry.reset();
+                        // P6-X105: the settings landed — read the name-check
+                        // switch for the screen's new card (once per entry:
+                        // the load guard keeps this arm one-shot per visit).
+                        self.read_name_check();
                     } else {
                         self.services_retry.failed();
                     }
@@ -8112,6 +8116,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.onboarding_services_mut().set_update_check(checked);
                 vm.sync_all();
             });
+        });
+    // P6-X105: the name-check switch — the same door write as Settings >
+    // Services (saved at once; "Done" does not save it again).
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_name_check_changed(move |checked: bool| {
+            with_vm(&v, |vm| vm.set_name_check(checked));
         });
     let v = vm.clone();
     app.global::<OnboardingServicesGlobal>()
