@@ -1,0 +1,6 @@
+# P6-X108: rl-core — an unfinished first scan reads as Initial, also without its flag
+.cards/P6-X108*
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/mainnet_shape.rs
+crates/rl-core/tests/it/x108_firstscan.rs

@@ -805,8 +805,14 @@ fn run_round(
         // written as the scan marks each payment (the booking's
         // relevance check reads them — the P5-A0-F3 ordering lives in
         // `MainnetWallet::mark_paid`).
+        //
+        // P6-X108: `scan_from` = 0 — the created-regtest value
+        // (`persist_scan_from`), not 1: 1 is the RESTORE shape, and an
+        // open without the saved first-scan flag that finds a restore's
+        // marker below the tip backfills the flag. The scan start is
+        // 1 either way (`first_scan_start` floors at 1).
         let db = WalletDb::open(&db_path).unwrap();
-        db.settings_set("scan_from", "1").unwrap();
+        db.settings_set("scan_from", "0").unwrap();
         drop(db);
     }
     let (ev_tx, mut ev_rx) = broadcast::channel::<Event>(4096);
