@@ -295,15 +295,17 @@ impl Pumped {
 }
 
 /// Drain the VM's pending `Core` results (and the pump's flushes) until
-/// `pred` holds (or the deadline). Each iteration also advances one Slint
-/// evaluation pass (`mock_elapsed_time`): a `set_accessible_value` updates
-/// the bound value synchronously, but its `changed value` handler runs only
-/// on the next evaluation — without this, a field edit made just before the
-/// wait never reaches the VM (the headless restore test's `flush`, P5-A2-1).
-fn pump_until(
+/// `pred` holds (or the deadline), sleeping `tick` between drains. Each
+/// iteration also advances one Slint evaluation pass (`mock_elapsed_time`):
+/// a `set_accessible_value` updates the bound value synchronously, but its
+/// `changed value` handler runs only on the next evaluation — without this,
+/// a field edit made just before the wait never reaches the VM (the
+/// headless restore test's `flush`, P5-A2-1).
+fn pump_until_tick(
     vm: &Rc<Mutex<AppVm>>,
     pump: &Pumped,
     deadline: Duration,
+    tick: Duration,
     pred: impl Fn(&AppVm) -> bool,
 ) {
     let end = Instant::now() + deadline;
@@ -323,8 +325,18 @@ fn pump_until(
                 deadline
             );
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(tick);
     }
+}
+
+/// The normal drain cadence (50 ms).
+fn pump_until(
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    deadline: Duration,
+    pred: impl Fn(&AppVm) -> bool,
+) {
+    pump_until_tick(vm, pump, deadline, Duration::from_millis(50), pred)
 }
 
 fn key(app: &Rc<rl_gui::App>, k: Key) {
@@ -717,8 +729,16 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
         v.onboarding_restore().words_ok()
     });
 
-    // Birthday "I don't know" (default) = full history; mode Private (default)
-    // = P2P only — exactly what a live sync needs.
+    // Birthday "I don't know" (default) = full history; mode Private = P2P
+    // only — exactly what a live sync needs. P6-X63b: Fast is the default
+    // now (Michael 11-27), so the test picks Private through its card.
+    click_clear(&app, "Private");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(
+        app.global::<rl_gui::OnboardingRestore>().get_mode_sel(),
+        0,
+        "the Private card is picked"
+    );
     click_clear(&app, "Restore wallet");
 
     // Restored → the route goes to the services screen (P5-FX-002a item 5).
@@ -729,26 +749,100 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
     });
 }
 
+/// P6-X63b-f1: an Electrum server that accepts the TCP connection but never
+/// answers — a SILENT local port on 127.0.0.1:50002 (the TLS-classified
+/// port, `spv::electrum_endpoint`), whose listener is kept open for the
+/// process. The TLS handshake never completes, so the attempt runs out its
+/// share of the connect budget (`ELECTRUM_CONNECT_BUDGET`, 10 s) and the
+/// startup's Scan phase reports `Unreachable` — ~10 s after it starts, well
+/// after the UI's pump is subscribed, and the fallback line reaches the
+/// screen long before the P2P scan settles and the settle flush moves the
+/// route. Two details that would break the scenario: a CLOSED port is
+/// refused in ~4 ms, which raced the pump's subscription on loaded machines
+/// (the nudge arrived before it subscribed; the fallback context reached
+/// the VM only in the settle flush; the plain line never drew — the
+/// land-run red, 11-28); and a silent port OTHER than 50002 is plain TCP,
+/// which connects at once and then fails mid-exchange (`Failed`, not
+/// `Unreachable`) — the GUI takes a different path.
+///
+/// The bind retries every 2 s for up to 10 min: several lanes gate rl-gui
+/// at once on this box (three GPU workers plus the land lanes) and each
+/// live run needs this same fixed port, so a second bind would otherwise
+/// panic and flake the test for everyone — the retry serialises the
+/// overlapping runs (Claude 11-28). The listener is held by the returned
+/// guard, so it is closed when the guard drops at the phase's end instead
+/// of being parked in a process-wide static (which held it for the whole
+/// process and flaked concurrent rl-gui gates).
+fn silent_electrum_server() -> SilentElectrum {
+    let addr = "127.0.0.1:50002";
+    for _ in 0..300 {
+        match std::net::TcpListener::bind(addr) {
+            Ok(l) => {
+                return SilentElectrum {
+                    addr: addr.to_string(),
+                    _listener: l,
+                };
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+        }
+    }
+    panic!("bind {addr} (a silent Electrum port): still in use after 10 min")
+}
+
+/// Keeps the silent listener open while the fast-import phase runs; the
+/// field is never read — dropping the guard is what closes the port.
+struct SilentElectrum {
+    /// The endpoint the phase advertises as an Electrum server.
+    addr: String,
+    /// Never read: accepting the TCP connection but never answering is what
+    /// makes the attempt burn its 10 s connect budget.
+    _listener: std::net::TcpListener,
+}
+
 /// Phase 3: import a WIF (whose coin the harness funds) and see its coin.
-fn phase_import(handle: &CoreHandle) {
+///
+/// P6-X63b: the import is FAST (the default) and its Electrum servers can't
+/// be reached (a silent local port; Settings → Enable Electrum off, as the
+/// startup config below says): the Core restarts with the fast path on, the
+/// wallet is created BEFORE the new startup runs, the startup's Scan phase
+/// tries the servers (the only place the fast path runs — proof the import
+/// was routed there, not through the pump's appear path), finds none once
+/// the 10 s connect budget elapses, and the P2P scan runs instead with the
+/// plain line on screen.
+fn phase_import(handle: &CoreHandle, dir: &Path) {
     let (app, vm) = fresh_app(handle, Screen::OnboardingImport);
     let pump = Pumped::start(handle);
+    // The silent server's guard lives for the whole phase (dropped at its
+    // end): the fast attempt needs the port open for its 10 s connect
+    // budget, and the guard frees the port for the next test behind it.
+    let silent = silent_electrum_server();
+    {
+        let mut base = regtest_cfg(dir.to_path_buf());
+        base.electrum_servers = vec![silent.addr.clone()];
+        assert!(!base.electrum_enabled, "the setting stays off");
+        vm.lock().expect("vm lock").set_base_config(base);
+    }
 
     // The "Import wallet" button sits below the Flickable's fold in the
     // default 480x693 test window, where the testing backend reports it as
     // clipped; give the window room for the whole form so every element in
     // the flow stays reachable without scrolling (the headless import test
-    // resizes the same way).
+    // resizes the same way). P6-X63b: the mode cards made it taller.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 900.0,
+            height: 1100.0,
         }));
     for _ in 0..8 {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     }
 
-    // Pick the WIF source row, fill the form, import.
+    // Pick the WIF source row, fill the form, import (Fast preselected).
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>().get_mode_sel(),
+        1,
+        "Fast is preselected on the import screen (P6-X63b)"
+    );
     click_clear(&app, "WIF");
     fill_id_fields(&app, "live-import");
     ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
@@ -757,10 +851,102 @@ fn phase_import(handle: &CoreHandle) {
         .set_accessible_value(WIF);
     click_clear(&app, "Import wallet");
 
-    // The import lands on Home (a post-onboarding route).
-    pump_until(&vm, &pump, Duration::from_secs(90), |v| {
-        matches!(v.route(), Screen::Home) || !v.onboarding_import().import_in_flight()
-    });
+    // The Fast import restarts the Core and creates the wallet on the new
+    // one before its startup runs. P6-X63b-f1: observe the result on a tight
+    // tick so the new pump subscribes right after the restart — with a fast
+    // refusal (a closed port) the Unreachable nudge can follow the result by
+    // only a few ms and would be lost to a subscription lag (the land-run
+    // red, 11-28). With the silent server below the budget elapses ~10 s
+    // later, but subscribing early keeps the test honest either way.
+    pump_until_tick(
+        &vm,
+        &pump,
+        Duration::from_secs(90),
+        Duration::from_millis(1),
+        |v| !v.onboarding_import().import_in_flight(),
+    );
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            v.onboarding_import().created(),
+            "the Fast import landed: {:?}",
+            v.onboarding_import().error()
+        );
+    }
+    let imported_at = Instant::now();
+    // The restart replaced the event bus: a new pump (as main.rs rewires).
+    let pump = Pumped::start(handle);
+    // The startup's fast attempt finds no server; the P2P scan runs and the
+    // plain line shows while the import screen is up; the scan settles and
+    // the route moves on (services, decision 2).
+    let saw_line = std::cell::Cell::new(false);
+    let unreachable_after = std::cell::Cell::new(None::<Duration>);
+    // 10 ms drain (not the 50 ms default): the plain line draws within one
+    // flush of the Unreachable nudge and stays until the settle flush moves
+    // the route — sample the window densely instead of betting on the
+    // default cadence.
+    pump_until_tick(
+        &vm,
+        &pump,
+        Duration::from_secs(180),
+        Duration::from_millis(10),
+        |v| {
+            if unreachable_after.get().is_none()
+                && rl_core::spv::spv_fast_restore_status()
+                    == Some(rl_core::spv::FastRestoreStatus::Unreachable)
+            {
+                unreachable_after.set(Some(imported_at.elapsed()));
+            }
+            if v.route() == Screen::OnboardingImport {
+                let shown = ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
+                    .next()
+                    .and_then(|e| e.accessible_value())
+                    .map(|s| s.to_string());
+                if shown.as_deref() == Some(rl_gui::vm::scan_steps::FALLBACK_LINE)
+                    && !saw_line.get()
+                {
+                    saw_line.set(true);
+                    mark(&format!(
+                        "phase3: fallback line on screen (+{:?})",
+                        imported_at.elapsed()
+                    ));
+                }
+            }
+            v.route() == Screen::OnboardingServices
+        },
+    );
+    mark(&format!(
+        "phase3 fast import: unreachable after {:?}, line seen {}",
+        unreachable_after.get(),
+        saw_line.get()
+    ));
+    assert_eq!(
+        rl_core::spv::spv_fast_restore_status(),
+        Some(rl_core::spv::FastRestoreStatus::Unreachable),
+        "the startup Scan phase ran the fast path and found no server"
+    );
+    assert!(
+        vm.lock()
+            .expect("vm lock")
+            .onboarding_import()
+            .fell_back_unreachable(),
+        "the import screen took the fallback"
+    );
+    assert!(
+        saw_line.get(),
+        "the plain fallback line showed on the import screen"
+    );
+    // Brief X63-BRIEF (P6-X63b): "unreachable servers … mean P2P starts within
+    // the bound". The connect budget is 10 s (ELECTRUM_CONNECT_BUDGET) and
+    // starts at the Scan phase, a little after the import result; 30 s is a
+    // generous ceiling for both.
+    assert!(
+        unreachable_after
+            .get()
+            .is_some_and(|t| t < Duration::from_secs(30)),
+        "P2P started within the bound (unreachable after {:?})",
+        unreachable_after.get()
+    );
 
     // No extra address derivation needed before the restart: the import
     // flow itself persists the imported address row (`persist_imported_addresses`
@@ -988,7 +1174,7 @@ fn phase3(dir: &Path) -> bool {
     let connect = read_p2p_ports().unwrap_or_else(|e| panic!("harness ports: {e}"));
     let handle = start_core(dir.to_path_buf(), connect.clone());
     wait_steady_before_ui(&handle, "phase3 core#1");
-    phase_import(&handle);
+    phase_import(&handle, dir);
     handle.stop();
     let handle = start_core(dir.to_path_buf(), connect.clone());
     // The restarted Core opens the imported wallet LOCKED: its key lives

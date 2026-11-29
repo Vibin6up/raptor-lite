@@ -1,0 +1,8 @@
+# P6-X69c (rl-gui: Home says the balance isn't final while a scan runs — X69's settled-state slot feeds Home's note and the reopen words)
+.cards/P6-X69c.owns
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/src/shots/home.rs
+RETRY-NOTES-p6-x69c-homenote.md

@@ -6,10 +6,23 @@
 // them from Core's `Sync` (`onboarding_restore::scan_lines`), so both
 // screens say the same things the same way.
 //
+// P6-X63b (Michael 11-27): the block is centred under the screen title and
+// lists every step of the first sync with its state (done / now / next);
+// the bar is the CURRENT step's (with its "X of Y" line), and a total bar
+// underneath, weighted by each step's expected work, never moves backwards
+// (`vm/scan_steps.rs`). A Fast restore that could not reach its Electrum
+// servers shows one plain line (`note-line`).
+//
 // Theme tokens only.
 
 import { Theme } from "../theme.slint";
 import { KitButton } from "./button.slint";
+
+// P6-X63b: one step row. `state`: 0 = done, 1 = now, 2 = next.
+export struct ScanStep {
+    name: string,
+    state: int,
+}
 
 export component ScanProgress inherits VerticalLayout {
     /// The phase title ("Scanning blocks", "Downloading older headers", …).
@@ -27,6 +40,12 @@ export component ScanProgress inherits VerticalLayout {
     in property <string> eta-line;
     in property <string> peers-line;
     in property <string> close-note;
+    /// P6-X63b: the steps, in order.
+    in property <[ScanStep]> steps;
+    /// P6-X63b: the total bar's fill, 0..=1 (never decreases).
+    in property <float> total-fraction;
+    /// P6-X63b: the P2P fallback line ("" = hidden).
+    in property <string> note-line;
     callback cancel();
 
     spacing: Theme.s4;
@@ -40,9 +59,65 @@ export component ScanProgress inherits VerticalLayout {
         // the column at the 480×360 minimum window; wrap, never clip.
         wrap: TextWrap.word-wrap;
         width: parent.width;
+        horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
         accessible-label: root.title-label;
         accessible-value: self.text;
+    }
+
+    // P6-X63b: the P2P fallback line (Fast found no Electrum server).
+    scan-note-t := Text {
+        text: root.note-line;
+        color: Theme.text;
+        font-size: Theme.t-body;
+        wrap: TextWrap.word-wrap;
+        width: parent.width;
+        horizontal-alignment: center;
+        visible: root.note-line != "";
+        height: root.note-line != "" ? self.preferred-height : 0;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Fallback note";
+        accessible-value: self.text;
+    }
+
+    // P6-X63b: the steps, centred as a group (left-aligned inside it): a
+    // filled dot = done, a ring = now (bold name), a muted ring = next.
+    steps-row := HorizontalLayout {
+        width: parent.width;
+        alignment: center;
+
+        steps-col := VerticalLayout {
+            spacing: Theme.s1;
+
+            for step in root.steps: HorizontalLayout {
+                spacing: Theme.s2;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: Theme.s3;
+                        height: Theme.s3;
+                        border-radius: Theme.s3 / 2;
+                        border-width: Theme.s1 / 2;
+                        border-color: step.state == 2 ? Theme.muted : Theme.accent;
+                        background: step.state == 0 ? Theme.accent : transparent;
+                        accessible-role: none;
+                    }
+                }
+
+                Text {
+                    text: step.name;
+                    color: step.state == 2 ? Theme.muted : Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: step.state == 1 ? 600 : 400;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: step.name;
+                    accessible-value: step.state == 0 ? "done" : step.state == 1 ? "now" : "next";
+                }
+            }
+        }
     }
 
     // The bar: a `border` track with an `accent` fill at `bar-fraction`.
@@ -71,9 +146,44 @@ export component ScanProgress inherits VerticalLayout {
         color: Theme.text;
         font-size: Theme.t-body;
         width: parent.width;
+        horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
         accessible-label: "Blocks line";
         accessible-value: self.text;
+    }
+
+    // P6-X63b: the total, across every step (weighted by expected work).
+    total-t := Text {
+        text: "Overall: " + Math.round(root.total-fraction * 100) + "%";
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        width: parent.width;
+        horizontal-alignment: center;
+        visible: root.steps.length > 0;
+        height: root.steps.length > 0 ? self.preferred-height : 0;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Total progress";
+        accessible-value: self.text;
+    }
+
+    total-bar := Rectangle {
+        width: parent.width;
+        height: root.steps.length > 0 ? Theme.s2 : 0;
+        background: Theme.border;
+        border-radius: Theme.s2 / 2;
+        visible: root.steps.length > 0;
+        accessible-role: AccessibleRole.progress-indicator;
+        accessible-label: "Total progress bar";
+        accessible-value: Math.round(root.total-fraction * 100) + "%";
+
+        total-bar-fill := Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.total-fraction, 0, 1);
+            height: parent.height;
+            background: Theme.accent;
+            border-radius: Theme.s2 / 2;
+            accessible-role: none;
+        }
     }
 
     scan-eta-t := Text {
@@ -81,6 +191,7 @@ export component ScanProgress inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.t-caption;
         width: parent.width;
+        horizontal-alignment: center;
         visible: root.eta-line != "";
         height: root.eta-line != "" ? self.preferred-height : 0;
         accessible-role: AccessibleRole.text;
@@ -93,6 +204,7 @@ export component ScanProgress inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.t-caption;
         width: parent.width;
+        horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
         accessible-label: "Peers line";
         accessible-value: self.text;
@@ -104,6 +216,7 @@ export component ScanProgress inherits VerticalLayout {
         font-size: Theme.t-caption;
         wrap: TextWrap.word-wrap;
         width: parent.width;
+        horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
         accessible-label: "Close window note";
         accessible-value: self.text;

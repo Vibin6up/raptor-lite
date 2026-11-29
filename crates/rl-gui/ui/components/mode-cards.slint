@@ -1,0 +1,293 @@
+// The Private / Fast choice (PLAN §7.2) as two equal cards (P6-UI2f), shared
+// by the restore-from-words and import screens since P6-X63b (the card
+// brief: "Reuse its component and wiring; don't fork it"; Fast is the
+// default on both, Michael 11-27: "they should be steered to it"). Each card carries a radio mark and its own notes, and the selection
+// is a 2 px accent BORDER, not a fill (the old filled row read as a solid
+// block next to bare text). `stretch` on the cross axis: both cards take the
+// row's height (the taller notes win), so the pair stays equal.
+//
+// The screen binds `mode-sel` to its global and forwards `mode-selected`.
+// Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitFocusRing } from "kit.slint"; // P6-W31: the cards' ring
+
+// P6-W31 (left from V28): a Private / Fast card's keyboard stop (one per card, over
+// the card). Space / Return pick the card; Left / Up pick Private and Right / Down
+// pick Fast (the radio-group arrows — the cards move the focus with the pick). The
+// kit ring shows while the card holds KEYBOARD focus; a pointer press drops it.
+component ModeCardKeys inherits FocusScope {
+    in property<int> mode: 0;
+    in-out property<bool> keyboard-focus: false;
+    callback pick(mode: int);
+
+    // P6-W36 (delta review a3 F1): the radio role, label and state sit on this focused
+    // stop (they were on the pointer TouchArea, which never holds the focus), and the
+    // default action picks the card as Space does.
+    in property<string> label;
+    in property<bool> checked: false;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.pick(root.mode);
+    }
+
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.pick(root.mode);
+            return accept;
+        }
+        if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+            root.pick(0);
+            return accept;
+        }
+        if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+            root.pick(1);
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
+export component ModeCards inherits HorizontalLayout {
+    /// 0 = Private, 1 = Fast (the screen's global).
+    in property <int> mode-sel: 1;
+    callback mode-selected(m: int);
+
+    spacing: Theme.s2;
+    cross-axis-alignment: stretch;
+
+    private-card := Rectangle {
+        width: (parent.width - Theme.s2) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-md;
+        border-color: root.mode-sel == 0 ? Theme.accent : Theme.border;
+        border-width: Theme.s1 / 2;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: Theme.s3;
+            spacing: Theme.s2;
+            cross-axis-alignment: start;
+
+            private-header := HorizontalLayout {
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                private-radio := Rectangle {
+                    width: Theme.s3;
+                    height: Theme.s3;
+                    border-radius: Theme.s3 / 2;
+                    border-width: Theme.s1 / 2;
+                    border-color: root.mode-sel == 0 ? Theme.accent : Theme.muted;
+                    accessible-role: none;
+
+                    private-radio-dot := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.s2;
+                        height: Theme.s2;
+                        border-radius: Theme.s2 / 2;
+                        background: Theme.accent;
+                        visible: root.mode-sel == 0;
+                        accessible-role: none;
+                    }
+                }
+
+                private-title-t := Text {
+                    accessible-role: none;
+                    text: "Private";
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: 600;
+                }
+            }
+
+            private-subtitle-t := Text {
+                accessible-role: none;
+                text: "P2P only, slower";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+            }
+
+            // P6-X63b (Michael 11-27): what Private costs, in time.
+            private-note := Text {
+                text: "Raptoreum peers only. A key or wallet with a long history can take an hour or more.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: TextWrap.word-wrap;
+                // The card layout's CONTENT width (P6-UI2f-R F1).
+                width: parent.width - 2 * Theme.s3;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Private mode note";
+                accessible-value: self.text;
+            }
+
+            // P5-FX-016i (Michael's 11-14 call, "A for now"): Core never puts
+            // tx types 6-10 (futures, asset txs) in filtered blocks, so a
+            // Private (P2P) scan catches them only through RL's full-block
+            // catch-up — anything older than about a day is missed, and a coin
+            // an old future spent still reads spendable. The note points such
+            // wallets at Fast (Electrum, verified). word-wrap: the sentence
+            // outgrows the half-width card on one line.
+            futures-note := Text {
+                text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: TextWrap.word-wrap;
+                // The card layout's CONTENT width: `parent.width` is the
+                // layout's full width, padding included (P6-UI2f-R F1: the
+                // text wrapped into the s3 padding and touched the border).
+                width: parent.width - 2 * Theme.s3;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Private mode futures note";
+                accessible-value: self.text;
+            }
+        }
+
+        private-key := ModeCardKeys {
+            width: parent.width;
+            height: parent.height;
+            mode: 0;
+            label: "Private";
+            checked: root.mode-sel == 0;
+            pick(m) => {
+                root.mode-selected(m);
+                if (m == 1) {
+                    fast-key.focus();
+                }
+            }
+        }
+
+        private-click := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: none; // P6-W36: the radio is private-key
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    // P6-W36 (a3 F1): both cards: a ring left on the other card (Tab to it,
+                    // then a click here) went stale.
+                    private-key.keyboard-focus = false;
+                    fast-key.keyboard-focus = false;
+                }
+            }
+            clicked => {
+                root.mode-selected(0);
+            }
+        }
+    }
+
+    fast-card := Rectangle {
+        width: (parent.width - Theme.s2) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-md;
+        border-color: root.mode-sel == 1 ? Theme.accent : Theme.border;
+        border-width: Theme.s1 / 2;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: Theme.s3;
+            spacing: Theme.s2;
+            cross-axis-alignment: start;
+
+            fast-header := HorizontalLayout {
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                fast-radio := Rectangle {
+                    width: Theme.s3;
+                    height: Theme.s3;
+                    border-radius: Theme.s3 / 2;
+                    border-width: Theme.s1 / 2;
+                    border-color: root.mode-sel == 1 ? Theme.accent : Theme.muted;
+                    accessible-role: none;
+
+                    fast-radio-dot := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.s2;
+                        height: Theme.s2;
+                        border-radius: Theme.s2 / 2;
+                        background: Theme.accent;
+                        visible: root.mode-sel == 1;
+                        accessible-role: none;
+                    }
+                }
+
+                fast-title-t := Text {
+                    accessible-role: none;
+                    text: "Fast";
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: 600;
+                }
+            }
+
+            fast-subtitle-t := Text {
+                accessible-role: none;
+                text: "Electrum, verified";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+            }
+
+            // Fable 031 (B3) → P6-X63b (Michael 11-27): what Fast tells the
+            // servers, and what hides the IP.
+            fast-note := Text {
+                text: "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP).";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: TextWrap.word-wrap;
+                // The content width, as the futures note's.
+                width: parent.width - 2 * Theme.s3;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Fast mode privacy note";
+                accessible-value: self.text;
+            }
+        }
+
+        fast-key := ModeCardKeys {
+            width: parent.width;
+            height: parent.height;
+            mode: 1;
+            label: "Fast";
+            checked: root.mode-sel == 1;
+            pick(m) => {
+                root.mode-selected(m);
+                if (m == 0) {
+                    private-key.focus();
+                }
+            }
+        }
+
+        fast-click := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: none; // P6-W36: the radio is fast-key
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    private-key.keyboard-focus = false; // P6-W36 (a3 F1): both cards
+                    fast-key.keyboard-focus = false;
+                }
+            }
+            clicked => {
+                root.mode-selected(1);
+            }
+        }
+    }
+}

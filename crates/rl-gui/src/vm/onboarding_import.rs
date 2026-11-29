@@ -22,12 +22,21 @@
 //! (progress + Cancel) and then routes on to the services screen
 //! (decision 2: services comes after create/restore/import —
 //! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
+//!
+//! P6-X63b (Michael 11-27): the restore screen's Private / Fast choice,
+//! Fast by default. Fast restarts the Core with the verified-Electrum
+//! fast path on and creates the wallet before its startup runs (the
+//! restore screen's route, `AppVm::request_import`); Private imports in
+//! place, P2P only. The importing step shows the step list and the total
+//! bar (`scan_steps`).
 
 use super::messages::{self, WalletSetup};
+use super::onboarding_restore::Mode;
 use super::onboarding_restore::{
     RestoreLines, ScanContext, first_scan_settled, idle_lines, scan_lines,
 };
 use super::password_checklist::{self, PasswordChecklist};
+use super::scan_steps::{ScanSteps, StepRow};
 use rl_core::Chain;
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
@@ -133,6 +142,9 @@ pub struct ImportRequest {
     pub password: SecretString,
     /// Where the keys come from (exactly one of the three).
     pub source: RestoreSource,
+    /// P6-X63b: Fast (the verified-Electrum fast path through a Core
+    /// restart) or Private (in place, P2P only).
+    pub fast: bool,
 }
 
 impl ImportRequest {
@@ -161,6 +173,10 @@ pub struct OnboardingImportVm {
     checklist: PasswordChecklist,
     /// The selected source row.
     source_sel: Source,
+    /// P6-X63b: Private / Fast (Fast by default, as on the restore screen).
+    mode: Mode,
+    /// P6-X63b: the importing step's step list and total bar.
+    steps: ScanSteps,
     /// Field error for the SELECTED source ("" = none).
     source_error: String,
     /// Step-level error (import failure / cancel note).
@@ -198,6 +214,8 @@ impl OnboardingImportVm {
             checklist: PasswordChecklist::default(),
             confirm_error: String::new(),
             source_sel: Source::DumpFile,
+            mode: Mode::Fast,
+            steps: ScanSteps::new(true),
             source_error: String::new(),
             error: String::new(),
             import_in_flight: false,
@@ -303,6 +321,65 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn peers_line(&self) -> &str {
         self.lines.as_ref().map_or("", |l| l.peers.as_str())
+    }
+
+    /// P6-X63b: Private or Fast.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// P6-X63b: the importing step's rows (empty outside the step).
+    #[must_use]
+    pub fn step_rows(&self) -> Vec<StepRow> {
+        if self.lines.is_some() {
+            self.steps.rows()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// P6-X63b: the total bar's fill, 0..=1.
+    #[must_use]
+    pub fn total_fraction(&self) -> f64 {
+        if self.lines.is_some() {
+            self.steps.total()
+        } else {
+            0.0
+        }
+    }
+
+    /// P6-X63b: the "using the peer-to-peer network instead" line.
+    #[must_use]
+    pub fn note_line(&self) -> &'static str {
+        if self.lines.is_some() {
+            self.steps.note_line()
+        } else {
+            ""
+        }
+    }
+
+    /// P6-X63b: this import's Fast pick reached no Electrum server and the
+    /// P2P scan ran instead (the line's cause; it outlives the screen, so a
+    /// check after the scan settled still reads it).
+    #[must_use]
+    pub const fn fell_back_unreachable(&self) -> bool {
+        self.steps.unreachable()
+    }
+
+    /// P6-X63b: the Private / Fast picker (0 = Private, 1 = Fast).
+    pub fn mode_selected(&mut self, m: i32) {
+        self.mode = match m {
+            0 => Mode::Private,
+            1 => Mode::Fast,
+            _ => return,
+        };
+    }
+
+    /// P6-X63b: the import runs P2P only after all (a Fast pick with no
+    /// startup config to restart on): the step list is the Private one.
+    pub fn scan_as_private(&mut self) {
+        self.steps = ScanSteps::new(false);
     }
 
     /// The import succeeded (the route has moved on).
@@ -436,12 +513,14 @@ impl OnboardingImportVm {
         // A fresh submit: the previous import's warnings no longer apply.
         self.import_warnings.clear();
         self.lines = Some(idle_lines());
+        self.steps = ScanSteps::new(self.mode == Mode::Fast);
         self.step = Step::Importing;
         self.import_in_flight = true;
         Some(ImportRequest {
             name: self.name.clone(),
             password: self.password.clone(),
             source,
+            fast: self.mode == Mode::Fast,
         })
     }
 
@@ -465,6 +544,7 @@ impl OnboardingImportVm {
             return false;
         }
         self.lines = Some(scan_lines(p, ctx));
+        self.steps.update(p, ctx);
         if self.scan_in_progress && first_scan_settled(p, ctx) {
             self.scan_in_progress = false;
             self.step = Step::Done;
@@ -593,6 +673,7 @@ impl fmt::Debug for OnboardingImportVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::scan_steps::StepState;
     use rl_core::api::SyncPhase;
 
     fn info(name: &str) -> WalletInfo {
@@ -1094,5 +1175,192 @@ mod tests {
             ImportOutcome::ScanRunning
         );
         assert!(vm.warnings().is_empty(), "a clean dump has no warnings");
+    }
+
+    // ── P6-X63b: the Private / Fast choice, the steps and the total bar ──
+
+    /// P6-X63b (Michael 11-27): Fast is the default; the request carries the
+    /// pick, and Private (picked through `mode_selected`) imports in place.
+    #[test]
+    fn x63b_fast_is_the_default_and_the_request_carries_the_pick() {
+        let mut vm = OnboardingImportVm::new();
+        assert_eq!(vm.mode(), Mode::Fast, "Fast is preselected");
+        vm.source_selected(1);
+        let req = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        assert!(req.fast, "a Fast import asks for the fast path");
+        let mut vm = OnboardingImportVm::new();
+        vm.mode_selected(0);
+        assert_eq!(vm.mode(), Mode::Private);
+        vm.mode_selected(7); // out of range: ignored
+        assert_eq!(vm.mode(), Mode::Private);
+        vm.source_selected(1);
+        let req = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        assert!(!req.fast, "a Private import stays P2P only");
+    }
+
+    fn x63b_rows(vm: &OnboardingImportVm) -> Vec<(&'static str, StepState)> {
+        vm.step_rows()
+            .iter()
+            .map(|r| (r.kind.name(), r.state))
+            .collect()
+    }
+
+    fn x63b_now(vm: &OnboardingImportVm) -> Option<&'static str> {
+        vm.step_rows()
+            .iter()
+            .find(|r| r.state == StepState::Now)
+            .map(|r| r.kind.name())
+    }
+
+    /// P6-X63b: a Fast import's steps follow the phases (connect, headers,
+    /// the Electrum exchange, the scan, the finish), the step bar is the
+    /// existing bar with its "X of Y", and the total bar never drops.
+    #[test]
+    fn x63b_fast_import_steps_follow_the_phases_and_the_total_never_drops() {
+        use rl_core::spv::FastRestoreStatus;
+        let mut vm = x60_importing();
+        assert_eq!(x63b_rows(&vm).len(), 5, "the Fast list");
+        assert_eq!(x63b_now(&vm), Some("Connect to the network"));
+        let mut last = vm.total_fraction();
+        let mut feed = |vm: &mut OnboardingImportVm, p: SyncProgress, ctx: ScanContext| {
+            let settled = vm.sync_progress_in(&p, &ctx);
+            assert!(
+                vm.total_fraction() >= last || settled,
+                "the total dropped: {} < {last}",
+                vm.total_fraction()
+            );
+            last = vm.total_fraction();
+            settled
+        };
+        let none = ScanContext::default();
+        let asking = ScanContext {
+            fast: Some(FastRestoreStatus::Asking),
+            ..ScanContext::default()
+        };
+        let done = ScanContext {
+            fast: Some(FastRestoreStatus::Done),
+            ..ScanContext::default()
+        };
+        feed(&mut vm, x60_sync(SyncPhase::Idle, 0, 0), none.clone());
+        assert_eq!(x63b_now(&vm), Some("Connect to the network"));
+        feed(&mut vm, x60_sync(SyncPhase::Headers, 60_000, 120_000), none);
+        assert_eq!(x63b_now(&vm), Some("Download block headers"));
+        feed(&mut vm, x60_sync(SyncPhase::Scanning, 1, 120_000), asking);
+        assert_eq!(x63b_now(&vm), Some("Ask the Electrum servers"));
+        assert_eq!(vm.progress(), "Asking the Electrum servers");
+        assert!(
+            !vm.bar_visible(),
+            "no scan numbers while the servers answer"
+        );
+        feed(
+            &mut vm,
+            x60_sync(SyncPhase::Scanning, 119_000, 120_000),
+            done.clone(),
+        );
+        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        assert_eq!(
+            vm.blocks_line(),
+            "Block 119,000 of 120,000",
+            "the step's X of Y"
+        );
+        assert!(vm.bar_visible());
+        // A new block's header round mid-scan: still the scan, total holds.
+        feed(
+            &mut vm,
+            x60_sync(SyncPhase::Headers, 120_000, 120_001),
+            done.clone(),
+        );
+        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        assert_eq!(
+            x63b_rows(&vm)[..3],
+            [
+                ("Connect to the network", StepState::Done),
+                ("Download block headers", StepState::Done),
+                ("Ask the Electrum servers", StepState::Done),
+            ]
+        );
+        assert_eq!(vm.note_line(), "", "the servers answered: no fallback line");
+        let settled = feed(
+            &mut vm,
+            x60_sync(SyncPhase::Scanning, 120_001, 120_001),
+            done,
+        );
+        assert!(settled, "the first scan settles");
+        assert!(vm.step_rows().is_empty(), "the rows leave with the step");
+    }
+
+    /// P6-X63b: Private lists no Electrum step and its scan carries the bar;
+    /// the total never drops through a pass-2 rescan.
+    #[test]
+    fn x63b_private_import_steps_and_total() {
+        let mut vm = OnboardingImportVm::new();
+        vm.mode_selected(0);
+        vm.source_selected(1);
+        let _ = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
+        let names: Vec<_> = x63b_rows(&vm).iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            [
+                "Connect to the network",
+                "Download block headers",
+                "Scan blocks for this wallet",
+                "Finish up"
+            ]
+        );
+        let none = ScanContext::default();
+        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 100_000), &none);
+        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 50_000, 100_000), &none);
+        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        let mid = vm.total_fraction();
+        assert!(
+            (mid - 0.60).abs() < 1e-9,
+            "headers done + half the scan: {mid}"
+        );
+        let pass2 = ScanContext {
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 10, 100_000), &pass2);
+        assert!(
+            vm.total_fraction() >= mid,
+            "pass 2 never moves the total back"
+        );
+    }
+
+    /// P6-X63b: Fast with no reachable server falls back to the P2P scan:
+    /// the plain line shows, the list becomes the Private one, the total
+    /// holds; a Fast pick run as Private never shows the line.
+    #[test]
+    fn x63b_fast_unreachable_shows_the_fallback_line() {
+        use rl_core::spv::FastRestoreStatus;
+        let mut vm = x60_importing();
+        let none = ScanContext::default();
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 120_000, 120_000), &none);
+        let before = vm.total_fraction();
+        let unreachable = ScanContext {
+            fast: Some(FastRestoreStatus::Unreachable),
+            ..ScanContext::default()
+        };
+        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
+        assert_eq!(
+            vm.note_line(),
+            "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+        );
+        assert_eq!(x63b_rows(&vm).len(), 4, "the Private list");
+        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        assert!(vm.total_fraction() >= before);
+        // A Fast pick that runs Private after all (no startup config).
+        let mut p = x60_importing();
+        p.scan_as_private();
+        p.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
+        assert_eq!(p.note_line(), "");
+        assert_eq!(x63b_rows(&p).len(), 4);
     }
 }
