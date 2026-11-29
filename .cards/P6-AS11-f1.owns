@@ -1,0 +1,8 @@
+# P6-AS11-f1 (rl-core: AS11 review fixes C1, C2, L1-L4 — asset name check)
+crates/rl-core/src/asset_names.rs
+.cards/P6-AS11*
+# Predecessor P6-AS11 (cc97bdcd) is stacked on this branch, unmerged into main:
+# its files show in owned-check's diff vs merge-base(main, HEAD) (P3-H5-F1 precedent).
+crates/rl-core/src/lib.rs
+crates/rl-core/src/queries.rs
+RETRY-NOTES-p6-as11-namecheck.md
