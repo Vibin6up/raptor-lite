@@ -2783,6 +2783,20 @@ fn two_fast_two_slow_retires_the_slow_ones() {
     assert_eq!(progress_of(&rs.sink), (0..4000).collect::<BTreeSet<_>>());
 }
 
+/// P6-X107-f1: a peer without a pace yet makes nobody far slower, and is
+/// not far slower itself. One that serves a tenth of the others is.
+#[test]
+fn a_peer_without_a_pace_makes_nobody_far_slower() {
+    let mut rs = RateScan::new(4000, &[FAST, slow(14), ends(0, End::Silent)]);
+    rs.run_until(6.0, |rs| rs.secs() >= 5.0);
+    let far = [0, 1, 2].map(|p| rs.scanner.far_slower(p));
+    assert_eq!(far, [false; 3], "71 blocks/s of 100");
+    let mut rs = RateScan::new(4000, &[FAST, FAST, slow(100), ends(0, End::Silent)]);
+    rs.run_until(6.0, |rs| rs.secs() >= 5.0);
+    let far = [0, 1, 2, 3].map(|p| rs.scanner.far_slower(p));
+    assert_eq!(far, [false, false, true, false]);
+}
+
 /// One fast and one slow peer: the floor keeps both, over several batch
 /// boundaries, and the fast one is never disconnected.
 #[test]

@@ -14,7 +14,7 @@ use rl_p2p::discovery::{FilterLoad, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
-use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
+use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect};
 use rl_primitives::Encodable;
 use rl_primitives::encoding::Encoder;
 use rl_primitives::hash::Hash256;
@@ -38,7 +38,9 @@ const ENOUGH: usize = 4;
 const GRACE: Duration = Duration::from_millis(500);
 /// A candidate that got less time than this to serve its first block says
 /// nothing about its speed.
-const LEAST_TIME: Duration = Duration::from_secs(1);
+pub(crate) const LEAST_TIME: Duration = Duration::from_secs(1);
+/// How often [`greet`] looks whether it is cut short.
+const CUT_POLL: Duration = Duration::from_millis(50);
 
 /// Blocks per 1,000 seconds that are quick (and never slow) whatever the
 /// others do: every block within a second. Much faster than that, the way to
@@ -220,6 +222,36 @@ pub(crate) async fn probe(
     seen.iter().map(|s| lock(s).probe(now)).collect()
 }
 
+/// How long each of `eps` takes to answer a handshake, all asked at once
+/// (P6-X107-f1). An error: not within `time`, or no peer a scan can use, or
+/// `cut` ended the wait.
+pub(crate) async fn greet(
+    magic: [u8; 4],
+    proxy: Proxy,
+    eps: &[Endpoint],
+    time: Duration,
+    cut: impl Fn() -> bool,
+) -> Vec<Result<Duration, String>> {
+    let start = Instant::now();
+    let mut tasks = JoinSet::new();
+    for (i, ep) in eps.iter().cloned().enumerate() {
+        tasks.spawn(async move {
+            let up = hello(magic, proxy, &ep, time).await;
+            (i, up.map(|_| start.elapsed()))
+        });
+    }
+    let mut took = vec![Err("no handshake in time".to_owned()); eps.len()];
+    while start.elapsed() < time && !cut() {
+        match timeout(CUT_POLL, tasks.join_next()).await {
+            Ok(None) => break,
+            Ok(Some(Ok((i, up)))) => took[i] = up,
+            // Nobody answered since the last look.
+            Ok(Some(Err(_))) | Err(_) => {}
+        }
+    }
+    took // the drop of `tasks` aborts what still runs
+}
+
 /// `filterload` with an empty filter, and `getdata` for `hashes`.
 fn request(magic: [u8; 4], hashes: &[Hash256]) -> Option<[Frame; 2]> {
     let filter = Payload::FilterLoad(FilterLoad {
@@ -248,17 +280,13 @@ fn request(magic: [u8; 4], hashes: &[Hash256]) -> Option<[Frame; 2]> {
     ])
 }
 
-/// One candidate: `Ok` when it served all `want` blocks in time.
-async fn serve(
+/// Connect to `ep` and shake hands, each within `wait`.
+async fn hello(
     magic: [u8; 4],
     proxy: Proxy,
     ep: &Endpoint,
-    request: &[Frame],
-    want: usize,
-    seen: &Mutex<Seen>,
-) -> Result<(), String> {
-    // The caller's deadline is shorter.
-    let wait = RUNNING_TIME * 2;
+    wait: Duration,
+) -> Result<Transport, String> {
     let t = connect(ep, proxy, wait)
         .await
         .map_err(|e| format!("connect: {e}"))?;
@@ -270,7 +298,20 @@ async fn serve(
     if info.services & NODE_BLOOM == 0 {
         return Err("does not advertise NODE_BLOOM".to_owned());
     }
-    let mut t = hs.into_inner();
+    Ok(hs.into_inner())
+}
+
+/// One candidate: `Ok` when it served all `want` blocks in time.
+async fn serve(
+    magic: [u8; 4],
+    proxy: Proxy,
+    ep: &Endpoint,
+    request: &[Frame],
+    want: usize,
+    seen: &Mutex<Seen>,
+) -> Result<(), String> {
+    // The caller's deadline is shorter.
+    let mut t = hello(magic, proxy, ep, RUNNING_TIME * 2).await?;
     for frame in request {
         t.write_frame(frame)
             .await

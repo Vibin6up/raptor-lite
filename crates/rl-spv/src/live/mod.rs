@@ -1062,6 +1062,9 @@ type ScriptedDial = Box<dyn FnMut(&Endpoint) -> Option<Box<dyn ScanPeer>>>;
 #[cfg(test)]
 type ScriptedSpeed = Box<dyn FnMut(&Endpoint) -> crate::scan::speed::Probe>;
 
+#[cfg(test)]
+type ScriptedHello = Box<dyn FnMut(&Endpoint) -> Option<Duration>>;
+
 /// P6-X107: scripted scan dials for this module's tests.
 #[cfg(test)]
 struct ScriptedDials {
@@ -1071,6 +1074,10 @@ struct ScriptedDials {
     up: Vec<Endpoint>,
     /// What an endpoint shows in a speed check.
     speed: ScriptedSpeed,
+    /// How long an endpoint takes to answer a handshake ("hello host").
+    hello: ScriptedHello,
+    /// This one is a real socket: it is greeted and connected for real.
+    real: Option<Endpoint>,
     /// Every endpoint dialed, and every pass ("pass of N"), with the
     /// clock's second.
     log: Vec<(u32, String)>,
@@ -4840,6 +4847,9 @@ impl LiveNet {
             };
             (dialed, held.iter().map(|h| h.peer).collect(), least)
         };
+        // What the peers sent meanwhile is still in the inbox.
+        let took = sess.scanner.now().saturating_sub(now);
+        sess.scanner.not_polled(took);
         let n = dialed.as_ref().map_or(0, |d| d.eps.len());
         let Some(mut dialed) = dialed.filter(|_| n >= least) else {
             eprintln!(
@@ -4909,10 +4919,16 @@ impl LiveNet {
     }
 
     /// P6-X107 5b: a session like this one, but with a peer from the bench
-    /// in the place of each of `trailing` that it outdoes. The bench goes
-    /// first: nobody else is dialed when none of it answers. `None` then, or
-    /// when somebody else of the session cannot be dialed again. Who was
-    /// replaced comes with it.
+    /// in the place of each of `trailing` that it outdoes (in its slot: the
+    /// others keep theirs, and so their shares). The bench goes first: nobody
+    /// else is dialed when none of it answers. `None` then, or when somebody
+    /// else of the session cannot be dialed again. Who was replaced comes
+    /// with it.
+    ///
+    /// Nothing cuts a connect short, and it can wait for a minute. So nobody
+    /// is connected who did not answer a handshake just before
+    /// ([`Self::greet`]), as long as that took is left of
+    /// [`RUNNING_DIAL_TIME`], and the scan is neither stopped nor paused.
     fn dial_bench(
         &self,
         sess: &mut ScanSession,
@@ -4920,8 +4936,10 @@ impl LiveNet {
         trailing: &[(usize, u64)],
         control: &ScanControl,
     ) -> Option<(DialedPeers, Vec<usize>)> {
+        use crate::scan::speed::LEAST_TIME;
         let until = Instant::now() + RUNNING_DIAL_TIME;
-        let late = || Instant::now() >= until || control.stopped();
+        let cut = || control.stopped() || control.paused();
+        let fits = |took: Duration| Instant::now() + took < until && !cut();
         let bench = &mut sess.switch.bench;
         // Banned, or found dead, since it was measured.
         if let Ok(book) = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
@@ -4929,26 +4947,78 @@ impl LiveNet {
             bench.retain(|(ep, _)| !book.is_banned(ep, now_unix()));
         }
         bench.retain(|(ep, _)| !self.dialable(std::slice::from_ref(ep), 0).is_empty());
-        let mut dialed = DialedPeers::new(Vec::new());
-        let mut out = Vec::new();
+        // Who is to have each slot, and how long its handshake took.
+        let mut slots: BTreeMap<usize, (Endpoint, Duration)> = BTreeMap::new();
         for (i, rate) in trailing {
-            while out.len() == dialed.eps.len() && outdone(*rate, fastest(bench)) && !late() {
+            while !slots.contains_key(i) && outdone(*rate, fastest(bench)) && fits(LEAST_TIME) {
                 let (ep, _) = bench.remove(0);
-                self.connect_scan_peer(&mut dialed, &ep, plan);
-            }
-            if out.len() < dialed.eps.len() {
-                out.push(*i);
+                match self.greet(std::slice::from_ref(&ep), until, control)[..] {
+                    [Some(took)] => {
+                        slots.insert(*i, (ep, took));
+                    }
+                    _ if cut() => {}
+                    _ => self.record_dial(&ep, false),
+                }
             }
         }
+        if slots.is_empty() {
+            return None;
+        }
+        let out: Vec<usize> = slots.keys().copied().collect();
         let live = sess.scanner.live_peers();
-        let stay = live.iter().filter(|i| !out.contains(i));
-        for ep in stay.filter_map(|i| sess.peer_eps.get(*i)) {
-            if out.is_empty() || late() {
-                break;
+        let stay: Vec<usize> = live.iter().copied().filter(|i| !out.contains(i)).collect();
+        let eps = stay.iter().map(|i| sess.peer_eps.get(*i).cloned());
+        let eps: Vec<Endpoint> = eps.collect::<Option<_>>()?;
+        let answers = self.greet(&eps, until, control);
+        for ((i, ep), took) in stay.into_iter().zip(eps).zip(answers) {
+            slots.insert(i, (ep, took?));
+        }
+        let mut dialed = DialedPeers::new(Vec::new());
+        for (n, (ep, took)) in slots.values().enumerate() {
+            if dialed.eps.len() < n || !fits(*took) {
+                return None;
             }
             self.connect_scan_peer(&mut dialed, ep, plan);
         }
-        (!out.is_empty() && dialed.eps.len() == live.len()).then_some((dialed, out))
+        (dialed.eps.len() == live.len()).then_some((dialed, out))
+    }
+
+    /// P6-X107-f1: how long each of `eps` takes to answer a handshake (all
+    /// are asked at once). `None`: it did not within the time of a running
+    /// speed check, or before `until`, or a stop or a pause came first.
+    fn greet(
+        &self,
+        eps: &[Endpoint],
+        until: Instant,
+        control: &ScanControl,
+    ) -> Vec<Option<Duration>> {
+        use crate::scan::speed;
+        #[cfg(test)]
+        if let Some(took) = SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut()?;
+            for ep in eps {
+                d.note(format!("hello {}", ep.host));
+            }
+            let real = eps.iter().any(|ep| d.real.as_ref() == Some(ep));
+            (!real).then(|| eps.iter().map(|ep| (d.hello)(ep)).collect())
+        }) {
+            return took;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let told = self.rt.block_on(speed::greet(
+            self.params.magic,
+            self.proxy,
+            eps,
+            left.min(speed::RUNNING_TIME),
+            || control.stopped() || control.paused(),
+        ));
+        eps.iter()
+            .zip(told)
+            .map(|(ep, told)| {
+                told.inspect_err(|e| eprintln!("live scan: peer {ep}: {e}"))
+                    .ok()
+            })
+            .collect()
     }
 
     /// P6-X107: the peers the session's scanner retired as slow.
@@ -5273,10 +5343,9 @@ impl LiveNet {
     ) -> Result<Box<dyn ScanPeer>, PeerError> {
         #[cfg(test)]
         if let Some(peer) = SCRIPTED_DIALS.with_borrow_mut(|d| {
-            d.as_mut().map(|d| {
-                d.note(ep.host.clone());
-                (d.dial)(ep)
-            })
+            let d = d.as_mut()?;
+            d.note(ep.host.clone());
+            (d.real.as_ref() != Some(ep)).then(|| (d.dial)(ep))
         }) {
             return peer.ok_or_else(|| PeerError::Failed("scripted: dead".into()));
         }
@@ -10212,6 +10281,7 @@ mod tests {
     /// scanner asks for missing txs then), and sends an empty `inv` after
     /// that, which the scanner ignores, so no step sleeps.
     struct PacedPeer {
+        host: String,
         inner: FpPeer,
         pace: Pace,
         clock_ms: Arc<AtomicU64>,
@@ -10269,6 +10339,9 @@ mod tests {
             if self.gone || self.pace.answers == 0 {
                 return None;
             }
+            if self.time.inv.borrow_mut().remove(&self.host) {
+                return Some(ScanMessage::Inv(Vec::new()));
+            }
             // A block's txs come right behind it; only blocks take time.
             let block = matches!(
                 self.inner.pending.front(),
@@ -10314,6 +10387,8 @@ mod tests {
         dense: std::cell::Cell<Option<(u64, u64)>>,
         /// Txs that no peer delivers.
         kept: std::cell::RefCell<BTreeSet<Hash256>>,
+        /// The next message of these is an `inv`.
+        inv: std::cell::RefCell<BTreeSet<String>>,
     }
 
     /// The peers dialed so far: host, and whether it was dropped.
@@ -10382,6 +10457,7 @@ mod tests {
                 poll_ms: std::cell::Cell::new(10),
                 dense: std::cell::Cell::new(None),
                 kept: std::cell::RefCell::default(),
+                inv: std::cell::RefCell::default(),
             });
             let peers = Rc::new(std::cell::RefCell::new(Vec::new()));
             let dial = {
@@ -10396,6 +10472,7 @@ mod tests {
                         .push((ep.host.clone(), Arc::clone(&dropped)));
                     let zero = Arc::new(AtomicUsize::new(0));
                     Some(Box::new(PacedPeer {
+                        host: ep.host.clone(),
                         inner: FpPeer::new(
                             blocks.clone(),
                             by_txid.clone(),
@@ -10421,10 +10498,19 @@ mod tests {
                     None => Probe::Dead("scripted: dead".to_owned()),
                 }
             };
+            let hello = {
+                let paces = Rc::clone(&paces);
+                move |ep: &Endpoint| {
+                    let up = paces.borrow().contains_key(&ep.host);
+                    up.then_some(Duration::from_millis(10))
+                }
+            };
             SCRIPTED_DIALS.set(Some(ScriptedDials {
                 dial: Box::new(dial),
                 up: Vec::new(),
                 speed: Box::new(speed),
+                hello: Box::new(hello),
+                real: None,
                 log: Vec::new(),
                 clock_ms: Arc::clone(&clock_ms),
             }));
@@ -10528,6 +10614,16 @@ mod tests {
                 .collect();
             up.sort();
             up
+        }
+
+        /// The hosts of the scan's peers, by slot.
+        fn slots(&self) -> Vec<String> {
+            SCAN_SESSION.with(|slot| {
+                let sess = slot.take().unwrap();
+                let hosts = sess.peer_eps.iter().map(|ep| ep.host.clone()).collect();
+                slot.set(Some(sess));
+                hosts
+            })
         }
 
         fn slow_marks(&self) -> Vec<String> {
@@ -11042,11 +11138,23 @@ mod tests {
         assert_eq!(rig.next, 3001);
         assert_eq!(rig.connected(), [A, B, C, D]);
         assert!(!rig.batch());
-        assert_eq!(rig.dialed()[5..], [E, A, B, C]);
+        assert_eq!(
+            rig.dialed()[5..],
+            [
+                "hello 10.5.0.1",
+                "hello 10.1.0.1",
+                "hello 10.2.0.1",
+                "hello 10.3.0.1",
+                E,
+                A,
+                B,
+                C
+            ]
+        );
         assert_eq!(rig.connected(), [A, B, C, E]);
         assert!(rig.slow_marks().is_empty(), "more than a fifth");
         rig.finish();
-        assert_eq!(rig.dials().len(), 9, "{:?}", rig.dials());
+        assert_eq!(rig.dials().len(), 13, "{:?}", rig.dials());
     }
 
     /// P6-X107 5b: the bench peer does not answer: nobody else is dialed, the
@@ -11060,7 +11168,7 @@ mod tests {
         }
         assert_eq!(rig.dialed(), BENCH_START);
         assert!(!rig.batch());
-        assert_eq!(rig.dialed()[5..], [E]);
+        assert_eq!(rig.dialed()[5..], ["hello 10.5.0.1"]);
         while rig.next <= 5000 {
             assert!(!rig.batch());
         }
@@ -11068,6 +11176,147 @@ mod tests {
         rig.finish();
         assert_eq!(rig.dials().len(), 6, "{:?}", rig.dials());
         assert!(rig.slow_marks().is_empty());
+    }
+
+    /// P6-X107-f1: a bench peer that takes the connection and never says
+    /// anything (a real socket): the dial ends in time, nobody else is dialed,
+    /// and a stop or a pause ends it at once.
+    #[test]
+    fn a_bench_peer_that_never_says_hello_holds_nobody_up() {
+        let mut rig = bench_rig("x107-bench-mute", QUICK, QUICK, Some(QUICK));
+        assert!(!rig.batch());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mute = Endpoint::new(
+            "127.0.0.1".to_string(),
+            listener.local_addr().unwrap().port(),
+        );
+        SCRIPTED_DIALS.with_borrow_mut(|d| d.as_mut().unwrap().real = Some(mute.clone()));
+        let mut sess = SCAN_SESSION.with(|slot| slot.take().unwrap());
+        let plan = sess.switch.plan.clone().unwrap();
+        let control = sess.scanner.control();
+        let mut dial = |cut: Option<&Arc<AtomicBool>>| {
+            sess.switch.bench = vec![(mute.clone(), 400_000)];
+            let cutter = cut.cloned().map(|cut| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    cut.store(true, Ordering::SeqCst);
+                })
+            });
+            let t0 = Instant::now();
+            // D (slot 0) is said to serve next to nothing.
+            let dialed = rig.net.dial_bench(&mut sess, &plan, &[(0, 1)], &control);
+            let took = t0.elapsed();
+            assert!(dialed.is_none());
+            assert!(sess.switch.bench.is_empty());
+            if let Some(cutter) = cutter {
+                cutter.join().unwrap();
+            }
+            took
+        };
+        for flag in [&control.stop, &control.pause] {
+            let took = dial(Some(flag));
+            flag.store(false, Ordering::SeqCst);
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            let up = rig.net.dialable(std::slice::from_ref(&mute), 0);
+            assert!(!up.is_empty(), "a cut dial says nothing about it");
+        }
+        let took = dial(None);
+        assert!(took < RUNNING_DIAL_TIME, "{took:?}");
+        assert!(rig.net.dialable(&[mute], 0).is_empty());
+        assert_eq!(rig.dialed()[..5], BENCH_START);
+        assert_eq!(rig.dialed()[5..], ["hello 127.0.0.1"; 3]);
+        SCAN_SESSION.with(|slot| slot.set(Some(sess)));
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B, C, D]);
+        assert!(rig.slow_marks().is_empty());
+        // The stop that cut a dial ends the scan at the next batch.
+        control.stop.store(true, Ordering::SeqCst);
+        let end = rig.net.scan_batch(&rig.watch, rig.next);
+        assert!(matches!(end, Err(LiveError::Cancelled)));
+    }
+
+    /// P6-X107-f1: A, which stays, does not answer another handshake, or
+    /// takes as long as the whole dial may: it is not connected, and neither
+    /// is anybody behind it. Nothing is held against it.
+    #[test]
+    fn nobody_is_connected_behind_one_that_does_not_answer_in_time() {
+        let mut rig = bench_rig("x107-bench-stay", QUICK, QUICK, Some(QUICK));
+        assert!(!rig.batch());
+        let mut sess = SCAN_SESSION.with(|slot| slot.take().unwrap());
+        let plan = sess.switch.plan.clone().unwrap();
+        let control = sess.scanner.control();
+        let hellos = [E, A, B, C].map(|host| format!("hello {host}"));
+        for (a, dialed) in [(None, None), (Some(RUNNING_DIAL_TIME), Some(E))] {
+            SCRIPTED_DIALS.with_borrow_mut(|d| {
+                let d = d.as_mut().unwrap();
+                d.log.clear();
+                let quick = Some(Duration::from_millis(10));
+                d.hello = Box::new(move |ep| if ep.host == A { a } else { quick });
+            });
+            sess.switch.bench = vec![(Endpoint::new(E.to_string(), 22), 400_000)];
+            // D (slot 0) is said to serve next to nothing.
+            let none = rig.net.dial_bench(&mut sess, &plan, &[(0, 1)], &control);
+            assert!(none.is_none());
+            let log = rig.dialed();
+            assert_eq!(log[..4], hellos);
+            assert_eq!(log.get(4).map(String::as_str), dialed);
+            assert!(log.len() <= 5, "{log:?}");
+            let a = Endpoint::new(A.to_string(), 22);
+            assert!(!rig.net.dialable(&[a], 0).is_empty());
+        }
+    }
+
+    /// P6-X107-f1: a dial that found nobody took 12 s, in which the scan read
+    /// nothing. Two peers have only an `inv` to say after it: neither is
+    /// retired, or marked, for a silence that was the scan's own.
+    #[test]
+    fn the_time_of_a_dial_is_no_stall() {
+        let mut rig = bench_rig("x107-bench-stall", QUICK, THIRD, None);
+        let (clock_ms, time) = (Arc::clone(&rig.clock_ms), Rc::clone(&rig.time));
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().unwrap().hello = Box::new(move |_| {
+                clock_ms.fetch_add(12_000, Ordering::Relaxed);
+                *time.inv.borrow_mut() = BTreeSet::from([A.to_string(), B.to_string()]);
+                None
+            });
+        });
+        while rig.next <= 3000 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.dialed(), BENCH_START);
+        let before = rig.secs();
+        assert!(!rig.batch());
+        assert_eq!(rig.dialed()[5..], ["hello 10.5.0.1"]);
+        assert!(rig.secs() >= before + 12);
+        assert!(rig.time.inv.borrow().is_empty(), "both were said");
+        assert!(rig.slow_marks().is_empty(), "{:?}", rig.slow_marks());
+        // (D may go by the lag rule.)
+        let up: Vec<String> = rig.connected().into_iter().filter(|h| h != D).collect();
+        assert_eq!(up, [A, B, C]);
+        let live = SCAN_SESSION.with(|slot| {
+            let sess = slot.take().unwrap();
+            let live = sess.scanner.live_peers();
+            slot.set(Some(sess));
+            live
+        });
+        assert!([1, 2, 3].iter().all(|i| live.contains(i)), "{live:?}");
+    }
+
+    /// P6-X107-f1: B (slot 2) makes place: the peer from the bench is dialed
+    /// into its slot, the others stay in theirs.
+    #[test]
+    fn a_bench_peer_takes_the_slot_of_the_one_it_replaces() {
+        let mut rig = bench_rig("x107-bench-slot", QUICK, QUICK, Some(QUICK));
+        rig.paces.borrow_mut().insert(B.to_string(), THIRD);
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.slots(), [D, A, B, C]);
+        assert!(!rig.batch());
+        assert_eq!(rig.slots(), [D, A, E, C]);
+        // Dialed in this order, so each tags its messages with its slot.
+        assert_eq!(rig.dialed()[9..], [D, A, E, C]);
+        rig.finish();
     }
 
     /// P6-X107 5b: the same with an empty bench: the lag rule alone.

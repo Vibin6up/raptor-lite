@@ -2885,12 +2885,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// P6-X107: whether peer `p` serves less than a fifth of the median of
-    /// the live peers, or has not served anything they can be compared by.
+    /// the live peers. One without a pace yet (since the last re-partition)
+    /// says nothing, about itself or the others.
     #[must_use]
     pub fn far_slower(&self, p: usize) -> bool {
-        let live = self.live_peers();
-        let Some(heights) = self.same_heights(&live) else {
-            return true;
+        let mut live = self.live_peers();
+        live.retain(|&q| self.pace[q].ends.len() > 1);
+        let heights = self.same_heights(&live);
+        let Some(heights) = heights.filter(|_| live.contains(&p)) else {
+            return false;
         };
         let rate = |q: usize| Some(pace_rate(heights, self.pace[q].needed(heights)?));
         let mut rates: Vec<u64> = live.iter().filter_map(|&q| rate(q)).collect();
@@ -2963,6 +2966,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// live layer asks at every step).
     pub(crate) fn has_silent(&self) -> bool {
         self.in_main_pass() && self.silent_since.iter().any(Option::is_some)
+    }
+
+    /// P6-X107-f1: the caller was busy for `secs` seconds and read nothing
+    /// from the peers: no stall clock counts them.
+    pub(crate) fn not_polled(&mut self, secs: u32) {
+        for t in &mut self.last_advance {
+            *t = t.saturating_add(secs);
+        }
     }
 
     /// P6-X107: whether the main pass (pass 1) is in flight.
