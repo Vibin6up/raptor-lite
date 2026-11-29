@@ -1,0 +1,20 @@
+# P6-AS9a — rl-gui: Create asset form (fields, live checks, max supply,
+# owner and Mint-to pickers). Spec: handoffs/reviews/launch-week/
+# ASSET-CREATE-SPEC.md §0 (Q1, Q3, Q5, Q6), 1.4, 3.2 steps 1-2, section 4.
+crates/rl-gui/ui/screens/asset-create.slint
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/tests/it/ui_asset_create.rs
+# Shared wiring, not named in the card body (precedent: P6-V21, P6-X89):
+# one route in app.slint, one export in hosts.slint, the VM field / pump arm
+# / enter hook in vm/mod.rs, the test module in tests/it/main.rs and the
+# shot scene in src/shots/.
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/asset_create.rs
+RETRY-NOTES-p6-as9a-createform.md

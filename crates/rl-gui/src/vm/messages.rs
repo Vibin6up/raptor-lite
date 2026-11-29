@@ -358,6 +358,66 @@ pub fn kind(e: &CoreError) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The create-asset form (P6-AS9a; asset-create spec section 4 — every string
+// verbatim; `asset_issue.rs` in rl-core holds the same refusals for the
+// Core-side mapping).
+
+/// The form's per-field errors (spec 4, "Errors").
+///
+/// - Use 3 to 128 characters: A-Z, 0-9, dot or underscore.
+/// - This name is reserved.
+/// - Enter a whole number from 1 to 21,000,000,000.
+/// - Enter a number from 1 to 65535.
+/// - Enter 0 to 8.
+/// - The IPFS hash is too long (128 characters at most).
+pub const ASSET_NAME_ERROR: &str = "Use 3 to 128 characters: A-Z, 0-9, dot or underscore.";
+/// Spec 4: a reserved root name (`RTM`, `RAPTOREUM`, `WRTM`, `RTMCOIN`).
+pub const ASSET_NAME_RESERVED_ERROR: &str = "This name is reserved.";
+/// Spec 4: the amount-per-mint field (a whole number, 1 to 21,000,000,000).
+pub const ASSET_AMOUNT_ERROR: &str = "Enter a whole number from 1 to 21,000,000,000.";
+/// Spec 4: the number-of-mints field (1 to 65535).
+pub const ASSET_MINTS_ERROR: &str = "Enter a number from 1 to 65535.";
+/// Spec 4: the decimals field (0 to 8).
+pub const ASSET_DECIMALS_ERROR: &str = "Enter 0 to 8.";
+/// Spec 4: the reference-hash field (at most 128 characters).
+pub const ASSET_REF_HASH_ERROR: &str = "The IPFS hash is too long (128 characters at most).";
+
+/// Spec 4: under an imported owner address (warning style).
+pub const ASSET_IMPORTED_OWNER_WARNING: &str = "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset.";
+
+/// Spec 4: the outside-address popup's title.
+pub const ASSET_OUTSIDE_TITLE: &str = "Mint to another wallet?";
+/// Spec 4: the outside-address popup's body.
+pub const ASSET_OUTSIDE_BODY: &str =
+    "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them.";
+/// Spec 4: the popup's confirm button.
+pub const ASSET_OUTSIDE_CONFIRM: &str = "Use this address";
+/// Spec 4: after the popup, the field shows this under the address.
+pub const ASSET_OUTSIDE_DONE: &str = "Outside this wallet";
+
+/// Spec 4: the fee info line's template. `{}` = the spork-22 asset fee in
+/// whole RTM (both slots the same value: create and every mint each pay it).
+/// The fee is known only from a `draft_asset_create` result in this tree
+/// (`spork22_asset_fee_rt` is `pub(crate)` in rl-core), so the line shows
+/// from the first successful draft on — P6-AS9b's review sheet takes it
+/// from the same hook.
+pub fn asset_fee_line(fee_rtm: u32) -> String {
+    format!(
+        "Creating costs {fee_rtm} RTM. Each mint costs {fee_rtm} RTM more. The network sets this fee. Names are first come, first served."
+    )
+}
+
+/// The inline refusal when `draft_asset_create` refuses: Core's sentence
+/// (the spec-4 strings live in `rl_core::asset_issue`, which is not
+/// re-exported; `CoreError::Other` carries them).
+pub fn asset_draft_refusal(e: &CoreError) -> String {
+    match e {
+        CoreError::Other(m) if !m.is_empty() => m.clone(),
+        _ => "The wallet couldn't start the create. Nothing was sent. Try again",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
