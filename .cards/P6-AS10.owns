@@ -25,3 +25,5 @@ crates/rl-gui/ui/screens/onboarding-create.slint
 crates/rl-gui/ui/screens/tools-dust.slint
 crates/rl-gui/ui/screens/tools.slint
 .cards/P6-X68.owns
+xtask/src/gate.rs
+xtask/src/main.rs
