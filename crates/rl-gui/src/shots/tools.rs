@@ -19,7 +19,7 @@
 
 use rl_core::api::{
     ConsolidationEnd, ConsolidationPlan, ConsolidationProgress, ConsolidationRound,
-    ConsolidationStatus, ConsolidationTx, ConsolidationTxState, CoreError, Draft, DustCoin, PlanId,
+    ConsolidationStatus, ConsolidationTx, ConsolidationTxState, CoreError, DustCoin, PlanId,
     ReceiveAddress, RunId, TxStatus,
 };
 use rl_core::{Address, Params, Txid};
@@ -162,7 +162,7 @@ impl ToolsDoor for PlanDoor {
     }
 
     // P6-X81: the Dust section — two rows so the list renders (one
-    // confirmed, one unconfirmed); the shots never Unfreeze or Sweep.
+    // confirmed, one unconfirmed); the shots never Unfreeze.
     fn list_dust(&self, done: ToolsDone<Vec<DustCoin>>) {
         done(Ok(vec![
             DustCoin {
@@ -184,10 +184,6 @@ impl ToolsDoor for PlanDoor {
 
     fn unfreeze(&self, _txid: Txid, _vout: u32, done: ToolsDone<()>) {
         done(Err(CoreError::Other("the shots never unfreeze".into())));
-    }
-
-    fn sweep(&self, _txid: Txid, _vout: u32, done: ToolsDone<Draft>) {
-        done(Err(CoreError::Other("the shots never sweep".into())));
     }
 }
 
