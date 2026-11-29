@@ -625,13 +625,14 @@ fn e2e_asset_issue() {
         "Decimals:        2".to_string(),
         "Amount per mint: 1,000".to_string(),
         "Number of mints: 3".to_string(),
-        format!("Maximum supply: 1,000 × 3 mints = 3,000 {name}"),
+        format!("Maximum supply:  1,000 × 3 mints = 3,000 {name}"),
         "Changes later:   Not allowed".to_string(),
         "IPFS hash:       QmRaptorLiteTestHash".to_string(),
         format!("Your first address · {addr}"),
         "Mint to:         Same as owner".to_string(),
         "Creation fee:    100 RTM".to_string(),
         CREATE_NOTE.to_string(),
+        "confirm create? [y/N]".to_string(),
         "not confirmed".to_string(),
     ] {
         assert!(text.contains(&want), "the review says {want:?}:\n{text}");
@@ -898,7 +899,7 @@ fn e2e_asset_issue() {
         format!("Mint to:         {node_addr} · outside this wallet"),
         OUTSIDE_NOTE.to_string(),
         "Changes later:   Allowed".to_string(),
-        format!("Maximum supply: 7 × 2 mints = 14 {ext}"),
+        format!("Maximum supply:  7 × 2 mints = 14 {ext}"),
     ] {
         assert!(text.contains(&want), "the review says {want:?}:\n{text}");
     }

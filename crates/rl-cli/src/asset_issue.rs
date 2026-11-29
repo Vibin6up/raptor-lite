@@ -18,7 +18,7 @@ use rl_core::{Address, Params};
 use serde_json::{Value, json};
 
 use super::{
-    Cli, CoreGuard, EXIT_OK, EXIT_STORE, EXIT_USAGE, ask_confirm, check_miner_fee,
+    Cli, CoreGuard, EXIT_OK, EXIT_STORE, EXIT_USAGE, ask_confirm_to, check_miner_fee,
     confirm_error_message, draft_json, drain_warning_messages, drive_to_steady, parse_timeout,
     print_draft_human, print_json_line, report_error, report_start_error, resolve_data_dir, rtm,
     start_core, unlock_wallet, v1_exit_code, vault_password,
@@ -184,7 +184,8 @@ fn confirm_and_report(
     json: bool,
     create: bool,
 ) -> i32 {
-    if !yes && !ask_confirm(json) {
+    let action = if create { "create" } else { "mint" };
+    if !yes && !ask_confirm_to(action, json) {
         if json {
             print_json_line(&json!({
                 "ok": true,
@@ -286,7 +287,7 @@ fn print_create_review(d: &AssetCreateDraft, params: &Params) {
     println!("  Amount per mint: {}", units(d.amount_per_mint));
     println!("  Number of mints: {}", units(mints));
     println!(
-        "  Maximum supply: {} × {} mints = {} {}",
+        "  Maximum supply:  {} × {} mints = {} {}",
         units(d.amount_per_mint),
         units(mints),
         units(supply(d.amount_per_mint, mints)),

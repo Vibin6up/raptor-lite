@@ -5374,12 +5374,17 @@ fn days_in_month(y: i64, m: u32) -> u32 {
 /// one object; otherwise it goes to stdout. The answer is read from stdin
 /// (works piped: `echo y | rl-cli send ...`).
 fn ask_confirm(json: bool) -> bool {
+    ask_confirm_to("send", json)
+}
+
+/// [`ask_confirm`] for an action with its own word (`create`, `mint`).
+fn ask_confirm_to(action: &str, json: bool) -> bool {
     let mut line = String::new();
     if json {
-        eprint!("confirm send? [y/N] ");
+        eprint!("confirm {action}? [y/N] ");
         let _ = std::io::stderr().flush();
     } else {
-        print!("confirm send? [y/N] ");
+        print!("confirm {action}? [y/N] ");
         let _ = std::io::stdout().flush();
     }
     match std::io::stdin().read_line(&mut line) {

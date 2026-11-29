@@ -2,6 +2,7 @@
 crates/rl-cli/src/cli.rs
 crates/rl-cli/src/asset_issue.rs
 crates/rl-cli/tests/e2e_asset_issue.rs
+crates/rl-cli/tests/e2e_onescan.rs
 crates/rl-core/src/api.rs
 crates/rl-core/src/asset_issue.rs
 crates/rl-core/src/spv.rs
