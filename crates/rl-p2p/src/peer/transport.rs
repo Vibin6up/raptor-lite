@@ -181,7 +181,7 @@ fn direct_budget(host: &str, timeout: Duration) -> Duration {
 }
 
 /// Connect to `ep`, optionally via `proxy`, within `timeout` (a direct connect
-/// to an IP address: at most [`DIRECT_CONNECT_MAX`]).
+/// to an IP address: at most 4 s).
 ///
 /// This is the only function in the module that performs a connection;
 /// everything else operates on an already-established [`Transport`].
