@@ -10,7 +10,7 @@
 use rl_gui::vm::router::Screen;
 use rl_gui::{Activity, ActivityItem, ActivityRow, BadgeStatus, Home};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::{ComponentHandle, Model, ModelRc};
+use slint::{ComponentHandle, LogicalPosition, ModelRc};
 use std::rc::Rc;
 
 use super::{ShotCtx, ShotError};
@@ -67,6 +67,11 @@ pub fn render_home(
     let before = app.global::<Home>().get_rows();
     app.global::<Home>()
         .set_rows(ModelRc::from(rows.as_slice()));
+    if height < 500 {
+        // The rows are below the fold of the smallest window.
+        let pos = LogicalPosition::new(40.0, height as f32 - 60.0);
+        ctx.scroll_to_bottom(window, dark, width, height, pos)?;
+    }
     let px = ctx.draw(window, dark, width, height);
     app.global::<Home>().set_rows(before);
     px
@@ -98,19 +103,12 @@ pub fn render_activity(
             ..Default::default()
         })
         .collect();
-    let before = ctx.app()?.global::<Activity>().get_rows();
-    ctx.app()?
-        .global::<Activity>()
+    let app = ctx.app()?;
+    let before = app.global::<Activity>().get_rows();
+    app.global::<Activity>()
         .set_rows(ModelRc::from(rows.as_slice()));
-    let mut px = ctx.draw(window, dark, width, height);
-    // The empty first page may land inside the draw and take the rows away.
-    if ctx.app()?.global::<Activity>().get_rows().row_count() == 0 {
-        ctx.app()?
-            .global::<Activity>()
-            .set_rows(ModelRc::from(rows.as_slice()));
-        px = ctx.draw(window, dark, width, height);
-    }
-    ctx.app()?.global::<Activity>().set_rows(before);
+    let px = ctx.draw(window, dark, width, height);
+    app.global::<Activity>().set_rows(before);
     px
 }
 
