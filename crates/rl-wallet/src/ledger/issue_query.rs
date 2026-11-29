@@ -22,12 +22,14 @@
 //!   (`is_own`) and its payload: the caller counts it as pending only when
 //!   it is our own broadcast or its signature is the owner's (P6-AS6, A5
 //!   review C1: any peer can hand the wallet an unconfirmed tx that pays
-//!   one of its addresses, and a junk mint must not block minting).
+//!   one of its addresses, and a junk mint must not block minting) over
+//!   the tx's own inputs (P6-AS7, A6 review C4: an owner's payload copied
+//!   onto other inputs is one no node accepts).
 
 use rl_primitives::asset_tx::{MintAssetTx, NewAssetTx, asset_id_for_txid};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
-use rl_primitives::tx::RawTx;
+use rl_primitives::tx::{RawTx, inputs_hash};
 use rusqlite::Connection;
 
 use super::LedgerError;
@@ -60,6 +62,9 @@ pub struct StoredMint {
     pub confirmed: bool,
     /// Our own broadcast (`is_own = 1`).
     pub is_own: bool,
+    /// The payload's `inputsHash` is the hash of this tx's own inputs (Core
+    /// checks it: providertx.cpp `CheckInputsHash`).
+    pub inputs_match: bool,
     /// Its `CMintAssetTx` payload.
     pub payload: MintAssetTx,
 }
@@ -112,6 +117,7 @@ pub fn asset_mints(conn: &Connection) -> Result<Vec<StoredMint>, LedgerError> {
             asset_id: payload.asset_id.clone(),
             confirmed,
             is_own,
+            inputs_match: payload.inputs_hash == inputs_hash(&tx.inputs),
             payload,
         });
     }
@@ -314,6 +320,18 @@ mod tests {
                 (cd.as_str(), true, false),
             ]
         );
+        // `mint_tx` leaves the inputs hash zero: none of these names its
+        // own inputs (P6-AS7, A6 review C4).
+        assert!(got.iter().all(|m| !m.inputs_match));
+        let mut bound = mint_tx(&id, 5);
+        bound.extra_payload = MintAssetTx {
+            inputs_hash: inputs_hash(&bound.inputs),
+            ..got[1].payload.clone()
+        }
+        .to_payload();
+        mined(&mut ledger, &bound, 9);
+        let again = asset_mints(ledger.db().conn()).expect("query");
+        assert!(again.last().expect("the bound mint").inputs_match);
         // The payload rides along: its `vchSig` decides whether a pending
         // mint of another origin counts (P6-AS6, A5 review C1).
         assert_eq!(

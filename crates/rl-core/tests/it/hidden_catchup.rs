@@ -109,7 +109,7 @@ const T0: u32 = 1_614_369_600;
 // ── fakes / fixtures ───────────────────────────────────────────────────────
 
 /// A side that is never exercised: the tests feed `on_event` directly.
-struct Side;
+pub(crate) struct Side;
 
 impl SpvSide for Side {
     fn headers(&self) -> Result<HeaderPhase, SpvError> {
@@ -265,7 +265,7 @@ fn future_tx_script(
 /// coinbase plus `extra[i]`, the stored merkle root being the TRUE root of
 /// those txids — so F4's `verify_full_block` passes for honest blocks.
 /// Returns the per-height hashes and the full blocks in the same order.
-fn make_chain(
+pub(crate) fn make_chain(
     tag: &str,
     base: u64,
     times: &[u32],
@@ -454,7 +454,7 @@ fn arc_dyn(f: Arc<FakeFetcher>) -> Arc<dyn HiddenBlockFetcher> {
     f
 }
 
-fn tip(height: u64, hash: Hash256) -> SpvEvent {
+pub(crate) fn tip(height: u64, hash: Hash256) -> SpvEvent {
     SpvEvent::Tip {
         height,
         hash,

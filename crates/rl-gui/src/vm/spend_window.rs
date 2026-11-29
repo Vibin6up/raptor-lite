@@ -15,7 +15,7 @@
 //! the window.
 //!
 //! - **The review sheet** ([`SheetAuth`]): the window open, or "Ask again
-//!   before sending" off ⇒ the row "Unlocked mm:ss · Lock now" (window
+//!   before sending" off ⇒ the row "Unlocked mm:ss" and Lock now (window
 //!   time, or the idle time left with the switch off) and Confirm calls
 //!   `confirm_unlocked`; the window closed ⇒ the code box (2FA on) or the
 //!   password box (2FA off). No status read yet (or a door that has none)

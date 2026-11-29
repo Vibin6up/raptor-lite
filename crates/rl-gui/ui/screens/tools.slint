@@ -10,7 +10,7 @@
 //     transactions, total fee, the destination in full and its label, the
 //     privacy line, "Total leaving your wallet: … (fees only)", and once for
 //     the whole run what the Send review sheet asks for (P6-V47): the row
-//     "Unlocked m:ss · Lock now" with the window open, else the code box
+//     "Unlocked m:ss" and Lock now with the window open, else the code box
 //     (two-step unlock on) or the password box;
 //   - the progress view: "Sending 3 of 5…" with each txid, Stop (a run is
 //     one round, P6-X44: no block is waited for), the runner's last reason, the
@@ -225,8 +225,20 @@ export component ToolsScreen inherits Rectangle {
                 y: 0;
                 width: Math.min(parent.width, Theme.content-max-form);
                 height: self.preferred-height;
-                alignment: start;
                 cross-axis-alignment: stretch;
+                // P6-X68 (item 8): the cards stretch to this column, but 1.18.1
+                // clamps each card at the MAX width of its narrowest child (the
+                // cross-axis solve takes the min of the children's maxes): a
+                // fixed-width component inside a card caps the whole card. The
+                // dust card rendered 286 px (its KitToggle's width plus padding)
+                // and the consolidation card 306 px (its KitChipRow's) while
+                // backup/export reached 640 — their fixed-width pieces already
+                // sat in `HorizontalLayout { alignment: start }` wrappers, whose
+                // max is unbounded. Both narrow cards' fixed-width components now
+                // sit in start-aligned rows (see tools-dust.slint and the
+                // fee chip row below). The column's height is its own
+                // preferred-height, so the old `alignment: start` was a no-op
+                // and is dropped: the cards stay top-packed inside the Flickable.
 
                 // P6-V26b (065 A): "Back up the wallet file (encrypted)" is
                 // listed first among the Tools sections.
@@ -244,6 +256,10 @@ export component ToolsScreen inherits Rectangle {
                 dust-section := ToolsDustCard { }
 
                 card := Rectangle {
+                    // P6-X68 (item 8): the card fills the 640 px column because
+                    // every child of card-lay has an unbounded max width (the
+                    // fixed-width KitChipRow sits in a start-aligned row —
+                    // see item 8 below).
                     background: Theme.surface;
                     border-radius: Theme.r-lg;
                     border-width: 1px;
@@ -257,7 +273,7 @@ export component ToolsScreen inherits Rectangle {
                         alignment: start;
 
                         Text {
-                            text: "Input consolidation";
+                            text: "Input Consolidation";
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
@@ -405,12 +421,23 @@ export component ToolsScreen inherits Rectangle {
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
                             }
-                            KitChipRow {
-                                options: ["Minimum", "Priority", "Custom"];
-                                selected-index: Tools.preset-index;
-                                spacing: Theme.s2;
-                                changed(idx) => {
-                                    Tools.preset-changed(idx);
+                            // P6-X68 (item 8): the chip row is fixed-width (it
+                            // sizes to its chips), and a fixed-width child caps
+                            // the whole card's width (the column's comment) —
+                            // the start-aligned row gives it an unbounded max
+                            // so the card reaches the column; the chips stay
+                            // left at their natural size (the same pattern the
+                            // "Unused address" button row above uses).
+                            chip-wrap := HorizontalLayout {
+                                alignment: start;
+
+                                chip-row := KitChipRow {
+                                    options: ["Minimum", "Priority", "Custom"];
+                                    selected-index: Tools.preset-index;
+                                    spacing: Theme.s2;
+                                    changed(idx) => {
+                                        Tools.preset-changed(idx);
+                                    }
                                 }
                             }
                             Text {
@@ -746,13 +773,6 @@ export component ToolsScreen inherits Rectangle {
                         accessible-label: Tools.unlocked-text;
                         text: Tools.unlocked-text;
                         color: Theme.text;
-                        font-size: Theme.t-body;
-                    }
-
-                    Text {
-                        accessible-role: none;
-                        text: "·";
-                        color: Theme.muted;
                         font-size: Theme.t-body;
                     }
 

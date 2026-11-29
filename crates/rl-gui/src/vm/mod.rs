@@ -25,6 +25,7 @@
 pub mod about;
 pub mod activity;
 pub mod address_book;
+pub mod asset_mint; // P6-AS10: owned assets and minting
 pub mod assets;
 pub mod backup;
 pub mod collateral; // P6-X88: Tools → Smartnode collateral (the lock list)
@@ -63,8 +64,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, HistoryQuery,
-    SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
+    AssetBalance, AssetMintDraft, CoreConfig, CoreError, CoreWarning, Draft, FutureLock,
+    HistoryQuery, SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -520,9 +521,20 @@ pub enum VmResult {
         /// Each asset's cached metadata source (`Core::asset_meta_source`);
         /// absent = no resolved row.
         sources: std::collections::HashMap<String, MetaSource>,
+        /// P6-AS10: the assets this wallet owns (`Core::owned_assets`);
+        /// `None` = the query failed (a locked wallet), the last list stays.
+        owned: Option<Vec<asset_mint::OwnedRow>>,
     },
     /// An assets `Core` call died on the command thread (one toast).
     AssetsError,
+    /// P6-AS10: a `Core::draft_asset_mint` result landed: success opens the
+    /// shared review sheet, a refusal shows under the page's Mint button.
+    MintDraft {
+        /// The asset the press was for (a stale result opens nothing).
+        asset_id: String,
+        /// The draft or the refusal.
+        res: Box<Result<AssetMintDraft, CoreError>>,
+    },
     /// A `Core::draft_asset_send` result landed (P5-A4-1b): success opens
     /// the shared review sheet (route 10), a failure toasts and unfreezes
     /// the form.
@@ -748,12 +760,21 @@ impl fmt::Debug for VmResult {
             Self::BookOwnList { page: Err(e), .. } => write!(f, "BookOwnList(Err({e:?}))"),
             Self::BookCopy { mine, result } => write!(f, "BookCopy(mine={mine}, {result:?})"),
             Self::TxLabel { result } => write!(f, "TxLabel {{ result: {result:?} }}"),
-            Self::Assets { balances, sources } => write!(
+            Self::Assets {
+                balances,
+                sources,
+                owned,
+            } => write!(
                 f,
-                "Assets {{ balances: {}, sources: {} }}",
+                "Assets {{ balances: {}, sources: {}, owned: {:?} }}",
                 balances.len(),
-                sources.len()
+                sources.len(),
+                owned.as_ref().map(Vec::len)
             ),
+            Self::MintDraft { asset_id, res } => match res.as_ref() {
+                Ok(_draft) => write!(f, "MintDraft({asset_id}, Ok(AssetMintDraft{{redacted}}))"),
+                Err(e) => write!(f, "MintDraft({asset_id}, Err({e:?}))"),
+            },
             Self::AssetsError => f.write_str("AssetsError"),
             Self::AssetDraft(Ok(_draft)) => f.write_str("AssetDraft(Ok(Draft{redacted}))"),
             Self::AssetDraft(Err(e)) => write!(f, "AssetDraft(Err({e:?}))"),
@@ -1991,6 +2012,10 @@ impl AppVm {
                 && matches!(self.route(), Screen::Assets | Screen::AssetDetail)
             {
                 self.issue_assets();
+            }
+            // P6-AS10: the sync line moved — Mint may come on or go off.
+            if flush.sync.is_some() && self.route() == Screen::AssetDetail {
+                self.sync_asset_detail();
             }
             // P6-X76b: a block can unlock a future and a tx can be a new
             // one: while a badge screen shows, read the locks again
@@ -3425,10 +3450,27 @@ impl AppVm {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_label(result);
                 }
-                VmResult::Assets { balances, sources } => {
+                VmResult::Assets {
+                    balances,
+                    sources,
+                    owned,
+                } => {
                     self.sections.assets.dirty = true;
+                    if let Some(owned) = owned {
+                        self.assets.set_owned(owned);
+                    }
                     self.apply_assets(balances, sources);
                     self.assets_fetch_landed();
+                }
+                VmResult::MintDraft { asset_id, res } => {
+                    self.sections.assets.dirty = true;
+                    // As `AssetDraft` below (P6-X21): a draft that lands
+                    // behind the lock screen opens nothing.
+                    if res.is_ok() && self.lock_screen_up() {
+                        self.drop_late_asset_draft();
+                    } else {
+                        self.apply_mint_draft(&asset_id, *res);
+                    }
                 }
                 VmResult::AssetsError => {
                     self.sections.assets.dirty = true;
@@ -3926,6 +3968,12 @@ impl AppVm {
                 self.sync_tx_detail();
             }
         }
+        // P6-AS10: the scan's state has no event of its own — the asset
+        // page's Mint follows it on the tick (an identical page is not
+        // re-written).
+        if self.route() == Screen::AssetDetail {
+            self.sync_asset_detail();
+        }
         // P6-X76b: a badge read a wallet change asked for inside the gap —
         // served once the gap has passed.
         self.serve_due_badges();
@@ -3935,7 +3983,12 @@ impl AppVm {
         if self.security.has_words() {
             let in_front = self.window_in_front();
             self.on_window_front_changed(in_front);
-            self.on_words_tick(now);
+            // P6-X68 ("Hides in 5:01"): a reveal can land in the pump just
+            // above, and its deadline is set from the real clock AT the
+            // apply. Counting it from this tick's `now` — read BEFORE the
+            // pump — shows "Hides in 5:01" on the first ticks, so the
+            // clock is re-read after the pump.
+            self.on_words_tick(Instant::now());
         }
         // P6-V19a: the lock screen's wait counts down (before the guards:
         // the wallet is locked while it runs).
@@ -6591,6 +6644,17 @@ impl AppVm {
         }
     }
 
+    /// P6-AS10: the assets this wallet owns (the node-less UI tests' seed;
+    /// the app's come with [`VmResult::Assets`]).
+    pub fn apply_owned_assets(&mut self, owned: Vec<asset_mint::OwnedRow>) {
+        self.assets.set_owned(owned);
+        match self.route() {
+            Screen::Assets => self.sync_assets(),
+            Screen::AssetDetail => self.sync_asset_detail(),
+            _ => {}
+        }
+    }
+
     /// An assets `Core` call died on the command thread (the
     /// `VmResult::AssetsError` path; the node-less UI tests call this
     /// directly): the screen keeps its last rows; one toast.
@@ -6700,7 +6764,7 @@ impl AppVm {
         let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
         // P6-X31-R (C1): a draft the sheet did not ask for, or cannot take,
         // is dropped (Core's draft expires unused): no route, no
-        // `set_draft`. The shared sheet has left the asset context (a plain
+        // `set_draft`. The shared sheet has left the asset send's context (a plain
         // Next came after this Send, or the sheet was cancelled), its
         // Confirm is out, a rebuild is out, or a send left while it ran is
         // still out. Applied, it would replace the draft under a running
@@ -6712,7 +6776,7 @@ impl AppVm {
         // detail before the draft landed (Back to Assets, Home): the sheet
         // opens only over its form.
         if opened
-            && (!rg.is_asset()
+            && (rg.asset_request().is_none()
                 || rg.confirming()
                 || rg.building()
                 || self.left_while_sending
@@ -6738,6 +6802,64 @@ impl AppVm {
             // frozen while a left send is out: that send's result
             // (`ConfirmLanded`) unfreezes it.
             self.assets.begin_send();
+            self.sections.assets.dirty = true;
+            self.sync_asset_detail();
+        }
+    }
+
+    /// P6-AS10: apply a `Core::draft_asset_mint` result (the
+    /// `VmResult::MintDraft` path), by [`Self::apply_asset_draft`]'s rules:
+    /// the sheet opens only over the page whose Mint asked for it, and never
+    /// over another sheet's work; a refusal shows on that page, or as a
+    /// toast when it is gone.
+    pub fn apply_mint_draft(&mut self, asset_id: &str, res: Result<AssetMintDraft, CoreError>) {
+        self.asset_draft_out = false; // P6-X31-d1 (C2)
+        let Some(r) = self.asset_review.clone() else {
+            self.assets.end_send();
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Send wiring missing".into(),
+                sticky: false,
+            });
+            return;
+        };
+        let page_shown = self.router.current() == Screen::AssetDetail
+            && self.assets.selected() == Some(asset_id);
+        let opened = res.is_ok();
+        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+        if opened
+            && (rg.issue_asset_id() != Some(asset_id)
+                || rg.confirming()
+                || rg.building()
+                || self.left_while_sending
+                || !page_shown)
+        {
+            drop(rg);
+            if !self.left_while_sending {
+                self.assets.end_send();
+            }
+            self.sections.assets.dirty = true;
+            return;
+        }
+        if opened {
+            self.router.navigate(Screen::SendReview);
+        }
+        asset_mint::apply_mint_draft(
+            &self.app,
+            &mut self.assets,
+            &mut rg,
+            asset_id,
+            page_shown,
+            res,
+        );
+        drop(rg);
+        if opened {
+            self.spend_sheet_opened(); // P6-V19b
+        } else {
+            if self.left_while_sending {
+                // P6-X31-R (C2): the left send's result unfreezes the form.
+                self.assets.begin_send();
+            }
             self.sections.assets.dirty = true;
             self.sync_asset_detail();
         }
@@ -6789,6 +6911,16 @@ impl AppVm {
     pub fn review_sheet_closed(&mut self) {
         if self.router.current() == Screen::SendReview {
             self.router.navigate(Screen::Home);
+        }
+        // P6-AS10: a sent asset sheet is done with — its context would keep
+        // Tools' review waiting ("busy with another send") until the next
+        // plain send.
+        if let Some(r) = &self.asset_review {
+            let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+            if rg.is_asset() && rg.sent() {
+                rg.cancel();
+                send::sync_review(&self.app, &mut rg);
+            }
         }
         // The asset sheet's confirm lands on Home (P5-FX-012 items 1–2):
         // re-seed its rows (the confirm changed the ledger) and refresh
@@ -6849,7 +6981,13 @@ impl AppVm {
         if let Some(r) = &self.asset_review {
             let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
             sending = rg.confirming();
+            let issue = rg.issue().is_some();
             rg.cancel();
+            if issue {
+                // P6-AS10: a mint's title and rows never stay behind the
+                // closed sheet (the Cancel button clears them itself).
+                send::sync_review(&self.app, &mut rg);
+            }
         }
         if sending {
             self.left_while_sending = true;
@@ -7034,20 +7172,31 @@ impl AppVm {
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| {
+                // P6-AS10: the owned assets first (the query writes the
+                // verified metadata row of one that is now in a block).
+                let owned = asset_mint::fetch_owned(core, rt);
                 let balances = rt.block_on(core.assets());
                 // Each asset's cached metadata source (P4-A3): absent = no
                 // resolved row → the row shows the short id and raw units.
                 let mut sources = std::collections::HashMap::new();
-                for b in &balances {
-                    if let Some(s) = rt.block_on(core.asset_meta_source(&b.asset_id)) {
-                        sources.insert(b.asset_id.clone(), s);
+                let ids = balances
+                    .iter()
+                    .map(|b| &b.asset_id)
+                    .chain(owned.iter().flatten().map(|o| &o.asset.asset_id));
+                for id in ids {
+                    if let Some(s) = rt.block_on(core.asset_meta_source(id)) {
+                        sources.insert(id.clone(), s);
                     }
                 }
-                (balances, sources)
+                (balances, sources, owned)
             },
             move |res| match res {
-                Ok((balances, sources)) => {
-                    let _ = tx.send(VmResult::Assets { balances, sources });
+                Ok((balances, sources, owned)) => {
+                    let _ = tx.send(VmResult::Assets {
+                        balances,
+                        sources,
+                        owned,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::AssetsError);
@@ -7529,6 +7678,18 @@ impl AppVm {
     /// the selected asset's detail plus the send form's state (only while
     /// its screen is shown).
     fn sync_asset_detail(&mut self) {
+        // P6-AS10: Mint waits for a synced wallet, by the rule Core's mint
+        // asks at the draft and again at the confirm: the live sync at the
+        // tip, nothing left unscanned, and the scan settled. Read here, so
+        // the page never shows an older answer than the rest of its state.
+        let steady = self.home.sync().is_some_and(|s| {
+            s.phase == rl_core::api::SyncPhase::SteadyState && s.uncovered_below.is_none()
+        });
+        let scanning = matches!(
+            rl_core::spv::spv_scan_state(),
+            Some(s) if s != rl_core::spv::ScanState::Settled
+        );
+        self.assets.set_synced(steady && !scanning);
         assets::sync_detail_to_global(&self.app, &mut self.assets);
     }
 

@@ -43,12 +43,13 @@ use crate::App;
 use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
+use crate::vm::asset_mint::{IssueSheet, mint_error_message};
 use crate::vm::format::TimeZone;
 use crate::vm::messages::{self, AmountProblem};
 use crate::vm::spend_window::SheetAuth;
 use rl_core::api::{
-    AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LockStatus,
-    LongLockOverride, SecretString, SendAmount, SendRequest, SpendProof,
+    AssetMintDraft, AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams,
+    LockStatus, LongLockOverride, SecretString, SendAmount, SendRequest, SpendProof,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
@@ -1462,6 +1463,11 @@ const FEE_INCLUDED_WARNING_PREFIX: &str = "fee included: total ";
 /// review sheet shows it only for a fee above zero (P6-X59).
 const FUTURE_FEE_WARNING_PREFIX: &str = "this future costs ";
 
+/// Core's mint-fee warning line (rl-core `asset_issue.rs`: `minting costs N
+/// RTM in network fees on top of the miner fee`): the mint review shows the
+/// same number as its `Mint fee` row (P6-AS10).
+const MINT_FEE_WARNING_PREFIX: &str = "minting costs ";
+
 /// The fee preset's index on the form (0 minimum · 1 priority · 2 custom —
 /// the order of `SendForm.preset-index` in ui/screens/send.slint; P6-V06).
 fn preset_index(preset: FeePreset) -> i32 {
@@ -2318,6 +2324,16 @@ pub struct ReviewVm {
     asset_request: Option<AssetSendRequest>,
     /// The display context for [`Self::asset_request`] (name, decimals).
     asset_display: Option<(String, u8)>,
+    /// P6-AS10: the asset issue (a mint) this sheet reviews: its title, rows
+    /// and button replace the send's. Set by the press
+    /// ([`Self::begin_issue`]), filled when the draft lands
+    /// ([`Self::set_issue`]). It is an asset sheet ([`Self::is_asset`]) with
+    /// no `asset_request`.
+    issue: Option<IssueSheet>,
+    /// P6-AS10: the last confirm that went out was an issue's, this draft.
+    /// Kept through [`Self::cancel`]: the result of a sheet left while its
+    /// Confirm ran still gets the issue's words ([`Self::refusal_message`]).
+    issue_confirm: Option<DraftId>,
     /// P6-V06-F1: the sheet reviews a "Send again at Priority" re-draft —
     /// Core's draft over EXACTLY the refused send's coins. It stays a
     /// same-coins plain send: "Make this a Future" hides (a future rebuild
@@ -2414,6 +2430,8 @@ impl ReviewVm {
             request,
             asset_request: None,
             asset_display: None,
+            issue: None,
+            issue_confirm: None,
             same_coins: false,
             params: match chain {
                 Chain::Mainnet => Params::MAINNET,
@@ -2452,6 +2470,7 @@ impl ReviewVm {
         self.request = Some(request);
         self.asset_request = None;
         self.asset_display = None;
+        self.issue = None;
         self.same_coins = false;
         self.forget_build(); // P6-X31: a new sheet visit waits for no old rebuild
     }
@@ -2522,8 +2541,58 @@ impl ReviewVm {
         self.asset_request = Some(request);
         self.asset_display = Some((name, decimals));
         self.request = None;
+        self.issue = None;
         self.same_coins = false;
         self.forget_build(); // P6-X31: as `set_request`
+    }
+
+    /// P6-AS10: a Mint press — the sheet waits for this asset's draft. The
+    /// ISSUE flow's sheet entry, as [`Self::set_asset_request`] is the asset
+    /// send's: no other request stays.
+    pub fn begin_issue(&mut self, asset_id: &str) {
+        self.issue = Some(IssueSheet::pressed(asset_id));
+        self.asset_request = None;
+        self.asset_display = None;
+        self.request = None;
+        self.same_coins = false;
+        self.forget_build(); // P6-X31: as `set_request`
+    }
+
+    /// P6-AS10: the issue's draft landed — what the sheet shows for it (call
+    /// before [`Self::set_draft`]).
+    pub fn set_issue(&mut self, sheet: IssueSheet) {
+        self.issue = Some(sheet);
+    }
+
+    /// P6-AS10: the issue's draft was refused: its context goes, unless the
+    /// sheet has moved on to something else.
+    pub fn drop_issue(&mut self, asset_id: &str) {
+        if self.issue_asset_id() == Some(asset_id) {
+            self.issue = None;
+        }
+    }
+
+    /// The asset the sheet's issue is for (`None` = not an issue).
+    #[must_use]
+    pub fn issue_asset_id(&self) -> Option<&str> {
+        self.issue.as_ref().map(|i| i.asset_id.as_str())
+    }
+
+    /// The issue the sheet shows (empty before its draft landed).
+    #[must_use]
+    pub fn issue(&self) -> Option<&IssueSheet> {
+        self.issue.as_ref()
+    }
+
+    /// The words for draft `id`'s refused confirm (P6-AS10): an issue's are
+    /// Core's own sentences, everything else is [`confirm_error_message`].
+    #[must_use]
+    pub fn refusal_message(&self, id: DraftId, e: &CoreError) -> String {
+        if self.issue_confirm == Some(id) {
+            mint_error_message(e)
+        } else {
+            confirm_error_message(e)
+        }
     }
 
     /// The asset request the sheet reviews, when this is an asset send.
@@ -2534,10 +2603,11 @@ impl ReviewVm {
 
     /// The sheet reviews an ASSET send (P5-A4-1b): the screen hides the
     /// "Make this a Future" expander then — an asset spend can't be wrapped
-    /// in a future (the `draft_send` rebuild path is RTM-only).
+    /// in a future (the `draft_send` rebuild path is RTM-only). P6-AS10: or
+    /// an asset issue (a mint), which opens over the asset page too.
     #[must_use]
     pub fn is_asset(&self) -> bool {
-        self.asset_request.is_some()
+        self.asset_request.is_some() || self.issue.is_some()
     }
 
     /// The chain the wallet runs on.
@@ -2644,6 +2714,26 @@ impl ReviewVm {
             .unwrap_or_default()
     }
 
+    /// P6-X68 (screenshot review): the note under the miner-fee row when
+    /// the draft's fee rate is NOT the wallet default — the form's preset
+    /// chip was switched (Minimum sends `None`, the wallet default applies),
+    /// so the sheet says which rate the user chose: "Priority · 2 sat/vB"
+    /// or "Custom · N sat/vB" (the form caption's style, minus the
+    /// "(wallet default)" tag). "" while the draft used the wallet default
+    /// (or no request is recorded) — the row then stands alone.
+    #[must_use]
+    pub fn fee_note_text(&self) -> String {
+        let Some(rate) = self.request.as_ref().and_then(|r| r.fee_rate_sats_per_vb) else {
+            return String::new();
+        };
+        let name = if rate == rl_core::api::FEE_PRESETS_SAT_PER_VB[1] {
+            "Priority"
+        } else {
+            "Custom"
+        };
+        format!("{name} · {rate} sat/vB")
+    }
+
     /// The special (future) fee in RTM — `None` when the draft carries
     /// none (the row stays hidden).
     #[must_use]
@@ -2681,7 +2771,9 @@ impl ReviewVm {
     /// line (P6-M4b): the sheet shows the same three numbers as its own
     /// rows (P6-M4c), in RTM; and, for a future with no special fee (the
     /// draft's `special_fee_sats` is 0 or absent), Core's `this future costs
-    /// 0 RTM …` line (P6-X59, rc.1 polish item 5: nothing to warn about).
+    /// 0 RTM …` line (P6-X59, rc.1 polish item 5: nothing to warn about);
+    /// and, for a mint, Core's `minting costs …` line (P6-AS10: the sheet
+    /// shows the fee as its own row).
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         let Some(d) = &self.draft else {
@@ -2693,6 +2785,7 @@ impl ReviewVm {
             .iter()
             .filter(|w| !(fee_included && w.starts_with(FEE_INCLUDED_WARNING_PREFIX)))
             .filter(|w| !(no_special_fee && w.starts_with(FUTURE_FEE_WARNING_PREFIX)))
+            .filter(|w| !(self.issue.is_some() && w.starts_with(MINT_FEE_WARNING_PREFIX)))
             .cloned()
             .collect()
     }
@@ -3053,6 +3146,8 @@ impl ReviewVm {
     pub fn begin_confirm(&mut self) {
         self.confirm_error.clear();
         self.confirming = true;
+        // P6-AS10: the result's words depend on what went out.
+        self.issue_confirm = self.draft_id().filter(|_| self.issue.is_some());
     }
 
     /// A `Core::confirm` is in flight (the busy state).
@@ -3080,6 +3175,12 @@ impl ReviewVm {
     #[must_use]
     pub fn confirm_error(&self) -> &str {
         &self.confirm_error
+    }
+
+    /// The sheet's draft was sent (P6-AS10).
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        self.txid.is_some()
     }
 
     /// The confirmed txid in display form ("" = not yet).
@@ -3191,6 +3292,7 @@ impl ReviewVm {
         self.txid = None;
         self.asset_request = None;
         self.asset_display = None;
+        self.issue = None;
         self.same_coins = false;
         // P6-V01 (Fable 008/009): Cancel empties the expander fields and the
         // password box (a typed password does not outlive the sheet).
@@ -3366,6 +3468,16 @@ pub trait ReviewDoor: Send + Sync {
         req: AssetSendRequest,
         on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     );
+    /// P6-AS10: `Core::draft_asset_mint` — one mint of an owned asset; the
+    /// result arrives through `on_done` and opens the SAME sheet and confirm
+    /// path. Default: `NotStarted` (a door without it mints nothing).
+    fn draft_asset_mint(
+        &self,
+        _asset_id: String,
+        on_done: Box<dyn FnOnce(Result<AssetMintDraft, CoreError>) + Send + 'static>,
+    ) {
+        on_done(Err(CoreError::NotStarted));
+    }
     /// Confirm (broadcast) a draft with the password.
     fn confirm(
         &self,
@@ -3483,6 +3595,17 @@ impl ReviewDoor for CoreDoor {
         );
     }
 
+    fn draft_asset_mint(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(Result<AssetMintDraft, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.draft_asset_mint(&asset_id)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
     fn confirm(
         &self,
         id: DraftId,
@@ -3596,8 +3719,29 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     // P5-A4-1b: the sheet reviews an ASSET send (the title changes and the
     // future expander hides — an asset spend can't be a future).
     g.set_is_asset(vm.is_asset());
-    let rows: Vec<crate::OutputRow> = vm
-        .outputs()
+    // P6-AS10: a mint's title, rows and button ("" / none for a send).
+    let issue = vm.issue().cloned().unwrap_or_default();
+    g.set_issue_title(SharedString::from(issue.title));
+    g.set_issue_confirm(SharedString::from(issue.confirm));
+    let issue_rows: Vec<crate::IssueRow> = issue
+        .rows
+        .into_iter()
+        .map(|(label, value)| crate::IssueRow {
+            label: SharedString::from(label),
+            value: SharedString::from(value),
+        })
+        .collect();
+    if let Some(m) = rows_in_place(&g.get_issue_rows(), issue_rows) {
+        g.set_issue_rows(m);
+    }
+    // A mint shows its own rows: its RTM outputs are change only, and its
+    // asset output has no unit here.
+    let outputs = if vm.issue().is_some() {
+        Vec::new()
+    } else {
+        vm.outputs()
+    };
+    let rows: Vec<crate::OutputRow> = outputs
         .into_iter()
         .map(|r| {
             // P5-FX-008: the kind + its label ride on the row (the screen
@@ -3620,6 +3764,8 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         g.set_output_rows(m);
     }
     g.set_miner_fee(SharedString::from(vm.miner_fee_text()));
+    // P6-X68: the changed-fee note ("" hides the row).
+    g.set_fee_note(SharedString::from(vm.fee_note_text()));
     g.set_special_fee(
         vm.special_fee_text()
             .map(SharedString::from)
@@ -3880,15 +4026,17 @@ pub fn land_confirm(
     let other_sheet = guard.draft_id().is_some_and(|held| held != id);
     if other_sheet {
         let other_confirming = guard.confirming();
+        let refusal = res.as_ref().err().map(|e| guard.refusal_message(id, e));
         drop(guard);
         if let Some(tx) = sheet_tx {
-            match &res {
-                Ok(txid) => {
+            match (&res, refusal) {
+                (Ok(txid), _) => {
                     let _ = tx.send(super::VmResult::SendSentToast { txid: *txid });
                 }
-                Err(e) => {
-                    let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                (Err(_), Some(m)) => {
+                    let _ = tx.send(super::VmResult::SendErrorToast(m));
                 }
+                (Err(_), None) => {}
             }
         }
         if other_confirming {
@@ -3937,7 +4085,9 @@ pub fn land_confirm(
         && let Some(tx) = sheet_tx
     {
         let _ = tx.send(super::VmResult::SendSheetClosed);
-        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+        let _ = tx.send(super::VmResult::SendErrorToast(
+            guard.refusal_message(id, e),
+        ));
     }
     // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves the form's
     // label for the payee (non-empty only, fire-and-forget).
@@ -5703,6 +5853,42 @@ mod tests {
         assert_eq!(vm.special_fee_text(), None);
         assert_eq!(vm.total_text(), "2.0002");
         assert!(vm.warnings().is_empty());
+    }
+
+    /// P6-X68 (screenshot review): the sheet's miner-fee row carries the
+    /// changed-fee note only when the draft's rate is not the wallet
+    /// default (Minimum sends `None`).
+    #[test]
+    fn fee_note_shows_the_changed_rate() {
+        // Minimum (the default): no note — the row stands alone.
+        let vm = review_vm();
+        assert_eq!(vm.fee_note_text(), "", "Minimum → wallet default");
+
+        // Priority chip: the named preset + its rate.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Priority);
+        let vm = ReviewVm::new(form.build_request().expect("request"), Chain::Regtest);
+        assert_eq!(vm.fee_note_text(), "Priority · 2 sat/vB");
+
+        // Custom chip with a validated rate: the typed rate.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Custom);
+        assert_eq!(form.set_custom_rate("7"), "");
+        let vm = ReviewVm::new(form.build_request().expect("request"), Chain::Regtest);
+        assert_eq!(vm.fee_note_text(), "Custom · 7 sat/vB");
+
+        // A custom chip with NO valid rate sends the wallet default
+        // (request_fee_rate → None): no note either.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Custom);
+        assert_ne!(form.set_custom_rate("0"), "");
+        assert_eq!(form.request_fee_rate(), None);
     }
 
     /// P5-FX-008 (finding 008): pay 1 RTM, 4 RTM change, a 226-sat fee —

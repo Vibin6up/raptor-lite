@@ -175,44 +175,10 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             }
             println!("G0 card gate — crate `{c}`, card {card}");
             step("fmt", || cargo(&root, &["fmt", "--check"]))?;
-            step("clippy -D warnings", || {
-                cargo(
-                    &root,
-                    &["clippy", "-p", &c, "--all-targets", "--", "-D", "warnings"],
-                )
-            })?;
-            // `--test-threads=1`: the live-harness acceptance tests must
-            // not interleave — mempool_regtest (a) and (b) share one
-            // harness and (b) flips `regtest mode` globally mid-run, so a
-            // parallel (a) loses its InstantSend lock window (the test
-            // file itself says to run single-threaded). Serial unit tests
-            // cost a couple of minutes at the gate; correctness wins.
-            // P6-E7: every crate except xtask runs with `--nocapture` so
-            // libtest does not swallow a passing live test's `E2E-SKIP:`
-            // line (P6-F005: rl-cli's G0 passed all four e2e binaries in 0 s
-            // and the log showed nothing); the step tees both streams,
-            // scans them, and shows the skips it found. P6-V42: a skip
-            // fails G0 only with the harness up (`RL_REGTEST_ENV` handed to
-            // the tests, `live_skip_decision`); G1 fails on any skip, and
-            // each binary that did not run everything gets a summary line
-            // (`test_binary_summaries`). P6-E2: `--crate xtask`
-            // takes a different path — xtask has no live tests, so an
-            // `E2E-SKIP:` marker in its own test output is a leak, and the
-            // step captures both streams and scans them
-            // (xtask_card_tests), still failing on any marker.
-            let mut live_skipped = 0usize;
-            step("tests", || {
-                if c == "xtask" {
-                    xtask_card_tests(&root)
-                } else {
-                    live_skipped = crate_card_tests(&root, &c)?;
-                    Ok(())
-                }
-            })?;
-            // Same doc gate as G1's workspace-wide `doc -D warnings`, scoped
-            // to the crate: doc-comment breakage must not land on main.
-            // Tools-only cards (no --crate) skip it.
-            step("doc -D warnings", || card_doc(&root, &c))?;
+            // P6-X97: the cheap checks run before clippy and the tests, so a
+            // rule break shows in seconds, not after the whole gate
+            // (P6-AS10's red: 38 minutes of tests, then one 0.4 s check).
+            // `--static` stops after them: a builder's quick check, no G0.
             step("deps-check", checks::deps_check)?;
             step("unsafe-check", checks::unsafe_check)?;
             // P6-V30: COIN and the dust limit are written in one module.
@@ -251,6 +217,48 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                 step("ui auto-lock rule", || checks::rl_gui_autolock_rule(&root))?;
             }
             step("owned files", || checks::owned_check(&card))?;
+            if args.iter().any(|a| a == "--static") {
+                println!("static checks ok (crate `{c}`, card {card}); not a G0");
+                return Ok(());
+            }
+            step("clippy -D warnings", || {
+                cargo(
+                    &root,
+                    &["clippy", "-p", &c, "--all-targets", "--", "-D", "warnings"],
+                )
+            })?;
+            // `--test-threads=1`: the live-harness acceptance tests must
+            // not interleave — mempool_regtest (a) and (b) share one
+            // harness and (b) flips `regtest mode` globally mid-run, so a
+            // parallel (a) loses its InstantSend lock window (the test
+            // file itself says to run single-threaded). Serial unit tests
+            // cost a couple of minutes at the gate; correctness wins.
+            // P6-E7: every crate except xtask runs with `--nocapture` so
+            // libtest does not swallow a passing live test's `E2E-SKIP:`
+            // line (P6-F005: rl-cli's G0 passed all four e2e binaries in 0 s
+            // and the log showed nothing); the step tees both streams,
+            // scans them, and shows the skips it found. P6-V42: a skip
+            // fails G0 only with the harness up (`RL_REGTEST_ENV` handed to
+            // the tests, `live_skip_decision`); G1 fails on any skip, and
+            // each binary that did not run everything gets a summary line
+            // (`test_binary_summaries`). P6-E2: `--crate xtask`
+            // takes a different path — xtask has no live tests, so an
+            // `E2E-SKIP:` marker in its own test output is a leak, and the
+            // step captures both streams and scans them
+            // (xtask_card_tests), still failing on any marker.
+            let mut live_skipped = 0usize;
+            step("tests", || {
+                if c == "xtask" {
+                    xtask_card_tests(&root)
+                } else {
+                    live_skipped = crate_card_tests(&root, &c)?;
+                    Ok(())
+                }
+            })?;
+            // Same doc gate as G1's workspace-wide `doc -D warnings`, scoped
+            // to the crate: doc-comment breakage must not land on main.
+            // Tools-only cards (no --crate) skip it.
+            step("doc -D warnings", || card_doc(&root, &c))?;
             // P6-E7: the final line carries the live-skip count (0 for a
             // crate whose tests print no marker, or for xtask, where any
             // marker already failed the tests step).
