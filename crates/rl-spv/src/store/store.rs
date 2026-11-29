@@ -104,13 +104,13 @@ impl Store {
                 crate::store::headers_dat::persist_checkpoint_row(&tx, cp)?;
             }
         }
+        // Rows that don't validate leave the store as it was.
+        let table = CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&tx)?)?;
         // P6-X45d: a cold start sets the base itself, so no extension
         // swap's pending marker may outlive it and move the base later.
         crate::store::headers_dat::del_meta(&tx, crate::store::headers_dat::EXTEND_PENDING_KEY)?;
         crate::store::headers_dat::set_meta(&tx, "base_height", &base_height.to_string())?;
         tx.commit().map_err(StoreError::Sql)?;
-        let table =
-            CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&conn)?)?;
 
         let dat = HeadersDat::open(dir, base_height, 1_024)?;
         Ok(Self {
