@@ -4,11 +4,13 @@
 //! `ShotCtx::stage_services` runs the WHOLE create flow through the product's own
 //! callbacks (back to Create, name + password, the words step, verify three) and lands on
 //! this screen with the wallet's local settings loaded (`Core::settings` — a local read,
-//! so it works offline: the PLAN §6.10 defaults — prices on, update check on, IPFS
-//! previews "ask").
+//! so it works offline: the PLAN §6.10 defaults — prices on, update check on, the asset
+//! name check on (P6-AS9b), IPFS previews "ask"). The load lands the name-check switch
+//! on the `OnboardingServices` global (the `SettingsLoad` read), so the fourth card shows
+//! without any hand-seeded property.
 //!
-//! Visible difference vs main's PNG: none expected — the same loaded state, now reached
-//! by the real onboarding flow instead of hand-seeded globals.
+//! Visible difference vs main's PNG: the fourth card (the asset-name check, on) sits
+//! between the update card and the IPFS card.
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;

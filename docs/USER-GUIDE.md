@@ -184,8 +184,9 @@ first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already e
 words can be shown again in Settings → Security.
 
 When you finish creating, restoring or importing a wallet, the **Outbound services** screen lists
-the requests Raptor Lite makes for you (prices, the update check, asset previews), each with a
-switch. All are optional, and you can change them later in **Settings → Services** (see
+the requests Raptor Lite makes for you (prices, the update check, the asset name check, asset
+previews), each with a switch. All are optional, and you can change them later in
+**Settings → Services** (see
 [Services](#services)).
 
 Then Home asks once: "Turn on Two-Factor Authentication (2FA)?" with **Set up now** and
