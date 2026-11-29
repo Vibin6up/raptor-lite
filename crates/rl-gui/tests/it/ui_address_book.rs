@@ -66,6 +66,7 @@ fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }
@@ -86,6 +87,7 @@ fn detail_for(address: &Address) -> TxDetail {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![rl_core::api::ScriptView {

@@ -19,7 +19,8 @@ use std::collections::HashMap;
 
 use rl_core::Txid;
 use rl_core::api::{
-    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
+    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, RewardTag, SyncPhase, SyncProgress,
+    TxSummary,
 };
 use rl_core::spv::ScanState;
 
@@ -48,19 +49,17 @@ pub struct Row {
     /// The row's day and clock ("Today - 3:42 PM"; P6-X37,
     /// [`format::TimeSettings::row_time`]).
     pub subtitle: String,
-    /// P6-X76b: a future row's time left while locked (the badge's
-    /// [`super::futures::FutureBadge::time_left`], "unlocks in ~9 blocks
-    /// (~18 min)"); "" for other rows and once unlocked.
-    pub countdown: String,
-    /// P6-X76b: the future badge's words ("Future locked" / "Future
-    /// unlocked"); "" = not a future.
-    pub future_label: String,
-    /// P6-X76b: the future is still locked (the closed padlock).
-    pub future_locked: bool,
-    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
-    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
-    /// the countdown slot).
-    pub future_short: String,
+    /// P6-X111: the row badge's kind in the countdown slot — "" = a normal
+    /// payment: "future" (the lock), "mined" (the pickaxe), "node" (the
+    /// server). A future wins over a reward tag: the unlock state is what
+    /// the row needs first.
+    pub badge_kind: String,
+    /// P6-X111: the badge's words ("Locked: 10 blocks", "Unlocked", "Mined",
+    /// "Node reward"); "" with an empty kind.
+    pub badge_word: String,
+    /// P6-X111: "future" only — the coin is matured (the open lock, success
+    /// colour).
+    pub badge_unlocked: bool,
     /// The signed net amount at the decimals in force (P6-X37,
     /// [`format::browse_net`]).
     pub trailing: String,
@@ -517,6 +516,22 @@ impl HomeVm {
                     .get(&t.txid)
                     .map(|l| super::futures::badge(l, self.tip, now))
                     .unwrap_or_default();
+                // P6-X111: the ONE badge per row — a future's lock wins over
+                // a reward tag; MinedAndNode reads as the pickaxe (the row
+                // shows one pill).
+                let (badge_kind, badge_word, badge_unlocked) = if fb.label.is_empty() {
+                    match t.reward {
+                        Some(RewardTag::Mined) | Some(RewardTag::MinedAndNode) => {
+                            ("mined".to_owned(), "Mined".to_owned(), false)
+                        }
+                        Some(RewardTag::Node) => {
+                            ("node".to_owned(), "Node reward".to_owned(), false)
+                        }
+                        None => (String::new(), String::new(), false),
+                    }
+                } else {
+                    ("future".to_owned(), fb.word.clone(), !fb.locked)
+                };
                 Row {
                     badge: sb.badge,
                     badge_label: sb.label,
@@ -524,12 +539,9 @@ impl HomeVm {
                     title: format::row_title(t, None, None),
                     // P6-X37 item 7: "Today - 3:42 PM".
                     subtitle: times.row_time(t.timestamp, now),
-                    // P6-X76b (review C1): the row's slot shows the SHORT
-                    // time-left form (the Detail keeps the long sentence).
-                    countdown: fb.time_left_short,
-                    future_label: fb.label,
-                    future_locked: fb.locked,
-                    future_short: fb.short,
+                    badge_kind,
+                    badge_word,
+                    badge_unlocked,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(t.net_sats),
                     txid: t.txid.to_display_hex(),
@@ -651,10 +663,9 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             instant_locked: r.instant_locked,
             title: SharedString::from(r.title),
             subtitle: SharedString::from(r.subtitle),
-            countdown: SharedString::from(r.countdown),
-            future_label: SharedString::from(r.future_label),
-            future_locked: r.future_locked,
-            future_short: SharedString::from(r.future_short),
+            badge_kind: SharedString::from(r.badge_kind),
+            badge_word: SharedString::from(r.badge_word),
+            badge_unlocked: r.badge_unlocked,
             trailing: SharedString::from(r.trailing),
             txid: SharedString::from(r.txid),
         })
@@ -692,6 +703,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }
     }
@@ -753,6 +765,7 @@ mod tests {
             label: Some("alice".to_owned()),
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         };
         vm.apply_tx(&labeled);

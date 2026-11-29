@@ -20,7 +20,7 @@
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::vm::{format, home, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
-use rl_core::api::{AssetBalance, FutureLock, IssueKind, ScriptView, TxSummary};
+use rl_core::api::{AssetBalance, FutureLock, IssueKind, RewardTag, ScriptView, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::ModelRc;
@@ -794,6 +794,8 @@ impl TxDetailVm {
         // P6-AS8: the kind line — the issue words shared with the activity
         // row ([`format::issue_kind_words`]). A mint's name and decimals
         // resolve against the held assets, its amount formats at them.
+        // P6-X111: a coinbase (no issue) reads its reward tag instead —
+        // "Mining reward" / "Smartnode reward".
         let (name, amount) = match &s.issue {
             Some(IssueKind::Minted { asset_id, amount }) => {
                 let meta = self
@@ -809,7 +811,12 @@ impl TxDetailVm {
             }
             _ => (None, None),
         };
-        let kind = format::issue_kind_words(&s.issue, name, amount.as_deref());
+        let kind = match s.reward {
+            Some(RewardTag::MinedAndNode) => "Mining reward + Smartnode reward".to_owned(),
+            Some(RewardTag::Mined) => "Mining reward".to_owned(),
+            Some(RewardTag::Node) => "Smartnode reward".to_owned(),
+            _ => format::issue_kind_words(&s.issue, name, amount.as_deref()),
+        };
         DetailView {
             found: true,
             loading: self.loading,
@@ -1785,6 +1792,7 @@ mod tests {
                 label: Some("alice".to_owned()),
                 instant_locked: false,
                 consolidation: false,
+                reward: None,
                 issue: None,
             },
             inputs: vec![script(true, true, Some(100_000_000))],
@@ -1827,6 +1835,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         };
         vm.apply_tx(&other);
@@ -1858,6 +1867,7 @@ mod tests {
                 label: label.map(str::to_owned),
                 instant_locked: false,
                 consolidation: false,
+                reward: None,
                 issue: None,
             },
             inputs: vec![script(false, false, Some(2_000))],
@@ -1918,6 +1928,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                reward: None,
                 issue: None,
             },
             inputs: vec![script(true, true, Some(2_000))],
@@ -1957,6 +1968,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                reward: None,
                 issue: None,
             },
             inputs: vec![script(true, true, Some(1_000))],
