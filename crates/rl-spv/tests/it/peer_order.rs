@@ -106,23 +106,24 @@ fn tiers_handshaken_smartnode_book_seed() {
     // Handshaken first, best score first.
     assert_eq!(h[0], "10.2.0.1");
     assert_eq!(h[1], "10.1.0.1");
-    // Then the smartnodes (their tie is shuffled; the set is fixed).
-    for x in &h[2..4] {
-        assert!(x == "10.3.0.1" || x == "10.4.0.1", "pos: {x}");
+    // P6-X107: then the tiers are mixed — smartnode, book, smartnode, seed
+    // (a tie is shuffled; the set is fixed); the smartnodes are used up, so
+    // the next places go to the book (both 5.0s before the 1.0) and a seed.
+    for x in [&h[2], &h[4]] {
+        assert!(x == "10.3.0.1" || x == "10.4.0.1", "smartnode: {x}");
     }
-    // Then the book: both 5.0s before the 1.0.
-    assert!(h[4] == "10.5.0.1" || h[4] == "10.7.0.1", "pos 4: {}", h[4]);
-    assert!(h[5] == "10.5.0.1" || h[5] == "10.7.0.1", "pos 5: {}", h[5]);
-    assert_eq!(h[6], "10.6.0.1");
-    // The last slot: one of the seeds.
-    assert!(
-        h[7].starts_with("10.8")
-            || h[7].starts_with("10.9")
-            || h[7].starts_with("10.10")
-            || h[7].starts_with("10.11"),
-        "pos 7: {}",
-        h[7]
-    );
+    for x in [&h[3], &h[6]] {
+        assert!(x == "10.5.0.1" || x == "10.7.0.1", "book: {x}");
+    }
+    for x in [&h[5], &h[7]] {
+        assert!(
+            x.starts_with("10.8")
+                || x.starts_with("10.9")
+                || x.starts_with("10.10")
+                || x.starts_with("10.11"),
+            "seed: {x}"
+        );
+    }
 }
 
 #[test]

@@ -82,6 +82,10 @@ struct X69e {
     never_done: AtomicBool,
     /// `prune_after_scan` calls.
     prunes: AtomicU64,
+    /// P6-X107: the heights through this one were asked for with this watch
+    /// by a session that a switch ended; only a second ask (the re-check)
+    /// runs there with the set the runtime hands over.
+    session1: Mutex<Option<(u64, WatchSet)>>,
 }
 
 impl X69e {
@@ -90,8 +94,14 @@ impl X69e {
         hashes: &[Hash256],
         start: u64,
         end: u64,
+        again: bool,
     ) -> (Vec<SpvEvent>, Vec<(Hash256, u64)>) {
-        let watch = self.last_watch.lock().unwrap();
+        let session1 = self.session1.lock().unwrap();
+        let last = self.last_watch.lock().unwrap();
+        let watch = match &*session1 {
+            Some((through, first)) if !again && end <= *through => first,
+            _ => &*last,
+        };
         let (mut events, mut withheld) = (Vec::new(), Vec::new());
         for (height, tx, held) in self.txs.lock().unwrap().iter() {
             let pays = watch.hash160s.iter().any(|h| pays(tx, h));
@@ -184,10 +194,12 @@ impl SpvSide for RoundSide {
     }
     fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
         *self.x69e.last_watch.lock().unwrap() = watch.clone();
-        let nth = {
+        let (nth, again) = {
             let mut asks = self.asks.lock().unwrap();
+            let again = asks.contains(&(false, start));
             asks.push((false, start));
-            asks.iter().filter(|(step2, _)| !*step2).count() as u64
+            let nth = asks.iter().filter(|(step2, _)| !*step2).count() as u64;
+            (nth, again)
         };
         if nth == self.fail_on_ask.load(Ordering::SeqCst) {
             return Err(SpvError::Phase {
@@ -200,7 +212,7 @@ impl SpvSide for RoundSide {
             0 => tip,
             step => (start + step - 1).min(tip),
         };
-        let (mut events, gated) = self.x69e.batch(&self.hashes, start, end);
+        let (mut events, gated) = self.x69e.batch(&self.hashes, start, end, again);
         let mut late = self.x69e.late.lock().unwrap();
         if start > tip
             && let Some((height, tx)) = late.pop_front()
@@ -237,7 +249,7 @@ impl SpvSide for RoundSide {
         {
             let start = marker + 1;
             self.asks.lock().unwrap().push((true, start));
-            let (events, gated) = self.x69e.batch(&self.hashes, start, tip);
+            let (events, gated) = self.x69e.batch(&self.hashes, start, tip, false);
             let mut withheld = self.withheld_in(start, tip);
             withheld.extend(gated);
             let resume = withheld
@@ -882,6 +894,56 @@ fn x69e_c3_a_cut_after_the_first_coin_batch_leaves_the_floor() {
         rig.rt.pump(&wallet).expect("a round completes");
         assert!(rig.booked(&spend), "startup {startup}: the spend is found");
         assert_eq!(rig.unspent(), 0);
+        assert_eq!(rig.marker(), 40);
+        assert_eq!(growth_floor(&rig.db_path), None, "the re-check is done");
+    }
+}
+
+/// P6-X107: a switch in the middle of a scan, which the runtime does not
+/// see. The requests of the session it ended, through block 20, all went
+/// out with the watch that session started with: they deliver the coin at
+/// 5, but not its spend at 18, nor the payment at 19 to the address the
+/// coin's payment derived. The next session covers only 21 and up. The
+/// floor that the coin stored is there when the pass ends (here the
+/// re-check is cut, as by a peer error), and the re-check finds both.
+#[test]
+fn x107_what_a_switched_session_passed_is_found_by_the_recheck() {
+    for startup in [true, false] {
+        let fp = third_party_tx();
+        let shape = Shape {
+            step: 10,
+            ..Shape::default()
+        };
+        let mut rig = Rig::build("x107-switch", 12, &fp, None, false, true, shape);
+        let wallet = BookWallet::new(&rig, true);
+        let coin = pay_tx(&PAYEE, 0xC3);
+        let spend = spend_of(&coin);
+        let far = pay_tx(&FAR, 0xFA);
+        rig.txs(&[(5, &coin, false), (18, &spend, false), (19, &far, false)]);
+        let first = WatchSet {
+            hash160s: vec![PAYEE],
+            ..WatchSet::default()
+        };
+        *rig.side.x69e.session1.lock().unwrap() = Some((20, first));
+        let go = |rig: &mut Rig| match startup {
+            true => rig.rt.startup(&wallet),
+            false => rig.rt.pump(&wallet),
+        };
+
+        rig.side.fail_on_ask.store(5, Ordering::SeqCst);
+        let _ = go(&mut rig);
+        assert_eq!(rig.scan_starts(), [1, 11, 21, 31, 1], "startup {startup}");
+        assert_eq!(rig.marker(), 40, "the pass is done");
+        assert!(rig.booked(&coin));
+        assert!(!rig.booked(&spend) && !rig.booked(&far));
+        assert_eq!(growth_floor(&rig.db_path), Some(0), "startup {startup}");
+
+        rig.side.fail_on_ask.store(0, Ordering::SeqCst);
+        go(&mut rig).expect("the re-check completes");
+        rig.rt.pump(&wallet).expect("a round completes");
+        assert!(rig.booked(&spend), "startup {startup}: the spend is found");
+        assert!(rig.booked(&far), "startup {startup}: the payment is found");
+        assert_eq!(rig.unspent(), 1, "only the later payment's coin");
         assert_eq!(rig.marker(), 40);
         assert_eq!(growth_floor(&rig.db_path), None, "the re-check is done");
     }

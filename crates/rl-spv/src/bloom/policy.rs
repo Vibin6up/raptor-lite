@@ -139,11 +139,12 @@ pub const MIN_SCAN_PEERS: usize = 2;
 /// without this rule.
 pub const STALL_SECS: u32 = 10;
 
-/// The share, in percent, of a peer's still-unconfirmed heights that the
-/// remaining live peers must already have confirmed before the peer
-/// counts as lagging the group (P6-A2o, PLAN §5.3 companion). 75 rather
-/// than 100: a batch three-quarters confirmed by everyone else is
-/// finished, and the one peer still owing confirmations is behind the
+/// The share, in percent, of a peer's still-unconfirmed heights that
+/// [`MIN_SCAN_PEERS`] other live peers (the only other one, with two)
+/// must each have confirmed before the peer counts as lagging the group
+/// (P6-A2o, P6-X107, PLAN §5.3 companion). 75 rather
+/// than 100: a batch three-quarters confirmed by the others is
+/// finished, and the peer still owing confirmations is behind the
 /// group, not mid round-trip — while a slow-but-honest tail (the last
 /// few heights the group itself is still confirming) does not protect
 /// a peer whose own confirmations have effectively stopped.
