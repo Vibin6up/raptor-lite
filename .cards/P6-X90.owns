@@ -1,0 +1,8 @@
+# P6-X90 (ui-shots part): the activity + tx-detail scenes ensure the world is
+# funded before their send-path preconditions (the builder's A/B failures).
+# The toast placement part (toast.slint + tests/it/ui_home.rs) landed in the
+# rc.2 train separately (Claude, 11-29) and is NOT part of this branch.
+.cards/P6-X90*
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/src/shots/tx_detail.rs
