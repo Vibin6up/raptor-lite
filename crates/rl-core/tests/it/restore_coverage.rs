@@ -908,6 +908,7 @@ fn tokens_on_a_never_paid_address_are_recorded() {
         coin: Some((tx.clone(), TIP - 50)),
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
