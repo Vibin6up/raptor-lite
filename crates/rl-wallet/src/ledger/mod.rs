@@ -791,15 +791,16 @@ impl Ledger {
 
     /// P6-X64b (X64-DIAG Fix 1): would a `Mined` apply of `tx` book anything?
     ///
-    /// The negation of `on_mined`'s early return: true when the ledger
-    /// already holds a row for the txid (an unmined own send, or an earlier
-    /// apply in the same scan batch) or the tx is `relevant` to the
-    /// wallet. The scan path (rl-core's `on_event` ScanTx arm) asks this
-    /// BEFORE touching the ledger so a bloom false positive — a tx that
-    /// cannot touch the wallet — costs no ledger write, no header-times
-    /// rewrite and no change-counter bump: a counter bump rebuilds the
-    /// cached watch set (rl-core keys it on the counter), and a full-scan
-    /// round delivers hundreds of them per batch.
+    /// The negation of `on_mined`'s early return, via the one shared check
+    /// (`would_book_on`): true when the ledger already holds a row for the
+    /// txid (an unmined own send, or an earlier apply in the same scan
+    /// batch) or the tx is `relevant` to the wallet. The scan path
+    /// (rl-core's `on_event` ScanTx arm) asks this BEFORE touching the
+    /// ledger so a bloom false positive — a tx that cannot touch the
+    /// wallet — costs no ledger write, no header-times rewrite and no
+    /// change-counter bump: a counter bump rebuilds the cached watch set
+    /// (rl-core keys it on the counter), and a full-scan round delivers
+    /// hundreds of them per batch.
     ///
     /// Cost when it returns false: one `transactions` lookup plus
     /// `relevant_on`'s cached `EXISTS` probes (at most one per output,
@@ -811,10 +812,8 @@ impl Ledger {
     /// seen and still books with the block's time.
     pub fn would_book(&self, tx: &RawTx) -> Result<bool, LedgerError> {
         let conn = self.db.conn();
-        if load_tx_row(conn, &tx.txid())?.is_some() {
-            return Ok(true);
-        }
-        relevant_on(conn, &self.params, tx)
+        let existing = load_tx_row(conn, &tx.txid())?;
+        would_book_on(conn, &self.params, tx, existing.as_ref())
     }
 
     /// Current balances (PLAN §6.4): Available (Confirmed + Final + Instant
@@ -1828,7 +1827,10 @@ impl Ledger {
     ) -> Result<(), LedgerError> {
         let txid = tx.txid();
         let existing = load_tx_row(conn, &txid)?;
-        if existing.is_none() && !relevant_on(conn, &self.params, tx)? {
+        // P6-X64b-f1 (C3): the same one check `would_book` runs (the scan
+        // path asks it before touching the ledger) — keep them together in
+        // `would_book_on`.
+        if !would_book_on(conn, &self.params, tx, existing.as_ref())? {
             return Ok(());
         }
         let (amount_in, amount_out, fee) = amounts_for(conn, tx)?;
@@ -2463,6 +2465,29 @@ fn save_header_times(
 }
 
 // ── shared SQL helpers ────────────────────────────────────────────────────
+
+/// P6-X64b-f1 (C3): the one "would this `Mined` apply of `tx` book
+/// anything?" check — true when the ledger already holds `existing` (an
+/// unmined own send, or an earlier apply in the same scan batch) or the tx
+/// is `relevant` to the wallet.
+///
+/// [`Ledger::would_book`] and `Ledger::on_mined`'s early return must both
+/// keep running this ONE check: the former lets the scan path skip the
+/// apply entirely for a bloom false positive, the latter returns before
+/// paying for amounts, header times and the row write. If the two ever
+/// disagreed, the scan path would skip booking a real wallet tx or pay
+/// full-apply cost for a false positive.
+fn would_book_on(
+    conn: &Connection,
+    params: &Params,
+    tx: &RawTx,
+    existing: Option<&TxRow>,
+) -> Result<bool, LedgerError> {
+    if existing.is_some() {
+        return Ok(true);
+    }
+    relevant_on(conn, params, tx)
+}
 
 /// Is this tx relevant? It pays one of our addresses, or spends one of our
 /// outpoints.

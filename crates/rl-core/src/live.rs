@@ -49,20 +49,6 @@ use crate::spv::{
 /// startup — settles as today.
 pub const MEMPOOL_REUSE_WINDOW: Duration = Duration::from_secs(30);
 
-/// P6-X64b (X64-DIAG Fix 2): the number of step-2 scan batches a single
-/// pump round may drive before it ends and lets the next round continue.
-///
-/// Why 4: one batch is [`rl_spv::live::SCAN_BATCH_BLOCKS`] (2000)
-/// fully-scanned blocks, so 4 batches cap one round's scan work at 8000
-/// blocks — about three and a half weeks of mainnet chain. That is enough
-/// for the measured launch-week deficit (~4000 blocks) to drain in ONE
-/// quiet round, yet small enough that a far larger backlog (a wallet left
-/// offline for weeks) never holds a single round open for minutes — quit
-/// and the UI stay responsive — and the per-round resume-marker persist
-/// (the runtime writes each batch's `resume` in its events' transaction)
-/// shrinks the crash-restart rescan window to at most 8000 blocks.
-const PUMP_SCAN_BATCHES_PER_ROUND: usize = 4;
-
 /// The steps a steady round runs (P6-A2q), computed by [`round_plan`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoundPlan {
@@ -164,23 +150,12 @@ pub struct LiveSide {
     /// for a batch.
     #[cfg(test)]
     scan_asks: std::sync::atomic::AtomicUsize,
-    /// Test seam (P6-X64b): the pump's step-2 batch stream — when set, the
-    /// round's step 2 asks this instead of [`LiveNet::scan_batch`], so a
-    /// test can deliver a multi-batch range on an offline net.
-    #[cfg(test)]
-    scripted_scans: Mutex<Option<ScriptedScans>>,
 }
 
 /// The header passes a test scripts ([`LiveSide::header_pass`]).
 #[cfg(test)]
 type ScriptedPasses =
     Box<dyn FnMut() -> Result<rl_spv::live::LiveTip, rl_spv::live::LiveError> + Send>;
-
-/// The step-2 scan batches a test scripts (the `pump_scan_batch` seam):
-/// `(watch, start) -> batch`, standing in for [`LiveNet::scan_batch`].
-#[cfg(test)]
-type ScriptedScans =
-    Box<dyn FnMut(&WatchSet, u64) -> Result<LiveScanBatch, rl_spv::live::LiveError> + Send>;
 
 /// P6-X34: the least time between two steady-round header passes that run
 /// only for a pending downward extension, measured from the END of the
@@ -264,8 +239,6 @@ impl LiveSide {
             scripted_passes: Mutex::new(None),
             #[cfg(test)]
             scan_asks: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(test)]
-            scripted_scans: Mutex::new(None),
         }
     }
 
@@ -281,26 +254,6 @@ impl LiveSide {
             return script();
         }
         self.net.headers()
-    }
-
-    /// The pump's step-2 batch ask ([`LiveNet::scan_batch`]): a scripted
-    /// stream in tests (P6-X64b, so a multi-batch range can be driven on an
-    /// offline net), the real net otherwise.
-    fn pump_scan_batch(
-        &self,
-        watch: &WatchSet,
-        start: u64,
-    ) -> Result<LiveScanBatch, rl_spv::live::LiveError> {
-        #[cfg(test)]
-        if let Some(script) = self
-            .scripted_scans
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_mut()
-        {
-            return script(watch, start);
-        }
-        self.net.scan_batch(watch, start)
     }
 
     /// The `WatchSet` most recently scanned (B4-8 hook; empty before the
@@ -812,17 +765,10 @@ impl SpvSide for LiveSide {
         {
             let mut cursor = scanned + 1;
             let mut lowest_withheld: Option<u64> = None;
-            // P6-X64b (X64-DIAG Fix 2): at most K step-2 batches this round
-            // ([`PUMP_SCAN_BATCHES_PER_ROUND`] for the why): the runtime
-            // persists each batch's `resume` as the scan marker in the same
-            // transaction as its events, so the next round continues from
-            // it — a big deficit drains over a few quiet rounds instead of
-            // holding one round open for minutes.
-            let mut batches = 0usize;
             loop {
                 #[cfg(test)]
                 self.scan_asks.fetch_add(1, Ordering::SeqCst);
-                match self.pump_scan_batch(&watch, cursor) {
+                match self.net.scan_batch(&watch, cursor) {
                     Ok(batch) => {
                         // P3-H7 (F20): a payment the peers withheld
                         // caps the resume point below it — the next
@@ -847,12 +793,6 @@ impl SpvSide for LiveSide {
                             withheld: batch.withheld.clone(),
                         });
                         if batch.done {
-                            break;
-                        }
-                        // P6-X64b: the round's step 2 ends here; the range
-                        // resumes from the persisted marker next round.
-                        batches += 1;
-                        if batches >= PUMP_SCAN_BATCHES_PER_ROUND {
                             break;
                         }
                         cursor = batch.scanned + 1;
@@ -1531,119 +1471,6 @@ mod tests {
             side.scan_asks.load(Ordering::SeqCst),
             1,
             "a covered start is asked (offline, the ask fails; the round goes on)"
-        );
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// P6-X64b (X64-DIAG Fix 2): the round's step 2 drives at most
-    /// [`PUMP_SCAN_BATCHES_PER_ROUND`] (K) scan batches — the range
-    /// continues from the persisted resume marker in the NEXT round — so a
-    /// large backlog never holds one round open for minutes. A range that
-    /// finishes before K batches completes in one round (the final batch's
-    /// `done` still ends it).
-    #[test]
-    fn pump_round_step_two_caps_at_k_batches_and_resumes_next_round() {
-        fn scan_side(tag: &str, tip_offset: u64) -> (LiveSide, std::path::PathBuf, WalletDb) {
-            let (side, dir) = pending_side(tag);
-            script_passes(&side, vec![Some((true, true))]);
-            let base = rl_spv::params::MAINNET.newest_checkpoint_height;
-            let wallets = dir.join("wallets");
-            std::fs::create_dir_all(&wallets).unwrap();
-            let db = WalletDb::create(wallets.join("w.sqlite")).unwrap();
-            *side.last_watch.lock().unwrap() = WatchSet {
-                hash160s: vec![rl_primitives::hash::Hash160::of(&[7u8; 20])],
-                outpoints: Vec::new(),
-            };
-            // Step 2 serves 500-block batches from `start` up to the tip.
-            side.scripted_scans
-                .lock()
-                .unwrap()
-                .replace(Box::new(move |_watch, start| {
-                    let tip = base + tip_offset;
-                    let end = (start + 499).min(tip);
-                    Ok(LiveScanBatch {
-                        scanned: end,
-                        events: Vec::new(),
-                        withheld: Vec::new(),
-                        banned: Vec::new(),
-                        done: end == tip,
-                    })
-                }));
-            db.settings_set("scanned_height", &base.to_string())
-                .unwrap();
-            (side, dir, db)
-        }
-        let base = rl_spv::params::MAINNET.newest_checkpoint_height;
-        let step = 500u64;
-
-        // A 4500-block deficit = 9 batches: K per round, resumed from the
-        // marker the runtime persisted (the last batch's `resume`).
-        let (side, dir, db) = scan_side("x64b-cap", 4500);
-        let round = side.pump_round();
-        assert_eq!(
-            side.scan_asks.load(Ordering::SeqCst),
-            PUMP_SCAN_BATCHES_PER_ROUND,
-            "step 2 stops after K batches"
-        );
-        assert_eq!(
-            round.scan.len(),
-            PUMP_SCAN_BATCHES_PER_ROUND,
-            "one batch event per driven batch"
-        );
-        let resume = round.scan.last().expect("a batch").resume;
-        assert_eq!(
-            resume,
-            base + (PUMP_SCAN_BATCHES_PER_ROUND as u64) * step,
-            "the last batch's resume is the round's marker"
-        );
-
-        // The marker persisted: the next round resumes from it and drives
-        // the next K batches.
-        db.settings_set("scanned_height", &resume.to_string())
-            .unwrap();
-        let round = side.pump_round();
-        assert_eq!(
-            side.scan_asks.load(Ordering::SeqCst),
-            PUMP_SCAN_BATCHES_PER_ROUND * 2,
-            "the next round drives the next K batches"
-        );
-        assert_eq!(round.scan.len(), PUMP_SCAN_BATCHES_PER_ROUND);
-        let resume = round.scan.last().expect("a batch").resume;
-        assert_eq!(
-            resume,
-            base + (PUMP_SCAN_BATCHES_PER_ROUND as u64) * 2 * step
-        );
-
-        // The remaining batch finishes the range (done) — one ask.
-        db.settings_set("scanned_height", &resume.to_string())
-            .unwrap();
-        let round = side.pump_round();
-        assert_eq!(
-            side.scan_asks.load(Ordering::SeqCst),
-            PUMP_SCAN_BATCHES_PER_ROUND * 2 + 1,
-            "the final batch finishes the range"
-        );
-        assert_eq!(round.scan.len(), 1, "one final batch");
-        assert_eq!(
-            round.scan.last().expect("a batch").resume,
-            base + 4500,
-            "the range is fully scanned"
-        );
-        std::fs::remove_dir_all(&dir).ok();
-
-        // A range shorter than K batches completes in ONE round.
-        let (side, dir, _db) = scan_side("x64b-cap-short", 900);
-        let round = side.pump_round();
-        assert_eq!(
-            side.scan_asks.load(Ordering::SeqCst),
-            2,
-            "two batches fit under K"
-        );
-        assert_eq!(round.scan.len(), 2, "done before the cap ends the round");
-        assert_eq!(
-            round.scan.last().expect("a batch").resume,
-            base + 900,
-            "the whole short range scanned in one round"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

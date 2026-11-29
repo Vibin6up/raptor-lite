@@ -2,6 +2,5 @@
 .cards/P6-X64b.owns
 crates/rl-wallet/src/ledger/mod.rs
 crates/rl-core/src/spv.rs
-crates/rl-core/src/live.rs
 crates/rl-wallet/tests/it/main.rs
 crates/rl-wallet/tests/it/ledger_fp.rs

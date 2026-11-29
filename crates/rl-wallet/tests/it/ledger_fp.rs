@@ -228,9 +228,10 @@ fn would_book_is_false_only_for_bloom_false_positives() {
         "a spend of a held coin books"
     );
 
-    // (d) A tx with an existing row books — an unmined own send of a tx that
-    // is otherwise a false positive still books when it mines (a same-batch
-    // spend of a coin booked earlier in the batch must not be skipped).
+    // (d) A tx with an existing row books — an unmined own broadcast that is
+    // otherwise a false positive (pays a friend, spends a foreign input)
+    // still asks true when it later mines: the row lookup, not relevance,
+    // covers it (the `OwnBroadcast` apply created the row).
     let own = tx(
         vec![foreign_input(4)],
         vec![TxOut {
