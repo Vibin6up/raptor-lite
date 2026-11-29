@@ -46,11 +46,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 
 use rl_core::CURATED_ELECTRUM_SERVERS;
-use rl_primitives::block::{verify_full_block, Block, BlockHash, BlockHeader};
+use rl_primitives::block::{Block, BlockHash, BlockHeader, verify_full_block};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::network::{Chain, Params};
@@ -153,7 +153,9 @@ fn parse_args() -> Result<Args, String> {
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
-            "--data-dir" => a.data_dir = PathBuf::from(it.next().ok_or("--data-dir needs a value")?),
+            "--data-dir" => {
+                a.data_dir = PathBuf::from(it.next().ok_or("--data-dir needs a value")?)
+            }
             "--blocks" => {
                 a.blocks = it
                     .next()
@@ -188,7 +190,9 @@ fn parse_args() -> Result<Args, String> {
         return Err("--data-dir is required".into());
     }
     if a.blocks <= 6 {
-        return Err("--blocks must be greater than 6 (the range's upper end is the tip minus 6)".into());
+        return Err(
+            "--blocks must be greater than 6 (the range's upper end is the tip minus 6)".into(),
+        );
     }
     if a.mode.is_empty() {
         return Err("--mode is required".into());
@@ -219,15 +223,19 @@ fn parse_peers(spec: &str) -> Result<Vec<Endpoint>, String> {
 /// Probe the embedded seed list (shuffled by `seed`) and keep the first
 /// `MAX_SCAN_PEERS` that answer a TCP connect within 3 s.
 fn discover_peers(seed: u64) -> Result<Vec<Endpoint>, String> {
-    let doc: Value =
-        serde_json::from_str(EMBEDDED_SEEDS).map_err(|e| format!("seed list does not parse: {e}"))?;
+    let doc: Value = serde_json::from_str(EMBEDDED_SEEDS)
+        .map_err(|e| format!("seed list does not parse: {e}"))?;
     let seeds = doc
         .get("seeds")
         .and_then(Value::as_array)
         .ok_or("seed list has no 'seeds' array")?;
     let mut eps = Vec::new();
     for v in seeds {
-        let host = v.get("host").and_then(Value::as_str).unwrap_or_default().to_string();
+        let host = v
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let port = v
             .get("port")
             .and_then(Value::as_u64)
@@ -315,7 +323,11 @@ impl Mode {
 
 /// Parse the `--mode` comma list: exactly one word per peer, each known.
 fn parse_modes(spec: &str, n_peers: usize) -> Result<Vec<Mode>, String> {
-    let words: Vec<&str> = spec.split(',').map(str::trim).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .collect();
     if words.len() != n_peers {
         return Err(format!(
             "--mode must name one word per peer ({n_peers}), got {}",
@@ -324,16 +336,14 @@ fn parse_modes(spec: &str, n_peers: usize) -> Result<Vec<Mode>, String> {
     }
     words
         .iter()
-        .map(|w| {
-            match *w {
-                "good" => Ok(Mode::Good),
-                "slow" => Ok(Mode::Slow),
-                "dead" => Ok(Mode::Dead),
-                "refuse" => Ok(Mode::Refuse),
-                "drop" => Ok(Mode::Drop),
-                "mute" => Ok(Mode::Mute),
-                other => Err(format!("unknown mode word {other:?}")),
-            }
+        .map(|w| match *w {
+            "good" => Ok(Mode::Good),
+            "slow" => Ok(Mode::Slow),
+            "dead" => Ok(Mode::Dead),
+            "refuse" => Ok(Mode::Refuse),
+            "drop" => Ok(Mode::Drop),
+            "mute" => Ok(Mode::Mute),
+            other => Err(format!("unknown mode word {other:?}")),
         })
         .collect()
 }
@@ -486,6 +496,9 @@ impl Proxy {
     /// connect, close the live sockets (the pumps' reads fail), join.
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Refuse everything new while the threads wind down.
+        *self.refuse_until.lock().unwrap_or_else(|e| e.into_inner()) =
+            Instant::now() + Duration::from_secs(3600);
         if self.conf.mode != Mode::Refuse {
             let _ = TcpStream::connect_timeout(&self.bound, Duration::from_secs(1));
         }
@@ -530,15 +543,27 @@ impl Proxy {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let in_window = Instant::now() < *refuse_until.lock().unwrap_or_else(|e| e.into_inner());
                 match listener.accept() {
                     Ok((sock, addr)) => {
-                        if in_window {
-                            log_event(idx, &conf.mode, &format!("refused connect from {addr} (drop window)"));
+                        // Re-check after the wake: the flag computed before
+                        // the blocking accept is stale — a connect that
+                        // lands inside the drop window must still be closed.
+                        let refused = Instant::now()
+                            < *refuse_until.lock().unwrap_or_else(|e| e.into_inner());
+                        if refused {
+                            log_event(
+                                idx,
+                                &conf.mode,
+                                &format!("refused connect from {addr} (drop window)"),
+                            );
                             let _ = sock.shutdown(std::net::Shutdown::Both);
                             continue;
                         }
-                        log_event(idx, &conf.mode, &format!("connect from {addr} -> {}", conf.target));
+                        log_event(
+                            idx,
+                            &conf.mode,
+                            &format!("connect from {addr} -> {}", conf.target),
+                        );
                         match Self::pump_connection(
                             idx,
                             &conf,
@@ -547,11 +572,18 @@ impl Proxy {
                             live_sockets.clone(),
                             Arc::clone(&refuse_until),
                         ) {
-                            Some(handles) => pumps.lock().unwrap_or_else(|e| e.into_inner()).extend(handles),
+                            Some(handles) => pumps
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(handles),
                             None => {
                                 // The socket was consumed by the pump; a failed
                                 // clone drops it with the pump's locals.
-                                log_event(idx, &conf.mode, "could not duplicate the socket; closing");
+                                log_event(
+                                    idx,
+                                    &conf.mode,
+                                    "could not duplicate the socket; closing",
+                                );
                             }
                         }
                     }
@@ -578,7 +610,9 @@ impl Proxy {
         live: Arc<Mutex<Vec<TcpStream>>>,
         refuse_until: Arc<Mutex<Instant>>,
     ) -> Option<Vec<JoinHandle<()>>> {
-        live.lock().unwrap_or_else(|e| e.into_inner()).push(wallet.try_clone().ok()?);
+        live.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(wallet.try_clone().ok()?);
         match conf.mode {
             Mode::Refuse => Some(Vec::new()),
             Mode::Dead => {
@@ -607,13 +641,18 @@ impl Proxy {
                         log_event(
                             idx,
                             &conf.mode,
-                            &format!("upstream connect to {} failed: {e} — closing the wallet side", conf.target),
+                            &format!(
+                                "upstream connect to {} failed: {e} — closing the wallet side",
+                                conf.target
+                            ),
                         );
                         let _ = wallet.shutdown(std::net::Shutdown::Both);
                         return Some(Vec::new());
                     }
                 };
-                live.lock().unwrap_or_else(|e| e.into_inner()).push(peer.try_clone().ok()?);
+                live.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(peer.try_clone().ok()?);
                 let w2 = wallet.try_clone().ok()?;
                 let p2 = peer.try_clone().ok()?;
                 let drop_pair = match conf.mode {
@@ -736,7 +775,13 @@ fn drain_copy<W: Write>(from: &mut TcpStream, to: &mut W) {
 
 /// Copy peer-to-wallet at `rate_bps`, sleeping proportionally after each
 /// read (at most `chunk` bytes per piece).
-fn throttled_copy(from: &mut TcpStream, to: &mut TcpStream, rate_bps: u64, chunk: usize, idx: usize) {
+fn throttled_copy(
+    from: &mut TcpStream,
+    to: &mut TcpStream,
+    rate_bps: u64,
+    chunk: usize,
+    idx: usize,
+) {
     let mut buf = vec![0u8; chunk];
     loop {
         let n = match from.read(&mut buf) {
@@ -794,10 +839,12 @@ impl Electrum {
         let client = rt
             .block_on(async {
                 for server in CURATED_ELECTRUM_SERVERS {
-                    let (host, port_s) = server.split_once(':').ok_or_else(|| {
-                        format!("bad curated server {server:?} (want host:port)")
-                    })?;
-                    let port: u16 = port_s.parse().map_err(|e| format!("bad curated server {server:?}: {e}"))?;
+                    let (host, port_s) = server
+                        .split_once(':')
+                        .ok_or_else(|| format!("bad curated server {server:?} (want host:port)"))?;
+                    let port: u16 = port_s
+                        .parse()
+                        .map_err(|e| format!("bad curated server {server:?}: {e}"))?;
                     let ep = if port == 50002 {
                         rl_electrum::Endpoint::tls(host, port)
                     } else {
@@ -823,25 +870,36 @@ impl Electrum {
     }
 
     /// The block headers at `heights`, from Electrum (bursts of 8).
+    ///
+    /// One-param `blockchain.block.header(h)` replies with the 160-char hex
+    /// of the raw wire header (the same contract `rl_spv::electrumx::decode_header`
+    /// enforces for `build_header_batch`); the two-param form instead returns
+    /// the checkpoint Merkle proof object (`{height, root, branch}`).
     fn headers(&mut self, heights: &[u64]) -> Result<Vec<BlockHeader>, String> {
         let mut out = Vec::with_capacity(heights.len());
         for chunk in heights.chunks(8) {
             let reqs: Vec<(&str, Value)> = chunk
                 .iter()
-                .map(|&h| ("blockchain.block.header", json!([h, h])))
+                .map(|&h| ("blockchain.block.header", json!([h])))
                 .collect();
             let resps = self
                 .rt
                 .block_on(self.client.request_many(&reqs))
                 .map_err(|e| format!("electrum header burst: {e}"))?;
-            for v in resps {
-                let hv = v
-                    .get("header_hex")
-                    .ok_or("header reply has no header_hex")?;
-                let bytes = rl_electrum::decode_hex_string(hv)
+            for (h, v) in chunk.iter().zip(resps.iter()) {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| format!("header reply for {h}: not a hex string"))?;
+                if s.len() != 160 {
+                    return Err(format!(
+                        "header reply for {h}: hex is {} chars, expected 160",
+                        s.len()
+                    ));
+                }
+                let bytes = rl_electrum::decode_hex_string(v)
                     .map_err(|e| format!("header reply decode: {e}"))?;
                 let hdr = BlockHeader::decode(&mut Decoder::new(&bytes))
-                    .map_err(|e| format!("decode header: {e}"))?;
+                    .map_err(|e| format!("decode header at {h}: {e}"))?;
                 out.push(hdr);
             }
         }
@@ -849,10 +907,23 @@ impl Electrum {
     }
 
     /// The history of one scripthash (txid + height per entry).
-    fn history(&mut self, scripthash: &str) -> Result<Vec<rl_electrum::HistoryEntry>, String> {
-        self.rt
+    ///
+    /// Returns `Ok(None)` when the server refuses the history as too large
+    /// (`ElectrumError::HistoryTooLarge`, over its 10k-entry cap): such an
+    /// address is far outside the `{MIN_HIST}..={MAX_HIST}` keep window, so it
+    /// is skipped, not an error.
+    fn history(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<Option<Vec<rl_electrum::HistoryEntry>>, String> {
+        match self
+            .rt
             .block_on(self.client.scripthash_get_history(scripthash))
-            .map_err(|e| format!("history for {scripthash}: {e}"))
+        {
+            Ok(v) => Ok(Some(v)),
+            Err(rl_electrum::ElectrumError::HistoryTooLarge { .. }) => Ok(None),
+            Err(e) => Err(format!("history for {scripthash}: {e}")),
+        }
     }
 
     /// The raw transactions for `ids` (bursts of 16).
@@ -861,7 +932,12 @@ impl Electrum {
         for chunk in ids.chunks(16) {
             let reqs: Vec<(&str, Value)> = chunk
                 .iter()
-                .map(|t| ("blockchain.transaction.get_raw", json!([t.to_display_hex()])))
+                .map(|t| {
+                    (
+                        "blockchain.transaction.get_raw",
+                        json!([t.to_display_hex()]),
+                    )
+                })
                 .collect();
             let resps = self
                 .rt
@@ -980,7 +1056,10 @@ fn output_pays_watched(script: &[u8], watch: &BTreeSet<Hash160>) -> Option<Hash1
 
 /// Every output of the found transactions that pays the watch set, as
 /// outpoints (deduplicated, sorted by (txid, vout)).
-fn outpoints_paying_watched(txs: &BTreeMap<Txid, RawTx>, watch: &BTreeSet<Hash160>) -> Vec<OutPoint> {
+fn outpoints_paying_watched(
+    txs: &BTreeMap<Txid, RawTx>,
+    watch: &BTreeSet<Hash160>,
+) -> Vec<OutPoint> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (id, tx) in txs {
@@ -996,7 +1075,7 @@ fn outpoints_paying_watched(txs: &BTreeMap<Txid, RawTx>, watch: &BTreeSet<Hash16
             }
         }
     }
-    out.sort_by(|a, b| (a.txid, a.vout).cmp(&(b.txid, b.vout)));
+    out.sort_by_key(|a| (a.txid, a.vout));
     out
 }
 
@@ -1026,7 +1105,10 @@ fn compare(
     hi: u64,
 ) -> CompareOut {
     let in_range = |set: &BTreeSet<(Txid, u64)>| {
-        set.iter().filter(|(_, h)| *h <= hi).cloned().collect::<BTreeSet<_>>()
+        set.iter()
+            .filter(|(_, h)| *h <= hi)
+            .cloned()
+            .collect::<BTreeSet<_>>()
     };
     let f1 = in_range(found1);
     let f2 = in_range(found2);
@@ -1037,8 +1119,16 @@ fn compare(
         .cloned()
         .collect();
     let union: BTreeSet<(Txid, u64)> = f1.union(&f2).cloned().collect();
-    let missing_union: Vec<(Txid, u64)> = truth.iter().filter(|e| !union.contains(e)).cloned().collect();
-    let extras: Vec<(Txid, u64)> = union.iter().filter(|e| !truth.contains(e)).cloned().collect();
+    let missing_union: Vec<(Txid, u64)> = truth
+        .iter()
+        .filter(|e| !union.contains(e))
+        .cloned()
+        .collect();
+    let extras: Vec<(Txid, u64)> = union
+        .iter()
+        .filter(|e| !truth.contains(e))
+        .cloned()
+        .collect();
     let asset_extras: Vec<(Txid, u64)> = extras
         .iter()
         .filter(|(t, _)| asset_form.contains(t))
@@ -1159,20 +1249,21 @@ fn scan_pass(
         if batch.done {
             // The range is scanned; if a payment went withheld, re-ask from
             // below the lowest one (a fresh session), capped.
-            if let Some(hw) = lowest_withheld {
-                if hw >= lo && reasks < MAX_REASKS {
-                    reasks += 1;
-                    eprintln!(
-                        "[{}] {}: re-asking from {} ({} withheld payment(s))",
-                        stamp(),
-                        label,
-                        hw,
-                        reasks
-                    );
-                    lowest_withheld = None;
-                    cursor = hw;
-                    continue;
-                }
+            if let Some(hw) = lowest_withheld
+                && hw >= lo
+                && reasks < MAX_REASKS
+            {
+                reasks += 1;
+                eprintln!(
+                    "[{}] {}: re-asking from {} ({} withheld payment(s))",
+                    stamp(),
+                    label,
+                    hw,
+                    reasks
+                );
+                lowest_withheld = None;
+                cursor = hw;
+                continue;
             }
             break;
         }
@@ -1221,7 +1312,10 @@ fn run() -> Result<u8, String> {
         parse_peers(&args.peers)?
     };
     if peers.len() < MIN_SCAN_PEERS {
-        return Err(format!("need at least {MIN_SCAN_PEERS} peers, got {}", peers.len()));
+        return Err(format!(
+            "need at least {MIN_SCAN_PEERS} peers, got {}",
+            peers.len()
+        ));
     }
     let modes = parse_modes(&args.mode, peers.len())?;
 
@@ -1287,15 +1381,14 @@ fn run() -> Result<u8, String> {
     // --- Watch set: 40 blocks, coinbase P2PKH pays, exactly-one-block.
     let heights = sample_heights(tip.height, args.blocks, SAMPLE_BLOCKS);
     let hdrs = electrum.headers(&heights)?;
-    let fetcher = TcpSegmentFetcher::new(std_params.magic).with_read_timeout(Duration::from_secs(60));
+    let fetcher =
+        TcpSegmentFetcher::new(std_params.magic).with_read_timeout(Duration::from_secs(60));
     let hashes: Vec<BlockHash> = hdrs.iter().map(BlockHeader::hash).collect();
-    let results = electrum
-        .rt
-        .block_on(fetcher.fetch_full_blocks(
-            &[peers[0].clone()],
-            &hashes,
-            Some(Instant::now() + Duration::from_secs(600)),
-        ));
+    let results = electrum.rt.block_on(fetcher.fetch_full_blocks(
+        &[peers[0].clone()],
+        &hashes,
+        Some(Instant::now() + Duration::from_secs(600)),
+    ));
     let mut blocks = Vec::with_capacity(SAMPLE_BLOCKS);
     let mut largest = 0usize;
     for (i, r) in results.into_iter().enumerate() {
@@ -1322,15 +1415,28 @@ fn run() -> Result<u8, String> {
 
     let mut kept: Vec<Hash160> = Vec::new();
     let mut hist_cache: BTreeMap<String, Vec<rl_electrum::HistoryEntry>> = BTreeMap::new();
+    let mut too_large: BTreeSet<String> = BTreeSet::new();
     for h in &candidates {
         let sh = rl_electrum::scripthash_of_script(&p2pkh_bytes(*h)).to_display_hex();
+        if too_large.contains(&sh) {
+            continue;
+        }
         let hist = match hist_cache.get(&sh) {
             Some(v) => v.clone(),
-            None => {
-                let v = electrum.history(&sh)?;
-                hist_cache.insert(sh.clone(), v.clone());
-                v
-            }
+            None => match electrum.history(&sh)? {
+                Some(v) => {
+                    hist_cache.insert(sh.clone(), v.clone());
+                    v
+                }
+                None => {
+                    too_large.insert(sh.clone());
+                    eprintln!(
+                        "[{}] candidate {sh} over the electrum history cap (not in the keep window; skipped)",
+                        stamp()
+                    );
+                    continue;
+                }
+            },
         };
         if (MIN_HIST..=MAX_HIST).contains(&hist.len()) {
             kept.push(*h);
@@ -1401,7 +1507,15 @@ fn run() -> Result<u8, String> {
         hash160s: kept.clone(),
         outpoints: Vec::new(),
     };
-    let p1 = scan_pass("pass1", &chain_dir, &proxy_eps, &watch1, lo, hi, args.restart_at)?;
+    let p1 = scan_pass(
+        "pass1",
+        &chain_dir,
+        &proxy_eps,
+        &watch1,
+        lo,
+        hi,
+        args.restart_at,
+    )?;
     let blocks_s = (hi - lo) as f64 / p1.wall.as_secs_f64().max(1e-9);
     eprintln!(
         "[{}] pass1: {} blocks in {:.1}s ({:.1} blocks/s), {} batches, {} tx found, {} withheld, {} banned, {} retries, {} restart(s)",
@@ -1424,7 +1538,15 @@ fn run() -> Result<u8, String> {
         hash160s: kept.clone(),
         outpoints: outpoints.clone(),
     };
-    let p2 = scan_pass("pass2", &chain_dir, &proxy_eps, &watch2, lo, hi, args.restart_at)?;
+    let p2 = scan_pass(
+        "pass2",
+        &chain_dir,
+        &proxy_eps,
+        &watch2,
+        lo,
+        hi,
+        args.restart_at,
+    )?;
     let blocks_s = (hi - lo) as f64 / p2.wall.as_secs_f64().max(1e-9);
     eprintln!(
         "[{}] pass2: {} blocks in {:.1}s ({:.1} blocks/s), {} batches, {} tx found, {} withheld, {} banned, {} retries, {} restart(s), {} outpoints added",
@@ -1449,18 +1571,22 @@ fn run() -> Result<u8, String> {
     // --- Compare and report.
     let cmp = compare(&p1.found, &p2.found, &truth, &truth_paying, &asset_form, hi);
     let asset_ids: BTreeSet<Txid> = cmp.asset_extras.iter().map(|(t, _)| *t).collect();
-    let plain_extras: Vec<(Txid, u64)> = cmp.extras.iter().filter(|(t, _)| !asset_ids.contains(t)).cloned().collect();
+    let plain_extras: Vec<(Txid, u64)> = cmp
+        .extras
+        .iter()
+        .filter(|(t, _)| !asset_ids.contains(t))
+        .cloned()
+        .collect();
 
     println!("== badnet report ==");
     for (i, (peer, mode)) in peers.iter().zip(modes.iter()).enumerate() {
+        let la = proxies[i].listen_addr();
         println!(
-            "  peer {}: {}:{} (mode {}, via 127.{}.0.1:{})",
+            "  peer {}: {}:{} (mode {}, via {la})",
             i + 1,
             peer.host,
             peer.port,
             mode.word(),
-            i + 1,
-            MAINNET_P2P_PORT
         );
     }
     println!(
@@ -1517,11 +1643,19 @@ fn run() -> Result<u8, String> {
     println!("  total: {:.1}s", t0.elapsed().as_secs_f64());
     for (t, h) in cmp.asset_extras.iter().chain(cmp.extras.iter()).take(20) {
         if asset_ids.contains(t) {
-            println!("    asset-form extra: {} @ {h} (height mod 500 = {})", t.to_display_hex(), h % 500);
+            println!(
+                "    asset-form extra: {} @ {h} (height mod 500 = {})",
+                t.to_display_hex(),
+                h % 500
+            );
         }
     }
     for (t, h) in plain_extras.iter().take(20) {
-        println!("    extra: {} @ {h} (height mod 500 = {})", t.to_display_hex(), h % 500);
+        println!(
+            "    extra: {} @ {h} (height mod 500 = {})",
+            t.to_display_hex(),
+            h % 500
+        );
     }
     if cmp.missing1.is_empty() && cmp.missing_union.is_empty() {
         println!("RESULT: OK");
@@ -1534,7 +1668,11 @@ fn run() -> Result<u8, String> {
             listed.insert(*e);
         }
         for (t, h) in listed.iter().take(20) {
-            println!("  missing: {} @ {h} (height mod 500 = {})", t.to_display_hex(), h % 500);
+            println!(
+                "  missing: {} @ {h} (height mod 500 = {})",
+                t.to_display_hex(),
+                h % 500
+            );
         }
         Ok(1)
     }
@@ -1668,13 +1806,14 @@ mod tests {
         let asset_id = asset.txid();
         let none = synth_tx(vec![p2pkh_bytes(other)]);
         let none_id = none.txid();
-        let txs: BTreeMap<Txid, RawTx> = BTreeMap::from([(pay_id, pay), (asset_id, asset), (none_id, none)]);
+        let txs: BTreeMap<Txid, RawTx> =
+            BTreeMap::from([(pay_id, pay), (asset_id, asset), (none_id, none)]);
         let outs = outpoints_paying_watched(&txs, &watch);
         assert_eq!(outs.len(), 2);
         assert!(outs.iter().any(|o| o.txid == asset_id && o.vout == 0));
         let plain: Vec<(Txid, u32)> = outs.iter().map(|o| (o.txid, o.vout)).collect();
         assert!(plain.contains(&(pay_id, 0)));
-        assert!(plain.iter().all(|(t, v)| *v == 0));
+        assert!(plain.iter().all(|(_, v)| *v == 0));
         assert!(!plain.contains(&(none_id, 0)));
     }
 
@@ -1682,7 +1821,6 @@ mod tests {
     fn set_compare_finds_missing_and_lists_asset_extras() {
         let h = Hash160::from_stored([9u8; 20]);
         let other = Hash160::from_stored([8u8; 20]);
-        let watch: BTreeSet<Hash160> = BTreeSet::from([h]);
 
         let a = synth_tx(vec![p2pkh_bytes(h)]);
         let b = synth_tx(vec![asset_bytes(h)]);
@@ -1695,8 +1833,7 @@ mod tests {
         let mut truth = set_of(&a, 10);
         truth.insert((b.txid(), 20));
         truth.insert((o.txid(), 30));
-        let truth_paying: BTreeSet<Txid> =
-            BTreeSet::from([a.txid(), b.txid()]);
+        let truth_paying: BTreeSet<Txid> = BTreeSet::from([a.txid(), b.txid()]);
         let asset_form: BTreeSet<Txid> = BTreeSet::from([x.txid()]);
 
         let cmp = compare(&found1, &found2, &truth, &truth_paying, &asset_form, 100);
@@ -1790,7 +1927,10 @@ mod tests {
         let peer = TcpListener::bind("127.0.0.1:0").expect("bind peer");
         let peer_addr = peer.local_addr().expect("peer addr");
         let feeder = std::thread::spawn(move || {
-            for _ in 0..3 {
+            // Exactly two connections reach the peer: w1 and w3. The
+            // refused w2 is closed by the proxy before any upstream
+            // connect, so a third accept would block forever.
+            for _ in 0..2 {
                 let (mut sock, _) = peer.accept().expect("peer accept");
                 std::thread::spawn(move || {
                     let mut b = [0u8; 1];
@@ -1813,11 +1953,13 @@ mod tests {
             drop_refuse: Duration::from_millis(1500),
             mute_after: MUTE_AFTER,
         };
+        let drop_refuse = conf.drop_refuse;
         let mut proxy = Proxy::start(151, conf).expect("proxy starts");
         let t0 = Instant::now();
         // First connection: some data, then the drop close.
         let mut w1 = TcpStream::connect(proxy.listen_addr()).expect("dial w1");
-        w1.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        w1.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
         let mut got1 = 0u8;
         while let Ok(n) = w1.read(&mut [0u8; 1]) {
             if n == 0 {
@@ -1834,22 +1976,30 @@ mod tests {
         // Inside the refuse window: connects are refused (immediate EOF).
         wait_until(|| t0.elapsed() >= closed_at + Duration::from_millis(50));
         let mut w2 = TcpStream::connect(proxy.listen_addr()).expect("dial w2");
-        w2.set_read_timeout(Some(Duration::from_millis(800))).expect("timeout");
+        w2.set_read_timeout(Some(Duration::from_millis(800)))
+            .expect("timeout");
         let n2 = w2.read(&mut [0u8; 1]).unwrap_or(0);
         assert_eq!(n2, 0, "a refused connect should close immediately");
         // After the window: connects are accepted and flow again.
-        wait_until(|| t0.elapsed() >= closed_at + conf.drop_refuse + Duration::from_millis(200));
+        wait_until(|| t0.elapsed() >= closed_at + drop_refuse + Duration::from_millis(200));
         let mut w3 = TcpStream::connect(proxy.listen_addr()).expect("dial w3");
-        w3.set_read_timeout(Some(Duration::from_secs(3))).expect("timeout");
+        w3.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
         let mut got3 = 0u8;
+        let mut eof = false;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if got3 > 0 || Instant::now() >= deadline {
+            if got3 > 0 || eof || Instant::now() >= deadline {
                 break;
             }
             match w3.read(&mut [0u8; 1]) {
-                Ok(n) if n > 0 => got3 = 1,
-                Ok(0) => break,
+                Ok(n) => {
+                    if n > 0 {
+                        got3 = 1;
+                    } else {
+                        eof = true;
+                    }
+                }
                 Err(_) => {}
             }
         }
@@ -1888,7 +2038,9 @@ mod tests {
         };
         let mut proxy = Proxy::start(152, conf).expect("proxy starts");
         let mut wallet = TcpStream::connect(proxy.listen_addr()).expect("dial");
-        wallet.set_read_timeout(Some(Duration::from_millis(400))).expect("timeout");
+        wallet
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .expect("timeout");
         let mut total = 0u64;
         let mut buf = [0u8; 4096];
         let mut idle = Instant::now();
@@ -1899,7 +2051,7 @@ mod tests {
                     total += n as u64;
                     idle = Instant::now();
                 }
-                Err(e) if e.kind() == ErrorKind::TimedOut => {
+                Err(e) if e.kind() == ErrorKind::TimedOut || e.kind() == ErrorKind::WouldBlock => {
                     if idle.elapsed() >= Duration::from_millis(400) {
                         break;
                     }
