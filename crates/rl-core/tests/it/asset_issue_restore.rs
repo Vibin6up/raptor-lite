@@ -492,6 +492,25 @@ fn setting(dir: &Path, key: &str, write: Option<&str>) -> String {
     .unwrap_or_default()
 }
 
+/// P6-X98: a block that replaces one the pass already read is read as well.
+#[tokio::test]
+async fn blocks_a_reorg_replaced_are_read_again() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("x98-reorg").await;
+    let me = h160(&core.receive_address(None).await);
+    let mut s = Session::new("x98-reorg", &dir, me, &[vec![], vec![], vec![]]);
+    assert_eq!(s.catch_up(&[]), (vec![1, 2, 3], 0));
+    assert!(s.plan().is_empty());
+    s.reorg(1);
+    assert_eq!(s.catch_up(&[]), (vec![2, 3], 0));
+    // A tip that moves back says it without the event.
+    s.spv.on_event(tip(3, s.hashes[3])).unwrap();
+    assert!(s.plan().is_empty());
+    s.spv.on_event(tip(2, s.hashes[2])).unwrap();
+    assert_eq!(s.plan(), [3]);
+    core.stop();
+}
+
 /// P6-X69f (A7 review N2), P6-X98 (X69f review C1): the window grows at a
 /// hidden tx, a NORMAL tx in that block or above it pays an address of the
 /// grown window, and a hidden tx further on spends the coin and pays nobody

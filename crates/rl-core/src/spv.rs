@@ -7777,6 +7777,8 @@ impl SpvRuntime {
                 };
                 if reorg {
                     self.reorg_fork = Some(fork_height);
+                    // P6-X98: the blocks that replace these are unread.
+                    self.hidden_fetched.retain(|h| *h <= fork_height);
                     self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                     self.emit_rolled(&rolled, &|_| true);
                 }
@@ -7828,6 +7830,7 @@ impl SpvRuntime {
                 // hand-over's `.min` in `hand_tip_to_attached_ledger` stays,
                 // harmless: it also covers a tip state set any other way.)
                 self.tip.pow_verified_through = self.tip.pow_verified_through.min(fork_height);
+                self.hidden_fetched.retain(|h| *h <= fork_height);
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                 self.emit_rolled(&rolled, &|_| true);
             }
