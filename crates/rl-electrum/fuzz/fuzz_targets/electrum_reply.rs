@@ -132,7 +132,7 @@ fn prove_many_scripted(data: &[u8]) {
                 for v in vh.entries() {
                     assert!(
                         h.iter().any(|e| e.tx_hash == v.txid
-                            && e.height >= 0
+                            && e.is_mined()
                             && e.height as u64 == v.height),
                         "a proven entry must be a requested mined entry"
                     );
