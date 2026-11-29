@@ -1131,8 +1131,9 @@ pub fn duration_phrase(secs: u64) -> String {
     }
 }
 
-/// P6-X110: the sync bar's ready time, in the app's time format: `"3:08 PM"`
-/// today, `"tomorrow, 2:10 AM"` the next local day, `"Jun 6, 2:10 AM"` later.
+/// P6-X110: the sync bar's ready time, in the app's time format: `"around 3:08
+/// PM"` today, `"tomorrow around 2:10 AM"` the next local day, `"around Jun 6,
+/// 2:10 AM"` later.
 /// (`ready_unix` is never before `now_unix`; if it were, the bare clock.)
 #[must_use]
 pub fn ready_clock(ready_unix: i64, now_unix: i64, zone: &TimeZone, hour24: bool) -> String {
@@ -1150,9 +1151,9 @@ pub fn ready_clock(ready_unix: i64, now_unix: i64, zone: &TimeZone, hour24: bool
         format!("{h12}:{min:02} {half}")
     };
     match days - local_days(now_unix, zone) {
-        ..=0 => clock,
-        1 => format!("tomorrow, {clock}"),
-        _ => format!("{} {d}, {clock}", month_name(m)),
+        ..=0 => format!("around {clock}"),
+        1 => format!("tomorrow around {clock}"),
+        _ => format!("around {} {d}, {clock}", month_name(m)),
     }
 }
 

@@ -2564,7 +2564,14 @@ mod p6_x110_sync_bar {
         uncovered.uncovered_below = Some(1_458_000);
         let mut failing = sp(SteadyState, TIP, TIP);
         failing.last_error = Some("x".to_owned());
-        for s in [uncovered, failing, sp(Headers, TIP, TIP), sp(Idle, 0, 0)] {
+        let no_target = sp(SteadyState, 0, 0);
+        for s in [
+            uncovered,
+            failing,
+            no_target,
+            sp(Headers, TIP, TIP),
+            sp(Idle, 0, 0),
+        ] {
             let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
             at(&mut vm, 2_000, &s, &none());
             assert!(vm.bar().space() && !vm.bar().done(), "{s:?}");
@@ -2794,7 +2801,7 @@ mod p6_x110_sync_bar {
                 Some(9_600),
                 c,
                 "About 2 h 40 min left",
-                ", ready around tomorrow, 2:10 AM",
+                ", ready tomorrow around 2:10 AM",
             ),
             (
                 Some(270_000),

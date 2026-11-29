@@ -528,7 +528,7 @@ impl HomeVm {
         self.bar.left(self.sync.as_ref(), &recheck)
     }
 
-    /// P6-X110: the bar's right text and its ", ready around ..." tail.
+    /// P6-X110: the bar's right text and its ", ready ..." tail.
     #[must_use]
     pub fn bar_right(&self) -> (String, String) {
         self.bar.right(self.sync.as_ref())

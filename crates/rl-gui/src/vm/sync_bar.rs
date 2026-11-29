@@ -79,6 +79,7 @@ pub fn bar_wants(sync: &SyncProgress, ctx: &ScanContext, state: Option<ScanState
 #[must_use]
 pub fn bar_synced(sync: &SyncProgress, ctx: &ScanContext, state: Option<ScanState>) -> bool {
     first_scan_settled(sync, ctx)
+        && sync.target_height > 0
         && sync.last_error.is_none()
         && sync.next_retry_secs.is_none()
         && match state {
@@ -89,7 +90,7 @@ pub fn bar_synced(sync: &SyncProgress, ctx: &ScanContext, state: Option<ScanStat
 }
 
 /// The bar's right text from the seconds left: the text, and its
-/// ", ready around ..." tail (a narrow window drops the tail).
+/// ", ready ..." tail (a narrow window drops the tail).
 #[must_use]
 pub fn time_left_text(
     secs: Option<u64>,
@@ -103,7 +104,7 @@ pub fn time_left_text(
         Some(s) => (
             format!("About {} left", format::duration_phrase(s)),
             format!(
-                ", ready around {}",
+                ", ready {}",
                 format::ready_clock(now_unix.saturating_add_unsigned(s), now_unix, zone, hour24)
             ),
         ),
