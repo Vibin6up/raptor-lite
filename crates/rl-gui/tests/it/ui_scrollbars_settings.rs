@@ -1,4 +1,4 @@
-//! P6-MT1c (Michael's Windows test, FINDINGS M1 / M8 / M14): the Settings pages
+//! P6-MT1c (the owner's Windows test, FINDINGS M1 / M8 / M14): the Settings pages
 //! and the remaining onboarding screens show the kit scrollbar (cookbook pattern
 //! 30) while their content is taller than the window; Enter in the lock screen's
 //! password box unlocks exactly as the Unlock button does; the Settings subpages
@@ -377,7 +377,7 @@ fn about_fits_1024x700_without_the_bar() {
 /// The new About Flickable keeps the page's top-packed look at the design
 /// size: a Flickable centres a child shorter than its viewport, so the
 /// column is pinned to the viewport's top (the version right under the header:
-/// the column's first line since P6-BRAND's order, Michael 11-22).
+/// the column's first line since P6-BRAND's order, the owner, 11-22).
 #[test]
 fn about_column_starts_at_the_top_of_its_viewport_at_1024x700() {
     let (app, _vm) = app_at(Screen::About, 1024.0, 700.0);

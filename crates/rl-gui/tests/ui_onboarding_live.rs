@@ -731,7 +731,7 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
 
     // Birthday "I don't know" (default) = full history; mode Private = P2P
     // only — exactly what a live sync needs. P6-X63b: Fast is the default
-    // now (Michael 11-27), so the test picks Private through its card.
+    // now (the owner, 11-27), so the test picks Private through its card.
     click_clear(&app, "Private");
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     assert_eq!(

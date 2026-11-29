@@ -2528,7 +2528,7 @@ fn unlock_error_message(e: &CoreError) -> String {
 /// P6-V18: a confirm refusal in plain words. `SpendingWindowClosed` here
 /// means the 5-minute sending window that the unlock opened ran out while
 /// the `confirm send?` prompt waited: nothing was signed or sent.
-/// P6-X28 (Michael 11-25, Q1 = A): `BroadcastRejected` means two network
+/// P6-X28 (the owner, 11-25, Q1 = A): `BroadcastRejected` means two network
 /// peers refused the send and Core undid it.
 fn confirm_error_message(e: &CoreError) -> String {
     match e {
@@ -3939,7 +3939,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 /// wait at once.
 const CONSOLIDATION_POLL: Duration = Duration::from_millis(250);
 
-/// P6-X44 (Michael 11-26): the line after a run that sent at least one
+/// P6-X44 (the owner, 11-26): the line after a run that sent at least one
 /// transaction of round 1 while its plan had more rounds or (P6-X47b) counted
 /// inputs that are not confirmed yet (P6-X44 C4: a stopped or partly refused
 /// run too). The GUI's popup says the same words.
@@ -3947,7 +3947,7 @@ const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen co
      threshold. If you want to complete consolidation, you must wait for these transactions to \
      confirm (usually 1 block) and then run the consolidation process again.";
 
-/// P6-X44 (Michael 11-26, his words): the plan's note when it has more than
+/// P6-X44 (the owner, 11-26, his words): the plan's note when it has more than
 /// one round. The GUI's review sheet says the same.
 const ONE_RUN_NOTE: &str = "One run will not finish consolidation: some of the new outputs will \
      still be under the threshold. After this run, wait for its transactions to confirm (usually \
@@ -4493,7 +4493,7 @@ fn print_plan_human(out: &mut dyn Write, p: &ConsolidationPlan, params: &Params)
 /// rounds and this run sent at least one transaction, whatever its end
 /// (P6-X44 C4: a stopped or partly refused run leaves outputs under the
 /// threshold too) (`--json`: the end object's `warning`, else `null`).
-/// P6-X47b (Michael 11-26, P6-X44-d1 F4): also after a one-round run while
+/// P6-X47b (the owner, 11-26, P6-X44-d1 F4): also after a one-round run while
 /// the plan counted inputs that are not confirmed yet; P6-X61 C1: only when
 /// they and this run's outputs under the threshold make two or more — Core's
 /// [`ConsolidationPlan::run_again_after`], passed as `again`. P6-X61 C2:
@@ -5285,7 +5285,7 @@ fn after_time_to_lock(s: &str, now: i64) -> Result<i32, String> {
 /// `--allow-long-lock` alone lifts the one-year tier, both flags lift the
 /// ten-year tier, and `--allow-very-long-lock` alone is a usage error —
 /// the tiers stack, so the ten-year tier always implies the one-year
-/// tier (Michael, 11-07: a double override for 10 years).
+/// tier (the owner, 11-07: a double override for 10 years).
 fn resolve_long_lock(allow_long: bool, allow_very_long: bool) -> Result<LongLockOverride, String> {
     match (allow_long, allow_very_long) {
         (false, false) => Ok(LongLockOverride::None),
@@ -6268,7 +6268,7 @@ mod tests {
         );
     }
 
-    /// P6-X28 (Michael 11-25, Q1 = A): a broadcast reject says two network
+    /// P6-X28 (the owner, 11-25, Q1 = A): a broadcast reject says two network
     /// peers refused it, nothing was recorded and the user can send again —
     /// never "may still go through" — and `--help` tells a script that a
     /// send exiting 3 with "broadcast rejected" is not retried blindly.
@@ -6851,7 +6851,7 @@ mod tests {
 
     /// Exit 0 on Completed, else 3; one line per progress change (a repeated
     /// status prints nothing). P6-X44: after a run of a two-round plan that
-    /// sent anything, the last line is Michael's warning, word for word —
+    /// sent anything, the last line is the owner's warning, word for word —
     /// also after a stopped or partly refused run (C4: 2 of 3 sent leaves
     /// outputs under the threshold too); not after a failed run (nothing
     /// sent), and not after a one-round plan. Red (C4): the base warned
@@ -6928,7 +6928,7 @@ mod tests {
         assert!(!out.contains("Warning:"), "{out}");
     }
 
-    /// P6-X47b (Michael 11-26 16:3x, P6-X44-d1 F4): a one-round run also
+    /// P6-X47b (the owner, 11-26 16:3x, P6-X44-d1 F4): a one-round run also
     /// ends with the warning when its plan counted inputs that are not
     /// confirmed yet and it sent something (an earlier run's outputs still
     /// wait for a block), in both modes; with none counted, or after a
@@ -7058,7 +7058,7 @@ mod tests {
         assert!(!out.contains("left for the next run"), "{out}");
     }
 
-    /// Michael's words (11-26), as the GUI's popup says them.
+    /// The owner's words (11-26), as the GUI's popup says them.
     const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. \
                            If you want to complete consolidation, you must wait for these \
                            transactions to confirm (usually 1 block) and then run the \

@@ -1,4 +1,4 @@
-//! The window chrome (P6-M16, personal-test FINDINGS M16 — Michael 11-21, option B).
+//! The window chrome (P6-M16, personal-test FINDINGS M16 — the owner, 11-21, option B).
 //!
 //! On Windows Raptor Lite draws its own slim title bar:
 //! [`setup`](crate::window::setup) turns App's `own-title-bar` on at startup (which
@@ -151,7 +151,7 @@ pub fn setup(app: &App, own_title_bar: bool, mover: Rc<dyn WindowMover>) {
     });
 }
 
-/// Ask Windows 11 to round the frameless window's corners (P6-W27, Michael 11-24).
+/// Ask Windows 11 to round the frameless window's corners (P6-W27, the owner, 11-24).
 /// DWM rounds every framed window on its own; a frameless one must ask
 /// (`DWMWA_WINDOW_CORNER_PREFERENCE`, through winit). Windows 10 ignores the
 /// request, and a maximized or snapped window stays square, as the OS draws it.

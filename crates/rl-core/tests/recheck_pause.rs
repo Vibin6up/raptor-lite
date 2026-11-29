@@ -239,7 +239,7 @@ fn syncs(rx: &mut broadcast::Receiver<Event>) -> Vec<SyncProgress> {
 /// gate saw no uncovered start and dropped `uncovered_below`, and the pill
 /// read synced until Resume.
 ///
-/// P6-X45b (X52a review C2; Michael 11-26 17:46, "don't report synced
+/// P6-X45b (X52a review C2; the owner, 11-26 17:46, "don't report synced
 /// until it is synced"): the state ends only once the re-check has RUN,
 /// which takes coverage and Resume. Coverage alone, while the user is
 /// still paused, does not end it (the header said so before, the code

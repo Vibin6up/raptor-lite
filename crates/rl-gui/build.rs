@@ -14,7 +14,7 @@
 //! few KB of type-name/id strings per module. build.rs may only call slint_build (PLAN
 //! §9.6), so this is a constant, not a release/debug switch.
 //!
-//! The one exception to that rule (PLAN §9.6, Michael 11-22, P6-BRAND): for a Windows
+//! The one exception to that rule (PLAN §9.6, the owner, 11-22, P6-BRAND): for a Windows
 //! target only, `windows_icon` embeds packaging/windows/raptor-lite.ico in the binaries
 //! (mingw windres → a COFF object → the linker), so Explorer, the taskbar and shortcuts
 //! show the feather. Any other target returns before it touches anything. xtask's §9.6
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     windows_icon()
 }
 
-// BEGIN windows-icon (PLAN §9.6 exception, Michael 11-22)
+// BEGIN windows-icon (PLAN §9.6 exception, the owner, 11-22)
 fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());

@@ -56,7 +56,7 @@ pub struct ReceiveData {
 }
 
 /// What a "New address" press shows INSTEAD of a new address (P6-X74,
-/// Michael 11-27): the press is never a silent no-op.
+/// The owner, 11-27): the press is never a silent no-op.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NewAddressPanel {
     /// No panel: the press makes an address.
@@ -163,7 +163,7 @@ pub struct ReceiveVm {
     label_error: String,
     /// The amount validation line ("" = empty or valid).
     amount_error: String,
-    /// The "New address" brake line (P5-FX-018, Michael's D7).
+    /// The "New address" brake line (P5-FX-018, the owner's D7).
     new_address_error: String,
     /// The panel a "New address" press opened instead of an address
     /// (P6-X74).
@@ -1160,7 +1160,7 @@ mod tests {
         }));
         assert_eq!(vm.new_address_error(), "");
 
-        // "New address" hits the 20-unused brake (P5-FX-018, Michael's D7):
+        // "New address" hits the 20-unused brake (P5-FX-018, the owner's D7):
         // the screen shows its error line instead of a toast (the app VM
         // skips the toast when this returns true), and the previous address
         // survives.

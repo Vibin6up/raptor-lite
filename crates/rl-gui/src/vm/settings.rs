@@ -69,7 +69,7 @@ pub fn electrum_server_is_valid(entry: &str) -> bool {
 
 /// Validate a SOCKS5 proxy URL (decision 1; covers every connection — the
 /// services traffic honours it from P4F-8, the P2P side from P4F-12):
-/// Validate a SOCKS5 proxy URL (Fable 005, Michael's D4): ONE validator —
+/// Validate a SOCKS5 proxy URL (Fable 005, the owner's D4): ONE validator —
 /// the GUI delegates to `rl_core::validate_socks5_url`, the very check
 /// Core's parser applies before a restart: `socks5://host:port` and
 /// `socks5h://host:port` (an alias of `socks5://`) both mean the proxy
@@ -1283,7 +1283,7 @@ mod tests {
         assert_eq!(Scheme::from_name("purple"), None);
     }
 
-    /// P6-X40 (Michael 11-26): a first start (no gui.toml) opens light and Blue, and a
+    /// P6-X40 (the owner, 11-26): a first start (no gui.toml) opens light and Blue, and a
     /// gui.toml without a `scheme` key (written before P6-THEMES) also gets Blue.
     #[test]
     fn first_start_is_light_and_blue() {

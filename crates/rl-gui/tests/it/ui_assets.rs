@@ -2626,7 +2626,7 @@ fn consent_and_preview_cards_fit_the_column_padding() {
 
 // ── P6-FSHOTS-F1 item 3: the sheet's layout at 1024x700 ─────────────────────
 
-/// P6-FSHOTS-F1 item 3 (Michael 11-21 option B): the fungible sheet's LAYOUT
+/// P6-FSHOTS-F1 item 3 (the owner, 11-21 option B): the fungible sheet's LAYOUT
 /// test. The sheet opens through the production wiring (setup_asset_send: the
 /// detail's form filled through the UI, Send pressed, the real draft result
 /// opening route 10) and — at the card's 1024x700 window — its output row,

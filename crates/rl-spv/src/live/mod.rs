@@ -4165,7 +4165,7 @@ impl LiveNet {
             // point, or leftovers from another instance) tears the
             // session down and rebuilds from `start` — fresh peers and
             // partition, exactly as a fresh run. The one exception
-            // (P6-F011, fable 011, Michael 11-18 — step 1): a WIDER watch
+            // (P6-F011, fable 011, the owner, 11-18 — step 1): a WIDER watch
             // that covers the session's set (the wallet's gap window only
             // grows within a pass) continues the running session — the new
             // elements are handed to it, not torn down for a rebuild.

@@ -20,14 +20,14 @@ toml = { workspace = true }
 # The handle's panic path is a `tracing::error!` (decision 2); the pump logs
 # lagged receivers the same way.
 tracing = { workspace = true }
-# P5 S0 (Michael's sign-off 14, 11-07): ui-shots PNG encoding. `png` is already in
+# P5 S0 (the owner's sign-off 14, 11-07): ui-shots PNG encoding. `png` is already in
 # Cargo.lock through Slint, so adding it to rl-gui adds no new lock entry (P5-T2).
 png = { workspace = true }
-# P5-B0-3 pattern 18: PNG bytes → SharedPixelBuffer, off the UI thread (S0, Michael 11-07).
+# P5-B0-3 pattern 18: PNG bytes → SharedPixelBuffer, off the UI thread (S0, the owner, 11-07).
 image = { workspace = true }
-# P5-B0-3 pattern 25: system clipboard behind src/clipboard.rs's Clipboard trait (S0, Michael 11-07).
+# P5-B0-3 pattern 25: system clipboard behind src/clipboard.rs's Clipboard trait (S0, the owner, 11-07).
 arboard = { workspace = true }
-# P6-V48 (Michael 11-24): native Save/Open dialogs behind src/vm/file_dialog.rs's FileDialog trait
+# P6-V48 (the owner, 11-24): native Save/Open dialogs behind src/vm/file_dialog.rs's FileDialog trait
 # (the wallet backup and restore; the CSV export reuses it).
 rfd = { workspace = true }
 # P5-B0-5 (decision 2): QR encoding for KitQrView (the QR crate S0 added; allowlist entry
@@ -36,7 +36,7 @@ qrcode = { workspace = true }
 # P5-A2-1 (decision 2): the create VM holds the words in Zeroizing<Vec<Zeroizing<String>>>
 # (allowlisted; already in the lock through rl-wallet).
 zeroize = { workspace = true }
-# P6-V30d (Michael 11-24): local time and zone names on times ("Nov 24, 2026, 14:30 EST",
+# P6-V30d (the owner, 11-24): local time and zone names on times ("Nov 24, 2026, 14:30 EST",
 # vm::format): the machine's zone, the offset and abbreviation at each instant, the zone
 # list. Allowlisted; replaces chrono + chrono-tz + iana-time-zone.
 jiff = { workspace = true }

@@ -1,5 +1,5 @@
 //! The Electrum TLS pin store: trust on first use per server (P6-V31,
-//! Michael 11-22; PLAN §5.11).
+//! The owner, 11-22; PLAN §5.11).
 //!
 //! One small app-level text file, `<data_dir>/electrum-pins.txt` ([`PIN_FILE`];
 //! not in the wallet database: a restore runs before any wallet exists, and

@@ -671,7 +671,7 @@ fn declared_target_paths(doc: &toml::Doc) -> Result<Vec<String>, String> {
 }
 
 /// rl-gui's lib.rs and the one attribute line it may carry instead of
-/// `forbid` (PLAN §9.6; Michael 11-09, S0b): Slint's generated code opts out
+/// `forbid` (PLAN §9.6; the owner, 11-09, S0b): Slint's generated code opts out
 /// for its own glue, which `forbid` refuses (E0453).
 const RL_GUI_LIB: &str = "crates/rl-gui/src/lib.rs";
 const RL_GUI_DENY: &str = "#![deny(unsafe_code)]";
@@ -697,7 +697,7 @@ const RL_GUI_BUILD_BANNED: &[&str] = &[
     "concat!",
 ];
 
-/// PLAN §9.6's one exception (Michael 11-22, P6-BRAND): for a Windows target,
+/// PLAN §9.6's one exception (the owner, 11-22, P6-BRAND): for a Windows target,
 /// rl-gui's build.rs embeds packaging/windows/raptor-lite.ico with mingw
 /// windres. The banned tokens are allowed only between the two marker lines,
 /// and only when the code there is exactly this block (comments and
@@ -2790,7 +2790,7 @@ build = { path = "a.rs" }
         );
     }
 
-    /// PLAN §9.6's exception (Michael 11-22): the exact Windows icon block passes —
+    /// PLAN §9.6's exception (the owner, 11-22): the exact Windows icon block passes —
     /// the live build.rs included — and nothing else gets through with it: another
     /// Command outside the block, a changed line inside it, a second block, or a
     /// block without its end marker.
@@ -2798,8 +2798,9 @@ build = { path = "a.rs" }
     fn rl_gui_build_rs_allows_only_the_exact_windows_icon_block() {
         let head = "fn main() -> Result<(), Box<dyn std::error::Error>> {\n    \
                     slint_build::compile(\"ui/app.slint\")?;\n    windows_icon()\n}\n";
-        let block =
-            |code: &str| format!("{RL_GUI_ICON_BEGIN}, Michael 11-22)\n{code}{RL_GUI_ICON_END}\n");
+        let block = |code: &str| {
+            format!("{RL_GUI_ICON_BEGIN}, the owner, 11-22)\n{code}{RL_GUI_ICON_END}\n")
+        };
         let with_icon = format!("{head}{}", block(RL_GUI_ICON_BLOCK));
         assert!(rl_gui_violations(Some(&with_icon), &[]).is_empty());
 
@@ -2850,7 +2851,7 @@ build = { path = "a.rs" }
             v.iter().any(|m| m.contains("second Windows icon block")),
             "{v:?}"
         );
-        let open = format!("{head}{RL_GUI_ICON_BEGIN}, Michael 11-22)\n{RL_GUI_ICON_BLOCK}");
+        let open = format!("{head}{RL_GUI_ICON_BEGIN}, the owner, 11-22)\n{RL_GUI_ICON_BLOCK}");
         let v = rl_gui_violations(Some(&open), &[]);
         assert!(
             v.iter()

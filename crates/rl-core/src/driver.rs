@@ -61,7 +61,7 @@ const SLICE: Duration = Duration::from_millis(100);
 /// The pump's wait-for-steady poll cadence (the CLI's 500 ms poll).
 const PUMP_POLL: Duration = Duration::from_millis(500);
 
-/// The base retry gaps of the per-phase backoff (P5-FX-017c, Michael
+/// The base retry gaps of the per-phase backoff (P5-FX-017c, the owner
 /// 11-12: 2 min, not 5): the first failure of a phase sleeps 5 s, each
 /// consecutive failure doubles up to 80 s, and every failure after that
 /// sleeps 2 min. Index 0 is the first failure; the last entry is the
@@ -469,7 +469,7 @@ pub struct LiveDriver {
     connect: Option<Vec<(String, u16)>>,
     /// The stop flag both threads read between attempts/rounds.
     stop: Arc<AtomicBool>,
-    /// The per-scan cancel token (P5-FX-004a, Michael's D5) — separate
+    /// The per-scan cancel token (P5-FX-004a, the owner's D5) — separate
     /// from [`Self::stop`]: `cancel_scan` pauses the wallet's scan while
     /// the driver keeps running (a `Sync` event keeps flowing); a stop
     /// is a shutdown, a pause is not. Reset to false at driver start and
@@ -981,7 +981,7 @@ impl LiveDriver {
         Arc::clone(&self.stop)
     }
 
-    /// Cancel the wallet's SCAN (P5-FX-004a, Fable 004 item a — Michael's
+    /// Cancel the wallet's SCAN (P5-FX-004a, Fable 004 item a — the owner's
     /// D5): the scan stops after its current batch (the startup scan, a
     /// pump round, or the appeared-wallet rescan — every scan path checks
     /// the token at each batch boundary), and nothing scans until
@@ -1034,7 +1034,7 @@ impl LiveDriver {
 /// time → hidden-tx catch-up → tick → peer facts → rebroadcast,
 /// warnings only.
 ///
-/// P5-FX-011 (Michael's D8): the last two steps replace the never-run
+/// P5-FX-011 (the owner's D8): the last two steps replace the never-run
 /// "on new peer" rebroadcast (Fable 011) — the side's handshaken peer
 /// count and distinct /16 subnets are published as `PeersChanged` when
 /// they change (the `LowPeers` dip latch rides along), and every own tx
@@ -1065,7 +1065,7 @@ fn round(deadline: Option<Instant>, clock: &dyn RetryClock, rt: Option<&Runtime>
     if let Err(e) = spv_publish_peers() {
         tracing::warn!("live driver: peer facts: {e} (warning, continuing)");
     }
-    // P5-FX-011 (Michael's D8): the rebroadcast timer — the first round
+    // P5-FX-011 (the owner's D8): the rebroadcast timer — the first round
     // after start always runs it, then every 10 minutes while unmined.
     if let Err(e) = spv_rebroadcast_if_due(clock.now()) {
         tracing::warn!("live driver: rebroadcast: {e} (warning, continuing)");

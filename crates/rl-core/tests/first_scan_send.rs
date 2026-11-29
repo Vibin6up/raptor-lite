@@ -1,4 +1,4 @@
-//! P6-X77 (Michael 11-27): while a newly restored wallet's FIRST scan runs
+//! P6-X77 (the owner, 11-27): while a newly restored wallet's FIRST scan runs
 //! (re-check passes included), `Core::draft_send` — Send and Send all — is
 //! refused with the typed `CoreError::FirstScanPending`; the same requests
 //! are allowed once the scan has settled, and a later catch-up of a few

@@ -1276,7 +1276,7 @@ async fn queries_without_a_wallet_read_empty_and_write_typed() {
     core.stop();
 }
 
-/// P6-X36 (Michael 11-26): a reward (coinbase) and a future each show in
+/// P6-X36 (the owner, 11-26): a reward (coinbase) and a future each show in
 /// their own balance — `maturing_sats` and `future_locked_sats`, no longer
 /// one "locked" sum — and the reward is spendable only at 101 confirmations
 /// (Core's wallet rule): at 100 it still matures and Send Max leaves it out

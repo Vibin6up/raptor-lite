@@ -1955,7 +1955,7 @@ fn every_mode_fits_at_1024x700_and_480x360() {
     }
 }
 
-// ── P6-X76a: sending a future (Michael's rc.1 notes, 11-27) ───────────────
+// ── P6-X76a: sending a future (the owner's rc.1 notes, 11-27) ───────────────
 
 /// The Send form's line while it sends a future (P6-X76a).
 const FUTURE_FORM_NOTE: &str = "This send is a Future. After Next, you choose when it unlocks.";
@@ -2204,7 +2204,7 @@ fn clearing_hours_after_typing_them_leaves_blocks_only() {
     assert!(!build_on(&s), "both empty: Build is off");
 }
 
-// ── P6-X77 (Michael 11-27): Send and Send all wait until a new wallet's
+// ── P6-X77 (the owner, 11-27): Send and Send all wait until a new wallet's
 // first scan has settled ──
 
 /// While the first scan still runs, Core refuses the Next draft

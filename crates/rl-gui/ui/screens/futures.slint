@@ -44,7 +44,7 @@ export global Futures {
     // Fired every `Theme.m-normal` while the screen is visible (the time
     // countdown's wall-clock tick — decision 1).
     callback ticked;
-    // P6-X76a (Michael's rc.1 notes): the page's one "Send a future" (the
+    // P6-X76a (the owner's rc.1 notes): the page's one "Send a future" (the
     // button beside the title): the VM opens Send as a future send
     // (`AppVm::send_future`, src/vm/mod.rs).
     callback send-future-pressed;
@@ -235,7 +235,7 @@ export component FuturesScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            // P6-X76a (Michael's rc.1 notes): the page's ONE "Send a
+            // P6-X76a (the owner's rc.1 notes): the page's ONE "Send a
             // future", a button beside the title (it was a text link under
             // each empty section, gone once both had rows). It opens Send
             // as a future send.

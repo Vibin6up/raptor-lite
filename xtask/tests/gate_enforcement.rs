@@ -444,7 +444,7 @@ fn f6_owned_check_ignores_main_advance() {
 }
 
 // ---------------------------------------------------------------------------
-// S0b (Michael 11-09): rl-gui alone may carry the `deny` attribute instead of
+// S0b (the owner, 11-09): rl-gui alone may carry the `deny` attribute instead of
 // `forbid`, because Slint's generated code opts out for its own glue. The token
 // scan, the build.rs rule and the include!() rule still hold.
 // ---------------------------------------------------------------------------

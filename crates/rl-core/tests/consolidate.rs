@@ -879,7 +879,7 @@ async fn coins_a_send_could_not_spend_or_over_the_threshold_stay_out() {
     }
 }
 
-/// P6-X36 (Michael 11-26): a reward (coinbase: mining or smartnode reward,
+/// P6-X36 (the owner, 11-26): a reward (coinbase: mining or smartnode reward,
 /// operator fee) joins a round only at 101 confirmations, as Core's wallet
 /// spends it — at 100 it stays out — and a 0-conf regular coin, plain or
 /// InstantSend-locked, never joins, however long the reward waits.

@@ -62,8 +62,8 @@ fn hex_of(c: slint::Color) -> String {
 
 /// Every semantic colour of every colour scheme, in declaration order: (token, light value,
 /// dark value). Index = the `Theme.scheme` value. Raptoreum Classic is the raptoreum.com
-/// palette (P5-B0-1, Michael 11-07); Blue and Ink are Fable P6's palette A and B (P6-THEMES,
-/// Michael 11-19). The getter calls in `assert_palette` must stay in this same order.
+/// palette (P5-B0-1, the owner, 11-07); Blue and Ink are Fable P6's palette A and B (P6-THEMES,
+/// The owner, 11-19). The getter calls in `assert_palette` must stay in this same order.
 type Palette = [(&'static str, &'static str, &'static str); 14];
 const PALETTES: [(&str, Palette); 3] = [
     (

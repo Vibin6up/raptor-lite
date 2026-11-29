@@ -92,10 +92,10 @@ export { AutoLock } from "components/auto-lock.slint";
 export component App inherits Window {
     title: "Raptor Lite";
     // P6-M16 (FINDINGS M16): the app icon on every platform — the taskbar and the
-    // window show it. P6-BRAND (Michael 11-22): the feather in a hexagon on its dark
+    // window show it. P6-BRAND (the owner, 11-22): the feather in a hexagon on its dark
     // rounded tile, 256 px (the same art as packaging/windows/raptor-lite.ico).
     icon: @image-url("assets/brand/raptor-lite-app-icon-256.png");
-    // P6-M16 (FINDINGS M16, Michael 11-21, option B): on Windows the app draws its own
+    // P6-M16 (FINDINGS M16, the owner, 11-21, option B): on Windows the app draws its own
     // slim title bar instead of the system frame. Rust sets this at startup
     // (src/window.rs: on for cfg(windows)); Linux keeps its native title bar, and with
     // it off neither the bar nor the resize edges are in the tree.

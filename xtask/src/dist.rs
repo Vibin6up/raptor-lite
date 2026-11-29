@@ -37,13 +37,13 @@
 //! signing commands and ends with "NOT a release build: do not sign or
 //! publish these files", and a test build with signing configured fails
 //! before the build. A test build writes its files, with the release names,
-//! to `dist/test/` (P6-X14e, Michael 11-26), so it never replaces a release
+//! to `dist/test/` (P6-X14e, the owner, 11-26), so it never replaces a release
 //! run's artifacts or checksum file in `dist/`. The tree is checked again
 //! right after the build (a change during it fails the run), and one dist
 //! run at a time, test or release, holds the build dir's `dist.lock` (beside
 //! `dist/`, never inside an output folder).
 //!
-//! Builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
+//! Builder paths (finding 324, the owner, 11-24: "Yes, have dist remap paths per
 //! your recommendation."): dist's own `cargo build` maps the workspace root,
 //! the build dir, `$CARGO_HOME` and the rustup sysroot to fixed names with
 //! rustc's `--remap-path-prefix` (through `CARGO_ENCODED_RUSTFLAGS`) and, for
@@ -70,7 +70,7 @@
 //! secret key stays off this box, D4).
 //!
 //! The stripped binary sizes are printed for information only: v1 has no
-//! binary-size budget (PLAN §2.3 note, Michael 11-15) and nothing fails on
+//! binary-size budget (PLAN §2.3 note, the owner, 11-15) and nothing fails on
 //! them. The .deb's `Depends` lists the shared libraries `ldd` shows the GUI
 //! needs, mapped to Debian/Ubuntu package names via a static table — a library
 //! outside the table fails the build (fail closed: a new dependency must not
@@ -92,7 +92,7 @@
 //! removed afterwards) and must write its chain folder there — a 124 kill
 //! alone is no pass (P6-G15). Run dist under `xvfb-run` so no window opens
 //! on a desktop. A release build with no `DISPLAY` fails before the build
-//! (Michael 11-25, P6-X14c); only an `--allow-dirty` test build skips the GUI
+//! (the owner, 11-25, P6-X14c); only an `--allow-dirty` test build skips the GUI
 //! check. `dpkg-deb --info` and `--contents` look right: both binaries
 //! (executable by all), the licences, the desktop entry and the icon. The deb's control
 //! `Version:` is the Debian form (`1.0.0-rc.1` → `1.0.0~rc1`, so an rc
@@ -100,7 +100,7 @@
 //! The deb is never installed system-wide. For Windows, the zip is unpacked into a scratch dir under the
 //! Windows user temp (via WSL interop) and `rl-cli.exe --version` runs from
 //! there; the scratch dir is removed afterwards. The GUI is never launched
-//! and the installer is never run here — Michael's hands-on check comes at
+//! and the installer is never run here — the owner's hands-on check comes at
 //! the end.
 
 use std::path::{Path, PathBuf};
@@ -278,7 +278,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
 }
 
 /// Where a run writes its files (P6-X14e; fix-check a6 Fable F2 / GPT F4,
-/// Michael 11-26 option a): a release build in the build dir's `dist/`, a
+/// The owner, 11-26 option a): a release build in the build dir's `dist/`, a
 /// test build in `dist/test/` with the same file names, so a test build
 /// never replaces a release run's artifacts or checksum file. Both take one
 /// lock (`lock_dist`): they share cargo's dist-profile binaries.
@@ -513,7 +513,7 @@ const NOT_A_RELEASE: &str = "NOT a release build: do not sign or publish these f
 /// the P6-G15 GUI smoke ran on (xvfb-run's default screen is 8-bit).
 const XVFB_DIST_LINUX: &str = r#"xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux"#;
 
-/// The X display the GUI smoke runs on, read before the build (Michael 11-25,
+/// The X display the GUI smoke runs on, read before the build (the owner, 11-25,
 /// P6-X14c: the GUI smoke is mandatory for a release build). A release build
 /// with no `DISPLAY` fails and names the `xvfb-run` command line. Only a test
 /// build (`--allow-dirty`) may skip the check (`None`); it prints its skip
@@ -718,7 +718,7 @@ fn run_capture(cmd: &mut Command) -> Result<(i32, String, String), String> {
 }
 
 // ---------------------------------------------------------------------------
-// builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
+// builder paths (finding 324, the owner, 11-24: "Yes, have dist remap paths per
 // your recommendation.")
 
 /// What each builder path is mapped to: fixed names, so the panic-location
@@ -1745,7 +1745,7 @@ fn walk(dir: &Path, acc: &mut u64) -> Result<(), String> {
 /// the mingw runtime DLLs they need and the licenses) into a zip, builds the
 /// NSIS installer from `packaging/windows/installer.nsi`, and smoke-runs the
 /// unpacked `rl-cli.exe --version` through WSL interop. The GUI is never
-/// launched and the installer is never run (Michael checks those by hand).
+/// launched and the installer is never run (the owner checks those by hand).
 fn windows(opts: &DistOpts) -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
@@ -2872,7 +2872,7 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 ///   window before 10 s: the GUI never closes its own window (the close
 ///   handler only runs on a close request). Under WSL the window appears
 ///   on the Windows desktop, and the early exits P6-G-F1-R and P6-G-F2 saw
-///   were a stray human close click (Michael, 11-21), not a display fault.
+///   were a stray human close click (the owner, 11-21), not a display fault.
 ///   The smoke tolerates one such close and retries the full 10 s run once;
 ///   any other early exit fails at once, and a second clean early exit
 ///   still fails (with both attempts' stderr).
@@ -3681,7 +3681,7 @@ mod tests {
         );
     }
 
-    /// P6-X14c (Michael 11-25): a release build with no display fails and
+    /// P6-X14c (the owner, 11-25): a release build with no display fails and
     /// names the xvfb-run command line; a test build skips the GUI check;
     /// with a display both run it.
     #[test]
@@ -3838,7 +3838,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P6-X14e (fix-check a6 Fable F2 / GPT F4, Michael 11-26 option a): a
+    /// P6-X14e (fix-check a6 Fable F2 / GPT F4, the owner, 11-26 option a): a
     /// test build writes to `<target>/dist/test`, a release build to
     /// `<target>/dist`, so a test build never replaces a release run's files.
     #[test]

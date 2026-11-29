@@ -39,7 +39,7 @@ export global OnboardingRestore {
     in property<string> word-counter: "";
     in property<int> word-count-sel: 12;
     in property<int> birthday-sel: 0; // 0 = "I don't know", 1.. = a month (newest first, P5-A2-2-F1)
-    // The D3 cost hint (P5-FX-004b, Michael D3): non-empty only while
+    // The D3 cost hint (P5-FX-004b, the owner D3): non-empty only while
     // "I don't know" is selected — the full-history cost line.
     in property<string> birthday-hint: "";
     in property<[string]> months: []; // ["I don't know", "<current month>", ..., "<genesis month>"]
@@ -294,7 +294,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     }
                                 }
 
-                                // The D3 cost hint (P5-FX-004b, Michael D3): while
+                                // The D3 cost hint (P5-FX-004b, the owner D3): while
                                 // "I don't know" is selected, say what a full-history
                                 // scan costs, so the choice is informed. Collapses to
                                 // 0 when hidden (1.18.1 keeps layout space for
@@ -321,7 +321,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                         // Private / Fast (PLAN §7.2): the shared cards (P6-X63b —
                         // the import screen shows the same component; Fast is the
-                        // default on both, Michael 11-27).
+                        // default on both, the owner, 11-27).
                         mode-row := ModeCards {
                             width: parent.width;
                             mode-sel: OnboardingRestore.mode-sel;

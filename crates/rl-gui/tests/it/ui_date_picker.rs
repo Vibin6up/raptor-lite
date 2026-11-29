@@ -1,4 +1,4 @@
-//! P6-V45 (Michael 11-24): the kit's rolling date picker, `KitDatePicker`
+//! P6-V45 (the owner, 11-24): the kit's rolling date picker, `KitDatePicker`
 //! (`ui/components/date-picker.slint`), on its test host `DatePickerHost` — a
 //! page at the minimum window (480x360) with the page padding.
 //!

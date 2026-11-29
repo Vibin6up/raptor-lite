@@ -26,7 +26,7 @@
 //! Callers run them on every built tx before it is sent.
 //!
 //! Owner and target may differ, and the target may lie outside the wallet
-//! (Michael 11-28, Q3). The owner key is an HD leaf or an imported key
+//! (the owner, 11-28, Q3). The owner key is an HD leaf or an imported key
 //! ([`KeySource`], Q5), resolved the same way as an input's key. The compact
 //! signer is a parameter ([`CompactSigner`]): card A2's
 //! `rl_primitives::ecdsa::sign_compact` is the product signer.
@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(verify_create(&kc, &tx, &req), Ok(()));
     }
 
-    /// Michael 11-28 (Q3): owner and target differ, the target outside the
+    /// The owner, 11-28 (Q3): owner and target differ, the target outside the
     /// wallet.
     #[test]
     fn create_with_the_owner_apart_from_a_target_outside_the_wallet() {

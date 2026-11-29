@@ -1103,7 +1103,7 @@ async fn send_and_watch(
                     let Some((endpoint, reason)) = first_reject.clone() else {
                         continue;
                     };
-                    // P6-X01 (closing-review finding 110, Michael 11-25),
+                    // P6-X01 (closing-review finding 110, the owner, 11-25),
                     // P6-X28: rejects from ONE /16 prove nothing — that
                     // peer (or that operator's pair) may be dishonest or out
                     // of step and relay the tx itself. `Rejected` makes the
@@ -2199,7 +2199,7 @@ mod tests {
         );
     }
 
-    /// P6-X01 (closing-review finding 110, Michael 11-25): the pick takes
+    /// P6-X01 (closing-review finding 110, the owner, 11-25): the pick takes
     /// the first candidate on a /16 that is neither the rejecting sender's
     /// nor the listener's, and returns none when only same-subnet peers
     /// remain (no fallback).

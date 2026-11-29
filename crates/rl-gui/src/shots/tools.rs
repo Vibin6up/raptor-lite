@@ -3,7 +3,7 @@
 //!
 //! The scripted mainnet wallet holds no coins, so Core's own plan would only
 //! say "Nothing to consolidate". The scenes hand the app VM a door that
-//! answers every plan with Michael's live plan of 11-26 (500 coins, one
+//! answers every plan with the owner's live plan of 11-26 (500 coins, one
 //! transaction, paid to the wallet's first address) — the GUI does no coin
 //! or fee math, so the card draws exactly what a real plan with these
 //! numbers draws. The door refuses every confirm: the scenes never send.

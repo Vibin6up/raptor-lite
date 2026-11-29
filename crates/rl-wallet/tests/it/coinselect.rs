@@ -57,7 +57,7 @@ fn rates() -> [FeeRate; 3] {
 
 #[test]
 fn fee_presets_and_min_relay_floor() {
-    // P6-V06 (finding 004, Michael 11-22): Minimum = the min relay floor,
+    // P6-V06 (finding 004, the owner, 11-22): Minimum = the min relay floor,
     // Priority = double it.
     assert_eq!(FeeRate::MINIMUM.sat_per_kb(), FeeRate::MIN_RELAY);
     assert_eq!(FeeRate::MINIMUM.sat_per_kb(), 1_000);
@@ -83,7 +83,7 @@ fn fee_presets_and_min_relay_floor() {
     assert_eq!(FeeRate::custom(7_500).unwrap().sat_per_kb(), 7_500);
 }
 
-/// P6-V06 (finding 004, Michael 11-22): Priority is exactly double the
+/// P6-V06 (finding 004, the owner, 11-22): Priority is exactly double the
 /// min relay floor (2 sat/vB), so "double the minimum" holds if the floor
 /// ever moves.
 #[test]

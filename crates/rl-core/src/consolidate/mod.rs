@@ -4,7 +4,7 @@
 //! - [`plan`] (in `plan.rs`) turns the wallet's coins into V12's round plan
 //!   (`rl_wallet::coinselect::consolidate`) and keeps it as the ONE pending
 //!   plan. No key is used.
-//! - **One round per run (P6-X44, Michael 11-26).** Only round 1 of a plan
+//! - **One round per run (P6-X44, the owner, 11-26).** Only round 1 of a plan
 //!   is ever stored, signed and sent: the wallet's own confirmed coins,
 //!   combined. The plan's later rounds (which would spend round 1's
 //!   outputs once they are in a block) are information only: they tell the
@@ -787,7 +787,7 @@ mod tests {
         core.shutdown().await;
     }
 
-    /// P6-X61 (Michael 11-27): no plan while the wallet's scan has not
+    /// P6-X61 (the owner, 11-27): no plan while the wallet's scan has not
     /// settled (the onboarding gate: the latest sync below its target, or a
     /// range below the store base not covered, in any phase), and nothing
     /// is stored. A settled steady state plans; so does a scan at its

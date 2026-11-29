@@ -337,7 +337,7 @@ pub const LEGEND_LINES: [&str; 4] = [
     "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
     "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
     "InstantSend locked — the network has locked this payment.",
-    // P6-M3 (Michael 11-21, FINDINGS.md M3): the wallet spends at 1
+    // P6-M3 (the owner, 11-21, FINDINGS.md M3): the wallet spends at 1
     // confirmation (PLAN 6.4, the chain allows it), so Available counts a
     // payment that still reads "Unconfirmed 1/6"; the legend says so.
     "Received funds can be spent after 1 block, before they read Confirmed.",
@@ -582,7 +582,7 @@ impl ActivityVm {
             .collect()
     }
 
-    /// P6-X48 review C2 (Michael 11-26): a page of the current question
+    /// P6-X48 review C2 (the owner, 11-26): a page of the current question
     /// failed, nothing is in flight and the view shows no rows, so the
     /// screen says the load failed and how to retry, not "No activity yet"
     /// (the toast is not sticky). While another asset's page is in flight
@@ -2672,7 +2672,7 @@ mod tests {
         assert!(shown(&vm).len() >= 200, "page 1 landed");
     }
 
-    /// P6-X48 review C2 (Michael 11-26): the screen says the load failed only
+    /// P6-X48 review C2 (the owner, 11-26): the screen says the load failed only
     /// while a page of the current question failed AND the view shows no
     /// rows. In flight is "Loading", a later page's failure leaves the rows,
     /// the retry clears it, and on the Assets chip one failed asset next to

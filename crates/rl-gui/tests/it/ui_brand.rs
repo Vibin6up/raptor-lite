@@ -1,6 +1,6 @@
-//! P6-BRAND (Michael 11-22): the feather-in-hexagon mark and the 6up Labs credit.
+//! P6-BRAND (the owner, 11-22): the feather-in-hexagon mark and the 6up Labs credit.
 //!
-//! The art (ui/assets/brand/, packaging/) is Michael's own. The mark has two variants —
+//! The art (ui/assets/brand/, packaging/) is the owner's own. The mark has two variants —
 //! white-and-green for dark backgrounds, ink-and-deep-green for light ones — and so does
 //! the 6up Labs logo; the screens pick by `Theme.dark`. These tests render the App on the
 //! software renderer (real pixels, a thread of its own: Slint's platform is thread-local)
@@ -306,7 +306,7 @@ fn title_bar_mark_follows_dark_and_light() {
     }
 }
 
-/// About, in Michael's order (11-22), top to bottom: the version, the "Check for updates"
+/// About, in the owner's order (11-22), top to bottom: the version, the "Check for updates"
 /// button, the Raptor Lite block (the mark beside "Raptor Lite", the maker line, and the
 /// copyright caption under it — P6-G19), the
 /// 6up Labs logo (its label kept; on-dark art in dark mode, on-light in light mode, no

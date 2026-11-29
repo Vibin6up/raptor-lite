@@ -622,7 +622,7 @@ fn a_stale_clear_immature_bit_at_100_confirmations_is_not_spendable_after_reopen
     assert_eq!(balances_of(&ledger).available, 10000);
 }
 
-/// P6-X36 (Michael 11-26): a coinbase coin — mining reward, smartnode
+/// P6-X36 (the owner, 11-26): a coinbase coin — mining reward, smartnode
 /// reward, operator fee — is spendable at 101 confirmations, as Core's
 /// wallet counts (`GetBlocksToMaturity = (COINBASE_MATURITY + 1) -
 /// depth`), not at consensus's 100. At 100 it is Maturing and flagged

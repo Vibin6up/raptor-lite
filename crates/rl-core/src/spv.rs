@@ -103,7 +103,7 @@ pub(crate) fn read_sends_hold(db: Option<&WalletDb>) -> SendsHold {
     }
 }
 
-/// P5-FX-011 (Michael's D8): the steady-round rebroadcast period (10
+/// P5-FX-011 (the owner's D8): the steady-round rebroadcast period (10
 /// minutes) — the first steady round after start always rebroadcasts,
 /// then every own tx that is still unmined is re-sent this often (it
 /// replaces the never-run "on new peer" seam of Fable 011, removed by
@@ -194,7 +194,7 @@ const FINALITY_PACER_KEY: &str = "finality";
 /// restore hanging out the per-reply timeout per request.
 const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
-/// P6-X63b (Michael 11-27, the GUI's quick fallback): the time ALL the
+/// P6-X63b (the owner, 11-27, the GUI's quick fallback): the time ALL the
 /// configured servers together get to connect and finish the TLS
 /// handshake before the fast path gives up on Electrum and the P2P scan
 /// runs — no error screen, no question. The transport's own 15 s connect
@@ -408,7 +408,7 @@ pub fn spv_header_extension() -> Option<(u64, u64)> {
     rl_spv::live::header_extension_progress()
 }
 
-/// P6-X60 (Michael: "we don't want them to get messed up from a secondary
+/// P6-X60 (the owner: "we don't want them to get messed up from a secondary
 /// scan they don't know is going on"): the growth rescan pass running now
 /// (2 and up; 0 = none), for the progress screens' "Pass 2" line. A
 /// process-global slot like [`SYNC_STEP`]; a slot of its own because the
@@ -964,7 +964,7 @@ pub trait WalletWatch: Send + Sync {
 
 /// A broadcast we made: the steady round rebroadcasts it until it is
 /// mined (the first round after start, then every [`REBROADCAST_SECS`] —
-/// P5-FX-011, Michael's D8); dropped 48 h after the last sighting.
+/// P5-FX-011, the owner's D8); dropped 48 h after the last sighting.
 #[derive(Clone, Debug)]
 pub struct OwnTx {
     /// The broadcast tx (bytes only — no key material, AGENTS rule 8).
@@ -1271,7 +1271,7 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
-    /// P6-V31 (Michael 11-22): the TLS key pin policy every Electrum
+    /// P6-V31 (the owner, 11-22): the TLS key pin policy every Electrum
     /// connection of this runtime uses (trust on first use per server,
     /// PLAN §5.11). `ensure_spv` opens the data dir's pin file; the default
     /// keeps the same rule in memory (test runtimes without a data dir).
@@ -1458,7 +1458,7 @@ pub struct SpvRuntime {
     /// once per dip, not every round; cleared when the count recovers
     /// to the limit (the next dip warns again).
     low_peers_dip: bool,
-    /// P5-FX-011 (Michael's D8): the driver-clock time of the last
+    /// P5-FX-011 (the owner's D8): the driver-clock time of the last
     /// rebroadcast attempt (`None` before the first — the first steady
     /// round is always due). The timer, not a peer arrival, drives it.
     last_rebroadcast: Option<Instant>,
@@ -1844,7 +1844,7 @@ impl SpvRuntime {
         // P6-X63b: a new startup has not tried the fast path yet (a
         // restart after an earlier attempt must not show its outcome).
         set_fast_restore_status(None);
-        // P5-FX-011 (Michael's D8): a fresh process has an empty
+        // P5-FX-011 (the owner's D8): a fresh process has an empty
         // rebroadcast registry — the ledger's unmined `OwnBroadcast`
         // rows are the persistent record of what is still owed. Reload
         // them before the first phase so the first steady round
@@ -2117,7 +2117,7 @@ impl SpvRuntime {
                     // blocks it had stored up to the resume point were never
                     // scanned with the addresses the growth added. Re-check
                     // them with the stored (grown) window BEFORE the scan
-                    // goes on. The resume point stays where it is (Michael's
+                    // goes on. The resume point stays where it is (the owner's
                     // P6-F011/F015 resume rule); a pause or another cut
                     // leaves the floor set for the next start.
                     let rechecked = self.recheck_grown_range(wallet)?;
@@ -2360,7 +2360,7 @@ impl SpvRuntime {
                             // P6-X60: the last batch's progress waits for the
                             // pass decision (below).
                             let mut last_batch: Option<(u64, Option<u64>)> = None;
-                            // P6-F011 (Fable 011, Michael 11-18): set when a batch's
+                            // P6-F011 (Fable 011, the owner, 11-18): set when a batch's
                             // `mark_paid` grew the window MID-PASS (step 1 handed the
                             // new elements to the running session). At the pass end
                             // the rescan then covers [start, growth point] once — even
@@ -2456,7 +2456,7 @@ impl SpvRuntime {
                                     }
                                 }
                                 self.mark_payees(wallet, &seen, Some(start.saturating_sub(1)))?;
-                                // P6-F011 (Fable 011, Michael 11-18 — step 1):
+                                // P6-F011 (Fable 011, the owner, 11-18 — step 1):
                                 // the batch's `mark_paid` may have grown the
                                 // window. Hand the new elements to the running
                                 // session so THIS pass's later batches already
@@ -2534,7 +2534,7 @@ impl SpvRuntime {
                                 {
                                     self.clear_growth_floor()?;
                                 }
-                                // P6-F015 (Fable 015, Michael 11-18): resolve
+                                // P6-F015 (Fable 015, the owner, 11-18): resolve
                                 // the withheld entries the frontier has
                                 // outrun — a false positive otherwise caps
                                 // the resume point (below) for the whole
@@ -2638,7 +2638,7 @@ impl SpvRuntime {
                                 eprintln!("scan: main pass done at {scanned}");
                                 self.emit_pass_end(last_batch, grows, 0, start);
                                 if grows {
-                                    // P6-X69 (Michael 11-27: "we only need
+                                    // P6-X69 (the owner, 11-27: "we only need
                                     // one initial scan"): the pass does NOT
                                     // run again and the marker does NOT go
                                     // back. The batches stored before a
@@ -2668,7 +2668,7 @@ impl SpvRuntime {
                     // `scanned_height + 1`, so the next sync starts at or
                     // below the withheld range and re-asks it.
                     if paused {
-                        // P5-FX-004a (Fable 004 item a, Michael's D5): the
+                        // P5-FX-004a (Fable 004 item a, the owner's D5): the
                         // scan is PAUSED, not failed: leave the resume
                         // point at the last finished batch (every batch
                         // persisted its own point as it went) and go
@@ -3790,7 +3790,7 @@ impl SpvRuntime {
     /// P6-X19: re-check the range a growth floor owes with the CURRENT
     /// (grown) window: the batch loop over `[floor + 1 ..= marker]`, payees
     /// marked and events booked, the marker NOT moved (the resume point
-    /// keeps its progress — Michael's P6-F011/F015 rule). The floor is
+    /// keeps its progress — the owner's P6-F011/F015 rule). The floor is
     /// cleared only after a pass that grew nothing more; a pause, an error
     /// or a process death leaves it set, and the next start or round goes
     /// on with the re-check (the ledger upserts by txid — nothing is booked
@@ -3835,7 +3835,7 @@ impl SpvRuntime {
             return Ok(Recheck::Uncovered(from));
         }
         if rl_spv::scan::scanner::scan_paused() {
-            // P6-X45b (X52a review C2; Michael 11-26 17:46, "don't report
+            // P6-X45b (X52a review C2; the owner, 11-26 17:46, "don't report
             // synced until it is synced"): covered, but the re-check has
             // not run. The round keeps a standing "incomplete" state until
             // it has (after Resume), see `Recheck::Paused`.
@@ -5047,7 +5047,7 @@ impl SpvRuntime {
             if watch_gained(&watch, &grown) {
                 watch = grown;
                 if pass + 1 == SCAN_GROWTH_MAX_PASSES {
-                    // P6-F011 (Fable 011, Michael 11-18): the cap no
+                    // P6-F011 (Fable 011, the owner, 11-18): the cap no
                     // longer fails the exchange — every pass proved its
                     // window's full history, so the buffered events are
                     // complete for every window ASKED. Keep them (with a
@@ -5701,7 +5701,7 @@ impl SpvRuntime {
             Recheck::Uncovered(from) => Some(*from),
             _ => None,
         };
-        // P6-X45b (X52a review C2; Michael 11-26 17:46): a re-check that
+        // P6-X45b (X52a review C2; the owner, 11-26 17:46): a re-check that
         // waits for Resume on covered ground does not end an "incomplete"
         // state that stands. It ends in the round whose re-check has run.
         let recheck_paused = matches!(recheck, Recheck::Paused) && self.pump_uncovered;
@@ -6080,7 +6080,7 @@ impl SpvRuntime {
                     self.rollback_scanned_height(start.saturating_sub(1))?;
                     self.appear_scan(wallet, start, grown)?;
                 } else {
-                    // P6-X69 (Michael 11-27: "the balance should never go
+                    // P6-X69 (the owner, 11-27: "the balance should never go
                     // down unless a rescan produces less coins"; "only
                     // adding new block data after that"): a steady round
                     // whose payments grew the watch does NOT roll the
@@ -6565,7 +6565,7 @@ impl SpvRuntime {
         }
     }
 
-    /// P5-FX-011 (Michael's D8) + P6-W7: reload the unmined own-tx set
+    /// P5-FX-011 (the owner's D8) + P6-W7: reload the unmined own-tx set
     /// from the ledger at startup — a new process starts with an empty
     /// registry, and the ledger's `OwnBroadcast` rows are the persistent
     /// record. `on_own_broadcast` marks those rows
@@ -6850,7 +6850,7 @@ impl SpvRuntime {
     /// cause a fetch, with one exception (P6-M5): an own send that created
     /// no coin of ours (no change). Before P6-M5 its spent outpoint left the
     /// watch set at broadcast, so a block the scan had already passed never
-    /// delivered it (Michael's 11-21 send stayed "Unconfirmed 0/6"); the
+    /// delivered it (the owner's 11-21 send stayed "Unconfirmed 0/6"); the
     /// full-block pass finds such a send from its first sight. New sends
     /// keep that outpoint watched (`watch_set`), so this mainly catches the
     /// sends an older build left stuck.
@@ -9249,7 +9249,7 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // The two reads compile one statement each.
         bump(|c| c.stmts_prepared += 2);
         let utxos = Ledger::utxos_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
-        // P6-M5 (Michael's 11-21 Windows test): a spent coin stays
+        // P6-M5 (the owner's 11-21 Windows test): a spent coin stays
         // watched until the tx that spends it is Final. A send with
         // no change pays none of our addresses, so its input's
         // outpoint is the only element a peer's filter can match it
@@ -9862,7 +9862,7 @@ pub fn spv_publish_peers() -> Result<(), CoreError> {
     })
 }
 
-/// P5-FX-011 (Michael's D8): the steady round's rebroadcast step — every
+/// P5-FX-011 (the owner's D8): the steady round's rebroadcast step — every
 /// own tx still unmined is re-sent on a TIMER: the first steady round
 /// after start always runs it (a fresh process reloaded the set from
 /// the ledger at startup, so nothing is lost across restarts), then it
@@ -10333,7 +10333,7 @@ fn record_own_on_db(db_path: &Path, params: Params, tx: &RawTx) -> Result<bool, 
     Ok(!known)
 }
 
-/// P6-X01 (closing-review finding 103, Michael 11-24 "Fix in v1"): record
+/// P6-X01 (closing-review finding 103, the owner, 11-24 "Fix in v1"): record
 /// an own send BEFORE its first byte goes to a peer. The ledger row, its
 /// change coin and the hold on its inputs are on disk when this returns, so
 /// a kill, a crash or a closed app during the broadcast (up to 30 s) leaves
@@ -10868,7 +10868,7 @@ impl WalletWatch for RuntimeWatch {
 /// to the inner broadcaster. This is how `Core::confirm` (frozen api.rs)
 /// and the consolidation runner feed the runtime without a surface change.
 ///
-/// P6-X01 (finding 103, Michael 11-24): the record is written BEFORE the
+/// P6-X01 (finding 103, the owner, 11-24): the record is written BEFORE the
 /// inner broadcast (`spv_record_own`) — a kill during the broadcast
 /// cannot forget the payment or free its coins. If the record cannot be
 /// written, nothing is sent. Then:
@@ -11283,7 +11283,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P6-M5 (Michael's 11-21 Windows test): a coin our own send spends
+    /// P6-M5 (the owner's 11-21 Windows test): a coin our own send spends
     /// stays in the watch set until that send is Final. A send with no
     /// change pays none of our addresses, so this outpoint is the only
     /// element a peer's filtered block can match it by; before P6-M5 the
@@ -15193,7 +15193,7 @@ mod v41a_tests {
     /// payment at height 10 stayed unbooked until a full rescan. Now the
     /// growing batch stores the pass's floor first; the next start
     /// re-checks 1..=60 with the grown window WITHOUT moving the marker
-    /// (Michael's resume rule), clears the floor and scans on from 61.
+    /// (the owner's resume rule), clears the floor and scans on from 61.
     #[test]
     fn p6_x19_startup_cut_after_a_growing_batch_rechecks_and_keeps_the_marker() {
         let fx = Fixture::new("x19-start-cut");
@@ -18732,7 +18732,7 @@ mod v41a_tests {
         );
     }
 
-    /// P6-X60 (Michael: "we don't want them to get messed up from a
+    /// P6-X60 (the owner: "we don't want them to get messed up from a
     /// secondary scan they don't know is going on"). The startup scan's
     /// pass 1 books the payment to external 45, the window grows and the
     /// range is scanned again. Before, pass 1's last batch said "Scanning

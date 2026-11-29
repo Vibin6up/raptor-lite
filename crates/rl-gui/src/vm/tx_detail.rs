@@ -194,7 +194,7 @@ impl Default for TxDetailVm {
             detail: None,
             loading: false,
             tip_height: None,
-            // Finding 019 (Michael 11-22): on by default, with the notice.
+            // Finding 019 (the owner, 11-22): on by default, with the notice.
             explorer_links: true,
             notice_seen: false,
             pending: None,
@@ -432,7 +432,7 @@ fn explorer_link_ok(url: &str) -> bool {
 /// URL must pass `explorer_link_ok` (a txid's 64 hex characters or an
 /// address's base58 characters after the https explorer base), so nothing a
 /// shell could read as syntax can ever get through; anything else is
-/// refused. Windows (P6-X75, Michael 11-27: the old `rundll32` URL handler
+/// refused. Windows (P6-X75, the owner, 11-27: the old `rundll32` URL handler
 /// opened Edge on Windows 11 with Firefox as the default) runs
 /// `<system_root>\explorer.exe` (the full path: no PATH search) with the URL
 /// as its only argument: the Windows shell opens an https URL with the
@@ -841,7 +841,7 @@ impl TxDetailVm {
         }
     }
 
-    /// The address the label edit writes (P5-FX-018, Michael's D6 — the
+    /// The address the label edit writes (P5-FX-018, the owner's D6 — the
     /// write must land where Core READS labels from, i.e. the outputs): a
     /// SENT tx (net −) labels the PAYEE — the first output that isn't ours;
     /// a RECEIVED tx (net +) labels OUR receiving output's address. A
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn an_incoming_payment_from_a_foreign_sender_has_no_fee() {
-        // Finding 018 (reverses P6-M9): Michael's +10 RTM receive, 11
+        // Finding 018 (reverses P6-M9): the owner's +10 RTM receive, 11
         // foreign inputs — rl-core knows no fee, so the card hides (was
         // "Paid by the sender").
         assert_eq!(
@@ -1276,7 +1276,7 @@ mod tests {
 
     #[test]
     fn eleven_same_address_foreign_inputs_are_one_row() {
-        // Michael's +10 RTM receive: 11 coins from one sender used to be 11
+        // The owner's +10 RTM receive: 11 coins from one sender used to be 11
         // identical rows with no amounts (this test pinned 11 rows before).
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
@@ -1530,10 +1530,10 @@ mod tests {
         assert!(!spawned, "nothing started");
     }
 
-    // ── P6-X75 (Michael 11-27): links open in the user's default browser ──
+    // ── P6-X75 (the owner, 11-27): links open in the user's default browser ──
 
     /// Words that name a browser, a shell, or the legacy URL handler that
-    /// opened Edge on Michael's Windows 11 with Firefox as the default.
+    /// opened Edge on the owner's Windows 11 with Firefox as the default.
     const NAMED_LAUNCHERS: [&str; 10] = [
         "msedge",
         "microsoft-edge",
@@ -1680,7 +1680,7 @@ mod tests {
     #[test]
     fn links_are_on_by_default_and_follow_the_setting_and_network() {
         let (mut vm, _) = vm_with_recorder();
-        assert!(vm.view().explorer_links, "on by default (Michael 11-22)");
+        assert!(vm.view().explorer_links, "on by default (the owner, 11-22)");
         vm.set_explorer_links(false);
         assert!(!vm.view().explorer_links);
         vm.set_explorer_links(true);

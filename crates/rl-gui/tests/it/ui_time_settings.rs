@@ -1,4 +1,4 @@
-//! P6-V44 (Michael 11-24): Settings > Time — the 12/24-hour chip, the
+//! P6-V44 (the owner, 11-24): Settings > Time — the 12/24-hour chip, the
 //! "Manually adjust time zone" switch and the "Time zone" drop-down (the kit
 //! `KitSelect`), all driven by real input: element clicks, the search line's
 //! typing action and key presses.

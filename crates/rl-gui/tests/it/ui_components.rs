@@ -2148,7 +2148,7 @@ fn every_ui_icon_value_has_a_shape() {
 
 // ── P6-M16: the Windows title bar ──────────────────────────────────────────────────────
 //
-// personal-test FINDINGS M16 (Michael 11-21, option B): on Windows the App is frameless and
+// personal-test FINDINGS M16 (the owner, 11-21, option B): on Windows the App is frameless and
 // draws its own title bar; Linux keeps its native bar. The App is set up here with the bar
 // FORCED ON (`rl_gui::window::setup(.., true, fake)`) and driven through the pointer: the
 // three caption buttons and their labels, the close request (a spy on the window's

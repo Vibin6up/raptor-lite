@@ -1,7 +1,7 @@
 //! QR encoding off the UI thread (P5-B0-5, decision 2; PLAN §7.3 component kit 2).
 //!
 //! `qr_to_pixels` encodes a string with the `qrcode` crate (S0 added it to the
-//! workspace deps + allowlist, Michael's sign-off) into an RGBA8 `SharedPixelBuffer`
+//! workspace deps + allowlist, the owner's sign-off) into an RGBA8 `SharedPixelBuffer`
 //! ready for an `image` property (`slint::Image::from_rgba8`) — same contract as
 //! `pixels::png_to_pixels` (pattern 18). Call it on a worker thread (a tokio task in
 //! the app; a std::thread or a plain call in tests) and post the result back to the UI

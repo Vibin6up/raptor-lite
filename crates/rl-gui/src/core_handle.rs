@@ -704,7 +704,7 @@ impl CoreHandle {
             .map(|d| d.stop_flag())
     }
 
-    /// Pause the wallet scan (P5-FX-004b, Fable 004 item a — Michael D5):
+    /// Pause the wallet scan (P5-FX-004b, Fable 004 item a — the owner D5):
     /// `LiveDriver::cancel_scan` stops the scan after its current batch —
     /// the wallet is KEPT, the driver keeps running, and nothing scans
     /// until [`Self::resume_scan`]. Never the driver's shutdown flag (a

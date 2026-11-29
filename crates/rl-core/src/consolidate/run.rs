@@ -15,7 +15,7 @@
 //! Core generation at start and ends silently when it changed or the
 //! runtime is gone, like a stale driver thread.
 //!
-//! P6-X44 (Michael 11-26): a run is ONE round. Confirm signs and installs
+//! P6-X44 (the owner, 11-26): a run is ONE round. Confirm signs and installs
 //! round-1 transactions only (wallet coins in, no parents), so a run ends
 //! with its last broadcast and never waits for a block. The parent rules
 //! below (rules 3 to 5) stay as the state machine's definition and are

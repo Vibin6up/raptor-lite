@@ -50,7 +50,7 @@ pub(crate) fn plan(
     }
     let db = send::wallet_db(rt)?;
     send::require_keys(rt)?;
-    // P6-X61 (Michael 11-27): while the scan has not settled the coin list
+    // P6-X61 (the owner, 11-27): while the scan has not settled the coin list
     // may still change (a coin the scan has not reached yet, a spend it has
     // not seen), so no plan is made: the caller says to wait.
     if !scan_settled(&rt.events.snapshot().sync) {
@@ -228,7 +228,7 @@ fn unlisted_pending(
     Ok((n32(economic.len()), n32(dust.len())))
 }
 
-/// P6-X61 (Michael 11-27): the wallet's scan has settled, so its coin list
+/// P6-X61 (the owner, 11-27): the wallet's scan has settled, so its coin list
 /// is the one a plan may spend. Exactly the onboarding screens' "first scan
 /// done" gate (`onboarding_restore::scan_settled` in rl-gui): the latest
 /// sync has reached its target and no range below the store base is left

@@ -34,7 +34,7 @@
 //!
 //! Fees (spec 12): presets [`FeeRate::MINIMUM`] (the min relay floor,
 //! 1,000 sat/kB — the default) and [`FeeRate::PRIORITY`] (double it,
-//! 2,000; P6-V06, Michael 11-22); custom rates via [`FeeRate::custom`] are
+//! 2,000; P6-V06, the owner, 11-22); custom rates via [`FeeRate::custom`] are
 //! floored at the min relay (1,000 sat/kB) and capped at
 //! [`FeeRate::MAX_CUSTOM`] (1,000 sat/vB, P6-V37). The limits live here
 //! once (finding 068 item 2): [`FeeRate::MIN_SAT_PER_VB`],
@@ -127,7 +127,7 @@ impl FeeRate {
     /// Dust relay fee (spec 12); the rate the dust threshold is priced at.
     pub const DUST_RELAY: u64 = 3_000;
 
-    /// Minimum preset — the default (P6-V06, finding 004, Michael 11-22):
+    /// Minimum preset — the default (P6-V06, finding 004, the owner, 11-22):
     /// exactly the min relay floor, 1,000 sat/kB = 1 sat/vB (PLAN §6.5).
     pub const MINIMUM: FeeRate = FeeRate(Self::MIN_RELAY);
 

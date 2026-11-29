@@ -1,4 +1,4 @@
-//! P6-V46 (Michael 11-24): Tools → "Export transactions" — the wallet's
+//! P6-V46 (the owner, 11-24): Tools → "Export transactions" — the wallet's
 //! transactions in a date range, written to a CSV file the user names and
 //! places with the system's Save dialog ([`super::file_dialog`], P6-V48).
 //!
@@ -52,11 +52,11 @@
 //! range, the rows, the file name, `KitToday` and the zone line follow a
 //! setting change at once (the 200 ms tick re-reads it while the sheet is
 //! open). The CSV keeps 24-hour `YYYY-MM-DD HH:MM:SS` local times whatever
-//! the 12/24-hour setting: the file is for machines (Michael told 11-25).
+//! the 12/24-hour setting: the file is for machines (the owner told 11-25).
 //! The tests pin fixed zones and a scripted daylight-saving zone
 //! ([`AppVm::set_export_zone`]).
 //!
-//! **The zone line** (Michael 11-24): "Time zone: <the zone as Settings →
+//! **The zone line** (the owner, 11-24): "Time zone: <the zone as Settings →
 //! Time's drop-down names it>" with an info button whose note
 //! ([`ZONE_NOTE`]) says how to change it.
 //!
@@ -127,7 +127,7 @@ pub const PRIVACY_LINE: &str = "The file holds your transaction history in plain
 /// The zone line's start (P6-V46b): "Time zone: America/New_York (EST,
 /// UTC-5)".
 pub const ZONE_PREFIX: &str = "Time zone: ";
-/// The zone line's info note (P6-V46b, Michael 11-24): Settings → Time's
+/// The zone line's info note (P6-V46b, the owner, 11-24): Settings → Time's
 /// own section and control names.
 pub const ZONE_NOTE: &str = "Dates in the file use this time zone. To change it, open \
      Settings → Time, turn on Manually adjust time zone, and pick a zone.";

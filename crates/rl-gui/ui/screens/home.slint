@@ -57,7 +57,7 @@ export global Home {
     // The small balances ("0.5 RTM" / "2 RTM").
     in property<string> pending-text: "0 RTM";
     in property<string> locked-text: "0 RTM";
-    // P6-X36 (Michael 11-26): maturing rewards — mining and smartnode rewards
+    // P6-X36 (the owner, 11-26): maturing rewards — mining and smartnode rewards
     // under 101 confirmations, apart from Locked (futures). The three small
     // balances always show ("0 RTM" when empty) so the card never jumps.
     // P6-X71: each balance explains itself on hover (the card's tips).
@@ -79,7 +79,7 @@ export global Home {
     in property<string> peers-text: "Connecting…";
     in property<StatusTone> peers-tone: StatusTone.off;
     in property<string> peers-label: "Connecting to peers";
-    // The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): true after
+    // The "Scan paused — Resume" banner (P5-FX-004b, the owner D5): true after
     // a restore/import cancel kept the wallet — the scan is PAUSED (never
     // stopped) and Home shows the banner until Resume continues it or the
     // resumed scan settles (the VM clears it on the next settled Sync).
@@ -207,7 +207,7 @@ component HomeFiatLine inherits Rectangle {
 // label over the body-600 amount (today's Pending/Locked style), aligned
 // left, centre or right inside its own natural width; or, `stacked` (the
 // narrow card), the label on the left and the amount on the right of one
-// line. P6-X71 (Michael 11-27): the whole figure is a hover zone — the
+// line. P6-X71 (the owner, 11-27): the whole figure is a hover zone — the
 // pointer on the title or the amount (or Tab) asks for its sentence, which
 // the screen's tip box shows. No "i" button any more, so Maturing's title
 // centres like the others.
@@ -304,7 +304,7 @@ component AvailableCard inherits Rectangle {
     // P6-X36: maturing rewards.
     in property<string> maturing: "";
 
-    // P6-X71 (Michael 11-27, replacing Maturing's "i" note): each balance
+    // P6-X71 (the owner, 11-27, replacing Maturing's "i" note): each balance
     // explains itself while the pointer is on its title or amount, or Tab
     // has reached it — one short sentence each. Available's second sentence
     // goes with the ≈ line (no line, no sentence about it).
@@ -437,7 +437,7 @@ component AvailableCard inherits Rectangle {
             }
         }
 
-        // Row 2 — P6-X36 (Michael 11-26, his mock-up): left to right by how
+        // Row 2 — P6-X36 (the owner, 11-26, his mock-up): left to right by how
         // long the wait is — Locked (futures) on the left, left-aligned;
         // Maturing in the middle, centred on the card (it stays centred as
         // the window resizes); Pending on the right, right-aligned. All three
@@ -652,7 +652,7 @@ export component HomeScreen inherits Rectangle {
                     }
                 }
 
-                // Scan paused banner (P5-FX-004b, Michael D5): a restore/import
+                // Scan paused banner (P5-FX-004b, the owner D5): a restore/import
                 // cancel keeps the wallet and PAUSES the scan — Home shows this
                 // row until Resume continues it (or the resumed scan settles,
                 // which clears the flag via the next Sync). It collapses to 0
@@ -914,7 +914,7 @@ export component HomeScreen inherits Rectangle {
         viewport-y <=> page-flick.content-y;
     }
 
-    // P6-X71 (Michael 11-27): the balance card's tip, drawn LAST so the box
+    // P6-X71 (the owner, 11-27): the balance card's tip, drawn LAST so the box
     // sits over the card, the buttons and the rows near the item (a box inside
     // the card would draw under the Send/Receive row). Under the item when it
     // fits, above it when not, slid sideways to stay inside the screen.
