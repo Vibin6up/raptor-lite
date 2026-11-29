@@ -1272,9 +1272,13 @@ pub struct SpvRuntime {
     /// `false`: there the accelerator gets one more best-effort try.
     fast_restore_failed: bool,
     /// P6-X69e: the fast restore succeeded in this process: the history
-    /// below the resume point is proven, not scanned by a pass that was cut
-    /// (see [`Self::widened_floor`]).
+    /// below the resume point is proven and booked, not scanned by a pass
+    /// that was cut (see [`Self::widened_floor`]).
     fast_restored: bool,
+    /// P6-X98 (X69f review C2): this process's scan phase ended complete: at
+    /// the tip, nothing withheld, no floor. The history below the marker was
+    /// covered with the window of that moment (see [`Self::widened_floor`]).
+    scan_covered: bool,
     /// P4F-5 decision 1: asset ids that reached a `Verified` row through
     /// the sync-side resolver during this runtime's life — the sync
     /// summary reports the count (`resolved N asset(s)`).
@@ -1298,6 +1302,12 @@ pub struct SpvRuntime {
     /// P4-B1-F5 decision 2: heights already fetched this session — each
     /// height is fetched at most once.
     hidden_fetched: BTreeSet<u64>,
+    /// P6-X98 (X69f review C1): the full blocks from this height up were read
+    /// while a growth floor stood, or by the batch that grew the window. The
+    /// re-check may still find a coin they spend, so they count as unchecked
+    /// and are read once more when no floor stands. Until then they are not
+    /// asked for again.
+    hidden_reread_from: Option<u64>,
     /// Fable F18 (P4-A4-2): the stored tip's ancestry snapshot — the
     /// last [`TIP_ANCESTRY_WINDOW`] `(height, hash)` pairs of the stored
     /// chain, taken from the header store when the tip was last applied.
@@ -1548,12 +1558,14 @@ impl SpvRuntime {
             cert_refusals_warned: std::sync::Mutex::new(BTreeSet::new()),
             fast_restore_failed: false,
             fast_restored: false,
+            scan_covered: false,
             assets_resolved: 0,
             asset_resolve_last: HashMap::new(),
             asset_warned_once: BTreeSet::new(),
             hidden_fetcher: None,
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
+            hidden_reread_from: None,
             tip_window: Vec::new(),
             reorg_fork: None,
             pending_rewind: None,
@@ -2270,7 +2282,6 @@ impl SpvRuntime {
                         // events (its growth passes already marked the
                         // paid addresses and grew the watch set) and
                         // resume from the verified tip.
-                        self.fast_restored = true;
                         self.set_watch(final_watch);
                         if resume < self.tip.height {
                             // P4F-6-F1 decision 2: the accepted server
@@ -2305,6 +2316,8 @@ impl SpvRuntime {
                         // P6-A2g: one balance computation for the whole
                         // proven history (fable 022 item 2).
                         self.apply_scan_batch(&events)?;
+                        // P6-X98 (X69f review C3): only now is it booked.
+                        self.fast_restored = true;
                         // P6-X93 (X85 review P1): the P2P scan hands the
                         // side its watch with every batch; this path asked
                         // the side nothing, so its mempool phase and every
@@ -2319,7 +2332,9 @@ impl SpvRuntime {
                     } else {
                         // P6-X60: the pass slot clears however the loop ends.
                         let _pass_clear = ScanPassClear;
-                        set_scan_state(ScanState::Initial);
+                        // P6-X98 (X69f review C4): a settled wallet that
+                        // reopens with a gap is catching up.
+                        set_scan_state(self.unsettled_state());
                         {
                             bump(|c| c.passes += 1);
                             // P6-X60: the last batch's progress waits for the
@@ -2738,6 +2753,9 @@ impl SpvRuntime {
                         && marker_at_tip
                         && matches!(self.growth_floor(), Ok(None))
                     {
+                        // P6-X98 (X69f review C2): the prune drops the headers
+                        // a birthday resolves against.
+                        self.scan_covered = true;
                         let floor = wallet.min_tx_height();
                         self.side.prune_after_scan(floor);
                     }
@@ -3430,13 +3448,15 @@ impl SpvRuntime {
     /// settled wallet only adds new blocks: its rounds and its starts keep
     /// the pass's floor, or every payment to a fresh address would check
     /// the whole history again. And not once a Fast restore of this process
-    /// proved the history: no pass was cut. An unreadable setting is an
-    /// error (the batch is not booked, the next round asks again).
+    /// proved the history, or its scan phase ended complete (P6-X98: the flag
+    /// is still set in the mempool look that follows): no pass was cut. An
+    /// unreadable setting is an error (the batch is not booked, the next round
+    /// asks again).
     fn widened_floor(&self, floor: u64) -> Result<u64, CoreError> {
         let Some(path) = self.wallet_db.as_deref() else {
             return Ok(floor);
         };
-        if self.fast_restored {
+        if self.fast_restored || self.scan_covered {
             return Ok(floor);
         }
         let [pending, birthday, scan_from] = self
@@ -4310,6 +4330,7 @@ impl SpvRuntime {
             self.wallet_db = Some(path.clone());
             // P6-X19: another db — its growth floor is read afresh.
             self.growth_floor = None;
+            self.scan_covered = false;
         }
         if self.ledger.is_none() {
             let ledger = open_ledger(&path, params).map_err(|e| {
@@ -4536,7 +4557,8 @@ impl SpvRuntime {
     /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
     /// it is the lowest PLANNED tail height; after each pass it is what
     /// the pass left unfetched — a failed fetch and a missing header both
-    /// count as unchecked (only verified blocks join `hidden_fetched`).
+    /// count as unchecked (only verified blocks join `hidden_fetched`), and
+    /// so does a block owed a second read ([`Self::hidden_checked`]).
     /// Cleared (empty value — the settings table has no delete) once the
     /// whole tail is fetched, or with the range itself (a fast restore).
     /// Best-effort, like `persist_scanned_height`: a write failure only
@@ -4551,7 +4573,7 @@ impl SpvRuntime {
             if gap > 0 {
                 let take = gap.min(self.catchup_window);
                 let lowest = tip - take + 1;
-                unchecked = (lowest..=tip).find(|height| !self.hidden_fetched.contains(height));
+                unchecked = (lowest..=tip).find(|height| !self.hidden_checked(*height));
             }
         }
         let value = unchecked
@@ -5967,6 +5989,11 @@ impl SpvRuntime {
                         // growing payee stores the floor first.
                         let floor = Self::round_floor(round_start, Some(f));
                         self.mark_payees(wallet, &paid[before..], floor)?;
+                        // P6-X98 (X69f review C5): and for a coin it books, as
+                        // step 2 does: the round's end is the first to see it.
+                        if let Some(floor) = floor {
+                            self.note_new_coin(&ph.events, floor)?;
+                        }
                         for ev in ph.events {
                             self.on_event(ev)?;
                         }
@@ -6925,7 +6952,26 @@ impl SpvRuntime {
             Some(&s) => s,
             None => return false, // not a hidden tx tracked this session
         };
-        (start..=self.tip.height).any(|h| !self.hidden_fetched.contains(&h))
+        (start..=self.tip.height).any(|h| !self.hidden_checked(h))
+    }
+
+    /// P6-X98: the full block at `height` was read, and is not owed a second
+    /// read (`hidden_reread_from`).
+    fn hidden_checked(&self, height: u64) -> bool {
+        self.hidden_fetched.contains(&height)
+            && self.hidden_reread_from.is_none_or(|from| height < from)
+    }
+
+    /// P6-X98: the full blocks from `height` up are owed a second read.
+    fn owe_hidden_reread(&mut self, height: u64) {
+        self.hidden_reread_from = min_height(self.hidden_reread_from, Some(height));
+    }
+
+    /// P6-X98: the growth floor that stands or waits to be written: the
+    /// blocks above it are owed a re-check.
+    fn owed_floor(&mut self) -> Result<Option<u64>, CoreError> {
+        let stored = self.growth_floor()?;
+        Ok(min_height(self.pending_growth_floor, stored))
     }
 
     /// P4-B1-F6 decision 3: the hash160 an output script pays, when it is
@@ -6992,7 +7038,18 @@ impl SpvRuntime {
     /// without a stored header (never synced) is skipped — the pass must
     /// never abort sync (F5 decision 3). A gap longer than the window
     /// warns once that the older remainder stays unchecked.
+    ///
+    /// P6-X98 (X69f review C1): while a growth floor stands, the tail above it
+    /// waits for the re-check, which may find coins its blocks spend. A waiting
+    /// tx's range does not wait: it is read now, and once more when the floor
+    /// is gone.
     pub fn plan_hidden_catchup(&mut self) -> Result<HiddenCatchupPlan, CoreError> {
+        let owed = self.owed_floor()?;
+        if owed.is_none()
+            && let Some(from) = self.hidden_reread_from.take()
+        {
+            self.hidden_fetched.retain(|h| *h < from);
+        }
         let waiting = self.waiting_hidden()?;
         let mut heights: BTreeSet<u64> = BTreeSet::new();
         if !waiting.is_empty() {
@@ -7022,7 +7079,8 @@ impl SpvRuntime {
             let gap = base_tip.saturating_sub(floor);
             if gap > 0 {
                 let take = gap.min(self.catchup_window);
-                for h in (base_tip - take + 1)..=base_tip {
+                let last = owed.map_or(base_tip, |floor| floor.min(base_tip));
+                for h in (base_tip - take + 1)..=last {
                     heights.insert(h);
                 }
                 if gap > self.catchup_window && !self.catchup_warned {
@@ -7100,7 +7158,7 @@ impl SpvRuntime {
     ) -> Result<usize, CoreError> {
         let proven = self.prove_hidden(fetched);
         let members = self.watch_members.clone();
-        self.book_hidden(&proven, &members, None)
+        self.book_hidden(&proven, &members)
     }
 
     /// P6-AS7 (A7 review C6): [`Self::apply_hidden_catchup`] for the open
@@ -7118,18 +7176,21 @@ impl SpvRuntime {
     /// is found here, so nothing below it is owed (P6-X69f: that holds because
     /// at most 20 unused addresses are handed out ahead, inside the 50 gap; 30
     /// or more paid only by hidden txs below the tail would break it).
-    /// When the window grew, the batch's blocks above that point stay
-    /// unfetched too: one may spend a coin only the re-check finds. That ends:
-    /// the second read finds everything this one booked Confirmed, so only a
-    /// new find can ask for a third. The side's filter grows
-    /// with the next round's re-check (`recheck_grown_range` adopts the
-    /// stored window): this pass runs inside the catch-up's own runtime,
-    /// where the side must not be asked to dial.
+    /// When the window grew, or a floor stood before this batch, the blocks
+    /// from there up are read once more after the re-check (P6-X98): one may
+    /// spend a coin only the re-check finds. That ends: the second read runs
+    /// with no floor, so only a window that grows again asks for a third. The
+    /// side's filter grows with the next round's re-check
+    /// (`recheck_grown_range` adopts the stored window): this pass runs inside
+    /// the catch-up's own runtime, where the side must not be asked to dial.
     pub fn catch_up_hidden_batch(
         &mut self,
         wallet: &impl WalletWatch,
         fetched: &[(u64, Hash256, Option<Block>)],
     ) -> Result<usize, CoreError> {
+        if let Some(floor) = self.owed_floor()? {
+            self.owe_hidden_reread(floor.saturating_add(1));
+        }
         let proven = self.prove_hidden(fetched);
         let waiting: HashSet<Txid> = self
             .waiting_hidden()?
@@ -7168,16 +7229,17 @@ impl SpvRuntime {
                 owed = Some(owed.map_or(lowest, |o| o.min(lowest)));
             }
         };
-        let reread_above = owed.filter(|_| grew);
         if let Some(from) = owed {
+            if grew {
+                self.owe_hidden_reread(from);
+            }
             self.note_growth_floor(from.saturating_sub(1))?;
             // An earlier batch read its blocks without what this one found.
             let here: HashSet<u64> = proven.iter().map(|(h, _, _)| *h).collect();
-            self.hidden_fetched.retain(|h| {
-                *h < from || (here.contains(h) && reread_above.is_none_or(|from| *h <= from))
-            });
+            self.hidden_fetched
+                .retain(|h| *h < from || here.contains(h));
         }
-        let confirmed = self.book_hidden(&proven, &members, reread_above)?;
+        let confirmed = self.book_hidden(&proven, &members)?;
         // Not settled until that re-check ran: the next round says so again.
         if owed.is_some() && self.scan_owes(0).is_some() {
             self.emit_steady(0);
@@ -7297,23 +7359,18 @@ impl SpvRuntime {
         Ok(out)
     }
 
-    /// Book what `proven` holds (see [`Self::apply_hidden_catchup`]). Blocks
-    /// above `reread_above` do not count as fetched: a later pass reads them
-    /// again ([`Self::catch_up_hidden_batch`]).
+    /// Book what `proven` holds (see [`Self::apply_hidden_catchup`]).
     fn book_hidden(
         &mut self,
         proven: &[(u64, Hash256, &Block)],
         members: &HashSet<Hash160>,
-        reread_above: Option<u64>,
     ) -> Result<usize, CoreError> {
         let waiting = self.waiting_hidden()?;
         let waiting_ids: HashSet<Txid> = waiting.iter().map(|(id, _)| *id).collect();
         let relevant = self.hidden_relevant(proven, members)?;
         let mut confirmed = 0usize;
         for (height, block_hash, block) in proven {
-            if reread_above.is_none_or(|from| *height <= from) {
-                self.hidden_fetched.insert(*height);
-            }
+            self.hidden_fetched.insert(*height);
             // F2 invariant: the verified header time lands before `Mined`.
             self.note_verified_header_time(*height, *block_hash)?;
             for (id, tx) in &waiting {
@@ -14512,6 +14569,70 @@ mod v41a_tests {
         assert_eq!(growth_floor_key(&fx), None, "the re-check cleared it");
     }
 
+    /// A wallet whose first read after a coin was booked ends the round as a
+    /// kill would: an error there has its own floor (`mark_payees`).
+    struct CutWatch<'a> {
+        inner: RtWatch,
+        fx: &'a Fixture,
+    }
+
+    impl WalletWatch for CutWatch<'_> {
+        fn watch(&self) -> Result<WatchSet, SpvError> {
+            assert_eq!(self.fx.count(UNSPENT_SUM), 0, "injected kill");
+            self.inner.watch()
+        }
+
+        fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
+            self.inner.mark_used(internal, index)
+        }
+
+        fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+            self.inner.mark_paid(hash)
+        }
+
+        fn mark_paid_floored(&self, hash: &Hash160, floor: u64) -> Result<bool, SpvError> {
+            self.inner.mark_paid_floored(hash, floor)
+        }
+    }
+
+    /// P6-X98 (X69f review C5): the same cut when the fork rescan books a coin
+    /// for an address that widens nothing (external 5 was used before): the
+    /// coin is a gain whose spends in the rescanned blocks need the re-check,
+    /// so its floor is stored before it is booked.
+    #[test]
+    fn x98_c5_a_fork_rescan_cut_after_it_booked_a_coin_leaves_the_floor() {
+        let fx = Fixture::new("x98-c5");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        watch.mark_paid(&fx.hash(false, 5)).expect("used before");
+        let cut = CutWatch {
+            inner: RtWatch::new(fx.rt.clone(), false),
+            fx: &fx,
+        };
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        side.tip.store(160, Ordering::SeqCst);
+        spv.pump(&watch).expect("a quiet round");
+        assert_eq!(fx.scanned_height(), Some(160));
+
+        let coin = tx(&[], &[(fx.hash(false, 5), 100_000)], 1);
+        let mut txs = side.txs.lock().expect("txs lock");
+        txs.entry(150).or_default().push(coin);
+        drop(txs);
+        *side.reorg.lock().expect("reorg lock") = Some(140);
+        let round = std::panic::AssertUnwindSafe(|| spv.pump(&cut));
+        assert!(std::panic::catch_unwind(round).is_err(), "killed");
+        drop(spv);
+        assert_eq!(fx.scanned_height(), Some(160), "the rescan moved it");
+        assert_eq!(fx.count(UNSPENT_SUM), 100_000, "the coin is booked");
+        assert_eq!(growth_floor_key(&fx), Some(140));
+
+        let mut spv = fx.spv(side);
+        spv.startup(&watch).expect("the next startup completes");
+        assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(growth_floor_key(&fx), None, "the re-check cleared it");
+    }
+
     /// A wallet whose marks are plain (`mark_paid_floored`'s default) and
     /// whose mark of `fail_on` fails.
     struct FlakyWatch {
@@ -17200,6 +17321,69 @@ mod v41a_tests {
         let syncs = x52a_syncs(&mut rx);
         let last = syncs.last().expect("the startup reports");
         assert_eq!((last.phase, last.height), (SyncPhase::SteadyState, 100));
+    }
+
+    /// P6-X98 (X69f review C2): the same find while the first scan is still
+    /// marked pending, as it is in a restore's first start, with no stored
+    /// headers a birthday resolves against. The pass that just ended covered
+    /// the whole range, so nothing is checked again and the scan settles.
+    #[test]
+    fn x98_c2_a_pending_payment_after_a_first_scan_checks_nothing_again() {
+        let fx = Fixture::new("x98-c2");
+        x77_set_flag(&fx, "1");
+        let pay = tx(&[], &[(fx.hash(false, 3), 100_000)], 1);
+        let side = Arc::new(SeenSide {
+            inner: PumpSide::new(&fx.path, 100, BTreeMap::new()),
+            seen: vec![pay.clone()],
+            not_done: AtomicBool::new(false),
+        });
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let (mut spv, _rx) = x52a_spv(&fx, side, None);
+        reset_sync_counters();
+        spv.startup(&watch).expect("the startup completes");
+        assert!(spv.has_tx_row(&pay.txid()), "the payment is recorded");
+        assert!(spv.watch().hash160s.contains(&fx.hash_beyond(51)));
+        assert_eq!(sync_counters().passes, 1, "no check from block 1");
+        assert_eq!(growth_floor_key(&fx), None, "nothing is owed");
+        assert_eq!(x77_flag(&fx).as_deref(), Some("0"), "Send is free");
+    }
+
+    /// P6-X98 (X69f review C4): the state a start's scan runs under. A settled
+    /// wallet that reopens with a gap adds new blocks, a first scan that was
+    /// cut is still the first scan, and a floor a cut left is a re-check.
+    #[test]
+    fn x98_c4_a_start_is_named_by_what_its_scan_is() {
+        for (flag, marker, want) in [
+            (Some("0"), Some("90"), ScanState::CatchUp),
+            (None, Some("90"), ScanState::CatchUp),
+            (Some("1"), Some("40"), ScanState::Initial),
+            (Some("1"), None, ScanState::Initial),
+        ] {
+            let fx = Fixture::new("x98-c4");
+            if let Some(flag) = flag {
+                x77_set_flag(&fx, flag);
+            }
+            if let Some(marker) = marker {
+                fx.db()
+                    .settings_set("scanned_height", marker)
+                    .expect("write");
+            }
+            let side = Arc::new(ScriptSide::new(100, 20, BTreeMap::new()));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let out = seen.clone();
+            *side.hook.lock().expect("hook lock") = Some(Box::new(move |_| {
+                out.lock().expect("seen lock").push(spv_scan_state());
+            }));
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            fx.spv(side).startup(&watch).expect("the start completes");
+            let seen = seen.lock().expect("seen lock").clone();
+            assert!(!seen.is_empty());
+            assert!(
+                seen.iter().all(|s| *s == Some(want)),
+                "{flag:?} {marker:?}: {seen:?}"
+            );
+            assert_eq!(spv_scan_state(), Some(ScanState::Settled));
+        }
     }
 
     /// P6-X69f: a batch that read to the tip but left something (a peer's cap)
