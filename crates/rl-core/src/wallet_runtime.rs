@@ -1396,6 +1396,8 @@ impl CoreRuntime {
     fn open_restored_db(&self, name: &str) -> Result<(WalletDb, PathBuf), CoreError> {
         let (db, path) = self.open_new_db(name)?;
         if let Err(e) = db.settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1") {
+            // P6-X69f: closed first, Windows does not delete an open file.
+            drop(db);
             discard_wallet_files(&path);
             return Err(map_store(e));
         }

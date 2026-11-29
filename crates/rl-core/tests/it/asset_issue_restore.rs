@@ -392,6 +392,84 @@ async fn hidden_payments_to_addresses_without_a_row_are_booked() {
     core.stop();
 }
 
+/// P6-X69f (A7 review N2): the window grows at a hidden tx, a NORMAL tx above
+/// it pays an address of the grown window, and a hidden tx above that spends
+/// the coin and pays nobody here. Only the re-check finds the coin, so the
+/// blocks above the growth are read once more after it, and only once more.
+#[tokio::test]
+async fn blocks_above_a_hidden_growth_are_read_again() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("x69f-n2").await;
+    let addr = core.receive_address(None).await;
+    let me = h160(&addr);
+    let window = || RuntimeWatch.watch().unwrap().hash160s;
+    let before = window();
+    let (first, beyond) = before
+        .iter()
+        .filter(|h| **h != me)
+        .find_map(|h| {
+            RuntimeWatch.mark_paid(h).unwrap();
+            let new = window().into_iter().find(|x| !before.contains(x))?;
+            Some((*h, new))
+        })
+        .expect("an address that grows the window");
+    core.stop();
+    forget(&dir, "address != ?1", &addr.display(&Params::REGTEST));
+    let core = CoreOnly::new(start_core(&dir));
+
+    let (create, id) = crafted_create(&payload("REREAD", me, me, 5), first, 1);
+    let mut normal = create.clone();
+    normal.tx_type = 0;
+    normal.extra_payload = vec![];
+    normal.inputs[0].prev_out.vout += 7;
+    normal.outputs = vec![TxOut {
+        value: COIN,
+        script: p2pkh(beyond),
+    }];
+    let mut spend = crafted_mint(&id, h160(&foreign()), 3);
+    spend.inputs[0].prev_out = OutPoint {
+        txid: normal.txid(),
+        vout: 0,
+    };
+    let blocks = [vec![], vec![create], vec![normal.clone()], vec![spend]];
+    let mut s = Session::new("x69f-n2", &dir, me, &blocks).with_wallet(&dir);
+    let top = s.top();
+    Connection::open(wallet_path(&dir))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('scanned_height', ?1)",
+            [top.to_string()],
+        )
+        .unwrap();
+    synced(&core, top).await;
+    assert_eq!(s.catch_up_wallet(), 1, "the create");
+
+    // The re-check from the growth: it books the normal payment, with the
+    // grown window.
+    RuntimeWatch.mark_paid(&beyond).unwrap();
+    let hash = s.hashes[3];
+    s.spv
+        .on_event(SpvEvent::ScanTx {
+            tx: normal.clone(),
+            height: 3,
+            block_hash: hash,
+        })
+        .unwrap();
+    let mut s = s.with_wallet(&dir);
+    assert_eq!(coin(&dir, &normal, 0).map(|c| c.2), Some(false));
+
+    // The blocks above the growth again (block 2 itself is not read again):
+    // the spend is found, and nothing is left to read.
+    let plan: Vec<u64> = (s.spv.plan_hidden_catchup().unwrap().heights.iter())
+        .map(|(h, _)| *h)
+        .collect();
+    assert_eq!(plan, vec![3, 4]);
+    assert_eq!(s.catch_up_wallet(), 1, "the spend");
+    assert_eq!(coin(&dir, &normal, 0).map(|c| c.2), Some(true));
+    assert!(s.spv.plan_hidden_catchup().unwrap().heights.is_empty());
+    core.stop();
+}
+
 /// The wallet's own create or mint has every row from its confirm: its
 /// block is booked and owes no check.
 #[tokio::test]

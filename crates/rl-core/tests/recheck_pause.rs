@@ -18,8 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{SyncPhase, SyncProgress};
 use rl_core::spv::{
-    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, PumpRound, ScanBatch,
-    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
+    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, PumpRound,
+    PumpScanBatch, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
 };
 use rl_core::{Address, Chain, Params, api::Event};
 use rl_primitives::block::{Block, BlockHeader};
@@ -492,8 +492,8 @@ fn x69_r1_a_paused_scan_does_not_read_settled() {
     assert_eq!(flag(&db_path).as_deref(), Some("1"), "paused");
     assert_eq!(
         spv_scan_state(),
-        Some(ScanState::CatchUp),
-        "paused with a re-check owed is not settled"
+        Some(ScanState::Recheck),
+        "paused with a re-check owed is not settled (P6-X69f: and says what is owed)"
     );
 
     base.store(0, Ordering::SeqCst);
@@ -758,6 +758,122 @@ fn x69e_c3_a_start_paused_after_a_coin_keeps_its_floor_and_its_watch() {
     rt.pump(&wallet).expect("the resumed round completes");
     assert!(booked(&db_path, &spend), "the spend is found");
     assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+
+    rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+/// P6-X69f: a [`TxSide`] with the live side's step 2: each round scans from
+/// the stored marker with the watch the side holds, and skips the wallet while
+/// it holds none (the live guard).
+struct GuardSide {
+    inner: TxSide,
+    db_path: PathBuf,
+}
+
+impl SpvSide for GuardSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.inner.headers()
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        self.inner.sml(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        self.inner.sporks()
+    }
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError> {
+        self.inner.chainlock(tip)
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.inner.scan(watch, start)
+    }
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        self.inner.scan_batch(watch, start)
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        self.inner.mempool()
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn pump_round(&self) -> PumpRound {
+        let mut round = PumpRound::default();
+        let watch = self.inner.watch.lock().unwrap().clone();
+        let mut marker = setting(&self.db_path, "scanned_height").and_then(|s| s.parse().ok());
+        while let Some(from) = marker.filter(|m| !watch.is_empty() && *m < TIP) {
+            let b = self.inner.scan_batch(&watch, from + 1).unwrap();
+            marker = Some(b.scanned);
+            round.scan.push(PumpScanBatch {
+                events: b.events,
+                resume: b.scanned,
+                scanned: b.scanned,
+                withheld: Vec::new(),
+            });
+        }
+        round
+    }
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        self.inner.extend_watch(watch)
+    }
+}
+
+/// P6-X69f (X93 review F2, X69c review C2): the user's pause stands before
+/// the startup, so its scan phase runs no batch. The side still gets the
+/// watch, so the first round after Resume scans the wallet. Meanwhile the
+/// scan-state slot says the first scan is not done.
+#[test]
+fn x69f_a_pause_before_the_first_batch_resumes_with_the_watch() {
+    use rl_core::spv::{ScanState, spv_scan_state};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pause = Arc::new(AtomicBool::new(true));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let coin = pay(&PAYEE, outpoint(Hash256::of(&[0xF2; 32])));
+    let (_rt, _rx, db_path, base, starts) = floor_fixture("x69f-f2", 0);
+    set(&db_path, "scanned_height", "");
+    set(&db_path, "scan_growth_floor", "");
+    set(&db_path, "first_scan_pending", "1");
+    let side = GuardSide {
+        inner: TxSide {
+            base: BaseSide {
+                base,
+                starts: starts.clone(),
+            },
+            txs: vec![(5, coin.clone())],
+            withheld: Vec::new(),
+            pause_in_first: None,
+            watch: Arc::default(),
+        },
+        db_path: db_path.clone(),
+    };
+    let (ev_tx, _) = broadcast::channel::<Event>(256);
+    let ledger = Ledger::open(db_path.with_file_name("ledger.sqlite"), Params::REGTEST).unwrap();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    let wallet = BookWallet::new(&db_path, false);
+
+    rt.startup(&wallet).expect("the paused startup completes");
+    assert!(starts.lock().unwrap().is_empty(), "no batch ran");
+    assert_eq!(setting(&db_path, "scanned_height").as_deref(), Some("0"));
+    assert_eq!(
+        spv_scan_state(),
+        Some(ScanState::Initial),
+        "paused, the first scan is not done"
+    );
+
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    assert!(booked(&db_path, &coin), "the wallet's range is scanned");
+    assert_eq!(
+        setting(&db_path, "scanned_height"),
+        Some(TIP.to_string()),
+        "the marker reaches the tip"
+    );
 
     rl_spv::scan::scanner::set_scan_pause(None);
 }

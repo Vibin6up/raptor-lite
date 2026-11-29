@@ -125,6 +125,9 @@ pub const MINT_PENDING: &str = "A mint is waiting for a block.";
 /// A mint while the wallet is not synced to the tip (spec R2: a supply
 /// count that misses a mint is a bad signature). Not in the spec's list.
 pub const NOT_SYNCED: &str = "The wallet is still syncing. Wait for sync to finish, then mint.";
+/// A mint while the wallet's first scan is not settled (P6-X77): the words
+/// of `CoreError::FirstScanPending`, for a mint. Not in the spec's list.
+pub const FIRST_SCAN: &str = "The wallet is still syncing. You can mint once it is synced.";
 /// The mint count (or the create) changed between the review and the
 /// confirm: the reviewed supply count is stale. Not in the spec's list.
 pub const MINT_CHANGED: &str =
@@ -928,7 +931,7 @@ pub(crate) fn draft_asset_mint(
     }
     // P6-X77-f1: as in the create; a first scan has not counted every mint.
     if send::first_scan_pending(db)? {
-        return Err(CoreError::FirstScanPending);
+        return Err(refuse(FIRST_SCAN));
     }
     send::purge_expired_drafts(rt);
     let db = send::wallet_db(rt)?;

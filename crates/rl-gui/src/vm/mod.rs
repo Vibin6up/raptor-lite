@@ -1916,7 +1916,14 @@ impl AppVm {
             if self.sections.onboarding_import.dirty && self.route() == Screen::OnboardingImport {
                 self.sync_onboarding_import();
             }
-            if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
+            // P6-X69f (X69c review C2): a paused scan ends steady too; the
+            // slot says whether the scan is still owed. The banner stays then.
+            self.home.set_scan_state(rl_core::spv::spv_scan_state());
+            let owed = matches!(
+                self.home.scan_state(),
+                Some(rl_core::spv::ScanState::Initial | rl_core::spv::ScanState::Recheck)
+            );
+            if self.home.paused_scan() && !owed && onboarding_restore::scan_settled(sync) {
                 self.home.set_paused_scan(false);
                 self.sections.home.dirty = true;
             }

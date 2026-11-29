@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rl_core::api::{CoreWarning, Event};
+use rl_core::api::{CoreWarning, Event, SyncPhase};
 use rl_core::electrum_pins::{ElectrumPins, Refusal};
 use rl_core::spv::{
     ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
@@ -1325,6 +1325,135 @@ fn gap_growth_reasks_the_newly_marked_window() {
         wallet.window(),
         vec![a, b],
         "the wallet's window grew through mark_paid"
+    );
+}
+
+/// P6-X69f (X93 review F1): the window grows on every exchange pass, so the
+/// exchange ends at its pass cap with one address it never asked. The range is
+/// owed to it: the startup re-checks it over P2P and books its coin, below the
+/// marker that the restore stored (no steady round looks there).
+#[test]
+fn x69f_addresses_past_the_pass_cap_are_rechecked() {
+    // w0..w7: one tx pays them all; each pass marks one more and learns the
+    // next. w8 (pay_b's payee) is learnt by the last pass.
+    let w: Vec<Hash160> = (20..28).map(addr).chain([addr(2)]).collect();
+    let mut many = pay_tx(&w[0], 1);
+    many.outputs = (w[..8].iter())
+        .map(|h| TxOut {
+            value: 100_000_000,
+            script: p2pkh_script(h),
+        })
+        .collect();
+    let sc = scenario_with_real_payment(&many);
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    for h in &w[..8] {
+        tables
+            .histories
+            .insert(sh_of(h), vec![(many.txid().to_display_hex(), 3)]);
+    }
+    tables
+        .histories
+        .insert(sh_of(&w[8]), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let wallet = ScriptedWallet::new(vec![w[0]]);
+    for pair in w.windows(2) {
+        wallet.grow(pair[0], pair[1]);
+    }
+    let (calls, events, _dir, db) = run_runtime(
+        "x69f-cap",
+        &sc,
+        side.clone(),
+        wallet.clone(),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &w,
+    );
+
+    assert!(disagreements(&events).is_empty(), "the restore is kept");
+    assert!(
+        !fe.history_requests()
+            .iter()
+            .any(|r| r.contains(&sh_of(&w[8]))),
+        "the cap: the last address was never asked"
+    );
+    assert_eq!(wallet.window(), w, "the window holds it");
+    assert_eq!(
+        calls,
+        vec![(9, 1)],
+        "the range is scanned for the whole window"
+    );
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    assert!(
+        l.status_of(&sc.pay_b.0.txid()).unwrap().is_some(),
+        "the coin past the cap is booked"
+    );
+    assert_eq!(utxo_rows(&db).len(), 9);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+    let floor = WalletDb::open(&db)
+        .unwrap()
+        .settings_get("scan_growth_floor")
+        .unwrap();
+    assert!(
+        floor.as_deref().unwrap_or("").is_empty(),
+        "settled: {floor:?}"
+    );
+    let warned = message_warnings(&events);
+    assert!(
+        (warned.iter()).any(|m| m.contains("still growing")
+            && m.contains("the history is checked again for the new addresses")),
+        "{warned:?}"
+    );
+}
+
+/// P6-X69f (X93 review F3): a fast restore has no pass end to report, so it
+/// says `Scanning` at its height once booked, before the mempool look and the
+/// `SteadyState` after it.
+#[test]
+fn x69f_a_fast_restore_reports_its_height_before_the_mempool_look() {
+    let sc = scenario();
+    let a = addr(1);
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+    let (calls, events, _dir, _db) = run_runtime(
+        "x69f-f3",
+        &sc,
+        Arc::new(FakeSide::new(sc.blocks.clone())),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+    assert!(calls.is_empty(), "the fast path: {calls:?}");
+    let syncs: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sync(p) => Some((p.phase, p.height, p.target_height)),
+            _ => None,
+        })
+        .collect();
+    let tip = u32::try_from(TIP).unwrap();
+    assert!(
+        syncs.ends_with(&[
+            (SyncPhase::Scanning, tip, tip),
+            (SyncPhase::SteadyState, tip, tip),
+        ]),
+        "{syncs:?}"
     );
 }
 

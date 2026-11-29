@@ -631,6 +631,42 @@ fn one_paused_flag_drives_banner_and_pill_together() {
     }
 }
 
+/// P6-X69f (X69c review C2): a paused scan reports steady at the tip too, so
+/// the banner also asks the scan-state slot: it stays while the first scan or
+/// the re-check is owed, and goes once the scan is settled.
+#[test]
+fn the_paused_banner_stays_while_the_scan_is_owed() {
+    let (_app, vm) = app_on_home();
+    let steady = || {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::SteadyState,
+                height: 500,
+                target_height: 500,
+                peers: 1,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+        vm.lock().expect("vm lock").home().paused_scan()
+    };
+    vm.lock().expect("vm lock").home_mut().set_paused_scan(true);
+    for owed in [ScanState::Initial, ScanState::Recheck] {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(owed));
+        drop(v);
+        assert!(steady(), "{owed:?}: the banner stays");
+    }
+    vm.lock()
+        .expect("vm lock")
+        .home_mut()
+        .set_scan_state(Some(ScanState::Settled));
+    assert!(!steady(), "settled: the banner goes");
+}
+
 // ── P6-UI2c: the balance card row, the See-all link, the Receive action ───
 
 /// P6-UI2c: Pending and Locked (futures) lie INSIDE the Available balance

@@ -847,7 +847,10 @@ async fn imported_key_owner_mints() {
         // P6-X77-f1: an imported key's first scan has not counted every
         // mint yet, whatever the live line reads.
         let e = core.draft_asset_mint(&id).await.unwrap_err();
-        assert!(matches!(e, CoreError::FirstScanPending), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "The wallet is still syncing. You can mint once it is synced."
+        );
         rl_store::WalletDb::open(wallet_path(&dir))
             .unwrap()
             .settings_set("first_scan_pending", "0")
