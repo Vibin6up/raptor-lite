@@ -932,12 +932,7 @@ impl Electrum {
         for chunk in ids.chunks(16) {
             let reqs: Vec<(&str, Value)> = chunk
                 .iter()
-                .map(|t| {
-                    (
-                        "blockchain.transaction.get_raw",
-                        json!([t.to_display_hex()]),
-                    )
-                })
+                .map(|t| ("blockchain.transaction.get", json!([t.to_display_hex()])))
                 .collect();
             let resps = self
                 .rt
