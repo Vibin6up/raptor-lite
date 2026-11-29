@@ -1,40 +1,74 @@
-# RETRY-NOTES — P6-AS9a (rl-gui: Create asset form)
+# RETRY-NOTES P6-AS9a (run 2, 2026-11-29 ~iter 215)
 
-Do NOT re-implement what is committed. Branch tip: see `git log --oneline -5`.
+## State
+WIP commits on `swarm/p6-as9a-createform`. Tree COMPILES CLEAN:
+`cargo check -p rl-gui --all-targets` exit 0 (verified this run).
+Do NOT re-implement items 1-8 below — they are committed.
 
 ## Done (committed WIP)
-1. `.cards/P6-AS9a.owns` — created (new files + shared wiring files with comment, P6-V21/P6-X89 precedent).
-2. `src/vm/router.rs` — `Screen::AssetCreate = 25` added: variant, `ALL` (now 26), title arm ("Create asset"). Router tests are data-driven (ALL-based) — nothing else needed.
-3. `src/vm/messages.rs` — new section before `#[cfg(test)]`: ASSET_NAME_ERROR, ASSET_NAME_RESERVED_ERROR, ASSET_AMOUNT_ERROR, ASSET_MINTS_ERROR, ASSET_DECIMALS_ERROR, ASSET_REF_HASH_ERROR, ASSET_IMPORTED_OWNER_WARNING, ASSET_OUTSIDE_TITLE/BODY/CONFIRM, ASSET_OUTSIDE_DONE, `asset_fee_line(fee_rtm)`, `asset_draft_refusal(&CoreError)` (Other(msg) → msg, else generic sentence). All verbatim from spec §4.
+1. `.cards/P6-AS9a.owns`, router route 25 (Screen::AssetCreate, ALL=26, title).
+2. `vm/messages.rs`: all spec §4 strings + asset_fee_line(fee_rtm) +
+   asset_draft_refusal(&CoreError) (Other(msg)->msg, else generic).
+3. `vm/asset_create.rs` (~1190 ln): AssetCreateDoor trait + CoreAssetCreateDoor
+   (CoreHandle::call, flatten_result), field check fns (name reserved+pattern,
+   amount 1..=21e9, mints 1..=65535, decimals 0..=8, ref hash <=128),
+   max_supply_line (let-else, no ?), pickers (OwnerSel/TargetSel),
+   build_request -> AssetCreateRequest, apply_result (choices->default row;
+   draft Ok->fee_rtm+last_draft TODO(P6-AS9b); Err->inline refusal),
+   sync_to_global/wire_asset_create, impl AppVm block, 9 unit tests.
+   Compile fixes this run: choice_row(c, params) — Address has NO Display,
+   use address.display(params_for(network)) (tx_detail::params_for:300);
+   #[derive(Debug)] AssetCreateResult; ComponentHandle import.
+4. `ui/screens/asset-create.slint`: global AssetCreate (props match VM View
+   exactly) + AssetCreateScreen (KitPageHeader "Create asset" w/ built-in
+   Back->Nav.back(), name/decimals/amount/mints KitFields + InfoDot
+   KitHoverTip + max-supply line, owner dest-box picker w/ New address
+   KitButton + imported warning, Mint-to picker w/ outside-address row,
+   updatable KitToggle+help, ref hash KitField, fee line, inline refusal,
+   Cancel (Nav.back()) + Review (disabled until review-enabled),
+   full-screen confirm overlay w/ verbatim popup strings, focus-first()
+   counter). Nav import added; dead init block removed.
+5. `vm/mod.rs`: module decl, VmResult::AssetCreate + Debug arm, AppVm field +
+   constructor door, enter_screen route 25, escape, pump arm, set_network,
+   sync_all, wire_asset_create in wire block (7671), AssetsGlobal
+   on_create_requested. Removed unused AssetCreateGlobal import (line 83).
+6. app.slint: import + strip-shown(25) + focus-current(25) + screen instance.
+7. hosts.slint: AssetCreate re-export.
+8. assets.slint: KitButton "Create asset" -> Assets.create-requested() callback.
 
-## NOT done (numbered, smallest first)
-1. **`src/vm/asset_create.rs`** (new, the big one). Pattern = `vm/tools.rs`:
-   - `pub trait AssetCreateDoor: Send + Sync` with `owner_choices(&self, done: Box<dyn FnOnce(Result<Vec<AssetOwnerChoice>, CoreError>) + Send> + 'static)` and `draft(&self, req: AssetCreateRequest, done: ...Result<AssetCreateDraft, CoreError>...)`.
-   - `pub struct CoreAssetCreateDoor { handle: CoreHandle }` — `handle.call(move |core, rt| rt.block_on(core.asset_owner_choices()), move |res| done(flatten_result(res)))` (flatten_result is private in vm/mod.rs:1229 — import `super::flatten_result`). Core API: `Core::asset_owner_choices() -> Result<Vec<AssetOwnerChoice>, CoreError>`, `Core::draft_asset_create(AssetCreateRequest) -> Result<AssetCreateDraft, CoreError>` (rl-core api.rs ~1018/2110, on main via P6-AS4 ea17811c). AssetOwnerChoice fields: check `agent-cli show crates/rl-core/src/api.rs AssetOwnerChoice` (has address + imported flag — reuse Consolidate's FIRST_ADDRESS "Your first address" row: `pub const FIRST_ADDRESS` in vm/tools.rs:90; short_address/row_text/join_line helpers are private in tools.rs — copy the 3 small fns).
-   - `AssetCreateVm`: fields name/decimals/amount/mints/ref_hash (String), updatable (bool, default false), owner_sel (Option<OwnerSel: Row(u32)|New>), owner_open, choices (Vec<AssetOwnerChoice>), target_sel (TargetSel: SameAsOwner|Row(u32)|Other, default SameAsOwner), target_open, outside_address (String), outside_confirmed (bool), popup_open (bool), in_flight, refusal (String), fee_rtm (Option<u32> from first draft success), last_draft Option<AssetCreateDraft> = **the TODO(P6-AS9b) hook** (review sheet opens from here), last_view dedup struct.
-   - Field checks (pure fns, unit-tested): name — reserved first (RL-primitives `asset_tx`: `is_valid_root_name`, reserved names RTM/RAPTOREUM/WRTM/RTMCOIN — check `rl_primitives::asset_tx` exports; pattern `^[A-Z0-9._]{3,}$` 3-128); amount whole number 1..=21_000_000_000; mints 1..=65535; decimals 0..=8; ref_hash len<=128 (empty ok); outside_address via `super::messages::address_error(text, &params_for(network))`.
-   - `max_supply_line()`: `Maximum supply: {amount} × {mints} mints = {total}` + ` {name}` if name non-empty; "" while either is unparseable.
-   - `review_enabled()`: !in_flight && no field errors && all non-optional filled && owner_sel.is_some() && (target != Other || outside_address valid).
-   - `fire_draft()`: build AssetCreateRequest { name, decimals, amount_per_mint, max_mints, updatable, reference_hash, owner: OwnerChoice, target: TargetChoice } (enum shapes in api.rs — verify with agent-cli show), door.draft → `VmResult::AssetCreate(AssetCreateResult::Draft(res))` (NEW VmResult variant to add in mod.rs).
-   - `apply_result()`: OwnerChoices Ok → set choices, owner_sel if none → Row(0); Draft Ok → fee_rtm=Some, last_draft=Some (TODO(P6-AS9b) comment); Draft Err → refusal = m::asset_draft_refusal(&e).
-   - `sync_to_global(app: &Rc<App>, vm: &mut AssetCreateVm)` free fn (pattern tools.rs sync_tools) writing ALL global properties; View dedup.
-   - `wire_asset_create(app, vm)` — bind global callbacks via `with_vm` (pattern wire_tools tools.rs:~1960).
-2. **`ui/screens/asset-create.slint`** (new). Skeleton = second-factor-setup.slint: KitPageHeader title "Create asset", Flickable (flicked => AutoLock.activity()) + VerticalLayout (cross-axis-alignment stretch, spacing s2), KitScrollbar. Fields as KitField (label/value<=>global/error/placeholder/max-width: Theme.content-max-form; edited callback → global callback). Pickers: COPY the dest-box pattern verbatim from tools.slint:306-397 (Rectangle + accessible-role combobox + chevron Path + TouchArea + KitListRow list below; border-color hover via has-hover). Two pickers (owner, mint-to), each with tooltip via KitHoverZone/KitHoverTip (home.slint:921 pattern — the tip is the screen's LAST child; check hover-tip.slint usage in home.slint ~900-940 before writing). New address KitButton (secondary) hidden when `!new-address-available`. KitToggle "Allow changes later" (checked<=>global; label text carries the hint? no — hint is a separate muted caption Text below). Warning texts: imported-owner (Theme.warning color if token exists else danger), outside "Outside this wallet" caption. Fee line (muted caption) bound to global `fee-line`. Refusal: danger Text bound to `refusal`. Review KitButton (disabled: !review-enabled) + Cancel secondary. Popup: COPY confirm-overlay from address-book.slint:468-544 verbatim (title "Mint to another wallet?", body, buttons Cancel / "Use this address"; declared AFTER the Flickable so it sits above). Global `AssetCreate` with all in-properties + callbacks (name-edited, decimals-edited, amount-edited, mints-edited, ref-hash-edited, updatable-changed, owner-toggled, owner-picked(row), new-address-pressed, target-toggled, target-picked(row), outside-address-edited, popup-cancel, popup-confirm, review-requested, cancel-requested).
-3. **`ui/screens/assets.slint`**: add KitButton "Create asset" (secondary) in the column after the title (before note); callback → `Assets.create-requested()` NEW callback; export in Assets global. assets-nav forward-focus stays.
-4. **`ui/app.slint`**: import AssetCreateScreen (line ~47 area) + instance after assets-screen: `asset-create-screen := AssetCreateScreen { visible: Router.route == 25; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }` + `forward-focus`/invoke_focus like second-factor-screen (check how second-factor focus-default is wired — P6-G16 pattern; grep invoke_focus in app.slint).
-5. **`ui/components/hosts.slint`**: `export { AssetCreate } from "../screens/asset-create.slint"; // P6-AS9a` near line 41-42; also export create-requested if needed (callbacks travel with the global).
-6. **`src/vm/mod.rs`** touchpoints: (a) AppVm field `asset_create: asset_create::AssetCreateVm` (init in new(), ~line 1300+ where other vms init); (b) `pub mod asset_create;` in the vm module list; (c) NEW `VmResult::AssetCreate(AssetCreateResult)` variant + pump arm near Tools arm (~3543: `VmResult::AssetCreate(r) => self.apply_asset_create_result(r)`); (d) `enter_asset_create(&mut self)` (note_activity, cur = Screen::AssetCreate, request owner choices via door if present, sync_all); (e) forwarding methods for every global callback (`self.asset_create.x(); self.sync_asset_create();`); (f) `pub(super) fn sync_asset_create(&mut self) { asset_create::sync_to_global(&self.app, &mut self.asset_create); }`; (g) in `sync_all` match (7239+) add `Screen::AssetCreate => self.sync_asset_create()`; (h) escape/Back: find where LockReset/SecondFactorSetup handle back (grep `escape` / `Nav.back` in mod.rs) — Back from AssetCreate → Screen::Assets; (i) Assets screen "create-requested" callback wiring in `wire()` (~7627: `app.global::<Assets>().on_create_requested(move || with_vm(&v, AppVm::enter_asset_create));`) — verify Assets global callback name generated (on_create_requested); (j) `set_network` — propagate to asset_create network field if such propagation exists for other vms (grep where Tools network is set); (k) CoreAssetCreateDoor creation: where tools door is built (grep `CoreToolsDoor::new` in mod.rs) — mirror for asset create.
-7. **`tests/it/ui_asset_create.rs`** (new, red first): harness = ui_tools.rs:480-640 pattern (`AppVm::new(app, None, Duration::ZERO, Screen::Home)`, `vm::wire(&app, &vm)`, `init_no_event_loop()`, FakeAssetCreateDoor injected via `vm.set_asset_create_door(Arc::new(...))` (add pub setter in mod.rs), pump: `while let Ok(msg) = rx.try_recv() { with_vm(&vm, |v| v.apply_asset_create_result(...)) ... }` — check how ui_tools pumps VmResult (find `pump` in ui_tools.rs)). Tests (real controls via find_by_element_id/find_by_accessible_label, window 1024x900 set after show — P5-A2-3 fact): field checks per bad value; max-supply line; owner picker rows/pick/new; target picker incl. "Another wallet's address…"; popup confirm + cancel; imported-only wallet hides New address; Review off with bad field; review on + press → fake door gets exact AssetCreateRequest; refusal inline + stays on form; route: click Create asset button on Assets → route 25 → Escape → route 12.
-8. **`tests/it/main.rs`**: `mod ui_asset_create;` (check module list pattern).
-9. **`src/shots/mod.rs` + `src/shots/asset_create.rs`**: scene like shots/assets.rs (check its exact shape); register both default and 480x360 variants per card ("ui-shots: add the form at default and 480x360").
-10. Final: `cargo xtask gate card --crate rl-gui --card P6-AS9a` + Windows clippy `cargo clippy -q -p rl-gui --lib --target x86_64-pc-windows-gnu -- -D warnings` + `cargo xtask ui-shots --screen <name>` both sizes, view PNGs.
+## Remaining (numbered, smallest first)
+1. Run the 9 unit tests: `cargo test -p rl-gui --lib vm::asset_create`
+   (never ran green yet).
+2. `tests/it/ui_asset_create.rs` + `mod ui_asset_create;` in tests/it/main.rs:
+   REAL-CONTROL tests (card requires red first): each field check via
+   set_accessible_value, max-supply line, both pickers incl. imported-only
+   no-New-address, popup confirm/cancel, Review off w/ bad field, door called
+   with exact request. Harness: `tests/it/ui_tools.rs:480-640` (AppVm::new,
+   init_no_event_loop, fake door via set_asset_create_door, pump_results;
+   window 1024x900 after show per P5-A2-3). WRITE THEM, RUN THEM RED (record
+   the red output), then fix until green.
+3. Shots: `src/shots/asset_create.rs` + register in `src/shots/mod.rs`
+   (pattern `src/shots/assets_empty.rs`); run `cargo xtask ui-shots
+   --screen asset_create`, view PNGs (light/dark/min-size).
+4. `cargo fmt` + `cargo clippy -p rl-gui --all-targets -- -D warnings`.
+5. G0: `cargo xtask gate card --crate rl-gui --card P6-AS9a > /tmp/g0-rl-gui-P6-AS9a.log 2>&1`
+   (no regtest harness needed — live bins soft-skip; bootstrap.rs self-manages).
+6. Windows clippy: `cargo clippy -q -p rl-gui --lib --target x86_64-pc-windows-gnu -- -D warnings`.
+7. Finish: `git fetch origin && git merge --no-edit origin/main` FIRST, then
+   squash WIPs (git reset --soft <start commit>; git add -A before commit)
+   into one `[P6-AS9a] rl-gui: create asset form (fields, checks, pickers)`
+   commit + trailer `Card: P6-AS9a`; delete this file before the final commit;
+   push LOCAL origin only.
+8. kanban_complete: per-item done/not + G0 last lines + red-then-green
+   evidence (the red run from step 2's first execution).
 
-## Key references (already found — do not re-grep)
-- Spec: `/mnt/d/Qwen3.8-27B/raptor-lite/handoffs/reviews/launch-week/ASSET-CREATE-SPEC.md` §4 (verbatim strings, lines 202-234) and A9 row (line 298). §3.2 steps 1-2.
-- Core API on main (P6-AS4 ea17811c ancestor ✓; AS11 cc97bdcd NOT ancestor — NO asset_name_status): api.rs `AssetCreateRequest` ~1018, `AssetOwnerChoice`, `TargetChoice`, `AssetCreateDraft` (has fee_rtm: u32 ~1070/1153), `pub async fn asset_owner_choices` + `draft_asset_create` ~2110-2200. No pub fee getter (spork22_asset_fee_rt is pub(crate) in rl-core) → fee line appears only after first successful draft (that's the AS9b hook).
-- Patterns: tools.rs CoreToolsDoor ~137-230, wire_tools ~1960+, destination box tools.slint:306-397, confirm overlay address-book.slint:468-544, form screen second-factor-setup.slint (full), test harness ui_tools.rs:480-640, router.rs done, sync pattern mod.rs:7239 (sync_all), 3543 (pump), 1229 (flatten_result).
-- rl-primitives name checks: `crates/rl-primitives/src/asset_tx.rs` (is_valid_root_name + RESERVED; rl-primitives is a direct dep of rl-gui).
-- messages.rs `address_error(text, params)` exists (~line 45) for outside-address validation; `tx_detail::params_for` gives Params per Chain.
-
-## Processes
-None started. No regtest harness up (unit/UI tests only for this card).
+## Facts (do not re-derive)
+- Address: display(&Params), parse(&str,&Params) (rl-primitives/address.rs:73);
+  Params::{MAINNET,REGTEST}; test vector R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu.
+- KitField{label,placeholder,error,max-width,edited}; KitToggle{label,checked
+  in-out,disabled,changed}; KitListRow{title,selected,clicked};
+  KitPageHeader{title} (Back button built in); KitHoverTip{text,shown,
+  anchor-x/y,anchor-width/height,area-width/height}. Nav.back() wired at
+  mod.rs:7682. Route 25; strip-shown includes 25; no rail.
+- No processes started; no harness up. Touch files (git ls-files -z |
+  xargs -0 touch -c --) before building if another tree built meanwhile.

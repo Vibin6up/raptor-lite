@@ -11,6 +11,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitFocusRing, KitRowNav } from "../components/kit.slint"; // P6-V28
+import { KitButton } from "../components/kit.slint"; // P6-AS9a: the Create asset button
 
 // One held-asset row (the VM formats everything: src/vm/assets.rs) — the
 // title (a verified name, or "Unverified asset"), the caption (the ranges
@@ -35,6 +36,8 @@ export global Assets {
     // A row tap (the VM opens the asset detail for this id; the data is
     // already in the VM — no fetch).
     callback row-clicked(string);
+    // P6-AS9a: the `Create asset` button (the VM pushes the form, route 25).
+    callback create-requested;
 }
 
 // One row of the list, rendering an `AssetRow` (futures.slint's LockRow
@@ -234,14 +237,30 @@ export component AssetsScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            title-t := Text {
-                text: "Assets";
-                color: Theme.text;
-                // P5-V-F3 F1: page titles use the page size.
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Assets";
+            // P6-AS9a: the title beside the `Create asset` button (the
+            // address-book's contacts-head pattern).
+            assets-head := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+                title-t := Text {
+                    text: "Assets";
+                    color: Theme.text;
+                    // P5-V-F3 F1: page titles use the page size.
+                    font-size: Theme.t-page;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Assets";
+                }
+
+                create-b := KitButton {
+                    text: "Create asset";
+                    clicked => {
+                        Assets.create-requested();
+                    }
+                }
             }
 
             if Assets.note != "":

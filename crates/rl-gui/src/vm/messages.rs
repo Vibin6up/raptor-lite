@@ -421,7 +421,7 @@ pub fn asset_fee_line(fee_rtm: u32) -> String {
 pub fn asset_draft_refusal(e: &CoreError) -> String {
     match e {
         CoreError::Other(m) if !m.is_empty() => m.clone(),
-        _ => "The wallet couldn't start the create. Nothing was sent. Try again",
+        _ => "The wallet couldn't start the create. Nothing was sent. Try again".to_owned(),
     }
 }
 

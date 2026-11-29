@@ -25,6 +25,7 @@
 pub mod about;
 pub mod activity;
 pub mod address_book;
+pub mod asset_create; // P6-AS9a: the create-asset form (fields, pickers, review request)
 pub mod assets;
 pub mod backup;
 pub mod collateral; // P6-X88: Tools → Smartnode collateral (the lock list)
@@ -79,9 +80,10 @@ use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
     About as AboutGlobal, Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
-    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
-    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
+    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
+    Home as HomeGlobal, Lock as LockGlobal, Nav as NavGlobal,
+    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal,
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
@@ -622,6 +624,9 @@ pub enum VmResult {
     /// A Tools card door result (P6-V26): a plan, the confirm, a status
     /// poll, Stop, the destination list or the unused address.
     Tools(tools::ToolsResult),
+    /// A create-asset card door result (P6-AS9a): the owner picker's rows
+    /// or the review's draft (a refusal shows inline on the form).
+    AssetCreate(asset_create::AssetCreateResult),
     /// A two-step unlock answer (P6-V21): the setup page, Turn off, or
     /// the lock-reset form.
     SecondFactor(second_factor::SfResult),
@@ -790,6 +795,7 @@ impl fmt::Debug for VmResult {
                 write!(f, "FiatPrice {{ epoch: {epoch}, reply: {reply:?} }}")
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
+            Self::AssetCreate(r) => write!(f, "AssetCreate({r:?})"),
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
@@ -909,6 +915,10 @@ pub struct AppVm {
     /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
     /// the draft to it.
     asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
+    /// The create-asset form (P6-AS9a): the fields with their live checks,
+    /// the owner / Mint-to pickers and the review request (the door is
+    /// inside the VM — Core in production, a fake in the tests).
+    asset_create: asset_create::AssetCreateVm,
     /// The send form VM (P5-B2-F2): `wire_send` binds it after creating
     /// it; the enter hook ([`Self::enter_send`]) applies a picked contact
     /// to it (the rest of the draft stays — P5-B2-F3).
@@ -1312,6 +1322,13 @@ impl AppVm {
         let tools_door = handle
             .clone()
             .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
+        // P6-AS9a: the create-asset form's Core door (the tests swap a fake
+        // one in through `set_asset_create_door` before wiring the screen).
+        let mut asset_create_vm = asset_create::AssetCreateVm::default();
+        if let Some(h) = &handle {
+            asset_create_vm
+                .set_door(Arc::new(asset_create::CoreAssetCreateDoor::new(h.clone())));
+        }
         // P6-X88: the collateral list's door over the same handle.
         let collateral_vm = collateral::CollateralVm::new(handle.clone());
         Self {
@@ -1348,6 +1365,7 @@ impl AppVm {
             price_source: price::core_price_source(),
             assets: assets::AssetsVm::new(),
             asset_review: None,
+            asset_create: asset_create_vm,
             send_vm: None,
             preview_door: None,
             handle,
@@ -1704,6 +1722,11 @@ impl AppVm {
             // asset's metadata source (P5-A4-1).
             self.enter_assets();
         }
+        if s == Screen::AssetCreate {
+            // P6-AS9a: the form loads the owner picker's rows (the picker
+            // defaults to the first row when they land).
+            self.enter_asset_create();
+        }
         if s == Screen::Send {
             // Entering the send screen: a picked contact pre-fills the
             // address (used once); without a pick the draft stays as it
@@ -1782,6 +1805,11 @@ impl AppVm {
             return;
         }
         if self.tools_escape() {
+            return;
+        }
+        // P6-AS9a: the create-asset form's outside-address popup closes
+        // first (like its own Cancel).
+        if self.asset_create_escape() {
             return;
         }
         // P5-FX-010: Escape on the send sheet cancels it — the router
@@ -3568,6 +3596,7 @@ impl AppVm {
                 }
                 VmResult::ConfirmLanded { refusal } => self.confirm_landed(refusal),
                 VmResult::Tools(r) => self.apply_tools_result(r),
+                VmResult::AssetCreate(r) => self.apply_asset_create_result(r),
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
@@ -3828,6 +3857,9 @@ impl AppVm {
         // The assets send form (P5-A4-1b): address validation runs against
         // the chain's params.
         self.assets.set_chain(network);
+        // P6-AS9a: the create-asset form parses its outside address against
+        // the same params.
+        self.asset_create.set_network(network);
         // The import screen (P5-FX-021): the xpub placeholder names the chain's
         // BIP44 path (mainnet 200', regtest 1').
         self.onboarding_import.set_chain(network);
@@ -3839,6 +3871,9 @@ impl AppVm {
         }
         if self.route() == Screen::AddressBook {
             self.sync_address_book();
+        }
+        if self.route() == Screen::AssetCreate {
+            self.sync_asset_create();
         }
     }
 
@@ -7631,6 +7666,9 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     backup::wire_backup(app, vm);
     export::wire_export(app, vm);
     collateral::wire_collateral(app, vm);
+    // P6-AS9a: the create-asset form's callbacks (the screen is wired once,
+    // like the rest of the globals — its visibility is route-driven).
+    asset_create::wire_asset_create(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
@@ -8413,6 +8451,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_row_clicked(move |asset_id| {
             with_vm(&v, |vm| vm.open_asset_detail(asset_id.to_string()));
         });
+    // P6-AS9a: the `Create asset` button opens the form (Back returns to
+    // the list).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>().on_create_requested(move || {
+        with_vm(&v, |vm| vm.create_asset_requested());
+    });
 }
 
 /// Bootstrap the send flow in the running app (P5-A3-F2 — P5-A3-R N1):

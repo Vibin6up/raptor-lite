@@ -16,17 +16,19 @@
 //! here as a display-side check because rl-gui depends on rl-core only
 //! (PLAN §4.3); the draft still gets Core's own refusal for anything missed.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use rl_core::api::{
     AssetCreateDraft, AssetCreateRequest, AssetOwnerChoice, CoreError, OwnerChoice, TargetChoice,
 };
 use rl_core::Chain;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::messages as m;
+use super::router::Screen;
 use super::tx_detail::params_for;
-use super::{AppVm, flatten_result, with_vm};
+use super::{AppVm, VmResult, flatten_result, with_vm};
 use crate::core_handle::CoreHandle;
 use crate::{App, AssetCreate as AssetCreateGlobal};
 
@@ -134,9 +136,15 @@ pub fn ref_hash_error(text: &str) -> Option<&'static str> {
 /// numbers are entered and in range; the name joins once it is non-empty.
 #[must_use]
 pub fn max_supply_line(name: &str, amount: &str, mints: &str) -> String {
-    let amount = parse_u64(amount).filter(|v| *v >= 1)?;
-    let mints = parse_u64(mints).filter(|v| (1..=MAX_MINTS as u64).contains(v))?;
-    let total = amount.checked_mul(mints)?;
+    let Some(amount) = parse_u64(amount).filter(|v| *v >= 1) else {
+        return String::new();
+    };
+    let Some(mints) = parse_u64(mints).filter(|v| (1..=MAX_MINTS as u64).contains(v)) else {
+        return String::new();
+    };
+    let Some(total) = amount.checked_mul(mints) else {
+        return String::new();
+    };
     if name.is_empty() {
         format!("Maximum supply: {amount} × {mints} mints = {total}")
     } else {
@@ -159,8 +167,8 @@ fn short_address(s: &str) -> String {
 
 /// A picker row, Consolidate's shape (tools.rs `row_text`):
 /// "label · REJf93…3anB3e", or the short address alone.
-fn choice_row(c: &AssetOwnerChoice) -> String {
-    let addr = c.address.to_string();
+fn choice_row(c: &AssetOwnerChoice, params: &rl_core::Params) -> String {
+    let addr = c.address.display(params);
     let short = short_address(&addr);
     match c.label.as_deref() {
         Some(l) if !l.is_empty() => format!("{l} · {short}"),
@@ -243,6 +251,7 @@ impl AssetCreateDoor for CoreAssetCreateDoor {
 }
 
 /// The async results that come back through `VmResult::AssetCreate`.
+#[derive(Debug)]
 pub enum AssetCreateResult {
     /// The owner picker's rows landed.
     OwnerChoices(Result<Vec<AssetOwnerChoice>, CoreError>),
@@ -467,6 +476,12 @@ impl AssetCreateVm {
         self.outside_confirmed = true;
     }
 
+    /// The outside-address popup is up (Escape cancels it, like Cancel).
+    #[must_use]
+    pub fn popup_is_open(&self) -> bool {
+        self.popup_open
+    }
+
     /// `Review`: returns the request to fire when the form is valid and —
     /// for an outside target — confirmed; opens the warning popup instead
     /// when the outside address still needs confirming.
@@ -534,22 +549,23 @@ impl AssetCreateVm {
     /// The [AssetCreateRequest] the review fires (card item 4).
     #[must_use]
     pub fn build_request(&self) -> AssetCreateRequest {
+        let params = params_for(self.network);
         let owner = match self.owner_sel {
             Some(OwnerSel::New) => OwnerChoice::New,
             Some(OwnerSel::Row(i)) => self
                 .choices
                 .get(i as usize)
-                .map_or(OwnerChoice::New, |c| OwnerChoice::Address(c.address.to_string())),
+                .map_or(OwnerChoice::New, |c| {
+                    OwnerChoice::Address(c.address.display(params))
+                }),
             None => OwnerChoice::New,
         };
         let target = match self.target_sel {
             TargetSel::SameAsOwner => TargetChoice::SameAsOwner,
-            TargetSel::Row(i) => self
-                .choices
-                .get(i as usize)
-                .map_or(TargetChoice::SameAsOwner, |c| {
-                    TargetChoice::Address(c.address.to_string())
-                }),
+            TargetSel::Row(i) => self.choices.get(i as usize).map_or_else(
+                || TargetChoice::SameAsOwner,
+                |c| TargetChoice::Address(c.address.display(params)),
+            ),
             TargetSel::Other => TargetChoice::Address(self.outside_address.clone()),
         };
         AssetCreateRequest {
@@ -610,12 +626,13 @@ impl AssetCreateVm {
 
     /// The owner box's two lines (title, short address).
     fn owner_box(&self) -> (String, String) {
+        let params = params_for(self.network);
         match self.owner_sel {
             Some(OwnerSel::New) => (m::NEW_ADDRESS_LABEL.to_owned(), String::new()),
             Some(OwnerSel::Row(i)) => self.choices.get(i as usize).map_or_else(
                 || (String::new(), String::new()),
                 |c| {
-                    let addr = c.address.to_string();
+                    let addr = c.address.display(params);
                     let title = c
                         .label
                         .clone()
@@ -629,6 +646,7 @@ impl AssetCreateVm {
 
     /// The Mint-to box's two lines.
     fn target_box(&self) -> (String, String) {
+        let params = params_for(self.network);
         match self.target_sel {
             TargetSel::SameAsOwner => {
                 let short = self.owner_box().1;
@@ -637,7 +655,7 @@ impl AssetCreateVm {
             TargetSel::Row(i) => self.choices.get(i as usize).map_or_else(
                 || (String::new(), String::new()),
                 |c| {
-                    let addr = c.address.to_string();
+                    let addr = c.address.display(params);
                     let title = c
                         .label
                         .clone()
@@ -655,8 +673,9 @@ impl AssetCreateVm {
     /// The Mint-to list's rows: `Same as owner`, the wallet addresses,
     /// then the outside-address row (spec Q3).
     fn target_rows(&self) -> Vec<String> {
+        let params = params_for(self.network);
         let mut rows = vec![m::SAME_AS_OWNER.to_owned()];
-        rows.extend(self.choices.iter().map(choice_row));
+        rows.extend(self.choices.iter().map(|c| choice_row(c, params)));
         rows.push(m::OUTSIDE_ROW_LABEL.to_owned());
         rows
     }
@@ -664,6 +683,7 @@ impl AssetCreateVm {
     fn view(&self) -> View {
         let (owner_title, owner_short) = self.owner_box();
         let (target_title, target_short) = self.target_box();
+        let params = params_for(self.network);
         View {
             name_error: self.name_error().unwrap_or_default().to_owned(),
             decimals_error: self.decimals_error().unwrap_or_default().to_owned(),
@@ -674,7 +694,7 @@ impl AssetCreateVm {
             updatable: self.updatable,
             owner_title,
             owner_short,
-            owner_rows: self.choices.iter().map(choice_row).collect(),
+            owner_rows: self.choices.iter().map(|c| choice_row(c, params)).collect(),
             owner_sel: match self.owner_sel {
                 Some(OwnerSel::Row(i)) => i as i32,
                 Some(OwnerSel::New) => -1,
@@ -797,6 +817,164 @@ pub fn wire_asset_create(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_review_requested(move || with_vm(&v, AppVm::asset_create_review_requested));
 }
 
+/// The card's AppVm surface (the tools.rs `impl AppVm` block): the door
+/// results come back over `VmResult::AssetCreate`, the screen callbacks
+/// land here, and the view is pushed into the `AssetCreate` global.
+impl AppVm {
+    /// Hand the card its Core door (tests pass a fake through the VM).
+    pub fn set_asset_create_door(&mut self, door: Arc<dyn AssetCreateDoor>) {
+        self.asset_create.set_door(door);
+    }
+
+    /// The card's state (a read-only test hook).
+    #[must_use]
+    pub fn asset_create(&self) -> &AssetCreateVm {
+        &self.asset_create
+    }
+
+    /// Push the card's state into the `AssetCreate` global (equal views
+    /// are not written twice).
+    pub(super) fn sync_asset_create(&mut self) {
+        sync_to_global(&self.app, &mut self.asset_create);
+    }
+
+    /// Entering the form: load the owner rows (the picker defaults to the
+    /// first row when they land) and write the view once.
+    pub(super) fn enter_asset_create(&mut self) {
+        self.issue_asset_owner_choices();
+        self.sync_asset_create();
+    }
+
+    fn issue_asset_owner_choices(&mut self) {
+        let Some(door) = self.asset_create.door().cloned() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.owner_choices(Box::new(move |res| {
+            let _ = tx.send(VmResult::AssetCreate(
+                AssetCreateResult::OwnerChoices(res),
+            ));
+        }));
+    }
+
+    fn issue_asset_draft(&mut self, req: AssetCreateRequest) {
+        let Some(door) = self.asset_create.door().cloned() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.draft(req, Box::new(move |res| {
+            let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::Draft(res)));
+        }));
+    }
+
+    /// A card door result (from [`AppVm::pump_results`]).
+    pub(super) fn apply_asset_create_result(&mut self, r: AssetCreateResult) {
+        self.asset_create.apply_result(r);
+        self.sync_asset_create();
+    }
+
+    /// Escape while the outside-address popup is up: it cancels the popup
+    /// (one layer at a time — the second press goes back).
+    pub(super) fn asset_create_escape(&mut self) -> bool {
+        if !self.asset_create.popup_is_open() {
+            return false;
+        }
+        self.asset_create.outside_popup_cancel();
+        self.sync_asset_create();
+        true
+    }
+
+    // ── The screen's callbacks (the wire below lands them here) ──
+
+    pub fn asset_create_name_edited(&mut self, text: &str) {
+        self.asset_create.name_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_decimals_edited(&mut self, text: &str) {
+        self.asset_create.decimals_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_amount_edited(&mut self, text: &str) {
+        self.asset_create.amount_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_mints_edited(&mut self, text: &str) {
+        self.asset_create.mints_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_reference_hash_edited(&mut self, text: &str) {
+        self.asset_create.reference_hash_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_updatable_set(&mut self, on: bool) {
+        self.asset_create.updatable_set(on);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_owner_toggled(&mut self) {
+        self.asset_create.owner_toggled();
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_owner_picked(&mut self, row: i32) {
+        self.asset_create.owner_picked(row);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_new_address_pressed(&mut self) {
+        self.asset_create.new_address_pressed();
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_target_toggled(&mut self) {
+        self.asset_create.target_toggled();
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_target_picked(&mut self, row: i32) {
+        self.asset_create.target_picked(row);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_outside_address_edited(&mut self, text: &str) {
+        self.asset_create.outside_address_edited(text);
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_popup_cancel(&mut self) {
+        self.asset_create.outside_popup_cancel();
+        self.sync_asset_create();
+    }
+
+    pub fn asset_create_popup_confirm(&mut self) {
+        self.asset_create.outside_popup_confirm();
+        self.sync_asset_create();
+        // The press continues straight into the review (spec Q3).
+        self.asset_create_review_requested();
+    }
+
+    pub fn asset_create_review_requested(&mut self) {
+        let Some(req) = self.asset_create.review_requested() else {
+            // Invalid, or the outside popup just opened: sync either way.
+            self.sync_asset_create();
+            return;
+        };
+        self.sync_asset_create();
+        self.issue_asset_draft(req);
+    }
+
+    /// The Assets screen's `Create asset` button (card item 1): forward
+    /// to the form — Back returns to the list.
+    pub fn create_asset_requested(&mut self) {
+        self.navigate(Screen::AssetCreate);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,7 +1075,7 @@ mod tests {
         ];
         vm.owner_sel = Some(OwnerSel::Row(1));
         vm.target_sel = TargetSel::Other;
-        vm.outside_address = MAINNET_ADDR;
+        vm.outside_address = MAINNET_ADDR.to_owned();
         let req = vm.build_request();
         assert_eq!(req.name, "RLTEST.5");
         assert_eq!(req.decimals, 2);

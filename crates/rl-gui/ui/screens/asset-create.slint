@@ -17,6 +17,7 @@
 
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
+import { Nav } from "../components/nav-rail.slint"; // P6-AS9a: Cancel goes back
 import { KitButton, KitField, KitToggle, KitListRow } from "../components/kit.slint";
 import { KitPageHeader, KitHoverTip } from "../components/kit.slint";
 
@@ -150,11 +151,6 @@ export component AssetCreateScreen inherits Rectangle {
                     property<int> asked: root.focus-ask;
                     changed asked => {
                         self.focus();
-                    }
-                    init => {
-                        if (root.visible) {
-                            self.focus();
-                        }
                     }
                     label: "Name";
                     placeholder: "3 to 128 characters: A-Z, 0-9, dot, underscore";
