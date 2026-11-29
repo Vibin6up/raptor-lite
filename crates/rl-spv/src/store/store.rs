@@ -87,22 +87,34 @@ impl Store {
     /// is persisted and re-validated before anything else is written.
     pub fn open_cold(dir: &Path, base_height: u64) -> Result<Self, StoreError> {
         fs_ok(dir)?;
-        let conn = open_sqlite(&dir.join("chain.sqlite"))?;
+        let mut conn = open_sqlite(&dir.join("chain.sqlite"))?;
         crate::store::migrations::migrate(&conn)?;
 
-        let rows = crate::store::headers_dat::read_checkpoint_rows(&conn)?;
+        // P6-X82b (X82 review F1): the row seeding, the pending-marker
+        // delete and the base write land in ONE transaction — a kill
+        // mid-open then leaves either the pre-open state or the full
+        // post-open state, never rows without a base (the shape that
+        // left the next open uninitialised before), and never a
+        // partially seeded row table (the older partial-rows case).
+        // Immediate: a write by another connection waits, and can't make the
+        // rows read here too old to write after.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(StoreError::Sql)?;
+        let rows = crate::store::headers_dat::read_checkpoint_rows(&tx)?;
         if rows.is_empty() {
-            let table = CheckpointTable::load(checkpoints::MAINNET)?;
-            for cp in table.as_slice() {
-                crate::store::headers_dat::persist_checkpoint_row(&conn, cp)?;
+            let seed = CheckpointTable::load(checkpoints::MAINNET)?;
+            for cp in seed.as_slice() {
+                crate::store::headers_dat::persist_checkpoint_row(&tx, cp)?;
             }
         }
-        let table =
-            CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&conn)?)?;
+        // Rows that don't validate leave the store as it was.
+        let table = CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&tx)?)?;
         // P6-X45d: a cold start sets the base itself, so no extension
         // swap's pending marker may outlive it and move the base later.
-        crate::store::headers_dat::del_meta(&conn, crate::store::headers_dat::EXTEND_PENDING_KEY)?;
-        crate::store::headers_dat::set_meta(&conn, "base_height", &base_height.to_string())?;
+        crate::store::headers_dat::del_meta(&tx, crate::store::headers_dat::EXTEND_PENDING_KEY)?;
+        crate::store::headers_dat::set_meta(&tx, "base_height", &base_height.to_string())?;
+        tx.commit().map_err(StoreError::Sql)?;
 
         let dat = HeadersDat::open(dir, base_height, 1_024)?;
         Ok(Self {

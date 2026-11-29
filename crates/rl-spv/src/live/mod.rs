@@ -1513,7 +1513,12 @@ pub mod shared_store {
         /// checkpoint rows — an uninitialised store whose cold start
         /// never seeded them (`Store::open` re-validates the table on
         /// every open, so this surfaces until
-        /// [`crate::store::Store::open_cold`] seeds the rows). Like
+        /// [`crate::store::Store::open_cold`] seeds the rows). P6-X82b
+        /// (X82 review F1): also a store whose cold open was killed
+        /// between seeding the rows and writing `base_height` (rows
+        /// present, no base) — while its dat is absent or empty; with
+        /// records in the dat the error stays [`Self::Other`] (a cold
+        /// open would stamp over a live store). Like
         /// [`Self::MissingStore`] it is one of the two UNINITIALISED
         /// shapes the header run may cold-open through — and no other
         /// `Store::open` failure may (a corrupt dat or a SQL error
@@ -1620,6 +1625,15 @@ pub mod shared_store {
                 .unwrap_or(0)
         }
 
+        /// No dat, or one without a byte; a dat whose length can't be read is
+        /// neither.
+        fn dat_is_empty(entry: &Entry) -> bool {
+            match std::fs::metadata(entry.dir.join("headers.dat")) {
+                Ok(m) => m.len() == 0,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        }
+
         /// A current slot: the warm one when the dat is unchanged on
         /// disk, otherwise a fresh open (slot replaced in place).
         fn ensure(entry: &Entry) -> Result<MutexGuard<'_, Option<Slot>>, ShareError> {
@@ -1646,6 +1660,20 @@ pub mod shared_store {
                     return Err(ShareError::MissingStore(entry.dir.clone()));
                 }
                 Err(StoreError::MissingCheckpoint { .. }) => {
+                    return Err(ShareError::Uninitialised(entry.dir.clone()));
+                }
+                // P6-X82b (X82 review F1): a cold open killed between
+                // seeding the checkpoint rows and writing
+                // `base_height` leaves rows without a base — an
+                // uninitialised store too, so the header run cold-opens
+                // it (the old code surfaced it as a plain error and
+                // nothing repaired it). Only while the dat is absent or
+                // empty: records in the dat mean a live store lost its
+                // base, and a cold open there would stamp over it —
+                // that stays surfaced.
+                Err(StoreError::MissingMeta { key: "base_height" })
+                    if Self::dat_is_empty(entry) =>
+                {
                     return Err(ShareError::Uninitialised(entry.dir.clone()));
                 }
                 Err(e) => return Err(ShareError::Other(e.to_string())),
@@ -2660,7 +2688,12 @@ fn smartnode_probe_skip(e: &shared_store::ShareError) -> bool {
 /// repair it (before, every `Store::open` error fell back to
 /// `open_cold`). With a non-empty warm window the dat opens 60 records
 /// below the base so the pre-headers precede the base record.
-fn header_run_store(dir: &Path, cold_base: u64) -> Result<Store, LiveError> {
+///
+/// P6-X82b (X82 review F5): the probe tools (`sml_probe`,
+/// `sync_probe`) use it too — their former `Err(_) => open_cold`
+/// fallback stamped a base over ANY failed open, the pattern the
+/// header run's rule removed.
+pub fn header_run_store(dir: &Path, cold_base: u64) -> Result<Store, LiveError> {
     use shared_store::ShareError;
     match shared_store::SharedStore::for_dir(dir).take_store() {
         Ok(s) => Ok(s),

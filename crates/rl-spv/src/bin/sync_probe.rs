@@ -532,15 +532,13 @@ async fn main() -> Result<(), ProbeError> {
         );
 
         let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
-        let mut store = match Store::open(&args.dir) {
-            Ok(s) => s,
-            // First pass: SqliteAddressStore already created chain.sqlite with
-            // no checkpoint rows — open_cold seeds them on a cold DB. With a
-            // non-empty warm window the dat opens 60 records below the base
-            // so the pre-headers precede the base record.
-            Err(_) => Store::open_cold(&args.dir, pre_window_base)
-                .map_err(|e| ProbeError::Sync(e.to_string()))?,
-        };
+        // P6-X82b (X82 review F5): the header run's store rule — a cold
+        // open only for an uninitialised store (no chain.sqlite, or no
+        // checkpoint rows); every other open error is surfaced instead of
+        // stamping a base over it (the former `Err(_) => open_cold` did
+        // that for ANY failed open).
+        let mut store = rl_spv::live::header_run_store(&args.dir, pre_window_base)
+            .map_err(|e| ProbeError::Sync(e.to_string()))?;
         // Top up the embedded pre-headers (PLAN §5.4). Idempotent across
         // crashes: the dat's records are contiguous from record 0, so a
         // partially seeded store resumes where it stopped, and the driver
