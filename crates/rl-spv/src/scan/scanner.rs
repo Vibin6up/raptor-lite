@@ -181,6 +181,18 @@ pub fn scan_paused() -> bool {
     flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
 }
 
+/// P6-X107: a live peer that holds the main pass up, kept by the floor of
+/// [`policy::MIN_SCAN_PEERS`] (see [`Scanner::held_peers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldPeer {
+    /// The peer's index in the scanner's list.
+    pub peer: usize,
+    /// Since when (the scanner's clock).
+    pub since: u32,
+    /// It owes and says nothing, so no batch will complete.
+    pub silent: bool,
+}
+
 /// Per-scanner stop and pause control (P6-F017b, finding 017 item 2): the
 /// scanner reads ONLY these two tokens at its batch boundaries — never the
 /// process-wide statics above — so a stop or pause set on one scanner's
@@ -502,6 +514,17 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// [`Self::rebuild_counters`]). [`Self::retire_lagging`] retires a
     /// peer whose mark has stood for [`policy::LAG_SECS`] seconds.
     lagging_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): how long it has kept the others waiting in the
+    /// main pass, and since when that counts as holding the scan up — see
+    /// [`Self::note_held`].
+    waited_for: Vec<u32>,
+    held_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): silent for [`policy::STALL_SECS`] seconds while
+    /// another live peer is not, and kept only by the floor of
+    /// [`policy::MIN_SCAN_PEERS`]. Cleared when it advances.
+    silent_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): retired in the main pass for a stall or a lag.
+    slow_retired: Vec<bool>,
     /// The clock second in which [`Self::retire_lagging`] last walked the
     /// open heights (P6-A2o-F1). The walk is O(heights in `mask`), and
     /// `mask` keeps every height of the pass, so a walk on every step made
@@ -830,6 +853,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             next_batch: vec![0; n],
             last_advance: vec![t0; n],
             lagging_since: vec![None; n],
+            waited_for: vec![0; n],
+            held_since: vec![None; n],
+            silent_since: vec![None; n],
+            slow_retired: vec![false; n],
             lag_checked_at: None,
             lag_walks: 0,
             quiet_walks: 0,
@@ -1882,7 +1909,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// deliver ([`ScanPeer::exhausted`] is false). A dead or drained
     /// peer can no longer confirm new heights, so it carries no mask
     /// bit for future requests and receives none.
-    fn live_peers(&self) -> Vec<usize> {
+    pub(crate) fn live_peers(&self) -> Vec<usize> {
         (0..self.peers.len())
             .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
             .collect()
@@ -2449,9 +2476,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // still advance, and a true death still goes through
             // `retire_dead` (which may then stop the scan with
             // TooFewPeersAfterDeath).
+            // P6-X107: the live layer may replace them. Not when every
+            // live peer is silent: that is the user's own line.
+            if survivors.iter().any(|i| !stalled.contains(i)) {
+                for &d in &stalled {
+                    self.silent_since[d].get_or_insert(now);
+                }
+            }
             return Ok(());
         }
         for &d in &stalled {
+            self.slow_retired[d] = true;
             tlog!(
                 "TRACE stall-retire peer={d} stalled_s={}",
                 now.saturating_sub(self.last_advance[d])
@@ -2478,7 +2513,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// behind the group, not mid round-trip. P6-X107: it used to take
     /// EVERY other peer, so two equally slow peers hid each other and
     /// the scan ran at their pace for good; the peers that are ahead are
-    /// as many as a scan needs, so the ones behind are retired together. This is the dribble hole
+    /// as many as a scan needs, so the ones behind are retired together.
+    /// This is the dribble hole
     /// [`Self::retire_stalled`] leaves open: a peer that confirms once
     /// every few seconds resets its [`policy::STALL_SECS`] total-silence
     /// clock on every confirmation and never stalls, so its unconfirmed
@@ -2584,6 +2620,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     .is_some_and(|since| now.saturating_sub(since) >= policy::LAG_SECS)
             })
             .collect();
+        if self.phase == 0 {
+            self.note_held(&live, now);
+        }
         if lagging.is_empty() {
             return Ok(());
         }
@@ -2654,6 +2693,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             return Ok(());
         }
         for &d in &lagging {
+            self.slow_retired[d] = true;
             tlog!(
                 "TRACE lag-retire peer={d} lagging_s={}",
                 self.lagging_since[d]
@@ -2682,6 +2722,95 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// PLAN §5.3 stall clock.
     fn note_advance(&mut self, i: usize) {
         self.last_advance[i] = (self.clock)();
+        self.silent_since[i] = None;
+    }
+
+    /// P6-X107: which live peers hold the main pass up, one sample per clock
+    /// second. [`Self::retire_lagging`] needs [`policy::MIN_SCAN_PEERS`]
+    /// peers that are ahead, so it cannot help a scan with ONE good peer:
+    /// the slow ones hide each other, or the floor keeps them. Here a peer
+    /// is measured against the fastest one alone: while that one owes
+    /// nothing (its whole window is confirmed) and this one still owes, it
+    /// waits for this one. A peer it waits for three seconds out of four,
+    /// adding up to [`policy::LAG_SECS`] more than the rest, is several times
+    /// slower than the fastest — a RELATIVE rule, with no block rate in it:
+    /// peers that are all slow (a slow line, Tor) do not wait for each
+    /// other. Nothing is retired here; [`Self::held_peers`] reports it.
+    fn note_held(&mut self, live: &[usize], now: u32) {
+        let waiting = live.iter().any(|&q| self.owed[q] == 0);
+        for &p in live {
+            if waiting && self.owed[p] > 0 {
+                self.waited_for[p] = (self.waited_for[p] + 1).min(policy::LAG_SECS);
+                if self.waited_for[p] == policy::LAG_SECS {
+                    self.held_since[p].get_or_insert(now);
+                }
+            } else {
+                self.waited_for[p] = self.waited_for[p].saturating_sub(3);
+                if self.waited_for[p] == 0 {
+                    self.held_since[p] = None;
+                }
+            }
+        }
+    }
+
+    /// P6-X107: the live peers that hold the main pass up but stay (see
+    /// [`Self::note_held`] and [`Self::retire_stalled`]): the caller, which
+    /// knows other peers, may replace them. Empty outside the main pass.
+    #[must_use]
+    pub fn held_peers(&self) -> Vec<HeldPeer> {
+        if !self.in_main_pass() {
+            return Vec::new();
+        }
+        self.live_peers()
+            .into_iter()
+            .filter_map(|peer| {
+                let silent = self.silent_since[peer];
+                let since = [silent, self.held_since[peer]]
+                    .into_iter()
+                    .flatten()
+                    .min()?;
+                Some(HeldPeer {
+                    peer,
+                    since,
+                    silent: silent.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// P6-X107: the peers retired in the main pass for a stall or a lag.
+    #[must_use]
+    pub fn slow_retired(&self) -> Vec<usize> {
+        (0..self.peers.len())
+            .filter(|&i| self.slow_retired[i])
+            .collect()
+    }
+
+    /// P6-X107: whether a silent peer holds the main pass up (cheap: the
+    /// live layer asks at every step).
+    pub(crate) fn has_silent(&self) -> bool {
+        self.in_main_pass() && self.silent_since.iter().any(Option::is_some)
+    }
+
+    /// P6-X107: whether the main pass (pass 1) is in flight.
+    #[must_use]
+    pub fn in_main_pass(&self) -> bool {
+        self.phase == 0 && !self.done
+    }
+
+    /// P6-X107: the scan's upper bound.
+    pub(crate) fn tip(&self) -> u64 {
+        self.tip
+    }
+
+    /// P6-X107: the scan's clock.
+    pub(crate) fn now(&self) -> u32 {
+        (self.clock)()
+    }
+
+    /// P6-X107: the scan's stop/pause control (shared tokens).
+    pub(crate) fn control(&self) -> ScanControl {
+        self.control.clone()
     }
 
     /// Record that peer `i`, which owed nothing until now, begins to owe
@@ -3197,7 +3326,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if self.pass_done.contains(&height) {
             return;
         }
-        let mask = self.mask.get(&height).copied().unwrap_or(0);
+        // P6-X107: a height this pass has not asked for is not done (a tx
+        // given up as withheld in an earlier pass came after all; marked
+        // done here, its batch would never count as complete and the
+        // window would stand still).
+        let Some(mask) = self.mask.get(&height).copied() else {
+            return;
+        };
         let conf = self.confirmed.get(&height).copied().unwrap_or(0);
         if (conf & mask) != mask {
             return;
@@ -3355,6 +3490,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for ts in self.lagging_since.iter_mut() {
             *ts = None;
         }
+        // P6-X107: so do the marks of a peer that holds the scan up.
+        self.waited_for.fill(0);
+        self.held_since.fill(None);
+        self.silent_since.fill(None);
         for (h, m) in &self.mask {
             // P6-F013 (finding 013, item 1): an open height — in `mask`,
             // not yet in `pass_done`.

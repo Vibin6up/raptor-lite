@@ -238,10 +238,10 @@ impl AddressStore for SqliteAddressStore {
 // Live-phase peer ordering and slot diversity (P4-A2-1, PLAN §5.3)
 // ---------------------------------------------------------------------------
 
-/// The tier of an outbound peer-slot candidate — connect priority, lower is
-/// better (P4-A2-1 decision 1, PLAN §3.14): this run's handshaken peers →
-/// smartnodes (once the SML is stored) → address-book peers → embedded
-/// seeds.
+/// The tier of an outbound peer-slot candidate (P4-A2-1 decision 1, PLAN
+/// §3.14): this run's handshaken peers come first; smartnodes (once the SML
+/// is stored), address-book peers and embedded seeds are mixed after them
+/// (P6-X107, `mix_tiers`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PeerTier {
     /// A peer that passed this run's `handshake_all` — best score first.
@@ -300,7 +300,8 @@ pub fn smartnode_endpoint(entry: &SmlEntry) -> Option<Endpoint> {
 
 /// Order the candidates for connecting: tier, then score descending; equal
 /// scores are shuffled by `rng` (per run, so the same seeds never always get
-/// the scan — Fable F24, peer half). Deterministic per seed — tests use a
+/// the scan — Fable F24, peer half); then the tiers below the handshaken
+/// peers are mixed ([`mix_tiers`]). Deterministic per seed — tests use a
 /// seeded `StdRng`, production uses the entropy-seeded `rand::make_rng`.
 fn order_slots<R: Rng>(cands: &[PeerSlot], rng: &mut R) -> Vec<usize> {
     // Tier ascending, then score descending (a stable sort keeps the input
@@ -329,6 +330,41 @@ fn order_slots<R: Rng>(cands: &[PeerSlot], rng: &mut R) -> Vec<usize> {
             out[i..j].shuffle(rng);
         }
         i = j;
+    }
+    mix_tiers(cands, &out)
+}
+
+/// P6-X107: mix the tiers of an ordered candidate list. The handshaken
+/// peers stay first; after them every four places go to two smartnodes, one
+/// address-book peer and one seed, so no tier can take them all (mainnet's
+/// smartnode list is long and full of dead nodes, and it used to fill every
+/// place before the book and the seeds got one). A tier that runs out gives
+/// its places to the others. The order inside each tier is kept.
+fn mix_tiers(cands: &[PeerSlot], order: &[usize]) -> Vec<usize> {
+    const TURNS: [PeerTier; 4] = [
+        PeerTier::Smartnode,
+        PeerTier::Book,
+        PeerTier::Smartnode,
+        PeerTier::Seed,
+    ];
+    let of = |tier: PeerTier| {
+        order
+            .iter()
+            .copied()
+            .filter(move |&i| cands[i].tier == tier)
+    };
+    let mut out: Vec<usize> = of(PeerTier::Handshaken).collect();
+    let mut smartnodes = of(PeerTier::Smartnode);
+    let mut book = of(PeerTier::Book);
+    let mut seeds = of(PeerTier::Seed);
+    while out.len() < order.len() {
+        for turn in TURNS {
+            out.extend(match turn {
+                PeerTier::Smartnode => smartnodes.next(),
+                PeerTier::Book => book.next(),
+                _ => seeds.next(),
+            });
+        }
     }
     out
 }
@@ -482,5 +518,97 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let picked = pick_slots(&cands, &ManagerConfig::default(), &mut rng);
         assert_eq!(picked.len(), 2, "{picked:?}");
+    }
+
+    /// How many of `picked` are in each tier of `cands` (handshaken,
+    /// smartnode, book, seed).
+    fn tiers(cands: &[PeerSlot], picked: &[Endpoint]) -> [usize; 4] {
+        let mut n = [0; 4];
+        for ep in picked {
+            let c = cands.iter().find(|c| c.endpoint == *ep).unwrap();
+            n[c.tier as usize] += 1;
+        }
+        n
+    }
+
+    fn pool(handshaken: u8, smartnodes: u8, book: u8, seeds: u8) -> Vec<PeerSlot> {
+        let mut cands = Vec::new();
+        for (net, count, tier) in [
+            (10u8, handshaken, PeerTier::Handshaken),
+            (11, smartnodes, PeerTier::Smartnode),
+            (12, book, PeerTier::Book),
+            (13, seeds, PeerTier::Seed),
+        ] {
+            for i in 0..count {
+                cands.push(slot(&format!("{net}.{i}.0.1"), tier, f64::from(i)));
+            }
+        }
+        cands
+    }
+
+    fn picks(cands: &[PeerSlot], slots: usize) -> Vec<Endpoint> {
+        let cfg = ManagerConfig {
+            outbound_slots: slots,
+            ..ManagerConfig::default()
+        };
+        pick_slots(cands, &cfg, &mut StdRng::seed_from_u64(107))
+    }
+
+    /// P6-X107: a huge smartnode list takes half of the places, not all.
+    #[test]
+    fn a_huge_smartnode_list_leaves_places_for_book_and_seeds() {
+        let cands = pool(0, 200, 20, 16);
+        assert_eq!(tiers(&cands, &picks(&cands, 24)), [0, 12, 6, 6]);
+        assert_eq!(tiers(&cands, &picks(&cands, 8)), [0, 4, 2, 2]);
+    }
+
+    /// The handshaken peers keep the first places; the mix fills the rest.
+    #[test]
+    fn handshaken_peers_come_before_the_mix() {
+        let cands = pool(4, 200, 20, 16);
+        let picked = picks(&cands, 12);
+        assert_eq!(tiers(&cands, &picked), [4, 4, 2, 2]);
+        assert!(picked[..4].iter().all(|e| e.host.starts_with("10.")));
+        assert_eq!(picked[0].host, "10.3.0.1", "best score first");
+    }
+
+    /// A short tier gives its places to the others.
+    #[test]
+    fn a_short_tier_gives_its_places_away() {
+        let cands = pool(0, 3, 0, 40);
+        assert_eq!(tiers(&cands, &picks(&cands, 24)), [0, 3, 0, 21]);
+        let cands = pool(0, 40, 1, 0);
+        assert_eq!(tiers(&cands, &picks(&cands, 8)), [0, 7, 1, 0]);
+    }
+
+    /// The best-scored book peers are the ones picked, and never more than
+    /// two peers per /16 among 24.
+    #[test]
+    fn best_book_peers_and_two_per_sixteen() {
+        let mut cands = pool(0, 60, 40, 16);
+        for i in 0..3u8 {
+            // Every node of these three networks beats the others.
+            for host in 1..5u8 {
+                let host = format!("14.{i}.0.{host}");
+                cands.push(slot(&host, PeerTier::Smartnode, 500.0));
+            }
+        }
+        let picked = picks(&cands, 24);
+        let book: Vec<f64> = picked
+            .iter()
+            .filter_map(|e| cands.iter().find(|c| c.endpoint == *e))
+            .filter(|c| c.tier == PeerTier::Book)
+            .map(|c| c.score)
+            .collect();
+        assert!(book.len() >= 6, "{book:?}");
+        let best: Vec<f64> = (0..book.len()).map(|i| 39.0 - i as f64).collect();
+        assert_eq!(book, best, "the best book peers, best first");
+        let mut nets: BTreeMap<u64, usize> = BTreeMap::new();
+        for e in &picked {
+            *nets.entry(sixteen_key(&e.host)).or_insert(0) += 1;
+        }
+        assert_eq!(picked.len(), 24);
+        assert!(nets.values().all(|&n| n <= 2), "{nets:?}");
+        assert_eq!(nets.values().filter(|&&n| n == 2).count(), 3, "{nets:?}");
     }
 }

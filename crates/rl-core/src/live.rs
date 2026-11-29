@@ -331,6 +331,14 @@ impl LiveSide {
     fn note_handshake(&self, peers: usize, eps: Vec<Endpoint>) {
         *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = Some((peers, eps));
     }
+
+    /// P6-X107: record the peers of a refill round that ran since the last
+    /// call (the tip probe's or the scan's), as a header pass's.
+    fn note_refill(&self) {
+        if let Some(eps) = self.net.take_refilled() {
+            self.note_handshake(eps.len(), eps);
+        }
+    }
 }
 
 fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
@@ -551,10 +559,9 @@ impl SpvSide for LiveSide {
             let mut g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
             *g = watch.clone();
         }
-        let sc = self
-            .net
-            .scan_batch(watch, start)
-            .map_err(|e| phase("scan", e))?;
+        let sc = self.net.scan_batch(watch, start);
+        self.note_refill();
+        let sc = sc.map_err(|e| phase("scan", e))?;
         let events = Self::scan_batch_events(&sc);
         Ok(ScanBatch {
             scanned: sc.scanned,
@@ -643,6 +650,9 @@ impl SpvSide for LiveSide {
                 None
             }
         };
+        // P6-X107: a probe that filled up the peer slots refreshes the
+        // published count, like a header pass.
+        self.note_refill();
         let stored = self.net.tip_height();
         // P6-A2q: the round's plan — the first round after a completed
         // startup header pass does not force its own pass (a higher announced

@@ -3028,6 +3028,91 @@ fn a_peer_that_closes_owing_nothing_takes_no_share_with_it() {
     share_is_never_skipped(2500, &[2050, 2400], &rates, &[]);
 }
 
+/// A [`FilterPeer`] that keeps one tx back until it is asked for blocks of
+/// the second pass.
+struct LatePeer {
+    inner: FilterPeer,
+    late: Hash256,
+    kept: Option<ScanMessage>,
+    requests: usize,
+}
+
+impl ScanPeer for LatePeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.requests += 1;
+        // Six batches in the main pass; the next request is the second's.
+        if self.requests == 7
+            && let Some(msg) = self.kept.take()
+        {
+            self.inner.queue.push_back(msg);
+        }
+        self.inner.request_filtered_blocks(heights)
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        match self.inner.next_message()? {
+            ScanMessage::Tx(tx) if tx.txid() == self.late && self.requests < 7 => {
+                self.kept = Some(ScanMessage::Tx(tx));
+                None
+            }
+            msg => Some(msg),
+        }
+    }
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
+/// A tx no peer delivered in the main pass comes at the start of the second
+/// one, whose window has not reached its block yet: the block is not done
+/// by that, and the pass goes through.
+#[test]
+fn a_withheld_tx_that_comes_late_does_not_stop_the_next_pass() {
+    let n = 3000;
+    let (watch, blocks, txids) = paid_chain(n, 1, &[100, 2900]);
+    let peers: Vec<Box<dyn ScanPeer>> = (0..2)
+        .map(|_| {
+            Box::new(LatePeer {
+                inner: FilterPeer::new(blocks.clone()).0,
+                late: txids[1],
+                kept: None,
+                requests: 0,
+            }) as Box<dyn ScanPeer>
+        })
+        .collect();
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    assert_eq!(scanner.withheld(), [(txids[1], 2900)], "given up first");
+    let seen: BTreeSet<Hash256> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, txids.into_iter().collect(), "it came after all");
+}
+
 // --------------------------------------------------------------------
 // P6-F013 — quiet rounds: no walk, wake on the shared session inbox
 // --------------------------------------------------------------------
