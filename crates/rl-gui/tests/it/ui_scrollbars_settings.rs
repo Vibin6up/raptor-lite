@@ -265,6 +265,10 @@ fn assert_bar_scrolls_to_last_at(p: Page, w: f32, h: f32) {
         "{}: a pointer scroll moves the thumb to the bottom of its travel",
         p.bar
     );
+    // P6-AS9b: the thumb's last pixel is several pixels of a long page: one
+    // more notch ends the scroll (a no-op at the end).
+    flick.scroll(0.0, -120.0);
+    pump();
     let last = find_last(&app, p.last)
         .unwrap_or_else(|| panic!("{}: the last element renders after scrolling", p.flick));
     assert!(

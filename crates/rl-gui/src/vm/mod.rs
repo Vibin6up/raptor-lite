@@ -25,6 +25,7 @@
 pub mod about;
 pub mod activity;
 pub mod address_book;
+pub mod asset_create; // P6-AS9a: the create-asset form (fields, pickers, review request)
 pub mod asset_mint; // P6-AS10: owned assets and minting
 pub mod assets;
 pub mod backup;
@@ -634,6 +635,9 @@ pub enum VmResult {
     /// A Tools card door result (P6-V26): a plan, the confirm, a status
     /// poll, Stop, the destination list or the unused address.
     Tools(tools::ToolsResult),
+    /// A create-asset card door result (P6-AS9a): the owner picker's rows
+    /// or the review's draft (a refusal shows inline on the form).
+    AssetCreate(asset_create::AssetCreateResult),
     /// A two-step unlock answer (P6-V21): the setup page, Turn off, or
     /// the lock-reset form.
     SecondFactor(second_factor::SfResult),
@@ -811,6 +815,7 @@ impl fmt::Debug for VmResult {
                 write!(f, "FiatPrice {{ epoch: {epoch}, reply: {reply:?} }}")
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
+            Self::AssetCreate(r) => write!(f, "AssetCreate({r:?})"),
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
@@ -930,6 +935,10 @@ pub struct AppVm {
     /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
     /// the draft to it.
     asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
+    /// The create-asset form (P6-AS9a): the fields with their live checks,
+    /// the owner / Mint-to pickers and the review request (the door is
+    /// inside the VM — Core in production, a fake in the tests).
+    asset_create: asset_create::AssetCreateVm,
     /// The send form VM (P5-B2-F2): `wire_send` binds it after creating
     /// it; the enter hook ([`Self::enter_send`]) applies a picked contact
     /// to it (the rest of the draft stays — P5-B2-F3).
@@ -1004,6 +1013,9 @@ pub struct AppVm {
     /// frozen until [`VmResult::ConfirmLanded`]; an unlock meanwhile says
     /// the payment is still being sent.
     left_while_sending: bool,
+    /// P6-AS9b (tests, shots): the scan state [`Self::mint_synced`] reads
+    /// (`None` = Core's).
+    scan_state_seam: Option<Option<rl_core::spv::ScanState>>,
     /// P6-X31-d1 (C2): the asset form's own draft was still out when a
     /// sheet was left while sending. That draft's result frees the asset
     /// form, not the left send's ([`Self::confirm_landed`]): freed early, a
@@ -1333,6 +1345,12 @@ impl AppVm {
         let tools_door = handle
             .clone()
             .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
+        // P6-AS9a: the create-asset form's Core door (the tests swap a fake
+        // one in through `set_asset_create_door` before wiring the screen).
+        let mut asset_create_vm = asset_create::AssetCreateVm::default();
+        if let Some(h) = &handle {
+            asset_create_vm.set_door(Arc::new(asset_create::CoreAssetCreateDoor::new(h.clone())));
+        }
         // P6-X88: the collateral list's door over the same handle.
         let collateral_vm = collateral::CollateralVm::new(handle.clone());
         Self {
@@ -1369,6 +1387,7 @@ impl AppVm {
             price_source: price::core_price_source(),
             assets: assets::AssetsVm::new(),
             asset_review: None,
+            asset_create: asset_create_vm,
             send_vm: None,
             preview_door: None,
             handle,
@@ -1392,6 +1411,7 @@ impl AppVm {
             unlock_weak: false,
             sent_while_locked: None,
             left_while_sending: false,
+            scan_state_seam: None,
             asset_draft_out: false,
             refusal_while_locked: None,
             stale_words_results: 0,
@@ -1725,6 +1745,11 @@ impl AppVm {
             // asset's metadata source (P5-A4-1).
             self.enter_assets();
         }
+        if s == Screen::AssetCreate {
+            // P6-AS9a: the form loads the owner picker's rows (the picker
+            // defaults to the first row when they land).
+            self.enter_asset_create();
+        }
         if s == Screen::Send {
             // Entering the send screen: a picked contact pre-fills the
             // address (used once); without a pick the draft stays as it
@@ -1803,6 +1828,11 @@ impl AppVm {
             return;
         }
         if self.tools_escape() {
+            return;
+        }
+        // P6-AS9a: the create-asset form's outside-address popup closes
+        // first (like its own Cancel).
+        if self.asset_create_escape() {
             return;
         }
         // P5-FX-010: Escape on the send sheet cancels it — the router
@@ -2080,6 +2110,9 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-AS9b: a create's Review press ends (Core drops its drafts on
+        // lock) and its popup closes; the fields stay.
+        self.asset_create_on_lock();
         // P6-X13 item 2: a Save dialog still open loses its answer (just
         // below); the next unlock tells the user. Auto-lock never waits for
         // a dialog: a user who walks away keeps a locked wallet.
@@ -2796,6 +2829,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2897,6 +2932,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2948,6 +2985,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -3044,6 +3083,15 @@ impl AppVm {
                         // wallet that just unlocked always shows its
                         // recent activity next.
                         self.enter_home();
+                        // P6-AS9b: back on an asset page, what the wallet
+                        // owns is read again (a locked one answered nothing,
+                        // and a send may have landed behind the lock); back
+                        // on the create form, its rows.
+                        match self.router.current() {
+                            Screen::Assets | Screen::AssetDetail => self.issue_assets(),
+                            Screen::AssetCreate => self.enter_asset_create(),
+                            _ => {}
+                        }
                         // P6-X44 C2: an input consolidation's "run again"
                         // notice that came behind the lock screen shows now
                         // (last, so its OK button takes the focus).
@@ -3617,6 +3665,7 @@ impl AppVm {
                 }
                 VmResult::ConfirmLanded { refusal } => self.confirm_landed(refusal),
                 VmResult::Tools(r) => self.apply_tools_result(r),
+                VmResult::AssetCreate(r) => self.apply_asset_create_result(r),
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
@@ -3877,6 +3926,9 @@ impl AppVm {
         // The assets send form (P5-A4-1b): address validation runs against
         // the chain's params.
         self.assets.set_chain(network);
+        // P6-AS9a: the create-asset form parses its outside address against
+        // the same params.
+        self.asset_create.set_network(network);
         // The import screen (P5-FX-021): the xpub placeholder names the chain's
         // BIP44 path (mainnet 200', regtest 1').
         self.onboarding_import.set_chain(network);
@@ -3888,6 +3940,9 @@ impl AppVm {
         }
         if self.route() == Screen::AddressBook {
             self.sync_address_book();
+        }
+        if self.route() == Screen::AssetCreate {
+            self.sync_asset_create();
         }
     }
 
@@ -3976,10 +4031,13 @@ impl AppVm {
             }
         }
         // P6-AS10: the scan's state has no event of its own — the asset
-        // page's Mint follows it on the tick (an identical page is not
-        // re-written).
+        // page's Mint follows it on the tick (P6-AS9b: only this answer is
+        // read; the page is written when it changed).
         if self.route() == Screen::AssetDetail {
-            self.sync_asset_detail();
+            let synced = self.mint_synced();
+            if self.assets.set_synced(synced) {
+                assets::sync_detail_to_global(&self.app, &mut self.assets);
+            }
         }
         // P6-X76b: a badge read a wallet change asked for inside the gap —
         // served once the gap has passed.
@@ -4775,6 +4833,8 @@ impl AppVm {
         // P6-V41b: a fresh visit loads at once (no back-off carried over).
         self.settings_retry.reset();
         self.start_services_load();
+        // P6-AS9b: the asset-name check's switch has its own setting.
+        self.read_name_check();
     }
 
     /// Start the `Core::settings` load for the settings screen's services
@@ -6843,6 +6903,11 @@ impl AppVm {
                 || self.left_while_sending
                 || !page_shown)
         {
+            // P6-AS9b: the press's context goes with its draft (not a sheet
+            // that holds a draft: that one is another press's).
+            if !rg.has_draft() {
+                rg.drop_issue(asset_id);
+            }
             drop(rg);
             if !self.left_while_sending {
                 self.assets.end_send();
@@ -6985,6 +7050,11 @@ impl AppVm {
         );
         if sheet {
             let _ = self.router.go_back();
+            // P6-AS9b: the sheet's asset may have moved meanwhile (its mint
+            // is out, its first block came): read it again.
+            if matches!(self.router.current(), Screen::Assets | Screen::AssetDetail) {
+                self.issue_assets();
+            }
         }
         let mut sending = false;
         if let Some(r) = &self.asset_review {
@@ -7399,12 +7469,20 @@ impl AppVm {
         if cur != self.synced_route {
             let left = std::mem::replace(&mut self.synced_route, cur);
             self.wipe_left_route_secrets(left, cur);
+            // P6-AS9b: the create form off the screen waits for nothing.
+            if left == Screen::AssetCreate {
+                self.asset_create_off_screen();
+            }
             // P6-V31: each visit to Settings → Network re-reads the pin
             // file, with the confirm step closed.
             if cur == Screen::SettingsNetwork {
                 self.cert_pins.cancel();
                 self.cert_pins.refresh();
             }
+        }
+        if cur == Screen::AssetCreate {
+            // P6-AS9b: Review follows a send that is still out.
+            self.sync_asset_create();
         }
         self.app.global::<RouterGlobal>().set_route(cur as i32);
         // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
@@ -7691,15 +7769,28 @@ impl AppVm {
         // asks at the draft and again at the confirm: the live sync at the
         // tip, nothing left unscanned, and the scan settled. Read here, so
         // the page never shows an older answer than the rest of its state.
+        let synced = self.mint_synced();
+        self.assets.set_synced(synced);
+        assets::sync_detail_to_global(&self.app, &mut self.assets);
+    }
+
+    /// The wallet is synced as a mint needs it (P6-AS10). P6-AS9b: a scan
+    /// with no state yet is not a settled one, as Core reads it.
+    fn mint_synced(&self) -> bool {
         let steady = self.home.sync().is_some_and(|s| {
             s.phase == rl_core::api::SyncPhase::SteadyState && s.uncovered_below.is_none()
         });
-        let scanning = matches!(
-            rl_core::spv::spv_scan_state(),
-            Some(s) if s != rl_core::spv::ScanState::Settled
-        );
-        self.assets.set_synced(steady && !scanning);
-        assets::sync_detail_to_global(&self.app, &mut self.assets);
+        let scan = match self.scan_state_seam {
+            Some(seam) => seam,
+            None => rl_core::spv::spv_scan_state(),
+        };
+        steady && scan == Some(rl_core::spv::ScanState::Settled)
+    }
+
+    /// Tests and shots without a node: the scan state Mint reads instead of
+    /// the process-wide one.
+    pub fn set_scan_state_seam(&mut self, state: Option<rl_core::spv::ScanState>) {
+        self.scan_state_seam = Some(state);
     }
 
     /// Bring the `Home` global up to date with the home VM (P5-B1-1): the
@@ -7801,6 +7892,9 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     backup::wire_backup(app, vm);
     export::wire_export(app, vm);
     collateral::wire_collateral(app, vm);
+    // P6-AS9a: the create-asset form's callbacks (the screen is wired once,
+    // like the rest of the globals — its visibility is route-driven).
+    asset_create::wire_asset_create(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
@@ -8251,6 +8345,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     let v = vm.clone();
     app.global::<SettingsGlobal>()
+        .on_services_name_check_changed(move |checked: bool| {
+            with_vm(&v, |vm| vm.set_name_check(checked));
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
         .on_services_ipfs_selected(move |n: i32| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_ipfs(n);
@@ -8583,6 +8682,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_row_clicked(move |asset_id| {
             with_vm(&v, |vm| vm.open_asset_detail(asset_id.to_string()));
         });
+    // P6-AS9a: the `Create asset` button opens the form (Back returns to
+    // the list).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>().on_create_requested(move || {
+        with_vm(&v, |vm| vm.create_asset_requested());
+    });
 }
 
 /// Bootstrap the send flow in the running app (P5-A3-F2 — P5-A3-R N1):

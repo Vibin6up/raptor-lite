@@ -61,6 +61,8 @@ export global Settings {
     in property<int> services-load-state: 0; // 0 = loading, 1 = loaded, 2 = error
     in property<bool> services-fiat-price: true; // PLAN §6.10 default: on
     in property<bool> services-update-check: true; // PLAN §6.10 default: on
+    // P6-AS9b: the asset-name check (its own Core setting, written at once).
+    in-out property<bool> services-name-check: true;
     in property<int> services-ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off
     in property<string> services-error: "";
     in property<bool> services-save-in-flight: false;
@@ -69,6 +71,7 @@ export global Settings {
     // property).
     callback services-fiat-changed(v: bool);
     callback services-update-changed(v: bool);
+    callback services-name-check-changed(v: bool);
     // An IPFS row was picked (0/1/2).
     callback services-ipfs-selected(n: int);
     // The Save button fired (the app VM builds the read-modify-write
@@ -568,6 +571,38 @@ export component SettingsScreen inherits Rectangle {
 
                         update-note-t := Text {
                             text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                // ── The asset-name check (P6-AS9b) ───────────────────────────────
+                name-check-card := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+
+                        name-check-toggle := KitToggle {
+                            label: "Check asset names with the Raptoreum explorer";
+                            checked <=> Settings.services-name-check;
+                            changed => {
+                                Settings.services-name-check-changed(self.checked);
+                            }
+                        }
+
+                        name-check-note-t := Text {
+                            text: "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.";
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;

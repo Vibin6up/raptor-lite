@@ -23,6 +23,7 @@ use rl_core::api::{
     AssetBalance, AssetMintDraft, AssetSendRequest, CoreError, Draft, DraftId, OwnedAsset,
     ScriptView, SecretString, SendRequest, SyncPhase, SyncProgress,
 };
+use rl_core::spv::ScanState;
 use rl_core::{Address, AssetMeta, Chain, MetaSource, Params, Txid};
 use rl_gui::events::UiFlush;
 use rl_gui::vm::asset_mint::{self, OwnedRow, mint_error_message};
@@ -189,6 +190,7 @@ impl Rig {
             let mut v = vm.lock().unwrap();
             v.start();
             v.set_gui_settings(Chain::Regtest, false);
+            v.set_scan_state_seam(Some(ScanState::Settled));
         }
         vm::wire(&app, &vm);
         let door = Arc::new(MintDoor::default());
@@ -679,6 +681,64 @@ fn mint_follows_the_sync_state() {
     rig.press_mint("Mint 1,000 GOLD");
 }
 
+/// P6-AS9b (review F4): synced with a scan that has no state yet, or is not
+/// settled, is not synced for a mint — as Core reads it. The page follows on
+/// the tick.
+#[test]
+fn mint_waits_for_a_settled_scan() {
+    let rig = Rig::on_gold(gold());
+    let mint = || rig.find("Mint 1,000 GOLD").accessible_enabled();
+    let scan = |s: Option<ScanState>| {
+        rig.vm.lock().unwrap().set_scan_state_seam(s);
+        mock_elapsed_time(Duration::from_millis(200));
+        rig.flush();
+    };
+    assert_eq!(mint(), Some(true), "settled: on");
+    for s in [
+        None,
+        Some(ScanState::Initial),
+        Some(ScanState::Recheck),
+        Some(ScanState::CatchUp),
+    ] {
+        scan(s);
+        assert!(rig.shown(asset_mint::NOT_SYNCED), "{s:?}");
+        click_disabled(rig.app.as_ref(), &rig.find("Mint 1,000 GOLD"));
+        rig.flush();
+        assert_eq!(rig.mints(), 0, "{s:?}");
+        scan(Some(ScanState::Settled));
+        assert_eq!(mint(), Some(true), "settled again: on by itself");
+    }
+}
+
+/// P6-AS9b (review F2): a closed sheet and an unlock on an asset page read
+/// what the wallet owns again (a mint may be out since).
+#[test]
+fn a_closed_sheet_and_an_unlock_read_the_assets_again() {
+    let rig = Rig::on_gold(gold());
+    let reads = || rig.vm.lock().unwrap().assets_refreshes();
+    rig.open_sheet(mint_draft(&gold(), true));
+    let before = reads();
+    click(rig.app.as_ref(), &rig.find("Cancel"));
+    rig.flush();
+    assert_eq!(rig.route(), Screen::AssetDetail);
+    assert_eq!(reads(), before + 1, "the sheet's Cancel");
+
+    // The strip's padlock (the rig's wallet was never unlocked here).
+    click(rig.app.as_ref(), &rig.find("Wallet locked"));
+    mock_elapsed_time(Duration::from_millis(400));
+    rig.flush();
+    assert_eq!(rig.route(), Screen::Lock);
+    let before = reads();
+    type_into(rig.app.as_ref(), &rig.find("Password"), PASSWORD);
+    click(rig.app.as_ref(), &rig.find("Unlock"));
+    let tx = rig.vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::Unlock(Ok(())));
+    mock_elapsed_time(Duration::from_millis(400));
+    rig.flush();
+    assert_eq!(rig.route(), Screen::AssetDetail, "back on the page");
+    assert_eq!(reads(), before + 1, "the unlock");
+}
+
 /// Before the first sync answer the wallet is not synced.
 #[test]
 fn mint_is_off_before_the_first_sync_answer() {
@@ -868,7 +928,11 @@ fn a_draft_that_lands_after_the_page_is_left_opens_nothing() {
     assert_eq!(rig.route(), Screen::Assets);
     rig.deliver(Ok(mint_draft(&gold(), true)));
     assert_eq!(rig.route(), Screen::Assets, "no sheet over the list");
-    assert!(rig.review.lock().unwrap().draft_id().is_none());
+    {
+        // P6-AS9b (review F3): and no asset context for the next send sheet.
+        let r = rig.review.lock().unwrap();
+        assert!(r.draft_id().is_none() && r.issue().is_none() && !r.is_asset());
+    }
     // The page works again.
     rig.vm.lock().unwrap().open_asset_detail(aid(GOLD));
     rig.flush();
