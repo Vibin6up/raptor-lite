@@ -279,7 +279,10 @@ fn name_field_shows_the_spec_sentences() {
     open_form(&app);
     let g = form(&app);
     into(&app, "Name", "ab");
-    assert_eq!(g.get_name_error().as_str(), "Use 3 to 128 characters: A-Z, 0-9, dot or underscore.");
+    assert_eq!(
+        g.get_name_error().as_str(),
+        "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+    );
     into(&app, "Name", "RTM");
     assert_eq!(g.get_name_error().as_str(), "This name is reserved.");
     into(&app, "Name", "RLTEST.5");
@@ -303,9 +306,15 @@ fn amount_field_check() {
     open_form(&app);
     let g = form(&app);
     into(&app, "Amount per mint", "0");
-    assert_eq!(g.get_amount_error().as_str(), "Enter a whole number from 1 to 21,000,000,000.");
+    assert_eq!(
+        g.get_amount_error().as_str(),
+        "Enter a whole number from 1 to 21,000,000,000."
+    );
     into(&app, "Amount per mint", "21000000001");
-    assert_eq!(g.get_amount_error().as_str(), "Enter a whole number from 1 to 21,000,000,000.");
+    assert_eq!(
+        g.get_amount_error().as_str(),
+        "Enter a whole number from 1 to 21,000,000,000."
+    );
     into(&app, "Amount per mint", "1000");
     assert_eq!(g.get_amount_error().as_str(), "");
 }
@@ -316,9 +325,15 @@ fn mints_field_check() {
     open_form(&app);
     let g = form(&app);
     into(&app, "Number of mints", "0");
-    assert_eq!(g.get_mints_error().as_str(), "Enter a number from 1 to 65535.");
+    assert_eq!(
+        g.get_mints_error().as_str(),
+        "Enter a number from 1 to 65535."
+    );
     into(&app, "Number of mints", "65536");
-    assert_eq!(g.get_mints_error().as_str(), "Enter a number from 1 to 65535.");
+    assert_eq!(
+        g.get_mints_error().as_str(),
+        "Enter a number from 1 to 65535."
+    );
     into(&app, "Number of mints", "65535");
     assert_eq!(g.get_mints_error().as_str(), "");
 }
@@ -346,7 +361,10 @@ fn max_supply_line_is_live() {
     let g = form(&app);
     into(&app, "Amount per mint", "1000");
     into(&app, "Number of mints", "3");
-    assert_eq!(g.get_max_supply().as_str(), "Maximum supply: 1000 × 3 mints = 3000");
+    assert_eq!(
+        g.get_max_supply().as_str(),
+        "Maximum supply: 1000 × 3 mints = 3000"
+    );
     assert!(
         says(&app, "Maximum supply: 1000 × 3 mints = 3000"),
         "the line renders"
@@ -370,22 +388,38 @@ fn owner_picker_rows_selection_and_imported_warning() {
     ]);
     open_form(&app);
     let g = form(&app);
-    const WARNING: &str =
-        "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset.";
+    const WARNING: &str = "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset.";
     // The box opens on a click (its touch area).
-    click(app.as_ref(), &get(&app, "Owner address", AccessibleRole::Combobox));
+    click(
+        app.as_ref(),
+        &get(&app, "Owner address", AccessibleRole::Combobox),
+    );
     assert!(g.get_owner_open(), "the list is open");
-    click(app.as_ref(), &get(&app, "Backup wallet · R9vME8…HW4Ubu", AccessibleRole::ListItem));
+    click(
+        app.as_ref(),
+        &get(
+            &app,
+            "Backup wallet · R9vME8…HW4Ubu",
+            AccessibleRole::ListItem,
+        ),
+    );
     assert!(!g.get_owner_open(), "the list closes on a pick");
     assert_eq!(g.get_owner_title().as_str(), "Backup wallet");
     assert_eq!(g.get_owner_short().as_str(), MAIN_SHORT);
     assert_eq!(g.get_imported_warning().as_str(), WARNING);
     assert!(says(&app, WARNING), "the warning renders");
     // Back to the first row: the warning goes away.
-    click(app.as_ref(), &get(&app, "Owner address", AccessibleRole::Combobox));
     click(
         app.as_ref(),
-        &get(&app, "Your first address · R9vME8…HW4Ubu", AccessibleRole::ListItem),
+        &get(&app, "Owner address", AccessibleRole::Combobox),
+    );
+    click(
+        app.as_ref(),
+        &get(
+            &app,
+            "Your first address · R9vME8…HW4Ubu",
+            AccessibleRole::ListItem,
+        ),
     );
     assert_eq!(g.get_imported_warning().as_str(), "");
     assert_eq!(g.get_owner_title().as_str(), "Your first address");
@@ -401,7 +435,10 @@ fn new_address_button_selects_new() {
     open_form(&app);
     let g = form(&app);
     assert!(g.get_new_address_available());
-    click(app.as_ref(), &get(&app, "New address", AccessibleRole::Button));
+    click(
+        app.as_ref(),
+        &get(&app, "New address", AccessibleRole::Button),
+    );
     assert_eq!(g.get_owner_title().as_str(), "New address");
     assert_eq!(g.get_owner_short().as_str(), "");
 }
@@ -432,20 +469,37 @@ fn mint_to_picker_defaults_to_owner_and_picks_rows() {
     open_form(&app);
     let g = form(&app);
     assert_eq!(g.get_target_title().as_str(), "Same as owner");
-    click(app.as_ref(), &get(&app, "Mint to", AccessibleRole::Combobox));
+    click(
+        app.as_ref(),
+        &get(&app, "Mint to", AccessibleRole::Combobox),
+    );
     assert!(g.get_target_open(), "the list is open");
     // The wallet address row (index 1 = the first choice).
     click(
         app.as_ref(),
-        &get(&app, "Backup wallet · R9vME8…HW4Ubu", AccessibleRole::ListItem),
+        &get(
+            &app,
+            "Backup wallet · R9vME8…HW4Ubu",
+            AccessibleRole::ListItem,
+        ),
     );
     assert!(!g.get_target_open());
     assert_eq!(g.get_target_title().as_str(), "Backup wallet");
     // The last row: the typed address outside this wallet.
-    click(app.as_ref(), &get(&app, "Mint to", AccessibleRole::Combobox));
-    click(app.as_ref(), &get(&app, "Another wallet's address…", AccessibleRole::ListItem));
+    click(
+        app.as_ref(),
+        &get(&app, "Mint to", AccessibleRole::Combobox),
+    );
+    click(
+        app.as_ref(),
+        &get(&app, "Another wallet's address…", AccessibleRole::ListItem),
+    );
     assert!(g.get_outside_shown(), "the outside field appears");
-    get(&app, "Address outside this wallet", AccessibleRole::TextInput);
+    get(
+        &app,
+        "Address outside this wallet",
+        AccessibleRole::TextInput,
+    );
     assert_eq!(g.get_target_title().as_str(), "Another wallet's address…");
 }
 
@@ -463,10 +517,20 @@ fn outside_address_popup_confirm_cancels_and_confirms() {
     into(&app, "Amount per mint", "1000");
     into(&app, "Number of mints", "3");
     // Pick the outside row.
-    click(app.as_ref(), &get(&app, "Mint to", AccessibleRole::Combobox));
-    click(app.as_ref(), &get(&app, "Another wallet's address…", AccessibleRole::ListItem));
+    click(
+        app.as_ref(),
+        &get(&app, "Mint to", AccessibleRole::Combobox),
+    );
+    click(
+        app.as_ref(),
+        &get(&app, "Another wallet's address…", AccessibleRole::ListItem),
+    );
     into(&app, "Address outside this wallet", "not-an-address");
-    assert_ne!(g.get_outside_error().as_str(), "", "the invalid address errors");
+    assert_ne!(
+        g.get_outside_error().as_str(),
+        "",
+        "the invalid address errors"
+    );
     into(&app, "Address outside this wallet", MAIN);
     assert_eq!(g.get_outside_error().as_str(), "");
     // Review with the unconfirmed outside address: the popup opens, no draft.
@@ -477,7 +541,10 @@ fn outside_address_popup_confirm_cancels_and_confirms() {
     // Cancel: it closes, the address stays, the confirmation is gone. The
     // popup's `Cancel` is the LATER one (the form's own sits covered under
     // the overlay).
-    click(app.as_ref(), &get_last(&app, "Cancel", AccessibleRole::Button));
+    click(
+        app.as_ref(),
+        &get_last(&app, "Cancel", AccessibleRole::Button),
+    );
     assert!(!g.get_popup_open());
     assert!(!g.get_outside_done());
     // Review again: the popup re-opens (still unconfirmed).
@@ -512,10 +579,18 @@ fn review_stays_off_while_a_field_is_bad() {
     into(&app, "Amount per mint", "0"); // bad
     into(&app, "Number of mints", "3");
     let el = get(&app, "Review", AccessibleRole::Button);
-    assert_eq!(el.accessible_enabled(), Some(false), "a bad amount keeps it off");
+    assert_eq!(
+        el.accessible_enabled(),
+        Some(false),
+        "a bad amount keeps it off"
+    );
     into(&app, "Amount per mint", "1000");
     let el = get(&app, "Review", AccessibleRole::Button);
-    assert_eq!(el.accessible_enabled(), Some(true), "the whole form turns it on");
+    assert_eq!(
+        el.accessible_enabled(),
+        Some(true),
+        "the whole form turns it on"
+    );
 }
 
 /// Card item 4: Review calls `draft_asset_create` with the request the form
@@ -537,11 +612,24 @@ fn review_fires_draft_with_the_right_request() {
     into(&app, "IPFS hash (optional)", "ipfs://x");
     // The toggle: default off, one press on.
     assert!(!g.get_updatable());
-    click(app.as_ref(), &get(&app, "Allow changes later", AccessibleRole::Switch));
+    click(
+        app.as_ref(),
+        &get(&app, "Allow changes later", AccessibleRole::Switch),
+    );
     assert!(g.get_updatable());
     // The owner: pick the second row (an imported key).
-    click(app.as_ref(), &get(&app, "Owner address", AccessibleRole::Combobox));
-    click(app.as_ref(), &get(&app, "Backup wallet · R9vME8…HW4Ubu", AccessibleRole::ListItem));
+    click(
+        app.as_ref(),
+        &get(&app, "Owner address", AccessibleRole::Combobox),
+    );
+    click(
+        app.as_ref(),
+        &get(
+            &app,
+            "Backup wallet · R9vME8…HW4Ubu",
+            AccessibleRole::ListItem,
+        ),
+    );
     // The Mint-to stays on the owner (the default).
     press(&app, "Review");
     tick(2);
@@ -587,7 +675,10 @@ fn draft_refusal_shows_inline_and_the_form_stays() {
         "the form stays"
     );
     let g = form(&app);
-    assert_eq!(g.get_refusal().as_str(), "That name is already taken on this network.");
+    assert_eq!(
+        g.get_refusal().as_str(),
+        "That name is already taken on this network."
+    );
     assert!(
         says(&app, "That name is already taken on this network."),
         "the refusal renders inline"

@@ -19,10 +19,10 @@
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use rl_core::Chain;
 use rl_core::api::{
     AssetCreateDraft, AssetCreateRequest, AssetOwnerChoice, CoreError, OwnerChoice, TargetChoice,
 };
-use rl_core::Chain;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::messages as m;
@@ -53,7 +53,8 @@ fn is_valid_root_name(name: &str) -> bool {
     if !(NAME_MIN_LEN..=NAME_MAX_LEN).contains(&name.len()) {
         return false;
     }
-    name.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_'))
+    name.bytes()
+        .all(|b| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_'))
 }
 
 /// The name field's live error (spec 4): a reserved name has its own
@@ -396,7 +397,11 @@ impl AssetCreateVm {
 
     /// A row was picked.
     pub fn owner_picked(&mut self, row: i32) {
-        if let Some(i) = row.try_into().ok().filter(|i| (*i as usize) < self.choices.len()) {
+        if let Some(i) = row
+            .try_into()
+            .ok()
+            .filter(|i| (*i as usize) < self.choices.len())
+        {
             self.owner_sel = Some(OwnerSel::Row(i));
         }
         self.owner_open = false;
@@ -508,7 +513,8 @@ impl AssetCreateVm {
             && self.owner_sel.is_some()
             && match self.target_sel {
                 TargetSel::Other => {
-                    !self.outside_address.trim().is_empty() && self.outside_address_error().is_none()
+                    !self.outside_address.trim().is_empty()
+                        && self.outside_address_error().is_none()
                 }
                 _ => true,
             }
@@ -548,12 +554,9 @@ impl AssetCreateVm {
         let params = params_for(self.network);
         let owner = match self.owner_sel {
             Some(OwnerSel::New) => OwnerChoice::New,
-            Some(OwnerSel::Row(i)) => self
-                .choices
-                .get(i as usize)
-                .map_or(OwnerChoice::New, |c| {
-                    OwnerChoice::Address(c.address.display(params))
-                }),
+            Some(OwnerSel::Row(i)) => self.choices.get(i as usize).map_or(OwnerChoice::New, |c| {
+                OwnerChoice::Address(c.address.display(params))
+            }),
             None => OwnerChoice::New,
         };
         let target = match self.target_sel {
@@ -613,9 +616,7 @@ impl AssetCreateVm {
 
     fn imported_warning(&self) -> String {
         match self.owner_sel {
-            Some(OwnerSel::Row(i))
-                if self.choices.get(i as usize).is_some_and(|c| c.imported) =>
-            {
+            Some(OwnerSel::Row(i)) if self.choices.get(i as usize).is_some_and(|c| c.imported) => {
                 m::ASSET_IMPORTED_OWNER_WARNING.to_owned()
             }
             _ => String::new(),
@@ -631,10 +632,7 @@ impl AssetCreateVm {
                 || (String::new(), String::new()),
                 |c| {
                     let addr = c.address.display(params);
-                    let title = c
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| short_address(&addr));
+                    let title = c.label.clone().unwrap_or_else(|| short_address(&addr));
                     (title, short_address(&addr))
                 },
             ),
@@ -654,10 +652,7 @@ impl AssetCreateVm {
                 || (String::new(), String::new()),
                 |c| {
                     let addr = c.address.display(params);
-                    let title = c
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| short_address(&addr));
+                    let title = c.label.clone().unwrap_or_else(|| short_address(&addr));
                     (title, short_address(&addr))
                 },
             ),
@@ -849,9 +844,7 @@ impl AppVm {
         };
         let tx = self.results_tx.clone();
         door.owner_choices(Box::new(move |res| {
-            let _ = tx.send(VmResult::AssetCreate(
-                AssetCreateResult::OwnerChoices(res),
-            ));
+            let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::OwnerChoices(res)));
         }));
     }
 
@@ -860,9 +853,14 @@ impl AppVm {
             return;
         };
         let tx = self.results_tx.clone();
-        door.draft(req, Box::new(move |res| {
-            let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::Draft(Box::new(res))));
-        }));
+        door.draft(
+            req,
+            Box::new(move |res| {
+                let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::Draft(Box::new(
+                    res,
+                ))));
+            }),
+        );
     }
 
     /// A card door result (from [`AppVm::pump_results`]).
@@ -1007,7 +1005,10 @@ mod tests {
         assert_eq!(amount_error("21000000001"), Some(m::ASSET_AMOUNT_ERROR));
         assert_eq!(amount_error("1.5"), Some(m::ASSET_AMOUNT_ERROR));
         assert_eq!(amount_error("-1"), Some(m::ASSET_AMOUNT_ERROR));
-        assert_eq!(amount_error("99999999999999999999"), Some(m::ASSET_AMOUNT_ERROR));
+        assert_eq!(
+            amount_error("99999999999999999999"),
+            Some(m::ASSET_AMOUNT_ERROR)
+        );
         assert_eq!(amount_error(""), None);
 
         assert_eq!(mints_error("1"), None);
@@ -1023,12 +1024,18 @@ mod tests {
 
         assert_eq!(ref_hash_error(""), None);
         assert_eq!(ref_hash_error(&"q".repeat(128)), None);
-        assert_eq!(ref_hash_error(&"q".repeat(129)), Some(m::ASSET_REF_HASH_ERROR));
+        assert_eq!(
+            ref_hash_error(&"q".repeat(129)),
+            Some(m::ASSET_REF_HASH_ERROR)
+        );
     }
 
     #[test]
     fn max_supply_line_live() {
-        assert_eq!(max_supply_line("", "1000", "3"), "Maximum supply: 1000 × 3 mints = 3000");
+        assert_eq!(
+            max_supply_line("", "1000", "3"),
+            "Maximum supply: 1000 × 3 mints = 3000"
+        );
         assert_eq!(
             max_supply_line("RLTEST.5", "1000", "3"),
             "Maximum supply: 1000 × 3 mints = 3000 RLTEST.5"
@@ -1142,14 +1149,11 @@ mod tests {
         assert!(vm.review_requested().is_some());
         assert!(vm.in_flight);
         assert!(!vm.review_enabled());
-        vm.apply_result(AssetCreateResult::Draft(Box::new(Err(
-            CoreError::Other("Not enough RTM. You need 100 RTM for the fee.".to_owned()),
-        ))));
+        vm.apply_result(AssetCreateResult::Draft(Box::new(Err(CoreError::Other(
+            "Not enough RTM. You need 100 RTM for the fee.".to_owned(),
+        )))));
         assert!(!vm.in_flight);
-        assert_eq!(
-            vm.refusal,
-            "Not enough RTM. You need 100 RTM for the fee."
-        );
+        assert_eq!(vm.refusal, "Not enough RTM. You need 100 RTM for the fee.");
         // The form is intact: Review goes back on.
         assert!(vm.review_enabled());
     }

@@ -80,10 +80,9 @@ use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
     About as AboutGlobal, Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
-    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
-    Home as HomeGlobal, Lock as LockGlobal, Nav as NavGlobal,
-    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal,
+    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
+    Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
+    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
@@ -1326,8 +1325,7 @@ impl AppVm {
         // one in through `set_asset_create_door` before wiring the screen).
         let mut asset_create_vm = asset_create::AssetCreateVm::default();
         if let Some(h) = &handle {
-            asset_create_vm
-                .set_door(Arc::new(asset_create::CoreAssetCreateDoor::new(h.clone())));
+            asset_create_vm.set_door(Arc::new(asset_create::CoreAssetCreateDoor::new(h.clone())));
         }
         // P6-X88: the collateral list's door over the same handle.
         let collateral_vm = collateral::CollateralVm::new(handle.clone());
