@@ -65,6 +65,10 @@ use tokio::runtime::{Builder, Runtime};
 use tracing_subscriber::prelude::*;
 use zeroize::Zeroizing;
 
+// P6-AS6: a child of this module (it uses its private helpers).
+#[path = "asset_issue.rs"]
+mod asset_issue;
+
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
 pub const EXIT_VAULT: i32 = 2;
@@ -625,9 +629,23 @@ pub struct AssetArgs {
 
 /// `asset <action>`: `send` drafts an asset transfer (P4-B3-2, spec 06
 /// §6.8); `resolve` runs the metadata ladder for one id now (P4F-5
-/// decision 2).
+/// decision 2); `create`, `mint` and `owned` issue this wallet's own
+/// assets (P6-AS6).
 #[derive(Subcommand, Debug)]
 pub enum AssetAction {
+    /// Create an asset: draft it, show the review (the network's creation
+    /// fee, the maximum supply, the owner and where mints go), then
+    /// confirm (`--yes` or at the prompt) and broadcast. It makes no
+    /// tokens yet: mint it once it is in a block. Run `sync` first (the
+    /// fee comes from the network).
+    Create(asset_issue::AssetCreateArgs),
+    /// Mint an asset this wallet owns: sync, draft the next mint, show
+    /// the review (mint n of N, the target, the fee), then confirm and
+    /// broadcast.
+    Mint(asset_issue::AssetMintArgs),
+    /// List the assets this wallet owns (can mint), with the mints used
+    /// and the supply.
+    Owned(asset_issue::AssetOwnedArgs),
     /// Draft an asset transfer, show it, then confirm (`--yes` or at the
     /// prompt) and broadcast. Fungible: `--amount` in the asset's units;
     /// unique: `--unique-id N ...` names the ids and the amount must
@@ -1103,6 +1121,9 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::Asset(a) => match &a.kind {
+            AssetAction::Create(c) => asset_issue::cmd_asset_create(cli, c),
+            AssetAction::Mint(m) => asset_issue::cmd_asset_mint(cli, m),
+            AssetAction::Owned(o) => asset_issue::cmd_asset_owned(cli, o),
             AssetAction::Resolve(r) => cmd_asset_resolve(cli, r),
             AssetAction::Send(s) => cmd_asset_send(cli, s),
         },
@@ -5371,12 +5392,17 @@ fn days_in_month(y: i64, m: u32) -> u32 {
 /// one object; otherwise it goes to stdout. The answer is read from stdin
 /// (works piped: `echo y | rl-cli send ...`).
 fn ask_confirm(json: bool) -> bool {
+    ask_confirm_to("send", json)
+}
+
+/// [`ask_confirm`] for an action with its own word (`create`, `mint`).
+fn ask_confirm_to(action: &str, json: bool) -> bool {
     let mut line = String::new();
     if json {
-        eprint!("confirm send? [y/N] ");
+        eprint!("confirm {action}? [y/N] ");
         let _ = std::io::stderr().flush();
     } else {
-        print!("confirm send? [y/N] ");
+        print!("confirm {action}? [y/N] ");
         let _ = std::io::stdout().flush();
     }
     match std::io::stdin().read_line(&mut line) {

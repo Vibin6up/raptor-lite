@@ -1367,7 +1367,7 @@ fn join_line(what: &str, short: &str) -> String {
 
 /// An address shortened to its first and last six characters (P6-X35,
 /// Michael: "the first 6 digits .... last 6"); a short string stays whole.
-fn short_address(s: &str) -> String {
+pub(crate) fn short_address(s: &str) -> String {
     let n = s.chars().count();
     if n <= 16 {
         return s.to_owned();

@@ -1,0 +1,13 @@
+# P6-AS10 (owned assets on the Assets list and the asset page; mint with its review sheet)
+crates/rl-gui/src/vm/asset_mint.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_assets_mint.rs
+crates/rl-gui/tests/ui_assets_live.rs
+.cards/P6-AS10.owns

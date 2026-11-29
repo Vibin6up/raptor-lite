@@ -25,6 +25,8 @@ export struct AssetRow {
     amount: string,
     status: string,
     unverified: bool,
+    // P6-AS10: this wallet owns the asset (the `Yours` badge).
+    yours: bool,
 }
 
 // The view-model globals (P5-A4-1): the rows the VM writes and the
@@ -52,6 +54,7 @@ component AssetListRow inherits Rectangle {
     in property<string> caption;
     in property<string> status;
     in property<bool> unverified;
+    in property<bool> yours;
     in property<length> screen-width: 0px;
     // P6-V28 (finding 031): the current row of the keyboard list; `reveal` asks the
     // screen to scroll it into view, `picked` reports a pointer pick.
@@ -64,6 +67,10 @@ component AssetListRow inherits Rectangle {
         }
     }
     in property<bool> narrow: screen-width < Theme.s8 * 15;
+    // P6-AS10: the amount's half of a wide row: the screen without the
+    // column's and the row's paddings and the gap (the row's own width would
+    // be a binding loop here).
+    property<length> amount-max: (screen-width - 2 * Theme.s4 - 3 * Theme.s3) / 2;
 
     min-width: Theme.s8 * 4;
     // P6-MT1b: the row GROWS to its content (futures.slint's LockRow rule,
@@ -106,7 +113,10 @@ component AssetListRow inherits Rectangle {
             cross-axis-alignment: center;
             title-w := Text {
                 text: root.name;
-                wrap: word-wrap;
+                // P6-AS10: a long name elides (it has up to 128 characters
+                // and no spaces, so a word-wrap never broke it and pushed
+                // the amount past the row's right edge).
+                overflow: elide;
                 color: Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 500;
@@ -122,6 +132,11 @@ component AssetListRow inherits Rectangle {
                 font-size: Theme.t-body;
                 font-weight: 600;
                 horizontal-alignment: right;
+                // P6-AS10: the number is first and the ticker is the name
+                // again, so a long ticker is what gives way: the amount
+                // keeps to its half of the row.
+                max-width: root.amount-max;
+                overflow: elide;
                 accessible-role: AccessibleRole.content-info;
                 accessible-label: "Asset amount";
             }
@@ -130,7 +145,7 @@ component AssetListRow inherits Rectangle {
         if root.narrow:
         title-n := Text {
             text: root.name;
-            wrap: word-wrap;
+            overflow: elide; // P6-AS10, as title-w
             color: Theme.text;
             font-size: Theme.t-body;
             font-weight: 500;
@@ -162,7 +177,7 @@ component AssetListRow inherits Rectangle {
         // unpinned child of a plain Rectangle centres itself horizontally in
         // 1.18.1 (shot-verified: pill's left edge at the row's left margin,
         // both 1024 and 480 window widths).
-        if root.unverified:
+        if root.unverified || root.yours:
         badge-row := Rectangle {
             horizontal-stretch: 1;
             height: verified-badge.height;
@@ -171,14 +186,25 @@ component AssetListRow inherits Rectangle {
                 // Rectangle centres itself horizontally in 1.18.1.
                 x: 0;
                 y: 0;
+                visible: root.unverified;
                 badge-status: BadgeStatus.unverified;
                 label: root.status;
+            }
+            // P6-AS10: an asset this wallet owns (after the status badge
+            // when both show).
+            if root.yours:
+            yours-badge := KitBadge {
+                x: root.unverified ? verified-badge.width + Theme.s2 : 0px;
+                y: 0;
+                badge-status: BadgeStatus.confirmed;
+                label: "Yours";
             }
         }
 
         if root.narrow:
         amount-n := Text {
             text: root.amount;
+            overflow: elide; // P6-AS10, as amount-w
             // P5-V-F3 N1: Theme.text, not the accent (as amount-w above).
             color: Theme.text;
             font-size: Theme.t-body;
@@ -306,6 +332,7 @@ export component AssetsScreen inherits Rectangle {
                 caption: row.caption;
                 status: row.status;
                 unverified: row.unverified;
+                yours: row.yours;
                 screen-width: root.width;
             }
         }

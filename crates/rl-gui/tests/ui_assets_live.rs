@@ -5,7 +5,7 @@
 //! `RL_ASSET_PHASE` set), mirroring `ui_send_live.rs`:
 //!
 //! 1. A fresh wallet created THROUGH the UI (the onboarding form), funded
-//!    10 RTM by the harness (`fund` + `mine-tx` + `settle`).
+//!    260 RTM by the harness (`fund` + `mine-tx` + `settle`).
 //! 2. On the harness (faucet node): `create-asset` (decimals 4) +
 //!    `mint-asset` + `send-asset 25` to the wallet's receive address,
 //!    mined and settled. Regtest assets have an EMPTY `referenceHash`
@@ -33,6 +33,12 @@
 //!    → the SAME review sheet as the plain send flow (route 10) → password
 //!    → Confirm and send → the toast carries the txid and the harness sees
 //!    it in node0's mempool.
+//! 6. P6-AS10: the wallet creates its own asset through the `Core` API; the
+//!    Assets list shows it (`Yours`, waiting for its block), its page keeps
+//!    Mint off until the block, then Mint → the review sheet → Confirm; the
+//!    page says the mint is waiting, and after its block the mint count and
+//!    the balance have grown. Core accepting both txs into blocks is the
+//!    judge (`mine-tx`).
 //!
 //! The testing backend has NO event loop (`init_no_event_loop`): the
 //! review sheet's confirm closure hops through `invoke_from_event_loop`,
@@ -60,7 +66,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{CoreError, DraftId, SecretString};
+use rl_core::api::{
+    AssetCreateRequest, CoreError, DraftId, OwnerChoice, SecretString, TargetChoice,
+};
 use rl_core::{Chain, Params, Txid};
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::router::Screen;
@@ -75,8 +83,9 @@ use support::*;
 /// The vault password shared by the wallet this test creates (a test
 /// constant, never printed — closed lane).
 const PASSWORD: &str = "Gu7$hYp2!kMz";
-/// Funding amount (RTM) for the created wallet.
-const FUND_RTM: f64 = 10.0;
+/// Funding amount (RTM) for the created wallet: the send-back's fee, and the
+/// 100 RTM network fee of a create and of a mint (P6-AS10).
+const FUND_RTM: f64 = 260.0;
 /// The asset quantity the faucet sends to the wallet (whole units; the
 /// asset uses decimals 4, plain digits are a valid amount).
 const ASSET_QTY: &str = "25";
@@ -87,7 +96,8 @@ const SEND_BACK: &str = "5";
 const BALANCE_WAIT: Duration = Duration::from_secs(240);
 /// P6-W29: the parent's bound on the phase child (a green run takes a few
 /// minutes; one child hung 45 minutes with no output).
-const CHILD_DEADLINE: Duration = Duration::from_secs(600);
+/// P6-AS10: plus the own asset's create and mint (two blocks, two confirms).
+const CHILD_DEADLINE: Duration = Duration::from_secs(1_200);
 
 // ---------------------------------------------------------------------------
 // harness plumbing (the ui_send_live.rs shape)
@@ -269,6 +279,14 @@ impl send::ReviewDoor for LiveDoor {
         on_done: Box<dyn FnOnce(Result<rl_core::api::Draft, CoreError>) + Send + 'static>,
     ) {
         self.inner.draft_asset_send(req, on_done);
+    }
+
+    fn draft_asset_mint(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(Result<rl_core::api::AssetMintDraft, CoreError>) + Send + 'static>,
+    ) {
+        self.inner.draft_asset_mint(asset_id, on_done);
     }
 
     fn confirm(
@@ -754,9 +772,223 @@ fn asset_phase(dir: &Path) {
     // landed.
     wait_mempool_contains(&txid, "the asset send-back");
 
-    mark("asset phase: done (create/mint/send → UI shows it → sent back)");
-    let _ = &appvm;
-    let _ = send_vm;
+    mark("asset phase: create/mint/send → UI shows it → sent back");
+    mint_own_asset(
+        &app, &appvm, &pump, &handle, &confirms, &send_vm, &review, &addr_s,
+    );
+    mark("asset phase: done (own asset created, minted from its page)");
+}
+
+/// P6-AS10: create an asset with the wallet's own address as the owner
+/// through the `Core` API → the asset id. The fee comes from a peer's spork,
+/// so a refusal before it arrived is tried again.
+fn create_own_asset(handle: &CoreHandle, name: &str, owner: &str) -> String {
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let req = AssetCreateRequest {
+            name: name.to_owned(),
+            decimals: 2,
+            amount_per_mint: 1_000,
+            max_mints: 3,
+            updatable: false,
+            reference_hash: String::new(),
+            owner: OwnerChoice::Address(owner.to_owned()),
+            target: TargetChoice::SameAsOwner,
+        };
+        let (tx, rx) = mpsc::channel();
+        handle.call(
+            move |core, rt| {
+                rt.block_on(async {
+                    let d = core.draft_asset_create(req).await?;
+                    core.confirm(d.draft.id, SecretString::from(PASSWORD.to_owned()))
+                        .await
+                })
+            },
+            move |res| {
+                let _ = tx.send(res.and_then(|r| r));
+            },
+        );
+        match rx.recv_timeout(Duration::from_secs(180)) {
+            Ok(Ok(txid)) => return txid.to_string(),
+            Ok(Err(e)) if Instant::now() < end => {
+                mark(&format!("own create not yet: {e}"));
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Ok(Err(e)) => panic!("own create refused: {e}"),
+            Err(e) => panic!("own create: no answer: {e}"),
+        }
+    }
+}
+
+/// Is an element with this accessible label on screen?
+fn shown(app: &rl_gui::App, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .is_some()
+}
+
+/// Wait until `done` holds, pumping the app meanwhile.
+fn wait_ui(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    what: &str,
+    done: impl Fn(&rl_gui::App) -> bool,
+) {
+    let end = Instant::now() + BALANCE_WAIT;
+    loop {
+        pump.pass(app, vm, None);
+        if done(app) {
+            mark(what);
+            return;
+        }
+        if Instant::now() >= end {
+            let g = app.global::<rl_gui::AssetDetail>();
+            panic!(
+                "{what}: not within {BALANCE_WAIT:?} (page: name={:?} minted={:?} \
+                 mint-line={:?} enabled={} toast={:?}; scan {:?})",
+                g.get_name(),
+                g.get_minted(),
+                g.get_mint_line(),
+                g.get_mint_enabled(),
+                app.get_toast_message(),
+                rl_core::spv::spv_scan_state()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Open the asset page of `name` by a click on its row.
+fn open_asset_row(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped, name: &str) {
+    navigate(app, vm, pump, None, Screen::Assets);
+    wait_ui(app, vm, pump, &format!("row {name} is listed"), |a| {
+        asset_row(a, name).is_some()
+    });
+    let model = app.global::<rl_gui::Assets>().get_rows();
+    let at = (0..model.row_count())
+        .find(|i| model.row_data(*i).is_some_and(|r| r.name.as_str() == name))
+        .expect("the row");
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Open asset details")
+        .nth(at)
+        .expect("the row is on screen");
+    support::input::clear_toasts_over(app, &row, "the asset row");
+    support::input::click(app.as_ref(), &row);
+    wait_for_route(
+        app,
+        vm,
+        pump,
+        Screen::AssetDetail,
+        Duration::from_secs(30),
+        "the own asset's row",
+    );
+}
+
+/// P6-AS10: the own asset's life in the GUI (header, step 6).
+#[allow(clippy::too_many_arguments)]
+fn mint_own_asset(
+    app: &Rc<rl_gui::App>,
+    appvm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    handle: &CoreHandle,
+    confirms: &mpsc::Receiver<ConfirmResult>,
+    send_vm: &Arc<Mutex<send::SendVm>>,
+    review: &Arc<Mutex<send::ReviewVm>>,
+    owner: &str,
+) {
+    let name = format!("OWN{}", std::process::id());
+    let create = create_own_asset(handle, &name, owner);
+    wait_mempool_contains(&create, "the own create");
+    mark(&format!("created {name} through the Core API ({create})"));
+
+    // Owned before its block: listed, marked, Mint off with the reason.
+    open_asset_row(app, appvm, pump, &name);
+    let row = asset_row(app, &name).expect("the row");
+    assert_eq!(row.0, format!("0 {name}"), "nothing minted yet");
+    assert_eq!(row.1, "Waiting for the first block");
+    assert!(shown(app, "You own this asset"));
+    assert!(shown(app, "Waiting for the asset's first block."));
+    let mint_label = format!("Mint 1,000 {name}");
+    assert_eq!(find(app, &mint_label).accessible_enabled(), Some(false));
+
+    // The create's block: Mint comes on by itself (Core wrote the verified
+    // metadata row from the raw tx).
+    mine_tx(&create);
+    settle();
+    wait_ui(
+        app,
+        appvm,
+        pump,
+        "Mint is on after the create's block",
+        |a| a.global::<rl_gui::AssetDetail>().get_mint_enabled(),
+    );
+    assert!(shown(
+        app,
+        &format!("Minted: 0 of 3 mints (0 {name} of 3,000 {name})")
+    ));
+
+    user_click(app, &mint_label);
+    wait_for_route(
+        app,
+        appvm,
+        pump,
+        Screen::SendReview,
+        Duration::from_secs(60),
+        "the mint draft",
+    );
+    assert!(shown(app, &format!("Mint {name}")), "the sheet's title");
+    assert!(shown(app, &format!("You receive 1,000 {name}")));
+    assert!(shown(app, "Mint 1 of 3"));
+    assert!(shown(app, "Mint fee 100 RTM"));
+    support::input::type_into(app.as_ref(), &find(app, "Password"), PASSWORD);
+    pump.pass(app, appvm, None);
+    user_click(app, "Mint");
+    assert!(
+        app.global::<rl_gui::SendReview>().get_confirming(),
+        "Mint took the click"
+    );
+    let res = wait_confirm(
+        confirms,
+        "mint confirm",
+        app,
+        appvm,
+        pump,
+        Duration::from_secs(120),
+    );
+    let mint = match &res {
+        Ok(t) => t.to_string(),
+        Err(e) => panic!("mint confirm failed: {e}"),
+    };
+    apply_confirm_res(app, appvm, send_vm, review, res);
+    pump.pass(app, appvm, None);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the mint's confirm lands on Home"
+    );
+    assert!(!review.lock().expect("review vm lock").is_asset());
+    wait_mempool_contains(&mint, "the mint");
+    mark(&format!("minted {name} from its page ({mint})"));
+
+    // Until its block: no second mint.
+    open_asset_row(app, appvm, pump, &name);
+    wait_ui(app, appvm, pump, "the mint waits for a block", |a| {
+        shown(a, "A mint is waiting for a block.")
+    });
+    assert_eq!(find(app, &mint_label).accessible_enabled(), Some(false));
+
+    // Its block: the count and the balance grow, Mint is on again.
+    mine_tx(&mint);
+    settle();
+    let minted = format!("Minted: 1 of 3 mints (1,000 {name} of 3,000 {name})");
+    wait_ui(app, appvm, pump, "the mint count grew", |a| {
+        shown(a, &minted) && a.global::<rl_gui::AssetDetail>().get_mint_enabled()
+    });
+    navigate(app, appvm, pump, None, Screen::Assets);
+    let want = format!("1,000 {name}");
+    wait_ui(app, appvm, pump, "the balance grew", |a| {
+        asset_row(a, &name).is_some_and(|r| r.0 == want && r.1.is_empty() && !r.2)
+    });
 }
 
 // ---------------------------------------------------------------------------
