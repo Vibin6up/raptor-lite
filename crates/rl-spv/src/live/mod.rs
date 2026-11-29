@@ -1625,6 +1625,15 @@ pub mod shared_store {
                 .unwrap_or(0)
         }
 
+        /// No dat, or one without a byte; a dat whose length can't be read is
+        /// neither.
+        fn dat_is_empty(entry: &Entry) -> bool {
+            match std::fs::metadata(entry.dir.join("headers.dat")) {
+                Ok(m) => m.len() == 0,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        }
+
         /// A current slot: the warm one when the dat is unchanged on
         /// disk, otherwise a fresh open (slot replaced in place).
         fn ensure(entry: &Entry) -> Result<MutexGuard<'_, Option<Slot>>, ShareError> {
@@ -1663,7 +1672,7 @@ pub mod shared_store {
                 // base, and a cold open there would stamp over it —
                 // that stays surfaced.
                 Err(StoreError::MissingMeta { key: "base_height" })
-                    if Self::dat_len(entry) == 0 =>
+                    if Self::dat_is_empty(entry) =>
                 {
                     return Err(ShareError::Uninitialised(entry.dir.clone()));
                 }

@@ -96,7 +96,11 @@ impl Store {
         // post-open state, never rows without a base (the shape that
         // left the next open uninitialised before), and never a
         // partially seeded row table (the older partial-rows case).
-        let tx = conn.transaction().map_err(StoreError::Sql)?;
+        // Immediate: a write by another connection waits, and can't make the
+        // rows read here too old to write after.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(StoreError::Sql)?;
         let rows = crate::store::headers_dat::read_checkpoint_rows(&tx)?;
         if rows.is_empty() {
             let seed = CheckpointTable::load(checkpoints::MAINNET)?;

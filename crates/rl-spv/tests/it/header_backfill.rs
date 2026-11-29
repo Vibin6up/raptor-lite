@@ -2663,32 +2663,28 @@ fn x82b_rows_without_a_base_and_records_in_the_dat_are_not_stamped_over() {
 /// cold-opens over it anymore (item 5). A missing dat counts as zero
 /// records — a count mismatch: the old base is kept, the marker drops,
 /// and the open succeeds (the dat is recreated empty; the driver
-/// refills it).
+/// refills it). A marker of no records matches no missing dat either.
 #[test]
 fn x82b_a_pending_marker_with_a_missing_dat_keeps_the_old_base() {
     let chain = build_chain(16);
-    let dir = tmp_dir("x82b-marker-no-dat");
-    let store = x45c_top_store(&dir, &chain);
-    // The process died mid-swap: the marker (three fields) says the new
-    // dat holds 13 records.
-    x45d_crash_meta(
-        &store,
-        X45B_TOP,
-        &format!(
-            "{} {} {}",
-            A,
-            headers_dat::EXTEND_FINAL_FILE,
-            X45B_TOP - A + 5
-        ),
-    );
-    drop(store);
-    // The cleanup deleted the header files (the source too).
-    std::fs::remove_file(dir.join("headers.dat")).unwrap();
-    let store =
-        Store::open(&dir).expect("a missing dat is zero records: the mismatch keeps the old base");
-    assert_eq!(store.dat.base_height(), X45B_TOP, "the old base is kept");
-    assert!(!x45d_pending(&store), "the marker is dropped");
-    assert_eq!(store.dat.tip_height(), None, "the dat is recreated empty");
+    for (tag, records) in [("13", X45B_TOP - A + 5), ("0", 0)] {
+        let dir = tmp_dir(&format!("x82b-marker-no-dat-{tag}"));
+        let store = x45c_top_store(&dir, &chain);
+        // The process died mid-swap: the marker (three fields) says the
+        // new dat holds this many records.
+        x45d_crash_meta(
+            &store,
+            X45B_TOP,
+            &format!("{} {} {}", A, headers_dat::EXTEND_FINAL_FILE, records),
+        );
+        drop(store);
+        // The cleanup deleted the header files (the source too).
+        std::fs::remove_file(dir.join("headers.dat")).unwrap();
+        let store = Store::open(&dir).expect("a missing dat keeps the old base");
+        assert_eq!(store.dat.base_height(), X45B_TOP, "the old base is kept");
+        assert!(!x45d_pending(&store), "the marker is dropped");
+        assert_eq!(store.dat.tip_height(), None, "the dat is recreated empty");
+    }
 }
 
 /// P6-X82b (X82 review F4). Two behaviours with no test that fails
