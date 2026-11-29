@@ -171,3 +171,4 @@ xtask/src/checks.rs
 xtask/src/dist.rs
 xtask/tests/gate_enforcement.rs
 docs/USER-GUIDE.md
+crates/rl-cli/tests/follow_regtest.rs
