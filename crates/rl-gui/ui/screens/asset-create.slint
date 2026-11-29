@@ -185,6 +185,7 @@ export component AssetCreateScreen inherits Rectangle {
                 }
                 amount-field := KitField {
                     label: "";
+                    accessible-name: "Amount per mint";
                     placeholder: "Whole number. Every mint makes exactly this many.";
                     error: AssetCreate.amount-error;
                     max-width: Theme.content-max-form;
@@ -207,6 +208,7 @@ export component AssetCreateScreen inherits Rectangle {
                 }
                 mints-field := KitField {
                     label: "";
+                    accessible-name: "Number of mints";
                     placeholder: "1 to 65535. This cannot be raised later.";
                     error: AssetCreate.mints-error;
                     max-width: Theme.content-max-form;
@@ -294,9 +296,10 @@ export component AssetCreateScreen inherits Rectangle {
                         }
                     }
                 }
-                owner-list := VerticalLayout {
-                    visible: AssetCreate.owner-open;
-                    height: self.visible ? self.preferred-height : 0;
+                // The rows exist only while open (a collapsed list's rows
+                // would otherwise shadow the other picker's rows in the
+                // accessibility tree — same labels, earlier in traversal).
+                if AssetCreate.owner-open: owner-list := VerticalLayout {
                     spacing: 0;
                     for row[i] in AssetCreate.owner-rows: KitListRow {
                         title: row;
@@ -398,9 +401,7 @@ export component AssetCreateScreen inherits Rectangle {
                         }
                     }
                 }
-                target-list := VerticalLayout {
-                    visible: AssetCreate.target-open;
-                    height: self.visible ? self.preferred-height : 0;
+                if AssetCreate.target-open: target-list := VerticalLayout {
                     spacing: 0;
                     for row[i] in AssetCreate.target-rows: KitListRow {
                         title: row;
