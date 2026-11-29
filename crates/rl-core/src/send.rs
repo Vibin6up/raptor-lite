@@ -224,6 +224,12 @@ pub(crate) struct StoredDraft {
     /// network refused in the last 48 h that is still offered — e.g. a
     /// draft made before such a refusal.
     pub guarded: bool,
+    /// P6-AS4 (asset-create spec, card A4): the asset create this draft
+    /// signs — the A3 request (the gated fee, the owner key source, the
+    /// target) and the payload the user reviewed. `prepare_confirm` re-reads
+    /// the fee, signs through `build_new_asset_with` and runs
+    /// `verify_new_asset`. `None` for every other draft.
+    pub issue: Option<crate::asset_issue::IssueOp>,
 }
 
 /// P6-V06 (finding 004, Michael 11-22): the request of a plain RTM send —
@@ -273,6 +279,12 @@ pub(crate) struct Reviewed {
     /// draft is not a future. The check compares them with the signed
     /// payload.
     pub(crate) future_triggers: Option<(i32, i32)>,
+    /// P6-AS4 (card A4): an asset create's type-8 payload as the draft
+    /// built it (its `inputsHash` is taken from the signed inputs, which
+    /// the check binds to the draft's coins); `None` when the draft is not
+    /// a create. The check compares the signed payload with it, field for
+    /// field, and its fee with `special_fee_sats`.
+    pub(crate) asset_create: Option<rl_primitives::asset_tx::NewAssetTx>,
 }
 
 impl Reviewed {
@@ -296,6 +308,7 @@ impl Reviewed {
                 .chain(d.asset_change_index)
                 .collect(),
             future_triggers: None,
+            asset_create: None,
         }
     }
 }
@@ -312,13 +325,18 @@ impl Reviewed {
 /// The change outputs are the ones the draft names. A draft that keeps a
 /// change destination but names no change output is a sweep: its single
 /// output is the destination (any other shape is refused here).
-fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
+pub(crate) fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
     if let Err(e) = check_shown_scripts(&d) {
         rt.drafts.remove(&d.id);
         return Err(e);
     }
-    let Some((has_dest, future)) = rt.drafts.get(&d.id).map(|s| (s.dest.is_some(), s.future))
-    else {
+    let Some((has_dest, future, asset_create)) = rt.drafts.get(&d.id).map(|s| {
+        (
+            s.dest.is_some(),
+            s.future,
+            s.issue.as_ref().map(|i| i.payload.clone()),
+        )
+    }) else {
         // Not stored: it can never confirm (`UnknownDraft`).
         return Ok(d);
     };
@@ -333,6 +351,7 @@ fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
         reviewed.change_outputs = vec![0];
     }
     reviewed.future_triggers = future.map(|f| (f.maturity, f.lock_time));
+    reviewed.asset_create = asset_create;
     if let Some(s) = rt.drafts.get_mut(&d.id) {
         s.reviewed = Some(reviewed);
     }
@@ -626,7 +645,11 @@ pub(crate) enum DerivedChain {
 /// change past a restore's scan gap. An address a broadcast transaction
 /// pays, confirmed or not, has a `utxos` row (the own broadcast's
 /// `upsert_incoming_utxos`) and is never handed out again.
-fn reserve_index(rt: &CoreRuntime, db: &WalletDb, chain: DerivedChain) -> Result<u32, CoreError> {
+pub(crate) fn reserve_index(
+    rt: &CoreRuntime,
+    db: &WalletDb,
+    chain: DerivedChain,
+) -> Result<u32, CoreError> {
     let reserved: BTreeSet<u32> = rt
         .drafts
         .values()
@@ -735,7 +758,7 @@ pub(crate) fn match_one(
 
 /// Block (c): match each coin, in order, to its ledger row and its key.
 /// `missing` is the refusal for a coin the ledger no longer lists.
-fn match_inputs<'a>(
+pub(crate) fn match_inputs<'a>(
     ctx: &DraftContext,
     params: &Params,
     coins: impl IntoIterator<Item = WantedCoin<'a>>,
@@ -756,7 +779,7 @@ fn match_inputs<'a>(
 }
 
 /// A plain RTM coin as block (c) wants it.
-fn wanted(coin: &Coin) -> WantedCoin<'static> {
+pub(crate) fn wanted(coin: &Coin) -> WantedCoin<'static> {
     WantedCoin {
         outpoint: coin.outpoint,
         value: coin.amount_sat,
@@ -832,7 +855,7 @@ fn leave_too_small(coins: &mut Vec<Coin>, rate: FeeRate, keep: &[Coin]) -> Optio
 
 /// Block (d): store the draft under the next id (monotonic within the
 /// process), stamped with the time it was made (Fable F13 expiry).
-fn store_draft(
+pub(crate) fn store_draft(
     rt: &mut CoreRuntime,
     inputs: Vec<SpendInput>,
     outputs: Vec<TxOut>,
@@ -855,6 +878,7 @@ fn store_draft(
             confirming: false,
             resend: None,
             guarded: false,
+            issue: None,
         },
     );
     id
@@ -862,14 +886,18 @@ fn store_draft(
 
 /// P6-X78: bind the stored draft `id` to the refused-send rule
 /// ([`StoredDraft::guarded`]).
-fn guard_draft(rt: &mut CoreRuntime, id: DraftId) {
+pub(crate) fn guard_draft(rt: &mut CoreRuntime, id: DraftId) {
     if let Some(stored) = rt.drafts.get_mut(&id) {
         stored.guarded = true;
     }
 }
 
 /// Lift a scratch view into the frozen [`crate::api::ScriptView`].
-fn lift(v: ScriptViewLike, is_ours: bool, asset: Option<AssetTransfer>) -> crate::api::ScriptView {
+pub(crate) fn lift(
+    v: ScriptViewLike,
+    is_ours: bool,
+    asset: Option<AssetTransfer>,
+) -> crate::api::ScriptView {
     crate::api::ScriptView {
         script: v.script,
         address: Some(v.address),
@@ -2128,6 +2156,22 @@ fn select_unique_by_ids(
 /// unknown is not zero — never a created file or a side effect
 /// (AGENTS rule 5).
 fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
+    spork22_fees_rt(rt).map(|f| f.futures_fee_rtm)
+}
+
+/// P6-AS4 (asset-create spec §2, card A4): the asset fee in whole RTM,
+/// beside the futures one and from the same stored spork-22 row and active
+/// gate (Core's `getAssetsFees`, the second byte): `0` while the spork is
+/// inactive or the byte is 0, `None` with no store or no row (unknown is
+/// not zero). No network request, no per-block work: one read-only open
+/// per draft and one per confirm.
+pub(crate) fn spork22_asset_fee_rt(rt: &CoreRuntime) -> Option<u32> {
+    spork22_fees_rt(rt).map(|f| f.asset_fee_rtm)
+}
+
+/// The stored spork-22 row decoded under its active gate — shared by the
+/// futures and the asset fee reads.
+fn spork22_fees_rt(rt: &CoreRuntime) -> Option<rl_spv::sporks::SpecialTxFee> {
     let db = rt
         .cfg
         .data_dir
@@ -2141,7 +2185,10 @@ fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
             |r| r.get(0),
         )
         .ok()?;
-    Some(rl_spv::sporks::special_fee_when_active(value, now_unix_secs()).futures_fee_rtm)
+    Some(rl_spv::sporks::special_fee_when_active(
+        value,
+        now_unix_secs(),
+    ))
 }
 
 /// A scratch output/input view assembled before lifting to `ScriptView`
@@ -2213,7 +2260,7 @@ fn core_err(e: rl_store::StoreError) -> CoreError {
 
 /// B2 selection error → frozen `CoreError` (the insufficient-funds pair is
 /// the dedicated variant; everything else is user-safe text).
-fn map_select(e: coinselect::SelectError) -> CoreError {
+pub(crate) fn map_select(e: coinselect::SelectError) -> CoreError {
     match e {
         coinselect::SelectError::InsufficientFunds {
             required,
@@ -2359,7 +2406,7 @@ const SHORT_SIG_SLACK: usize = 3;
 pub(crate) const DRAFT_MISMATCH: &str = "the signed transaction did not match its draft";
 
 /// A draft-mismatch refusal naming what differed.
-fn mismatch(detail: impl std::fmt::Display) -> CoreError {
+pub(crate) fn mismatch(detail: impl std::fmt::Display) -> CoreError {
     CoreError::Other(format!("{DRAFT_MISMATCH}: {detail}; nothing was sent"))
 }
 
@@ -2437,6 +2484,12 @@ pub(crate) fn check_against_draft(
                 ));
             }
             (0, None)
+        }
+        // P6-AS4 (card A4): an asset create carries its fee in the type-8
+        // payload; the payload is the reviewed one, field for field.
+        Some(sf) if reviewed.asset_create.is_some() => {
+            crate::asset_issue::check_reviewed_payload(tx, sf, reviewed.asset_create.as_ref())?;
+            (sf, None)
         }
         Some(sf) => {
             if tx.tx_type != TxType::Future.to_u8() as u16 {
@@ -2727,25 +2780,47 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // the `_with` variants. P4-B3-2: an asset draft signs through
     // `build_asset_with` (the four sender-consensus rules, the asset
     // script's 3-byte type prefix, and the verified `validateAmount` rule
-    // all run there; PLAN §6.8).
-    let signed = match (&stored.future, &stored.asset) {
-        (Some(fp), _) => {
-            builder::build_future_with(&stored.inputs, &stored.outputs, 0, fp, keychain, imported)
-        }
-        (None, Some((id, meta))) => {
-            let mut meta_map: BTreeMap<String, AssetMeta> = BTreeMap::new();
-            meta_map.insert(id.clone(), meta.clone());
-            builder::build_asset_with(
+    // all run there; PLAN §6.8). P6-AS4 (card A4): an asset create re-reads
+    // the spork-22 fee (a different value refuses, S-R4), signs through
+    // A3's `build_new_asset_with` and runs `verify_new_asset` (the owner-key
+    // check, S-R7) before the common checks below.
+    let signed = if let Some(op) = &stored.issue {
+        crate::asset_issue::sign_create(
+            op,
+            spork22_asset_fee_rt(rt),
+            &stored.inputs,
+            &stored.outputs,
+            &prevouts,
+            keychain,
+            imported,
+        )?
+    } else {
+        match (&stored.future, &stored.asset) {
+            (Some(fp), _) => builder::build_future_with(
                 &stored.inputs,
                 &stored.outputs,
-                &meta_map,
+                0,
+                fp,
                 keychain,
                 imported,
-            )
+            ),
+            (None, Some((id, meta))) => {
+                let mut meta_map: BTreeMap<String, AssetMeta> = BTreeMap::new();
+                meta_map.insert(id.clone(), meta.clone());
+                builder::build_asset_with(
+                    &stored.inputs,
+                    &stored.outputs,
+                    &meta_map,
+                    keychain,
+                    imported,
+                )
+            }
+            (None, None) => {
+                builder::build_with(&stored.inputs, &stored.outputs, keychain, imported)
+            }
         }
-        (None, None) => builder::build_with(&stored.inputs, &stored.outputs, keychain, imported),
-    }
-    .map_err(map_build)?;
+        .map_err(map_build)?
+    };
     // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
     // whose signatures do not check fails here, before broadcast.
     builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
@@ -5003,6 +5078,7 @@ mod tests {
                 size_bytes: est,
                 change_outputs: vec![],
                 future_triggers: None,
+                asset_create: None,
             };
             let coin = tx.inputs[0].prev_out;
             check_against_draft(&tx, &[(coin, value + fee)], &reviewed(fee))
@@ -5043,6 +5119,7 @@ mod tests {
                 size_bytes: e.finish().len(),
                 change_outputs: vec![],
                 future_triggers: None,
+                asset_create: None,
             };
             check_against_draft(&tx, &spent, &reviewed).expect("the draft's own transaction");
             let refused = |tx: &RawTx, spent: &[(OutPoint, u64)], shown: &Reviewed, what: &str| {
@@ -5534,6 +5611,7 @@ mod tests {
                 size_bytes: e.finish().len(),
                 change_outputs: vec![],
                 future_triggers: Some((10, 3_600)),
+                asset_create: None,
             };
             check_against_draft(&tx, &spent, &reviewed).expect("the draft's own future");
             let with = |p: Vec<u8>| RawTx {
@@ -5593,6 +5671,7 @@ mod tests {
             );
             let untriggered = Reviewed {
                 future_triggers: None,
+                asset_create: None,
                 ..reviewed.clone()
             };
             assert_mismatch(
