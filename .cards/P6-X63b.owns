@@ -1,0 +1,21 @@
+# P6-X63b (GUI Fast choice: Fast default on restore + import, shared mode cards, 10 s Electrum connect budget with a plain P2P fallback line, Fast import/restore routed through the startup Scan phase, steps + total bar on the waiting screen)
+.cards/P6-X63b.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/tests/it/core_handle.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+crates/rl-gui/ui/components/mode-cards.slint
+crates/rl-gui/ui/components/scan-progress.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+docs/PLAN.md
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md

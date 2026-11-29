@@ -3,8 +3,10 @@
 //   step 0  name + vault password (twice) + one of three sources:
 //           a dumpwallet file path (a plain path field — Slint 1.18.1 has
 //           no file dialog, decision 1), a WIF private key, or an account
-//           xpub (watch-only: the UI says it can't send)
-//   step 1  importing: the restore screen's progress block (P6-X60) + Cancel
+//           xpub (watch-only: the UI says it can't send) + the restore
+//           screen's Private / Fast cards (P6-X63b, Fast by default)
+//   step 1  importing: the restore screen's progress block (P6-X60; the
+//           steps + total bar, P6-X63b) + Cancel
 //   done    the services screen (P5-A2-3 decision 2)
 //
 // The WIF / passphrase / vault password never leave the SecretString lane:
@@ -17,7 +19,8 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
 import { KitTextButton } from "../components/kit.slint"; // P6-V28
-import { ScanProgress } from "../components/scan-progress.slint"; // P6-X60
+import { ScanProgress, ScanStep } from "../components/scan-progress.slint"; // P6-X60, P6-X63b
+import { ModeCards } from "../components/mode-cards.slint"; // P6-X63b: the restore screen's cards
 
 /// The import screen's view state (the VM writes; the form reads).
 export global OnboardingImport {
@@ -52,12 +55,19 @@ export global OnboardingImport {
     in property<string> blocks-line: "";
     in property<string> eta-line: "";
     in property<string> peers-line: "";
+    // P6-X63b: the restore screen's Private / Fast choice (Fast by default)
+    // and its step list, total bar and P2P fallback line.
+    in property<int> mode-sel: 1; // 0 = Private, 1 = Fast
+    in property<[ScanStep]> steps;
+    in property<float> total-fraction: 0.0;
+    in property<string> note-line: "";
     in property<bool> created: false;
     // P5-FX-021: the xpub field's placeholder, derived from the chain by the
     // VM (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'` — the HD path depends
     // on the BIP44 coin type).
     in property<string> xpub-hint: "m/44'/200'/0'";
     callback source-selected(n: int);
+    callback mode-selected(m: int); // P6-X63b
     callback import-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
@@ -304,6 +314,16 @@ export component OnboardingImportScreen inherits FocusScope {
                             accessible-label: "Watch-only notice";
                         }
 
+                        // P6-X63b (Michael 11-27): the restore screen's Private /
+                        // Fast cards — the same component and wiring, Fast first.
+                        mode-row := ModeCards {
+                            width: parent.width;
+                            mode-sel: OnboardingImport.mode-sel;
+                            mode-selected(m) => {
+                                OnboardingImport.mode-selected(m);
+                            }
+                        }
+
                         // Only present with an error — `if`, not `visible:`, so the
                         // clean form keeps its compact height (no phantom row).
                         if OnboardingImport.error != "" : err-t := Text {
@@ -349,6 +369,9 @@ export component OnboardingImportScreen inherits FocusScope {
                         blocks-line: OnboardingImport.blocks-line;
                         eta-line: OnboardingImport.eta-line;
                         peers-line: OnboardingImport.peers-line;
+                        steps: OnboardingImport.steps;
+                        total-fraction: OnboardingImport.total-fraction;
+                        note-line: OnboardingImport.note-line;
                         close-note: "You can close the window. The import picks up where it left off when you open the wallet again.";
                         cancel => {
                             OnboardingImport.cancel-requested();
