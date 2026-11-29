@@ -2693,10 +2693,33 @@ fn smartnode_probe_skip(e: &shared_store::ShareError) -> bool {
 /// `sync_probe`) use it too — their former `Err(_) => open_cold`
 /// fallback stamped a base over ANY failed open, the pattern the
 /// header run's rule removed.
+///
+/// P6-X100 (G1, X82b review item 1): a pending base marker with a
+/// missing or empty `headers.dat` keeps the OLD base on open — the dat
+/// opens empty at that base. Handing such a store to the run would
+/// append the cover checkpoint as record 0 (the warm-window depth too
+/// low), then every later run would fail its prev-link check. So a
+/// store that opened with an EMPTY dat and whose base is not this
+/// run's base is cold-opened at the run's base instead — the same call
+/// the no-store path uses. Never do this when the dat holds even one
+/// record: a store with records resumes from wherever it stands, and
+/// reseeding it would discard them (a corrupt record is the driver's
+/// `SyncError::Store` to report, not a silent reseed).
 pub fn header_run_store(dir: &Path, cold_base: u64) -> Result<Store, LiveError> {
     use shared_store::ShareError;
     match shared_store::SharedStore::for_dir(dir).take_store() {
-        Ok(s) => Ok(s),
+        Ok(mut s) => {
+            if s.dat.is_empty() && s.dat.base_height() != cold_base {
+                eprintln!(
+                    "live: header store opened empty at stale base {}, cold-opening at the run's base {cold_base}",
+                    s.dat.base_height()
+                );
+                let _ = s.close();
+                return Store::open_cold(dir, cold_base)
+                    .map_err(|e| LiveError::Store(e.to_string()));
+            }
+            Ok(s)
+        }
         Err(ShareError::MissingStore(_)) | Err(ShareError::Uninitialised(_)) => {
             Store::open_cold(dir, cold_base).map_err(|e| LiveError::Store(e.to_string()))
         }
@@ -6574,6 +6597,40 @@ mod tests {
         // a plain open of the same directory still fails the same way.
         assert!(Store::open(&damaged).is_err());
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// P6-X100 (G1 guard): a store that HOLDS RECORDS is never reseeded —
+    /// whatever its base. A foreign base (the store extended down, or the
+    /// pass targets another checkpoint) resumes from wherever the store
+    /// stands; a cold open there would discard the records. The one
+    /// exception is the lost-dat shape — an EMPTY dat at a base that is
+    /// not the run's base (pinned end-to-end by
+    /// `warm_window::a_pending_marker_with_a_lost_dat_reseeds_at_the_run_base`).
+    #[test]
+    fn x100_a_store_with_records_at_a_foreign_base_is_not_reseeded() {
+        let dir = headers_store("x100-guard", 3);
+        let base = MAINNET.newest_checkpoint_height;
+
+        // 1. Records at a foreign base: the pass's cold base is another
+        // checkpoint — the store is returned as-is, records intact.
+        let store = header_run_store(&dir, base + 10).expect("the store opens warm");
+        assert_eq!(base_of(&store), base, "the store keeps its own base");
+        assert_eq!(store.dat.len(), 3, "the records are untouched");
+        drop(store);
+
+        // 2. The empty side of the same rule: the dat is lost, the open
+        // recreates it empty at the old base — a different cold base now
+        // cold-opens at the run's base (the run's window seed refills it).
+        std::fs::remove_file(dir.join("headers.dat")).expect("lose the dat");
+        let store = header_run_store(&dir, base + 10).expect("the lost-dat store opens");
+        assert_eq!(
+            base_of(&store),
+            base + 10,
+            "an empty dat at a foreign base cold-opens at the run's base"
+        );
+        assert_eq!(store.dat.len(), 0);
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The store's persisted base (the test's stand-in for a base

@@ -230,3 +230,61 @@ fn open_sqlite(path: &Path) -> Result<Connection, StoreError> {
 
 /// Re-export the checkpoint helpers under the store namespace.
 pub use checkpoints::header_window_root;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P6-X100 (G3, X82b review item 3): `open_cold` re-validates the
+    /// checkpoint table BEFORE the transaction commits the base write.
+    /// A row that does not validate (a wrong Core hash) in a store with
+    /// no base row must fail the open AND leave `base_height` absent —
+    /// a failed cold open must not stamp a base over an unverifiable
+    /// table (that shape would hand the next open a base with a table
+    /// it cannot trust). Red with the validation moved after the commit.
+    #[test]
+    fn a_nonvalidating_table_keeps_open_cold_baseless() {
+        let dir = std::env::temp_dir().join(format!("rl-x100-open-cold-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("create the dir");
+
+        // Seed a valid store, then break the 61900 row's hash and drop
+        // the base row: rows that do not validate, no base.
+        {
+            let mut s = Store::open_cold(&dir, 5145).expect("seed the store");
+            s.close().expect("close the seed");
+            let conn = Connection::open(dir.join("chain.sqlite")).expect("reopen");
+            conn.execute(
+                "UPDATE checkpoints SET hash = ?1 WHERE height = 61900",
+                rusqlite::params![vec![0xABu8; 32]],
+            )
+            .expect("corrupt the 61900 row");
+            conn.execute(
+                "DELETE FROM meta WHERE key = 'base_height'",
+                rusqlite::params![],
+            )
+            .expect("drop the base row");
+        }
+
+        // The cold open fails on the hash mismatch ...
+        let err =
+            Store::open_cold(&dir, 1234).expect_err("an unverifiable table fails the cold open");
+        match err {
+            StoreError::CheckpointHashMismatch { height } => assert_eq!(height, 61900),
+            other => panic!("expected a checkpoint hash mismatch, got {other:?}"),
+        }
+
+        // ... and it must NOT have stamped a base: the base row is
+        // still absent afterwards.
+        let conn = Connection::open(dir.join("chain.sqlite")).expect("reopen");
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM meta WHERE key = 'base_height'",
+                rusqlite::params![],
+                |r| r.get(0),
+            )
+            .expect("count the base row");
+        assert_eq!(n, 0, "base_height is NOT there after the failed open");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
