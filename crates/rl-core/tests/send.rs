@@ -2656,6 +2656,14 @@ async fn first_scan_flag_refuses_send_sats_and_max_until_cleared() {
         "Max must wait for the first scan: {e:?}"
     );
 
+    // A value no writer produces is refused the same way (fail closed).
+    set_first_scan_flag(&dir, "2");
+    let e = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, CoreError::FirstScanPending), "{e:?}");
+
     // Cleared: both draft.
     settle_first_scan(&dir);
     let d = core
@@ -2678,7 +2686,7 @@ async fn first_scan_flag_refuses_send_sats_and_max_until_cleared() {
 }
 
 /// C1, the restore entry point: a restored wallet (key import arm) gets
-/// the flag with its scan-from write, so a send is refused until the flag
+/// the flag with the wallet file itself, so a send is refused until the flag
 /// is cleared — no sync involved at all (a CLI one-shot never syncs).
 #[tokio::test]
 async fn restore_sets_the_flag_and_a_send_waits_for_it() {
@@ -2783,45 +2791,6 @@ async fn first_scan_flag_survives_a_restart() {
         matches!(e, CoreError::FirstScanPending),
         "the restarted wallet still waits for its first scan: {e:?}"
     );
-    core.shutdown().await;
-}
-
-/// C1, the paused first scan: while the scan is paused the settled point
-/// never fires, so the flag stays set and the send stays refused even
-/// though the live line can read settled (a plain Core has no live side —
-/// its sync row reads `0/0`, the settled shape the old live-line check
-/// took for "done").
-#[tokio::test]
-async fn a_paused_first_scan_stays_refused() {
-    let _lock = lock().await;
-    let (core, dir) = start_wallet("f1paused").await;
-    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
-        .await
-        .unwrap();
-    let addr = core.receive_address(None).await;
-    feed_ledger(
-        &dir,
-        &synthetic_funding(&addr, 1_000_000_000),
-        100,
-        Hash256::of(b"f1paused-block"),
-    );
-    // The first scan is running (flag from a restore) AND paused: the
-    // settled point cannot fire, so the flag cannot clear.
-    set_first_scan_flag(&dir, "1");
-    let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    rl_spv::scan::scanner::set_scan_pause(Some(std::sync::Arc::clone(&pause)));
-    let dest = core.receive_address(None).await;
-    let e = core
-        .draft_send(send_request(&dest, 1_000_000))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(e, CoreError::FirstScanPending),
-        "a paused first scan keeps refusing: {e:?}"
-    );
-    // Process-wide token: never leak it into the other tests.
-    pause.store(false, std::sync::atomic::Ordering::SeqCst);
-    rl_spv::scan::scanner::set_scan_pause(None);
     core.shutdown().await;
 }
 

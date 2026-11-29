@@ -870,9 +870,13 @@ pub(crate) fn draft_asset_mint(
     rt: &mut CoreRuntime,
     asset_id: &str,
 ) -> Result<AssetMintDraft, CoreError> {
-    send::wallet_db(rt)?;
+    let db = send::wallet_db(rt)?;
     if is_watch_only(rt) {
         return Err(refuse(S_R6));
+    }
+    // P6-X77-f1: as in the create; a first scan has not counted every mint.
+    if send::first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
     }
     send::purge_expired_drafts(rt);
     let db = send::wallet_db(rt)?;

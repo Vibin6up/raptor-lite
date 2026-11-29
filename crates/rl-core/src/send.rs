@@ -1056,6 +1056,11 @@ fn draft_send_from(
                     "destination-updatable futures are not supported yet (the v0 builder hardcodes updatableByDestination=false)".into(),
                 ));
             }
+            // P6-X77-f1: early in a first scan the spork row is missing too;
+            // the first-scan refusal is the one to show.
+            if first_scan_pending(wallet_db(rt)?)? {
+                return Err(CoreError::FirstScanPending);
+            }
             let fee_rt = spork22_futures_fee_rt(rt).ok_or_else(|| {
                 CoreError::Other(
                     "future send refused: spork 22 (the futures fee) is unknown — run `sync` so the sporks phase lands first"
@@ -1096,7 +1101,7 @@ fn draft_send_from(
     // CLI — which never syncs — after a restart mid-first-scan, while a
     // first scan is paused, and right after a restore; and unsettled on
     // every app start of a settled wallet). No key (created or older
-    // wallets) is allowed; an unreadable value is refused (fail closed).
+    // wallets) is allowed; any other value is refused (fail closed).
     if first_scan_pending(db)? {
         return Err(CoreError::FirstScanPending);
     }
@@ -2280,13 +2285,11 @@ fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
 /// - absent key (`None`) = allowed — created wallets and every wallet
 ///   written before this flag existed;
 /// - `"1"` = refused with [`CoreError::FirstScanPending`] until the
-///   runtime clears it at the settled point (`spv::emit_steady`);
+///   runtime clears it at the settled point (`spv::note_settled`);
 /// - `"0"` = allowed (the settled marker, kept so a re-restore into the
 ///   same file sees a definite state);
-/// - anything else, and any read error, is refused (fail closed, like
-///   X61's stored-state gate — a value no writer produces means the
-///   wallet file is damaged, and sending on an unknown coin list is the
-///   last thing to do then).
+/// - anything else is refused like `"1"` (fail closed) until a settled
+///   scan clears it the same way; a read error is refused too.
 ///
 /// The live line is kept only for consolidation (X61), which has its own
 /// window semantics; the flag is what makes the CLI one-shot, a restart
@@ -2296,12 +2299,7 @@ fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
 pub(crate) fn first_scan_pending(db: &WalletDb) -> Result<bool, CoreError> {
     match db.settings_get(FIRST_SCAN_PENDING_KEY).map_err(core_err)? {
         None => Ok(false),
-        Some(v) if v == "1" => Ok(true),
-        Some(v) if v == "0" => Ok(false),
-        Some(v) => Err(CoreError::Other(format!(
-            "unreadable {FIRST_SCAN_PENDING_KEY} setting: {:?} — refusing to send",
-            v
-        ))),
+        Some(v) => Ok(v != "0"),
     }
 }
 

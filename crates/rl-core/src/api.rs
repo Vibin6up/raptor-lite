@@ -259,16 +259,16 @@ pub enum CoreError {
     /// 11-27). Nothing is stored.
     StillSyncing,
     /// [`Core::draft_send`] (Send and Send all), the redraft, the sweeps
-    /// and asset sends: the wallet's SAVED first-scan-pending flag is set —
-    /// restore and key import write it, and the one settled steady round
-    /// clears it (not paused, marker at tip, no floor; reachable by
-    /// `rl sync`). It survives a restart and covers the cases the live
+    /// asset sends, the asset create and the mint: the wallet's SAVED
+    /// first-scan-pending flag is set — restore and key import write it,
+    /// and the round that ends with the scan settled clears it (not
+    /// paused, marker at tip, no floor; reachable by `rl sync`). It survives a restart and covers the cases the live
     /// sync line cannot (restore right before shutdown, a paused first
     /// scan, every app start of an already-settled wallet — X77 review
     /// C1-C2, Michael 11-28). No key (created or older wallets) is
     /// allowed; an unreadable ledger refuses (fail closed). The
-    /// consolidation plan checks it in addition to X61's settled state
-    /// ([`CoreError::StillSyncing`]). Nothing else is stored.
+    /// consolidation plan checks it too and refuses with X61's
+    /// [`CoreError::StillSyncing`]. Nothing else is stored.
     FirstScanPending,
     /// Anything else (the string is a user-safe description).
     Other(String),
@@ -2114,7 +2114,7 @@ impl Core {
     ///
     /// `FirstScanPending` (P6-X77-f1) while the wallet's saved
     /// first-scan-pending flag is set: restore and key import write it,
-    /// and until the one settled steady round clears it — across restarts,
+    /// and until a round ends with the scan settled — across restarts,
     /// a paused first scan, and every app start of an already-settled
     /// wallet (X77 review C1-C2; the live sync line could not see those) —
     /// Send and Send all refuse. No key (created or older wallets) =
@@ -2534,7 +2534,8 @@ impl Core {
     /// `StillSyncing` while a sync this process started has not settled
     /// (P6-X61: the latest sync below its target or an uncovered range, the
     /// onboarding screens' gate; before any sync, as in the CLI's one-shot
-    /// `consolidate`, the stored state is used).
+    /// `consolidate`, the stored state is used) or while the saved
+    /// first-scan-pending flag is set (P6-X77).
     pub async fn plan_consolidation(
         &self,
         threshold_sats: u64,
