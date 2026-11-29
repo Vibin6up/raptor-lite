@@ -20,3 +20,4 @@ Status: **1.0.0-rc.1** — release candidate; see [CHANGELOG.md](CHANGELOG.md).
   workers follow `AGENTS.md` (created by card P0-01).
 
 License: MIT (added by P0-01). Made with Slint.
+Built by 6up Labs: https://www.6uplabs.com

@@ -873,6 +873,10 @@ pub struct AppVm {
     /// The About screen state (P5-B3-2): the version, the latest-release
     /// tag and its gated release-notes link (decision 4).
     about: about::AboutVm,
+    /// P6-X89: the About screen's browser launcher — the SAME seam the tx
+    /// detail's explorer links use (`tx_detail::spawn_browser` in
+    /// production, the UI tests' recorder via `set_about_opener`).
+    about_opener: Box<tx_detail::BrowserOpener>,
     /// The receive screen state (P5-B2-1): the current unused address, its
     /// QR symbol and the in-flight `receive_address` flag.
     receive: receive::ReceiveVm,
@@ -1320,6 +1324,9 @@ impl AppVm {
             cert_pins: settings_network::CertPinVm::default(),
             security: settings_security::SettingsSecurityVm::new(),
             about: about::AboutVm::new(),
+            // P6-X89: the About links' production launcher (the explorer
+            // links' one; `set_about_opener` swaps a recorder in tests).
+            about_opener: Box::new(tx_detail::spawn_browser),
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
@@ -3770,6 +3777,13 @@ impl AppVm {
         self.tx_detail.set_opener(opener);
     }
 
+    /// P6-X89: the About screen's twin of `set_browser_opener`: replace the
+    /// About links' launcher so UI tests record the command instead of
+    /// starting a browser.
+    pub fn set_about_opener(&mut self, opener: Box<tx_detail::BrowserOpener>) {
+        self.about_opener = opener;
+    }
+
     /// The gui.toml settings the screens read (set by `main` from the loaded
     /// config): the wallet's chain (address display + explorer base) and
     /// whether the tx detail shows explorer links (default on, finding 019).
@@ -5061,6 +5075,38 @@ impl AppVm {
             }
         }
         self.sync_about();
+    }
+
+    /// P6-X89: the About maker's mark or the `6uplabs.com` line was
+    /// pressed: open the makers' site through the About opener seam.
+    pub fn about_open_maker_site(&mut self) {
+        self.open_about_url(about::MAKER_SITE_URL);
+    }
+
+    /// P6-X89: the About credits' source line was pressed: open the GitHub
+    /// source-and-releases page.
+    pub fn about_open_source_page(&mut self) {
+        self.open_about_url(about::SOURCE_URL);
+    }
+
+    /// P6-X89: the shared About-link launcher: build the per-platform
+    /// command (the explorer links' launcher mapping) and hand it to the
+    /// opener — `tx_detail::spawn_browser` in production, the UI tests'
+    /// recorder. A spawn failure toasts (never dies silently); a refused
+    /// URL can't happen for the constant https URLs.
+    fn open_about_url(&mut self, url: &str) {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let outcome =
+            about::site_browser_command(tx_detail::Platform::current(), url, &system_root)
+                .map_err(|refused| std::io::Error::new(std::io::ErrorKind::InvalidInput, refused))
+                .and_then(|cmd| (self.about_opener)(&cmd));
+        if let Err(e) = outcome {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: format!("Could not open the link: {e}"),
+                sticky: false,
+            });
+        }
     }
 
     /// Write the `Security` global from the VM (P5-B3-2): the auto-lock
@@ -8120,6 +8166,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_check_updates_requested(move || {
             with_vm(&v, |vm| vm.request_update_check());
         });
+    // P6-X89: the maker links (the logo and the `6uplabs.com` line) and the
+    // credits' source line open their constant URLs through the About
+    // opener seam (the explorer links' launcher).
+    let v = vm.clone();
+    app.global::<AboutGlobal>().on_open_maker_site(move || {
+        with_vm(&v, |vm| vm.about_open_maker_site());
+    });
+    let v = vm.clone();
+    app.global::<AboutGlobal>().on_open_source_page(move || {
+        with_vm(&v, |vm| vm.about_open_source_page());
+    });
 
     // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
     // (pattern 25, outcome → toast) and "New address" asks Core for the next

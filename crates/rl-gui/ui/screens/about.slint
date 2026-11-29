@@ -11,6 +11,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
+import { KitFocusRing } from "../components/focus.slint"; // P6-X89
 import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
 import { AboutSlint } from "std-widgets.slint";
 
@@ -34,6 +35,13 @@ export global About {
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives it).
     callback check-updates-requested;
+    // P6-X89: the maker's mark or the `6uplabs.com` line was pressed — the
+    // VM opens the makers' site (`about::MAKER_SITE_URL`) through the
+    // browser opener seam.
+    callback open-maker-site;
+    // P6-X89: the credits' source line was pressed — the VM opens the
+    // GitHub source-and-releases page (`about::SOURCE_URL`).
+    callback open-source-page;
 }
 
 export component AboutScreen inherits Rectangle {
@@ -195,6 +203,70 @@ export component AboutScreen inherits Rectangle {
                             accessible-label: "RTM wallet by \{About.publisher}";
                         }
 
+                        // P6-X89: the makers' site link line under the maker line —
+                        // accent text, underlined on hover or keyboard focus, a
+                        // focusable button (Enter/Space) that opens the same site
+                        // as the mark (the ExplorerLink pattern, tx-detail.slint).
+                        site-link := FocusScope {
+                            width: site-t.preferred-width;
+                            height: site-t.preferred-height;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: "Open 6uplabs.com in your browser";
+
+                            property<bool> keyboard-focus: false;
+
+                            focus-gained(reason) => {
+                                site-link.keyboard-focus = reason != FocusReason.pointer-click;
+                            }
+                            focus-lost(_reason) => {
+                                site-link.keyboard-focus = false;
+                            }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    About.open-maker-site();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            site-t := Text {
+                                text: "6uplabs.com";
+                                color: Theme.accent-text;
+                                font-size: Theme.t-caption;
+                                accessible-role: none;
+                            }
+
+                            site-underline := Rectangle {
+                                visible: site-touch.has-hover || site-link.has-focus;
+                                x: 0;
+                                y: site-t.height - Theme.s1 / 4;
+                                width: site-t.preferred-width;
+                                height: Theme.s1 / 4;
+                                background: Theme.accent-text;
+                            }
+
+                            site-touch := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        site-link.keyboard-focus = false;
+                                    }
+                                }
+                                clicked => {
+                                    About.open-maker-site();
+                                }
+                            }
+
+                            site-ring := KitFocusRing {
+                                shown: site-link.has-focus && site-link.keyboard-focus;
+                                target-width: site-link.width;
+                                target-height: site-link.height;
+                                target-radius: Theme.r-sm;
+                            }
+                        }
+
                         // P6-G19 (finding 051 split 3): the copyright caption under
                         // the maker line, the same one publisher as everywhere else.
                         copyright-t := Text {
@@ -208,19 +280,66 @@ export component AboutScreen inherits Rectangle {
                 }
 
                 // Who makes Raptor Lite: the 6up Labs logo, the on-dark art on the
-                // dark themes and the on-light art on the light ones.
+                // dark themes and the on-light art on the light ones. P6-X89: the
+                // mark is a button — a pointer press or Enter/Space opens the
+                // makers' site (the `6uplabs.com` line under the name does too).
                 maker-row := HorizontalLayout {
                     alignment: start;
 
-                    maker-logo := Image {
-                        height: Theme.s8 + Theme.s4;
-                        // The art's own aspect (a wide wordmark).
-                        width: self.height * self.source.width / self.source.height;
-                        source: Theme.dark ? @image-url("../assets/brand/6up-labs-logo-on-dark.svg")
-                            : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
-                        image-fit: contain;
-                        accessible-role: AccessibleRole.image;
-                        accessible-label: About.publisher;
+                    maker-link := FocusScope {
+                        // The logo's own box (nothing else here stretches).
+                        width: maker-logo.width;
+                        height: maker-logo.height;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: "Open 6uplabs.com in your browser";
+
+                        property<bool> keyboard-focus: false;
+
+                        focus-gained(reason) => {
+                            maker-link.keyboard-focus = reason != FocusReason.pointer-click;
+                        }
+                        focus-lost(_reason) => {
+                            maker-link.keyboard-focus = false;
+                        }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == Key.Space) {
+                                About.open-maker-site();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        maker-logo := Image {
+                            height: Theme.s8 + Theme.s4;
+                            // The art's own aspect (a wide wordmark).
+                            width: self.height * self.source.width / self.source.height;
+                            source: Theme.dark ? @image-url("../assets/brand/6up-labs-logo-on-dark.svg")
+                                : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
+                            image-fit: contain;
+                            accessible-role: AccessibleRole.image;
+                            accessible-label: About.publisher;
+                        }
+
+                        maker-touch := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: pointer;
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) {
+                                    maker-link.keyboard-focus = false;
+                                }
+                            }
+                            clicked => {
+                                About.open-maker-site();
+                            }
+                        }
+
+                        maker-ring := KitFocusRing {
+                            shown: maker-link.has-focus && maker-link.keyboard-focus;
+                            target-width: maker-link.width;
+                            target-height: maker-link.height;
+                            target-radius: Theme.r-sm;
+                        }
                     }
                 }
 
@@ -265,6 +384,71 @@ export component AboutScreen inherits Rectangle {
                                 width: parent.width;
                                 height: parent.height;
                             }
+                        }
+                    }
+
+                    // P6-X89: the source-and-releases link line under the badge —
+                    // accent text, underlined on hover or keyboard focus, a
+                    // focusable button (Enter/Space) that opens SOURCE_URL.
+                    // Lands AFTER the badge row so every pinned gap above it (the
+                    // licenses row, the badge row) stays exactly as before.
+                    source-link := FocusScope {
+                        width: source-t.preferred-width;
+                        height: source-t.preferred-height;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: "Open the Raptor Lite source and releases on GitHub";
+
+                        property<bool> keyboard-focus: false;
+
+                        focus-gained(reason) => {
+                            source-link.keyboard-focus = reason != FocusReason.pointer-click;
+                        }
+                        focus-lost(_reason) => {
+                            source-link.keyboard-focus = false;
+                        }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == Key.Space) {
+                                About.open-source-page();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        source-t := Text {
+                            text: "Source and releases: github.com/Vibin6up/raptor-lite";
+                            color: Theme.accent-text;
+                            font-size: Theme.t-caption;
+                            accessible-role: none;
+                        }
+
+                        source-underline := Rectangle {
+                            visible: source-touch.has-hover || source-link.has-focus;
+                            x: 0;
+                            y: source-t.height - Theme.s1 / 4;
+                            width: source-t.preferred-width;
+                            height: Theme.s1 / 4;
+                            background: Theme.accent-text;
+                        }
+
+                        source-touch := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: pointer;
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) {
+                                    source-link.keyboard-focus = false;
+                                }
+                            }
+                            clicked => {
+                                About.open-source-page();
+                            }
+                        }
+
+                        source-ring := KitFocusRing {
+                            shown: source-link.has-focus && source-link.keyboard-focus;
+                            target-width: source-link.width;
+                            target-height: source-link.height;
+                            target-radius: Theme.r-sm;
                         }
                     }
                 }
