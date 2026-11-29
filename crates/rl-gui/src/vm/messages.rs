@@ -395,6 +395,13 @@ pub const ASSET_OUTSIDE_BODY: &str =
 pub const ASSET_OUTSIDE_CONFIRM: &str = "Use this address";
 /// Spec 4: after the popup, the field shows this under the address.
 pub const ASSET_OUTSIDE_DONE: &str = "Outside this wallet";
+/// The owner picker's `New address` button (spec 4; Q5).
+pub const NEW_ADDRESS_LABEL: &str = "New address";
+/// The Mint-to picker's first row, its default (spec 4; Q3).
+pub const SAME_AS_OWNER: &str = "Same as owner";
+/// The Mint-to picker's last row: the typed address outside this wallet
+/// (spec 4; Q3).
+pub const OUTSIDE_ROW_LABEL: &str = "Another wallet's address…";
 
 /// Spec 4: the fee info line's template. `{}` = the spork-22 asset fee in
 /// whole RTM (both slots the same value: create and every mint each pay it).

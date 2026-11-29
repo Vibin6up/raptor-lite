@@ -1,0 +1,609 @@
+// Create asset (P6-AS9a; ASSET-CREATE-SPEC §4 and §3.2 steps 1-2): one
+// scrolling form — the name with its live 1.4 check, decimals, amount per
+// mint and number of mints with the live "Maximum supply" line (Q1), the
+// owner picker ("Your first address" first, "New address" for a wallet that
+// holds an HD receive address, the imported-owner warning — Q5) and the
+// Mint-to picker ("Same as owner" default, wallet addresses, the
+// outside-address row behind the confirm popup — Q3); "Allow changes
+// later" (default off) and the IPFS hash; Review builds the request and
+// calls the draft through the door — a refusal shows inline and the form
+// stays. The review sheet is P6-AS9b (the draft result is stored in the
+// VM, not consumed here).
+//
+// Every string the VM owns (errors, the max-supply line, the picker rows,
+// the refusal, the fee line) comes from the `AssetCreate` global; the
+// static labels, hints and tooltips are the spec's §4 verbatim. Base kit
+// components and Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
+import { KitButton, KitField, KitToggle, KitListRow } from "../components/kit.slint";
+import { KitPageHeader, KitHoverTip } from "../components/kit.slint";
+
+/// The form's view state (src/vm/asset_create.rs writes; the boxes read
+/// and fire their callbacks).
+export global AssetCreate {
+    // The per-field errors ("" = not yet entered, not an error).
+    in property<string> name-error: "";
+    in property<string> decimals-error: "";
+    in property<string> amount-error: "";
+    in property<string> mints-error: "";
+    in property<string> ref-hash-error: "";
+    // The live line under amount and mints ("" = off).
+    in property<string> max-supply: "";
+    // "Allow changes later" (default off).
+    in-out property<bool> updatable: false;
+    // The owner picker (Q3): title, short address, rows, selection
+    // (-2 none, -1 "New address"), the box's open state and whether a
+    // wallet with only imported keys has the button at all (Q5).
+    in property<string> owner-title: "";
+    in property<string> owner-short: "";
+    in property<[string]> owner-rows: [];
+    in property<int> owner-sel: -2;
+    in property<bool> owner-open: false;
+    in property<bool> new-address-available: false;
+    // The warning under an imported owner address ("" = none).
+    in property<string> imported-warning: "";
+    // The Mint-to picker (Q3): title, short address, rows, selection,
+    // open state; the outside field's shown / error / confirmed state.
+    in property<string> target-title: "";
+    in property<string> target-short: "";
+    in property<[string]> target-rows: [];
+    in property<int> target-sel: 0;
+    in property<bool> target-open: false;
+    in property<bool> outside-shown: false;
+    in property<string> outside-error: "";
+    in property<bool> outside-done: false;
+    // The outside-address popup (Q3): open, and Review's press fired it
+    // (the confirm continues straight into the review).
+    in property<bool> popup-open: false;
+    // Review off while any field is bad; the draft running.
+    in property<bool> review-enabled: false;
+    in property<bool> in-flight: false;
+    // The inline refusal ("" = none) and the fee info line ("" = the
+    // draft has not landed yet — it shows from the first successful one).
+    in property<string> refusal: "";
+    in property<string> fee-line: "";
+
+    // The fields (the boxes own their text; the VM keeps the checks).
+    callback name-edited(text: string);
+    callback decimals-edited(text: string);
+    callback amount-edited(text: string);
+    callback mints-edited(text: string);
+    callback reference-hash-edited(text: string);
+    callback updatable-changed(on: bool);
+    // The pickers.
+    callback owner-toggled;
+    callback owner-picked(row: int);
+    callback new-address-pressed;
+    callback target-toggled;
+    callback target-picked(row: int);
+    callback outside-address-edited(text: string);
+    // The popup and the review.
+    callback popup-cancel;
+    callback popup-confirm;
+    callback review-requested;
+}
+
+// The field's info icon (spec 4): a vector circle with a stem and a dot —
+// never a font character (cookbook pattern 31). Hovering it shows the
+// tooltip.
+component InfoDot {
+    out property<bool> hovered: touch.has-hover;
+    width: 16px;
+    height: 16px;
+
+    Path {
+        x: 1px;
+        y: 1px;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 4 12 A 8 8 0 1 1 20 12 A 8 8 0 1 1 4 12 M 12 11 L 12 16 M 12 7.5 L 12 8";
+        stroke: Theme.muted;
+        stroke-width: 2px;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "More info";
+    }
+}
+
+export component AssetCreateScreen inherits Rectangle {
+    background: Theme.bg;
+
+    // P6-W31 (focus-current join, route 25): arriving puts the focus in
+    // the name field — the first box of the form.
+    property<int> focus-ask: 0;
+    public function focus-first() {
+        root.focus-ask += 1;
+    }
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        header := KitPageHeader {
+            title: "Create asset";
+        }
+
+        form-flick := Flickable {
+            flicked => { AutoLock.activity(); }
+            vertical-stretch: 1;
+            width: parent.width - 2 * Theme.s4;
+
+            form-col := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s2;
+                padding-bottom: Theme.s2;
+
+                name-field := KitField {
+                    property<int> asked: root.focus-ask;
+                    changed asked => {
+                        self.focus();
+                    }
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
+                    label: "Name";
+                    placeholder: "3 to 128 characters: A-Z, 0-9, dot, underscore";
+                    error: AssetCreate.name-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.name-edited(t);
+                    }
+                }
+
+                dec-field := KitField {
+                    label: "Decimals";
+                    placeholder: "0 to 8";
+                    error: AssetCreate.decimals-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.decimals-edited(t);
+                    }
+                }
+
+                amount-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Amount per mint";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+                    amount-info := InfoDot {}
+                }
+                amount-field := KitField {
+                    label: "";
+                    placeholder: "Whole number. Every mint makes exactly this many.";
+                    error: AssetCreate.amount-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.amount-edited(t);
+                    }
+                }
+
+                mints-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Number of mints";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+                    mints-info := InfoDot {}
+                }
+                mints-field := KitField {
+                    label: "";
+                    placeholder: "1 to 65535. This cannot be raised later.";
+                    error: AssetCreate.mints-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.mints-edited(t);
+                    }
+                }
+
+                // Q1: the live line, while both numbers are in range.
+                if AssetCreate.max-supply != "": max-supply-t := Text {
+                    text: AssetCreate.max-supply;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: AssetCreate.max-supply;
+                }
+
+                // ── The owner picker (spec Q3) ──
+                owner-head := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Owner address";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+                    owner-info := InfoDot {}
+                }
+                owner-box := Rectangle {
+                    height: Math.max(Theme.control-h, owner-lines.preferred-height);
+                    background: Theme.bg;
+                    border-radius: Theme.r-md;
+                    border-width: 1px;
+                    border-color: owner-touch.has-hover ? Theme.accent : Theme.border;
+                    accessible-role: AccessibleRole.combobox;
+                    accessible-label: "Owner address";
+                    accessible-value: AssetCreate.owner-title;
+                    accessible-expandable: true;
+                    accessible-expanded: AssetCreate.owner-open;
+                    accessible-action-default => {
+                        AssetCreate.owner-toggled();
+                    }
+                    owner-lines := VerticalLayout {
+                        x: Theme.s3;
+                        width: parent.width - 2 * Theme.s3 - Theme.s4;
+                        height: parent.height;
+                        padding-top: Theme.s2;
+                        padding-bottom: Theme.s2;
+                        spacing: Theme.s1 / 2;
+                        alignment: center;
+                        Text {
+                            overflow: elide;
+                            text: AssetCreate.owner-title;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            accessible-role: none;
+                        }
+                        if AssetCreate.owner-short != "": Text {
+                            overflow: elide;
+                            text: AssetCreate.owner-short;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: none;
+                        }
+                    }
+                    Path {
+                        x: parent.width - Theme.s3 - self.width;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.s3;
+                        height: Theme.s3;
+                        viewbox-width: 12;
+                        viewbox-height: 12;
+                        commands: AssetCreate.owner-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
+                        stroke: Theme.muted;
+                        stroke-width: 1.5px;
+                        accessible-role: none;
+                    }
+                    owner-touch := TouchArea {
+                        accessible-role: none;
+                        clicked => {
+                            AssetCreate.owner-toggled();
+                        }
+                    }
+                }
+                owner-list := VerticalLayout {
+                    visible: AssetCreate.owner-open;
+                    height: self.visible ? self.preferred-height : 0;
+                    spacing: 0;
+                    for row[i] in AssetCreate.owner-rows: KitListRow {
+                        title: row;
+                        selected: i == AssetCreate.owner-sel;
+                        clicked => {
+                            AssetCreate.owner-picked(i);
+                        }
+                    }
+                }
+                // Q5: the button is absent for a wallet with only
+                // imported keys.
+                if AssetCreate.new-address-available: new-addr-row := HorizontalLayout {
+                    alignment: start;
+
+                    new-addr-btn := KitButton {
+                        text: "New address";
+                        secondary: true;
+                        clicked => {
+                            AssetCreate.new-address-pressed();
+                        }
+                    }
+                }
+                // Under an imported owner address (warning style).
+                if AssetCreate.imported-warning != "": imported-warn-t := Text {
+                    text: AssetCreate.imported-warning;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: AssetCreate.imported-warning;
+                }
+
+                // ── The Mint-to picker (spec Q3) ──
+                target-head := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Mint to";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+                    target-info := InfoDot {}
+                }
+                target-box := Rectangle {
+                    height: Math.max(Theme.control-h, target-lines.preferred-height);
+                    background: Theme.bg;
+                    border-radius: Theme.r-md;
+                    border-width: 1px;
+                    border-color: target-touch.has-hover ? Theme.accent : Theme.border;
+                    accessible-role: AccessibleRole.combobox;
+                    accessible-label: "Mint to";
+                    accessible-value: AssetCreate.target-title;
+                    accessible-expandable: true;
+                    accessible-expanded: AssetCreate.target-open;
+                    accessible-action-default => {
+                        AssetCreate.target-toggled();
+                    }
+                    target-lines := VerticalLayout {
+                        x: Theme.s3;
+                        width: parent.width - 2 * Theme.s3 - Theme.s4;
+                        height: parent.height;
+                        padding-top: Theme.s2;
+                        padding-bottom: Theme.s2;
+                        spacing: Theme.s1 / 2;
+                        alignment: center;
+                        Text {
+                            overflow: elide;
+                            text: AssetCreate.target-title;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            accessible-role: none;
+                        }
+                        if AssetCreate.target-short != "": Text {
+                            overflow: elide;
+                            text: AssetCreate.target-short;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: none;
+                        }
+                    }
+                    Path {
+                        x: parent.width - Theme.s3 - self.width;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.s3;
+                        height: Theme.s3;
+                        viewbox-width: 12;
+                        viewbox-height: 12;
+                        commands: AssetCreate.target-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
+                        stroke: Theme.muted;
+                        stroke-width: 1.5px;
+                        accessible-role: none;
+                    }
+                    target-touch := TouchArea {
+                        accessible-role: none;
+                        clicked => {
+                            AssetCreate.target-toggled();
+                        }
+                    }
+                }
+                target-list := VerticalLayout {
+                    visible: AssetCreate.target-open;
+                    height: self.visible ? self.preferred-height : 0;
+                    spacing: 0;
+                    for row[i] in AssetCreate.target-rows: KitListRow {
+                        title: row;
+                        selected: i == AssetCreate.target-sel;
+                        clicked => {
+                            AssetCreate.target-picked(i);
+                        }
+                    }
+                }
+                // The outside-address field, when that row was picked.
+                if AssetCreate.outside-shown: outside-field := KitField {
+                    label: "Address outside this wallet";
+                    error: AssetCreate.outside-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.outside-address-edited(t);
+                    }
+                }
+                if AssetCreate.outside-done: outside-done-t := Text {
+                    text: "Outside this wallet";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Outside this wallet";
+                }
+
+                // Allow changes later (default off, one help line).
+                updatable-toggle := KitToggle {
+                    label: "Allow changes later";
+                    checked <=> AssetCreate.updatable;
+                    disabled: AssetCreate.in-flight;
+                    changed => {
+                        AssetCreate.updatable-changed(AssetCreate.updatable);
+                    }
+                }
+                updatable-hint-t := Text {
+                    text: "Lets the owner change these settings in a later version of Raptor Lite.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Lets the owner change these settings in a later version of Raptor Lite.";
+                }
+
+                hash-field := KitField {
+                    label: "IPFS hash (optional)";
+                    placeholder: "Up to 128 characters";
+                    error: AssetCreate.ref-hash-error;
+                    max-width: Theme.content-max-form;
+                    edited(t) => {
+                        AssetCreate.reference-hash-edited(t);
+                    }
+                }
+
+                // The fee info line: from the first successful draft on
+                // (the review sheet takes it from the same hook, P6-AS9b).
+                if AssetCreate.fee-line != "": fee-t := Text {
+                    text: AssetCreate.fee-line;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: AssetCreate.fee-line;
+                }
+
+                // The inline refusal (a draft was refused; the form
+                // stays — card item 4).
+                if AssetCreate.refusal != "": refusal-t := Text {
+                    text: AssetCreate.refusal;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: AssetCreate.refusal;
+                }
+
+                btn-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s3;
+
+                    cancel := KitButton {
+                        text: "Cancel";
+                        secondary: true;
+                        disabled: AssetCreate.in-flight;
+                        clicked => {
+                            Nav.back();
+                        }
+                    }
+
+                    review := KitButton {
+                        text: "Review";
+                        disabled: !AssetCreate.review-enabled || AssetCreate.in-flight;
+                        clicked => {
+                            AssetCreate.review-requested();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The outside-address popup (spec 4): a full-screen overlay, the
+    // address-book confirm pattern — the VM opens it when Review is
+    // pressed with an unconfirmed outside address; "Use this address"
+    // continues straight into the review.
+    popup-overlay := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        visible: AssetCreate.popup-open;
+        background: Theme.bg;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            cross-axis-alignment: center;
+            spacing: Theme.s3;
+
+            popup-box := Rectangle {
+                width: parent.width - Theme.s8;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+                border-radius: Theme.r-lg;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    popup-title-t := Text {
+                        text: "Mint to another wallet?";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Mint to another wallet?";
+                    }
+
+                    popup-body-t := Text {
+                        text: "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: TextWrap.word-wrap;
+                        horizontal-stretch: 1;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Mint to another wallet? warning";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        popup-confirm-b := KitButton {
+                            text: "Use this address";
+                            clicked => {
+                                AssetCreate.popup-confirm();
+                            }
+                        }
+
+                        popup-cancel-b := KitButton {
+                            secondary: true;
+                            text: "Cancel";
+                            clicked => {
+                                AssetCreate.popup-cancel();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The field tooltips (spec 4, the info icons): one box for the four
+    // zones, drawn last so it sits over the form (the home screen's tip
+    // pattern).
+    property<int> tip-item: amount-info.hovered ? 0
+        : mints-info.hovered ? 1
+        : owner-info.hovered ? 2
+        : target-info.hovered ? 3
+        : -1;
+    tip := KitHoverTip {
+        text: root.tip-item == 0 ? "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+            : root.tip-item == 1 ? "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+            : root.tip-item == 2 ? "This address controls the asset and signs every mint, so it must stay in this wallet."
+            : "Where each mint's tokens are sent.";
+        shown: root.tip-item >= 0;
+        anchor-x: (root.tip-item == 0 ? amount-info.absolute-position.x
+            : root.tip-item == 1 ? mints-info.absolute-position.x
+            : root.tip-item == 2 ? owner-info.absolute-position.x
+            : target-info.absolute-position.x) - root.absolute-position.x;
+        anchor-y: (root.tip-item == 0 ? amount-info.absolute-position.y
+            : root.tip-item == 1 ? mints-info.absolute-position.y
+            : root.tip-item == 2 ? owner-info.absolute-position.y
+            : target-info.absolute-position.y) - root.absolute-position.y;
+        anchor-width: 16px;
+        anchor-height: 16px;
+        area-width: root.width;
+        area-height: root.height;
+    }
+}
