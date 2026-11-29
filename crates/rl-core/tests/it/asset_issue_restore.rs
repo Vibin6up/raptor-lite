@@ -16,10 +16,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rl_core::api::{Core, Event, OwnedAsset};
-use rl_core::spv::{RuntimeWatch, ScanState, SpvEvent, SpvRuntime, WalletWatch, spv_scan_state};
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, RuntimeWatch, ScanPhase, ScanState, SpvError, SpvEvent,
+    SpvRuntime, SpvSide, WalletWatch, spv_scan_state,
+};
 use rl_core::{Chain, Params};
 use rl_primitives::block::Block;
 use rl_primitives::hash::{Hash160, Hash256};
@@ -42,6 +46,75 @@ use crate::hidden_catchup::{Side, make_chain, tip};
 
 const T0: u32 = 1_614_369_600;
 
+/// A side whose scan delivers what filtered blocks do: the normal
+/// transactions of the chain that a watch asks for. While `fail` is set it
+/// has no peer to scan with.
+#[derive(Default)]
+struct ScanSide {
+    /// The chain: each block's hash and the transactions put in it.
+    chain: OnceLock<Vec<(Hash256, Vec<RawTx>)>>,
+    fail: AtomicBool,
+}
+
+impl SpvSide for ScanSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Side.headers()
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Side.sml(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        Side.sporks()
+    }
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError> {
+        Side.chainlock(tip)
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "no scan peer".into(),
+            });
+        }
+        let chain = self.chain.get().unwrap();
+        let asked = |tx: &RawTx| {
+            let pays = |h: &Hash160| tx.outputs.iter().any(|o| o.script == p2pkh(*h));
+            !tx.hidden_from_filtered_blocks()
+                && (watch.hash160s.iter().any(pays)
+                    || (tx.inputs.iter()).any(|i| {
+                        watch
+                            .outpoints
+                            .iter()
+                            .any(|o| o.txid == i.prev_out.txid && o.vout == i.prev_out.vout)
+                    }))
+        };
+        let mut events = Vec::new();
+        for (height, (hash, txs)) in chain.iter().enumerate().skip(start as usize) {
+            for tx in txs.iter().filter(|tx| asked(tx)) {
+                events.push(SpvEvent::ScanTx {
+                    tx: tx.clone(),
+                    height: height as u64,
+                    block_hash: *hash,
+                });
+            }
+        }
+        Ok(ScanPhase {
+            scanned: chain.len() as u64 - 1,
+            events,
+            withheld: Vec::new(),
+        })
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Side.mempool()
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
 /// The sync's runtime on the open wallet's ledger, watching `me`, over a
 /// stored chain whose blocks 1.. hold `blocks` (block 0 is empty); this
 /// session's scan range is all of them.
@@ -54,28 +127,33 @@ struct Session {
 
 impl Session {
     fn new(tag: &str, dir: &Path, me: Hash160, blocks: &[Vec<RawTx>]) -> Self {
+        Self::scanned_by(Arc::default(), tag, dir, me, blocks)
+    }
+
+    fn scanned_by(
+        side: Arc<ScanSide>,
+        tag: &str,
+        dir: &Path,
+        me: Hash160,
+        blocks: &[Vec<RawTx>],
+    ) -> Self {
         let extra: Vec<Vec<RawTx>> = std::iter::once(vec![])
             .chain(blocks.iter().cloned())
             .collect();
         let times: Vec<u32> = (0..extra.len() as u32).map(|i| T0 + 120 * i).collect();
         let (chain, hashes, blocks) = make_chain(tag, 0, &times, &extra);
+        let scanned = hashes.iter().copied().zip(extra).collect();
+        side.chain.set(scanned).unwrap();
         let top = hashes.len() as u64 - 1;
         let (tx, rx) = broadcast::channel::<Event>(64);
         let ledger = Ledger::open(wallet_path(dir), Params::REGTEST).unwrap();
-        let mut spv = SpvRuntime::new(
-            Chain::Regtest,
-            Arc::new(Side),
-            None,
-            tx,
-            Box::new(|| 0),
-            Some(ledger),
-        )
-        .with_chain_dir(chain)
-        .with_watch(WatchSet {
-            hash160s: vec![me],
-            outpoints: Vec::new(),
-        })
-        .with_catchup_range(Some((0, top)));
+        let mut spv = SpvRuntime::new(Chain::Regtest, side, None, tx, Box::new(|| 0), Some(ledger))
+            .with_chain_dir(chain)
+            .with_watch(WatchSet {
+                hash160s: vec![me],
+                outpoints: Vec::new(),
+            })
+            .with_catchup_range(Some((0, top)));
         spv.on_event(tip(top, hashes[top as usize])).unwrap();
         Session {
             spv,
@@ -98,6 +176,12 @@ impl Session {
             .collect();
         let booked = self.spv.apply_hidden_catchup(&fetched).unwrap();
         (plan.iter().map(|(h, _)| *h).collect(), booked)
+    }
+
+    /// The heights the next pass asks for.
+    fn plan(&mut self) -> Vec<u64> {
+        let plan = self.spv.plan_hidden_catchup().unwrap();
+        plan.heights.iter().map(|(h, _)| *h).collect()
     }
 
     /// The whole range served, booked as the app does it: on the open
@@ -392,10 +476,28 @@ async fn hidden_payments_to_addresses_without_a_row_are_booked() {
     core.stop();
 }
 
-/// P6-X69f (A7 review N2): the window grows at a hidden tx, a NORMAL tx above
-/// it pays an address of the grown window, and a hidden tx above that spends
-/// the coin and pays nobody here. Only the re-check finds the coin, so the
-/// blocks above the growth are read once more after it, and only once more.
+/// A value of the wallet file's settings, written first with `write`.
+fn setting(dir: &Path, key: &str, write: Option<&str>) -> String {
+    let conn = Connection::open(wallet_path(dir)).unwrap();
+    if let Some(v) = write {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            [key, v],
+        )
+        .unwrap();
+    }
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+        r.get(0)
+    })
+    .unwrap_or_default()
+}
+
+/// P6-X69f (A7 review N2), P6-X98 (X69f review C1): the window grows at a
+/// hidden tx, a NORMAL tx in that block or above it pays an address of the
+/// grown window, and a hidden tx further on spends the coin and pays nobody
+/// here. Only the re-check finds the coin, so the blocks from the growth up
+/// are read once more after it, also when a round's re-check fails first (the
+/// catch-up runs all the same), and only once more.
 #[tokio::test]
 async fn blocks_above_a_hidden_growth_are_read_again() {
     let _lock = lock().await;
@@ -418,55 +520,112 @@ async fn blocks_above_a_hidden_growth_are_read_again() {
     let core = CoreOnly::new(start_core(&dir));
 
     let (create, id) = crafted_create(&payload("REREAD", me, me, 5), first, 1);
-    let mut normal = create.clone();
-    normal.tx_type = 0;
-    normal.extra_payload = vec![];
-    normal.inputs[0].prev_out.vout += 7;
-    normal.outputs = vec![TxOut {
-        value: COIN,
-        script: p2pkh(beyond),
-    }];
-    let mut spend = crafted_mint(&id, h160(&foreign()), 3);
-    spend.inputs[0].prev_out = OutPoint {
-        txid: normal.txid(),
-        vout: 0,
+    let normal = |n: u32| {
+        let mut tx = create.clone();
+        tx.tx_type = 0;
+        tx.extra_payload = vec![];
+        tx.inputs[0].prev_out.vout += n;
+        tx.outputs = vec![TxOut {
+            value: COIN,
+            script: p2pkh(beyond),
+        }];
+        tx
     };
-    let blocks = [vec![], vec![create], vec![normal.clone()], vec![spend]];
-    let mut s = Session::new("x69f-n2", &dir, me, &blocks).with_wallet(&dir);
+    let spend = |coin: &RawTx, n: u32| {
+        let mut tx = crafted_mint(&id, h160(&foreign()), n);
+        tx.inputs[0].prev_out = OutPoint {
+            txid: coin.txid(),
+            vout: 0,
+        };
+        tx
+    };
+    let (same, above) = (normal(7), normal(8));
+    let blocks = [
+        vec![],
+        vec![create.clone(), same.clone(), spend(&same, 3)],
+        vec![above.clone()],
+        vec![spend(&above, 4)],
+    ];
+    let side = Arc::new(ScanSide::default());
+    let mut s = Session::scanned_by(side.clone(), "x69f-n2", &dir, me, &blocks).with_wallet(&dir);
     let top = s.top();
-    Connection::open(wallet_path(&dir))
-        .unwrap()
-        .execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES ('scanned_height', ?1)",
-            [top.to_string()],
-        )
-        .unwrap();
+    setting(&dir, "scanned_height", Some(&top.to_string()));
     synced(&core, top).await;
+    let spent = |tx: &RawTx| coin(&dir, tx, 0).map(|c| c.2);
     assert_eq!(s.catch_up_wallet(), 1, "the create");
+    assert_eq!(setting(&dir, "scan_growth_floor", None), "1");
 
-    // The re-check from the growth: it books the normal payment, with the
-    // grown window.
-    RuntimeWatch.mark_paid(&beyond).unwrap();
-    let hash = s.hashes[3];
-    s.spv
-        .on_event(SpvEvent::ScanTx {
-            tx: normal.clone(),
-            height: 3,
-            block_hash: hash,
-        })
-        .unwrap();
-    let mut s = s.with_wallet(&dir);
-    assert_eq!(coin(&dir, &normal, 0).map(|c| c.2), Some(false));
+    // The re-check cannot run. Nothing is asked for while it is owed, and the
+    // blocks that wait for it stay on the record.
+    side.fail.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert!(s.spv.pump(&RuntimeWatch).is_err(), "no scan peer");
+        assert!(s.plan().is_empty());
+        assert_eq!(s.catch_up_wallet(), 0);
+    }
+    assert_eq!(spent(&same), None);
+    assert_eq!(setting(&dir, "catchup_unchecked_from", None), "2");
 
-    // The blocks above the growth again (block 2 itself is not read again):
-    // the spend is found, and nothing is left to read.
-    let plan: Vec<u64> = (s.spv.plan_hidden_catchup().unwrap().heights.iter())
-        .map(|(h, _)| *h)
-        .collect();
-    assert_eq!(plan, vec![3, 4]);
-    assert_eq!(s.catch_up_wallet(), 1, "the spend");
-    assert_eq!(coin(&dir, &normal, 0).map(|c| c.2), Some(true));
-    assert!(s.spv.plan_hidden_catchup().unwrap().heights.is_empty());
+    // It runs: the normal payments are booked, with the grown window.
+    side.fail.store(false, Ordering::SeqCst);
+    s.spv.pump(&RuntimeWatch).unwrap();
+    assert_eq!((spent(&same), spent(&above)), (Some(false), Some(false)));
+    assert_eq!(setting(&dir, "scan_growth_floor", None), "");
+
+    // The blocks from the growth up again: both spends are found.
+    assert_eq!(s.plan(), vec![2, 3, 4]);
+    assert_eq!(s.catch_up_wallet(), 2, "the spends");
+    assert_eq!((spent(&same), spent(&above)), (Some(true), Some(true)));
+    assert_eq!(setting(&dir, "catchup_unchecked_from", None), "");
+    // New finds ask for one more re-check; it ends the floor, and no block is
+    // read a third time.
+    assert!(s.plan().is_empty());
+    s.spv.pump(&RuntimeWatch).unwrap();
+    assert_eq!(setting(&dir, "scan_growth_floor", None), "", "nothing owed");
+    assert!(s.plan().is_empty(), "and nothing is left to read");
+    assert_eq!(setting(&dir, "catchup_unchecked_from", None), "");
+    core.stop();
+}
+
+/// P6-X98 (X69f review C1): while a re-check is owed the full-block tail above
+/// its floor waits, but a hidden tx seen in the mempool is still found in its
+/// block. That block is not asked for again in every round; it is read once
+/// more, with the tail, when the floor is gone.
+#[tokio::test]
+async fn a_waiting_tx_is_found_while_a_recheck_is_owed() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("x98-wait").await;
+    let addr = core.receive_address(None).await;
+    let me = h160(&addr);
+    let (create, _) = crafted_create(&payload("WAITING", me, me, 5), me, 1);
+    let blocks = [vec![], vec![], vec![create.clone()]];
+    let side = Arc::new(ScanSide::default());
+    let mut s = Session::scanned_by(side.clone(), "x98-wait", &dir, me, &blocks).with_wallet(&dir);
+    let top = s.top();
+    setting(&dir, "scanned_height", Some(&top.to_string()));
+    setting(&dir, "scan_growth_floor", Some("1"));
+    synced(&core, top).await;
+    assert_eq!(s.plan(), vec![1], "the tail above the floor waits");
+
+    let seen = SpvEvent::Seen {
+        tx: create.clone(),
+        peers: 2,
+    };
+    s.spv.on_event(seen).unwrap();
+    assert_eq!(s.plan(), vec![1, 3]);
+    assert_eq!(s.catch_up_wallet(), 1, "found in its block");
+    assert_eq!(coin(&dir, &create, 0).map(|c| c.2), Some(false));
+    for _ in 0..2 {
+        assert!(s.plan().is_empty(), "not asked for again");
+    }
+    assert_eq!(setting(&dir, "catchup_unchecked_from", None), "2");
+
+    s.spv.pump(&RuntimeWatch).unwrap();
+    assert_eq!(setting(&dir, "scan_growth_floor", None), "");
+    assert_eq!(s.plan(), vec![2, 3]);
+    assert_eq!(s.catch_up_wallet(), 0);
+    assert!(s.plan().is_empty());
+    assert_eq!(setting(&dir, "catchup_unchecked_from", None), "");
     core.stop();
 }
 

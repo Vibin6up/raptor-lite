@@ -1414,6 +1414,69 @@ fn x69f_addresses_past_the_pass_cap_are_rechecked() {
     );
 }
 
+/// P6-X98 (X69f review C3): the exchange succeeds and its booking fails, then
+/// the P2P scan that takes over is cut at block 3 and resumed in the same
+/// process. A payment in the rest widens the window: no restore proved the
+/// blocks below the resume point, so the re-check covers the wallet's range.
+#[test]
+fn x98_c3_a_restore_that_was_not_booked_proves_nothing() {
+    let sc = scenario();
+    let (a, b, c) = (addr(1), addr(2), addr(9));
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    let wallet = ScriptedWallet::new(vec![a, b]);
+    let (dir, db) = make_wallet_db("x98-c3", &[("first_scan_pending", "1")]);
+    let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
+    for (i, h) in [a, b, c].iter().enumerate() {
+        note_address(&ledger, h, i as u32);
+    }
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        tx,
+        clock_fixed(0),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db.clone()))
+    .with_chain_dir(make_chain_dir(&sc))
+    .with_electrum(Some(ElectrumConfig {
+        servers: vec![fe.server.clone()],
+        socks5: None,
+    }));
+    let sql = |sql: &str| {
+        let db = WalletDb::open(&db).unwrap();
+        db.conn().execute_batch(sql).unwrap();
+    };
+
+    sql("CREATE TRIGGER nobook BEFORE INSERT ON transactions
+         BEGIN SELECT RAISE(ABORT, 'injected'); END;");
+    assert!(rt.startup(&wallet).is_err(), "the booking fails");
+    assert!(!fe.history_requests().is_empty(), "the exchange ran");
+    assert!(side.scan_calls().is_empty(), "and no scan");
+
+    sql("DROP TRIGGER nobook;");
+    WalletDb::open(&db)
+        .unwrap()
+        .settings_set("scanned_height", "3")
+        .unwrap();
+    wallet.grow(b, c);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    rt.startup(&wallet).unwrap();
+    assert_eq!(wallet.window(), vec![a, b, c], "the window widened");
+    assert_eq!(
+        side.scan_calls(),
+        vec![(2, 4), (3, 1)],
+        "the re-check starts at the wallet's own start"
+    );
+}
+
 /// P6-X69f (X93 review F3): a fast restore has no pass end to report, so it
 /// says `Scanning` at its height once booked, before the mempool look and the
 /// `SteadyState` after it.
