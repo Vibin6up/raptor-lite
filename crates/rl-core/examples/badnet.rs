@@ -1223,7 +1223,13 @@ fn scan_pass(
         withheld += batch.withheld.len();
         banned += batch.banned.len();
         for (t, h) in &batch.withheld {
-            let _ = t;
+            eprintln!(
+                "[{}] {}: withheld payment {} at height {} (re-asked at the pass end)",
+                stamp(),
+                label,
+                t.to_display_hex(),
+                h
+            );
             lowest_withheld = Some(lowest_withheld.map_or(*h, |o: u64| o.min(*h)));
         }
         for ev in &batch.events {
@@ -1262,11 +1268,12 @@ fn scan_pass(
             }
             break;
         }
-        // Cap the resume point below any withheld payment (P3-H7, F20).
-        let resume = match lowest_withheld {
-            Some(hw) if hw <= batch.scanned => hw - 1,
-            _ => batch.scanned,
-        };
+        // P3-H7 (F20), exactly as the app's pump loop does it: the
+        // withheld cap is a PERSISTED resume point (the next round /
+        // pass re-asks from below it) — the LIVE cursor within this
+        // pass always continues from `scanned + 1`, so a mid-pass
+        // withheld never tears the running session down (the done
+        // branch below re-asks from below the lowest one, capped).
         if restart_due && restart_point.unwrap_or(0) <= batch.scanned {
             restarts += 1;
             eprintln!(
@@ -1281,7 +1288,7 @@ fn scan_pass(
                 .map_err(|e| format!("{label}: LiveNet restart: {e}"))?;
             restart_due = false;
         }
-        cursor = resume + 1;
+        cursor = batch.scanned + 1;
     }
     Ok(PassResult {
         found,
