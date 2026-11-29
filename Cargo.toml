@@ -128,6 +128,41 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# P6-X99: test builds only (the release and dist profiles don't change). The
+# dependencies and our own crates below the core are optimized, with overflow
+# checks and debug assertions still on; rl-core, rl-gui and rl-cli stay at 0
+# for quick rebuilds. Measured: rl-spv's tests 49 min -> 5 min, rl-gui's `it`
+# 9.5 -> 2 min (both in 6 processes).
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.rl-primitives]
+opt-level = 1
+
+[profile.dev.package.rl-ghostrider]
+opt-level = 1
+
+[profile.dev.package.rl-bls]
+opt-level = 1
+
+[profile.dev.package.rl-store]
+opt-level = 1
+
+[profile.dev.package.rl-p2p]
+opt-level = 1
+
+[profile.dev.package.rl-spv]
+opt-level = 1
+
+[profile.dev.package.rl-wallet]
+opt-level = 1
+
+[profile.dev.package.rl-electrum]
+opt-level = 1
+
+[profile.dev.package.rl-services]
+opt-level = 1
+
 # Packaging builds only (`cargo xtask dist linux`, P6-B1a; PLAN §11 P6-B1):
 # same as release but with thin LTO, one codegen unit and a stripped binary —
 # runtime speed is the goal, and no debug symbols ride along in the AppImage
