@@ -560,13 +560,22 @@ async fn one_first_with(
         .collect();
     // `voted`: the refusal below is [`broadcast_tx`]'s two-network vote.
     let mut voted = rest.len() >= 3;
-    let mut relay = Err(BroadcastError::NotEnoughOpen { n: 0 });
-    if voted {
-        relay = broadcast_tx(magic, &rest, tx, socks5).await;
-    }
-    if matches!(relay, Err(BroadcastError::NotEnoughOpen { .. })) {
-        voted = false;
-        relay = relay_direct(magic, &rest, &frame, txid, proxy).await;
+    let mut relay = if voted {
+        broadcast_tx(magic, &rest, tx, socks5).await
+    } else {
+        relay_direct(magic, &rest, &frame, txid, proxy).await
+    };
+    match relay {
+        // Not one of them opens: no second walk over the same dead peers.
+        Err(BroadcastError::NotEnoughOpen { n: 0 }) => {
+            note(txid, |n| n.unconfirmed = true);
+            return Ok(txid);
+        }
+        Err(BroadcastError::NotEnoughOpen { .. }) => {
+            voted = false;
+            relay = relay_direct(magic, &rest, &frame, txid, proxy).await;
+        }
+        _ => {}
     }
     match relay {
         Ok(h) => Ok(h),
@@ -582,7 +591,7 @@ async fn one_first_with(
             // confirmed assets there, after the inputs check, so our own
             // create cannot be the one that took it. Any other reason depends
             // on the peer's own state.
-            let undo = !held && voted && reason.contains("bad-assets-dup-name");
+            let undo = !held && voted && reason.contains(TAKEN_NAME);
             if undo {
                 Err(BroadcastError::Rejected {
                     endpoint,
@@ -610,6 +619,9 @@ async fn one_first_with(
         }
     }
 }
+
+/// Core's reject reason for a create whose name another asset already has.
+const TAKEN_NAME: &str = "bad-assets-dup-name";
 
 /// The relay of a one-peer-first send when fewer than three peers remain, or
 /// open, after the first (P6-AS4-f1, A4 C3): deliver to every remaining
@@ -659,7 +671,7 @@ async fn relay_direct(
                 Ok(Ok(raw)) => {
                     if let Obs::Rejected { code, reason } = classify(&raw, &txid) {
                         if code != REJECT_DUPLICATE {
-                            let taken = reason.contains("bad-assets-dup-name");
+                            let taken = reason.contains(TAKEN_NAME);
                             let e = BroadcastError::Rejected {
                                 endpoint: ep.to_string(),
                                 reason,
@@ -1162,7 +1174,17 @@ struct Vote {
 /// code — a fee bump cannot cure spent inputs — and `fee` is false whatever
 /// its text says (a non-fee code whose text reads "mempool full" offers no
 /// Priority re-send).
+///
+/// P6-AS4-f2: a taken name ([`TAKEN_NAME`]) undoes a create, so it is
+/// reported only when every vote says it. Next to another reason that one is
+/// reported: one network's word is no verdict.
 fn reported_reject(votes: &[Vote]) -> Option<(&Vote, bool)> {
+    let taken = |v: &&Vote| v.reason.contains(TAKEN_NAME);
+    if votes.iter().any(|v| taken(&v))
+        && let Some(v) = votes.iter().find(|v| !taken(v))
+    {
+        return Some((v, false));
+    }
     if let Some(v) = votes.iter().find(|v| v.code != REJECT_INSUFFICIENTFEE) {
         return Some((v, false));
     }
@@ -2010,10 +2032,15 @@ mod tests {
         ((addr.ip().to_string(), addr.port()), touched)
     }
 
-    /// A loopback endpoint nobody listens on (bound, then dropped).
+    /// A loopback endpoint nobody listens on: bound, never listening, and
+    /// held until the test process ends. A port that is only bound and dropped
+    /// can be another test's mock a moment later (WSL has 4,096 of them).
     fn dead_endpoint(host: &str) -> (String, u16) {
-        let l = std::net::TcpListener::bind((host, 0)).expect("bind");
-        let addr = l.local_addr().expect("addr");
+        let s = tokio::net::TcpSocket::new_v4().expect("socket");
+        s.bind(std::net::SocketAddr::new(host.parse().expect("ip"), 0))
+            .expect("bind");
+        let addr = s.local_addr().expect("addr");
+        std::mem::forget(s);
         (addr.ip().to_string(), addr.port())
     }
 
@@ -2812,6 +2839,26 @@ mod tests {
         let notes = take_send_notes(txid);
         assert!(notes.unconfirmed, "{notes:?}");
         assert!(notes.reject_reason.is_some(), "{notes:?}");
+    }
+
+    /// Two networks, but only one says the name is taken: no verdict on the
+    /// name, in both orders.
+    #[test]
+    fn a_taken_name_is_reported_only_when_every_vote_says_it() {
+        let vote = |code: u8, reason: &str| Vote {
+            endpoint: "p".into(),
+            code,
+            reason: reason.into(),
+        };
+        let taken = || vote(0x10, "tx: bad-assets-dup-name");
+        let full = || vote(REJECT_INSUFFICIENTFEE, "tx: mempool full");
+        for votes in [[taken(), full()], [full(), taken()]] {
+            let (v, fee) = reported_reject(&votes).expect("two votes");
+            assert_eq!((v.reason.as_str(), fee), ("tx: mempool full", false));
+        }
+        let both = [taken(), taken()];
+        let (v, fee) = reported_reject(&both).expect("two votes");
+        assert_eq!((v.reason.as_str(), fee), ("tx: bad-assets-dup-name", false));
     }
 
     /// One peer's word is no vote: with two peers left the taken name of one
