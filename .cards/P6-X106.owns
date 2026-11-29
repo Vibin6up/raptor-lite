@@ -1,0 +1,9 @@
+# P6-X106: the restore notes' truth — the Private futures note reworded + the Fast tokens note
+# (mode-cards.slint, its tests, the guide's old-futures paragraph, the shots that show the cards)
+.cards/P6-X106.owns
+crates/rl-gui/ui/components/mode-cards.slint
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+docs/USER-GUIDE.md
+reports/p5-shots/onboarding-restore-*.png
+reports/p5-shots/onboarding-import-*.png
+RETRY-NOTES-P6-X106-restoretext.md
