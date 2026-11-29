@@ -609,7 +609,7 @@ async fn derive_height(client: &mut ElectrumClient, tx: &RawTx, txid: &Hash256) 
     };
     history
         .iter()
-        .find(|e| e.tx_hash == *txid && e.height >= 0)
+        .find(|e| e.tx_hash == *txid && e.is_mined())
         .map(|e| e.height as u64)
 }
 

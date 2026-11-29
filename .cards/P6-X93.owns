@@ -1,0 +1,10 @@
+# P6-X93: a fast restore hands the live side its watch; Electrum height 0 is a mempool mark (X85 review P1, P2).
+.cards/P6-X93*
+crates/rl-core/src/spv.rs
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-electrum/fuzz/fuzz_targets/electrum_reply.rs

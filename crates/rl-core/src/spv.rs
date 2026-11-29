@@ -2291,6 +2291,16 @@ impl SpvRuntime {
                         // P6-A2g: one balance computation for the whole
                         // proven history (fable 022 item 2).
                         self.apply_scan_batch(&events)?;
+                        // P6-X93 (X85 review P1): the P2P scan hands the
+                        // side its watch with every batch; this path asked
+                        // the side nothing, so its mempool phase and every
+                        // round's scan ran with an empty watch (and skipped
+                        // the wallet) until the app restarted. Hand over the
+                        // stored watch: the proven window AND the coins just
+                        // booked (their outpoints), as a scan pass ends.
+                        let stored = wallet.watch().map_err(Self::map_side)?;
+                        self.side.extend_watch(&stored).map_err(Self::map_side)?;
+                        self.set_watch(stored);
                         scanned = resume;
                     } else {
                         // P6-X60: the pass slot clears however the loop ends.
