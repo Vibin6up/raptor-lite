@@ -110,7 +110,8 @@ pub const UNSETTLED_NOTE: &str = "Still scanning. This balance is not final yet.
 ///   lie about numbers that are not there).
 /// - `CatchUp`: everything stored is final → no note; while new blocks are
 ///   being added (a `Scanning` progress below its target) the transient
-///   "Catching up N new blocks" (N = the gap); once caught up, nothing.
+///   "Catching up N new blocks" (N = the gap; "Catching up 1 new block" for
+///   one); once caught up, nothing.
 /// - `Settled` / `None` (no scan phase in this process yet): nothing.
 ///
 /// Returns `(note, words)`; an empty string = the line is removed from the
@@ -135,10 +136,12 @@ pub fn scan_note_lines(state: Option<ScanState>, sync: Option<&SyncProgress>) ->
         Some(ScanState::CatchUp) => match sync {
             Some(s) if s.phase == SyncPhase::Scanning && s.target_height > s.height => {
                 let n = s.target_height - s.height;
-                (
-                    String::new(),
-                    format!("Catching up {} new blocks", format::group_digits(n.into())),
-                )
+                let words = if n == 1 {
+                    "Catching up 1 new block".to_owned()
+                } else {
+                    format!("Catching up {} new blocks", format::group_digits(n.into()))
+                };
+                (String::new(), words)
             }
             _ => (String::new(), String::new()),
         },
@@ -1044,6 +1047,14 @@ mod tests {
                 Some(&sp(SyncPhase::Scanning, 30_999_950, 31_000_000))
             ),
             (String::new(), "Catching up 50 new blocks".to_owned())
+        );
+        // X69c review C1: a one-block gap reads in the singular.
+        assert_eq!(
+            scan_note_lines(
+                Some(ScanState::CatchUp),
+                Some(&sp(SyncPhase::Scanning, 30_999_999, 31_000_000))
+            ),
+            (String::new(), "Catching up 1 new block".to_owned())
         );
         assert_eq!(
             scan_note_lines(
