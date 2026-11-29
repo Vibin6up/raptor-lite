@@ -60,6 +60,40 @@ impl Broadcaster for Capture {
     }
 }
 
+/// P6-X88c C1 test support: a broadcaster whose single broadcast blocks until
+/// the test releases it. The consolidation run holds its transaction in
+/// flight — its coins reserved by the run — for as long as the gate is
+/// closed, so a lock attempt lands in the send window deterministically.
+#[derive(Default)]
+struct HoldBroadcaster {
+    rx: Mutex<Option<tokio::sync::oneshot::Receiver<Result<Txid, CoreError>>>>,
+}
+
+impl HoldBroadcaster {
+    fn new() -> (Self, tokio::sync::oneshot::Sender<Result<Txid, CoreError>>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                rx: Mutex::new(Some(rx)),
+            },
+            tx,
+        )
+    }
+}
+
+impl Broadcaster for HoldBroadcaster {
+    fn broadcast<'a>(
+        &'a self,
+        _tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        let me = &self.rx;
+        Box::pin(async move {
+            let rx = me.lock().unwrap().take().expect("one broadcast");
+            rx.await.expect("the test releases the gate")
+        })
+    }
+}
+
 fn p2pkh_script(addr: &Address) -> Vec<u8> {
     let h = match addr {
         Address::P2pkh(h) => *h,
@@ -443,4 +477,78 @@ async fn a_coin_locked_after_its_consolidation_plan_is_never_signed() {
         "the locked collateral is refused before signing"
     );
     assert!(cap.0.lock().unwrap().is_empty(), "nothing broadcast");
+}
+
+/// P6-X88c C1: while a consolidation is SENDING one of its coins, locking
+/// that coin is refused with its own sentence (locking it now would strand
+/// the consolidation — its next transaction spends it and the smartnode
+/// ends). The refused lock does not persist; once the run finishes, locking
+/// the coin works.
+#[tokio::test]
+async fn a_coin_in_a_sending_consolidation_cannot_be_locked_until_it_finishes() {
+    let mut fx = Fx::hd("consolsend").await;
+    let t = fx.fund(&[COLLATERAL, RTM, RTM, RTM, RTM, RTM]).await;
+    let op = OutPoint { txid: t, vout: 0 };
+    // Unlocked first, so the collateral is a selectable coin and the plan
+    // takes it (it is under the threshold, like the small coins).
+    fx.set_locked(op, false).await;
+    let plan = fx
+        .core()
+        .plan_consolidation(2_000 * RTM, None, None)
+        .await
+        .unwrap();
+    assert_eq!(plan.coins, 6, "the unlocked collateral joins the plan");
+    assert_eq!(plan.total_in_sats, COLLATERAL + 5 * RTM);
+    // The run's one broadcast blocks until released: its coins stay
+    // reserved for as long as the gate is closed.
+    let (gate, release) = HoldBroadcaster::new();
+    rl_core::set_broadcaster(Arc::new(gate)).unwrap();
+    // Begin the confirm: its round-1 coins are reserved while it signs, and
+    // the run keeps them until the run ends.
+    fx.core()
+        .confirm_consolidation(plan.id.unwrap(), SecretString::new(PW.to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("confirm_consolidation: {e}"));
+    // While the run is sending the coin, locking it is refused with its own
+    // sentence, and the lock does not persist (the coin stays unlocked).
+    let e = fx.core().set_collateral_locked(op, true).await.unwrap_err();
+    assert_eq!(
+        e,
+        CoreError::Other(
+            "This coin is in a consolidation that is being sent. Lock it once that finishes."
+                .into()
+        ),
+        "the lock is refused while the consolidation is sending the coin"
+    );
+    assert!(
+        !fx.coins().await[0].locked,
+        "the refused lock did not persist"
+    );
+    // Let the run finish.
+    release.send(Ok(t)).unwrap();
+    wait_for_run_end(&fx).await;
+    // Once the run is done the coin is no longer reserved: locking works.
+    fx.set_locked(op, true).await;
+    assert!(fx.coins().await[0].locked, "locked once the run finished");
+}
+
+/// Poll `consolidation_status` until the run has ended (a single-round run
+/// ends right after its last broadcast is recorded). A sleep between polls
+/// is only a poll interval, not a fixed-duration wait.
+async fn wait_for_run_end(fx: &Fx) {
+    for _ in 0..300 {
+        if fx
+            .core()
+            .consolidation_status()
+            .await
+            .unwrap()
+            .progress
+            .end
+            .is_some()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the run did not end in time");
 }

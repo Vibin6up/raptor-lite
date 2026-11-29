@@ -17,11 +17,12 @@
 //!   unconfirmed one counts only when we sent it. Ownership (the owner key)
 //!   is decided by the caller, which holds the keys.
 //! - **Mints** — any type-10 row that is not Conflicted or Dropped,
-//!   whatever its origin: a mint pays its fee from the owner's wallet, so
-//!   one in our ledger is a mint of ours. A mint counts as confirmed only
-//!   in a block (Confirmed or Final); every other live row (Unverified,
-//!   Pending, Instant) counts as pending, so a wallet never drafts a second
-//!   mint over one that is still waiting (fail closed).
+//!   whatever its origin. A mint counts as confirmed only in a block
+//!   (Confirmed or Final). An unconfirmed row comes with its origin
+//!   (`is_own`) and its payload: the caller counts it as pending only when
+//!   it is our own broadcast or its signature is the owner's (P6-AS6, A5
+//!   review C1: any peer can hand the wallet an unconfirmed tx that pays
+//!   one of its addresses, and a junk mint must not block minting).
 
 use rl_primitives::asset_tx::{MintAssetTx, NewAssetTx, asset_id_for_txid};
 use rl_primitives::encoding::{Decodable, Decoder};
@@ -46,8 +47,10 @@ pub struct StoredCreate {
     pub confirmed: bool,
 }
 
-/// One mint from the ledger: the asset id its payload names and whether it
-/// is in a block (anything else live is pending).
+/// One mint from the ledger: the asset id its payload names, whether it is
+/// in a block, whether this wallet broadcast it, and the payload itself
+/// (its `vchSig` decides whether an unconfirmed mint of another origin
+/// counts as pending).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredMint {
     /// The payload's `assetId`, exactly as stored (Core matches it as a
@@ -55,6 +58,10 @@ pub struct StoredMint {
     pub asset_id: String,
     /// In a block (Confirmed or Final).
     pub confirmed: bool,
+    /// Our own broadcast (`is_own = 1`).
+    pub is_own: bool,
+    /// Its `CMintAssetTx` payload.
+    pub payload: MintAssetTx,
 }
 
 const LIVE: &str = "status NOT IN ('Conflicted', 'Dropped')";
@@ -64,12 +71,12 @@ const IN_BLOCK: &str = "height IS NOT NULL AND status IN ('Confirmed', 'Final')"
 /// stored order. Rows that do not decode or hash to their txid are skipped.
 pub fn asset_creates(conn: &Connection) -> Result<Vec<StoredCreate>, LedgerError> {
     let sql = format!(
-        "SELECT txid, raw, ({IN_BLOCK}) FROM transactions \
+        "SELECT txid, raw, ({IN_BLOCK}), is_own = 1 FROM transactions \
          WHERE substr(raw, 1, 4) = X'03000800' AND {LIVE} \
          AND (is_own = 1 OR ({IN_BLOCK})) ORDER BY rowid"
     );
     let mut out = Vec::new();
-    for (txid, raw, confirmed) in rows(conn, &sql)? {
+    for (txid, raw, confirmed, _) in rows(conn, &sql)? {
         let Some(tx) = checked_tx(&txid, &raw) else {
             continue;
         };
@@ -90,11 +97,11 @@ pub fn asset_creates(conn: &Connection) -> Result<Vec<StoredCreate>, LedgerError
 /// do not decode or hash to their txid are skipped.
 pub fn asset_mints(conn: &Connection) -> Result<Vec<StoredMint>, LedgerError> {
     let sql = format!(
-        "SELECT txid, raw, ({IN_BLOCK}) FROM transactions \
+        "SELECT txid, raw, ({IN_BLOCK}), is_own = 1 FROM transactions \
          WHERE substr(raw, 1, 4) = X'03000a00' AND {LIVE} ORDER BY rowid"
     );
     let mut out = Vec::new();
-    for (txid, raw, confirmed) in rows(conn, &sql)? {
+    for (txid, raw, confirmed, is_own) in rows(conn, &sql)? {
         let Some(tx) = checked_tx(&txid, &raw) else {
             continue;
         };
@@ -102,19 +109,22 @@ pub fn asset_mints(conn: &Connection) -> Result<Vec<StoredMint>, LedgerError> {
             continue;
         };
         out.push(StoredMint {
-            asset_id: payload.asset_id,
+            asset_id: payload.asset_id.clone(),
             confirmed,
+            is_own,
+            payload,
         });
     }
     Ok(out)
 }
 
-type Row = (Vec<u8>, Vec<u8>, bool);
+/// txid, raw, in a block, our own broadcast.
+type Row = (Vec<u8>, Vec<u8>, bool, bool);
 
 fn rows(conn: &Connection, sql: &str) -> Result<Vec<Row>, LedgerError> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<Vec<Row>, _>>()?;
     Ok(rows)
 }
@@ -291,22 +301,24 @@ mod tests {
             .expect("dropped");
 
         let got = asset_mints(ledger.db().conn()).expect("query");
+        let rows: Vec<(&str, bool, bool)> = got
+            .iter()
+            .map(|m| (m.asset_id.as_str(), m.confirmed, m.is_own))
+            .collect();
+        let cd = "cd".repeat(32);
         assert_eq!(
-            got,
+            rows,
             vec![
-                StoredMint {
-                    asset_id: id.clone(),
-                    confirmed: true
-                },
-                StoredMint {
-                    asset_id: id,
-                    confirmed: false
-                },
-                StoredMint {
-                    asset_id: "cd".repeat(32),
-                    confirmed: true
-                },
+                (id.as_str(), true, false),
+                (id.as_str(), false, true),
+                (cd.as_str(), true, false),
             ]
+        );
+        // The payload rides along: its `vchSig` decides whether a pending
+        // mint of another origin counts (P6-AS6, A5 review C1).
+        assert_eq!(
+            got[1].payload,
+            MintAssetTx::from_payload(&waiting.extra_payload).expect("payload")
         );
     }
 

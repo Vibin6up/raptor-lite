@@ -65,6 +65,10 @@ use tokio::runtime::{Builder, Runtime};
 use tracing_subscriber::prelude::*;
 use zeroize::Zeroizing;
 
+// P6-AS6: a child of this module (it uses its private helpers).
+#[path = "asset_issue.rs"]
+mod asset_issue;
+
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
 pub const EXIT_VAULT: i32 = 2;
@@ -625,9 +629,23 @@ pub struct AssetArgs {
 
 /// `asset <action>`: `send` drafts an asset transfer (P4-B3-2, spec 06
 /// §6.8); `resolve` runs the metadata ladder for one id now (P4F-5
-/// decision 2).
+/// decision 2); `create`, `mint` and `owned` issue this wallet's own
+/// assets (P6-AS6).
 #[derive(Subcommand, Debug)]
 pub enum AssetAction {
+    /// Create an asset: draft it, show the review (the network's creation
+    /// fee, the maximum supply, the owner and where mints go), then
+    /// confirm (`--yes` or at the prompt) and broadcast. It makes no
+    /// tokens yet: mint it once it is in a block. Run `sync` first (the
+    /// fee comes from the network).
+    Create(asset_issue::AssetCreateArgs),
+    /// Mint an asset this wallet owns: sync, draft the next mint, show
+    /// the review (mint n of N, the target, the fee), then confirm and
+    /// broadcast.
+    Mint(asset_issue::AssetMintArgs),
+    /// List the assets this wallet owns (can mint), with the mints used
+    /// and the supply.
+    Owned(asset_issue::AssetOwnedArgs),
     /// Draft an asset transfer, show it, then confirm (`--yes` or at the
     /// prompt) and broadcast. Fungible: `--amount` in the asset's units;
     /// unique: `--unique-id N ...` names the ids and the amount must
@@ -1103,6 +1121,9 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::Asset(a) => match &a.kind {
+            AssetAction::Create(c) => asset_issue::cmd_asset_create(cli, c),
+            AssetAction::Mint(m) => asset_issue::cmd_asset_mint(cli, m),
+            AssetAction::Owned(o) => asset_issue::cmd_asset_owned(cli, o),
             AssetAction::Resolve(r) => cmd_asset_resolve(cli, r),
             AssetAction::Send(s) => cmd_asset_send(cli, s),
         },
@@ -2519,6 +2540,18 @@ fn confirm_error_message(e: &CoreError) -> String {
             rl_core::broadcast::NOTHING_RECORDED
         ),
         _ => e.to_string(),
+    }
+}
+
+/// P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked after
+/// the plan) gets its own line: the Send sentence's "this send" is wrong
+/// there. Send, asset sends, sweeps and futures keep Core's own sentence.
+fn consolidate_confirm_error_message(e: &CoreError) -> String {
+    match e {
+        CoreError::CollateralLocked { .. } => {
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent.".into()
+        }
+        _ => confirm_error_message(e),
     }
 }
 
@@ -4173,7 +4206,13 @@ fn consolidate_flow(
     }
     let run = match calls.confirm(id, password) {
         Ok(r) => r,
-        Err(e) => return report_error(&confirm_error_message(&e), json, v1_exit_code(&e)),
+        Err(e) => {
+            return report_error(
+                &consolidate_confirm_error_message(&e),
+                json,
+                v1_exit_code(&e),
+            );
+        }
     };
     calls.listen_for_ctrl_c();
     if json {
@@ -5353,12 +5392,17 @@ fn days_in_month(y: i64, m: u32) -> u32 {
 /// one object; otherwise it goes to stdout. The answer is read from stdin
 /// (works piped: `echo y | rl-cli send ...`).
 fn ask_confirm(json: bool) -> bool {
+    ask_confirm_to("send", json)
+}
+
+/// [`ask_confirm`] for an action with its own word (`create`, `mint`).
+fn ask_confirm_to(action: &str, json: bool) -> bool {
     let mut line = String::new();
     if json {
-        eprint!("confirm send? [y/N] ");
+        eprint!("confirm {action}? [y/N] ");
         let _ = std::io::stderr().flush();
     } else {
-        print!("confirm send? [y/N] ");
+        print!("confirm {action}? [y/N] ");
         let _ = std::io::stdout().flush();
     }
     match std::io::stdin().read_line(&mut line) {
@@ -7138,5 +7182,34 @@ mod tests {
         p.next_block_eta_unix = Some(1_107);
         p.not_accepted = 1;
         assert_eq!(progress_text(&p), "sending: 2 of 3 sent, 1 not accepted");
+    }
+
+    /// P6-X88c C2: a refused CONSOLIDATION confirm shows its own line, not
+    /// Send's "Not enough funds: this send needs…" (a round-1 coin locked
+    /// after the plan is refused before anything is signed). Every other
+    /// confirm refusal keeps Core's own text.
+    #[test]
+    fn a_refused_consolidation_confirm_names_the_locked_collateral() {
+        let e = CoreError::CollateralLocked {
+            outpoint: rl_core::OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+        };
+        assert_eq!(
+            consolidate_confirm_error_message(&e),
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+        );
+        // Every other command's confirm keeps Core's own sentence.
+        assert_eq!(confirm_error_message(&e), e.to_string());
+        // Every other consolidation refusal keeps the shared text.
+        assert_eq!(
+            consolidate_confirm_error_message(&CoreError::WrongPassword),
+            CoreError::WrongPassword.to_string()
+        );
+        assert_eq!(
+            consolidate_confirm_error_message(&CoreError::SpendingWindowClosed),
+            confirm_error_message(&CoreError::SpendingWindowClosed)
+        );
     }
 }

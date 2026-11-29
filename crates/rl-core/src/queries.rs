@@ -58,6 +58,11 @@ pub(crate) const SERVICE_FIAT_CURRENCY_KEY: &str = "settings/services/fiat_curre
 pub(crate) const SERVICE_UPDATE_CHECK_KEY: &str = "settings/services/update_check";
 pub(crate) const SERVICE_IPFS_PREVIEWS_KEY: &str = "settings/services/ipfs_previews";
 pub(crate) const SERVICE_IPFS_GATEWAY_KEY: &str = "settings/services/ipfs_gateway";
+/// P6-AS11: the asset name check toggle — its OWN key, deliberately NOT a
+/// `ServicesSettings` field (rl-gui builds that struct as a literal; adding
+/// a field would break it). Read and written only by `crate::asset_names`
+/// (default ON; a corrupt value fails closed to OFF).
+pub(crate) const SERVICE_ASSET_NAME_CHECK_KEY: &str = "settings/services/asset_name_check";
 
 // ---------------------------------------------------------------------------
 // mapping (contract change)

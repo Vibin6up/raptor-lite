@@ -1641,6 +1641,12 @@ fn confirm_refusal_text(e: &CoreError) -> String {
         CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
             "An input consolidation is already running. Nothing was sent".to_owned()
         }
+        // P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked
+        // after the plan) gets its own line; Send's refusal keeps its own
+        // text (that one is a draft error, shown elsewhere).
+        CoreError::CollateralLocked { .. } => {
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent.".to_owned()
+        }
         CoreError::UnknownDraft => {
             "This plan expired or was replaced. Nothing was sent. Review it again".to_owned()
         }
@@ -2655,5 +2661,32 @@ mod tests {
     #[test]
     fn a_still_syncing_refusal_is_the_wait_notice() {
         assert_eq!(plan_error_text(&CoreError::StillSyncing), STILL_SYNCING);
+    }
+
+    /// P6-X88c C2: a refused CONSOLIDATION confirm shows its own line, not
+    /// Send's "Not enough funds: this send needs…" (a round-1 coin locked
+    /// after the plan is refused before anything is signed). Send's own
+    /// refusal text is untouched.
+    #[test]
+    fn a_refused_consolidation_confirm_names_the_locked_collateral() {
+        let e = CoreError::CollateralLocked {
+            outpoint: rl_core::OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+        };
+        assert_eq!(
+            confirm_refusal_text(&e),
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+        );
+        // The catch-all and the other arms are unchanged.
+        assert_eq!(
+            confirm_refusal_text(&CoreError::UnknownDraft),
+            "This plan expired or was replaced. Nothing was sent. Review it again"
+        );
+        assert_eq!(
+            confirm_refusal_text(&CoreError::WalletLocked),
+            "The wallet locked. Nothing was sent"
+        );
     }
 }

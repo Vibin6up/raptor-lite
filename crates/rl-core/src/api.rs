@@ -2186,6 +2186,16 @@ impl Core {
         });
     }
 
+    /// Test support (P6-AS6, A5 review C2): set the scan's state slot
+    /// ([`crate::spv::spv_scan_state`]) as the live sync does when its scan
+    /// settles at the tip or falls behind. A mint is refused until the scan
+    /// has settled, and an offline test has no scan to get there. The next
+    /// real scan step replaces it; no production caller.
+    #[doc(hidden)]
+    pub fn test_set_scan_state(&self, state: crate::spv::ScanState) {
+        crate::spv::set_scan_state(state);
+    }
+
     /// Sign, finalize and broadcast the draft.
     ///
     /// Row 567 (P3-B3-2): unlock check (wrong password → `WrongPassword`
@@ -2463,7 +2473,10 @@ impl Core {
     /// the wallet (P6-X88, contract change). There is no global off.
     /// Errors: `NoWallet`; `Other("That coin is no longer a smartnode
     /// collateral in this wallet.")` for a coin that is not one of
-    /// [`Self::collateral_coins`] now; the store's write error.
+    /// [`Self::collateral_coins`] now; `Other("This coin is in a
+    /// consolidation that is being sent. Lock it once that finishes.")` when
+    /// locking a coin a consolidation holds (P6-X88c; unlocking is never
+    /// refused); the store's write error.
     pub async fn set_collateral_locked(
         &self,
         outpoint: OutPoint,
@@ -2548,7 +2561,9 @@ impl Core {
     /// `SpendingWindowClosed`, `WalletLocked`, `NoWallet`, the broadcaster
     /// text); `UnknownDraft` for an unknown, expired or replaced plan;
     /// `Other("An input consolidation is already running.")`; the coins
-    /// text above; `TxTooLarge` or a draft-mismatch text from the last
+    /// text above; `CollateralLocked` for a round-1 coin locked after the
+    /// plan (the re-check asks the lock before anything is signed);
+    /// `TxTooLarge` or a draft-mismatch text from the last
     /// check.
     pub async fn confirm_consolidation(
         &self,
