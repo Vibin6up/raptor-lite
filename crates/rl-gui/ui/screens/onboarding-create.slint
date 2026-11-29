@@ -209,7 +209,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                     // maximum ← content-height ← the steps' min-height ← their
                     // width ← the inset. The constant costs an 8 px right gap
                     // when no bar shows; the box padding hides it.
-                    width: parent.width - Theme.scrollbar-width;
+                    // `x` is set: an element with its own width is centred by
+                    // default, half of the gutter then sits left of it. The
+                    // s1 on both sides is the fields' focus ring.
+                    x: Theme.s1;
+                    width: parent.width - Theme.scrollbar-width - 2 * Theme.s1;
                     alignment: start;
                     spacing: Theme.s3;
                     cross-axis-alignment: start;

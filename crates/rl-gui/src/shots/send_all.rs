@@ -20,8 +20,8 @@
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::LogicalPosition;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
 /// Render the send form with Send all on (regtest) at `(width, height)` in

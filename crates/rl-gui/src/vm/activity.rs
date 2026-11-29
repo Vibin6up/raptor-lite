@@ -1415,12 +1415,12 @@ mod tests {
         for r in rows {
             assert!(seen.insert((r.summary.timestamp, r.summary.txid)));
         }
-        // Ordered (timestamp desc, txid) and the view stays consistent.
+        // Ordered (timestamp desc, txid desc) and the view stays consistent.
         for w in rows.windows(2) {
             assert!(
                 w[0].summary.timestamp > w[1].summary.timestamp
                     || (w[0].summary.timestamp == w[1].summary.timestamp
-                        && w[0].summary.txid <= w[1].summary.txid)
+                        && w[0].summary.txid >= w[1].summary.txid)
             );
         }
     }
@@ -1854,7 +1854,7 @@ mod tests {
         let order = |ids: &[u32]| -> Vec<TxSummary> {
             let rows: Vec<TxSummary> = ids.iter().map(|&i| mk(i)).collect();
             let mut v = rows;
-            v.sort_by(|a, b| b.txid.cmp(&a.txid));
+            v.sort_by_key(|t| std::cmp::Reverse(t.txid));
             v
         };
 
@@ -1862,8 +1862,14 @@ mod tests {
         let mut vm = ActivityVm::new();
         vm.apply_page(None, &[mk(1), mk(2), mk(5), mk(9)]);
         assert_eq!(
-            vm.loaded().iter().map(|r| r.summary.txid).collect::<Vec<_>>(),
-            order(&[1, 2, 5, 9]).into_iter().map(|t| t.txid).collect::<Vec<_>>(),
+            vm.loaded()
+                .iter()
+                .map(|r| r.summary.txid)
+                .collect::<Vec<_>>(),
+            order(&[1, 2, 5, 9])
+                .into_iter()
+                .map(|t| t.txid)
+                .collect::<Vec<_>>(),
             "on one timestamp the larger wire txid shows first (Core's txid DESC)"
         );
 
@@ -1876,8 +1882,14 @@ mod tests {
             asset: None,
         });
         assert_eq!(
-            vm.loaded().iter().map(|r| r.summary.txid).collect::<Vec<_>>(),
-            order(&[1, 5, 9, 7]).into_iter().map(|t| t.txid).collect::<Vec<_>>(),
+            vm.loaded()
+                .iter()
+                .map(|r| r.summary.txid)
+                .collect::<Vec<_>>(),
+            order(&[1, 5, 9, 7])
+                .into_iter()
+                .map(|t| t.txid)
+                .collect::<Vec<_>>(),
             "the insert lands at its wire-desc sorted position"
         );
     }

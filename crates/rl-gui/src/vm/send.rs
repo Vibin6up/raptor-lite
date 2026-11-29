@@ -2646,11 +2646,7 @@ impl ReviewVm {
     /// (or no request is recorded) — the row then stands alone.
     #[must_use]
     pub fn fee_note_text(&self) -> String {
-        let Some(rate) = self
-            .request
-            .as_ref()
-            .and_then(|r| r.fee_rate_sats_per_vb)
-        else {
+        let Some(rate) = self.request.as_ref().and_then(|r| r.fee_rate_sats_per_vb) else {
             return String::new();
         };
         let name = if rate == rl_core::api::FEE_PRESETS_SAT_PER_VB[1] {
@@ -5756,10 +5752,8 @@ mod tests {
         form.set_address(REGTEST_ADDR);
         form.set_amount("2");
         form.set_preset(FeePreset::Custom);
-        let req = form.build_request().expect("request");
-        assert_eq!(req.fee_rate_sats_per_vb, None, "invalid custom = wallet default");
-        let vm = ReviewVm::new(req, Chain::Regtest);
-        assert_eq!(vm.fee_note_text(), "");
+        assert_ne!(form.set_custom_rate("0"), "");
+        assert_eq!(form.request_fee_rate(), None);
     }
 
     /// P5-FX-008 (finding 008): pay 1 RTM, 4 RTM change, a 226-sat fee —

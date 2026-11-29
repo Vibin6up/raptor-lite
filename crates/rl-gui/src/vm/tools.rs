@@ -1437,7 +1437,7 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
         } else {
             // The biggest per-transaction share (the round's inputs spread
             // over its transactions): ceil(inputs / txs).
-            let n = (inputs + txs - 1) / txs;
+            let n = inputs.div_ceil(txs);
             format!(
                 "This run: {} transactions, each combining up to {} into one output.",
                 group_digits(u64::from(txs)),

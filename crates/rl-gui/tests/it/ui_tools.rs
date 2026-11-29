@@ -58,7 +58,8 @@ const PRIVACY: &str = "Combining inputs links their addresses together on the bl
 const SUMMARY_200: &str = "This run: 5 transactions, each combining up to 487 inputs into one output. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const SUMMARY_50: &str = "This run: 3 transactions, each combining up to 271 inputs into one output. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
 /// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
-const SUMMARY_1500: &str = "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM.";
+const SUMMARY_1500: &str =
+    "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM.";
 /// P6-X44: the two-round plan (5 + 1 transactions, 0.003 + 0.0006 RTM): the
 /// line is about this run, round 1, and says the run must repeat (P6-X68).
 /// Red: "6 transactions" and "0.0036 RTM".
@@ -607,7 +608,7 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     let (app, vm, fake) = setup();
     open_tools(&app);
     assert_eq!(vm.lock().unwrap().route(), Screen::Tools);
-    assert!(says(&app, "Input consolidation"), "the card's title");
+    assert!(says(&app, "Input Consolidation"), "the card's title");
     assert!(says(&app, SENTENCE), "039's sentence");
     let field = get(
         &app,
