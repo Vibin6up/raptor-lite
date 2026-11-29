@@ -287,7 +287,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     );
     assert_eq!(gi().get_step(), 0, "the form shows first");
 
-    // P6-X63b (Michael 11-27): the import screen carries the restore
+    // P6-X63b (the owner, 11-27): the import screen carries the restore
     // screen's Private / Fast cards (the shared component), Fast
     // preselected; a click moves the mark and reaches the VM.
     let mode_card = |label: &str| {
@@ -1039,7 +1039,7 @@ fn clean_import_shows_no_warning_block() {
 
 // ── P6-X04 (closing review 123 item 4): Back wipes the pasted key ───────
 
-/// Michael 11-24: "Wipe typed words on onboarding Back". Leaving the
+/// The owner, 11-24: "Wipe typed words on onboarding Back". Leaving the
 /// import screen with Back (Escape, the same handler) empties the WIF box
 /// and masks it again, as it already did for the password boxes.
 #[test]

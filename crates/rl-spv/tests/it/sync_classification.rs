@@ -2,7 +2,7 @@
 //!
 //! `SyncContext.tip_height` must be the best-known NETWORK height (the
 //! §5.13 agreed tip, else the **lower quartile** of the per-peer announced
-//! heights — Michael's 11-08 decision; n ≤ 4 keeps the lowest announced,
+//! heights — the owner's 11-08 decision; n ≤ 4 keeps the lowest announced,
 //! and the value never exceeds the run's quorum target) — never the local
 //! store tip. With `tip_height = H`:
 //!
@@ -66,7 +66,7 @@ fn headers_above_the_announced_tip_stay_in_the_window() {
     assert_eq!(classify(H + 1, H), HeaderClass::TipWindow);
 }
 
-// P4F-20 (Michael's 11-08 decision): the tip the driver derives without a
+// P4F-20 (the owner's 11-08 decision): the tip the driver derives without a
 // consensus is the lower quartile of the per-peer announced heights (n ≤ 4
 // keeps the lowest; the value never exceeds the run's quorum target). The
 // cases below pin the window against the tips that rule derives in its two

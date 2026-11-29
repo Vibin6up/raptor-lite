@@ -12,7 +12,7 @@
 //!   real sheet renders; a gate that never opens fails the scene. Without that
 //!   server (`RL_SHOTS_REGTEST_ELECTRUM` unset) the asset can never verify, so
 //!   the scene renders the detail with the form filled and prints the reason
-//!   (Michael 11-21, option B).
+//!   (the owner, 11-21, option B).
 //! * Unique (NFT): the NFT unit held by the wallet, its unique id filled through
 //!   the detail's own callback (send-ready), the send fired, the sheet opens in
 //!   its unique variant. When the harness cannot issue/send the unit, the scene
@@ -39,7 +39,7 @@ use std::rc::Rc;
 /// only `Verified` writer is the Electrum rung) the product shows the selected
 /// asset as unverified with sending disabled, and the scene leaves the asset
 /// detail on screen with the form filled, prints the reason and renders that
-/// (Michael 11-21, option B).
+/// (the owner, 11-21, option B).
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,

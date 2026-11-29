@@ -2424,7 +2424,7 @@ fn restore_reward_while_running(tag: &str, coin_height: u64) -> (PathBuf, rl_cor
 /// the tip; the scripted side sends no later tip. On 21490235 the ledger
 /// then has no tip, the coin at 1,400,000 (60,100 blocks deep) is booked
 /// as immature, and the snapshot reads confirmed 0 with the whole coin as
-/// not spendable (Michael's stage 1 shot 34: Available 0 RTM). The wallet
+/// not spendable (the owner's stage 1 shot 34: Available 0 RTM). The wallet
 /// file holds the tip too: send and consolidation open their own ledger
 /// from it.
 #[test]

@@ -46,7 +46,7 @@ use crate::support::{regtest_cfg, temp_dir};
 const PW: &str = "Kp4!zW9#mQ2x";
 /// A wrong password of the same shape.
 const WRONG: &str = "Zz9!qW4#mK2p";
-/// The watch-only line P6-X35 took off the page (Michael, 11-26: it means
+/// The watch-only line P6-X35 took off the page (the owner, 11-26: it means
 /// nothing to most users, and with no watch-only flag in Core it showed for
 /// every wallet).
 const WATCH_LINE: &str = "A watch-only wallet backs up too. Its file holds no keys.";
@@ -889,7 +889,7 @@ fn restore_refusals_show_their_text_and_create_no_wallet() {
 }
 
 /// A watch-only wallet (restored from an xpub) backs up. P6-X35: the
-/// section no longer carries the watch-only line (Michael, 11-26). Red on
+/// section no longer carries the watch-only line (the owner, 11-26). Red on
 /// base: the line was there.
 #[test]
 fn a_watch_only_wallet_backs_up() {

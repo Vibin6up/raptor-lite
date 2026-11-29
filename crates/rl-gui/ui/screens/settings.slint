@@ -38,7 +38,7 @@ export global Settings {
     callback time-zone-search-edited;
     callback time-zone-picked(index: int);
 
-    // Settings > Decimal places (P6-X37, Michael 11-26): the decimals the
+    // Settings > Decimal places (P6-X37, the owner, 11-26): the decimals the
     // RTM amounts you browse show, 0..8 (default 2); the chip sets it before
     // firing `rtm-decimals-selected`. The VM writes the live example.
     in-out property<int> rtm-decimals-choice: 2;
@@ -367,7 +367,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
 
-                // ── Time (P6-V44, Michael 11-24: applied at once) ───────────
+                // ── Time (P6-V44, the owner, 11-24: applied at once) ───────────
                 // The hour format, then the manual zone: the switch (off by
                 // default) and the drop-down, greyed out and showing the
                 // detected zone until the switch is on. The drop-down's list
@@ -422,7 +422,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
 
-                // ── Decimal places (P6-X37, Michael 11-26: applied at once) ─
+                // ── Decimal places (P6-X37, the owner, 11-26: applied at once) ─
                 // How many decimals the RTM amounts you browse show: 0 (whole
                 // RTM) to 8 (exact), in two chip rows like Currency (nine
                 // chips do not fit the minimum width in one). The live

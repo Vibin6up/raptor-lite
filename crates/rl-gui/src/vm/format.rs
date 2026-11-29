@@ -148,7 +148,7 @@ pub fn net_amount(net_sats: i64) -> String {
     }
 }
 
-// ── P6-X37 (Michael 11-26): RTM decimal places, display only ─────────────
+// ── P6-X37 (the owner, 11-26): RTM decimal places, display only ─────────────
 //
 // Settings > Decimal places picks how many decimals the amounts you BROWSE
 // show: Home's balances, Recent activity, Activity, the Futures list, the
@@ -361,14 +361,14 @@ pub fn sync_text(
 /// still being fetched). It beats the plain phase text but never the
 /// paused / retry states (no work runs in those).
 ///
-/// P6-M15 (Michael 11-21, FINDINGS.md M15): `steady_seen` = the wallet has
+/// P6-M15 (the owner, 11-21, FINDINGS.md M15): `steady_seen` = the wallet has
 /// reached a settled steady state this session (`HomeVm` latches it). From
 /// then on a [`routine_round`] — the per-block check at the tip — keeps the
 /// pill green on `"Synced · #h"` (the height moving as blocks land): no
 /// step and no percentage, so a new block every ~2 minutes never flips it
 /// to a purple "Syncing 100 %". "Syncing n %" (or the step) is only for a
 /// wallet that is really behind, or has not settled yet this session. Two
-/// states only — no third word (decided with Michael). Pause and retry
+/// states only — no third word (decided with the owner). Pause and retry
 /// still win; an uncovered range is never a routine round.
 #[must_use]
 #[allow(clippy::too_many_arguments)] // P6-F014b step (8th), P6-M15 latch (9th)
@@ -480,7 +480,7 @@ pub fn routine_round(
 /// - Otherwise [`peers_text`], `"8/8 Peers - 5 Subnets"`. The tone comes from
 ///   the share of the limit, so a different `peer_limit` still colours
 ///   sensibly: ≥ 75 % `good`, ≥ 37 % `warn`, more than 0 `bad` — with the
-///   limit 8 that is 6-8 / 3-5 / 1-2 (Michael's bands).
+///   limit 8 that is 6-8 / 3-5 / 1-2 (the owner's bands).
 ///
 /// Not colour alone: the words carry the count, and `label` is the
 /// accessible sentence ("8 of 8 peers connected, 5 subnets"; "1 subnet").
@@ -534,7 +534,7 @@ pub const FIAT_PLACEHOLDER: &str = "≈ —";
 pub const FIAT_UNAVAILABLE_TIP: &str =
     "Price not available right now. Trying again in a few minutes.";
 
-/// The peers line Home's pill and Settings → Network show (P6-X38, Michael
+/// The peers line Home's pill and Settings → Network show (P6-X38, the owner
 /// 11-26): `"8/8 Peers - 8 Subnets"`. "Peers" stays plural ("1/8 Peers");
 /// one subnet is "1 Subnet". A subnet is a /16 address range (§5.3 diversity).
 #[must_use]
@@ -630,7 +630,7 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
 }
 
 /// A history row's time on Home's Recent activity and in Activity (P6-X37
-/// item 7, Michael 11-26: clear local times instead of "34 min ago"): the
+/// item 7, the owner, 11-26: clear local times instead of "34 min ago"): the
 /// local day, `" - "`, then the clock in the hour format —
 /// `"Today - 3:42 PM"`, `"Yesterday - 3:42 PM"`, `"Nov 10 - 3:42 PM"` (this
 /// year), `"Nov 10, 2025 - 3:42 PM"` (an earlier year, so the year is never
@@ -705,7 +705,7 @@ pub fn held_sends_question(count: u32, since: i64, now: i64, zone: &TimeZone) ->
 /// zone can't be read the time is UTC and says so (`"Jan 12, 2026, 14:30
 /// UTC"`).
 ///
-/// P6-V30c (Michael 11-24: times near a date rollover or a DST change may go
+/// P6-V30c (the owner, 11-24: times near a date rollover or a DST change may go
 /// into a tax record): the time carries its zone, named for THAT instant —
 /// `"Jul 4, 2026, 12:00 EDT"`, `"Dec 15, 2026, 09:00 EST"` — by
 /// [`zone_label`].
@@ -859,7 +859,7 @@ pub(crate) fn local_days(timestamp: i64, zone: &TimeZone) -> i64 {
 
 // ── P6-V44: the effective time settings ───────────────────────────────────
 //
-// Settings > Time (Michael 11-24) picks the hour format and, with "Manually
+// Settings > Time (the owner, 11-24) picks the hour format and, with "Manually
 // adjust time zone" on, a zone. One effective zone feeds every time text
 // (tx detail, Home/Activity "Mon D", futures "about <date>", the backup
 // file name, the two-step reset date): the manual zone while the switch is
@@ -2182,7 +2182,7 @@ mod tests {
         );
     }
 
-    /// P6-M15 (Michael 11-21, FINDINGS.md M15): once the wallet has settled
+    /// P6-M15 (the owner, 11-21, FINDINGS.md M15): once the wallet has settled
     /// this session, the per-block round at the tip keeps the pill green on
     /// "Synced · #h" (the height moving with the blocks); "Syncing" only
     /// when it is really behind or has not settled yet.
@@ -2208,7 +2208,7 @@ mod tests {
             ("Syncing 62 %".to_owned(), true, String::new()),
         );
         // Near the tip but not settled yet this session: still Syncing
-        // (999 of 1000 rounds to the "Syncing 100 %" Michael saw).
+        // (999 of 1000 rounds to the "Syncing 100 %" the owner saw).
         assert_eq!(
             pill(SyncPhase::Scanning, 999, 1_000, None, false),
             ("Syncing 100 %".to_owned(), true, String::new()),
@@ -2415,7 +2415,7 @@ mod tests {
     }
 }
 
-/// P6-X37 (Michael 11-26): the browsed-amount formatter and the history
+/// P6-X37 (the owner, 11-26): the browsed-amount formatter and the history
 /// rows' local times. Pure functions at fixed decimals and zones — no
 /// process-wide state is read or written here (the UI tests own that).
 #[cfg(test)]
@@ -2445,7 +2445,7 @@ mod x37_tests {
         assert_eq!(browse_number_with(91_200_000_000, 2), "912.00");
         assert_eq!(browse_number_with(91_200_000_000, 0), "912");
         assert_eq!(browse_number_with(91_200_000_000, 8), "912.00000000");
-        // Michael's edge: the next digit is a 6, still cut.
+        // The owner's edge: the next digit is a 6, still cut.
         assert_eq!(browse_number_with(45_640_000_623_425, 2), "456,400.00");
         assert_eq!(browse_number_with(99_999_999, 2), "0.99", "never 1.00");
         assert_eq!(browse_number_with(199_999_999, 0), "1", "never 2");
@@ -2585,7 +2585,7 @@ mod x37_tests {
     const NOV26: i64 = 1_795_651_200;
 
     /// Today / Yesterday flip at local midnight; older days show the date;
-    /// 12-hour times are upper-case AM/PM, as in the tx detail (Michael
+    /// 12-hour times are upper-case AM/PM, as in the tx detail (the owner
     /// 11-26), and 24-hour times keep the shape.
     #[test]
     fn row_time_rolls_over_at_local_midnight() {

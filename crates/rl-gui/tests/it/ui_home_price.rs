@@ -6,7 +6,7 @@
 //! Before: a currency change never looked the price up again (the 5-minute
 //! gate kept the old currency's figure), and a lookup that failed hid the
 //! line until a Home visit after the gate — switching back to USD did not
-//! bring it back (Michael, 11-26, Windows build b60c928f).
+//! bring it back (the owner, 11-26, Windows build b60c928f).
 //!
 //! One real node-less Core per test (the `ui_security` pattern: a fresh
 //! regtest dir, a created wallet, nothing listening on the port) and a fake
@@ -333,7 +333,7 @@ fn finish(handle: CoreHandle, dir: PathBuf) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// P6-X71 (Michael 11-27): beside a figure, Available's tip carries its whole
+/// P6-X71 (the owner, 11-27): beside a figure, Available's tip carries its whole
 /// sentence (the ≈ line explained), on the Available amount and on the figure
 /// line itself (a figure has no tip of its own); over the `≈ —` placeholder
 /// the placeholder's tip shows instead (test c). Red on base: no balance tip.
@@ -393,7 +393,7 @@ fn a_currency_change_shows_the_new_currencys_figure() {
     finish(handle, dir);
 }
 
-/// Michael's case: the new currency's lookup fails (as CoinGecko's 429 did)
+/// The owner's case: the new currency's lookup fails (as CoinGecko's 429 did)
 /// after a while on Settings, so the line holds `≈ —`; switching back to USD
 /// brings the USD figure back at once. Red on base: the failed lookup hid the
 /// line, and switching back did not look again (the gate after a failure).

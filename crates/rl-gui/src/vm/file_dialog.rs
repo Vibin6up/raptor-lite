@@ -1,5 +1,5 @@
 //! The system's Save and Open file dialogs behind one small seam (P6-V48;
-//! rfd, Michael 11-24). The wallet backup and its restore use it; the CSV
+//! rfd, the owner, 11-24). The wallet backup and its restore use it; the CSV
 //! export (P6-V46) reuses it. Nothing else here: no file is read or written.
 //!
 //! - [`FileDialog`]: `save_file(window, suggested_name, filter, done)` and

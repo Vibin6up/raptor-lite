@@ -1,7 +1,7 @@
 // The Private / Fast choice (PLAN §7.2) as two equal cards (P6-UI2f), shared
 // by the restore-from-words and import screens since P6-X63b (the card
 // brief: "Reuse its component and wiring; don't fork it"; Fast is the
-// default on both, Michael 11-27: "they should be steered to it"). Each card carries a radio mark and its own notes, and the selection
+// default on both, the owner, 11-27: "they should be steered to it"). Each card carries a radio mark and its own notes, and the selection
 // is a 2 px accent BORDER, not a fill (the old filled row read as a solid
 // block next to bare text). `stretch` on the cross axis: both cards take the
 // row's height (the taller notes win), so the pair stays equal.
@@ -125,7 +125,7 @@ export component ModeCards inherits HorizontalLayout {
                 font-size: Theme.t-caption;
             }
 
-            // P6-X63b (Michael 11-27): what Private costs, in time.
+            // P6-X63b (the owner, 11-27): what Private costs, in time.
             private-note := Text {
                 text: "Raptoreum peers only. A key or wallet with a long history can take an hour or more.";
                 color: Theme.muted;
@@ -138,7 +138,7 @@ export component ModeCards inherits HorizontalLayout {
                 accessible-value: self.text;
             }
 
-            // P5-FX-016i (Michael's 11-14 call, "A for now"): Core never puts
+            // P5-FX-016i (the owner's 11-14 call, "A for now"): Core never puts
             // tx types 6-10 (futures, asset txs) in filtered blocks, so a
             // Private (P2P) scan catches them only through RL's full-block
             // catch-up — anything older than about a day is missed, and a coin
@@ -246,7 +246,7 @@ export component ModeCards inherits HorizontalLayout {
                 font-size: Theme.t-caption;
             }
 
-            // Fable 031 (B3) → P6-X63b (Michael 11-27): what Fast tells the
+            // Fable 031 (B3) → P6-X63b (the owner, 11-27): what Fast tells the
             // servers, and what hides the IP.
             fast-note := Text {
                 text: "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP).";

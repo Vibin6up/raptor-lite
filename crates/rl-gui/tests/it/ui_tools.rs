@@ -57,7 +57,7 @@ const PRIVACY: &str = "Combining inputs links their addresses together on the bl
 /// plan's own numbers.
 const SUMMARY_200: &str = "This run: 5 transactions, each combining up to 487 inputs into one output. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const SUMMARY_50: &str = "This run: 3 transactions, each combining up to 271 inputs into one output. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
-/// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
+/// P6-X35: the owner's live plan (11-26, threshold 1500 RTM), one transaction.
 const SUMMARY_1500: &str =
     "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM.";
 /// P6-X44: the two-round plan (5 + 1 transactions, 0.003 + 0.0006 RTM): the
@@ -77,7 +77,7 @@ fn addr(s: &str) -> Address {
     Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
 }
 
-/// The picker's short form (P6-X35, Michael: "the first 6 digits ....
+/// The picker's short form (P6-X35, the owner: "the first 6 digits ....
 /// last 6").
 fn short(s: &str) -> String {
     let head: String = s.chars().take(6).collect();
@@ -212,7 +212,7 @@ impl Fake {
                 .and_then(|r| r.label.clone())
         });
         if threshold >= 1_000 * COIN {
-            // P6-X35: Michael's live plan (11-26): 500 coins, one
+            // P6-X35: the owner's live plan (11-26): 500 coins, one
             // transaction, nothing left out.
             return ConsolidationPlan {
                 id: Some(PlanId(id)),
@@ -768,7 +768,7 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
     );
 }
 
-/// P6-X35 (Michael, 11-26: "500 coins -> 456k doesn't make sense, maybe 500
+/// P6-X35 (the owner, 11-26: "500 coins -> 456k doesn't make sense, maybe 500
 /// inputs -> X coins"): the summary is one plain statement of what the plan
 /// does, every number from Core's plan — one transaction (his live plan:
 /// the exact input count, under his threshold), several transactions
@@ -913,7 +913,7 @@ fn an_unlabelled_own_destination_shows_the_address_alone() {
     }
 }
 
-/// P6-X35 (Michael: "it was unclear what address it was going to output to
+/// P6-X35 (the owner: "it was unclear what address it was going to output to
 /// ... it should show the first 6 digits .... last 6"): the destination box
 /// names the address and shows it short, for "Your first address" (the
 /// address Core's plan pays) and for an address-book entry; the list's rows
@@ -1504,11 +1504,11 @@ fn the_last_reason_is_one_line_and_one_peer_warnings_fold() {
     );
 }
 
-/// Michael's words (11-26), as the CLI prints them.
+/// The owner's words (11-26), as the CLI prints them.
 const RUN_AGAIN: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.";
 
 /// P6-X44 (one round per run): the plan had two rounds and the run sent
-/// every transaction of round 1, so a notice says, in Michael's words, that
+/// every transaction of round 1, so a notice says, in the owner's words, that
 /// a second run is needed. It works by keyboard: its OK button holds the
 /// focus when it shows, Enter closes it, Escape closes it, and a click on OK
 /// closes it; the run's own end text stays behind it. Red: no notice at all
@@ -1744,7 +1744,7 @@ fn a_lock_during_the_confirm_keeps_the_run_again_notice() {
     );
 }
 
-/// P6-X47b (Michael 11-26 16:3x, P6-X44-d1 F4): a ONE-round plan that
+/// P6-X47b (the owner, 11-26 16:3x, P6-X44-d1 F4): a ONE-round plan that
 /// counted inputs not confirmed yet (an earlier run's outputs still wait
 /// for a block) ends with the notice too when its run sent something
 /// (Completed, or partly refused); a Failed run (nothing sent) shows none,
@@ -1999,7 +1999,7 @@ fn a_refused_retry_ends_without_an_unchanged_claim() {
     assert!(says(&app, &reason), "the line is on screen");
 }
 
-/// P6-X61 (Michael 11-27): while Core refuses to plan because the wallet
+/// P6-X61 (the owner, 11-27): while Core refuses to plan because the wallet
 /// is still syncing, the card says to wait, "Input Consolidation" stays
 /// disabled and no summary shows; the page asks again every 5 s, and once
 /// Core plans the notice goes and the button is enabled. Red: the generic
@@ -2501,7 +2501,7 @@ fn one_frozen_dust_coin_shows_the_dust_entry_and_opens_the_screen() {
 /// The production door is checked against a real node-less `Core` (no
 /// coins, so no real plan): the code (or, with two-step off, the password)
 /// opens the 5-minute window, then the unknown plan comes back
-/// `UnknownDraft`. What only a regtest e2e (and Michael's live run) can
+/// `UnknownDraft`. What only a regtest e2e (and the owner's live run) can
 /// prove: a real plan signed inside the window the code opened.
 mod two_step_sheet {
     use super::*;

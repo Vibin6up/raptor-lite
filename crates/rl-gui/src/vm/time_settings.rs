@@ -1,4 +1,4 @@
-//! Settings > Time (P6-V44, Michael 11-24): the hour format (12-hour am/pm
+//! Settings > Time (P6-V44, the owner, 11-24): the hour format (12-hour am/pm
 //! by default, or 24-hour) and the "Manually adjust time zone" switch with
 //! its zone drop-down.
 //!

@@ -602,7 +602,7 @@ async fn a_confirm_in_flight_cannot_be_confirmed_again() {
 }
 
 // ---------------------------------------------------------------------------
-// P6-V06 (finding 004, Michael 11-22): "Send again at Priority (2 sat/vB)".
+// P6-V06 (finding 004, the owner, 11-22): "Send again at Priority (2 sat/vB)".
 
 /// The peer reason Core sends when a fee is under the relay floor
 /// (`REJECT_INSUFFICIENTFEE`), as rl-spv reports it.
@@ -914,7 +914,7 @@ async fn a_lock_forgets_the_refused_send() {
 }
 
 // ---------------------------------------------------------------------------
-// P6-X01 (closing-review findings 103, 104; Michael 11-24 "Fix in v1"): an
+// P6-X01 (closing-review findings 103, 104; the owner, 11-24 "Fix in v1"): an
 // own send is recorded BEFORE its broadcast, and the hold of a send in
 // flight survives a lock.
 
@@ -1206,7 +1206,7 @@ async fn p6_x01_a_fee_refusal_after_a_lock_offers_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// P6-X78 (option C, Michael 11-25; wave4-ASSIGN finding 110 Q1): for 48 h
+// P6-X78 (option C, the owner, 11-25; wave4-ASSIGN finding 110 Q1): for 48 h
 // after a send the network refused (`BroadcastRejected`: undone, its coins
 // freed), every new send spends at least one coin of it, so a retry can only
 // conflict with it — and the review sheet says only one of the two can go

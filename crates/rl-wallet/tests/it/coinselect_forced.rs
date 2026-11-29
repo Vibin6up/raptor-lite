@@ -1,4 +1,4 @@
-//! P6-X78 (option C, Michael 11-25; wave4-ASSIGN finding 110 Q1): the
+//! P6-X78 (option C, the owner, 11-25; wave4-ASSIGN finding 110 Q1): the
 //! forced-coin selections. For 48 h after a send the network refused, every
 //! new send must spend at least one coin of it, so a retry can only conflict
 //! with it. rl-core picks the coin; these selectors guarantee it is spent:

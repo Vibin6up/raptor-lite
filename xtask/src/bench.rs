@@ -17,7 +17,7 @@
 //! | `gui_rss_bytes`     | GUI: RSS after 10 s idle                                          | < 150 MB (hard: a miss fails the run) |
 //! | `gui_max_frame_ms`  | GUI: longest frame while scrolling all 5,000 Activity rows        | target < 16 ms (soft: recorded, never a failure) |
 //!
-//! Soft targets (Michael 11-16, PLAN §2.3): every timing row is a target we
+//! Soft targets (the owner, 11-16, PLAN §2.3): every timing row is a target we
 //! strive for — measured and reported, never a pass/fail goal; a missed
 //! target is revisited once v1 runs fully. The RAM and disk rows stay hard:
 //! a miss there fails the run.
@@ -194,7 +194,7 @@ fn override_limit(var: &str, default: u64) -> Result<u64, String> {
 /// carries the generic name `value_ms_or_bytes`. An `informational` line is
 /// reported but never budgeted (PLAN §2.3: a restore's peak RSS is reported,
 /// not limited) — it always passes. A `soft` line is a timing target
-/// (PLAN §2.3, Michael 11-16): recorded and reported, never a failure — its
+/// (PLAN §2.3, the owner, 11-16): recorded and reported, never a failure — its
 /// `pass` still says whether it met the target, but only hard lines shape
 /// the verdict.
 #[derive(Debug, Clone)]
@@ -314,7 +314,7 @@ fn measure_and_judge(limits: Limits) -> Result<(), String> {
         println!("{}", line.json_line());
     }
     // Soft timing targets over their target are recorded, never a failure
-    // (PLAN §2.3, Michael 11-16): one stderr line names them.
+    // (PLAN §2.3, the owner, 11-16): one stderr line names them.
     let soft = soft_over(&lines);
     if !soft.is_empty() {
         eprintln!("bench: soft target(s) over (recorded): {}", soft.join(", "));
@@ -333,7 +333,7 @@ fn measure_and_judge(limits: Limits) -> Result<(), String> {
 
 /// The HARD budgets whose value misses its limit (strict `<`; a value equal
 /// to the limit misses). Soft timing targets never count here — they are
-/// recorded, not failures (PLAN §2.3, Michael 11-16); see `soft_over`.
+/// recorded, not failures (PLAN §2.3, the owner, 11-16); see `soft_over`.
 /// Empty = the run passes. Pure: unit-testable without a release binary.
 fn missed_budgets(lines: &[BudgetLine]) -> Vec<&'static str> {
     lines
@@ -1096,7 +1096,7 @@ gui_bench: cold_start 437 ms, rss 88.2 MiB, max frame 3 ms, restore peak 63.1 Mi
         assert_eq!(soft_over(&over), vec!["cold_start_ms"]);
     }
 
-    /// Soft timing targets (PLAN §2.3, Michael 11-16): a timing line over its
+    /// Soft timing targets (PLAN §2.3, the owner, 11-16): a timing line over its
     /// target is recorded — `soft:true` on its JSON line, named in the
     /// stderr line — but never fails the run; a RAM line over its limit
     /// still does.

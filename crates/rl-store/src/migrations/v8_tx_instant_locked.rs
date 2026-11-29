@@ -2,7 +2,7 @@
 //!
 //! The ledger moves an `Instant` tx to `Confirmed(height)` when it is mined
 //! and forgot the lock afterwards, so nothing could tell a locked, mined tx
-//! from an unlocked one (Michael 11-19, PLAN §6.3: Activity shows
+//! from an unlocked one (the owner, 11-19, PLAN §6.3: Activity shows
 //! "Confirmed" as soon as a locked payment sits in one block, and that
 //! badge needs the lock fact to survive mining).
 //!

@@ -251,7 +251,7 @@ async fn gui_label_choice_reads_back_on_the_labelled_tx_only() {
     let (core, dir) = start_wallet("labelgui").await;
 
     // Two received payments to two distinct addresses of ours (P5-FX-018,
-    // Michael's D6): the GUI's address choice for a RECEIVED tx is our
+    // The owner's D6): the GUI's address choice for a RECEIVED tx is our
     // RECEIVING output, so each edit's write lands on that tx's own
     // receiving address — the address Core resolves the tx's label from.
     let a = core.receive_address(None).await;
@@ -727,11 +727,11 @@ async fn gui_constants_track_rl_wallet() {
         ),
         (1, 1_000, 546)
     );
-    // P6-V06 (finding 004, Michael 11-22): Minimum 1 and Priority 2 sat/vB.
+    // P6-V06 (finding 004, the owner, 11-22): Minimum 1 and Priority 2 sat/vB.
     assert_eq!(FEE_PRESETS_SAT_PER_VB.as_slice(), [1, 2].as_slice());
 }
 
-/// P6-V06 (finding 004, Michael 11-22): a draft with no fee rate (the GUI's
+/// P6-V06 (finding 004, the owner, 11-22): a draft with no fee rate (the GUI's
 /// Minimum chip, the CLI without `--fee-rate`) and no stored setting pays
 /// the Minimum preset — exactly `size × 1` sat.
 #[tokio::test]
@@ -1244,7 +1244,7 @@ async fn max_send_leaves_out_asset_coin() {
 }
 
 // ---------------------------------------------------------------------------
-// P5-FX-019a — `current_receive_address` vs `new_receive_address` (Michael's
+// P5-FX-019a — `current_receive_address` vs `new_receive_address` (the owner's
 // D7): a plain read shows the lowest unused address and burns nothing; an
 // explicit "New address" allocates, braked at 20 unused so the run stays
 // inside the words-restore gap (50).

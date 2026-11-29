@@ -1,7 +1,7 @@
 //! Image decoding off the UI thread (P5-B0-3 pattern 18).
 //!
 //! `png_to_pixels` decodes PNG bytes with the `image` crate (S0 sign-off,
-//! Michael 11-07) into a Slint-ready RGBA8 `SharedPixelBuffer`. Call it on a
+//! The owner, 11-07) into a Slint-ready RGBA8 `SharedPixelBuffer`. Call it on a
 //! worker thread (a tokio task in the app; a std::thread in tests) and post the
 //! result back to the UI thread with `slint::invoke_from_event_loop`
 //! (cookbook pattern 19).

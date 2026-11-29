@@ -1,4 +1,4 @@
-//! P6-X78 (option C, Michael 11-25; wave4-ASSIGN finding 110 Q1): a retry
+//! P6-X78 (option C, the owner, 11-25; wave4-ASSIGN finding 110 Q1): a retry
 //! of a send the network refused can only conflict with it.
 //!
 //! Raptoreum Core 458a069 has no replace-by-fee: a transaction that spends

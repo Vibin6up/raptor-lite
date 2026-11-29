@@ -95,7 +95,7 @@ pub const COINBASE_MATURITY: u64 = 100;
 /// rule (`src/wallet/wallet.cpp:6411` `GetBlocksToMaturity = max(0,
 /// (COINBASE_MATURITY + 1) - chain_depth)`). At exactly 100 a peer one
 /// block behind, or a one-block reorg, refuses the spend as premature
-/// (P6-X36, Michael 11-26). Every maturity decision in this crate — the
+/// (P6-X36, the owner, 11-26). Every maturity decision in this crate — the
 /// [`FLAG_IMMATURE`] bit that Send, Send all, the sweep and Input
 /// consolidation read, and the Locked/Maturing balances — goes through
 /// [`coinbase_spendable`].

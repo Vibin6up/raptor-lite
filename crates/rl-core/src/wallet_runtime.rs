@@ -61,7 +61,7 @@ pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
 pub(crate) const CHAIN_INTERNAL: i64 = 1;
 /// The maximum run of consecutive UNUSED external receive addresses a wallet
-/// may hold (P5-FX-019a, Michael's D7): `new_receive_address` refuses beyond
+/// may hold (P5-FX-019a, the owner's D7): `new_receive_address` refuses beyond
 /// this. It must stay well under the words-restore gap (`GapPolicy`'s
 /// `DEFAULT_GAP`, 50) so every address the GUI can hand out sits inside the
 /// startup watch window (`counter − 1 + 50`) — a session's allocations then
@@ -1012,7 +1012,7 @@ impl CoreRuntime {
     }
 
     /// The lowest ALLOCATED external address that has never been paid
-    /// (P5-FX-019a, Michael's D7): the address the Receive screen shows on
+    /// (P5-FX-019a, the owner's D7): the address the Receive screen shows on
     /// entry. It allocates **only** when there is none (nothing allocated,
     /// or every allocated address already paid) — so a plain read neither
     /// burns an address nor advances the persisted counter (Fable 019).
@@ -1038,7 +1038,7 @@ impl CoreRuntime {
         Ok(addr)
     }
 
-    /// Allocate a FRESH receive address (P5-FX-019a, Michael's D7): the
+    /// Allocate a FRESH receive address (P5-FX-019a, the owner's D7): the
     /// "New address" action. Like [`Self::receive_address`] it derives,
     /// persists and advances the counter — but it refuses with
     /// [`CoreError::TooManyUnused`] when [`MAX_UNUSED_EXTERNAL`] consecutive
@@ -2753,7 +2753,7 @@ mod tests {
         test_reset();
     }
 
-    /// P6-X74 (Michael 11-27): "New address" asks Core where new addresses
+    /// P6-X74 (the owner, 11-27): "New address" asks Core where new addresses
     /// come from. A WIF import has no key chain of its own (only the
     /// imported key); a dumpwallet file with an HD section has both (its
     /// words AND imported keys); a created wallet has its chain and no

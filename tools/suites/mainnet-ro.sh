@@ -11,7 +11,7 @@
 #   2. sync        sync_probe --seeds <same> --checkpoint newest
 #                  -> synced (any time): the time is recorded against the
 #                     PLAN §2.3 target (< 15 s wall, new wallet @ 50 Mbit),
-#                     not enforced (Michael 11-07; revisit at end of v1).
+#                     not enforced (the owner, 11-07; revisit at end of v1).
 #   3. checkpoints per-checkpoint `getblockhash` cross-check of
 #                  crates/rl-spv/checkpoints_mainnet.json against the local
 #                  Core node (P2-A5-2's cross-check, codified).
@@ -49,7 +49,7 @@
 #                  ElectrumX's for every corpus address (electrum_match).
 #                  Wall time is always recorded against the PLAN §2.3
 #                  10-minute full-history target, never enforced (soft
-#                  target: Michael 11-16, PLAN §2.3 — the miss is a finding
+#                  target: the owner, 11-16, PLAN §2.3 — the miss is a finding
 #                  to record, revisited once v1 runs fully). If
 #                  ~/.config/raptor-lite-tests/mainnet.env (written by
 #                  P3-B5-1's mainnet-spend) holds the test wallet's xpub, a
@@ -57,7 +57,7 @@
 #                  (the node height at wallet creation, P3-G-F3; a missing
 #                  birthday falls back to the 1-year-old row) — its
 #                  < 60 s target is recorded, never enforced (soft target:
-#                  Michael 11-16).
+#                  The owner, 11-16).
 #   7. bloom       records the bloom privacy stats of the section-6 scan
 #                  (no threshold — record only).
 #   8. fast_restore  PLAN §5.11 oracle mode, timed (P4-A1-4): for the test
@@ -68,7 +68,7 @@
 #                  section-6 P2P scan of the same xpub in the same run (the
 #                  birthday restore's report). Each restore is timed; the
 #                  PLAN §2.3 < 30 s target is recorded, never enforced (soft
-#                  target: Michael 11-16, as for the P2P full-history
+#                  target: the owner, 11-16, as for the P2P full-history
 #                  target). Disagreement is a
 #                  FAIL (PLAN §5.11 oracle mode): both views are printed.
 #                  The watch-set (corpus) addresses cannot be restored
@@ -102,7 +102,7 @@
 #                  only, no wallet, no scan — its 13.7 s is what the PLAN
 #                  §2.3 row recorded); this section is what a user runs.
 #                  Wall time is recorded against the PLAN §2.3 15 s target,
-#                  never enforced (same as sync, Michael 11-07), plus the
+#                  never enforced (same as sync, the owner, 11-07), plus the
 #                  blocks scanned (the wallet scans one batch, birthday
 #                  height -> tip, P6-A2n) and the live peers. Every sync
 #                  stderr line is timestamped EXTERNALLY (a background
@@ -116,7 +116,7 @@
 #                  second pass, exit).
 #
 # Flags: --nightly (or NIGHTLY=1) is still parsed and accepted; since the
-# timing targets became soft (recorded, never enforced — Michael 11-16), it
+# timing targets became soft (recorded, never enforced — the owner, 11-16), it
 # no longer changes pass or fail (it used to enforce the 10-minute
 # full-history and 30-second fast-restore budgets). --selftest first
 # checks that BIRTH_GAP
@@ -137,7 +137,7 @@
 # A5-2 acceptance numbers (newest->tip synced at 23.8 s, tip 1,462,026,
 # 165,266 bytes, single-threaded tip-window gate) are the assertion baseline
 # for the correctness checks. Every TIMING target is a soft target (PLAN
-# §2.3, Michael 11-16): wall time is recorded against the target
+# §2.3, the owner, 11-16): wall time is recorded against the target
 # (over_budget, budget_enforced:false), never a FAIL; a missed target is a
 # finding to record and revisit once v1 runs fully, not a threshold to tune.
 # Correctness checks and hang guards (a run that never finishes) still FAIL.
@@ -189,7 +189,7 @@
 #      NIGHTLY=1    equivalent to the `--nightly` arg (the xtask suite hook
 #                   forwards no arguments): still parsed and accepted; since
 #                   the timing targets became soft (recorded, never
-#                   enforced — Michael 11-16), it no longer changes pass or
+#                   enforced — the owner, 11-16), it no longer changes pass or
 #                   fail (it used to enforce the watch section's 10-minute
 #                   full-history budget, PLAN §2.3).
 #      RL_TEST_ENV_FILE  override the test-wallet env file location (default
@@ -206,7 +206,7 @@ fail_top() {
 }
 
 # --nightly (or NIGHTLY=1): still parsed and accepted; since the timing
-# targets became soft (recorded, never enforced — Michael 11-16), it no
+# targets became soft (recorded, never enforced — the owner, 11-16), it no
 # longer changes pass or fail (it used to enforce the watch section's
 # 10-minute full-history budget AND the fast_restore section's 30-second
 # budget). The xtask suite hook forwards no arguments, so the env form is
@@ -253,12 +253,12 @@ P2P_MIN=3            # >= 3 handshakes (PLAN §11 P2-A1)
 P2P_GROUPS=2         # >= 2 distinct /16 prefixes (PLAN §3.14, §5.13)
 P2P_BUDGET_MS=30000  # within 30 s (PLAN §11 P2-A1)
 SYNC_BUDGET_MS=15000 # PLAN §2.3 target (new wallet @ 50 Mbit): recorded,
-                      # not enforced (Michael 11-07); revisit at end of v1
+                      # not enforced (the owner, 11-07); revisit at end of v1
 SYNC_DEADLINE_MS=200000  # probe-internal worst-case bound (JSON still emitted)
 SYNC_TIMEOUT_S=240   # outer hang guard, above the internal deadline
 SML_TIMEOUT_S=600    # sml_probe outer hang guard (internal header deadline 300 s)
 CL_TIMEOUT_S=420     # cl_probe outer hang guard (P2P clsig + SML jump diff)
-FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-07):
+FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (the owner, 11-07):
                      # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
                      # misses 30 s by design today (PLAN §2.3 note). 180 s catches
                      # a real hang only; the 30 s target stays, recorded (soft).
@@ -290,7 +290,7 @@ NW_SYNC_TIMEOUT_S=1800     # new_wallet sync hang guard: same class as ASR's —
                            # enforced (P6-A2p).
 NW_BUDGET_MS="${NW_BUDGET_MS:-$SYNC_BUDGET_MS}"  # PLAN §2.3 15 s target,
                                            # recorded not enforced (same as
-                                           # sync, Michael 11-07). The env
+                                           # sync, the owner, 11-07). The env
                                            # override exists only so --selftest
                                            # can shrink it (the FAST_BUDGET_MS
                                            # precedent); real runs and the xtask
@@ -303,16 +303,16 @@ WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
 WATCH_ATTEMPTS=1     # one attempt (the probe itself retries x1 -> x2); more
                      # attempts only if ElectrumX is down (operator 2026-11-01)
 WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (soft target:
-                        # recorded, never enforced — Michael 11-16)
+                        # recorded, never enforced — the owner, 11-16)
 FAST_BUDGET_MS="${FAST_BUDGET_MS:-30000}"  # PLAN §2.3: full-history restore,
                                            # Electrum on < 30 s (soft target:
-                                           # recorded, never enforced — Michael
+                                           # recorded, never enforced — the owner
                                            # 11-16). The env default exists only
                                            # so --selftest can shrink it; real
                                            # runs (and the xtask hook) never set
                                            # FAST_BUDGET_MS.
 BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (soft target:
-                        # recorded, never enforced — Michael 11-16)
+                        # recorded, never enforced — the owner, 11-16)
 BIRTH_GAP=50           # xpub derivation gap for the birthday restore. MUST equal
                       # rl-wallet's DEFAULT_GAP (crates/rl-wallet/src/keys/gap.rs;
                       # spec 13): fast_restore compares rl-cli's restore (which uses
@@ -544,7 +544,7 @@ section_sync() {
     fi
 
     if [ "$SYNC_F" = "true" ]; then
-        # PLAN §2.3 target is recorded, not enforced (Michael 11-07; revisit
+        # PLAN §2.3 target is recorded, not enforced (the owner, 11-07; revisit
         # at the end of v1): synced=true is a PASS at any time.
         if [ -n "$SYNC_TIME" ] && [ "$SYNC_TIME" -ge "$SYNC_BUDGET_MS" ]; then
             TARGET_STATE=over
@@ -1090,7 +1090,7 @@ section_watch() {
     [ -n "$W_BLOCKS" ] && W_FIELDS="$W_FIELDS,\"blocks_scanned\":$W_BLOCKS"    
     [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"    
     [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"    
-    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # Wall time is a soft target (PLAN §2.3, the owner, 11-16): recorded as
     # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
     W_OVER=false
     [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ] && W_OVER=true
@@ -1130,7 +1130,7 @@ section_watch() {
     # Birthday restore of the test wallet's xpub (P3-B5-1's env file). Runs
     # only when the env exists and holds an xpub; an absent env is a recorded
     # note, not a section-level outcome. Its < 60 s target (PLAN §2.3) is
-    # recorded, never enforced (soft target: Michael 11-16).
+    # recorded, never enforced (soft target: the owner, 11-16).
     B_RC=0
     B_FIELDS=""
     if [ ! -f "$TEST_ENV" ]; then
@@ -1212,7 +1212,7 @@ section_watch() {
                     B_MS=$(jq -r '.ms // empty' "$WORK/birth.out")
                     B_ADS=$(jq -r '.addresses | length' "$WORK/birth.out")
                     if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ] && [ -n "$B_MS" ]; then
-                        # Wall time is a soft target (PLAN §2.3, Michael 11-16):
+                        # Wall time is a soft target (PLAN §2.3, the owner, 11-16):
                         # recorded as over_budget / budget_enforced:false, never
                         # a FAIL (same shape as sync).
                         B_OVER=false
@@ -1574,7 +1574,7 @@ PYUTXO
         return 1
     fi
 
-    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # Wall time is a soft target (PLAN §2.3, the owner, 11-16): recorded as
     # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
     FR_OVER=false
     [ "$FR_MS" -ge "$FAST_BUDGET_MS" ] && FR_OVER=true
@@ -1688,7 +1688,7 @@ section_asset_resolve() {
 # sync costs (P6-A2n found 47.6/50.0 s, once 358 s, for this path).
 #
 # Verdict: synced=true is a PASS at any time; the wall is recorded against
-# the PLAN §2.3 15 s target, never enforced (Michael 11-07, same as sync).
+# the PLAN §2.3 15 s target, never enforced (the owner, 11-07, same as sync).
 # Also recorded: the blocks scanned (the wallet scans one batch, birthday
 # height -> tip, P6-A2n) and the live peers.
 #
@@ -2879,7 +2879,7 @@ selftest_new_wallet() {
     nw_grep "happy path prints the phase table" 'live scan: peer up 10.1.2.3:10226' "$NWST_WORK/out"
 
     # 2. over the (shrunk) target -> PASS with over_budget true: recorded,
-    #    never enforced (the PLAN §2.3 sync rule, Michael 11-07).
+    #    never enforced (the PLAN §2.3 sync rule, the owner, 11-07).
     NWST_WORK="$NWST/c2"
     mkdir -p "$NWST_WORK"
     STUB_SYNC_MS=400

@@ -1,4 +1,4 @@
-//! P6-X63a (Michael 11-27 14:0x): the verified-Electrum fast path covers
+//! P6-X63a (the owner, 11-27 14:0x): the verified-Electrum fast path covers
 //! every IMPORT source, not only the words. Restore from words already had
 //! its proof (`fast_restore_proves_the_coin_without_p2p_headers_from_genesis`
 //! in the parent); an import (a WIF, a `dumpwallet` file, an xpub) goes

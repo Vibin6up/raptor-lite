@@ -33,7 +33,7 @@
 //!     booked fee. It runs last so sweeping the shared address cannot move
 //!     the run-8 balance leg 8 just asserted.
 //!
-//! Measurement lines (greppable, one per line — Michael compares these on his
+//! Measurement lines (greppable, one per line — the owner compares these on his
 //! rc.2 re-run): `X69D <name>=<value>`.
 //!
 //! Waits are on conditions with bounded timeouts — no fixed sleeps for pacing.

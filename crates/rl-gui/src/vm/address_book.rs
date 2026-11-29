@@ -22,7 +22,7 @@
 //! the wallet chain's `Params` — the display form the book stores
 //! (`set_label` stores the display string; `address_book` re-parses it).
 //!
-//! P6-X72 (Michael 11-27): the screen shows two groups — the contacts above
+//! P6-X72 (the owner, 11-27): the screen shows two groups — the contacts above
 //! ("Addresses I send to") and "My addresses" below: this wallet's receiving
 //! addresses through `Core::receive_addresses` (the call Receive's list uses,
 //! newest first, paged by [`OWN_PAGE`]). My rows offer copy and a label edit

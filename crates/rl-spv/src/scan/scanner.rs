@@ -121,7 +121,7 @@ pub const OPEN_WALK_MAX: usize = 1024;
 // A stop is a SHUTDOWN: startup and pump stop for the session (Fable 004
 // item a).
 //
-// PAUSE_FLAG — the driver's scan-pause token (P5-FX-004a, Michael's D5).
+// PAUSE_FLAG — the driver's scan-pause token (P5-FX-004a, the owner's D5).
 // `cancel_scan` sets it: the wallet stays and the driver keeps running, but
 // every scan path (startup batch loop, pump round, appeared-wallet rescan)
 // stops at the current batch boundary until `resume_scan` clears it. It is
@@ -169,7 +169,7 @@ pub fn set_scan_pause(flag: Option<Arc<AtomicBool>>) {
     *PAUSE_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = flag;
 }
 
-/// Whether a published pause token is set (Fable 004 item a, Michael's
+/// Whether a published pause token is set (Fable 004 item a, the owner's
 /// D5): every scan path stops at the next batch boundary — finished batches
 /// keep their persisted resume point — and nothing scans until the token is
 /// cleared (`resume_scan`) or the driver is stopped. All scan paths honour

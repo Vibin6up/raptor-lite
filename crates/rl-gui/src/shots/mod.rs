@@ -2633,7 +2633,7 @@ impl World {
     /// (`send-enabled`) opens: the scene waits for it and fails if it never
     /// opens, then fires the send and the real sheet opens.
     ///
-    /// PLAN §6.8 degradation (Michael 11-21, option B), kept for a world
+    /// PLAN §6.8 degradation (the owner, 11-21, option B), kept for a world
     /// without Electrum: there the gate can never open, so when the product
     /// shows the selected asset with sending disabled, the scene does NOT stall
     /// the 60 s ready pump: it leaves the asset detail on screen with the form

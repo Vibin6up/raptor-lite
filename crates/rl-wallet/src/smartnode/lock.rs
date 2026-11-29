@@ -2,7 +2,7 @@
 //! §0a and F5, Tier 1 row T1-1: the amount rule only; node tracking is
 //! v1.1).
 //!
-//! Michael 11-27: "call it a lock … If locked, the wallet will NOT move them
+//! The owner, 11-27: "call it a lock … If locked, the wallet will NOT move them
 //! under any circumstances until you … unlock them". Core does this with
 //! `AutoLockSmartnodeCollaterals` (`wallet.cpp:5009-5023` @458a069) and
 //! `lockunspent`. Raptor Lite has no node records yet, so the rule here is

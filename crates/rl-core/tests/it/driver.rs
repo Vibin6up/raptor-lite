@@ -811,7 +811,7 @@ fn stop_cancels_a_slow_scan_within_5s() {
 }
 
 // ---------------------------------------------------------------------------
-// P5-FX-004a (Fable 004 item a, Michael's D5): cancel a scan — the wallet
+// P5-FX-004a (Fable 004 item a, the owner's D5): cancel a scan — the wallet
 // stays, the driver keeps running.
 
 /// The user cancels a restore that is MID-SCAN with [`LiveDriver::cancel_scan`]
@@ -1548,7 +1548,7 @@ fn restart_with_unparseable_proxy_keeps_the_running_core() {
 
 // ---------------------------------------------------------------------------
 // P5-FX-011: rebroadcast unmined own txs on a timer; real peer counts
-// (Fable 011 / Michael's D8): the `on_new_peer` hook had no caller, so an
+// (Fable 011 / the owner's D8): the `on_new_peer` hook had no caller, so an
 // unmined tx was never re-sent and the peer count never left 0. The steady
 // round now re-sends the unmined set every 10 minutes (first round after
 // start included — the registry is reloaded from the ledger at startup)

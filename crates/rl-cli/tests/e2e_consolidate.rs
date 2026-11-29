@@ -585,7 +585,7 @@ fn one_output_tx(nodes: &[Node], txid: &str) -> (usize, String, u64) {
     (vin, addr, value)
 }
 
-/// Michael's words (11-26), as the CLI prints them and the GUI shows them.
+/// The owner's words (11-26), as the CLI prints them and the GUI shows them.
 const WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If \
                        you want to complete consolidation, you must wait for these transactions \
                        to confirm (usually 1 block) and then run the consolidation process \

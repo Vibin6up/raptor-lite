@@ -864,7 +864,7 @@ fn a_genuine_withheld_payment_is_booked_and_keeps_the_progress_when_the_scan_is_
 
 // ---------------------------------------------------------------------------
 // P6-F011: scan growth between batches, not between passes (fable 011;
-// Michael's 11-18 decision — step 1 always, plus option B; reaching
+// The owner's 11-18 decision — step 1 always, plus option B; reaching
 // SCAN_GROWTH_MAX_PASSES ends with a warning and the progress kept, not
 // an error with the resume point back at the start)
 // ---------------------------------------------------------------------------

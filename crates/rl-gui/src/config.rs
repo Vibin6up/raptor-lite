@@ -79,12 +79,12 @@ impl Theme {
 }
 
 /// The colour scheme (`gui.toml` `scheme`; the `Theme` global's `scheme` index, P6-THEMES,
-/// Michael 11-19). Light and dark stay a separate choice ([`Theme`]).
+/// The owner, 11-19). Light and dark stay a separate choice ([`Theme`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {
     /// Raptoreum Classic: the raptoreum.com palette.
     Classic,
-    /// Blue (Fable P6 palette A; the default since P6-X40, Michael 11-26).
+    /// Blue (Fable P6 palette A; the default since P6-X40, the owner, 11-26).
     Blue,
     /// Ink and Paper (Fable P6 palette B).
     Ink,
@@ -140,7 +140,7 @@ impl Scheme {
     }
 }
 
-/// How times show their hour (`gui.toml` `time_format`, P6-V44, Michael
+/// How times show their hour (`gui.toml` `time_format`, P6-V44, the owner
 /// 11-24): 12-hour am/pm by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeFormat {
@@ -193,13 +193,13 @@ pub struct GuiConfig {
     pub electrum_servers: Vec<String>,
     /// Window theme (default: light).
     pub theme: Theme,
-    /// Colour scheme (default: Blue since P6-X40, Michael 11-26; P6-THEMES).
+    /// Colour scheme (default: Blue since P6-X40, the owner, 11-26; P6-THEMES).
     pub scheme: Scheme,
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
     pub auto_lock_minutes: u32,
     /// Whether the tx detail's txid and addresses are explorer links
-    /// (finding 019, Michael 11-22: default on).
+    /// (finding 019, the owner, 11-22: default on).
     pub explorer_links: bool,
     /// The one-time explorer notice was accepted (default false: the first
     /// click on an explorer link shows it).
@@ -218,7 +218,7 @@ pub struct GuiConfig {
     /// the tzdb knows: `load` refuses a non-string and drops an unknown name
     /// (back to the detected zone, P6-X24).
     pub time_zone: Option<String>,
-    /// The decimals a browsed RTM amount shows (P6-X37, Michael 11-26;
+    /// The decimals a browsed RTM amount shows (P6-X37, the owner, 11-26;
     /// display only): 0..=8, default 2. `load` reads a missing, non-integer
     /// or out-of-range value as 2 — a display choice never stops the app.
     pub rtm_decimals: u8,
@@ -534,7 +534,7 @@ impl GuiConfig {
             },
             None => None,
         };
-        // P6-X37: lenient on purpose (Michael's spec: a missing or
+        // P6-X37: lenient on purpose (the owner's spec: a missing or
         // out-of-range value means 2).
         cfg.rtm_decimals = crate::vm::format::valid_rtm_decimals(
             value

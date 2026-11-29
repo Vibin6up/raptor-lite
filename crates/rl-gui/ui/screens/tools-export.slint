@@ -1,4 +1,4 @@
-// P6-V46 (Michael 11-24): Tools → "Export transactions". The section card (second in
+// P6-V46 (the owner, 11-24): Tools → "Export transactions". The section card (second in
 // the Tools column, after the wallet backup) and its sheet:
 //   - "From": "First transaction" by default, or a day picked with the kit's rolling
 //     date picker (KitDatePicker, P6-V45); "To": "Today" by default, or a day. Each
@@ -43,7 +43,7 @@ export global ToolsExport {
     in-out property<int> pick-year: 2021;
     in-out property<int> pick-month: 2;
     in-out property<int> pick-day: 26;
-    // P6-V46b (Michael 11-24): the zone line ("Time zone: America/New_York (EST,
+    // P6-V46b (the owner, 11-24): the zone line ("Time zone: America/New_York (EST,
     // UTC-5)", Settings → Time's drop-down label), its info note (how to change
     // the zone) and whether the note is open (the info button toggles it; Escape
     // closes it first).
@@ -234,7 +234,7 @@ component ExportSideRow inherits HorizontalLayout {
     }
 }
 
-/// P6-V46b (Michael 11-24): the zone the file's dates use, with an info button
+/// P6-V46b (the owner, 11-24): the zone the file's dates use, with an info button
 /// (the Activity status-legend pattern: a plain "i", a tooltip that is also its
 /// accessible description) whose press opens or closes a short note on how to
 /// change the zone.

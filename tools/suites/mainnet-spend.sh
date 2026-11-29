@@ -25,13 +25,13 @@
 #      tx is in a block in the CLI history (rl-cli's P6-BADGE-2 words:
 #      `unconfirmed n/6` with n >= 1, or `confirmed`) AND the node's
 #      gettransaction reports >= SUCCESS_CONFS (2) confirmations — success
-#      at 2 confirmations (Michael 11-02, for testing purposes and time
+#      at 2 confirmations (the owner, 11-02, for testing purposes and time
 #      management); the CLI's Final (`confirmed`) is recorded if seen, never
 #      waited for;
 #   4. send test: the test wallet sends 0.5 RTM to a fresh node address
 #      (rl-cli send); the same success rule applies, and the node's
 #      gettransaction must show the 0.5 RTM receipt (amount check);
-#   5. future step (P4-S1; Michael 11-02: "feel free to test it a couple
+#   5. future step (P4-S1; the owner, 11-02: "feel free to test it a couple
 #      times"): the faucet tops the wallet up to at least 102 RTM (one 102
 #      RTM sendtoaddress — the 5 RTM cap below does NOT cover this step;
 #      the run moves more than 5 RTM by design), then the wallet locks
@@ -47,7 +47,7 @@
 #      bigger coin instead; rl-cli send has no coin pinning), and the draft
 #      must include the future coin. The special fee and the spend amount
 #      are recorded in the JSON output.
-#      P4-S1-F2 (Michael approved S2 run 3 this way, 11-05): with
+#      P4-S1-F2 (the owner approved S2 run 3 this way, 11-05): with
 #      RL_SPEND_RESUME_FUTURE=<txid> an earlier run's lock is REUSED
 #      instead — the run verifies the txid is an unspent lock in the
 #      wallet's `future list` BEFORE any RPC that moves funds, then skips
@@ -64,7 +64,7 @@
 #      listunspentassets), then for EACH held asset: the faucet sends a
 #      small amount to the test wallet with sendasset (INODEZ, decimals 0:
 #      1 unit; RAPTOR_LITE, decimals 8: 0.12345678 units — both sent to the
-#      faucet by Michael on 11-02; any other held asset: 1 unit, or 1 coin
+#      faucet by the owner on 11-02; any other held asset: 1 unit, or 1 coin
 #      named by its unique id when unique), waits 2 confirmations, and the
 #      wallet self-transfers that amount with rl-cli asset send (success at
 #      2 confirmations). Both waits read `rl-cli history --asset <id>`: the
@@ -113,7 +113,7 @@
 # read) — nothing is sent, nothing is created.
 #
 # --nightly: the nightly profile (P6-W5b, Fable P5 028 item 4). The normal
-# run stops at SUCCESS_CONFS by design (Michael 11-02, for testing purposes
+# run stops at SUCCESS_CONFS by design (the owner, 11-02, for testing purposes
 # and time management). With mainnet ChainLocks dead, depth-Final (FINAL_CONFS
 # PoW-verified confirmations) is the only Final mainnet has, and only regtest
 # covers it — so under --nightly, once the send has reached 2 confirmations
@@ -236,11 +236,11 @@ MAX_MOVED_SATS=500000000       # <= 5 RTM moved per run by the receive+send cycl
                                # returns the balance less 0.5 RTM to the node
 TOPUP_SATS=10200000000         # 102 RTM topup (P4-S1: the wallet ends with >= 102 RTM)
 FUTURE_AMOUNT_SATS=100000000   # 1 RTM locked by the future
-FUTURE_AFTER_BLOCKS=2          # the maturity trigger (Michael 11-02)
+FUTURE_AFTER_BLOCKS=2          # the maturity trigger (the owner, 11-02)
 FUTSPEND_KEEP_SATS=50000000    # the future spend sends the confirmed balance less this 0.5 RTM (kept
                                # for the asset step's fees): the lock is worth more than it, so no
                                # selection can leave the lock out (S2 run 4, 11-05)
-# The two assets Michael sent the faucet on 11-02 (id, decimals, units per
+# The two assets the owner sent the faucet on 11-02 (id, decimals, units per
 # run). Any OTHER asset the faucet holds moves 1 unit (1 coin named by its
 # unique id when unique).
 INODEZ_ID="e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936"
@@ -261,7 +261,7 @@ SYNC_FUTURE_STEP_S=600         # the future wait's per-`sync` cap: the hidden-tx
 FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the normal profile
                                # records it if seen and never waits for it; --nightly waits once for the
                                # send to reach it on the node (depth-Final, cap FINAL_WAIT_S)
-SUCCESS_CONFS=2                # success at 2 confirmations (Michael 11-02: for testing purposes and time
+SUCCESS_CONFS=2                # success at 2 confirmations (the owner, 11-02: for testing purposes and time
                                # management)
 FINAL_WAIT_S="${RL_SPEND_FINAL_WAIT_S:-1800}"   # the nightly Final wait's cap: 30 minutes (P6-W5b, Fable P5
                                # 028 item 4); the selftest shortens it via RL_SPEND_FINAL_WAIT_S so the
@@ -782,7 +782,7 @@ DEST_ADDR = "RSTUBDestAddr0000000000000000000000000"
 # fee 0. The asset receipt moves 0 RTM, so its amount is just the fee.
 FAUCET_FEE_RTM = 0.00001234
 
-# The two mainnet assets Michael sent the faucet on 11-02 (name, decimals);
+# The two mainnet assets the owner sent the faucet on 11-02 (name, decimals);
 # any other id reports a generic name and decimals 0.
 KNOWN_ASSETS = {
     "e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936": ("INODEZ", 0),
@@ -2462,7 +2462,7 @@ sync_once() {
     fi
 }
 
-# Wait until $1 succeeds (P3-G-F5; Michael 11-02: 2 confirmations is a
+# Wait until $1 succeeds (P3-G-F5; the owner, 11-02: 2 confirmations is a
 # success for testing purposes and time management): the CLI history shows
 # the tx in a block (`unconfirmed n/6` or `confirmed`) AND the node's
 # gettransaction reports >= SUCCESS_CONFS confirmations. Both txs are in the node wallet (the
@@ -2577,7 +2577,7 @@ wait_success() {
 
 # --- nightly Final wait (P6-W5b, Fable P5 028 item 4) -----------------------
 #
-# The normal profile stops at SUCCESS_CONFS (Michael 11-02). With mainnet
+# The normal profile stops at SUCCESS_CONFS (the owner, 11-02). With mainnet
 # ChainLocks dead, depth-Final (FINAL_CONFS PoW-verified confirmations) is
 # the only Final mainnet has, and only regtest covers it — so the nightly
 # profile waits once for $1 (the SEND tx, already succeeded at 2
@@ -2726,7 +2726,7 @@ send_test() {
     SEND_SUCCESS_S=${T_SUCCESS:-0}
 }
 
-# --- future step (P4-S1; Michael 11-02: "feel free to test it a couple
+# --- future step (P4-S1; the owner, 11-02: "feel free to test it a couple
 # times") -------------------------------------------------------------
 #
 # The wallet locks 1 RTM in a future to its own fresh address
@@ -3165,7 +3165,7 @@ wait_future_spendable() {
 # If the faucet wallet holds any asset (read-only listunspentassets), then
 # for EACH held asset: the faucet sends a small amount to the test wallet
 # with sendasset (INODEZ, decimals 0: 1 unit; RAPTOR_LITE, decimals 8:
-# 0.12345678 units — both sent to the faucet by Michael on 11-02; any other
+# 0.12345678 units — both sent to the faucet by the owner on 11-02; any other
 # held asset: 1 unit, or 1 coin named by the unique id the faucet holds when
 # unique), waits 2 confirmations, and the wallet self-transfers that amount
 # with rl-cli asset send (success at 2 confirmations). The
@@ -3365,7 +3365,7 @@ sync_once "$SYNC_CATCHUP_S"
 receive_test
 send_test
 # P6-W5b (Fable P5 028 item 4): the nightly profile waits once for the
-# send's Final. The normal profile stops at 2 confirmations above (Michael
+# send's Final. The normal profile stops at 2 confirmations above (the owner
 # 11-02); with mainnet ChainLocks dead, depth-Final is the only Final
 # mainnet has, so the nightly run keeps polling until the CLI shows
 # `confirmed` and the node reports FINAL_CONFS (cap FINAL_WAIT_S). No new coins move: the send already succeeded at 2

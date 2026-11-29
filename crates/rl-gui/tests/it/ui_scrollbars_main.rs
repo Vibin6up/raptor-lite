@@ -1,9 +1,9 @@
-//! P6-MT1b (Michael's Windows test, FINDINGS M1 + M7): every main screen
+//! P6-MT1b (the owner's Windows test, FINDINGS M1 + M7): every main screen
 //! shows the kit scrollbar (`KitScrollbar`, cookbook pattern 30) beside its
 //! page Flickable while the content is taller than the window, and a pointer
 //! scroll reaches the screen's last element; at the design size with the
 //! default content the bar is hidden wherever the content fits. Tx detail
-//! with 11 inputs (Michael's receive) opens with Back and the title in view
+//! with 11 inputs (the owner's receive) opens with Back and the title in view
 //! and scrolls to its last output at both sizes.
 //!
 //! Node-less: every screen is reached and filled through the product's own
@@ -409,7 +409,7 @@ const TX_DETAIL: Page = Page {
 };
 
 /// A received payment with `inputs` payer coins in, our output + the
-/// payer's change out (Michael's M7 receive had 11 inputs).
+/// payer's change out (the owner's M7 receive had 11 inputs).
 fn received_with(inputs: usize) -> rl_core::api::TxDetail {
     let coin = |value: u64, address: Address, is_ours: bool| ScriptView {
         script: vec![0x76, 0x41],

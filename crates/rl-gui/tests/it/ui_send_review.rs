@@ -1368,7 +1368,7 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
         toast,
         "Two network peers refused the send (insufficient fee). Nothing was recorded; \
          you can send again",
-        "its own message — never \"the draft expired\" (P6-X28, Michael 11-25: \
+        "its own message — never \"the draft expired\" (P6-X28, the owner, 11-25: \
          two peers refused it, nothing was recorded)"
     );
     assert!(
@@ -1387,12 +1387,12 @@ fn priority_draft() -> Draft {
     }
 }
 
-/// The toast after a fee refusal (P6-V06 text; P6-X28, Michael 11-25: two
+/// The toast after a fee refusal (P6-V06 text; P6-X28, the owner, 11-25: two
 /// peers refused it and nothing was recorded — the Priority offer stays).
 const FEE_TOO_LOW_TOAST: &str = "Two network peers refused the send: its fee was too low. \
      Nothing was recorded; you can send again";
 
-/// P6-V06 (finding 004, Michael 11-22): the network refuses a plain send
+/// P6-V06 (finding 004, the owner, 11-22): the network refuses a plain send
 /// for its fee → the sheet closes with the fee-too-low text, the form asks
 /// Core for the Priority re-draft of THAT draft, and once it lands ONE
 /// button "Send again at Priority (2 sat/vB)" shows; pressing it opens the
@@ -2761,7 +2761,7 @@ fn confirm_by_hand(app: &Rc<App>, door: &FakeDoor) {
     assert_eq!(door.confirms().0, [DraftId(7)], "the click confirmed");
 }
 
-/// P6-X28 (Michael 11-25, Q1 = A): after "rejected" (written senders on two
+/// P6-X28 (the owner, 11-25, Q1 = A): after "rejected" (written senders on two
 /// /16s refused it) the wallet has undone the record and freed the coins,
 /// so the text says so: two network peers refused it (reason), nothing was
 /// recorded, you can send again — and NOT V40b's "may still go through".
@@ -2876,7 +2876,7 @@ fn x53_a_refusal_with_the_record_kept_stays_on_screen_as_cores_own_text() {
 /// the other before the user can start another send: the reason with "may
 /// still go through", then "Sent to one peer only", then "Sent …".
 ///
-/// P6-X24 (Michael 11-25, Q1 = A): the two caveats stay until the user
+/// P6-X24 (the owner, 11-25, Q1 = A): the two caveats stay until the user
 /// dismisses them (a 4 s wait leaves each on screen); only "Sent …" dwells
 /// its 4 s. Red before: each caveat went after 4 s.
 #[test]

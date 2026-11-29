@@ -76,7 +76,7 @@ pub const POLL_TICKS: u32 = 5;
 /// P6-X61: auto-lock ticks (5 s) before the page plans again after Core
 /// refused because the wallet is still syncing.
 pub const SYNC_RETRY_TICKS: u32 = 25;
-/// P6-X61 (Michael 11-27): the notice while Core refuses to plan because the
+/// P6-X61 (the owner, 11-27): the notice while Core refuses to plan because the
 /// wallet's scan has not settled ([`CoreError::StillSyncing`]); the page
 /// plans again every [`SYNC_RETRY_TICKS`] until it has.
 pub const STILL_SYNCING: &str =
@@ -996,7 +996,7 @@ impl ToolsVm {
                 // that sent transactions leaves outputs under the threshold
                 // too; a run that sent nothing has nothing to wait for.
                 // (Polling stops at the end, so this lands once.) P6-X47b
-                // (Michael 11-26, P6-X44-d1 F4): a one-round run too, when the
+                // (the owner, 11-26, P6-X44-d1 F4): a one-round run too, when the
                 // plan counted inputs that are not confirmed yet — P6-X61
                 // C1: two or more for a next run, with this run's outputs
                 // under the threshold (`run_again_after`).
@@ -1368,7 +1368,7 @@ fn join_line(what: &str, short: &str) -> String {
 }
 
 /// An address shortened to its first and last six characters (P6-X35,
-/// Michael: "the first 6 digits .... last 6"); a short string stays whole.
+/// The owner: "the first 6 digits .... last 6"); a short string stays whole.
 pub(crate) fn short_address(s: &str) -> String {
     let n = s.chars().count();
     if n <= 16 {
@@ -1388,7 +1388,7 @@ fn count(n: u32, one: &str, many: &str) -> String {
     }
 }
 
-/// P6-X44 (Michael 11-26, his words): the notice after a run that sent
+/// P6-X44 (the owner, 11-26, his words): the notice after a run that sent
 /// transactions while its plan had more rounds (C4: whatever its end) or
 /// (P6-X47b) counted inputs not confirmed yet. The CLI prints the same line.
 pub const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.";
@@ -1401,13 +1401,13 @@ pub fn mm_ss(secs: i64) -> String {
 }
 
 /// The summary's note for inputs that cost at least their own value to
-/// spend (Michael, 11-26; he may still change it): one input, several.
+/// spend (the owner, 11-26; he may still change it): one input, several.
 const UNECONOMIC_NOTE: (&str, &str) = (
     "is worth less than the fee to move it, so it stays",
     "are worth less than the fee to move them, so they stay",
 );
 
-/// The summary line from Core's plan, in Michael's words (P6-X35, 11-26),
+/// The summary line from Core's plan, in the owner's words (P6-X35, 11-26),
 /// about THIS RUN, which is round 1 of the plan (P6-X44, one round per
 /// run): round 1's inputs, transactions and fee. P6-X68 (launch-week
 /// item): the sentence says what ONE run does, with the plan's own numbers.

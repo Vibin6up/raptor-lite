@@ -3,7 +3,7 @@
 //! Stub: the screen shows its title only, until then. Formatting and data
 //! live here (PLAN §7 rule 1: no business logic in `ui/screens/settings_network.slint`).
 //!
-//! P6-V31 (Michael 11-22): [`CertPinVm`], the refused-certificate line and
+//! P6-V31 (the owner, 11-22): [`CertPinVm`], the refused-certificate line and
 //! its "Trust the new certificate" confirm step.
 
 use std::path::PathBuf;

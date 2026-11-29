@@ -1,6 +1,6 @@
 //! The encrypted wallet-file backup and its restore (P6-V23; finding 065
-//! part A; Michael 11-22 and 11-24. Format version 2, authenticated with
-//! the wallet password: P6-X02, closing-review finding 201, Michael 11-24).
+//! part A; the owner, 11-22 and 11-24. Format version 2, authenticated with
+//! the wallet password: P6-X02, closing-review finding 201, the owner, 11-24).
 //!
 //! - [`CoreRuntime::backup_wallet`] refuses a target inside the data
 //!   folder, or the wallets / chain folder, also when linked elsewhere
@@ -258,7 +258,7 @@ fn old_sends(db: &WalletDb, at: u64) -> Result<(i64, i64), CoreError> {
         .map_err(|e| CoreError::Io(e.to_string()))
 }
 
-/// P6-X80 (the v1.1 design from the pass C review, Michael 11-26: "caution
+/// P6-X80 (the v1.1 design from the pass C review, the owner, 11-26: "caution
 /// now, fix in v1.1"; rc.2 since 11-27): an old backup can hold a send that
 /// was dropped on the other copy, after which the user paid again. Re-sent
 /// by the restored copy, it could confirm and pay twice. When the image

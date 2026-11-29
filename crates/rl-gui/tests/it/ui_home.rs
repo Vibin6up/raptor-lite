@@ -742,7 +742,7 @@ fn home_pending_locked_live_inside_the_balance_card() {
     }
 }
 
-/// P6-X36 (Michael 11-26, his mock-up): the card's second row reads, left to
+/// P6-X36 (the owner, 11-26, his mock-up): the card's second row reads, left to
 /// right, Locked (futures) left-aligned, Maturing centred on the card,
 /// Pending right-aligned — and all three always show, "0.00 RTM" when empty
 /// (P6-X37's default 2 places), so the card never jumps. At 1024x700 and at the 480x360 minimum (short
@@ -965,7 +965,7 @@ fn home_maturing_reward_and_future_each_on_their_own_line() {
 
 // ── P6-X71: the balance tips (hover or keyboard focus, no "i" icon) ─────────
 
-/// Michael 11-27: one short sentence for each balance, shown when the pointer
+/// The owner, 11-27: one short sentence for each balance, shown when the pointer
 /// is on its title or amount (or Tab reaches it). These node-less tests show
 /// no ≈ line, so Available's sentence is its first half (ui_home_price shows
 /// the whole one beside a figure).
@@ -1315,7 +1315,7 @@ fn home_send_is_primary_receive_is_secondary() {
     }
 }
 
-/// P6-M15 (Michael 11-21, FINDINGS.md M15): at the tip the wallet checks
+/// P6-M15 (the owner, 11-21, FINDINGS.md M15): at the tip the wallet checks
 /// each new block — a header round, then a scan round. Once it has settled,
 /// the pill stays green on "Synced · #h" through those rounds (the height
 /// following the blocks) instead of flipping to a purple "Syncing 100 %";

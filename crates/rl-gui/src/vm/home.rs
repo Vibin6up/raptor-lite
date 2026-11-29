@@ -92,7 +92,7 @@ pub const HELD_SENDS_NOT_SAVED: &str = "Your answer was not saved. Try again.";
 /// P6-X69c: the plain note Home shows under the balance while X69's
 /// settled-state slot (`rl_core::spv::spv_scan_state`) is unsettled — the
 /// balance is what the scan has found SO FAR, not final (design §2: "Home
-/// shows what is found so far under a plain note"; §8 item 4, Michael's
+/// shows what is found so far under a plain note"; §8 item 4, the owner's
 /// words).
 pub const UNSETTLED_NOTE: &str = "Still scanning. This balance is not final yet.";
 
@@ -174,13 +174,13 @@ pub struct HomeVm {
     /// The ONE scan-paused flag (P5-FX-020d: 004b's `paused_scan` absorbs
     /// 020b's separate `scan_paused` — the banner and the pill must agree).
     /// Raised when a restore/import cancel keeps the wallet (the scan
-    /// PAUSED, never stopped — P5-FX-004b, Michael D5) and the app converges
+    /// PAUSED, never stopped — P5-FX-004b, the owner D5) and the app converges
     /// on Home; cleared by the banner's Resume or when the resumed scan
     /// settles (`AppVm::handle_flush`). It also feeds the sync pill: a
     /// paused scan exits to `SteadyState`, so without the flag the pill
     /// would read "Synced" for a paused wallet (Fable 020 item 4).
     paused_scan: bool,
-    /// P6-M15 (Michael 11-21): the wallet has reached a settled steady
+    /// P6-M15 (the owner, 11-21): the wallet has reached a settled steady
     /// state this session — `SteadyState` at the target with nothing
     /// running (no step, pause, retry, error or uncovered range). From then
     /// on the per-block round at the tip keeps the pill on "Synced"
@@ -384,7 +384,7 @@ impl HomeVm {
     }
 
     /// Whether the wallet's scan is paused — the ONE flag behind BOTH the
-    /// "Scan paused — Resume" banner (P5-FX-004b, Michael D5) and the pill's
+    /// "Scan paused — Resume" banner (P5-FX-004b, the owner D5) and the pill's
     /// `"Scan paused"` state (Fable 020 item 4; P5-FX-020d merged the two).
     /// Set by `AppVm::converge_on_paused_wallet` (a cancel that kept the
     /// wallet); cleared by the banner's Resume or when the resumed scan
@@ -566,7 +566,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_locked_text(SharedString::from(format::browse_amount(
         vm.balances().future_locked_sats,
     )));
-    // P6-X36 (Michael 11-26): maturing rewards on their own line, formatted
+    // P6-X36 (the owner, 11-26): maturing rewards on their own line, formatted
     // as Pending and Locked are (P6-X37: at the decimals Settings picks). All
     // three lines always show ("0.00 RTM" when empty at the default 2 places),
     // so the card never jumps.
@@ -609,7 +609,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_sync_text(SharedString::from(text));
     g.set_sync_detail(SharedString::from(detail));
     g.set_syncing(syncing);
-    // P5-FX-004b (Michael D5): the paused-scan banner.
+    // P5-FX-004b (the owner D5): the paused-scan banner.
     g.set_scan_paused(vm.paused_scan());
     // P6-X80: the old-backup question (its date in the user's zone).
     match vm.held_sends() {
@@ -906,7 +906,7 @@ mod tests {
             .expect("the helper sets sync")
     }
 
-    /// P6-M15 (Michael 11-21): the session's first settled steady state
+    /// P6-M15 (the owner, 11-21): the session's first settled steady state
     /// latches; from then on the per-block round at the tip reads Synced
     /// (the height following the scan), and a real gap reads Syncing.
     #[test]

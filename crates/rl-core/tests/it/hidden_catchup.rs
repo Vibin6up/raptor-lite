@@ -912,7 +912,7 @@ fn a_restart_finds_one_100_blocks_back() {
     );
 }
 
-/// P6-M5 (Michael's 11-21 Windows test): an own send with no change (it
+/// P6-M5 (the owner's 11-21 Windows test): an own send with no change (it
 /// pays only someone else, so it creates no coin of ours) that an older
 /// build left Pending: its block was scanned after the spent outpoint had
 /// left the watch set, so no filtered block ever delivered it. After a

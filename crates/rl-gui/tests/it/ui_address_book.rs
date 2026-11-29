@@ -762,7 +762,7 @@ fn a_long_name_elides_before_the_send_button() {
 
 // ── P6-X72: my addresses AND the addresses I send to ───────────────────────
 
-/// P6-X72 (Michael 11-27): the book shows two clearly labelled groups —
+/// P6-X72 (the owner, 11-27): the book shows two clearly labelled groups —
 /// "Addresses I send to" (the saved contacts, `Core::address_book`) and "My
 /// addresses" (this wallet's receiving addresses, `Core::receive_addresses`,
 /// as Receive lists them). Every row says which group it is in beyond the

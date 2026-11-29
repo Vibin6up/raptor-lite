@@ -18,7 +18,7 @@
 //!   and shows what the recipient gets after the fee — from a preview
 //!   `draft_send` (nothing broadcast; P6-M4a, FINDINGS M4/M11).
 //! - **Fee** — presets from `rl_core::FEE_PRESETS_SAT_PER_VB` (Minimum 1,
-//!   Priority 2 sat/vB; P6-V06, finding 004, Michael 11-22); **Minimum
+//!   Priority 2 sat/vB; P6-V06, finding 004, the owner, 11-22); **Minimum
 //!   sends `None`** so the wallet default applies; custom is the range
 //!   `rl_core::api::FEE_RATE_MIN_SAT_PER_VB..=FEE_RATE_MAX_SAT_PER_VB`
 //!   (1..=1000 sat/vB, decision 3). A send the network refused for its
@@ -66,7 +66,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub mod uri;
 
 /// The fee preset the form shows (decision 3; P6-V06, finding 004,
-/// Michael 11-22: Minimum is the default, Priority is double it).
+/// The owner, 11-22: Minimum is the default, Priority is double it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum FeePreset {
@@ -147,7 +147,7 @@ pub struct SendVm {
     price: Option<FiatPrice>,
     /// Max spend everything (`SendAmount::Max`; the amount field goes idle).
     max: bool,
-    /// P6-M4c (FINDINGS M4, Michael 11-21): Fee included — the typed amount
+    /// P6-M4c (FINDINGS M4, the owner, 11-21): Fee included — the typed amount
     /// is the TOTAL that leaves the wallet and Core takes the fee out of
     /// the recipient's share (`SendAmount::FeeIncluded`, P6-M4b), so the
     /// ledger shows a round number. Off for every new send. This is the
@@ -235,7 +235,7 @@ pub struct SendVm {
     /// the inputs it was refused for, so the "Open Input Consolidation"
     /// offer goes away as soon as the form changes.
     too_many_coins: Option<(SweepInputs, bool, String)>,
-    /// P6-X76a (Michael's rc.1 notes): the form sends a future — the
+    /// P6-X76a (the owner's rc.1 notes): the form sends a future — the
     /// Futures page's "Send a future" opened it (the app VM sets this on
     /// every entry to Send). Send all and Fee included stay off (Core
     /// builds no future with the fee taken out of the amount, and the
@@ -244,7 +244,7 @@ pub struct SendVm {
     future_mode: bool,
 }
 
-/// P6-V06 (finding 004, Michael 11-22): a landed Priority re-draft — the
+/// P6-V06 (finding 004, the owner, 11-22): a landed Priority re-draft — the
 /// draft Core built over the refused transaction's exact inputs, and the
 /// request (the refused send's, at the Priority rate) the review keeps.
 #[derive(Clone, Debug)]
@@ -847,7 +847,7 @@ impl SendVm {
     /// Switch to Send all (decision 2): the amount field goes idle and
     /// Core sizes the sweep; the error line clears either way.
     ///
-    /// P6-V05 (Fable 005, Michael's rule — replaces P6-M4a's after-fee
+    /// P6-V05 (Fable 005, the owner's rule — replaces P6-M4a's after-fee
     /// hand-back): turning it OFF returns the box to the amount the user
     /// had typed. The typed text is never overwritten while Send all is
     /// on (the box shows [`Self::shown_amount`]); [`sync`] pushes it back
@@ -944,7 +944,7 @@ impl SendVm {
     }
 
     // ------------------------------------------------------------------
-    // "Send again at Priority" (P6-V06, finding 004, Michael 11-22)
+    // "Send again at Priority" (P6-V06, finding 004, the owner, 11-22)
 
     /// Land Core's Priority re-draft of a send the network refused for its
     /// fee ([`request_priority_redraft`]): a draft (over EXACTLY the refused
@@ -2140,7 +2140,7 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             rtm_display(*required_sats),
             rtm_display(*available_sats)
         ),
-        // P6-X28 (Michael 21:1x Q1 = A): `BroadcastRejected` means two
+        // P6-X28 (the owner, 21:1x Q1 = A): `BroadcastRejected` means two
         // network peers on different subnets refused the send (rl-spv's
         // vote rule) and Core undid it, so the text says so and that
         // nothing was recorded — no "may still go through" (that line
@@ -2861,7 +2861,7 @@ impl ReviewVm {
         self.future_open
     }
 
-    /// P6-X76a (Michael's rc.1 notes): the form sends a future ("Send a
+    /// P6-X76a (the owner's rc.1 notes): the form sends a future ("Send a
     /// future" on the Futures page), so its plain draft opens with "Make
     /// this a Future" already on and Confirm waiting for the terms
     /// ([`Self::terms_unbuilt`]). Call after [`Self::set_draft`] (a plain
@@ -3333,7 +3333,7 @@ impl ReviewVm {
     /// trigger, no error line), else (P6-X76a) typed boxes that hold only
     /// zeros, so neither trigger is set: the first of them says "Must be
     /// more than zero". A 0 beside a set trigger is no error ("5 blocks,
-    /// 0 hours" is blocks only — Michael's rc.1 notes). `None` = every
+    /// 0 hours" is blocks only — the owner's rc.1 notes). `None` = every
     /// typed field is a value.
     fn expander_error(&self) -> Option<String> {
         let fields = [
@@ -3517,7 +3517,7 @@ pub trait ReviewDoor: Send + Sync {
     ) {
         on_done(Err(CoreError::SecondFactorRequired));
     }
-    /// Save a payee label after a CONFIRMED send (P5-FX-009, Michael's D6):
+    /// Save a payee label after a CONFIRMED send (P5-FX-009, the owner's D6):
     /// `Core::set_label(payee, Some(label))`. Default no-op — the fake doors
     /// in the UI tests record calls through an override, and a door without
     /// label support simply ignores them. Fire-and-forget: the outcome does
@@ -3947,7 +3947,7 @@ pub fn finish_confirm(
     sync_review(app, vm);
 }
 
-/// Save the payee's label for a CONFIRMED plain send (P5-FX-009, Michael's
+/// Save the payee's label for a CONFIRMED plain send (P5-FX-009, the owner's
 /// D6): the form's label reaches the address book with
 /// `Core::set_label(payee, Some(label))` — NON-EMPTY labels only (an empty
 /// one must not wipe an existing book entry), and plain sends only (an
@@ -4089,7 +4089,7 @@ pub fn land_confirm(
             guard.refusal_message(id, e),
         ));
     }
-    // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves the form's
+    // P5-FX-009 (the owner's D6): a CONFIRMED plain send saves the form's
     // label for the payee (non-empty only, fire-and-forget).
     if res.is_ok() {
         save_payee_label(&guard, door);
@@ -4774,7 +4774,7 @@ pub fn start_review(
     true
 }
 
-/// P6-V06 (finding 004, Michael 11-22): the network refused the plain send
+/// P6-V06 (finding 004, the owner, 11-22): the network refused the plain send
 /// `refused` for its fee — ask Core for its Priority re-draft
 /// (`Core::redraft_at_priority`: a NEW draft over EXACTLY the refused
 /// transaction's inputs, same recipient and amount; nothing is sent). The
@@ -6432,7 +6432,7 @@ mod tests {
         }
     }
 
-    /// P6-X76a (Michael's rc.1 notes: "if I want to go back to just 5
+    /// P6-X76a (the owner's rc.1 notes: "if I want to go back to just 5
     /// blocks and no time, it gets stuck telling me Hours: must be more
     /// than zero"): a 0 beside a set trigger is "not this one", never an
     /// error — blocks only, time only, a zero day beside an hour. Only
@@ -6854,7 +6854,7 @@ mod tests {
         );
     }
 
-    /// P6-X77 (Michael 11-27): a first scan still running — the send
+    /// P6-X77 (the owner, 11-27): a first scan still running — the send
     /// form's words are Core's own sentence, verbatim (the same Display
     /// text; the toast shows it before any review sheet).
     #[test]
@@ -7072,7 +7072,7 @@ mod tests {
         assert_eq!(plain.warnings(), &[fee_included_warning()]);
     }
 
-    /// P6-V05 (Fable 005, Michael's rule — replaces P6-M4a's after-fee
+    /// P6-V05 (Fable 005, the owner's rule — replaces P6-M4a's after-fee
     /// hand-back): type `1`, Send all on, land a preview, Send all off ⇒
     /// the amount is the typed `1` again, `sync` pushes it into the box,
     /// and the request is `Sats(100_000_000)`.

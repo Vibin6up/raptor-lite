@@ -1004,7 +1004,7 @@ fn mainnet_shape_kill_prune_then_two_more_rounds() {
     // pass-end re-cover, so the blocks it stored were never scanned with
     // the addresses the growth added. Round 2 first re-checks 1..=KILL_AT
     // ONCE with the grown window — the resume point is NOT moved (it stays
-    // at KILL_AT: Michael's P6-F011/F015 rule) — and then resumes at the
+    // at KILL_AT: the owner's P6-F011/F015 rule) — and then resumes at the
     // persisted point + 1. Uninterrupted, the same restore runs its pass
     // and one rescan over the whole range, so the kill costs no extra
     // pass: the resumed restore only stops skipping this one.

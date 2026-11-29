@@ -1055,7 +1055,7 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
         .expect("send json carries the txid: {v}")
         .to_string();
     let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
-    // P6-V06 (finding 004, Michael 11-22): no --fee-rate and no stored
+    // P6-V06 (finding 004, the owner, 11-22): no --fee-rate and no stored
     // setting → the Minimum preset, 1 sat/vB: the fee is the size in sats.
     let size = v["draft"]["size_bytes"].as_u64().unwrap_or(0);
     assert!(size > 0, "the draft carries its size: {v}");
