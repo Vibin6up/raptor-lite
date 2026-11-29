@@ -10,7 +10,7 @@
 use rl_gui::vm::router::Screen;
 use rl_gui::{Activity, ActivityItem, ActivityRow, BadgeStatus, Home};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::{ComponentHandle, ModelRc};
+use slint::{ComponentHandle, Model, ModelRc};
 use std::rc::Rc;
 
 use super::{ShotCtx, ShotError};
@@ -98,12 +98,19 @@ pub fn render_activity(
             ..Default::default()
         })
         .collect();
-    let app = ctx.app()?;
-    let before = app.global::<Activity>().get_rows();
-    app.global::<Activity>()
+    let before = ctx.app()?.global::<Activity>().get_rows();
+    ctx.app()?
+        .global::<Activity>()
         .set_rows(ModelRc::from(rows.as_slice()));
-    let px = ctx.draw(window, dark, width, height);
-    app.global::<Activity>().set_rows(before);
+    let mut px = ctx.draw(window, dark, width, height);
+    // The empty first page may land inside the draw and take the rows away.
+    if ctx.app()?.global::<Activity>().get_rows().row_count() == 0 {
+        ctx.app()?
+            .global::<Activity>()
+            .set_rows(ModelRc::from(rows.as_slice()));
+        px = ctx.draw(window, dark, width, height);
+    }
+    ctx.app()?.global::<Activity>().set_rows(before);
     px
 }
 
