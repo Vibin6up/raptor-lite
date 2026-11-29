@@ -289,6 +289,8 @@ export component TxDetailScreen inherits Rectangle {
                         text: TxDetail.kind;
                         color: Theme.text;
                         font-size: Theme.t-body;
+                        // A name can be 128 characters without a break.
+                        wrap: char-wrap;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: self.text;
                     }
@@ -445,7 +447,7 @@ export component TxDetailScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             Text {
-                                text: "Special fee (future)";
+                                text: "Special fee";
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                             }

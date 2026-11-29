@@ -334,14 +334,30 @@ fn issue_kind(tx: &RawTx) -> Option<IssueKind> {
     match (tx.version, tx.tx_type) {
         (3, 8) => NewAssetTx::from_payload(&tx.extra_payload)
             .ok()
+            .filter(|t| plausible_asset_name(&t.name))
             .map(|t| IssueKind::Created { name: t.name }),
         (3, 10) => MintAssetTx::from_payload(&tx.extra_payload)
             .ok()
             .map(|t| IssueKind::Minted {
+                amount: tx
+                    .outputs
+                    .iter()
+                    .filter_map(|o| Script::new(o.script.clone()).asset_transfer().ok())
+                    .find(|a| a.asset_id == t.asset_id)
+                    .map(|a| a.amount),
                 asset_id: t.asset_id,
             }),
         _ => None,
     }
+}
+
+/// Core's limits for a confirmed asset name. A transaction that no block holds
+/// yet can carry any text, which must not reach a row title.
+fn plausible_asset_name(name: &str) -> bool {
+    (3..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' '))
 }
 
 /// The special fee of an asset create/mint in satoshi (fee × COIN, the
@@ -1061,13 +1077,19 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         consolidation,
         issue: issue_kind(&raw_tx),
     };
-    let miner_fee_sats = all_inputs_known.then(|| sum_in.saturating_sub(sum_out));
+    // The special fee is paid out of the inputs too: it is not a miner fee.
+    let special_fee = special_fee_sats(&raw_tx).filter(|_| all_inputs_known);
+    let miner_fee_sats = all_inputs_known.then(|| {
+        sum_in
+            .saturating_sub(sum_out)
+            .saturating_sub(special_fee.unwrap_or(0))
+    });
     Ok(Some(TxDetail {
         summary,
         inputs,
         outputs,
         miner_fee_sats,
-        special_fee_sats: special_fee_sats(&raw_tx),
+        special_fee_sats: special_fee,
     }))
 }
 

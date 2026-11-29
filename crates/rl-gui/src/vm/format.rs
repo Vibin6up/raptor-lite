@@ -1248,9 +1248,14 @@ pub fn issue_kind_words(
     }
 }
 
+/// The wallet's own label for an asset's owner address starts with this
+/// (rl-core's create writes it).
+const OWNER_LABEL: &str = "Owner of ";
+
 /// A history row's title (Fable 031 B4): an input consolidation reads
 /// [`CONSOLIDATION_TITLE`] and wins over the label (P6-V27, consolidation
-/// spec §3.4); otherwise the user label wins; otherwise the issue kind
+/// spec §3.4); otherwise the user label wins (but not the wallet's own owner
+/// label over a mint that pays the owner); otherwise the issue kind
 /// ([`issue_kind_words`], P6-AS8) — the name/amount the caller resolved for
 /// the row's asset (its asset context or the held assets); otherwise the
 /// asset name (asset lists); otherwise the direction word from
@@ -1261,7 +1266,9 @@ pub fn row_title(tx: &TxSummary, asset: Option<&str>, amount: Option<&str>) -> S
     if tx.consolidation {
         return CONSOLIDATION_TITLE.to_owned();
     }
-    if let Some(l) = &tx.label {
+    if let Some(l) = &tx.label
+        && !(tx.issue.is_some() && l.starts_with(OWNER_LABEL))
+    {
         return l.clone();
     }
     // P6-AS8: an asset create/mint reads as what it is (before: a plain
@@ -1833,6 +1840,7 @@ mod tests {
         let minted = IssueKind::Minted {
             asset_id: "591e02521b822d4ad2ae71679f8eb40de5e423b2627f084b0774a8ccd7442edb"
                 .to_string(),
+            amount: None,
         };
         // The create names its asset from the payload.
         assert_eq!(
@@ -1860,6 +1868,28 @@ mod tests {
                 None
             ),
             "Minted RLAS1.B4DA"
+        );
+        // The wallet's own label of the owner address hides no mint; on any
+        // other row it stays.
+        assert_eq!(
+            row_title(
+                &row_with_issue(
+                    Some("Owner of RLAS1.B4DA"),
+                    -100_000_000,
+                    Some(minted.clone())
+                ),
+                Some("RLAS1.B4DA"),
+                Some("1000")
+            ),
+            "Minted 1000 RLAS1.B4DA"
+        );
+        assert_eq!(
+            row_title(
+                &row_with_issue(Some("Owner of RLAS1.B4DA"), 5, None),
+                None,
+                None
+            ),
+            "Owner of RLAS1.B4DA"
         );
         // A mint without a known name.
         assert_eq!(

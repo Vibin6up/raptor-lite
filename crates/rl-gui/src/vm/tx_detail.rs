@@ -792,19 +792,19 @@ impl TxDetailVm {
             _ => String::new(),
         };
         // P6-AS8: the kind line — the issue words shared with the activity
-        // row ([`format::issue_kind_words`]). A mint's minted output carries
-        // its transfer (asset id + amount): the name + decimals resolve
-        // against the held assets, the amount formats at them.
+        // row ([`format::issue_kind_words`]). A mint's name and decimals
+        // resolve against the held assets, its amount formats at them.
         let (name, amount) = match &s.issue {
-            Some(IssueKind::Minted { .. }) => {
-                let t = d.outputs.iter().find_map(|v| v.asset.as_ref());
-                let meta = t
-                    .and_then(|t| self.assets.iter().find(|a| a.asset_id == t.asset_id))
+            Some(IssueKind::Minted { asset_id, amount }) => {
+                let meta = self
+                    .assets
+                    .iter()
+                    .find(|a| a.asset_id == *asset_id)
                     .and_then(|a| a.meta.as_ref());
                 let name = meta.map(|m| m.name.as_str());
                 let amount = meta
-                    .zip(t)
-                    .map(|(m, t)| super::assets::decimal_amount(t.amount, m.decimals));
+                    .zip(*amount)
+                    .map(|(m, n)| super::assets::decimal_amount(n, m.decimals));
                 (name, amount)
             }
             _ => (None, None),
@@ -1150,15 +1150,8 @@ mod tests {
         let mut d = labelled_detail(None);
         d.summary.issue = Some(IssueKind::Minted {
             asset_id: "aaa".into(),
+            amount: Some(1_000_000_000),
         });
-        let mut out = script_at(PAYEE_TEST_ADDR, true, Some(10_000));
-        out.asset = Some(rl_core::AssetTransfer {
-            asset_id: "aaa".into(),
-            is_unique: false,
-            unique_id: None,
-            amount: 1_000_000_000,
-        });
-        d.outputs.push(out);
         vm.apply(Some(d));
         vm.set_assets(held.clone());
         assert_eq!(vm.view().kind, "Minted 10 RLAS1.B4DA");

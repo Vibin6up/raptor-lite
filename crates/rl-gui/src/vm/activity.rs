@@ -278,6 +278,8 @@ pub struct ActivityVm {
     futures: Vec<FutureLock>,
     /// The held assets (`Core::assets`): the Assets filter's pages.
     assets: Vec<AssetRef>,
+    /// The held assets' decimals, by id (a mint row's amount).
+    asset_decimals: HashMap<String, u8>,
     /// The last seen tip height (confirmation counts, countdowns).
     tip_height: Option<u32>,
     /// Pages in flight for the current question (the screen's load-more
@@ -900,6 +902,10 @@ impl ActivityVm {
     /// The held assets (the Assets filter's pages + row names).
     pub fn set_assets(&mut self, balances: Vec<AssetBalance>) {
         self.assets = balances.iter().map(AssetRef::of).collect();
+        self.asset_decimals = balances
+            .iter()
+            .filter_map(|b| Some((b.asset_id.clone(), b.meta.as_ref()?.decimals)))
+            .collect();
         for a in self.assets.clone() {
             self.rename_asset(&a);
         }
@@ -994,25 +1000,23 @@ impl ActivityVm {
                 // P6-AS8: a mint row's name — its asset id (its context, or
                 // the row itself in the base view) resolved against the held
                 // assets' metadata (the short-id fallback is not a name).
-                // The minted amount is NOT in the row (TxSummary holds only
-                // the RTM net; the mint's output amount is not in the mint's
-                // payload), so the words stay "Minted {name}" — the detail
-                // page's kind line carries the amount.
-                let name = match &s.issue {
-                    Some(IssueKind::Minted { asset_id }) => {
-                        let id = r
-                            .asset
-                            .as_ref()
-                            .map(|a| a.asset_id.as_str())
-                            .unwrap_or(asset_id.as_str());
-                        self.assets
+                let (name, amount) = match &s.issue {
+                    Some(IssueKind::Minted { asset_id, amount }) => {
+                        let name = self
+                            .assets
                             .iter()
-                            .find(|a| a.asset_id == id)
-                            .and_then(AssetRef::meta_name)
+                            .find(|a| a.asset_id == *asset_id)
+                            .and_then(AssetRef::meta_name);
+                        let amount = self
+                            .asset_decimals
+                            .get(asset_id)
+                            .zip(*amount)
+                            .map(|(d, n)| super::assets::decimal_amount(n, *d));
+                        (name, amount)
                     }
-                    _ => r.asset.as_ref().map(|a| a.name.as_str()),
+                    _ => (r.asset.as_ref().map(|a| a.name.as_str()), None),
                 };
-                let title = format::row_title(s, name, None);
+                let title = format::row_title(s, name, amount.as_deref());
                 // P6-X76b: a future row's lock badge — the SAME
                 // [`super::futures::badge`] as Home and the detail (Core's
                 // own `spendable` flag decides locked/unlocked). Its
@@ -1620,6 +1624,7 @@ mod tests {
         };
         let minted = IssueKind::Minted {
             asset_id: "aaa".into(),
+            amount: Some(1_000_000_000),
         };
         let mut vm = ActivityVm::new();
         // The wallet holds the minted asset, metadata resolved.
@@ -1650,7 +1655,7 @@ mod tests {
         let rows = vm.visible(600);
         let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
         assert!(titles.contains(&"Created asset RLAS1.B4DA"), "{titles:?}");
-        assert!(titles.contains(&"Minted RLAS1.B4DA"), "{titles:?}");
+        assert!(titles.contains(&"Minted 10 RLAS1.B4DA"), "{titles:?}");
         assert!(
             titles.contains(&"RLAS1.B4DA"),
             "a transfer row keeps its name: {titles:?}"
@@ -1662,7 +1667,7 @@ mod tests {
         vm.set_filter(Filter::All);
         vm.apply_tx(&tx_issue(4, 200, TxStatus::Final, -1, Some(minted)));
         let v = vm.visible(600);
-        assert_eq!(v[0].title, "Minted RLAS1.B4DA");
+        assert_eq!(v[0].title, "Minted 10 RLAS1.B4DA");
 
         // Unknown name: the held asset has no metadata (its display is a
         // short id, which is not a name) — "Minted asset".
@@ -1680,6 +1685,7 @@ mod tests {
             -1,
             Some(IssueKind::Minted {
                 asset_id: "bbbb".into(),
+                amount: Some(5),
             }),
         ));
         assert_eq!(vm2.visible(600)[0].title, "Minted asset");

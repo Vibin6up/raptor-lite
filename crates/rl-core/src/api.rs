@@ -839,6 +839,8 @@ pub enum IssueKind {
     Minted {
         /// The minted asset's id.
         asset_id: String,
+        /// The minted base units: the first output that moves this asset.
+        amount: Option<i64>,
     },
 }
 
@@ -909,7 +911,8 @@ pub struct TxDetail {
     pub outputs: Vec<ScriptView>,
     /// Miner fee, if computable (inputs known).
     pub miner_fee_sats: Option<u64>,
-    /// Special fee (futures/assets, whole RTM → satoshi), if any.
+    /// Special fee (asset create/mint, whole RTM → satoshi), when every
+    /// input is ours. It is not part of `miner_fee_sats`.
     pub special_fee_sats: Option<u64>,
 }
 

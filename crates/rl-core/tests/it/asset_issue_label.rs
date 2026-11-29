@@ -260,7 +260,8 @@ async fn mint_vector_summary_is_minted() {
         (3, 10),
         "the vector is a type-10 mint"
     );
-    let t = envelope(&raw, &addr, &funding);
+    let mut t = envelope(&raw, &addr, &funding);
+    t.outputs.extend(raw.outputs.iter().cloned());
     feed_ledger(&dir, &t, 832, Hash256::of(b"p6-as8-mint-block"));
     let rows = core.history(HistoryQuery::default()).await;
     let row = find_row(&rows, &t.txid());
@@ -268,7 +269,8 @@ async fn mint_vector_summary_is_minted() {
     assert_eq!(
         row.issue,
         Some(IssueKind::Minted {
-            asset_id: CREATE_TXID.to_string()
+            asset_id: CREATE_TXID.to_string(),
+            amount: Some(100 * 100_000_000)
         }),
         "the mint row names the minted asset id"
     );
@@ -324,8 +326,10 @@ async fn tx_detail_carries_issue_and_special_fee() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("as8-detail").await;
     let addr = core.receive_address(None).await;
-    let fund1 = synthetic_funding(&addr, 100_000_000);
-    let fund2 = synthetic_funding(&addr, 100_000_000);
+    // 101 RTM in, 0.5 RTM out: 100 RTM special fee and 0.5 RTM to the miner.
+    let fund1 = synthetic_funding(&addr, 101 * 100_000_000);
+    let mut fund2 = fund1.clone();
+    fund2.inputs[0].prev_out.vout = 1;
     feed_ledger(&dir, &fund1, 829, Hash256::of(b"p6-as8-d-fund1"));
     feed_ledger(&dir, &fund2, 830, Hash256::of(b"p6-as8-d-fund2"));
     let create_vec = vector_raw("asset_create_regtest.json", "raw_hex");
@@ -348,6 +352,7 @@ async fn tx_detail_carries_issue_and_special_fee() {
     );
     // The vector's core_fee is 100 RTM: 100 × 100_000_000 sats.
     assert_eq!(d.special_fee_sats, Some(100 * 100_000_000));
+    assert_eq!(d.miner_fee_sats, Some(50_000_000));
 
     let d = core
         .tx_detail(mint.txid())
@@ -357,9 +362,51 @@ async fn tx_detail_carries_issue_and_special_fee() {
     assert_eq!(
         d.summary.issue,
         Some(IssueKind::Minted {
-            asset_id: CREATE_TXID.to_string()
+            asset_id: CREATE_TXID.to_string(),
+            amount: None
         })
     );
     // The mint vector's core_fee is 100 RTM as well.
     assert_eq!(d.special_fee_sats, Some(100 * 100_000_000));
+    assert_eq!(d.miner_fee_sats, Some(50_000_000));
+
+    // Not our create: neither fee is ours to show.
+    let theirs = envelope(
+        &create_vec,
+        &addr,
+        &synthetic_funding(&addr, 101 * 100_000_001),
+    );
+    feed_ledger(&dir, &theirs, 833, Hash256::of(b"p6-as8-d-theirs"));
+    let d = core
+        .tx_detail(theirs.txid())
+        .await
+        .unwrap_or_else(|e| panic!("tx_detail(theirs): {e}"))
+        .expect("it pays us");
+    assert_eq!((d.miner_fee_sats, d.special_fee_sats), (None, None));
+}
+
+/// A name Core could not confirm is not shown: the payload of a transaction
+/// nobody mined can hold any text.
+#[tokio::test]
+async fn an_impossible_asset_name_is_not_shown() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("as8-name").await;
+    let addr = core.receive_address(None).await;
+    let funding = synthetic_funding(&addr, 100_000_000);
+    feed_ledger(&dir, &funding, 830, Hash256::of(b"p6-as8-name-fund"));
+    let mut t = envelope(
+        &vector_raw("asset_create_regtest.json", "raw_hex"),
+        &addr,
+        &funding,
+    );
+    let name = b"RLAS1.B4DA";
+    let at = t
+        .extra_payload
+        .windows(name.len())
+        .position(|w| w == name)
+        .expect("the name is in the payload");
+    t.extra_payload[at + 3] = b'\n';
+    feed_ledger(&dir, &t, 831, Hash256::of(b"p6-as8-name-block"));
+    let rows = core.history(HistoryQuery::default()).await;
+    assert_eq!(find_row(&rows, &t.txid()).issue, None);
 }
