@@ -46,6 +46,11 @@ pub fn render(
     }
     // Reveal the legend the way the user would (the info button toggles the
     // same property), then draw; close it again afterwards.
+    // P6-X68 (item 9): a "Sent" toast from the send above can still be on
+    // screen — at 480 its chip sat over the legend card in the render. Clear
+    // it first (a scene-only fix: toasts floating over content is normal kit
+    // behaviour; the shot just needs the dialog unobstructed).
+    ctx.hide_toast_before_press()?;
     {
         let app = ctx.app()?;
         app.global::<rl_gui::Activity>().set_legend_open(true);

@@ -34,6 +34,7 @@ mod ui_activity;
 mod ui_activity_scroll;
 mod ui_address_book;
 mod ui_assets;
+mod ui_assets_mint; // P6-AS10
 mod ui_backup;
 mod ui_brand;
 mod ui_collateral;

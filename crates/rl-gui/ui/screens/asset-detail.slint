@@ -22,6 +22,10 @@ export global AssetDetail {
     in property<string> asset-id: "";
     in property<string> status: "";
     in property<bool> send-enabled: false;
+    // The metadata is missing or unverified (the warning and Verify).
+    in property<bool> unverified: false;
+    // P6-AS10: an owned asset that is not in a block yet.
+    in property<bool> waiting: false;
     in property<string> amount: "";
     in property<string> unit: "";
     in property<string> decimals: "";
@@ -53,6 +57,23 @@ export global AssetDetail {
     // `Core::draft_asset_send` (src/vm/assets.rs, wire_asset_send) — the
     // draft opens the shared review sheet (route 10).
     callback send-requested;
+
+    // ── the owner block (P6-AS10): an asset this wallet owns ─────────────
+    in property<bool> owned: false;
+    // "Minted: 1 of 10 mints (…)".
+    in property<string> minted: "";
+    // The owner address; the target address or "Same as owner".
+    in property<string> owner: "";
+    in property<string> target: "";
+    // "Minted to … · outside this wallet" ("" = the target is ours).
+    in property<string> outside: "";
+    // The button, and the line under it: why it is off, or the last refusal.
+    in property<string> mint-label: "";
+    in property<bool> mint-enabled: false;
+    in property<string> mint-line: "";
+    // Mint: `Core::draft_asset_mint`, then the shared review sheet
+    // (src/vm/assets.rs, wire_asset_send).
+    callback mint-pressed;
 
     // ── the IPFS preview (P5-A4-2, Fable 042) ──────────────────────────
     // VM-side preview state: "" (hidden), "loading", "off", "consent",
@@ -133,7 +154,10 @@ export component AssetDetailScreen inherits Rectangle {
             if AssetDetail.has-asset:
             name-t := Text {
                 text: AssetDetail.name;
-                wrap: word-wrap;
+                // P6-AS10: a name is one word of up to 128 characters; the
+                // id below says why the width is set.
+                wrap: char-wrap;
+                width: parent.width - 2 * Theme.s4;
                 color: Theme.text;
                 font-size: Theme.t-title;
                 font-weight: 600;
@@ -143,7 +167,8 @@ export component AssetDetailScreen inherits Rectangle {
 
             if AssetDetail.has-asset:
             status-badge := KitBadge {
-                badge-status: AssetDetail.send-enabled ? BadgeStatus.confirmed : BadgeStatus.unverified;
+                badge-status: AssetDetail.waiting ? BadgeStatus.pending
+                    : AssetDetail.unverified ? BadgeStatus.unverified : BadgeStatus.confirmed;
                 label: AssetDetail.status;
             }
 
@@ -181,6 +206,9 @@ export component AssetDetailScreen inherits Rectangle {
             if AssetDetail.has-asset && AssetDetail.unit != "":
             unit-t := Text {
                 text: AssetDetail.unit;
+                // P6-AS10: as the name above.
+                wrap: char-wrap;
+                width: parent.width - 2 * Theme.s4;
                 // P5-V-F3 N1: the unit line ("PFP · 101 NFTs") is content —
                 // Theme.text, not the accent.
                 color: Theme.text;
@@ -209,7 +237,111 @@ export component AssetDetailScreen inherits Rectangle {
                 accessible-label: "Asset unique IDs";
             }
 
-            if AssetDetail.has-asset && !AssetDetail.send-enabled:
+            // The owner block (P6-AS10): what this wallet's own asset has
+            // minted, where its mints go, and the Mint button with the
+            // reason it is off right under it.
+            if AssetDetail.has-asset && AssetDetail.owned:
+            owner-card := Rectangle {
+                width: parent.width - 2 * Theme.s4;
+                // Grows to its wrapped lines.
+                height: owner-lay.preferred-height;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                owner-lay := VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    alignment: start;
+                    cross-axis-alignment: start;
+
+                    owner-title-t := Text {
+                        text: "You own this asset";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    minted-t := Text {
+                        text: AssetDetail.minted;
+                        width: owner-lay.width - 2 * Theme.s3;
+                        // Names are one word: break them where they must.
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
+                    }
+
+                    owner-label-t := Text {
+                        text: "Owner";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+
+                    owner-t := Text {
+                        text: AssetDetail.owner;
+                        width: owner-lay.width - 2 * Theme.s3;
+                        wrap: char-wrap;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Owner " + self.text;
+                    }
+
+                    target-label-t := Text {
+                        text: "Mint to";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: none;
+                    }
+
+                    target-t := Text {
+                        text: AssetDetail.target;
+                        width: owner-lay.width - 2 * Theme.s3;
+                        wrap: char-wrap;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Mint to " + self.text;
+                    }
+
+                    if AssetDetail.outside != "":
+                    outside-t := Text {
+                        text: AssetDetail.outside;
+                        width: owner-lay.width - 2 * Theme.s3;
+                        wrap: word-wrap;
+                        color: Theme.warning;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
+                    }
+
+                    mint-b := KitButton {
+                        text: AssetDetail.mint-label;
+                        disabled: !AssetDetail.mint-enabled;
+                        clicked => {
+                            AssetDetail.mint-pressed();
+                        }
+                    }
+
+                    if AssetDetail.mint-line != "":
+                    mint-line-t := Text {
+                        text: AssetDetail.mint-line;
+                        width: owner-lay.width - 2 * Theme.s3;
+                        wrap: word-wrap;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
+                    }
+                }
+            }
+
+            if AssetDetail.has-asset && AssetDetail.unverified:
             warn-t := Text {
                 text: "Metadata unverified — sending disabled.";
                 color: Theme.warning;
@@ -222,7 +354,7 @@ export component AssetDetailScreen inherits Rectangle {
             // "Verify this asset" (P5-FX-024b, Fable 024 item 2): shown for
             // an unverified asset (the warning above) and hidden while the
             // sheet is up — the sheet's own buttons take over.
-            if AssetDetail.has-asset && !AssetDetail.send-enabled && AssetDetail.verify-state == "":
+            if AssetDetail.has-asset && AssetDetail.unverified && AssetDetail.verify-state == "":
             verify-b := KitButton {
                 text: "Verify this asset";
                 clicked => {
@@ -520,7 +652,9 @@ export component AssetDetailScreen inherits Rectangle {
                 }
             }
 
-            if AssetDetail.has-asset:
+            // P6-AS10: no Send for an owned asset the wallet holds none of
+            // (the page has no form then).
+            if AssetDetail.has-asset && (AssetDetail.send-enabled || AssetDetail.unverified):
             send-b := KitButton {
                 text: "Send";
                 // Verified (PLAN §6.8) AND the form is complete/valid, and

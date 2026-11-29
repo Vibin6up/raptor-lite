@@ -7,6 +7,7 @@
 //!
 //! Subcommands:
 //!   gate card --crate `<c>` --card `<ID>`   G0 for one crate + the card's owned files
+//!   gate card … --static                  only the checks that take seconds (no clippy, no tests; not a G0)
 //!   gate card --card `<ID>`               tools-only G0 (fmt/shellcheck/py-syntax + accept command)
 //!   gate workspace                      G1: G0 for all crates + doc + deny + suites
 //!   gate phase --phase N [--tag NAME]  G2: G1 + per-phase suites (fail closed;

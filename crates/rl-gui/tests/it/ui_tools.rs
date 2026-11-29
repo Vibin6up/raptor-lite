@@ -53,16 +53,17 @@ const SENTENCE: &str =
     "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
 const PRIVACY: &str = "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
 /// The summary (P6-X35, 11-26), from the fake plan's numbers (039's
-/// example), in Michael's words: one sentence shape for every plan — the
-/// inputs, the threshold the plan was built with (it follows the field),
-/// and the transactions; no block count (C1: a round is not a block).
-const SUMMARY_200: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
-const SUMMARY_50: &str = "Combines 812 inputs (each under 50 RTM) into 1 output, repeatedly in 3 transactions. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
+/// example); P6-X68: what ONE run does, with the
+/// plan's own numbers.
+const SUMMARY_200: &str = "This run: 5 transactions, each combining up to 487 inputs into one output. Fee Estimate: 0.0036 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
+const SUMMARY_50: &str = "This run: 3 transactions, each combining up to 271 inputs into one output. Fee Estimate: 0.0021 RTM. 4 inputs are worth less than the fee to move them, so they stay.";
 /// P6-X35: Michael's live plan (11-26, threshold 1500 RTM), one transaction.
-const SUMMARY_1500: &str = "Combines 500 inputs (each under 1,500 RTM) into 1 output, in 1 transaction. Fee Estimate: 0.00074046 RTM.";
+const SUMMARY_1500: &str =
+    "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate: 0.00074046 RTM.";
 /// P6-X44: the two-round plan (5 + 1 transactions, 0.003 + 0.0006 RTM): the
-/// line is about this run, round 1. Red: "6 transactions" and "0.0036 RTM".
-const SUMMARY_ROUNDS: &str = "Combines 2,431 inputs (each under 200 RTM) into 1 output, repeatedly in 5 transactions. Fee Estimate: 0.003 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
+/// line is about this run, round 1, and says the run must repeat (P6-X68).
+/// Red: "6 transactions" and "0.0036 RTM".
+const SUMMARY_ROUNDS: &str = "This run: 5 transactions, each combining up to 487 inputs into one output. Run again after they confirm to combine those. Fee Estimate: 0.003 RTM. 12 inputs are worth less than the fee to move them, so they stay.";
 const FIRST: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
 const SAVINGS: &str = "RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9";
 const USED: &str = "RBBUFSZ8ZL1n7RSQmgxsqUeSJJQbPAAGND";
@@ -607,7 +608,7 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     let (app, vm, fake) = setup();
     open_tools(&app);
     assert_eq!(vm.lock().unwrap().route(), Screen::Tools);
-    assert!(says(&app, "Input consolidation"), "the card's title");
+    assert!(says(&app, "Input Consolidation"), "the card's title");
     assert!(says(&app, SENTENCE), "039's sentence");
     let field = get(
         &app,

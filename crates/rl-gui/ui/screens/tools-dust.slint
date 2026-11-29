@@ -76,11 +76,22 @@ export component ToolsDustCard inherits VerticalLayout {
                 accessible-label: self.text;
             }
 
-            dust-toggle := KitToggle {
-                label: "Include dust in consolidation";
-                checked <=> ToolsDust.include-dust;
-                changed => {
-                    ToolsDust.include-dust-toggled(ToolsDust.include-dust);
+            // P6-X68 (item 8): the toggle is fixed-width (label + track), and a
+            // fixed-width child caps the whole card's width (the Tools column's
+            // cross-axis solve clamps the card at its narrowest child's max —
+            // without the wrapper the card rendered 286 px wide). The
+            // start-aligned row gives the layout an unbounded max so the card
+            // reaches the column; the toggle stays left at its natural size
+            // (the same pattern the backup/export button rows use).
+            dust-toggle-wrap := HorizontalLayout {
+                alignment: start;
+
+                dust-toggle := KitToggle {
+                    label: "Include dust in consolidation";
+                    checked <=> ToolsDust.include-dust;
+                    changed => {
+                        ToolsDust.include-dust-toggled(ToolsDust.include-dust);
+                    }
                 }
             }
 

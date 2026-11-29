@@ -41,6 +41,7 @@ use rl_core::{Address, AssetMeta, Chain, MetaSource, Params};
 
 use crate::core_handle::CoreHandle;
 use crate::vm::AppVm;
+use crate::vm::asset_mint::{self, OwnedRow, OwnerView};
 use crate::vm::format;
 use crate::vm::messages::{self, AmountProblem};
 use crate::vm::router::Screen;
@@ -91,6 +92,8 @@ pub struct AssetRowView {
     /// True when the metadata is missing or unverified: the row is dimmed,
     /// the badge shows and sending is disabled (PLAN §6.8).
     pub unverified: bool,
+    /// P6-AS10: this wallet owns the asset (the `Yours` badge).
+    pub yours: bool,
 }
 
 /// The detail screen's view for one selected asset (the VM formats).
@@ -98,15 +101,21 @@ pub struct AssetRowView {
 pub struct AssetDetailView {
     /// A selected asset is known to the held list (else the empty state).
     pub has_asset: bool,
-    /// The metadata name (verified) or the short id.
+    /// The metadata name (verified) or "Unverified asset" (unverified — the
+    /// list's fixed title; the id stays below in `asset_id`).
     pub name: String,
     /// The full asset id (display hex).
     pub asset_id: String,
-    /// The metadata status word for the badge: "Verified", "Unverified" or
-    /// "No metadata".
+    /// The metadata status word for the badge: "Verified" or "Unverified".
     pub status: String,
     /// PLAN §6.8: the Send button is enabled only for a verified source.
     pub send_enabled: bool,
+    /// The metadata is missing or unverified (the warning line and "Verify
+    /// this asset"). P6-AS10: not simply `!send_enabled` — an owned asset
+    /// with nothing to send, or not in a block yet, is not unverified.
+    pub unverified: bool,
+    /// P6-AS10: an owned asset that is not in a block yet (the badge).
+    pub waiting: bool,
     /// The amount: in the asset's decimals when verified (for unique assets
     /// the unique count), raw base units otherwise.
     pub amount: String,
@@ -285,8 +294,19 @@ pub struct AssetsVm {
     amount_error: String,
     /// The unique-ID field's error.
     unique_error: String,
-    /// A `draft_asset_send` is in flight (the double-send guard, decision 2).
+    /// A `draft_asset_send` is in flight (the double-send guard, decision 2);
+    /// P6-AS10: or a `draft_asset_mint` (one draft at a time on this page).
     send_in_flight: bool,
+    // ── owned assets and minting (P6-AS10) ────────────────────────────────
+    /// The assets this wallet owns (`Core::owned_assets`), held or not.
+    owned: Vec<OwnedRow>,
+    /// The wallet is synced to the tip (the app VM feeds it; Mint waits).
+    synced: bool,
+    /// The last refused Mint press: the asset and the words under its button
+    /// (gone with the next press, a new page, or fresh data).
+    mint_refusal: Option<(String, String)>,
+    /// The last owner block written to the global.
+    last_owner: OwnerView,
     // ── the IPFS preview (P5-A4-2, Fable 042) ─────────────────────────────
     /// The preview state for the selected asset (a stale result for another
     /// asset is dropped on apply).
@@ -324,6 +344,10 @@ impl AssetsVm {
             amount_error: String::new(),
             unique_error: String::new(),
             send_in_flight: false,
+            owned: Vec::new(),
+            synced: false,
+            mint_refusal: None,
+            last_owner: OwnerView::default(),
             preview: PreviewState::default(),
             last_preview: PreviewView::default(),
             verify: VerifyState::default(),
@@ -340,6 +364,72 @@ impl AssetsVm {
     ) {
         self.balances = balances;
         self.sources = sources;
+    }
+
+    /// P6-AS10: the assets this wallet owns (`Core::owned_assets`). A change
+    /// retires the last refusal (it may no longer hold).
+    pub fn set_owned(&mut self, owned: Vec<OwnedRow>) {
+        if self.owned != owned {
+            self.owned = owned;
+            self.mint_refusal = None;
+        }
+    }
+
+    /// P6-AS10: whether the wallet is synced to the tip (Mint waits for it).
+    pub fn set_synced(&mut self, synced: bool) {
+        if self.synced != synced {
+            self.synced = synced;
+            self.mint_refusal = None;
+        }
+    }
+
+    /// P6-AS10: a Mint press on `asset_id` was refused; `message` shows under
+    /// its button.
+    pub fn set_mint_refusal(&mut self, asset_id: &str, message: String) {
+        self.mint_refusal = Some((asset_id.to_owned(), message));
+    }
+
+    /// The owned asset `id`, when this wallet owns it.
+    fn owned_row(&self, id: &str) -> Option<&OwnedRow> {
+        self.owned.iter().find(|o| o.asset.asset_id == id)
+    }
+
+    /// The owned asset `id`'s name and metadata, once its metadata is
+    /// verified (Core writes the verified row when the asset is in a block).
+    fn owned_verified(&self, o: &OwnedRow) -> bool {
+        self.sources.get(&o.asset.asset_id) == Some(&MetaSource::Verified)
+    }
+
+    /// P6-AS10: the selected asset's owner block (empty = not owned).
+    #[must_use]
+    pub fn owner_view(&self) -> OwnerView {
+        let Some(o) = self.selected.as_deref().and_then(|id| self.owned_row(id)) else {
+            return OwnerView::default();
+        };
+        let refusal = match &self.mint_refusal {
+            Some((id, m)) if *id == o.asset.asset_id => m.as_str(),
+            _ => "",
+        };
+        asset_mint::owner_view(
+            o,
+            &self.params(),
+            self.synced,
+            self.owned_verified(o),
+            self.send_in_flight,
+            refusal,
+        )
+    }
+
+    /// P6-AS10: the Mint press — the asset to draft for, or `None` when the
+    /// button is off. Takes the page's one-draft guard (the form and Mint
+    /// freeze until the result lands).
+    pub fn begin_mint(&mut self) -> Option<String> {
+        if !self.owner_view().mint_enabled {
+            return None;
+        }
+        self.mint_refusal = None;
+        self.begin_send();
+        self.selected.clone()
     }
 
     /// The note text for the current sync (PLAN §7.1): the explanation
@@ -370,16 +460,73 @@ impl AssetsVm {
     /// tap also retires the first-visit note (the user acted).
     pub fn open_detail(&mut self, asset_id: &str) {
         self.selected = Some(asset_id.to_owned());
+        self.mint_refusal = None; // P6-AS10: a new visit starts clean
         self.hide_note();
     }
 
-    /// The list rows (Core's order preserved).
+    /// The list rows (Core's order preserved). P6-AS10: an owned asset is
+    /// marked, and one the wallet holds none of follows the held rows.
     #[must_use]
     pub fn view(&self) -> Vec<AssetRowView> {
-        self.balances
+        let held = self.balances.iter().map(|b| {
+            let mut row = row_view(b, self.sources.get(&b.asset_id).copied());
+            row.yours = self.owned_row(&b.asset_id).is_some();
+            row
+        });
+        let empty = self
+            .owned
             .iter()
-            .map(|b| row_view(b, self.sources.get(&b.asset_id).copied()))
-            .collect()
+            .filter(|o| !self.balances.iter().any(|b| b.asset_id == o.asset.asset_id))
+            .map(|o| self.owned_only_row(o));
+        held.chain(empty).collect()
+    }
+
+    /// P6-AS10: the row of an owned asset the wallet holds none of. Its name
+    /// is from this wallet's own creating transaction, so it shows before
+    /// the metadata is verified too.
+    fn owned_only_row(&self, o: &OwnedRow) -> AssetRowView {
+        let a = &o.asset;
+        let unverified = a.created_confirmed && !self.owned_verified(o);
+        AssetRowView {
+            asset_id: a.asset_id.clone(),
+            name: a.name.clone(),
+            caption: if a.created_confirmed {
+                String::new()
+            } else {
+                asset_mint::WAITING_ROW.to_owned()
+            },
+            amount: format!("0 {}", a.name),
+            status: if unverified { "Unverified" } else { "Verified" }.to_owned(),
+            unverified,
+            yours: true,
+        }
+    }
+
+    /// P6-AS10: the page of an owned asset the wallet holds none of.
+    fn owned_only_detail(&self, o: &OwnedRow) -> AssetDetailView {
+        let a = &o.asset;
+        let unverified = a.created_confirmed && !self.owned_verified(o);
+        AssetDetailView {
+            has_asset: true,
+            name: a.name.clone(),
+            asset_id: a.asset_id.clone(),
+            status: if !a.created_confirmed {
+                asset_mint::WAITING_ROW
+            } else if unverified {
+                "Unverified"
+            } else {
+                "Verified"
+            }
+            .to_owned(),
+            send_enabled: false,
+            unverified,
+            waiting: !a.created_confirmed,
+            amount: "0".to_owned(),
+            unit: a.name.clone(),
+            decimals: a.decimals.to_string(),
+            ranges: String::new(),
+            is_unique: false,
+        }
     }
 
     /// The detail view for the selected asset (empty state when none is
@@ -391,7 +538,13 @@ impl AssetsVm {
             .as_deref()
             .and_then(|id| self.balances.iter().find(|b| b.asset_id == id))
         else {
-            return AssetDetailView::default();
+            // P6-AS10: an asset this wallet owns and holds none of.
+            return self
+                .selected
+                .as_deref()
+                .and_then(|id| self.owned_row(id))
+                .map(|o| self.owned_only_detail(o))
+                .unwrap_or_default();
         };
         let source = self.sources.get(&b.asset_id).copied();
         let (status, verified) = status_of(b.meta.as_ref(), source);
@@ -408,6 +561,8 @@ impl AssetsVm {
                 asset_id: b.asset_id.clone(),
                 status,
                 send_enabled: true,
+                unverified: false,
+                waiting: false,
                 amount: decimal_amount(b.balance, m.decimals),
                 unit,
                 decimals: m.decimals.to_string(),
@@ -420,13 +575,16 @@ impl AssetsVm {
             };
         }
         // Unverified (or the verified-without-metadata invariant broken):
-        // the short id, raw base units, sending disabled (PLAN §6.8).
+        // "Unverified asset" (the list's fixed title — the id stays in the
+        // sub-line, P6-X68), raw base units, sending disabled (PLAN §6.8).
         AssetDetailView {
             has_asset: true,
-            name: short_id(&b.asset_id),
+            name: "Unverified asset".to_owned(),
             asset_id: b.asset_id.clone(),
             status,
             send_enabled: false,
+            unverified: true,
+            waiting: false,
             amount: grouped_i64(b.balance),
             unit: String::new(),
             decimals: String::new(),
@@ -443,6 +601,14 @@ impl AssetsVm {
     /// consent pop-up"; the next real fetch happens when the user Allows —
     /// which flips the setting to `on`).
     pub fn begin_preview(&mut self, asset_id: &str) -> bool {
+        // P6-AS10: nothing to look up before the creating tx is in a block.
+        if self
+            .owned_row(asset_id)
+            .is_some_and(|o| !o.asset.created_confirmed)
+        {
+            self.preview = PreviewState::default();
+            return false;
+        }
         if self.preview.asset_id == asset_id {
             return !matches!(self.preview.kind, PreviewKind::Image | PreviewKind::Hidden);
         }
@@ -630,7 +796,7 @@ impl AssetsVm {
     }
 
     /// The chain's address params (address validation).
-    fn params(&self) -> Params {
+    pub(crate) fn params(&self) -> Params {
         match self.chain {
             Chain::Mainnet => Params::MAINNET,
             Chain::Regtest => Params::REGTEST,
@@ -858,6 +1024,7 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
             amount: format!("{} {}", decimal_amount(balance.balance, m.decimals), m.name),
             status: "Verified".to_owned(),
             unverified: false,
+            yours: false, // P6-AS10: `AssetsVm::view` knows
         };
     }
     let short = short_id(&balance.asset_id);
@@ -871,16 +1038,19 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
         amount: format!("{} units", grouped_i64(balance.balance)),
         status: "Unverified".to_owned(),
         unverified: true,
+        yours: false,
     }
 }
 
 /// The metadata status word + the verified flag (PLAN §6.8): only a `Verified`
-/// source with resolved metadata allows sending.
+/// source with resolved metadata allows sending. Every unverified shape says
+/// the same word as the list badge ("Unverified" — the Raw/no-metadata split
+/// was the detail-only "No metadata" wording, P6-X68).
 fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, bool) {
     let verified = meta.is_some() && source == Some(MetaSource::Verified);
     let status = match source {
         Some(MetaSource::Unverified) => "Unverified",
-        Some(MetaSource::Raw) | None => "No metadata",
+        Some(MetaSource::Raw) | None => "Unverified",
         Some(MetaSource::Verified) => {
             if verified {
                 "Verified"
@@ -1125,7 +1295,13 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let f = vm.form_view();
     let p = vm.preview_view();
     let vf = vm.verify_view();
-    if v == vm.last_detail && f == vm.last_form && p == vm.last_preview && vf == vm.last_verify {
+    let o = vm.owner_view();
+    if v == vm.last_detail
+        && f == vm.last_form
+        && p == vm.last_preview
+        && vf == vm.last_verify
+        && o == vm.last_owner
+    {
         return;
     }
     let g = app.global::<AssetDetailGlobal>();
@@ -1134,6 +1310,17 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     g.set_asset_id(v.asset_id.clone().into());
     g.set_status(v.status.clone().into());
     g.set_send_enabled(v.send_enabled);
+    g.set_unverified(v.unverified);
+    g.set_waiting(v.waiting);
+    // The owner block (P6-AS10).
+    g.set_owned(o.shown);
+    g.set_minted(o.minted.clone().into());
+    g.set_owner(o.owner.clone().into());
+    g.set_target(o.target.clone().into());
+    g.set_outside(o.outside.clone().into());
+    g.set_mint_label(o.mint_label.clone().into());
+    g.set_mint_enabled(o.mint_enabled);
+    g.set_mint_line(o.line.clone().into());
     g.set_amount(v.amount.clone().into());
     g.set_unit(v.unit.clone().into());
     g.set_decimals(v.decimals.clone().into());
@@ -1171,6 +1358,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     vm.last_form = f;
     vm.last_preview = p;
     vm.last_verify = vf;
+    vm.last_owner = o;
 }
 
 fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
@@ -1183,6 +1371,7 @@ fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
                 amount: SharedString::from(r.amount.as_str()),
                 status: SharedString::from(r.status.as_str()),
                 unverified: r.unverified,
+                yours: r.yours,
             })
             .collect::<Vec<_>>(),
     ))
@@ -1284,6 +1473,41 @@ pub fn wire_asset_send(
             req,
             Box::new(move |res| {
                 let _ = tx.send(super::VmResult::AssetDraft(res));
+            }),
+        );
+    });
+    // P6-AS10: Mint — the same guards as Send above, through the same sheet.
+    let a = app.clone();
+    let v = app_vm.clone();
+    let r = review.clone();
+    let d = Arc::clone(door);
+    a.global::<AssetDetailGlobal>().on_mint_pressed(move || {
+        let (asset_id, tx) = {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            let begun = guard.assets.begin_mint();
+            guard.sync_asset_detail();
+            let Some(asset_id) = begun else {
+                return; // off (the line under the button says why)
+            };
+            if let Some(send_vm) = &guard.send_vm {
+                send_vm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .asset_send_started();
+            }
+            (asset_id, guard.results_sender())
+        };
+        r.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .begin_issue(&asset_id);
+        let id = asset_id.clone();
+        d.draft_asset_mint(
+            asset_id,
+            Box::new(move |res| {
+                let _ = tx.send(super::VmResult::MintDraft {
+                    asset_id: id,
+                    res: Box::new(res),
+                });
             }),
         );
     });
@@ -1904,11 +2128,12 @@ mod tests {
             status_of(Some(&meta("A", 0, false)), Some(MetaSource::Unverified)),
             ("Unverified".to_owned(), false)
         );
+        // P6-X68: the Raw/no-metadata shapes say the list badge's word too.
         assert_eq!(
             status_of(None, Some(MetaSource::Raw)),
-            ("No metadata".to_owned(), false)
+            ("Unverified".to_owned(), false)
         );
-        assert_eq!(status_of(None, None), ("No metadata".to_owned(), false));
+        assert_eq!(status_of(None, None), ("Unverified".to_owned(), false));
     }
 
     // ── row_view (decision 1) ────────────────────────────────────────────────
@@ -2057,8 +2282,9 @@ mod tests {
         vm.open_detail(&id);
         let v = vm.detail_view();
         assert!(v.has_asset);
-        assert_eq!(v.name, "unk00000…");
-        assert_eq!(v.status, "No metadata");
+        // P6-X68: the heading is the list's fixed title, not the cut raw id.
+        assert_eq!(v.name, "Unverified asset");
+        assert_eq!(v.status, "Unverified");
         assert!(!v.send_enabled, "PLAN §6.8: sending stays disabled");
         assert_eq!(v.amount, "12,000,000");
         assert_eq!(v.unit, "");
