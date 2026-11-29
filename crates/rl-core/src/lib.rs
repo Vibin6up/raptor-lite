@@ -9,6 +9,7 @@
 pub mod api;
 mod asset_issue;
 pub mod asset_meta;
+pub mod asset_names;
 // The encrypted wallet-file backup and its restore (P6-V23, finding 065 A).
 mod backup;
 pub mod broadcast;
