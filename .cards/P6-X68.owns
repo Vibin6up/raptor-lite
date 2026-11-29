@@ -1,0 +1,22 @@
+# P6-X68 Owns (card body globs) — nine UI cosmetics.
+crates/rl-gui/src/shots/activity_legend.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/send_all.rs
+crates/rl-gui/src/shots/settings_busy.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/spend_window.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/it/ui_tools_probe.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/tools-dust.slint
+crates/rl-gui/ui/screens/tools.slint
+.cards/P6-X68.owns
+RETRY-NOTES-p6-x68-cosmetics.md

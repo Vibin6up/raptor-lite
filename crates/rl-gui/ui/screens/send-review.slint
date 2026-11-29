@@ -11,7 +11,7 @@
 //
 // P6-V19b (lock-2fa spec §5 V19): the footer follows Core's lock status
 // (the VM decides, `vm/spend_window.rs`): the sending window open, or "Ask
-// again before sending" off — the row "Unlocked m:ss · Lock now" and no
+// again before sending" off — the row "Unlocked m:ss" and Lock now, and no
 // box; the window shut — the code box (two-step unlock on) or the password
 // box (off). Both boxes are emptied on every exit path (008/009).
 //
@@ -80,6 +80,9 @@ export global SendReview {
     // ── the draft (decision 1: exactly what Core drafted) ──
     in property<[OutputRow]> output-rows;
     in property<string> miner-fee: "";
+    // P6-X68: the changed-fee note under the miner-fee row ("" = the draft
+    // used the wallet default — the note stays hidden).
+    in property<string> fee-note: "";
     // "" = the draft carries no special fee (the row stays hidden).
     in property<string> special-fee: "";
     in property<string> total: "";
@@ -495,6 +498,29 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
 
+                // P6-X68: the changed-fee note (the form's preset chip was
+                // switched off the wallet default — "Priority · 2 sat/vB").
+                if SendReview.fee-note != "": Rectangle {
+                    height: Theme.s4;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Fee " + SendReview.fee-note;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: SendReview.fee-note;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                        }
+                    }
+                }
+
                 if SendReview.special-fee != "" && !SendReview.is-issue: Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
@@ -801,13 +827,6 @@ export component SendReviewSheet inherits Rectangle {
                     accessible-label: SendReview.unlocked-text;
                     text: SendReview.unlocked-text;
                     color: Theme.text;
-                    font-size: Theme.t-body;
-                }
-
-                Text {
-                    accessible-role: none;
-                    text: "·";
-                    color: Theme.muted;
                     font-size: Theme.t-body;
                 }
 

@@ -101,12 +101,12 @@ pub struct AssetRowView {
 pub struct AssetDetailView {
     /// A selected asset is known to the held list (else the empty state).
     pub has_asset: bool,
-    /// The metadata name (verified) or the short id.
+    /// The metadata name (verified) or "Unverified asset" (unverified — the
+    /// list's fixed title; the id stays below in `asset_id`).
     pub name: String,
     /// The full asset id (display hex).
     pub asset_id: String,
-    /// The metadata status word for the badge: "Verified", "Unverified" or
-    /// "No metadata".
+    /// The metadata status word for the badge: "Verified" or "Unverified".
     pub status: String,
     /// PLAN §6.8: the Send button is enabled only for a verified source.
     pub send_enabled: bool,
@@ -575,10 +575,11 @@ impl AssetsVm {
             };
         }
         // Unverified (or the verified-without-metadata invariant broken):
-        // the short id, raw base units, sending disabled (PLAN §6.8).
+        // "Unverified asset" (the list's fixed title — the id stays in the
+        // sub-line, P6-X68), raw base units, sending disabled (PLAN §6.8).
         AssetDetailView {
             has_asset: true,
-            name: short_id(&b.asset_id),
+            name: "Unverified asset".to_owned(),
             asset_id: b.asset_id.clone(),
             status,
             send_enabled: false,
@@ -1042,12 +1043,14 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
 }
 
 /// The metadata status word + the verified flag (PLAN §6.8): only a `Verified`
-/// source with resolved metadata allows sending.
+/// source with resolved metadata allows sending. Every unverified shape says
+/// the same word as the list badge ("Unverified" — the Raw/no-metadata split
+/// was the detail-only "No metadata" wording, P6-X68).
 fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, bool) {
     let verified = meta.is_some() && source == Some(MetaSource::Verified);
     let status = match source {
         Some(MetaSource::Unverified) => "Unverified",
-        Some(MetaSource::Raw) | None => "No metadata",
+        Some(MetaSource::Raw) | None => "Unverified",
         Some(MetaSource::Verified) => {
             if verified {
                 "Verified"
@@ -2125,11 +2128,12 @@ mod tests {
             status_of(Some(&meta("A", 0, false)), Some(MetaSource::Unverified)),
             ("Unverified".to_owned(), false)
         );
+        // P6-X68: the Raw/no-metadata shapes say the list badge's word too.
         assert_eq!(
             status_of(None, Some(MetaSource::Raw)),
-            ("No metadata".to_owned(), false)
+            ("Unverified".to_owned(), false)
         );
-        assert_eq!(status_of(None, None), ("No metadata".to_owned(), false));
+        assert_eq!(status_of(None, None), ("Unverified".to_owned(), false));
     }
 
     // ── row_view (decision 1) ────────────────────────────────────────────────
@@ -2278,8 +2282,9 @@ mod tests {
         vm.open_detail(&id);
         let v = vm.detail_view();
         assert!(v.has_asset);
-        assert_eq!(v.name, "unk00000…");
-        assert_eq!(v.status, "No metadata");
+        // P6-X68: the heading is the list's fixed title, not the cut raw id.
+        assert_eq!(v.name, "Unverified asset");
+        assert_eq!(v.status, "Unverified");
         assert!(!v.send_enabled, "PLAN §6.8: sending stays disabled");
         assert_eq!(v.amount, "12,000,000");
         assert_eq!(v.unit, "");
