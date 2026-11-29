@@ -1038,6 +1038,11 @@ impl OwnTxs {
         }
     }
 
+    /// Whether [`OwnTxs::unmined`] has anything.
+    pub fn any_unmined(&self) -> bool {
+        self.entries.values().any(|e| !e.refused)
+    }
+
     /// Every unmined own tx that may be re-sent (the rebroadcast set, txid
     /// order not stable).
     pub fn unmined(&self) -> Vec<(Txid, RawTx)> {
@@ -9903,7 +9908,7 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             .spv
             .as_mut()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        let due = !spv.own.is_empty()
+        let due = spv.own.any_unmined()
             && spv.last_rebroadcast.is_none_or(|last| {
                 now.duration_since(last) >= Duration::from_secs(REBROADCAST_SECS)
             });
@@ -11117,6 +11122,7 @@ pub(crate) mod tests {
         assert!(own.register(&t, 1000));
         own.refused(t.txid());
         assert!(own.unmined().is_empty(), "never re-sent");
+        assert!(!own.any_unmined());
         assert!(own.is_tracked(t.txid()));
         assert_eq!(own.due_for_drop(1000 + OWN_DROP_SECS), vec![t.txid()]);
     }
