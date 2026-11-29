@@ -31,7 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rl_core::Txid;
-use rl_core::api::{AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, TxSummary};
+use rl_core::api::{
+    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, IssueKind, TxSummary,
+};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -172,6 +174,14 @@ impl AssetRef {
             asset_id: id.to_owned(),
             name,
         }
+    }
+
+    /// The METADATA name — `None` when the display name is the short-id
+    /// fallback ([`Self::of_id`]): a short id is not a name (P6-AS8: a mint
+    /// row for an unresolved asset reads "Minted asset", not "Minted 591e…").
+    #[must_use]
+    pub fn meta_name(&self) -> Option<&str> {
+        (self.name != Self::of_id(&self.asset_id).name).then_some(self.name.as_str())
     }
 }
 
@@ -979,7 +989,28 @@ impl ActivityVm {
                 // then the label wins, then the asset name, then the
                 // direction word (before: an unlabelled row was always
                 // "Raptoreum", so a send read exactly like a receive).
-                let title = format::row_title(s, r.asset.as_ref().map(|a| a.name.as_str()));
+                // P6-AS8: a mint row's name — its asset id (its context, or
+                // the row itself in the base view) resolved against the held
+                // assets' metadata (the short-id fallback is not a name).
+                // The minted amount is NOT in the row (TxSummary holds only
+                // the RTM net; the mint's output amount is not in the mint's
+                // payload), so the words stay "Minted {name}" — the detail
+                // page's kind line carries the amount.
+                let name = match &s.issue {
+                    Some(IssueKind::Minted { asset_id }) => {
+                        let id = r
+                            .asset
+                            .as_ref()
+                            .map(|a| a.asset_id.as_str())
+                            .unwrap_or(asset_id.as_str());
+                        self.assets
+                            .iter()
+                            .find(|a| a.asset_id == id)
+                            .and_then(AssetRef::meta_name)
+                    }
+                    _ => r.asset.as_ref().map(|a| a.name.as_str()),
+                };
+                let title = format::row_title(s, name, None);
                 // P6-X76b: a future row's lock badge — the SAME
                 // [`super::futures::badge`] as Home and the detail (Core's
                 // own `spendable` flag decides locked/unlocked). Its
@@ -1230,6 +1261,7 @@ mod tests {
             label: label.map(str::to_owned),
             instant_locked: false,
             consolidation: false,
+            issue: None,
         }
     }
 
@@ -1251,6 +1283,19 @@ mod tests {
             direction: FutureDirection::Incoming,
             recipient: None,
         }
+    }
+
+    /// A history row with an issue kind (P6-AS8).
+    fn tx_issue(
+        id: u32,
+        timestamp: i64,
+        status: TxStatus,
+        net: i64,
+        issue: Option<IssueKind>,
+    ) -> TxSummary {
+        let mut t = tx(id, timestamp, status, net);
+        t.issue = issue;
+        t
     }
 
     #[test]
@@ -1560,6 +1605,89 @@ mod tests {
     }
 
     #[test]
+    fn issue_row_titles_read_created_and_minted() {
+        // P6-AS8 (asset-create spec §4): the issue rows read as what they
+        // are — a create names its asset from the payload, a mint takes the
+        // name resolved for its asset (its context, or a held asset in the
+        // base view) and reads "Minted asset" when none is known.
+        let created = IssueKind::Created {
+            name: "RLAS1.B4DA".into(),
+        };
+        let minted = IssueKind::Minted {
+            asset_id: "aaa".into(),
+        };
+        let mut vm = ActivityVm::new();
+        // The wallet holds the minted asset, metadata resolved.
+        vm.set_assets(vec![AssetBalance {
+            asset_id: "aaa".into(),
+            meta: Some(rl_core::AssetMeta {
+                name: "RLAS1.B4DA".into(),
+                decimals: 2,
+                unique: false,
+            }),
+            balance: 100,
+            unique_ids: Vec::new(),
+        }]);
+        // Asset view: a page under the asset's context (metadata name).
+        vm.set_filter(Filter::Assets);
+        vm.apply_page(
+            Some(AssetRef {
+                asset_id: "aaa".into(),
+                name: "RLAS1.B4DA".into(),
+            }),
+            &[
+                tx_issue(1, 500, TxStatus::Final, -1, Some(created.clone())),
+                tx_issue(2, 400, TxStatus::Final, -1, Some(minted.clone())),
+                // A plain transfer of the asset keeps its name.
+                tx(3, 300, TxStatus::Final, -1),
+            ],
+        );
+        let rows = vm.visible(600);
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert!(titles.contains(&"Created asset RLAS1.B4DA"), "{titles:?}");
+        assert!(titles.contains(&"Minted RLAS1.B4DA"), "{titles:?}");
+        assert!(
+            titles.contains(&"RLAS1.B4DA"),
+            "a transfer row keeps its name: {titles:?}"
+        );
+
+        // Base view: the same mint row arrives WITHOUT a context — the name
+        // resolves from the held asset. (`All` first: a flush row only joins
+        // the base view when the question is not per-asset.)
+        vm.set_filter(Filter::All);
+        vm.apply_tx(&tx_issue(4, 200, TxStatus::Final, -1, Some(minted)));
+        let v = vm.visible(600);
+        assert_eq!(v[0].title, "Minted RLAS1.B4DA");
+
+        // Unknown name: the held asset has no metadata (its display is a
+        // short id, which is not a name) — "Minted asset".
+        let mut vm2 = ActivityVm::new();
+        vm2.set_assets(vec![AssetBalance {
+            asset_id: "bbbb".into(),
+            meta: None,
+            balance: 1,
+            unique_ids: Vec::new(),
+        }]);
+        vm2.apply_tx(&tx_issue(
+            1,
+            500,
+            TxStatus::Final,
+            -1,
+            Some(IssueKind::Minted {
+                asset_id: "bbbb".into(),
+            }),
+        ));
+        assert_eq!(vm2.visible(600)[0].title, "Minted asset");
+
+        // A user label still wins over the issue title.
+        let mut vm3 = ActivityVm::new();
+        let mut t = tx_issue(1, 500, TxStatus::Final, -1, Some(created));
+        t.label = Some("my mint".into());
+        vm3.apply_tx(&t);
+        assert_eq!(vm3.visible(600)[0].title, "my mint");
+    }
+
+    #[test]
     fn status_badge_words_and_locks() {
         // P6-BADGE-2 item 1, through the VM: mined-under-six → "Unconfirmed n/6";
         // InstantSend-locked in a block → "Confirmed" (no count); a ChainLock
@@ -1594,6 +1722,7 @@ mod tests {
             label: None,
             instant_locked: true,
             consolidation: false,
+            issue: None,
         };
         let mut v2 = ActivityVm::new();
         v2.apply_tx(&unmined);

@@ -44,6 +44,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         label: Some(label.to_owned()),
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 
@@ -245,6 +247,7 @@ fn a_consolidation_row_reads_input_consolidation() {
     let (app, vm) = app_on_activity();
     let combine = TxSummary {
         consolidation: true,
+        issue: None,
         ..tx_label(1, 300, TxStatus::Confirmed, -148_088, "Savings")
     };
     vm.lock().expect("vm lock").apply_activity_page(

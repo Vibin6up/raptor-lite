@@ -572,6 +572,7 @@ mod bus {
             label: None,
             instant_locked: false,
             consolidation: false,
+            issue: None,
         }));
         bus.emit(Event::Warning(rl_core::api::CoreWarning::LowPeers(1)));
 
