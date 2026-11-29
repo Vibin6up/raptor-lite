@@ -764,13 +764,39 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
 /// land-run red, 11-28); and a silent port OTHER than 50002 is plain TCP,
 /// which connects at once and then fails mid-exchange (`Failed`, not
 /// `Unreachable`) — the GUI takes a different path.
-fn silent_electrum_server() -> String {
-    static SILENT_SERVERS: std::sync::Mutex<Vec<std::net::TcpListener>> =
-        std::sync::Mutex::new(Vec::new());
-    let l = std::net::TcpListener::bind("127.0.0.1:50002")
-        .unwrap_or_else(|e| panic!("bind 127.0.0.1:50002 (a silent Electrum port): {e}"));
-    SILENT_SERVERS.lock().expect("servers lock").push(l);
-    "127.0.0.1:50002".to_string()
+///
+/// The bind retries every 2 s for up to 10 min: several lanes gate rl-gui
+/// at once on this box (three GPU workers plus the land lanes) and each
+/// live run needs this same fixed port, so a second bind would otherwise
+/// panic and flake the test for everyone — the retry serialises the
+/// overlapping runs (Claude 11-28). The listener is held by the returned
+/// guard, so it is closed when the guard drops at the phase's end instead
+/// of being parked in a process-wide static (which held it for the whole
+/// process and flaked concurrent rl-gui gates).
+fn silent_electrum_server() -> SilentElectrum {
+    let addr = "127.0.0.1:50002";
+    for _ in 0..300 {
+        match std::net::TcpListener::bind(addr) {
+            Ok(l) => {
+                return SilentElectrum {
+                    addr: addr.to_string(),
+                    _listener: l,
+                };
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+        }
+    }
+    panic!("bind {addr} (a silent Electrum port): still in use after 10 min")
+}
+
+/// Keeps the silent listener open while the fast-import phase runs; the
+/// field is never read — dropping the guard is what closes the port.
+struct SilentElectrum {
+    /// The endpoint the phase advertises as an Electrum server.
+    addr: String,
+    /// Never read: accepting the TCP connection but never answering is what
+    /// makes the attempt burn its 10 s connect budget.
+    _listener: std::net::TcpListener,
 }
 
 /// Phase 3: import a WIF (whose coin the harness funds) and see its coin.
@@ -786,9 +812,13 @@ fn silent_electrum_server() -> String {
 fn phase_import(handle: &CoreHandle, dir: &Path) {
     let (app, vm) = fresh_app(handle, Screen::OnboardingImport);
     let pump = Pumped::start(handle);
+    // The silent server's guard lives for the whole phase (dropped at its
+    // end): the fast attempt needs the port open for its 10 s connect
+    // budget, and the guard frees the port for the next test behind it.
+    let silent = silent_electrum_server();
     {
         let mut base = regtest_cfg(dir.to_path_buf());
-        base.electrum_servers = vec![silent_electrum_server()];
+        base.electrum_servers = vec![silent.addr.clone()];
         assert!(!base.electrum_enabled, "the setting stays off");
         vm.lock().expect("vm lock").set_base_config(base);
     }
