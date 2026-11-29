@@ -790,11 +790,9 @@ async fn a_rejected_create_rebroadcast_is_never_sent_again_and_the_timer_moves_o
     );
     assert_eq!(n, 0, "both were refused");
 
-    // The refused create leaves the registry; the refused send stays.
-    assert!(
-        !spv_own_tracked(create.txid()),
-        "the refused create is never re-sent"
-    );
+    // Both stay tracked: the 48 h drop must still find the create (its coins
+    // come back there) and so must its block.
+    assert!(spv_own_tracked(create.txid()), "the create stays tracked");
     assert!(spv_own_tracked(send.txid()), "the refused send retries");
 
     // The refusal did not undo the create's record (the coins stay held).
@@ -831,5 +829,36 @@ async fn a_rejected_create_rebroadcast_is_never_sent_again_and_the_timer_moves_o
         send.txid(),
         "the create was never re-sent"
     );
+    core.stop();
+}
+
+/// A broadcaster that reaches no peer.
+struct Offline(AtomicU32);
+
+impl Broadcaster for Offline {
+    fn broadcast<'a>(
+        &'a self,
+        _tx: &'a RawTx,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(CoreError::Other("no peer opened".into())) })
+    }
+}
+
+/// P6-AS4-f1: a rebroadcast round that reached no peer arms no timer. The
+/// next steady round tries again, so a send goes out when the network is
+/// back, not up to ten minutes later.
+#[tokio::test]
+async fn a_rebroadcast_that_reached_no_peer_is_tried_again_at_once() {
+    let _lock = lock().await;
+    let (core, _dir) = hd_wallet("rboffline").await;
+    rl_core::set_spv_side(Arc::new(NoopSide)).unwrap_or_else(|e| panic!("set_spv_side: {e}"));
+    let offline = Arc::new(Offline(AtomicU32::new(0)));
+    rl_core::set_broadcaster(offline.clone()).unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    spv_register_own(&make_tx(0, 2));
+    let t0 = Instant::now();
+    assert_eq!(run_rebroadcast(t0), 0);
+    assert_eq!(run_rebroadcast(t0 + Duration::from_secs(1)), 0);
+    assert_eq!(offline.0.load(Ordering::SeqCst), 2, "tried both rounds");
     core.stop();
 }

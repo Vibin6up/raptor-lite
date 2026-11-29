@@ -153,12 +153,12 @@ pub trait Broadcaster: Send + Sync {
     /// cannot know (a timeout after a write) must be `Ok`, never `Err`.
     ///
     /// A create goes to one peer first (P6-AS4), so a taken name costs one
-    /// peer, not the whole set: once that first peer holds the tx (a 0x12) a
-    /// later refusal is `Ok` unconfirmed, never `Err` — the create may still
-    /// be mined. With a silent first peer a single relay's refusal undoes the
-    /// send only when the tx can never be mined (a taken name or a fee
-    /// rejection); any other refusal is likewise `Ok` unconfirmed. It never
-    /// reports `Err` ("nothing was spent") while the create may go through.
+    /// peer, not the whole set. Once any peer holds the tx (a 0x12, the
+    /// listener's announcement) a later refusal is `Ok` unconfirmed, never
+    /// `Err`: the create may still be mined. With a silent first peer a relay
+    /// refusal undoes the send only when two networks say the name is taken;
+    /// any other refusal is likewise `Ok` unconfirmed. It never reports `Err`
+    /// ("nothing was spent") while the create may go through.
     fn broadcast<'a>(
         &'a self,
         tx: &'a RawTx,

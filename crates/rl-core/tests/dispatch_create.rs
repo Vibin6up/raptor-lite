@@ -254,7 +254,7 @@ fn create_dispatches_one_first_not_broadcast() {
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         let snap = core.snapshot();
-        if snap.balances.confirmed_sats >= 190_000_000 {
+        if snap.balances.confirmed_sats >= 19_000_000_000 {
             eprintln!(
                 "dispatch: wallet confirmed {} sats",
                 snap.balances.confirmed_sats

@@ -973,6 +973,10 @@ pub struct OwnTx {
     pub first_seen: u64,
     /// Last time any peer relayed it back (the 48 h clock restarts here).
     pub last_seen: u64,
+    /// P6-AS4-f1: a create a peer refused on a re-send. Never sent again in
+    /// this session; everything else (the 48 h drop that frees its coins, the
+    /// watch on its block) goes on.
+    pub refused: bool,
 }
 
 /// Own-tx registry. B3-2's `Broadcaster` does the actual broadcasting;
@@ -997,6 +1001,7 @@ impl OwnTxs {
                 tx: tx.clone(),
                 first_seen: now,
                 last_seen: now,
+                refused: false,
             },
         );
         true
@@ -1025,10 +1030,20 @@ impl OwnTxs {
         self.entries.get(&id).map(|e| e.first_seen)
     }
 
-    /// Every unmined own tx (the rebroadcast set, txid order not stable).
+    /// P6-AS4-f1: a peer refused this create on a re-send. It leaves the
+    /// rebroadcast set ([`OwnTxs::unmined`]) and nothing else.
+    pub fn refused(&mut self, id: Txid) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.refused = true;
+        }
+    }
+
+    /// Every unmined own tx that may be re-sent (the rebroadcast set, txid
+    /// order not stable).
     pub fn unmined(&self) -> Vec<(Txid, RawTx)> {
         self.entries
             .values()
+            .filter(|e| !e.refused)
             .map(|e| (e.tx.txid(), e.tx.clone()))
             .collect()
     }
@@ -9801,15 +9816,15 @@ pub fn spv_publish_peers() -> Result<(), CoreError> {
 /// wired — the last case leaves the timer unset so the next round
 /// retries once one appears).
 ///
-/// P6-AS4-f1 (Fable C1): a create (type 8) a peer REFUSED in the round
-/// leaves the registry after it and is never re-sent — each re-send of a
-/// taken name costs a peer a day of work (DoS 100), and its fee is baked
-/// into the bytes, so only a new draft can ever fix a refusal. A normal
-/// send stays and retries. A refusal never undoes the record (the send's
-/// first broadcast alone decides record or undo, P6-X26). A round in
-/// which the broadcaster ran arms the timer even when every re-send was
-/// refused, so a failure retries on the 10-minute cadence, not every
-/// steady round.
+/// P6-AS4-f1 (Fable C1): a create (type 8) a peer REFUSED in the round is
+/// not re-sent again in this session: each re-send of a taken name costs a
+/// peer for a day (DoS 100), and only a new draft can fix a refusal. It
+/// stays in the registry, so its block is still found and the 48 h drop
+/// still frees its coins. A normal send retries. A refusal never undoes the
+/// record (the send's first broadcast alone decides record or undo, P6-X26).
+/// A round in which a peer answered arms the timer even when every re-send
+/// was refused, so that retries on the 10-minute cadence, not every steady
+/// round; a round that reached no peer is retried the next round, as before.
 pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
     if stale_driver_thread() {
         return Ok(0);
@@ -9860,9 +9875,10 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             spv.events.clone(),
         ))
     })?;
-    // P6-AS4-f1 (Fable C1): the creates (type 8) a peer refused this
-    // round — they leave the registry below and are never re-sent.
+    // P6-AS4-f1 (Fable C1): the creates (type 8) a peer refused this round
+    // (never re-sent), and whether any peer answered at all.
     let mut refused_creates: Vec<Txid> = Vec::new();
+    let mut answered = false;
     let n = if txs.is_empty() {
         0
     } else {
@@ -9875,18 +9891,13 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
                         match b.broadcast(tx).await {
                             Ok(_) => n += 1,
                             Err(e) => {
-                                // P6-AS4-f1 (Fable C1): a refused create
-                                // is gone from the registry — the name is
-                                // taken (or the fee changed) and only a
-                                // new draft can fix it. A normal send
-                                // stays and retries; neither is undone
-                                // (the first broadcast alone decided the
-                                // record, P6-X26).
-                                if tx.tx_type
-                                    == u16::from(rl_primitives::tx::TxType::NewAsset.to_u8())
-                                    && matches!(&e, CoreError::BroadcastRejected { .. })
-                                {
-                                    refused_creates.push(*id);
+                                if matches!(&e, CoreError::BroadcastRejected { .. }) {
+                                    answered = true;
+                                    if tx.tx_type
+                                        == u16::from(rl_primitives::tx::TxType::NewAsset.to_u8())
+                                    {
+                                        refused_creates.push(*id);
+                                    }
                                 }
                                 let ev = Event::Warning(CoreWarning::Message(format!(
                                     "rebroadcast {id}: {e}"
@@ -9909,24 +9920,19 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             None => 0,
         }
     };
-    crate::core::with_runtime(|rt| {
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        // P6-AS4-f1 (Fable C1): the refused creates leave the registry
-        // (never re-sent); a round that actually ran arms the timer even
-        // when every re-send was refused, so a failure retries on the
-        // 10-minute cadence, not every steady round.
-        for id in refused_creates {
-            spv.own.drop(id);
-            spv.hidden_start.remove(&id);
-        }
-        if !txs.is_empty() && b.is_some() {
-            spv.last_rebroadcast = Some(now);
-        }
-        Ok(())
-    })?;
+    // A round can take a minute: a Core that was stopped meanwhile has nothing
+    // to record here, and another one's timer is not ours.
+    if (n > 0 || answered) && !stale_driver_thread() {
+        crate::core::with_runtime(|rt| {
+            if let Some(spv) = rt.spv.as_mut() {
+                for id in refused_creates {
+                    spv.own.refused(id);
+                }
+                spv.last_rebroadcast = Some(now);
+            }
+            Ok(())
+        })?;
+    }
     Ok(n)
 }
 
@@ -11040,6 +11046,19 @@ pub(crate) mod tests {
         assert_eq!(own.due_for_drop(1000 + OWN_DROP_SECS), vec![t.txid()]);
         own.drop(t.txid());
         assert!(own.is_empty());
+    }
+
+    /// P6-AS4-f1 (review F1): a refused create leaves the re-send set only.
+    /// The 48 h drop, which frees its coins, still finds it.
+    #[test]
+    fn own_txs_refused_is_not_resent_and_still_drops_after_48h() {
+        let mut own = OwnTxs::default();
+        let t = minimal_tx();
+        assert!(own.register(&t, 1000));
+        own.refused(t.txid());
+        assert!(own.unmined().is_empty(), "never re-sent");
+        assert!(own.is_tracked(t.txid()));
+        assert_eq!(own.due_for_drop(1000 + OWN_DROP_SECS), vec![t.txid()]);
     }
 
     #[test]
