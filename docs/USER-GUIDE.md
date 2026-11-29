@@ -264,15 +264,27 @@ full-history restore this can last tens of minutes.
 
 **The old-futures note.** Under the **Private** choice the app warns:
 
-> Private can miss futures and asset transactions older than about a day. If this wallet used
-> them, choose Fast.
+> Private can miss futures and assets you created or minted more than about a day ago.
 
-That is because the network does not include futures and asset transaction types in filtered
-(P2P) blocks, so a private restore sees them only through full-block catch-up (roughly the last
-day). If the wallet ever used futures or assets, restore in **Fast** mode: the Electrum server
-lists those transactions too, and the wallet proves each one against its own headers before it
-uses it. A server cannot fake a transaction, but it can leave one out, so Fast is the better
-choice here, not a guarantee.
+and under the **Fast** choice:
+
+> Fast can miss tokens other people sent you. Private finds those.
+
+Here is why, in plain words. A private restore asks the peer-to-peer network for the wallet's
+history, and the network's filtered blocks never carry futures, asset creates or mints — so the
+wallet sees them only through its full-block catch-up, which reaches back about a day. Anything
+older is missed, and a coin an old future spent can still read as spendable. The Fast path asks
+the Electrum servers instead: they list everything that pays the wallet's own scripts, so they
+find the wallet's own futures, creates and mints, and tokens the wallet sent or got back as
+change. But a token someone else sends sits in an output whose script carries the asset's data,
+and the servers index outputs by the hash of the whole script, so that token never comes back to
+the wallet — even when the same transaction paid it nothing.
+
+Which mode to pick: if the wallet used futures or created or minted assets, restore in **Fast** —
+the servers list that older history too, and the wallet still proves each answer against its own
+headers before it uses it (a server cannot fake a transaction, but it can leave one out — a
+better choice, not a guarantee). A wallet that also received tokens from other people sees them
+only in a **Private** restore.
 
 **Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
 **I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
