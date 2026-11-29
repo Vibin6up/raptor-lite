@@ -17,4 +17,3 @@ crates/rl-gui/src/vm/mod.rs
 crates/rl-gui/tests/it/main.rs
 crates/rl-gui/src/shots/mod.rs
 crates/rl-gui/src/shots/asset_create.rs
-RETRY-NOTES-p6-as9a-createform.md

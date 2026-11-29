@@ -237,26 +237,29 @@ export component AssetsScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            title-t := Text {
-                text: "Assets";
-                color: Theme.text;
-                // P5-V-F3 F1: page titles use the page size.
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Assets";
-            }
+            // P6-AS9a: the title beside the `Create asset` button (the
+            // address-book's contacts-head pattern). `cross-axis-alignment:
+            // start` keeps the title's top at the column's top — the button
+            // is taller than the title line (control-h), and centring would
+            // push the title 3 px below the other tabs' tops (ui_activity
+            // asserts all four share one top); binding the button's height
+            // to the title's is a layout binding loop (the layout's
+            // cross-axis cache depends on the children's heights).
+            assets-head := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: start;
 
-            // P6-AS9a: the `Create asset` button. Its own row, right
-            // aligned — a KitButton in the title's row (control-h, taller
-            // than the title line) pushes the centred title 3 px below the
-            // other tabs' tops (ui_activity asserts all four share one
-            // top), and binding the button's height to the title's is a
-            // layout binding loop (the layout's cross-axis cache depends
-            // on the children's heights).
-            create-row := HorizontalLayout {
-                width: parent.width;
-                alignment: end;
+                title-t := Text {
+                    text: "Assets";
+                    color: Theme.text;
+                    // P5-V-F3 F1: page titles use the page size.
+                    font-size: Theme.t-page;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Assets";
+                }
                 create-b := KitButton {
                     text: "Create asset";
                     clicked => {
