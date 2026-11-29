@@ -67,6 +67,9 @@ export global SendReview {
     // ── the draft (decision 1: exactly what Core drafted) ──
     in property<[OutputRow]> output-rows;
     in property<string> miner-fee: "";
+    // P6-X68: the changed-fee note under the miner-fee row ("" = the draft
+    // used the wallet default — the note stays hidden).
+    in property<string> fee-note: "";
     // "" = the draft carries no special fee (the row stays hidden).
     in property<string> special-fee: "";
     in property<string> total: "";
@@ -438,6 +441,29 @@ export component SendReviewSheet inherits Rectangle {
                             color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 500;
+                        }
+                    }
+                }
+
+                // P6-X68: the changed-fee note (the form's preset chip was
+                // switched off the wallet default — "Priority · 2 sat/vB").
+                if SendReview.fee-note != "": Rectangle {
+                    height: Theme.s4;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Fee " + SendReview.fee-note;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: SendReview.fee-note;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
                         }
                     }
                 }

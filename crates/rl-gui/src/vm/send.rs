@@ -2637,6 +2637,30 @@ impl ReviewVm {
             .unwrap_or_default()
     }
 
+    /// P6-X68 (screenshot review): the note under the miner-fee row when
+    /// the draft's fee rate is NOT the wallet default — the form's preset
+    /// chip was switched (Minimum sends `None`, the wallet default applies),
+    /// so the sheet says which rate the user chose: "Priority · 2 sat/vB"
+    /// or "Custom · N sat/vB" (the form caption's style, minus the
+    /// "(wallet default)" tag). "" while the draft used the wallet default
+    /// (or no request is recorded) — the row then stands alone.
+    #[must_use]
+    pub fn fee_note_text(&self) -> String {
+        let Some(rate) = self
+            .request
+            .as_ref()
+            .and_then(|r| r.fee_rate_sats_per_vb)
+        else {
+            return String::new();
+        };
+        let name = if rate == rl_core::api::FEE_PRESETS_SAT_PER_VB[1] {
+            "Priority"
+        } else {
+            "Custom"
+        };
+        format!("{name} · {rate} sat/vB")
+    }
+
     /// The special (future) fee in RTM — `None` when the draft carries
     /// none (the row stays hidden).
     #[must_use]
@@ -3613,6 +3637,8 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         g.set_output_rows(m);
     }
     g.set_miner_fee(SharedString::from(vm.miner_fee_text()));
+    // P6-X68: the changed-fee note ("" hides the row).
+    g.set_fee_note(SharedString::from(vm.fee_note_text()));
     g.set_special_fee(
         vm.special_fee_text()
             .map(SharedString::from)
@@ -5696,6 +5722,44 @@ mod tests {
         assert_eq!(vm.special_fee_text(), None);
         assert_eq!(vm.total_text(), "2.0002");
         assert!(vm.warnings().is_empty());
+    }
+
+    /// P6-X68 (screenshot review): the sheet's miner-fee row carries the
+    /// changed-fee note only when the draft's rate is not the wallet
+    /// default (Minimum sends `None`).
+    #[test]
+    fn fee_note_shows_the_changed_rate() {
+        // Minimum (the default): no note — the row stands alone.
+        let vm = review_vm();
+        assert_eq!(vm.fee_note_text(), "", "Minimum → wallet default");
+
+        // Priority chip: the named preset + its rate.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Priority);
+        let vm = ReviewVm::new(form.build_request().expect("request"), Chain::Regtest);
+        assert_eq!(vm.fee_note_text(), "Priority · 2 sat/vB");
+
+        // Custom chip with a validated rate: the typed rate.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Custom);
+        assert_eq!(form.set_custom_rate("7"), "");
+        let vm = ReviewVm::new(form.build_request().expect("request"), Chain::Regtest);
+        assert_eq!(vm.fee_note_text(), "Custom · 7 sat/vB");
+
+        // A custom chip with NO valid rate sends the wallet default
+        // (request_fee_rate → None): no note either.
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        form.set_preset(FeePreset::Custom);
+        let req = form.build_request().expect("request");
+        assert_eq!(req.fee_rate_sats_per_vb, None, "invalid custom = wallet default");
+        let vm = ReviewVm::new(req, Chain::Regtest);
+        assert_eq!(vm.fee_note_text(), "");
     }
 
     /// P5-FX-008 (finding 008): pay 1 RTM, 4 RTM change, a 226-sat fee —

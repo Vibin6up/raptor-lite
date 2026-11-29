@@ -174,3 +174,120 @@ New text verbatim (for Michael):
 - "Input Consolidation" (section title, was "Input consolidation")
 - "Hides in" unchanged wording (only the clock is fixed)
 No long-lived processes. Regtest env DOWN. Probe build finished (EXIT=0).
+
+## Run 4 status (2026-11-29 01:5x, this run)
+Resumed from run-3 checkpoint. Committed WIP = 4a3e76ee (all nine items coded).
+This run's changes (committed as new WIP as they land):
+1. **Item 8 root cause CORRECTED (run-3's was wrong):** removing `alignment: start`
+   did NOTHING (probe6: dust still 286). True cause (Slint 1.18.1 layout docs,
+   layout-system.md): cross-axis solve grows items ONLY by their OWN stretch
+   factor (stretch=0 stays at preferred width); stretch does NOT propagate
+   through nested components (probe with inner-Rectangle stretch = no-op).
+   Fix: `horizontal-stretch: 1` on the CARD INSTANCES in tools-col —
+   `dust-section := ToolsDustCard { horizontal-stretch: 1 }`,
+   `collateral-section := ToolsCollateralCard { horizontal-stretch: 1 }`,
+   and the consolidation `card := Rectangle { horizontal-stretch: 1 }`.
+   Probe7 verifies dust (log /tmp/probe-tools7.log). Consolidation card is
+   hidden in the probe world (no door) — verify 640 via the real tools shot.
+   Note: backup/export were always 640 because their content's preferred
+   width already exceeds 640 (KitField rows) — that's why only narrow cards
+   looked broken.
+2. **send-review-changed:** the sheet had NO changed notice (the "Wallet
+   default" wording exists only in the FORM caption, never the sheet).
+   Added: ReviewVm::fee_note_text() (vm/send.rs) — reads
+   request.fee_rate_sats_per_vb (Minimum sends None = wallet default):
+   "Priority · 2 sat/vB" / "Custom · N sat/vB"; "" otherwise. Wired:
+   SendReview fee-note global (send-review.slint) + conditional caption row
+   under the miner-fee row (accessible-label "Fee " + note). Unit test
+   fee_note_shows_the_changed_rate (4 arms). The scene already picks the
+   Priority preset, so the shot shows the note — no scene change needed.
+3. **send-all:** scene reworked — draw at target size first, then
+   scroll_to_bottom (loud check) with the tools.rs drag_point shape
+   (rail 144 @ w>=720, +16+6, y=half), pump 5, draw. Next button now in
+   frame (form overflows the fold at 1024x700 AND 480x360).
+4. **settings-busy** (uncommitted since run 3): fresh services VM re-entry +
+   theme chip mirror (set_theme_choice/set_scheme_choice like shots/settings.rs).
+
+Remaining (numbered, smallest first):
+1. probe7: confirm dust-section 640 wide (log /tmp/probe-tools7.log).
+2. Delete ui_tools_probe.rs + its mod line in tests/it/main.rs.
+3. `git ls-files -z | xargs -0 touch -c --` then fresh `cargo xtask ui-shots
+   --screen <name>` (ONE flag per call, check PNG mtimes) for: tools,
+   onboarding-create, activity-long, assets-long (+assets), asset-detail,
+   settings, settings-security-words (the "Hides in" countdown screen —
+   confirm name), app (welcome, item 7 light knob), activity-legend;
+   SCRIPTED = no harness. Then regtest scenes: `cargo xtask regtest down`
+   until clean, `regtest up` ONCE, export RL_SHOTS_REGTEST_PORTS from
+   tools/regtest/regtest-env.json p2p_port values (127.0.0.1:p0..p4),
+   render send-all, settings-busy, send-review-changed (runner then never
+   touches the harness), one `regtest down` after. Copy every PNG to
+   ~/.hermes/profiles/worker-gpu0/cache/scratch/x68-rc2/ immediately.
+   Vision-check light+dark+480 each vs x68-base / x68-rc1 copies.
+4. Native clippy `cargo clippy -q -p rl-gui --all-targets -- -D warnings`
+   + Windows `cargo clippy -q -p rl-gui --lib --target x86_64-pc-windows-gnu
+   -- -D warnings` + `cargo fmt -p rl-gui`.
+5. CREATE .cards/P6-X68.owns (crates/rl-gui/ui/**, crates/rl-gui/src/vm/**,
+   crates/rl-gui/src/shots/**, crates/rl-gui/tests/**, .cards/P6-X68.*,
+   RETRY-NOTES-p6-x68-cosmetics.md) → G0 `cargo xtask gate card --crate
+   rl-gui --card P6-X68 > /tmp/g0-rl-gui-P6-X68.log 2>&1` (log in /tmp,
+   NEVER the tree root — untracked root files red owned-check).
+6. Delete RETRY-NOTES; squash ALL WIP into one `[P6-X68] …` commit
+   (Card: P6-X68 trailer); merge origin/main IF it moved (re-gate);
+   push branch to local origin (verify git ls-remote
+   /home/superinodez/git/raptor-lite.git refs/heads/swarm/p6-x68-cosmetics);
+   kanban_complete with per-item summary, G0 last line + log path, clippy
+   result, NEW TEXT VERBATIM (fee note "Priority · 2 sat/vB" / "Custom · N
+   sat/vB" joins the run-3 list at the bottom of this file).
+P6-X77 note: at 01:48 I killed their gate compile (1775438/1775455) by
+mistake; acknowledged in a card comment. Verify /proc/PID/cwd before
+killing anything; the GPU-shared target dir means other trees' builds
+queue on the same cargo lock — let them wait.
+
+## Run 5 (this run) — item 8 REAL root cause found + fixed
+
+Item 8 is NOT a stretch-factor issue (run-4's `horizontal-stretch: 1` edits were
+no-ops and are reverted). Real mechanism (verified in i-slint-core 1.18.1
+layout.rs + generated code + probes):
+
+- `solve_box_layout_ortho` (cross pass, `cross-axis-alignment: stretch` IS
+  compiled in for tools-col — checked generated all.rs): each cell's width =
+  full column width (640) `.min(max).max(min)`, where `max` = the cell's
+  constraint max. So stretch DOES fill — unless the constraint max clamps.
+- A component's cell constraint = its inner layout's `layoutinfo_h`
+  (`box_layout_info_ortho` = FOLD over children, `merge` takes min of maxes).
+  So the card is clamped to its NARROWEST child's MAX width (+ padding).
+- An element with an explicit `width:` binding reports min=max=preferred=that
+  width → finite max. KitToggle (`width: max(label-t.width+s7+s4+s2, ...)`)
+  = 254 → dust card = 254 + 2*s4 = 286 (exact match with measured).
+  KitChipRow (`width: row.preferred-width`) ≈ 274 → consolidation card = 306
+  (match). Backup/export cards were fine: their fixed-width buttons already
+  sat in `HorizontalLayout { alignment: start }` (non-stretch alignment →
+  max = Coord::MAX) and their KitFields are unbounded. Non-wrapping Text does
+  NOT clamp (evidence: dust title "Dust" ~40px wide, card still 286).
+- FIX APPLIED (uncommitted): bare `Rectangle` wrappers (unbounded max; inner
+  child stays left-aligned natural size):
+  - tools-dust.slint: `dust-toggle-wrap := Rectangle { height:
+    dust-toggle.preferred-height; dust-toggle := KitToggle {...} }`
+  - tools.slint fee row: `chip-wrap := Rectangle { height:
+    chip-row.preferred-height; chip-row := KitChipRow {...} }`
+  - run-4's horizontal-stretch no-ops + wrong comments removed (tools.slint
+    dust/collateral instances, card, tools-col comment block rewritten).
+- VERIFY: probe10 (running → /tmp/probe-tools10.log) must show dust-card and
+  card-lay intro at 608 wide (640 col - 2*s4); labels now print sizes. If a
+  card is still narrow, the next clamping child is whatever renders exactly
+  at (card_w - 32) in the probe output.
+- Probe quirks: element ids inside the inline `card` Rectangle (form,
+  dest-box, ...) come back MISSING via find_by_element_id — measure via
+  accessible labels instead. "Input Consolidation" (title case!) is the
+  title label (run-3 changed case).
+### Run 5 resolution (final for item 8)
+- Bare-Rectangle wrapper = WRONG: it collapsed to 0 height and CENTERED the
+  toggle (probe11: wrap 608x0 @280,616; toggle @457,596).
+- FINAL FIX = `HorizontalLayout { alignment: start; }` wrappers (the exact
+  pattern the backup/export button rows + the "Unused address" row use):
+  - tools-dust.slint: dust-toggle-wrap := HorizontalLayout { alignment: start; dust-toggle := KitToggle ... }
+  - tools.slint fee row: chip-wrap := HorizontalLayout { alignment: start; chip-row := KitChipRow ... }
+- VERIFIED (probe12): dust-card 640x221; dust-toggle-wrap 608x40 @(280,616);
+  dust-toggle 254x40 LEFT-aligned @(280,616); title/intro/note all 608 wide @x=280.
+- Consolidation card: same pattern; fee section hidden in probe world (no
+  coin/door) — verify via the real `tools` ui-shot (light+dark) next phase.

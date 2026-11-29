@@ -44,7 +44,8 @@ fn probe_tools_geometry_1024() {
         "Export transactions",
         "Smartnode collateral",
         "Dust",
-        "Input consolidation",
+        "Input Consolidation",
+        "Combines many small inputs into a few large ones, so large payments fit in one transaction.",
         "Combine inputs smaller than",
     ];
     for l in labels {
@@ -52,7 +53,11 @@ fn probe_tools_geometry_1024() {
         match h {
             Some(e) => {
                 let p = e.absolute_position();
-                println!("PROBE label={l:?} pos=({:.0},{:.0})", p.x, p.y);
+                let s = e.size();
+                println!(
+                    "PROBE label={l:?} pos=({:.0},{:.0}) size=({:.0}x{:.0})",
+                    p.x, p.y, s.width, s.height
+                );
             }
             None => println!("PROBE label={l:?} MISSING"),
         }
@@ -71,6 +76,26 @@ fn probe_tools_geometry_1024() {
         "ToolsScreen::dust-section",
         "ToolsDustCard::dust-card",
         "ToolsBackupCard::backup-card",
+        "ToolsScreen::form",
+        "ToolsScreen::threshold-field",
+        "ToolsScreen::dest-box",
+        "ToolsScreen::dest-lines",
+        "ToolsScreen::dest-list",
+        "ToolsScreen::unused-btn",
+        "ToolsScreen::kitchiprow",
+        "ToolsScreen::kitfield",
+        "ToolsScreen::custom-wrap",
+        "ToolsScreen::summary-t",
+        "ToolsScreen::notice-t",
+        "ToolsScreen::start_btn",
+        "ToolsDustCard::dust-lay",
+        "ToolsDustCard::dust-toggle-wrap",
+        "ToolsDustCard::dust-title",
+        "ToolsDustCard::dust-intro",
+        "ToolsDustCard::dust-toggle",
+        "ToolsDustCard::dust-note",
+        "ToolsBackupCard::backup-lay",
+        "ToolsBackupCard::password-field",
     ] {
         let h = i_slint_backend_testing::ElementHandle::find_by_element_id(app.as_ref(), id).next();
         match &h {
