@@ -45,10 +45,6 @@ const NAME_MAX_LEN: usize = 128;
 /// Root names Core reserves (assets.cpp `rtm_names`; the ones that can pass
 /// the upper-case pattern — the rest already fail it).
 const RESERVED_NAMES: [&str; 4] = ["RTM", "RAPTOREUM", "WRTM", "RTMCOIN"];
-/// The Consolidate picker's first row (tools.rs `FIRST_ADDRESS`).
-const FIRST_ADDRESS: &str = "Your first address";
-/// The Mint-to picker's last row (spec 4).
-const OUTSIDE_ROW: &str = "Another wallet's address…";
 
 /// Core's root-name rule (spec 1.4): 3 to 128 bytes, every byte in
 /// `[A-Z0-9._]`. Mirrored locally for the live field check (see the module
@@ -256,7 +252,7 @@ pub enum AssetCreateResult {
     /// The owner picker's rows landed.
     OwnerChoices(Result<Vec<AssetOwnerChoice>, CoreError>),
     /// The review's draft landed (or was refused).
-    Draft(Result<AssetCreateDraft, CoreError>),
+    Draft(Box<Result<AssetCreateDraft, CoreError>>),
 }
 
 /// What the screen shows; equal views are not written twice.
@@ -595,19 +591,21 @@ impl AssetCreateVm {
                 // arrive): Review stays off, the form is unusable — Core's
                 // S-R6 covers it at the draft.
             }
-            AssetCreateResult::Draft(Ok(d)) => {
-                self.in_flight = false;
-                self.fee_rtm = Some(d.fee_rtm);
-                // TODO(P6-AS9b): the review sheet opens from the draft
-                // (confirm / reject texts, the name-check states); the
-                // result is stored, not consumed.
-                self.last_draft = Some(d);
-            }
-            AssetCreateResult::Draft(Err(e)) => {
-                self.in_flight = false;
-                // The refusal shows inline and the form stays (card item 4).
-                self.refusal = m::asset_draft_refusal(&e);
-            }
+            AssetCreateResult::Draft(d) => match *d {
+                Ok(d) => {
+                    self.in_flight = false;
+                    self.fee_rtm = Some(d.fee_rtm);
+                    // TODO(P6-AS9b): the review sheet opens from the draft
+                    // (confirm / reject texts, the name-check states); the
+                    // result is stored, not consumed.
+                    self.last_draft = Some(d);
+                }
+                Err(e) => {
+                    self.in_flight = false;
+                    // The refusal shows inline and the form stays (card item 4).
+                    self.refusal = m::asset_draft_refusal(&e);
+                }
+            },
         }
     }
 
@@ -863,7 +861,7 @@ impl AppVm {
         };
         let tx = self.results_tx.clone();
         door.draft(req, Box::new(move |res| {
-            let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::Draft(res)));
+            let _ = tx.send(VmResult::AssetCreate(AssetCreateResult::Draft(Box::new(res))));
         }));
     }
 
@@ -1055,7 +1053,7 @@ mod tests {
             address: rl_core::Address::parse(MAINNET_ADDR, &rl_core::Params::MAINNET)
                 .expect("test vector"),
             label: label.map(str::to_owned),
-            first: label.is_some_and(|l| l == FIRST_ADDRESS),
+            first: label.is_some_and(|l| l == crate::vm::tools::FIRST_ADDRESS),
             imported,
         }
     }
@@ -1144,8 +1142,8 @@ mod tests {
         assert!(vm.review_requested().is_some());
         assert!(vm.in_flight);
         assert!(!vm.review_enabled());
-        vm.apply_result(AssetCreateResult::Draft(Err(CoreError::Other(
-            "Not enough RTM. You need 100 RTM for the fee.".to_owned(),
+        vm.apply_result(AssetCreateResult::Draft(Box::new(Err(
+            CoreError::Other("Not enough RTM. You need 100 RTM for the fee.".to_owned()),
         ))));
         assert!(!vm.in_flight);
         assert_eq!(

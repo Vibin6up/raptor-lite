@@ -386,15 +386,6 @@ pub const ASSET_REF_HASH_ERROR: &str = "The IPFS hash is too long (128 character
 /// Spec 4: under an imported owner address (warning style).
 pub const ASSET_IMPORTED_OWNER_WARNING: &str = "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset.";
 
-/// Spec 4: the outside-address popup's title.
-pub const ASSET_OUTSIDE_TITLE: &str = "Mint to another wallet?";
-/// Spec 4: the outside-address popup's body.
-pub const ASSET_OUTSIDE_BODY: &str =
-    "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them.";
-/// Spec 4: the popup's confirm button.
-pub const ASSET_OUTSIDE_CONFIRM: &str = "Use this address";
-/// Spec 4: after the popup, the field shows this under the address.
-pub const ASSET_OUTSIDE_DONE: &str = "Outside this wallet";
 /// The owner picker's `New address` button (spec 4; Q5).
 pub const NEW_ADDRESS_LABEL: &str = "New address";
 /// The Mint-to picker's first row, its default (spec 4; Q3).
