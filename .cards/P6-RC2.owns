@@ -1,7 +1,9 @@
-# P6-RC2 (the rc.2 train: X69e/f, AS4-f1/f2, X95, X99, X64b-f1, AS8, X98, X81b, X82b + the 1.0.0-rc.2 version; each card's own list is in its .owns)
+# P6-RC2 (the rc.2 train: X69e/f, AS4-f1/f2, X95, X99, X64b-f1, AS8, X98, X81b, X82b, AS9a, AS9b, X90 (toast) + the 1.0.0-rc.2 version; each card's own list is in its .owns)
 .cards/P6-AS4-f1.owns
 .cards/P6-AS4.owns
 .cards/P6-AS8.owns
+.cards/P6-AS9a.owns
+.cards/P6-AS9b.owns
 .cards/P6-RC2.owns
 .cards/P6-X64b.owns
 .cards/P6-X69e.owns
@@ -42,17 +44,28 @@ crates/rl-core/tests/send.rs
 crates/rl-electrum/Cargo.toml
 crates/rl-electrum/fuzz/Cargo.lock
 crates/rl-gui/Cargo.toml
+crates/rl-gui/src/shots/asset_create.rs
+crates/rl-gui/src/shots/mod.rs
 crates/rl-gui/src/shots/tools.rs
 crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/src/vm/asset_mint.rs
+crates/rl-gui/src/vm/assets.rs
 crates/rl-gui/src/vm/export.rs
 crates/rl-gui/src/vm/format.rs
 crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/messages.rs
 crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/send.rs
 crates/rl-gui/src/vm/tools.rs
 crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/it/main.rs
 crates/rl-gui/tests/it/ui_a11y_names.rs
 crates/rl-gui/tests/it/ui_activity.rs
 crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_asset_create.rs
+crates/rl-gui/tests/it/ui_assets_mint.rs
 crates/rl-gui/tests/it/ui_components.rs
 crates/rl-gui/tests/it/ui_decimals.rs
 crates/rl-gui/tests/it/ui_export.rs
@@ -60,9 +73,18 @@ crates/rl-gui/tests/it/ui_focus.rs
 crates/rl-gui/tests/it/ui_home.rs
 crates/rl-gui/tests/it/ui_nav.rs
 crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
 crates/rl-gui/tests/it/ui_time_settings.rs
 crates/rl-gui/tests/it/ui_tools.rs
 crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/ui_assets_live.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/screens/asset-create.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/settings.slint
 crates/rl-gui/ui/screens/tools-dust.slint
 crates/rl-gui/ui/screens/tools.slint
 crates/rl-gui/ui/screens/tx-detail.slint
@@ -84,3 +106,4 @@ crates/rl-wallet/fuzz/Cargo.lock
 crates/rl-wallet/src/ledger/mod.rs
 crates/rl-wallet/tests/it/ledger_fp.rs
 crates/rl-wallet/tests/it/main.rs
+docs/USER-GUIDE.md
