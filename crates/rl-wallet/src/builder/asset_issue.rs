@@ -581,20 +581,34 @@ fn check_mint_tx(
     check_change(change)?;
     check_mint_output(asset_out, &asset, &asset_id)?;
 
+    if !mint_signed_by_owner(&asset, circulating_supply, &m, params) {
+        return Err(IssueError::MintSignature);
+    }
+    Ok(())
+}
+
+/// Whether a mint's `vchSig` recovers to the asset's `ownerAddress` over
+/// the sign string of spec 1.3 at `circulating_supply` (whole units before
+/// this mint) — Core's own owner check (providertx.cpp, `CheckMintAssetTx`)
+/// and the last step of [`verify_mint`]. Only the owner key can pass it, so
+/// P6-AS6 (A5 review C1) also uses it to decide whether an unconfirmed mint
+/// some peer sent counts as a pending mint of the asset.
+pub fn mint_signed_by_owner(
+    asset: &NewAssetTx,
+    circulating_supply: u64,
+    mint: &MintAssetTx,
+    params: &Params,
+) -> bool {
     let message = mint_sign_string(
         &asset.name,
         &asset.owner_address,
         &asset.target_address,
         circulating_supply,
-        &m,
+        mint,
         params,
     );
-    if recovered_key_id(&signed_message_digest(message.as_bytes()), &m.sig)
-        != Some(asset.owner_address)
-    {
-        return Err(IssueError::MintSignature);
-    }
-    Ok(())
+    recovered_key_id(&signed_message_digest(message.as_bytes()), &mint.sig)
+        == Some(asset.owner_address)
 }
 
 /// The mint's one asset output: 0 RTM, the creating tx's target, the asset

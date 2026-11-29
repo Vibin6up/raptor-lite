@@ -2212,6 +2212,16 @@ impl Core {
         });
     }
 
+    /// Test support (P6-AS6, A5 review C2): set the scan's state slot
+    /// ([`crate::spv::spv_scan_state`]) as the live sync does when its scan
+    /// settles at the tip or falls behind. A mint is refused until the scan
+    /// has settled, and an offline test has no scan to get there. The next
+    /// real scan step replaces it; no production caller.
+    #[doc(hidden)]
+    pub fn test_set_scan_state(&self, state: crate::spv::ScanState) {
+        crate::spv::set_scan_state(state);
+    }
+
     /// Sign, finalize and broadcast the draft.
     ///
     /// Row 567 (P3-B3-2): unlock check (wrong password → `WrongPassword`
