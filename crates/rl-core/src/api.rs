@@ -2548,7 +2548,9 @@ impl Core {
     /// `SpendingWindowClosed`, `WalletLocked`, `NoWallet`, the broadcaster
     /// text); `UnknownDraft` for an unknown, expired or replaced plan;
     /// `Other("An input consolidation is already running.")`; the coins
-    /// text above; `TxTooLarge` or a draft-mismatch text from the last
+    /// text above; `CollateralLocked` for a round-1 coin locked after the
+    /// plan (the re-check asks the lock before anything is signed);
+    /// `TxTooLarge` or a draft-mismatch text from the last
     /// check.
     pub async fn confirm_consolidation(
         &self,

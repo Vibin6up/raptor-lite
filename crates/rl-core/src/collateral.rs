@@ -7,7 +7,15 @@
 //! locked coin is moved out of the selectable rows there, so Send, Send
 //! max, asset sends, futures, sweeps and input consolidation never see it.
 //! `prepare_confirm` checks again before signing (a coin locked after its
-//! draft was made), with the typed [`CoreError::CollateralLocked`].
+//! draft was made), with the typed [`CoreError::CollateralLocked`]. The
+//! consolidation confirm re-checks too: its `recheck` asks the lock
+//! (`first_locked`) on every round-1 coin before anything is signed, so a
+//! coin locked after its consolidation plan was made is refused there with
+//! the same error. And the reverse direction, `set_locked` refuses to
+//! LOCK a coin a consolidation is already sending (its confirm holds the
+//! coin reserved while it signs, and a run keeps it until the run ends):
+//! `CoreError::Other` of `IN_CONSOLIDATION` — locking it now would strand
+//! the consolidation. Unlocking is never refused.
 //!
 //! Why not `FLAG_FROZEN`: the ledger flag is a stored per-row bit with no
 //! Core API, and the lock must hold BY DEFAULT for a coin nobody marked.
@@ -30,6 +38,14 @@ use crate::wallet_runtime::CoreRuntime;
 /// collateral of this wallet: spent, moved, or not of the exact amount.
 pub(crate) const NOT_A_COLLATERAL: &str =
     "That coin is no longer a smartnode collateral in this wallet.";
+
+/// P6-X88c C1: [`set_locked`] refusing to LOCK a coin a consolidation is
+/// sending (it is reserved by a confirm that is signing, or by a run that
+/// has not ended): locking it now would strand the consolidation — the next
+/// transaction spends it and the smartnode ends. Locking it again once that
+/// consolidation finishes works.
+pub(crate) const IN_CONSOLIDATION: &str =
+    "This coin is in a consolidation that is being sent. Lock it once that finishes.";
 
 /// Move the locked collaterals out of `views` (ledger order kept on both
 /// sides) and return them. The lock state is read only when a collateral
@@ -169,6 +185,14 @@ pub(crate) fn set_locked(
         .any(|v| lock::outpoint_of(v) == outpoint && lock::is_collateral_coin(v, &rt.params, tip));
     if !is_collateral {
         return Err(CoreError::Other(NOT_A_COLLATERAL.into()));
+    }
+    // P6-X88c C1: locking a coin a consolidation is sending would strand it
+    // (its next transaction spends it and the smartnode ends). The coin is
+    // reserved by a confirm that is signing or a run that has not ended;
+    // refuse the LOCK. Unlocking is never refused (the coin is being moved
+    // to the wallet's own address, so nothing can be lost by unlocking).
+    if locked && rt.consolidation.reserved().contains(&outpoint) {
+        return Err(CoreError::Other(IN_CONSOLIDATION.into()));
     }
     let stored = lock::read_unlocked(db);
     let readable = stored.is_some();

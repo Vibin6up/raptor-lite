@@ -2518,6 +2518,12 @@ fn confirm_error_message(e: &CoreError) -> String {
             "broadcast rejected: two network peers refused it ({r}). {}",
             rl_core::broadcast::NOTHING_RECORDED
         ),
+        // P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked
+        // after the plan) gets its own line; the Send sentence's "this send"
+        // is wrong here. Send's draft refusal keeps its own text.
+        CoreError::CollateralLocked { .. } => {
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent.".into()
+        }
         _ => e.to_string(),
     }
 }
@@ -7138,5 +7144,28 @@ mod tests {
         p.next_block_eta_unix = Some(1_107);
         p.not_accepted = 1;
         assert_eq!(progress_text(&p), "sending: 2 of 3 sent, 1 not accepted");
+    }
+
+    /// P6-X88c C2: a refused CONSOLIDATION confirm shows its own line, not
+    /// Send's "Not enough funds: this send needs…" (a round-1 coin locked
+    /// after the plan is refused before anything is signed). Every other
+    /// confirm refusal keeps Core's own text.
+    #[test]
+    fn a_refused_consolidation_confirm_names_the_locked_collateral() {
+        let e = CoreError::CollateralLocked {
+            outpoint: rl_core::OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+        };
+        assert_eq!(
+            confirm_error_message(&e),
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+        );
+        // The catch-all keeps every other confirm refusal's own text.
+        assert_eq!(
+            confirm_error_message(&CoreError::WrongPassword),
+            CoreError::WrongPassword.to_string()
+        );
     }
 }
