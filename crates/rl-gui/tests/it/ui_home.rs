@@ -362,8 +362,8 @@ fn sync_pill_shows_the_real_percent() {
     });
     assert_eq!(
         home().get_sync_text().as_str(),
-        "Syncing 62 %",
-        "624 of 1000 is 62 %"
+        "Syncing 25 %",
+        "P6-X110: the sync bar's number; the scan starts at 25 % (the steps before it)"
     );
     assert!(home().get_syncing(), "the dot stays instant while scanning");
     assert_eq!(
@@ -628,8 +628,8 @@ fn one_paused_flag_drives_banner_and_pill_together() {
     flush_sync(SyncPhase::Scanning, 400, 500);
     assert_eq!(
         home().get_sync_text().as_str(),
-        "Syncing 80 %",
-        "the resumed scan's real progress is back"
+        "Syncing 25 %",
+        "the resumed scan's progress is back (P6-X110: the sync bar's number)"
     );
 
     // 4. The resumed scan settles: "Synced · #500", the flag stays clear
@@ -1394,11 +1394,16 @@ fn sync_pill_stays_synced_through_a_routine_round_at_the_tip() {
     );
     assert_eq!(home().get_sync_detail().as_str(), "");
 
-    // Back from sleep, well behind: Syncing with the real percentage.
+    // Back from sleep, well behind: Syncing with the real percentage (P6-X110:
+    // the sync bar's: a new round, half of its scan done).
     vm.lock()
         .expect("vm lock")
-        .handle_flush(&round(SyncPhase::Scanning, 729_409, 1_458_818));
-    assert_eq!(home().get_sync_text().as_str(), "Syncing 50 %");
+        .handle_flush(&round(SyncPhase::Scanning, 1_458_618, 1_458_818));
+    assert_eq!(home().get_sync_text().as_str(), "Syncing 25 %");
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&round(SyncPhase::Scanning, 1_458_718, 1_458_818));
+    assert_eq!(home().get_sync_text().as_str(), "Syncing 60 %");
     assert!(
         home().get_syncing(),
         "behind: the dot is the syncing colour"
@@ -2285,6 +2290,848 @@ fn a_toast_never_covers_the_send_receive_row() {
                     "funded={funded} {w}x{h}: the toast ({cp:?}, {cz:?}) covers {id} ({bp:?}, {bz:?})"
                 );
             }
+        }
+    }
+}
+
+// ── P6-X110 (owner decision 11-29): the sync bar ────────────────────────────
+
+mod p6_x110_sync_bar {
+    use super::{app_on_home, fake_snapshot};
+    use i_slint_backend_testing::ElementHandle;
+    use rl_core::api::{Balances, PeerSummary, SyncPhase, SyncProgress};
+    use rl_core::spv::{FastRestoreStatus, ScanState};
+    use rl_gui::events::{UiFlush, snapshot_to_flush};
+    use rl_gui::vm::AppVm;
+    use rl_gui::vm::format::TimeZone;
+    use rl_gui::vm::home::HomeVm;
+    use rl_gui::vm::onboarding_restore::ScanContext;
+    use rl_gui::vm::router::Screen;
+    use rl_gui::vm::sync_bar::{
+        SYNC_BAR_DONE_MS, SYNC_BAR_FADE_MS, SYNC_BAR_SHOW_MS, time_left_text,
+    };
+    use slint::ComponentHandle;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+
+    const SHOW: i64 = SYNC_BAR_SHOW_MS;
+    const TIP: u32 = 1_483_390;
+    use SyncPhase::{Headers, Idle, Scanning, SteadyState};
+
+    fn sp(phase: SyncPhase, height: u32, target: u32) -> SyncProgress {
+        SyncProgress {
+            phase,
+            height,
+            target_height: target,
+            peers: 2,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }
+    }
+
+    fn offline(mut s: SyncProgress) -> SyncProgress {
+        s.peers = 0;
+        s.last_error = Some("no peer completed a handshake".to_owned());
+        s.next_retry_secs = Some(42);
+        s
+    }
+
+    fn none() -> ScanContext {
+        ScanContext::default()
+    }
+
+    fn with_step(step: &str) -> ScanContext {
+        ScanContext {
+            step: Some(step.to_owned()),
+            ..ScanContext::default()
+        }
+    }
+
+    /// One sync line at the virtual millisecond `t`, as a flush brings it.
+    fn at(vm: &mut HomeVm, t: i64, s: &SyncProgress, ctx: &ScanContext) {
+        vm.apply_flush(&UiFlush {
+            sync: Some(s.clone()),
+            ..Default::default()
+        });
+        tick(vm, t, ctx);
+        // The pill is written after every update (it latches on "Synced").
+        let pill = vm.sync_pill(ctx.step.as_deref()).0;
+        if let Some(n) = pill
+            .strip_prefix("Syncing ")
+            .and_then(|p| p.strip_suffix(" %"))
+        {
+            assert_eq!(
+                Some(n.to_owned()),
+                vm.bar().percent().map(|p| p.to_string()),
+                "the pill and the bar show one number"
+            );
+        }
+    }
+
+    /// The 200 ms tick: no new line.
+    fn tick(vm: &mut HomeVm, t: i64, ctx: &ScanContext) {
+        vm.bar_mut().set_time_ms(Some(t));
+        vm.bar_update(ctx);
+    }
+
+    /// A VM whose bar is up on `s` (its second is over at `SHOW`).
+    fn shown(s: &SyncProgress) -> HomeVm {
+        let mut vm = HomeVm::new();
+        at(&mut vm, 0, s, &none());
+        at(&mut vm, SHOW, s, &none());
+        assert!(vm.bar().space(), "up: {s:?}");
+        vm
+    }
+
+    /// A VM at "Fully synchronized" since `SHOW + 500`.
+    fn done() -> HomeVm {
+        let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
+        at(&mut vm, SHOW + 500, &sp(SteadyState, TIP, TIP), &none());
+        assert!(vm.bar().done());
+        vm
+    }
+
+    // ── When it shows ────────────────────────────────────────────────────────
+
+    #[test]
+    fn up_to_twenty_blocks_behind_never_bring_the_bar_up() {
+        for behind in [0u32, 1, 2, 20] {
+            for phase in [Headers, Scanning, SteadyState] {
+                let mut vm = HomeVm::new();
+                for t in [0, SHOW, 5 * SHOW, 60 * SHOW] {
+                    at(&mut vm, t, &sp(phase, TIP - behind, TIP), &none());
+                    assert!(!vm.bar().space(), "{behind} behind in {phase:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn twenty_one_blocks_behind_show_it_after_one_second() {
+        let s = sp(Scanning, TIP - 21, TIP);
+        let mut vm = HomeVm::new();
+        at(&mut vm, 0, &s, &none());
+        tick(&mut vm, SHOW - 1, &none());
+        assert!(!vm.bar().space());
+        tick(&mut vm, SHOW, &none());
+        assert!(vm.bar().space());
+        // Gone within the second: never shown.
+        let mut vm = HomeVm::new();
+        at(&mut vm, 0, &s, &none());
+        at(&mut vm, SHOW - 1, &sp(Scanning, TIP - 2, TIP), &none());
+        at(&mut vm, 10 * SHOW, &sp(Scanning, TIP, TIP), &none());
+        assert!(!vm.bar().space());
+    }
+
+    /// Core's lines at a normal start, slow ones included: nothing shows, and
+    /// "Fully synchronized" never comes without a bar before it.
+    #[test]
+    fn a_synced_start_shows_nothing() {
+        let mut vm = HomeVm::new();
+        let looking = with_step("looking for fast peers");
+        let lines = [
+            (sp(Idle, 0, 0), none()),
+            (sp(Headers, 0, 0), none()),
+            (sp(Headers, TIP, TIP), none()),
+            (sp(Scanning, 0, TIP), none()),
+            (sp(Scanning, 0, TIP), looking),
+            (sp(Scanning, TIP - 5, TIP), none()),
+            (
+                sp(Scanning, TIP, TIP),
+                with_step("verifying the last 720 blocks"),
+            ),
+            (sp(SteadyState, TIP, TIP), none()),
+        ];
+        let mut t = 0;
+        for (s, ctx) in &lines {
+            for _ in 0..3 {
+                at(&mut vm, t, s, ctx);
+                assert_eq!((vm.bar().space(), vm.bar().done()), (false, false), "{s:?}");
+                t += 4_000;
+            }
+        }
+        // Nor does an offline start of a wallet nothing is known about.
+        let mut vm = HomeVm::new();
+        for t in [0, 5_000, 60_000] {
+            at(&mut vm, t, &offline(sp(Idle, 0, 0)), &none());
+            assert!(!vm.bar().space());
+        }
+    }
+
+    #[test]
+    fn a_first_scan_a_recheck_headers_and_electrum_show_it() {
+        for state in [ScanState::Initial, ScanState::Recheck] {
+            let mut vm = HomeVm::new();
+            vm.set_scan_state(Some(state));
+            at(&mut vm, 0, &sp(Scanning, TIP - 3, TIP), &none());
+            tick(&mut vm, SHOW, &none());
+            assert!(vm.bar().space(), "{state:?}");
+        }
+        let headers = ScanContext {
+            extension: Some((12_000, 400_000)),
+            ..ScanContext::default()
+        };
+        let electrum = ScanContext {
+            fast: Some(FastRestoreStatus::Asking),
+            ..ScanContext::default()
+        };
+        for (ctx, left) in [
+            (headers, "Downloading headers, 12,000 of 400,000"),
+            (electrum, "Asking the Electrum servers"),
+        ] {
+            let mut vm = HomeVm::new();
+            at(&mut vm, 0, &sp(Scanning, 0, TIP), &ctx);
+            tick(&mut vm, SHOW, &ctx);
+            assert!(vm.bar().space(), "{left}");
+            assert_eq!(vm.bar_left(), left);
+            assert_eq!(vm.bar_right().0, "Estimating time left");
+        }
+    }
+
+    // ── The fill, and the pill ───────────────────────────────────────────────
+
+    #[test]
+    fn the_fill_is_the_steps_total_and_never_moves_backwards() {
+        let mut vm = HomeVm::new();
+        // Core's 0-of-tip line is not the scan's start: 25 %, not 95 %.
+        at(&mut vm, 0, &sp(Headers, TIP, TIP), &none());
+        at(&mut vm, 100, &sp(Scanning, 0, TIP), &none());
+        assert_eq!(vm.bar().percent(), Some(25));
+        let mut last = 0;
+        for (i, h) in [500u32, 450, 5_000, 4_000, 9_500].into_iter().enumerate() {
+            let t = 1_000 * i as i64;
+            at(&mut vm, t, &sp(Scanning, TIP - 10_500 + h, TIP), &none());
+            let p = vm.bar().percent().expect("a round runs");
+            assert!(p >= last, "{last} -> {p} at {h}");
+            last = p;
+        }
+        assert_eq!(last, 88, "25 + 70 x 9,000 / 10,000");
+        // The Electrum step joining later does not take it back either.
+        let asking = ScanContext {
+            fast: Some(FastRestoreStatus::Asking),
+            ..ScanContext::default()
+        };
+        at(&mut vm, 9_000, &sp(Scanning, TIP - 900, TIP), &asking);
+        assert_eq!(vm.bar().percent(), Some(88));
+    }
+
+    /// Once up it stays to the end (the last 20 blocks, the last checks), and
+    /// the pill is not "Synced" before the bar is done.
+    #[test]
+    fn it_stays_up_until_core_says_settled() {
+        let mut vm = HomeVm::new();
+        // The session was synced before (the pill's routine latch is set).
+        at(&mut vm, 0, &sp(SteadyState, TIP - 700, TIP - 700), &none());
+        vm.set_scan_state(Some(ScanState::CatchUp));
+        for (t, h) in [
+            (10_000, 700),
+            (11_000, 600),
+            (12_000, 20),
+            (13_000, 1),
+            (14_000, 0),
+        ] {
+            at(&mut vm, t, &sp(Scanning, TIP - h, TIP), &none());
+            assert_eq!(vm.bar().space(), t > 10_000, "{h} behind");
+            assert!(!vm.bar().done());
+        }
+        assert_eq!(vm.sync_pill(None).0, "Syncing 95 %");
+        let check = with_step("checking 3 withheld transactions");
+        at(&mut vm, 15_000, &sp(Scanning, TIP, TIP), &check);
+        assert_eq!(vm.bar_left(), "Checking 3 withheld transactions");
+        assert!(!vm.bar().done());
+        // Core's word comes through the slot, with no new line.
+        vm.set_scan_state(Some(ScanState::Settled));
+        tick(&mut vm, 16_000, &none());
+        assert!(vm.bar().done());
+        assert_eq!(vm.bar().percent(), Some(100));
+        assert_eq!(vm.sync_pill(None).0, "Synced · #1,483,390");
+    }
+
+    #[test]
+    fn never_fully_synchronized_while_core_owes_a_scan() {
+        for state in [ScanState::Initial, ScanState::Recheck, ScanState::CatchUp] {
+            for s in [sp(Scanning, TIP, TIP), sp(SteadyState, TIP, TIP)] {
+                let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
+                vm.set_scan_state(Some(state));
+                at(&mut vm, 2_000, &s, &none());
+                assert!(!vm.bar().done(), "{state:?} {s:?}");
+            }
+        }
+        // Nor with a part never scanned, an error, or a line that is no scan.
+        let mut uncovered = sp(SteadyState, TIP, TIP);
+        uncovered.uncovered_below = Some(1_458_000);
+        let mut failing = sp(SteadyState, TIP, TIP);
+        failing.last_error = Some("x".to_owned());
+        for s in [uncovered, failing, sp(Headers, TIP, TIP), sp(Idle, 0, 0)] {
+            let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
+            at(&mut vm, 2_000, &s, &none());
+            assert!(vm.bar().space() && !vm.bar().done(), "{s:?}");
+        }
+    }
+
+    // ── The end ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn fully_synchronized_holds_four_seconds_fades_and_closes() {
+        let mut vm = done();
+        let t = SHOW + 500;
+        assert_eq!(vm.bar_left(), "", "the line is gone");
+        assert_eq!(vm.bar_right(), (String::new(), String::new()));
+        tick(&mut vm, t + SYNC_BAR_DONE_MS - 1, &none());
+        assert!(vm.bar().done() && !vm.bar().fading());
+        tick(&mut vm, t + SYNC_BAR_DONE_MS, &none());
+        assert!(
+            vm.bar().fading() && vm.bar().done() && vm.bar().space(),
+            "the fade is of the done bar, not of a 12 px one with its line back"
+        );
+        assert_eq!(vm.bar_left(), "");
+        tick(&mut vm, t + SYNC_BAR_DONE_MS + SYNC_BAR_FADE_MS, &none());
+        assert!(!vm.bar().space() && !vm.bar().active());
+    }
+
+    #[test]
+    fn reduced_motion_closes_without_a_fade() {
+        let mut vm = done();
+        vm.bar_mut().set_reduced_motion(true);
+        tick(&mut vm, SHOW + 500 + SYNC_BAR_DONE_MS, &none());
+        assert!(!vm.bar().space() && !vm.bar().fading());
+    }
+
+    /// Behind again inside the four seconds: the words go with that line.
+    #[test]
+    fn behind_again_takes_the_words_away_at_once() {
+        let t = SHOW + 900;
+        // Far: the bar goes on, with the new round's fill.
+        let mut vm = done();
+        at(&mut vm, t, &sp(Scanning, TIP, TIP + 300), &none());
+        assert!(vm.bar().space() && !vm.bar().done());
+        assert_eq!(vm.bar().percent(), Some(25));
+        assert_eq!(vm.bar_left(), "Scanned 1,483,390 of 1,483,690 blocks");
+        // Less than the bar is for, or an error: it closes at once.
+        for s in [
+            sp(Scanning, TIP, TIP + 10),
+            offline(sp(SteadyState, TIP, TIP)),
+        ] {
+            let mut vm = done();
+            at(&mut vm, t, &s, &none());
+            assert!(!vm.bar().space(), "{s:?}");
+        }
+        // A re-check Core owes now.
+        let mut vm = done();
+        vm.set_scan_state(Some(ScanState::Recheck));
+        at(&mut vm, t, &sp(Scanning, 1, TIP), &none());
+        assert!(vm.bar().space() && !vm.bar().done());
+        // An ordinary new block (the pill stays "Synced" through it) does not.
+        let mut vm = done();
+        at(&mut vm, t, &sp(Scanning, TIP, TIP + 1), &none());
+        assert!(vm.bar().done());
+        assert_eq!(vm.sync_pill(None).0, "Synced · #1,483,390");
+        // In the fade, too.
+        let mut vm = done();
+        tick(&mut vm, SHOW + 500 + SYNC_BAR_DONE_MS, &none());
+        assert!(vm.bar().fading());
+        at(&mut vm, 6_000, &sp(Scanning, TIP, TIP + 300), &none());
+        assert!(vm.bar().space() && !vm.bar().done());
+    }
+
+    /// A clock set back does not stretch the four seconds (or the first one).
+    #[test]
+    fn a_clock_that_steps_back_does_not_stretch_a_gate() {
+        let mut vm = done();
+        tick(&mut vm, -3_600_000, &none());
+        assert!(vm.bar().done());
+        tick(&mut vm, -3_600_000 + SYNC_BAR_DONE_MS, &none());
+        assert!(vm.bar().fading());
+        let mut vm = HomeVm::new();
+        at(&mut vm, 0, &sp(Scanning, 100, TIP), &none());
+        tick(&mut vm, -50_000, &none());
+        tick(&mut vm, -50_000 + SHOW, &none());
+        assert!(vm.bar().space());
+    }
+
+    // ── A new round starts over ──────────────────────────────────────────────
+
+    #[test]
+    fn a_new_scan_after_a_finished_one_starts_over() {
+        let mut vm = done();
+        let t = SHOW + 500 + SYNC_BAR_DONE_MS;
+        tick(&mut vm, t, &none());
+        tick(&mut vm, t + SYNC_BAR_FADE_MS, &none());
+        at(&mut vm, 20_000, &sp(SteadyState, TIP, TIP), &none());
+        assert!(!vm.bar().space());
+        // 1,000 blocks behind after a night's sleep.
+        at(&mut vm, 30_000, &sp(Scanning, TIP, TIP + 1_000), &none());
+        at(&mut vm, 31_000, &sp(Scanning, TIP, TIP + 1_000), &none());
+        assert!(vm.bar().space());
+        assert_eq!(vm.bar().percent(), Some(25), "not the old round's 95 %");
+        at(
+            &mut vm,
+            32_000,
+            &sp(Scanning, TIP + 500, TIP + 1_000),
+            &none(),
+        );
+        assert_eq!(vm.bar().percent(), Some(60));
+    }
+
+    #[test]
+    fn a_paused_scan_has_no_bar_and_resumes_as_a_new_round() {
+        let mut vm = shown(&sp(Scanning, 100_000, TIP));
+        vm.set_paused_scan(true);
+        tick(&mut vm, 2_000, &none());
+        assert!(!vm.bar().space(), "the banner says it");
+        vm.set_paused_scan(false);
+        at(&mut vm, 60_000, &sp(Scanning, 110_000, TIP), &none());
+        assert!(!vm.bar().space());
+        at(&mut vm, 60_000 + SHOW, &sp(Scanning, 110_000, TIP), &none());
+        assert!(vm.bar().space());
+        assert_eq!(vm.bar().percent(), Some(25));
+    }
+
+    #[test]
+    fn offline_keeps_the_bar_and_its_fraction() {
+        let mut vm = shown(&sp(Scanning, TIP - 1_000, TIP));
+        at(&mut vm, 2_000, &sp(Scanning, TIP - 500, TIP), &none());
+        assert_eq!(vm.bar().percent(), Some(60));
+        for s in [
+            offline(sp(Scanning, TIP - 500, TIP)),
+            offline(sp(Idle, 0, 0)),
+            offline(sp(Headers, 0, 0)),
+        ] {
+            at(&mut vm, 60_000, &s, &none());
+            assert!(vm.bar().space());
+            assert_eq!(vm.bar().percent(), Some(60));
+            assert_eq!(vm.bar_left(), "Waiting for peers");
+            assert_eq!(vm.bar_right(), (String::new(), String::new()));
+        }
+        // Peers again: it goes on from there.
+        at(&mut vm, 90_000, &sp(Scanning, TIP - 400, TIP), &none());
+        assert_eq!(vm.bar().percent(), Some(67));
+        assert_eq!(vm.bar_left(), "Scanned 1,482,990 of 1,483,390 blocks");
+        // A peer report alone says it, before any sync line does.
+        vm.apply_flush(&UiFlush {
+            peers: Some(PeerSummary {
+                connected: 0,
+                limit: 8,
+                distinct_subnets: 0,
+            }),
+            ..Default::default()
+        });
+        tick(&mut vm, 91_000, &none());
+        assert_eq!(vm.bar_left(), "Waiting for peers");
+    }
+
+    // ── The line's words ─────────────────────────────────────────────────────
+
+    #[test]
+    fn every_left_text() {
+        for (s, want) in [
+            (sp(Idle, 0, 0), "Connecting"),
+            (sp(Headers, 500, 1_000), "Downloading headers"),
+            (
+                sp(Scanning, 26_975, TIP),
+                "Scanned 26,975 of 1,483,390 blocks",
+            ),
+            (sp(Scanning, 5, 0), "Scanning blocks"),
+            (sp(SteadyState, TIP, TIP), "Finishing up"),
+        ] {
+            let mut vm = HomeVm::new();
+            at(&mut vm, 0, &s, &none());
+            assert_eq!(vm.bar_left(), want);
+        }
+        assert_eq!(HomeVm::new().bar_left(), "");
+        // Core's step (first letter capital), and no step.
+        let mut vm = HomeVm::new();
+        let s = sp(Scanning, 5, 10);
+        at(&mut vm, 0, &s, &with_step("looking for fast peers"));
+        assert_eq!(vm.bar_left(), "Looking for fast peers");
+        at(&mut vm, 0, &s, &with_step(""));
+        assert_eq!(vm.bar_left(), "Scanned 5 of 10 blocks");
+        // The re-check says so, whatever its step is called.
+        vm.set_scan_state(Some(ScanState::Recheck));
+        let ctx = with_step("checking earlier blocks for newly covered addresses");
+        at(&mut vm, 0, &sp(Scanning, 12_000, 40_000), &ctx);
+        assert_eq!(vm.bar_left(), "Checking for spent coins, 12,000 of 40,000");
+    }
+
+    #[test]
+    fn every_right_text() {
+        let utc = TimeZone::UTC;
+        // 2026-11-29 14:44, 15:00 and 23:30.
+        let (a, b, c) = (1_795_963_440, 1_795_964_400, 1_795_995_000);
+        for (secs, now, text, tail) in [
+            (None, a, "Estimating time left", ""),
+            (Some(0), a, "Less than a minute left", ""),
+            (Some(59), a, "Less than a minute left", ""),
+            (Some(60), a, "About 1 min left", ", ready around 2:45 PM"),
+            (
+                Some(1_440),
+                a,
+                "About 24 min left",
+                ", ready around 3:08 PM",
+            ),
+            (
+                Some(5_400),
+                b,
+                "About 90 min left",
+                ", ready around 4:30 PM",
+            ),
+            (
+                Some(5_460),
+                b,
+                "About 1 h 31 min left",
+                ", ready around 4:31 PM",
+            ),
+            (Some(7_200), b, "About 2 h left", ", ready around 5:00 PM"),
+            (
+                Some(9_600),
+                b,
+                "About 2 h 40 min left",
+                ", ready around 5:40 PM",
+            ),
+            (
+                Some(9_600),
+                c,
+                "About 2 h 40 min left",
+                ", ready around tomorrow, 2:10 AM",
+            ),
+            (
+                Some(270_000),
+                b,
+                "About 75 h left",
+                ", ready around Dec 2, 6:00 PM",
+            ),
+            // A rate too slow to mean anything.
+            (Some(30 * 86_400 + 1), b, "Estimating time left", ""),
+            (Some(u64::MAX), i64::MAX, "Estimating time left", ""),
+        ] {
+            let got = time_left_text(secs, now, &utc, false);
+            assert_eq!(got, (text.to_owned(), tail.to_owned()), "{secs:?}");
+        }
+        let (_, tail) = time_left_text(Some(1_440), a, &utc, true);
+        assert_eq!(tail, ", ready around 15:08", "the 24-hour format");
+    }
+
+    #[test]
+    fn the_time_left_of_a_scan() {
+        // 26,974 blocks in 25 s: about 24 minutes for the rest.
+        let mut vm = HomeVm::new();
+        for (t, h) in [(0, 1), (2_000, 2_200), (12_000, 12_950)] {
+            at(&mut vm, t, &sp(Scanning, h, TIP), &none());
+            if t < 10_000 {
+                assert_eq!(vm.bar_right().0, "Estimating time left");
+            }
+        }
+        at(&mut vm, 25_000, &sp(Scanning, 26_975, TIP), &none());
+        let (text, tail) = vm.bar_right();
+        assert_eq!(text, "About 24 min left");
+        assert!(tail.starts_with(", ready around "), "{tail}");
+        // A stall: 90 s without a number moving, the ticks running.
+        for t in (25_000..=114_800).step_by(200) {
+            tick(&mut vm, t, &none());
+            assert!(vm.bar_right().0.starts_with("About 2"), "at {t}");
+        }
+        tick(&mut vm, 115_000, &none());
+        assert_eq!(vm.bar_right().0, "Estimating time left");
+        // It goes on: no wild number, then an estimate again.
+        for (t, h) in [(116_000, 27_000), (122_000, 33_500), (128_000, 40_000)] {
+            at(&mut vm, t, &sp(Scanning, h, TIP), &none());
+        }
+        assert!(vm.bar_right().0.ends_with(" left"), "{:?}", vm.bar_right());
+    }
+
+    /// The header steps' pace is not the scan's: no estimate before it. Core's
+    /// own number fills in while the bar's is young, and only then.
+    #[test]
+    fn the_other_sources_of_the_time_left() {
+        let mut vm = HomeVm::new();
+        for (t, done) in [(0, 0), (6_000, 200_000), (12_000, 400_000)] {
+            let ctx = ScanContext {
+                extension: Some((done, 400_000)),
+                ..ScanContext::default()
+            };
+            at(&mut vm, t, &sp(Headers, TIP, TIP), &ctx);
+            assert_eq!(vm.bar_right().0, "Estimating time left");
+        }
+        let mut vm = HomeVm::new();
+        for (t, h, want) in [
+            (0, 1, "About 50 min left"),
+            (5_000, 5_400, "About 50 min left"),
+            (25_000, 26_975, "About 24 min left"),
+        ] {
+            let mut s = sp(Scanning, h, TIP);
+            s.eta_secs = Some(3_000);
+            at(&mut vm, t, &s, &none());
+            assert_eq!(vm.bar_right().0, want, "at {t}");
+        }
+        // And it is dropped in a stall like the bar's own.
+        let mut vm = HomeVm::new();
+        let mut s = sp(Scanning, 1, TIP);
+        s.eta_secs = Some(3_000);
+        at(&mut vm, 0, &s, &none());
+        tick(&mut vm, 90_000, &none());
+        assert_eq!(vm.bar_right().0, "Estimating time left");
+    }
+
+    /// The total stands still during a re-check; its own numbers give the time.
+    #[test]
+    fn a_recheck_is_timed_by_its_own_numbers() {
+        let mut vm = shown(&sp(Scanning, 1, 40_000));
+        at(&mut vm, 2_000, &sp(Scanning, 40_000, 40_000), &none());
+        assert_eq!(vm.bar().percent(), Some(95));
+        vm.set_scan_state(Some(ScanState::Recheck));
+        let ctx = ScanContext {
+            step: Some("checking earlier blocks for newly covered addresses".to_owned()),
+            pass: Some(1),
+            ..ScanContext::default()
+        };
+        for (t, h) in [(3_000, 0), (13_000, 2_000), (23_000, 4_000)] {
+            at(&mut vm, t, &sp(Scanning, h, 40_000), &ctx);
+        }
+        assert_eq!(vm.bar().percent(), Some(95), "not backwards");
+        assert_eq!(vm.bar_right().0, "About 3 min left");
+    }
+
+    // ── The app ──────────────────────────────────────────────────────────────
+
+    type Vm = Rc<Mutex<AppVm>>;
+
+    fn settle() {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
+    fn flush_at(vm: &Vm, t: i64, s: &SyncProgress) {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().bar_mut().set_time_ms(Some(t));
+        v.handle_flush(&UiFlush {
+            sync: Some(s.clone()),
+            ..Default::default()
+        });
+        drop(v);
+        settle();
+    }
+
+    /// The app's own 200 ms tick, no flush.
+    fn tick_at(vm: &Vm, t: i64) {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().bar_mut().set_time_ms(Some(t));
+        v.on_auto_lock_tick();
+        drop(v);
+        settle();
+    }
+
+    fn by_label(app: &Rc<rl_gui::App>, label: &str) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label).next()
+    }
+
+    fn by_id(app: &Rc<rl_gui::App>, id: &str) -> ElementHandle {
+        ElementHandle::find_by_element_id(app.as_ref(), id)
+            .next()
+            .unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    fn track(app: &Rc<rl_gui::App>) -> ElementHandle {
+        by_label(app, "Sync progress").expect("the bar renders")
+    }
+
+    fn card_y(app: &Rc<rl_gui::App>) -> f32 {
+        by_id(app, "HomeScreen::available").absolute_position().y
+    }
+
+    fn resize(app: &Rc<rl_gui::App>, width: f32, height: f32) {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width,
+                height,
+            }));
+        settle();
+    }
+
+    /// The ticks alone show it, hold it, fade it and close its space: no sync
+    /// line comes for minutes after the last block.
+    #[test]
+    fn the_tick_runs_the_gates_and_the_hidden_bar_takes_no_space() {
+        let (app, vm) = app_on_home();
+        vm.lock()
+            .expect("vm lock")
+            .handle_flush(&snapshot_to_flush(fake_snapshot(Balances::default())));
+        settle();
+        assert!(by_label(&app, "Sync progress").is_none());
+        let y0 = card_y(&app);
+        flush_at(&vm, 0, &sp(Scanning, TIP - 700, TIP));
+        tick_at(&vm, SHOW - 200);
+        assert!(by_label(&app, "Sync progress").is_none());
+        assert_eq!(card_y(&app), y0);
+
+        tick_at(&vm, SHOW);
+        assert!((track(&app).size().height - 12.0).abs() <= 1.0);
+        let bar = by_id(&app, "HomeScreen::sync-bar");
+        let dy = card_y(&app) - y0;
+        assert!(
+            (dy - bar.size().height - 12.0).abs() <= 1.0,
+            "the bar and one column gap: {dy} vs {}",
+            bar.size().height
+        );
+        assert!(
+            dy <= 48.0,
+            "the bar, its line and the two gaps, no more: {dy}"
+        );
+
+        flush_at(&vm, 2_000, &sp(SteadyState, TIP, TIP));
+        let bar = by_id(&app, "HomeScreen::sync-bar");
+        assert!(
+            (bar.size().height - 24.0).abs() <= 1.0,
+            "the 24 px bar alone, no line: {}",
+            bar.size().height
+        );
+        assert_eq!(track(&app).accessible_value().as_deref(), Some("100%"));
+        assert!(by_label(&app, "Scanned 1,483,390 of 1,483,390 blocks").is_none());
+        assert!(by_label(&app, "Estimating time left").is_none());
+        let words = by_label(&app, "Fully synchronized").expect("the words");
+        let (t, w) = (track(&app), words);
+        let mid = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;
+        assert!((mid(&t) - mid(&w)).abs() <= 1.0, "centred on the bar");
+        assert_eq!(w.size().height, t.size().height);
+
+        tick_at(&vm, 2_000 + SYNC_BAR_DONE_MS);
+        assert!(by_label(&app, "Fully synchronized").is_some(), "fading");
+        tick_at(&vm, 2_000 + SYNC_BAR_DONE_MS + SYNC_BAR_FADE_MS);
+        assert!(by_label(&app, "Sync progress").is_none());
+        assert_eq!(card_y(&app), y0, "the space closed");
+        assert!(!vm.lock().expect("vm lock").home().bar().active());
+    }
+
+    #[test]
+    fn it_spans_the_content_at_every_width_and_narrow_drops_the_ready_time() {
+        let (app, vm) = app_on_home();
+        for (t, h) in [(0, 1), (SHOW, 900), (12_000, 12_950), (25_000, 26_975)] {
+            flush_at(&vm, t, &sp(Scanning, h, TIP));
+        }
+        for w in [480.0_f32, 559.0, 560.0, 757.0, 1280.0, 1920.0] {
+            resize(&app, w, 800.0);
+            let (bar, card) = (track(&app), by_id(&app, "HomeScreen::available"));
+            assert!((bar.size().width - card.size().width).abs() <= 1.0, "{w}");
+            assert!((bar.absolute_position().x - card.absolute_position().x).abs() <= 1.0);
+            assert!((bar.size().height - 12.0).abs() <= 1.0);
+            let short = by_label(&app, "About 24 min left");
+            assert_eq!(short.is_some(), w < 560.0, "{w}");
+            // Both texts inside the bar's width.
+            let right = by_id(&app, "KitSyncBar::right-t");
+            let left = by_id(&app, "KitSyncBar::left-t");
+            let end = right.absolute_position().x + right.size().width;
+            assert!(
+                end <= bar.absolute_position().x + bar.size().width + 1.0,
+                "{w}"
+            );
+            assert!(
+                left.absolute_position().x + left.size().width <= right.absolute_position().x,
+                "{w}"
+            );
+        }
+    }
+
+    /// The fill grows from the left edge, and 1 % is still a whole round cap.
+    #[test]
+    fn the_fill_starts_at_the_left_edge() {
+        use rl_gui::Home;
+        let (app, vm) = app_on_home();
+        flush_at(&vm, 0, &sp(Scanning, 1, TIP));
+        flush_at(&vm, SHOW, &sp(Scanning, 1, TIP));
+        for w in [480.0_f32, 1024.0] {
+            resize(&app, w, 700.0);
+            for percent in [0, 1, 2, 26, 60, 95, 100] {
+                app.global::<Home>().set_bar_percent(percent);
+                settle();
+                let (t, f) = (track(&app), by_id(&app, "KitSyncBar::fill"));
+                assert_eq!(f.absolute_position(), t.absolute_position(), "{percent}");
+                let want = match percent {
+                    0 => 0.0,
+                    p => (t.size().width * p as f32 / 100.0).max(12.0),
+                };
+                assert!((f.size().width - want).abs() <= 1.0, "{percent} at {w}");
+            }
+        }
+    }
+
+    /// The moving words live in one place; the note under the card stays.
+    #[test]
+    fn the_note_stays_and_the_moving_words_move_to_the_bar() {
+        use rl_gui::Home;
+        let (app, vm) = app_on_home();
+        vm.lock()
+            .expect("vm lock")
+            .home_mut()
+            .set_scan_state(Some(ScanState::Recheck));
+        let words = "Checking for spent coins, 12,000 of 40,000";
+        let s = sp(Scanning, 12_000, 40_000);
+        flush_at(&vm, 0, &s);
+        assert_eq!(app.global::<Home>().get_scan_progress_text(), words);
+        tick_at(&vm, SHOW);
+        assert_eq!(app.global::<Home>().get_scan_progress_text(), "");
+        assert_eq!(app.global::<Home>().get_bar_left(), words);
+        assert_eq!(
+            app.global::<Home>().get_scan_note_text(),
+            "Still scanning. This balance is not final yet."
+        );
+    }
+
+    /// Locking hides Home, not the sync: the fraction goes on behind the lock
+    /// screen and is there after the unlock; what ended meanwhile is over.
+    #[test]
+    fn lock_and_unlock_keep_the_round() {
+        let (app, vm) = app_on_home();
+        flush_at(&vm, 0, &sp(Scanning, TIP - 1_000, TIP));
+        flush_at(&vm, SHOW, &sp(Scanning, TIP - 1_000, TIP));
+        assert!(by_label(&app, "Sync progress").is_some());
+        vm.lock().expect("vm lock").lock_pressed();
+        assert_eq!(vm.lock().expect("vm lock").route(), Screen::Lock);
+        flush_at(&vm, 5_000, &sp(Scanning, TIP - 500, TIP));
+        let unlock = || {
+            let mut v = vm.lock().expect("vm lock");
+            v.navigate(Screen::Home);
+            drop(v);
+            settle();
+        };
+        unlock();
+        assert_eq!(track(&app).accessible_value().as_deref(), Some("60%"));
+        // It ends behind the lock screen.
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.navigate(Screen::Settings);
+        }
+        flush_at(&vm, 6_000, &sp(SteadyState, TIP, TIP));
+        tick_at(&vm, 6_000 + SYNC_BAR_DONE_MS);
+        tick_at(&vm, 6_000 + SYNC_BAR_DONE_MS + SYNC_BAR_FADE_MS);
+        unlock();
+        assert!(by_label(&app, "Sync progress").is_none());
+        assert!(by_label(&app, "Fully synchronized").is_none());
+    }
+
+    /// A new, restored or imported wallet: nothing of the old one's bar.
+    #[test]
+    fn another_wallet_starts_over() {
+        for end in [
+            AppVm::finish_onboarding,
+            AppVm::finish_restore,
+            AppVm::finish_import,
+        ] {
+            let (_app, vm) = app_on_home();
+            flush_at(&vm, 0, &sp(Scanning, TIP - 1_000, TIP));
+            flush_at(&vm, SHOW, &sp(Scanning, TIP - 100, TIP));
+            assert_eq!(vm.lock().expect("vm lock").home().bar().percent(), Some(88));
+            end(&mut vm.lock().expect("vm lock"));
+            {
+                let v = vm.lock().expect("vm lock");
+                assert!(!v.home().bar().space() && !v.home().bar().done());
+                assert_eq!(v.home().bar().percent(), None);
+            }
+            flush_at(&vm, 9_000, &sp(Scanning, 1_000, TIP));
+            let v = vm.lock().expect("vm lock");
+            assert_eq!(v.home().bar().percent(), Some(25));
+            assert!(!v.home().bar().space(), "its second runs again");
         }
     }
 }

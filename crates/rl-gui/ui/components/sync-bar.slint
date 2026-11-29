@@ -1,0 +1,107 @@
+// Kit SyncBar (P6-X110, owner decision 11-29): Home's sync progress bar, with
+// one caption line under it (left: what is happening, right: the time left).
+//
+// The bar: 12 px, fully rounded, `Theme.accent` on a `Theme.surface` track with
+// a `Theme.border` hairline. When the wallet is synced the line goes, the bar
+// grows to 24 px, full, with "Fully synchronized" centred on it (`on-accent`
+// on `accent`: at least 4.5:1 in every scheme, tests/it/ui_theme.rs), and then
+// fades out.
+//
+// Home holds it behind an `if`, so a hidden bar has no element, no space and
+// nothing that runs. The VM owns every string and number (vm/sync_bar.rs).
+
+import { Theme } from "../theme.slint";
+
+export component KitSyncBar inherits Rectangle {
+    // 0..100, the sync pill's number.
+    in property<int> percent: 0;
+    // "Fully synchronized" (the fade included).
+    in property<bool> done: false;
+    in property<bool> fading: false;
+    in property<string> left: "";
+    in property<string> right: "";
+    // ", ready around 3:08 PM": dropped in a narrow window.
+    in property<string> right-tail: "";
+    in property<bool> narrow: false;
+
+    property<length> bar-h: root.done ? 24px : 12px;
+
+    height: root.done ? root.bar-h : root.bar-h + Theme.s1 + line.preferred-height;
+
+    states [
+        fade-out when root.fading: {
+            opacity: 0.0;
+            in {
+                animate opacity { duration: Theme.m-normal; }
+            }
+        }
+    ]
+
+    track := Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.bar-h;
+        border-radius: self.height / 2;
+        background: Theme.surface;
+        border-color: Theme.border;
+        border-width: 1px;
+        accessible-role: AccessibleRole.progress-indicator;
+        accessible-label: "Sync progress";
+        accessible-value: root.percent + "%";
+        accessible-value-minimum: 0.0;
+        accessible-value-maximum: 100.0;
+
+        // From the left edge (a child without `x` is centred). Never narrower
+        // than it is tall, so its rounded ends stay inside the track's.
+        fill := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.percent <= 0 ? 0 : max(self.height, parent.width * min(root.percent, 100) / 100);
+            height: parent.height;
+            border-radius: self.height / 2;
+            background: Theme.accent;
+        }
+
+        if root.done : done-t := Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: "Fully synchronized";
+            color: Theme.on-accent;
+            font-size: Theme.t-caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+    }
+
+    line := HorizontalLayout {
+        x: 0;
+        y: root.bar-h + Theme.s1;
+        width: parent.width;
+        spacing: Theme.s3;
+        visible: !root.done;
+
+        left-t := Text {
+            text: root.left;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+
+        right-t := Text {
+            text: root.right + (root.narrow ? "" : root.right-tail);
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+    }
+}

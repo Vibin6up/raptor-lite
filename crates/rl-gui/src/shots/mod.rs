@@ -89,6 +89,7 @@ pub mod settings_busy; // P6-W6b
 pub mod settings_network;
 pub mod settings_security;
 pub mod settings_security_words; // P6-W6b
+pub mod sync_bar; // P6-X110
 pub mod tools; // P6-X35
 pub mod tx_detail;
 
@@ -426,6 +427,25 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: row_badges::render_legend,
+    },
+    // P6-X110: the sync bar's three states on the offline world.
+    Shot {
+        name: "sync-bar",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: sync_bar::render_first,
+    },
+    Shot {
+        name: "sync-bar-catchup",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: sync_bar::render_catchup,
+    },
+    Shot {
+        name: "sync-bar-done",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: sync_bar::render_done,
     },
     Shot {
         name: "lock",
@@ -1202,6 +1222,21 @@ impl ShotCtx {
         self.active_world().swap_price_source(source)
     }
 
+    /// P6-X110: [`World::feed_sync`] on the active world.
+    pub fn feed_sync(
+        &self,
+        sync: rl_core::api::SyncProgress,
+        state: rl_core::spv::ScanState,
+        t_ms: i64,
+    ) -> Result<(), ShotError> {
+        self.active_world().feed_sync(sync, state, t_ms)
+    }
+
+    /// P6-X110: [`World::reset_bar`] on the active world.
+    pub fn reset_bar(&self) -> Result<(), ShotError> {
+        self.active_world().reset_bar()
+    }
+
     /// A fixed number of ticks — for screens whose offline result is deterministic
     /// (a local call failing fast, an empty list settling).
     pub fn pump_ticks(&self, n: usize) {
@@ -1932,6 +1967,39 @@ impl World {
         let handle = self.vm()?;
         let g = handle.lock().unwrap_or_else(|p| p.into_inner());
         Ok(g.route())
+    }
+
+    /// P6-X110: one sync line (with its peers and scan state) into the app's VM
+    /// at the bar's clock seam `t_ms`.
+    fn feed_sync(
+        &self,
+        sync: rl_core::api::SyncProgress,
+        state: rl_core::spv::ScanState,
+        t_ms: i64,
+    ) -> Result<(), ShotError> {
+        let handle = self.vm()?;
+        let mut g = handle.lock().unwrap_or_else(|p| p.into_inner());
+        g.home_mut().bar_mut().set_time_ms(Some(t_ms));
+        g.home_mut().set_scan_state(Some(state));
+        g.handle_flush(&rl_gui::events::UiFlush {
+            peers: Some(rl_core::api::PeerSummary {
+                connected: sync.peers,
+                limit: 8,
+                distinct_subnets: 5,
+            }),
+            sync: Some(sync),
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    /// P6-X110: a fresh sync bar on the real clock.
+    fn reset_bar(&self) -> Result<(), ShotError> {
+        let handle = self.vm()?;
+        let mut g = handle.lock().unwrap_or_else(|p| p.into_inner());
+        g.home_mut().bar_mut().reset();
+        g.home_mut().bar_mut().set_time_ms(None);
+        Ok(())
     }
 
     /// One 200 ms tick by hand (the `RunningApp` test hook: the repeating timer never

@@ -14,6 +14,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
+import { KitSyncBar } from "../components/sync-bar.slint"; // P6-X110
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
@@ -76,6 +77,15 @@ export global Home {
     in property<string> peers-text: "Connecting…";
     in property<StatusTone> peers-tone: StatusTone.off;
     in property<string> peers-label: "Connecting to peers";
+    // P6-X110: the sync progress bar (vm/sync_bar.rs; one percent with the
+    // pill). `bar-space` false: no element, no space.
+    in property<bool> bar-space: false;
+    in property<int> bar-percent: 0;
+    in property<bool> bar-done: false;
+    in property<bool> bar-fading: false;
+    in property<string> bar-left: "";
+    in property<string> bar-right: "";
+    in property<string> bar-right-tail: "";
     // The "Scan paused — Resume" banner (P5-FX-004b, the owner D5): true after
     // a restore/import cancel kept the wallet — the scan is PAUSED (never
     // stopped) and Home shows the banner until Resume continues it or the
@@ -654,6 +664,20 @@ export component HomeScreen inherits Rectangle {
                             label: Home.peers-label;
                         }
                     }
+                }
+
+                // P6-X110 (owner decision 11-29): the sync progress bar, full
+                // content width, with its one line; while it is up the moving
+                // words under the card stay away (vm/home.rs).
+                if Home.bar-space : sync-bar := KitSyncBar {
+                    horizontal-stretch: 1;
+                    percent: Home.bar-percent;
+                    done: Home.bar-done;
+                    fading: Home.bar-fading;
+                    left: Home.bar-left;
+                    right: Home.bar-right;
+                    right-tail: Home.bar-right-tail;
+                    narrow: page-col.width < 560px;
                 }
 
                 // Scan paused banner (P5-FX-004b, the owner D5): a restore/import

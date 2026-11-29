@@ -54,6 +54,8 @@ pub mod settings;
 pub mod settings_network;
 pub mod settings_security;
 pub mod spend_window;
+pub mod sync_bar; // P6-X110
+pub mod sync_eta; // P6-X110
 pub mod time_settings;
 pub mod tools;
 pub mod tx_detail;
@@ -1991,6 +1993,10 @@ impl AppVm {
             self.sections.futures.dirty = true;
             self.sections.settings.dirty = true;
             self.home.apply_flush(flush);
+            // P6-X110: on every screen, so a round begun on another one is
+            // measured from its start.
+            self.home
+                .bar_update(&onboarding_restore::ScanContext::read());
             self.sync_home();
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
@@ -2831,6 +2837,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2934,6 +2942,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2987,6 +2997,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -4023,6 +4035,16 @@ impl AppVm {
         // check also rolls "Today" into "Yesterday" at local midnight — on
         // Home and, while it is shown, on Activity (its one model is
         // mutated in place; a hidden Activity is rewritten when entered).
+        // P6-X110: the sync bar's gates and its time left; nothing to do
+        // while it is hidden.
+        if self.home.bar().active() {
+            self.home.set_scan_state(rl_core::spv::spv_scan_state());
+            self.home
+                .bar_update(&onboarding_restore::ScanContext::read());
+            if self.route() == Screen::Home {
+                home::write_sync_lines(&self.app, &self.home);
+            }
+        }
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
             if self.route() == Screen::Activity {

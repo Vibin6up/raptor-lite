@@ -315,6 +315,7 @@ pub fn sync_text(
     height: u32,
     target: u32,
     uncovered_below: Option<u64>,
+    percent: Option<u8>,
 ) -> (String, bool) {
     if let Some(base) = uncovered_below {
         // One line, the CLI's exact wording — the history below `base`
@@ -330,7 +331,10 @@ pub fn sync_text(
             false,
         ),
         SyncPhase::Idle | SyncPhase::Headers | SyncPhase::Scanning => {
-            (format!("Syncing {} %", sync_percent(height, target)), true)
+            // P6-X110: the sync bar's number (the restore screen's weighted
+            // total); `None` between rounds: the plain height / target.
+            let pct = percent.unwrap_or_else(|| sync_percent(height, target));
+            (format!("Syncing {pct} %"), true)
         }
     }
 }
@@ -371,7 +375,7 @@ pub fn sync_text(
 /// states only — no third word (decided with the owner). Pause and retry
 /// still win; an uncovered range is never a routine round.
 #[must_use]
-#[allow(clippy::too_many_arguments)] // P6-F014b step (8th), P6-M15 latch (9th)
+#[allow(clippy::too_many_arguments)] // P6-F014b step (8th), P6-M15 latch (9th), P6-X110 percent (10th)
 pub fn sync_pill(
     phase: SyncPhase,
     height: u32,
@@ -382,6 +386,7 @@ pub fn sync_pill(
     scan_paused: bool,
     step: Option<&str>,
     steady_seen: bool,
+    percent: Option<u8>,
 ) -> (String, bool, String) {
     if scan_paused {
         // Paused wins: nothing is progressing — a retry countdown cannot
@@ -420,7 +425,7 @@ pub fn sync_pill(
         };
         return (text, true, String::new());
     }
-    let (text, syncing) = sync_text(phase, height, target, uncovered_below);
+    let (text, syncing) = sync_text(phase, height, target, uncovered_below, percent);
     (text, syncing, String::new())
 }
 
@@ -1111,6 +1116,43 @@ pub fn humanize_secs(secs: i64) -> String {
         format!("in {d} d")
     } else {
         format!("in {d} d {h} h")
+    }
+}
+
+/// P6-X110 (owner decision 11-29): the sync bar's "About ... left" duration:
+/// `"24 min"` up to 90 minutes, `"2 h 40 min"` above, to the nearest minute.
+#[must_use]
+pub fn duration_phrase(secs: u64) -> String {
+    let mins = secs.saturating_add(30) / 60;
+    match (mins / 60, mins % 60) {
+        _ if mins <= 90 => format!("{mins} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// P6-X110: the sync bar's ready time, in the app's time format: `"3:08 PM"`
+/// today, `"tomorrow, 2:10 AM"` the next local day, `"Jun 6, 2:10 AM"` later.
+/// (`ready_unix` is never before `now_unix`; if it were, the bare clock.)
+#[must_use]
+pub fn ready_clock(ready_unix: i64, now_unix: i64, zone: &TimeZone, hour24: bool) -> String {
+    let off = offset_at(ready_unix, zone).unwrap_or(0);
+    let local = ready_unix.saturating_add(i64::from(off));
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
+    let (_, m, d) = civil_from_days(days);
+    let (h, min) = (secs_of_day / 3600, (secs_of_day % 3600) / 60);
+    let clock = if hour24 {
+        format!("{h:02}:{min:02}")
+    } else {
+        let h12 = (h + 11) % 12 + 1;
+        let half = if h < 12 { "AM" } else { "PM" };
+        format!("{h12}:{min:02} {half}")
+    };
+    match days - local_days(now_unix, zone) {
+        ..=0 => clock,
+        1 => format!("tomorrow, {clock}"),
+        _ => format!("{} {d}, {clock}", month_name(m)),
     }
 }
 
@@ -1938,6 +1980,7 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
             ),
             (
                 "Scan paused".to_owned(),
@@ -1958,7 +2001,8 @@ mod tests {
                 None,
                 true,
                 None,
-                false
+                false,
+                None,
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
@@ -1975,6 +2019,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
             ),
             (
                 "Retrying in 42 s".to_owned(),
@@ -1994,7 +2039,8 @@ mod tests {
                 None,
                 false,
                 None,
-                false
+                false,
+                None,
             ),
             (
                 "incomplete: history below 1458000 not scanned yet".to_owned(),
@@ -2013,7 +2059,8 @@ mod tests {
                 None,
                 false,
                 None,
-                false
+                false,
+                None,
             ),
             ("Syncing 62 %".to_owned(), true, String::new()),
             "624 of 1000 is a real 62 %"
@@ -2028,7 +2075,8 @@ mod tests {
                 None,
                 false,
                 None,
-                false
+                false,
+                None,
             ),
             ("Synced · #500".to_owned(), false, String::new()),
         );
@@ -2054,6 +2102,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
             )
         };
         for raw in [
@@ -2104,7 +2153,8 @@ mod tests {
                 None,
                 false,
                 Some("verifying the last 720 blocks"),
-                false
+                false,
+                None,
             ),
             (
                 "Verifying the last 720 blocks".to_owned(),
@@ -2123,7 +2173,8 @@ mod tests {
                 None,
                 false,
                 Some("checking 1,720 withheld transactions"),
-                false
+                false,
+                None,
             ),
             (
                 "Checking 1,720 withheld transactions".to_owned(),
@@ -2143,7 +2194,8 @@ mod tests {
                 None,
                 true,
                 Some("verifying the last 720 blocks"),
-                false
+                false,
+                None,
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
@@ -2158,7 +2210,8 @@ mod tests {
                 Some(7),
                 false,
                 Some("verifying the last 720 blocks"),
-                false
+                false,
+                None,
             ),
             (
                 "Retrying in 7 s".to_owned(),
@@ -2177,7 +2230,8 @@ mod tests {
                 None,
                 false,
                 None,
-                false
+                false,
+                None,
             ),
             ("Syncing 60 %".to_owned(), true, String::new()),
         );
@@ -2200,6 +2254,7 @@ mod tests {
                 false,
                 step,
                 steady_seen,
+                None,
             )
         };
         let synced = |h: &str| (format!("Synced · #{h}"), false, String::new());
@@ -2285,7 +2340,8 @@ mod tests {
                 None,
                 true,
                 None,
-                true
+                true,
+                None,
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
@@ -2299,7 +2355,8 @@ mod tests {
                 Some(42),
                 false,
                 None,
-                true
+                true,
+                None,
             ),
             (
                 "Retrying in 42 s".to_owned(),
@@ -2317,7 +2374,8 @@ mod tests {
                 None,
                 false,
                 None,
-                true
+                true,
+                None,
             ),
             (
                 "incomplete: history below 1458000 not scanned yet".to_owned(),

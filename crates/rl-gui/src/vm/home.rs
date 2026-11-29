@@ -29,6 +29,8 @@ use crate::{ActivityRow, App, BadgeStatus, Home as HomeGlobal};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::format;
+use super::onboarding_restore::ScanContext;
+use super::sync_bar::{SyncBar, scan_owed};
 
 /// How many recent-activity rows the home shows (decision 3).
 pub const RECENT_LIMIT: usize = 5;
@@ -208,6 +210,8 @@ pub struct HomeVm {
     /// phase has run in the process yet (a node-less app / test), so the
     /// poll never overrides a value a test seam set.
     scan_state: Option<ScanState>,
+    /// P6-X110: the sync progress bar (and the pill's percent).
+    bar: SyncBar,
 }
 
 impl Default for HomeVm {
@@ -248,6 +252,7 @@ impl HomeVm {
             held_sends: None,
             held_answer: None,
             scan_state: None,
+            bar: SyncBar::default(),
         }
     }
 
@@ -282,6 +287,8 @@ impl HomeVm {
     /// Apply one pump flush: the latest balances + sync, then EVERY `TxChanged`
     /// in arrival order (decision 3).
     pub fn apply_flush(&mut self, flush: &UiFlush) {
+        self.bar
+            .note(flush.sync.as_ref(), flush.peers.map(|p| p.connected));
         if let Some(b) = flush.balances {
             self.balances = b;
         }
@@ -444,7 +451,8 @@ impl HomeVm {
     /// the runtime's current step (`rl_core::spv::spv_sync_step` in the app;
     /// tests pass their own) — "Syncing 0 %" before any progress. Latches
     /// the session's first settled steady state first (P6-M15), so the
-    /// round after it already counts as routine.
+    /// round after it already counts as routine. P6-X110: the percent is the
+    /// sync bar's, and while that bar is up the pill is not "Synced" either.
     #[must_use]
     pub fn sync_pill(&self, step: Option<&str>) -> (String, bool, String) {
         let Some(s) = self.sync.as_ref() else {
@@ -473,8 +481,57 @@ impl HomeVm {
             s.next_retry_secs,
             self.paused_scan,
             step,
-            self.steady_seen.get(),
+            (self.steady_seen.get() && !self.bar.space()) || self.bar.done(),
+            self.bar.percent(),
         )
+    }
+
+    /// P6-X110: run the sync bar (after each flush, and on the 200 ms tick
+    /// while it is up). `ctx`: Core's process slots.
+    pub fn bar_update(&mut self, ctx: &ScanContext) {
+        let sync = self.sync.as_ref().filter(|_| !self.paused_scan);
+        let reads_synced = self.steady_seen.get()
+            && !scan_owed(self.scan_state)
+            && sync.is_some_and(|s| {
+                s.next_retry_secs.is_none()
+                    && format::routine_round(
+                        s.phase,
+                        s.height,
+                        s.target_height,
+                        s.uncovered_below,
+                        s.last_error.as_deref(),
+                    )
+            });
+        self.bar.update(sync, ctx, self.scan_state, reads_synced);
+    }
+
+    /// P6-X110: the sync bar.
+    #[must_use]
+    pub const fn bar(&self) -> &SyncBar {
+        &self.bar
+    }
+
+    /// P6-X110: the sync bar, mutable (a new wallet resets it; the tests and
+    /// shots set its clock).
+    pub const fn bar_mut(&mut self) -> &mut SyncBar {
+        &mut self.bar
+    }
+
+    /// P6-X110: the bar's left text (the re-check's words, which stand under
+    /// the card otherwise, included).
+    #[must_use]
+    pub fn bar_left(&self) -> String {
+        let recheck = match self.scan_state {
+            Some(ScanState::Recheck) => scan_note_lines(self.scan_state, self.sync.as_ref()).1,
+            _ => String::new(),
+        };
+        self.bar.left(self.sync.as_ref(), &recheck)
+    }
+
+    /// P6-X110: the bar's right text and its ", ready around ..." tail.
+    #[must_use]
+    pub fn bar_right(&self) -> (String, String) {
+        self.bar.right(self.sync.as_ref())
     }
 
     /// The rows' relative times need a re-format this tick (P5-FX-012 item
@@ -547,6 +604,35 @@ pub fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// P6-X110: the sync pill, the sync bar and the scan lines (the bar's 200 ms
+/// tick writes only these; Slint repaints only what changed).
+pub fn write_sync_lines(app: &App, vm: &HomeVm) {
+    let g = app.global::<HomeGlobal>();
+    let step = rl_core::spv::spv_sync_step();
+    let (text, syncing, detail) = vm.sync_pill(step.as_deref());
+    g.set_sync_text(SharedString::from(text));
+    g.set_sync_detail(SharedString::from(detail));
+    g.set_syncing(syncing);
+    let bar = vm.bar();
+    g.set_bar_space(bar.space());
+    g.set_bar_percent(i32::from(bar.percent().unwrap_or(0)));
+    g.set_bar_done(bar.done());
+    g.set_bar_fading(bar.fading());
+    g.set_bar_left(SharedString::from(vm.bar_left()));
+    let (right, tail) = vm.bar_right();
+    g.set_bar_right(SharedString::from(right));
+    g.set_bar_right_tail(SharedString::from(tail));
+    // P6-X69c: the two status lines under the balance — from X69's
+    // settled-state slot ONLY (the VM field `AppVm::write_home` keeps
+    // current; never inferred from a timer or the balance). An empty
+    // string removes the line on the screen. P6-X110: the moving words stand
+    // in the bar's line while the bar is up; the note stays.
+    let (note, words) = scan_note_lines(vm.scan_state(), vm.sync.as_ref());
+    let words = if bar.space() { String::new() } else { words };
+    g.set_scan_note_text(SharedString::from(note));
+    g.set_scan_progress_text(SharedString::from(words));
+}
+
 /// Write the `Home` global from the VM (the balances card, the fiat line, the
 /// sync pill and the rows model) — called from the app VM's sync path and
 /// from the shots/tests.
@@ -602,11 +688,8 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     // the tip (P6-M15). P6-F014b (finding 014 item 5): the honest step —
     // while a full-block pass runs behind the tip, the runtime's slot names
     // it instead of a finished-looking percentage.
-    let step = rl_core::spv::spv_sync_step();
-    let (text, syncing, detail) = vm.sync_pill(step.as_deref());
-    g.set_sync_text(SharedString::from(text));
-    g.set_sync_detail(SharedString::from(detail));
-    g.set_syncing(syncing);
+    // P6-X110: with the sync bar and the scan lines, in one place.
+    write_sync_lines(app, vm);
     // P5-FX-004b (the owner D5): the paused-scan banner.
     g.set_scan_paused(vm.paused_scan());
     // P6-X80: the old-backup question (its date in the user's zone).
@@ -632,13 +715,6 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_peers_text(SharedString::from(text));
     g.set_peers_tone(tone);
     g.set_peers_label(SharedString::from(label));
-    // P6-X69c: the two status lines under the balance — from X69's
-    // settled-state slot ONLY (the VM field `AppVm::write_home` keeps
-    // current; never inferred from a timer or the balance). An empty
-    // string removes the line on the screen.
-    let (note, words) = scan_note_lines(vm.scan_state(), vm.sync.as_ref());
-    g.set_scan_note_text(SharedString::from(note));
-    g.set_scan_progress_text(SharedString::from(words));
     // Decision 3: the five newest rows (already sorted + capped by the VM).
     let rows: Vec<ActivityRow> = vm
         .rows(now)
