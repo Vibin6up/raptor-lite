@@ -21,19 +21,18 @@ import { KitIcon } from "icons.slint";
 export component FutureBadge {
     // Locked (either trigger still unmet) vs unlocked (mature — spendable).
     in property<bool> locked: true;
-    // The pill's word: state only — "Future · locked" / "Future · unlocked"
-    // (review P6-X76b r1 C6: the time shows ONCE, in the row's countdown
-    // slot / the detail's badge line — the pill never repeats it; the rows
-    // pass "Future · locked"/"Future · unlocked", the detail passes the long
-    // sentence via its own badge line, not this pill). Empty = icon only.
+    // The words beside the icon (the detail passes "Future locked" /
+    // "Future unlocked"). Empty = icon only.
     in property<string> short: "";
 
     // Test mirrors.
     out property<color> badge-color: root.locked ? Theme.accent-text : Theme.success;
     out property<bool> shows-lock-icon: lock.has-shape;
 
-    width: root.short == "" ? Theme.s3 : (Theme.s3 + Theme.s1 + shortText.width);
-    height: Theme.s3;
+    // P6-X111: a 16 px icon, 6 px, the words side by side (the icon's old
+    // 24 px box sat centred on the 12 px badge, over the words).
+    width: root.short == "" ? Theme.s4 : Theme.s4 + 6px + shortText.width;
+    height: Theme.s4;
 
     accessible-role: AccessibleRole.image;
     accessible-label: root.short == ""
@@ -43,11 +42,14 @@ export component FutureBadge {
     lock := KitIcon {
         key: root.locked ? "🔒" : "🔓";
         color: root.badge-color;
+        size: Theme.s4;
+        x: 0px;
+        y: (root.height - self.height) / 2;
     }
 
     shortText := Text {
         visible: root.short != "";
-        x: Theme.s3 + Theme.s1;
+        x: Theme.s4 + 6px;
         y: (root.height - self.height) / 2;
         text: root.short;
         color: root.badge-color;

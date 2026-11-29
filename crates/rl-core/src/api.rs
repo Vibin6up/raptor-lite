@@ -850,7 +850,8 @@ pub enum IssueKind {
 /// with no known nodes in v1 (an empty `NodeSet`, so `SmartnodeLikely`
 /// reads as a smartnode reward and everything else as the miner's own
 /// output). A LABEL only: balance, maturity and coin selection never read
-/// it. Row badge words: "Mined" / "Node reward" / both.
+/// it. The GUI's row badge reads "Mined" for `Mined` and `MinedAndNode`,
+/// "Node reward" for `Node`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RewardTag {
     /// A paying output is the miner's own (the coinbase's big output).

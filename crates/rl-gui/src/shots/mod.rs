@@ -78,6 +78,7 @@ pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
 pub mod onboarding_welcome; // P5-FX-002a
 pub mod receive;
+pub mod row_badges; // P6-X111
 pub mod send;
 pub mod send_all; // P6-V05
 pub mod send_review;
@@ -405,6 +406,26 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: home_tips::render_maturing,
+    },
+    // P6-X111: the row badges (locked, unlocked, mined, node) on Home and
+    // Activity, and the legend that names them.
+    Shot {
+        name: "home-badges",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_home,
+    },
+    Shot {
+        name: "activity-badges",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_activity,
+    },
+    Shot {
+        name: "activity-badges-legend",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_legend,
     },
     Shot {
         name: "lock",

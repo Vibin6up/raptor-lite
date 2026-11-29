@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use rl_core::Txid;
 use rl_core::api::{
-    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, IssueKind, RewardTag, TxSummary,
+    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, IssueKind, TxSummary,
 };
 
 use crate::events::UiFlush;
@@ -342,9 +342,9 @@ pub const LEGEND_LINES: [&str; 7] = [
     // payment that still reads "Unconfirmed 1/6"; the legend says so.
     "Received funds can be spent after 1 block, before they read Confirmed.",
     // P6-X111: the row badges in the countdown slot.
-    "Lock — a future: locked until its unlock time, then spendable.",
-    "Pickaxe — a mining reward paid by the coinbase.",
-    "Server — a smartnode reward paid by the coinbase.",
+    "Lock — a future: locked until its block or time, then unlocked.",
+    "Pickaxe — a mining reward.",
+    "Server — a smartnode reward.",
 ];
 
 impl ActivityVm {
@@ -1021,27 +1021,15 @@ impl ActivityVm {
                     _ => (r.asset.as_ref().map(|a| a.name.as_str()), None),
                 };
                 let title = format::row_title(s, name, amount.as_deref());
-                // P6-X111: the ONE badge per row — a future's lock wins over
-                // a reward tag (MinedAndNode reads as the pickaxe). The lock
-                // badge is the SAME [`super::futures::badge`] as Home and the
-                // detail (Core's own `spendable` flag decides locked/unlocked).
-                let fb = futures_by_txid
-                    .get(&s.txid)
-                    .map(|l| super::futures::badge(l, self.tip_height, now))
-                    .unwrap_or_default();
-                let (badge_kind, badge_word, badge_unlocked) = if fb.label.is_empty() {
-                    match s.reward {
-                        Some(RewardTag::Mined) | Some(RewardTag::MinedAndNode) => {
-                            ("mined".to_owned(), "Mined".to_owned(), false)
-                        }
-                        Some(RewardTag::Node) => {
-                            ("node".to_owned(), "Node reward".to_owned(), false)
-                        }
-                        None => (String::new(), String::new(), false),
-                    }
-                } else {
-                    ("future".to_owned(), fb.word.clone(), !fb.locked)
-                };
+                // P6-X111: the ONE badge per row — the SAME
+                // [`super::futures::row_badge`] as Home (Core's own
+                // `spendable` flag decides locked/unlocked).
+                let rb = super::futures::row_badge(
+                    futures_by_txid.get(&s.txid).copied(),
+                    s.reward,
+                    self.tip_height,
+                    now,
+                );
                 Row {
                     badge: sb.badge,
                     badge_label: sb.label,
@@ -1050,9 +1038,9 @@ impl ActivityVm {
                     // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(s.timestamp, now),
-                    badge_kind,
-                    badge_word,
-                    badge_unlocked,
+                    badge_kind: rb.kind.to_owned(),
+                    badge_word: rb.word,
+                    badge_unlocked: rb.unlocked,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
@@ -1244,9 +1232,9 @@ mod tests {
                 "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
                 "InstantSend locked — the network has locked this payment.",
                 "Received funds can be spent after 1 block, before they read Confirmed.",
-                "Lock — a future: locked until its unlock time, then spendable.",
-                "Pickaxe — a mining reward paid by the coinbase.",
-                "Server — a smartnode reward paid by the coinbase.",
+                "Lock — a future: locked until its block or time, then unlocked.",
+                "Pickaxe — a mining reward.",
+                "Server — a smartnode reward.",
             ]
         );
         // The internal states are gone from the legend's words…

@@ -19,8 +19,7 @@ use std::collections::HashMap;
 
 use rl_core::Txid;
 use rl_core::api::{
-    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, RewardTag, SyncPhase, SyncProgress,
-    TxSummary,
+    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
 };
 use rl_core::spv::ScanState;
 
@@ -512,26 +511,13 @@ impl HomeVm {
             .iter()
             .map(|t| {
                 let sb = format::status_badge(t.status, t.height, self.tip, t.instant_locked);
-                let fb = futures_by_txid
-                    .get(&t.txid)
-                    .map(|l| super::futures::badge(l, self.tip, now))
-                    .unwrap_or_default();
-                // P6-X111: the ONE badge per row — a future's lock wins over
-                // a reward tag; MinedAndNode reads as the pickaxe (the row
-                // shows one pill).
-                let (badge_kind, badge_word, badge_unlocked) = if fb.label.is_empty() {
-                    match t.reward {
-                        Some(RewardTag::Mined) | Some(RewardTag::MinedAndNode) => {
-                            ("mined".to_owned(), "Mined".to_owned(), false)
-                        }
-                        Some(RewardTag::Node) => {
-                            ("node".to_owned(), "Node reward".to_owned(), false)
-                        }
-                        None => (String::new(), String::new(), false),
-                    }
-                } else {
-                    ("future".to_owned(), fb.word.clone(), !fb.locked)
-                };
+                // P6-X111: the ONE badge per row.
+                let rb = super::futures::row_badge(
+                    futures_by_txid.get(&t.txid).copied(),
+                    t.reward,
+                    self.tip,
+                    now,
+                );
                 Row {
                     badge: sb.badge,
                     badge_label: sb.label,
@@ -539,9 +525,9 @@ impl HomeVm {
                     title: format::row_title(t, None, None),
                     // P6-X37 item 7: "Today - 3:42 PM".
                     subtitle: times.row_time(t.timestamp, now),
-                    badge_kind,
-                    badge_word,
-                    badge_unlocked,
+                    badge_kind: rb.kind.to_owned(),
+                    badge_word: rb.word,
+                    badge_unlocked: rb.unlocked,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(t.net_sats),
                     txid: t.txid.to_display_hex(),

@@ -15,7 +15,7 @@
 //! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
 //! for confirmation" with no countdown (the format helper decides).
 
-use rl_core::api::{FutureDirection, FutureLock};
+use rl_core::api::{FutureDirection, FutureLock, RewardTag};
 
 use crate::vm::{format, home, router::Screen};
 use crate::{App, FutureRow, Futures as FuturesGlobal};
@@ -255,6 +255,49 @@ pub struct FutureBadge {
     /// (`"Locked: 9 blocks"`, `"Locked: 45 min"`); bare `"Locked"` when no
     /// estimate exists yet. The detail keeps [`FutureBadge::time_left`].
     pub word: String,
+}
+
+/// The ONE badge of a history row (P6-X111): Home's and Activity's rows both
+/// ask here. `Default` (an empty kind) = a normal payment, no badge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowBadge {
+    /// `"future"` (the lock), `"mined"` (the pickaxe), `"node"` (the server).
+    pub kind: &'static str,
+    /// The pill's words.
+    pub word: String,
+    /// `"future"` only: the coin is matured (the open lock).
+    pub unlocked: bool,
+}
+
+/// The row's badge: a future's lock wins over a reward tag (the unlock state
+/// is what the row needs first); a coinbase that pays both the miner's and a
+/// node's share reads as the pickaxe (one pill per row — the detail names
+/// both).
+#[must_use]
+pub fn row_badge(
+    lock: Option<&FutureLock>,
+    reward: Option<RewardTag>,
+    tip: Option<u32>,
+    now: i64,
+) -> RowBadge {
+    if let Some(l) = lock {
+        let b = badge(l, tip, now);
+        return RowBadge {
+            kind: "future",
+            word: b.word,
+            unlocked: !b.locked,
+        };
+    }
+    let (kind, word) = match reward {
+        Some(RewardTag::Mined | RewardTag::MinedAndNode) => ("mined", "Mined"),
+        Some(RewardTag::Node) => ("node", "Node reward"),
+        None => return RowBadge::default(),
+    };
+    RowBadge {
+        kind,
+        word: word.to_owned(),
+        unlocked: false,
+    }
 }
 
 /// The badge for `lock` at the latest `tip` and the wall clock `now` (Unix
@@ -1075,6 +1118,29 @@ mod tests {
         // No trigger at all: bare "Locked" (no estimate exists yet).
         let none = lock(9, 100, None, None, None, None, false);
         assert_eq!(badge(&none, Some(104), 1_700_000_000).word, "Locked");
+    }
+
+    /// P6-X111: the one badge per row — a normal payment has none, a reward
+    /// tag picks the pickaxe or the server, a future's lock wins over a tag.
+    #[test]
+    fn row_badge_words_per_kind() {
+        let rb = |lock: Option<&FutureLock>, reward| {
+            let b = row_badge(lock, reward, Some(104), 1_700_000_000);
+            (b.kind, b.word, b.unlocked)
+        };
+        assert_eq!(rb(None, None), ("", String::new(), false));
+        let mined = ("mined", "Mined".to_owned(), false);
+        assert_eq!(rb(None, Some(RewardTag::Mined)), mined);
+        assert_eq!(rb(None, Some(RewardTag::MinedAndNode)), mined);
+        assert_eq!(
+            rb(None, Some(RewardTag::Node)),
+            ("node", "Node reward".to_owned(), false)
+        );
+        let mut l = lock(6, 100, Some(10), None, None, None, false);
+        let locked = ("future", "Locked: 10 blocks".to_owned(), false);
+        assert_eq!(rb(Some(&l), Some(RewardTag::Node)), locked);
+        l.spendable = true;
+        assert_eq!(rb(Some(&l), None), ("future", "Unlocked".to_owned(), true));
     }
 
     #[test]
