@@ -1,0 +1,11 @@
+# P6-AS4 (asset create core flow: fee gate, request, draft, confirm, one-peer-first broadcast)
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/tests/it/asset_create.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-spv/src/broadcast.rs
+.cards/P6-AS4.owns

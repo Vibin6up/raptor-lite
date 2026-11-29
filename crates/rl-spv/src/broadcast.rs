@@ -339,6 +339,131 @@ pub async fn broadcast_tx(
     send_and_watch(peers, &frame, txid, pick_listener, second).await
 }
 
+/// How long the first peer of a one-peer-first send
+/// ([`broadcast_one_first`]) gets to refuse the tx before the other peers
+/// hear of it (asset-create spec Q4: "~10 s").
+pub const FIRST_PEER_WAIT: Duration = Duration::from_secs(10);
+
+/// One peer first (asset-create spec Q4 and 3.2 step 5, P6-AS4): an asset
+/// create goes to ONE peer, and to the others only when that peer has not
+/// refused it within [`FIRST_PEER_WAIT`]. A taken name (`bad-assets-dup-name`)
+/// is a DoS-100 refusal: each peer that gets the tx drops this wallet for a
+/// day, so a refused create costs one peer, not every peer.
+///
+/// - The endpoint list (distinct, at least three, as [`broadcast_tx`]
+///   needs) is walked in order until one peer opens; a dead peer is skipped
+///   (one stderr line). None opens: [`BroadcastError::NotEnoughOpen`],
+///   nothing sent. A failed write: [`BroadcastError::Send`].
+/// - That peer is read for [`FIRST_PEER_WAIT`]. A reject of our txid with
+///   any code but [`REJECT_DUPLICATE`] is [`BroadcastError::Rejected`] at
+///   once, and no other peer is opened. A 0x12 reject (the peer holds this
+///   tx, or the same name is in its mempool) is not a refusal, as in
+///   [`broadcast_tx`]; it ends the wait like silence or a dropped
+///   connection.
+/// - Then the endpoints after that peer get the tx through [`broadcast_tx`]
+///   (its echo, vote and second-opinion rules unchanged). Its `Rejected`
+///   is returned as it is. Any other failure is `Ok`, flagged unconfirmed
+///   and one-peer ([`SendNotes`]): the first peer took the tx and did not
+///   refuse it, so it is out.
+pub async fn broadcast_one_first(
+    magic: [u8; 4],
+    endpoints: &[(String, u16)],
+    tx: &RawTx,
+    socks5: Option<std::net::SocketAddr>,
+) -> Result<Hash256, BroadcastError> {
+    one_first_with(magic, endpoints, tx, socks5, FIRST_PEER_WAIT).await
+}
+
+/// [`broadcast_one_first`] with the first peer's wait as a parameter
+/// (tests shorten it).
+async fn one_first_with(
+    magic: [u8; 4],
+    endpoints: &[(String, u16)],
+    tx: &RawTx,
+    socks5: Option<std::net::SocketAddr>,
+    wait: Duration,
+) -> Result<Hash256, BroadcastError> {
+    let list = distinct_endpoints(endpoints);
+    if list.len() < 3 {
+        return Err(BroadcastError::TooFewEndpoints { n: list.len() });
+    }
+    let proxy = socks5.map(Proxy::Socks5).unwrap_or(Proxy::None);
+    let mut enc = Encoder::new();
+    tx.encode(&mut enc).map_err(|e| BroadcastError::Encode {
+        reason: e.to_string(),
+    })?;
+    let tx_cmd = Command::new("tx").map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
+    let frame = Frame::new(magic, tx_cmd, enc.finish()).map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
+    let txid = tx.txid();
+
+    let mut first = None;
+    for (i, ep) in list.iter().enumerate() {
+        match open(magic, ep, true, proxy).await {
+            Ok(t) => {
+                first = Some((i, t));
+                break;
+            }
+            Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
+        }
+    }
+    let Some((at, mut t)) = first else {
+        return Err(BroadcastError::NotEnoughOpen { n: 0 });
+    };
+    let who = list[at].to_string();
+    match tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            return Err(BroadcastError::Send {
+                endpoint: who,
+                reason: e.to_string(),
+            });
+        }
+        Err(_) => {
+            return Err(BroadcastError::Send {
+                endpoint: who,
+                reason: "write timed out".into(),
+            });
+        }
+    }
+    // `read_frame` is not cancel-safe: a timed-out read ends the wait and
+    // the transport is dropped with it, never read again.
+    let deadline = tokio::time::Instant::now() + wait;
+    while let Ok(Ok(raw)) = tokio::time::timeout_at(deadline, t.read_frame()).await {
+        if let Obs::Rejected { code, reason } = classify(&raw, &txid) {
+            if code == REJECT_DUPLICATE {
+                eprintln!("rl-spv broadcast: first peer {who} already holds the tx ({reason})");
+                break;
+            }
+            return Err(BroadcastError::Rejected {
+                endpoint: who,
+                reason,
+                fee: code == REJECT_INSUFFICIENTFEE,
+            });
+        }
+    }
+    drop(t);
+    let rest: Vec<(String, u16)> = list[at + 1..]
+        .iter()
+        .map(|ep| (ep.host.clone(), ep.port))
+        .collect();
+    match broadcast_tx(magic, &rest, tx, socks5).await {
+        Ok(h) => Ok(h),
+        Err(e @ BroadcastError::Rejected { .. }) => Err(e),
+        Err(e) => {
+            eprintln!("rl-spv broadcast: relay after the first peer {who}: {e}");
+            note(txid, |n| {
+                n.unconfirmed = true;
+                n.one_peer = true;
+            });
+            Ok(txid)
+        }
+    }
+}
+
 /// `endpoints` with every repeat dropped, first occurrence kept, in order
 /// (P6-X28, a1N F2): a repeat is the same [`endpoint_key`].
 fn distinct_endpoints(endpoints: &[(String, u16)]) -> Vec<Endpoint> {
@@ -1995,6 +2120,108 @@ mod tests {
             }
         });
         ((addr.ip().to_string(), addr.port()), opens)
+    }
+
+    // ------------------------------------------------------------------
+    // P6-AS4: one peer first (asset-create spec Q4).
+    // ------------------------------------------------------------------
+
+    /// The first peer refuses the create: `Rejected` with its reason, and
+    /// no other peer is ever opened (a taken name costs one peer).
+    #[tokio::test]
+    async fn one_first_reject_reaches_no_other_peer() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_301);
+        let first = spawn_mock_peer(
+            magic,
+            vec![reject_frame(magic, txid, "bad-assets-dup-name")],
+        )
+        .await;
+        let (a, a_touched) = spawn_untouched_peer("127.0.0.1").await;
+        let (b, b_touched) = spawn_untouched_peer("127.0.0.1").await;
+        let (c, c_touched) = spawn_untouched_peer("127.0.0.1").await;
+        let r = one_first_with(magic, &[first, a, b, c], &tx, None, Duration::from_secs(5)).await;
+        assert!(
+            matches!(
+                r,
+                Err(BroadcastError::Rejected { ref reason, fee: false, .. })
+                    if reason == "tx: bad-assets-dup-name"
+            ),
+            "{r:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for t in [a_touched, b_touched, c_touched] {
+            assert!(
+                !t.load(std::sync::atomic::Ordering::SeqCst),
+                "relayed after a refusal"
+            );
+        }
+    }
+
+    /// The first peer stays quiet for the wait: the tx is relayed to the
+    /// other peers through `broadcast_tx` (each opened; the echo makes it
+    /// Accepted).
+    #[tokio::test]
+    async fn one_first_relays_when_the_first_peer_is_quiet() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_302);
+        let first = spawn_mock_peer(magic, vec![]).await;
+        let mut rest = Vec::new();
+        let mut opens = Vec::new();
+        for _ in 0..3 {
+            let (ep, n) =
+                spawn_counting_peer_on("127.0.0.1", magic, vec![inv_frame(magic, txid)]).await;
+            rest.push(ep);
+            opens.push(n);
+        }
+        let mut endpoints = vec![first];
+        endpoints.extend(rest);
+        let t0 = std::time::Instant::now();
+        let r = one_first_with(magic, &endpoints, &tx, None, Duration::from_millis(300)).await;
+        assert_eq!(r, Ok(txid));
+        assert!(t0.elapsed().as_secs() < 20, "{:?}", t0.elapsed());
+        for n in opens {
+            assert!(
+                n.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "not relayed"
+            );
+        }
+        assert_eq!(take_send_notes(txid), SendNotes::default());
+    }
+
+    /// A 0x12 reject from the first peer (it holds the tx, or the same
+    /// name sits in its mempool) is not a refusal: the relay still runs.
+    #[tokio::test]
+    async fn one_first_duplicate_reject_is_not_a_refusal() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_303);
+        let first = spawn_mock_peer(
+            magic,
+            vec![reject_frame_code(
+                magic,
+                txid,
+                REJECT_DUPLICATE,
+                "asset-dup",
+            )],
+        )
+        .await;
+        let mut endpoints = vec![first];
+        let mut opens = Vec::new();
+        for _ in 0..3 {
+            let (ep, n) =
+                spawn_counting_peer_on("127.0.0.1", magic, vec![inv_frame(magic, txid)]).await;
+            endpoints.push(ep);
+            opens.push(n);
+        }
+        let r = one_first_with(magic, &endpoints, &tx, None, Duration::from_secs(5)).await;
+        assert_eq!(r, Ok(txid));
+        for n in opens {
+            assert!(
+                n.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "not relayed"
+            );
+        }
+        let _ = take_send_notes(txid);
     }
 
     /// P6-X28 (a1F F2 / a1G F1): both written senders reject but sit on ONE

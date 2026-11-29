@@ -22,6 +22,7 @@
 //! helpers and its module-level temp-name counters apart.
 
 mod api_gui;
+mod asset_create;
 mod asset_meta;
 mod collateral_lock;
 mod core_guard;
