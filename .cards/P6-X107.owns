@@ -11,3 +11,5 @@ crates/rl-spv/src/scan/mod.rs
 crates/rl-spv/src/scan/speed.rs
 crates/rl-spv/src/scan/tcp.rs
 crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/x69_settle.rs
+crates/rl-core/tests/recheck_pause.rs
