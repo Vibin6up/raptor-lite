@@ -520,8 +520,9 @@ fn no_owned_asset_shows_no_block_and_a_failed_query_keeps_the_list() {
     rig.flush();
     assert!(!rig.shown("You own this asset"));
     assert!(!rig.shown("Mint 1,000 GOLD"));
-    rig.vm.lock().unwrap().navigate(Screen::Assets);
+    press_key(rig.app.as_ref(), Key::Escape);
     rig.flush();
+    assert_eq!(rig.route(), Screen::Assets);
     assert!(!rig.rows()[0].4, "not marked");
 }
 

@@ -2396,8 +2396,8 @@ impl SpvRuntime {
                                             // P6-V41a (057 item 2): the set
                                             // beside `self.watch` (the local
                                             // `watch` is always its copy).
-                                            if let Some(h) =
-                                                rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                                            // P6-AS7 (C6): asset scripts too.
+                                            if let Some(h) = Self::payout_hash160(&out.script)
                                                 && self.watch_members.contains(&h)
                                                 && !seen.contains(&h)
                                             {
@@ -4743,7 +4743,8 @@ impl SpvRuntime {
             for ev in &events {
                 if let SpvEvent::ScanTx { tx, .. } = ev {
                     for out in &tx.outputs {
-                        if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                        // P6-AS7 (C6): asset scripts too.
+                        if let Some(h) = Self::payout_hash160(&out.script)
                             && members.contains(&h)
                         {
                             paid.insert(h);
@@ -6034,8 +6035,9 @@ impl SpvRuntime {
     }
 
     /// P4F-13 (Fable F017): the own addresses a delivered tx pays — its
-    /// p2pkh outputs whose hash160 is in the current watch set, deduped
-    /// within `paid`. Marking them used is what grows the gap window;
+    /// outputs ([`Self::payout_hash160`]: plain P2PKH and, P6-AS7, asset
+    /// scripts) whose hash160 is in the current watch set, deduped within
+    /// `paid`. Marking them used is what grows the gap window;
     /// the rescan that follows covers the round's range with the wider
     /// set.
     fn collect_paid(&self, ev: &SpvEvent, paid: &mut Vec<Hash160>) {
@@ -6045,7 +6047,7 @@ impl SpvRuntime {
         };
         // P6-V41a (finding 057 item 2): the set beside `self.watch`.
         for out in &tx.outputs {
-            if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+            if let Some(h) = Self::payout_hash160(&out.script)
                 && self.watch_members.contains(&h)
                 && !paid.contains(&h)
             {
@@ -6696,9 +6698,15 @@ impl SpvRuntime {
     /// watched outpoint — the same relevance the scan uses for filtered
     /// blocks.
     fn watches(&self, tx: &RawTx) -> bool {
+        self.watches_with(tx, &self.watch_members)
+    }
+
+    /// [`Self::watches`] with the wallet's addresses given by `members` (a
+    /// window that grew past this runtime's watch).
+    fn watches_with(&self, tx: &RawTx, members: &HashSet<Hash160>) -> bool {
         for out in &tx.outputs {
             if let Some(h) = Self::payout_hash160(&out.script)
-                && self.watch_members.contains(&h)
+                && members.contains(&h)
             {
                 return true;
             }
@@ -6823,19 +6831,105 @@ impl SpvRuntime {
     ///   blocks already cover them;
     /// * a failed check NEVER aborts sync (decision 3) — it only skips the
     ///   block, and logs the endpoint and height only (rule 8).
+    ///
+    /// Production runs [`Self::catch_up_hidden_batch`], which also keeps the
+    /// wallet's address rows and window up; this one books with the watch as
+    /// it stands.
     pub fn apply_hidden_catchup(
         &mut self,
         fetched: &[(u64, Hash256, Option<Block>)],
     ) -> Result<usize, CoreError> {
-        let waiting = self.waiting_hidden()?;
+        let proven = self.prove_hidden(fetched);
+        let members = self.watch_members.clone();
+        self.book_hidden(&proven, &members)
+    }
+
+    /// P6-AS7 (A7 review C6): [`Self::apply_hidden_catchup`] for the open
+    /// wallet. The ledger keeps an output only for an address that has a
+    /// row, and after a restore an address that only hidden txs paid (the
+    /// change of a create, a mint or a future) has none: the payees are
+    /// marked first, as the scan and `resolve_withheld` do, again
+    /// with the grown window until the batch pays no new address.
+    ///
+    /// A mark that grows the window and a hidden tx the wallet did not know
+    /// both leave the growth floor one below the lowest such block, before
+    /// anything is booked: a later block may pay a new address or spend a
+    /// coin booked here, and the scan ran without either in its filter. An
+    /// address is handed out, and a coin spent, only after the block that
+    /// is found here, so nothing below it is owed. The side's filter grows
+    /// with the next round's re-check (`recheck_grown_range` adopts the
+    /// stored window): this pass runs inside the catch-up's own runtime,
+    /// where the side must not be asked to dial.
+    pub fn catch_up_hidden_batch(
+        &mut self,
+        wallet: &impl WalletWatch,
+        fetched: &[(u64, Hash256, Option<Block>)],
+    ) -> Result<usize, CoreError> {
+        let proven = self.prove_hidden(fetched);
+        let waiting: HashSet<Txid> = self
+            .waiting_hidden()?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut marked: HashSet<Hash160> = HashSet::new();
+        let mut owed: Option<u64> = None;
+        let members = loop {
+            let watch = wallet.watch().map_err(Self::map_side)?;
+            let members: HashSet<Hash160> = watch.hash160s.iter().copied().collect();
+            let mut payees: Vec<Hash160> = Vec::new();
+            let mut lowest: Option<u64> = None;
+            for (height, _, tx) in self.hidden_relevant(&proven, &members)? {
+                lowest = Some(lowest.map_or(height, |l| l.min(height)));
+                if !waiting.contains(&tx.txid()) {
+                    owed = Some(owed.map_or(height, |o| o.min(height)));
+                }
+                for out in &tx.outputs {
+                    if let Some(h) = Self::payout_hash160(&out.script)
+                        && members.contains(&h)
+                        && marked.insert(h)
+                    {
+                        payees.push(h);
+                    }
+                }
+            }
+            let Some(lowest) = lowest.filter(|_| !payees.is_empty()) else {
+                break members;
+            };
+            self.mark_payees(wallet, &payees, Some(lowest.saturating_sub(1)))?;
+            let grown = wallet.watch().map_err(Self::map_side)?;
+            if watch_gained(&watch, &grown) {
+                owed = Some(owed.map_or(lowest, |o| o.min(lowest)));
+            }
+        };
+        if let Some(from) = owed {
+            self.note_growth_floor(from.saturating_sub(1))?;
+            // An earlier batch read its blocks without what this one found.
+            let here: HashSet<u64> = proven.iter().map(|(h, _, _)| *h).collect();
+            self.hidden_fetched
+                .retain(|h| *h < from || here.contains(h));
+        }
+        let confirmed = self.book_hidden(&proven, &members)?;
+        // Not settled until that re-check ran: the next round says so again.
+        if owed.is_some() && self.scan_owes(0).is_some() {
+            self.emit_steady(0);
+        }
+        Ok(confirmed)
+    }
+
+    /// The fetched blocks that their STORED headers prove, in the order
+    /// given (the plan's: by height).
+    fn prove_hidden<'b>(
+        &self,
+        fetched: &'b [(u64, Hash256, Option<Block>)],
+    ) -> Vec<(u64, Hash256, &'b Block)> {
         // P4F-15 (finding 031): the round's shared store — read-only
-        // per height (the pass mutates `self`, so no long borrow): the
-        // warm pool makes each lookup a buffer read, not an open.
+        // per height: the warm pool makes each lookup a buffer read, not
+        // an open.
         let pool = self
             .chain_dir
             .as_ref()
             .map(|dir| rl_spv::live::shared_store::SharedStore::for_dir(std::path::Path::new(dir)));
-        let mut confirmed = 0usize;
+        let mut proven = Vec::with_capacity(fetched.len());
         for (height, block_hash, block) in fetched {
             // Decoded INSIDE the pool's handle (a `raw_at` byte slice
             // cannot outlive the call).
@@ -6880,6 +6974,71 @@ impl SpvRuntime {
                     continue;
                 }
             }
+            proven.push((*height, *block_hash, block));
+        }
+        proven
+    }
+
+    /// The hidden txs of `proven` that are the wallet's and not in a block
+    /// yet in its ledger: they pay an address of `members`, or spend a
+    /// watched outpoint or an output of an earlier one of them.
+    fn hidden_relevant<'b>(
+        &self,
+        proven: &[(u64, Hash256, &'b Block)],
+        members: &HashSet<Hash160>,
+    ) -> Result<Vec<(u64, Hash256, &'b RawTx)>, CoreError> {
+        let mut paid: HashSet<OutPoint> = HashSet::new();
+        let mut out = Vec::new();
+        let Some(ledger) = &self.ledger else {
+            return Ok(out);
+        };
+        for (height, block_hash, block) in proven {
+            for tx in &block.transactions {
+                // Normal-type txs: the filtered blocks already cover them.
+                if !tx.hidden_from_filtered_blocks() {
+                    continue;
+                }
+                let spends = tx.inputs.iter().any(|i| {
+                    paid.contains(&OutPoint {
+                        txid: i.prev_out.txid,
+                        vout: i.prev_out.vout,
+                    })
+                });
+                if !spends && !self.watches_with(tx, members) {
+                    continue;
+                }
+                let txid = tx.txid();
+                for (vout, o) in tx.outputs.iter().enumerate() {
+                    if Self::payout_hash160(&o.script).is_some_and(|h| members.contains(&h)) {
+                        paid.insert(OutPoint {
+                            txid,
+                            vout: vout as u32,
+                        });
+                    }
+                }
+                if matches!(
+                    ledger.status_of(&txid).map_err(map_ledger)?,
+                    Some(TxStatus::Confirmed | TxStatus::Final)
+                ) {
+                    continue;
+                }
+                out.push((*height, *block_hash, tx));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Book what `proven` holds (see [`Self::apply_hidden_catchup`]).
+    fn book_hidden(
+        &mut self,
+        proven: &[(u64, Hash256, &Block)],
+        members: &HashSet<Hash160>,
+    ) -> Result<usize, CoreError> {
+        let waiting = self.waiting_hidden()?;
+        let waiting_ids: HashSet<Txid> = waiting.iter().map(|(id, _)| *id).collect();
+        let relevant = self.hidden_relevant(proven, members)?;
+        let mut confirmed = 0usize;
+        for (height, block_hash, block) in proven {
             self.hidden_fetched.insert(*height);
             // F2 invariant: the verified header time lands before `Mined`.
             self.note_verified_header_time(*height, *block_hash)?;
@@ -6899,27 +7058,12 @@ impl SpvRuntime {
             // match is booked exactly like a scanned tx (`Mined` at the
             // stored height and hash); a tx already Mined (an earlier
             // pass or session) is not applied again.
-            let waiting_ids: HashSet<Txid> = waiting.iter().map(|(id, _)| *id).collect();
-            for t in &block.transactions {
-                // Normal-type txs: the filtered blocks already cover
-                // them; the waiting hidden txs were booked above.
-                if !t.hidden_from_filtered_blocks() || waiting_ids.contains(&t.txid()) {
-                    continue;
-                }
-                if !self.watches(t) {
-                    continue;
-                }
-                let Some(l) = &self.ledger else {
-                    continue;
-                };
-                if matches!(
-                    l.status_of(&t.txid()).map_err(map_ledger)?,
-                    Some(TxStatus::Confirmed | TxStatus::Final)
-                ) {
+            for (_, _, t) in relevant.iter().filter(|(h, _, _)| h == height) {
+                if waiting_ids.contains(&t.txid()) {
                     continue;
                 }
                 self.apply_ledger(&LedgerEvent::Mined {
-                    tx: t.clone(),
+                    tx: (*t).clone(),
                     height: *height,
                     block_hash: *block_hash,
                 })?;
@@ -9522,7 +9666,7 @@ pub async fn fetch_hidden_blocks(
 /// kept-open connection per peer; the default trait implementation
 /// degrades to one-by-one fetches), prove every block against the
 /// STORED header's root (`verify_full_block`, F4) and book the result
-/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what
+/// ([`SpvRuntime::catch_up_hidden_batch`]) — a pass cut short keeps what
 /// it proved, and an own tx is booked the moment its block lands (P4-B1-F10
 /// decision 2). A failed check or a silent peer leaves that height
 /// unfetched — the next pass retries it on another endpoint; the pass
@@ -9561,11 +9705,13 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
     }
     let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
         crate::core::with_runtime(|rt| {
-            let spv = rt
+            let mut spv = rt
                 .spv
-                .as_mut()
+                .take()
                 .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-            spv.apply_hidden_catchup(fetched)
+            let booked = spv.catch_up_hidden_batch(&HeldWatch(Mutex::new(rt)), fetched);
+            rt.spv = Some(spv);
+            booked
         })
     })
     .await;
@@ -9597,7 +9743,7 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
 /// peers concurrently, one kept-open connection per peer — the default
 /// trait implementation degrades to one-by-one), booking the result as
 /// soon as it verifies: `apply` (production wires
-/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on the
+/// [`SpvRuntime::catch_up_hidden_batch`] through the slot) runs on the
 /// fetched batch — so a pass cut short by the `deadline` keeps what it
 /// proved, and an own tx is booked the moment its block lands.
 /// Once the `deadline` passes
@@ -10196,6 +10342,38 @@ fn persist_paid_row(
         ended?;
     }
     wrote
+}
+
+/// P6-AS7 (A7 review C6): [`RuntimeWatch`] on a runtime the caller holds
+/// (its SPV runtime taken out for the call): every method of `RuntimeWatch`
+/// re-enters `with_runtime`.
+struct HeldWatch<'a>(Mutex<&'a mut CoreRuntime>);
+
+impl HeldWatch<'_> {
+    fn with<T>(&self, f: impl FnOnce(&mut CoreRuntime) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
+
+impl WalletWatch for HeldWatch<'_> {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        self.with(cached_watch_set)
+    }
+
+    fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
+        self.with(|rt| rt.gap.mark_used(internal, index));
+        Ok(())
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        self.with(|rt| mark_paid_in(rt, hash))
+            .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn mark_paid_floored(&self, hash: &Hash160, floor: u64) -> Result<bool, SpvError> {
+        self.with(|rt| mark_paid_floored_in(rt, hash, Some(floor)))
+            .map_err(|e| SpvError::Watch(e.to_string()))
+    }
 }
 
 impl WalletWatch for RuntimeWatch {

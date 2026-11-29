@@ -23,6 +23,7 @@
 
 mod api_gui;
 mod asset_create;
+mod asset_issue_restore;
 mod asset_meta;
 mod asset_mint;
 mod collateral_lock;

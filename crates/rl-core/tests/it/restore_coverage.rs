@@ -843,6 +843,96 @@ fn a_created_wallets_first_scan_is_fully_covered() {
     core.stop();
 }
 
+/// P6-AS7 (A7 review C6): tokens sent to an address that was never paid
+/// plain RTM. Its row is written from the asset script, so the scan records
+/// them (before, only a plain P2PKH output marked its payee).
+#[test]
+fn tokens_on_a_never_paid_address_are_recorded() {
+    use rl_core::spv::{RuntimeWatch, WalletWatch};
+    use rl_primitives::script::Script;
+    use rl_primitives::tx::AssetTransfer;
+
+    let dir = data_dir("tokens");
+    let chain_dir = dir.join("main");
+    let hashes = chain_hashes();
+    build_store(&chain_dir, COVER, &hashes);
+    let core = mainnet_core(&dir);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.create_wallet(CreateWallet {
+        name: "tokens-1".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        passphrase: None,
+    }))
+    .expect("create lands");
+    set_wallet_setting(
+        &dir,
+        "tokens-1",
+        "birthday",
+        &time_at(COIN_HEIGHT).to_string(),
+    );
+    let first = match rt.block_on(core.receive_address(None)) {
+        Address::P2pkh(h) => h,
+        other => panic!("expected a P2PKH receive address, got {other:?}"),
+    };
+    let payee = RuntimeWatch
+        .watch()
+        .unwrap()
+        .hash160s
+        .into_iter()
+        .find(|h| *h != first)
+        .expect("a look-ahead address");
+    let transfer = AssetTransfer {
+        asset_id: "ab".repeat(32),
+        is_unique: false,
+        unique_id: None,
+        amount: 5,
+    };
+    let mut tx = pay_tx(&payee, 7);
+    tx.outputs[0] = TxOut {
+        value: 0,
+        script: Script::p2pkh_asset_transfer(payee, &transfer)
+            .expect("an asset script")
+            .as_bytes()
+            .to_vec(),
+    };
+    let side = Arc::new(RestoreSide {
+        chain_dir: chain_dir.clone(),
+        extended: None,
+        extend_ok: Arc::new(AtomicBool::new(true)),
+        pending_cover: Mutex::new(None),
+        cover_requests: Mutex::new(Vec::new()),
+        scan_starts: Mutex::new(Vec::new()),
+        warnings: Mutex::new(Vec::new()),
+        coin: Some((tx.clone(), TIP - 50)),
+        coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
+        tip_hash: hashes[(TIP - COVER) as usize],
+    });
+    set_spv_side(side.clone()).expect("spv side wires");
+    spv_startup().expect("startup");
+
+    let path = dir.join("main").join("wallets").join("tokens-1.sqlite");
+    let held: (String, Option<String>) = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT address, asset_id FROM utxos WHERE txid = ?1 AND vout = 0",
+            [tx.txid().as_bytes().to_vec()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("the token coin is recorded");
+    assert_eq!(
+        held,
+        (
+            Address::p2pkh(payee).display(&rl_core::Params::MAINNET),
+            Some("ab".repeat(32))
+        )
+    );
+    core.stop();
+}
+
 // ---------------------------------------------------------------------------
 // Scenarios 4–6 (P5-FX-016e, RESTORE-R F1): a fresh full-history restore
 // (no birthday → scan_from = 1) with Electrum on. Before the fix the
