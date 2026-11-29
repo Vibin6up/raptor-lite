@@ -1430,3 +1430,31 @@ fn reload_cadence_every_500_blocks() {
         );
     }
 }
+
+/// P6-X95: a script cut off inside (or right after) its hash pays nobody.
+/// Any transaction in a block can carry one, so it must never panic.
+#[test]
+fn a_p2pkh_script_cut_short_pays_nobody() {
+    use rl_spv::scan::scanner::{p2pkh_hash160, watched_outpoint_values};
+    let mine = [9u8; 20];
+    let full = p2pkh_script(&mine);
+    for len in 0..full.len() {
+        assert_eq!(p2pkh_hash160(&full[..len]), None, "{len} bytes");
+    }
+    let hash = p2pkh_hash160(&full).expect("the full script pays the hash");
+
+    // The scan's own pass over a transaction's outputs: the cut one is
+    // skipped, the one beside it still counts.
+    let mut tx = special_tx();
+    tx.outputs.insert(
+        0,
+        TxOut {
+            value: 0,
+            script: full[..10].to_vec(),
+        },
+    );
+    let mut watch = WatchSet::default();
+    watch.hash160s.push(hash);
+    let paid = watched_outpoint_values(&tx, &watch);
+    assert_eq!(paid.iter().map(|o| o.vout).collect::<Vec<_>>(), [1]);
+}
