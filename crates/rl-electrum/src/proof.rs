@@ -46,7 +46,7 @@ pub enum UnprovenKind {
     /// covers both (decision 4).
     TxBranchMismatch,
     /// No held header covers the claimed height: a store gap, a height
-    /// above the store's tip, or a mempool entry (`height == -1`).
+    /// above the store's tip, or a mempool entry (`height` 0 or -1).
     HeaderNotHeld,
     /// The below-base checkpoint proof failed: the server-reported root
     /// differs from the checkpoint table's root, or the header branch
@@ -138,7 +138,7 @@ pub struct VerifiedHistory {
 impl VerifiedHistory {
     /// Prove every mined entry of one `get_history` reply.
     ///
-    /// Mempool entries (`height == -1`) are excluded — they have no
+    /// Mempool entries (`height` 0 or -1) are excluded — they have no
     /// block to prove against; the P2P scan owns them. Any mined entry
     /// that fails fails the whole call.
     ///
@@ -212,7 +212,7 @@ impl VerifiedHistory {
         let mut proven: Vec<Vec<Option<VerifiedEntry>>> = Vec::with_capacity(histories.len());
         for (hi, h) in histories.iter().enumerate() {
             let mut slots = Vec::new();
-            for e in h.iter().filter(|e| e.height >= 0) {
+            for e in h.iter().filter(|e| e.is_mined()) {
                 mined.push((hi, slots.len(), e));
                 slots.push(None);
             }
@@ -426,7 +426,7 @@ impl VerifiedEntry {
         anchor: &CheckpointAnchor,
         entry: &HistoryEntry,
     ) -> Result<Self, ElectrumError> {
-        if entry.height < 0 {
+        if !entry.is_mined() {
             return Err(Unproven {
                 kind: UnprovenKind::HeaderNotHeld,
                 detail: format!(

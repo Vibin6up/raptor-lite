@@ -162,7 +162,7 @@ const RESTORE: Page = Page {
     flick: "OnboardingRestoreScreen::steps-scroll",
     bar: "OnboardingRestoreScreen::steps-bar",
     // The mode cards are the column's last row (side by side, one height).
-    last: Last::Id("OnboardingRestoreScreen::private-card"),
+    last: Last::Id("ModeCards::private-card"),
 };
 
 fn find_last(app: &App, last: Last) -> Option<ElementHandle> {

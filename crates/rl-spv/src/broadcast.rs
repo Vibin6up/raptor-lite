@@ -354,12 +354,19 @@ pub const FIRST_PEER_WAIT: Duration = Duration::from_secs(10);
 ///   needs) is walked in order until one peer opens; a dead peer is skipped
 ///   (one stderr line). None opens: [`BroadcastError::NotEnoughOpen`],
 ///   nothing sent. A failed write: [`BroadcastError::Send`].
-/// - That peer is read for [`FIRST_PEER_WAIT`]. A reject of our txid with
-///   any code but [`REJECT_DUPLICATE`] is [`BroadcastError::Rejected`] at
-///   once, and no other peer is opened. A 0x12 reject (the peer holds this
-///   tx, or the same name is in its mempool) is not a refusal, as in
-///   [`broadcast_tx`]; it ends the wait like silence or a dropped
-///   connection.
+/// - Before that write one of the peers after it is opened to listen
+///   (P6-AS6, A4 review C10; another /16 first, walked for at most
+///   [`CONNECT_TIMEOUT`]) and is never sent the tx. A listener opened only
+///   after the first peer's head start may hold the tx already; it then
+///   never announces it, and a good create would end unconfirmed. Its
+///   `inv` of our txid is `Ok` at once, with no relay: the network has it.
+/// - That first peer is read for [`FIRST_PEER_WAIT`], three times that with
+///   a listener (Core announces to us after a random 5 s on average, per
+///   hop). A reject of our txid with any code but [`REJECT_DUPLICATE`] is
+///   [`BroadcastError::Rejected`] at once, and no other peer gets the tx.
+///   A 0x12 reject (the peer holds this tx, or the same name is in its
+///   mempool) is not a refusal, as in [`broadcast_tx`]; it ends the wait
+///   like silence or a dropped connection.
 /// - Then the endpoints after that peer get the tx through [`broadcast_tx`]
 ///   (its echo, vote and second-opinion rules unchanged). Its `Rejected`
 ///   is returned as it is. Any other failure is `Ok`, flagged unconfirmed
@@ -414,6 +421,7 @@ async fn one_first_with(
         return Err(BroadcastError::NotEnoughOpen { n: 0 });
     };
     let who = list[at].to_string();
+    let mut ear = open_ear(magic, &list[at], &list[at + 1..], proxy).await;
     match tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -429,23 +437,46 @@ async fn one_first_with(
             });
         }
     }
-    // `read_frame` is not cancel-safe: a timed-out read ends the wait and
-    // the transport is dropped with it, never read again.
-    let deadline = tokio::time::Instant::now() + wait;
-    while let Ok(Ok(raw)) = tokio::time::timeout_at(deadline, t.read_frame()).await {
-        if let Obs::Rejected { code, reason } = classify(&raw, &txid) {
-            if code == REJECT_DUPLICATE {
-                eprintln!("rl-spv broadcast: first peer {who} already holds the tx ({reason})");
-                break;
+    let wait = if ear.is_some() { wait * 3 } else { wait };
+    // `read_frame` is not cancel-safe: whichever branch ends the wait, both
+    // transports are dropped after it, never read again.
+    let refused = async {
+        while let Ok(raw) = t.read_frame().await {
+            if let Obs::Rejected { code, reason } = classify(&raw, &txid) {
+                return Some((code, reason));
             }
-            return Err(BroadcastError::Rejected {
-                endpoint: who,
-                reason,
-                fee: code == REJECT_INSUFFICIENTFEE,
-            });
         }
+        None
+    };
+    let heard = async {
+        if let Some(ear) = ear.as_mut() {
+            while let Ok(raw) = ear.read_frame().await {
+                if matches!(classify(&raw, &txid), Obs::Echo) {
+                    return;
+                }
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        biased;
+        r = refused => match r {
+            Some((REJECT_DUPLICATE, reason)) => {
+                eprintln!("rl-spv broadcast: first peer {who} already holds the tx ({reason})");
+            }
+            Some((code, reason)) => {
+                return Err(BroadcastError::Rejected {
+                    endpoint: who,
+                    reason,
+                    fee: code == REJECT_INSUFFICIENTFEE,
+                });
+            }
+            None => {}
+        },
+        () = heard => return Ok(txid),
+        () = tokio::time::sleep(wait) => {}
     }
-    drop(t);
+    drop((t, ear));
     let rest: Vec<(String, u16)> = list[at + 1..]
         .iter()
         .map(|ep| (ep.host.clone(), ep.port))
@@ -462,6 +493,31 @@ async fn one_first_with(
             Ok(txid)
         }
     }
+}
+
+/// The listener of a one-peer-first send: the first of `rest` that opens
+/// within [`CONNECT_TIMEOUT`] for the whole walk, the peers on another /16
+/// than `first` before those on its own. `None`: the send goes on without.
+async fn open_ear(
+    magic: [u8; 4],
+    first: &Endpoint,
+    rest: &[Endpoint],
+    proxy: Proxy,
+) -> Option<Transport> {
+    let net = subnet_key(&first.host);
+    let mut rest: Vec<&Endpoint> = rest.iter().collect();
+    rest.sort_by_key(|ep| subnet_key(&ep.host) == net);
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        for ep in rest {
+            if let Ok(t) = open(magic, ep, true, proxy).await {
+                return Some(t);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// `endpoints` with every repeat dropped, first occurrence kept, in order
@@ -2126,8 +2182,54 @@ mod tests {
     // P6-AS4: one peer first (asset-create spec Q4).
     // ------------------------------------------------------------------
 
+    /// A mock peer on `host` that accepts EVERY connection, completes the
+    /// handshake, sends `preset` and flags a `tx` message sent to it.
+    async fn spawn_tx_flag_peer_on(
+        host: &str,
+        magic: [u8; 4],
+        preset: Vec<Vec<u8>>,
+    ) -> ((String, u16), Arc<AtomicBool>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind((host, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let got_tx = Arc::new(AtomicBool::new(false));
+        let flag = got_tx.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (preset, flag) = (preset.clone(), flag.clone());
+                tokio::spawn(async move {
+                    let mut hs = Handshake::new(stream, HandshakeConfig::new(magic));
+                    if hs.start(Duration::from_secs(15)).await.is_err() {
+                        return;
+                    }
+                    let mut s = hs.into_inner();
+                    for f in &preset {
+                        if s.write_all(f).await.is_err() {
+                            return;
+                        }
+                    }
+                    let (mut seen, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 {
+                            return;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        // The 12-byte command field of a `tx` message.
+                        if seen.windows(12).any(|w| w == b"tx\0\0\0\0\0\0\0\0\0\0") {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        ((addr.ip().to_string(), addr.port()), got_tx)
+    }
+
     /// The first peer refuses the create: `Rejected` with its reason, and
-    /// no other peer is ever opened (a taken name costs one peer).
+    /// no other peer ever gets the tx (a taken name costs one peer), the
+    /// listener included.
     #[tokio::test]
     async fn one_first_reject_reaches_no_other_peer() {
         let magic = Params::REGTEST.magic;
@@ -2137,9 +2239,9 @@ mod tests {
             vec![reject_frame(magic, txid, "bad-assets-dup-name")],
         )
         .await;
-        let (a, a_touched) = spawn_untouched_peer("127.0.0.1").await;
-        let (b, b_touched) = spawn_untouched_peer("127.0.0.1").await;
-        let (c, c_touched) = spawn_untouched_peer("127.0.0.1").await;
+        let (a, a_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (b, b_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (c, c_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
         let r = one_first_with(magic, &[first, a, b, c], &tx, None, Duration::from_secs(5)).await;
         assert!(
             matches!(
@@ -2150,17 +2252,38 @@ mod tests {
             "{r:?}"
         );
         tokio::time::sleep(Duration::from_millis(300)).await;
-        for t in [a_touched, b_touched, c_touched] {
-            assert!(
-                !t.load(std::sync::atomic::Ordering::SeqCst),
-                "relayed after a refusal"
-            );
+        for got_tx in [a_tx, b_tx, c_tx] {
+            assert!(!got_tx.load(Ordering::SeqCst), "relayed after a refusal");
         }
     }
 
-    /// The first peer stays quiet for the wait: the tx is relayed to the
-    /// other peers through `broadcast_tx` (each opened; the echo makes it
-    /// Accepted).
+    /// P6-AS6 (A4 review C10): the listener, opened before the first peer
+    /// is written and on another /16 when there is one, announces the tx:
+    /// Accepted at once with no note, and no peer but the first got the tx.
+    #[tokio::test]
+    async fn one_first_listeners_echo_is_accepted_without_a_relay() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_304);
+        let (first, first_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (a, a_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (b, b_tx) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (ear, ear_tx) =
+            spawn_tx_flag_peer_on("127.9.0.1", magic, vec![inv_frame(magic, txid)]).await;
+        let t0 = std::time::Instant::now();
+        let r = one_first_with(magic, &[first, a, b, ear], &tx, None, FIRST_PEER_WAIT).await;
+        assert_eq!(r, Ok(txid));
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        assert_eq!(take_send_notes(txid), SendNotes::default());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(first_tx.load(Ordering::SeqCst), "the first peer gets it");
+        for got_tx in [a_tx, b_tx, ear_tx] {
+            assert!(!got_tx.load(Ordering::SeqCst), "relayed after the echo");
+        }
+    }
+
+    /// The first peer and the listener (last, on another /16) stay quiet
+    /// for the wait: the tx is relayed to the other peers through
+    /// `broadcast_tx` (each opened; the echo makes it Accepted).
     #[tokio::test]
     async fn one_first_relays_when_the_first_peer_is_quiet() {
         let magic = Params::REGTEST.magic;
@@ -2176,6 +2299,7 @@ mod tests {
         }
         let mut endpoints = vec![first];
         endpoints.extend(rest);
+        endpoints.push(spawn_tx_flag_peer_on("127.9.0.1", magic, vec![]).await.0);
         let t0 = std::time::Instant::now();
         let r = one_first_with(magic, &endpoints, &tx, None, Duration::from_millis(300)).await;
         assert_eq!(r, Ok(txid));
@@ -2213,6 +2337,7 @@ mod tests {
             endpoints.push(ep);
             opens.push(n);
         }
+        endpoints.push(spawn_tx_flag_peer_on("127.9.0.1", magic, vec![]).await.0);
         let r = one_first_with(magic, &endpoints, &tx, None, Duration::from_secs(5)).await;
         assert_eq!(r, Ok(txid));
         for n in opens {

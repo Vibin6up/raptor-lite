@@ -449,8 +449,10 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     );
     assert_eq!(g().get_birthday_sel(), sel_before, "Escape commits no pick");
 
-    // 7. (e) Fast: the mode row selects it, and the restart config flips
-    //    Electrum on with the base (gui.toml) servers riding along.
+    // 7. (e) Fast: preselected (P6-X63b, Michael 11-27), the mode row
+    //    keeps it, and the restart config flips Electrum on with the base
+    //    (gui.toml) servers riding along.
+    assert_eq!(g().get_mode_sel(), 1, "Fast is preselected (P6-X63b)");
     let fast = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast")
         .next()
         .expect("the Fast row");
@@ -819,6 +821,17 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         scroll.scroll(0.0, -500.0);
         flush();
     }
+    // P6-X63b: the Private card gained its time note, so a note that just
+    // came into view may still be cut at the fold: the cards are the form's
+    // last row, so scroll to the very bottom and look again.
+    if note.is_some() {
+        for _ in 0..3 {
+            scroll.scroll(0.0, -500.0);
+            flush();
+        }
+        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+            .next();
+    }
     let note = note.expect("the futures note (after scrolling to the bottom)");
     assert_eq!(
         note.accessible_value().as_deref(),
@@ -849,14 +862,10 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     // side; a note bound to the layout's full width wrapped into that
     // padding, and at 1024x700 its last glyph touched the card border.
     for (label, card_id) in [
-        (
-            "Private mode futures note",
-            "OnboardingRestoreScreen::private-card",
-        ),
-        (
-            "Fast mode privacy note",
-            "OnboardingRestoreScreen::fast-card",
-        ),
+        // P6-X63b: the cards are the shared `ModeCards` component now.
+        ("Private mode futures note", "ModeCards::private-card"),
+        ("Private mode note", "ModeCards::private-card"),
+        ("Fast mode privacy note", "ModeCards::fast-card"),
     ] {
         let n = ElementHandle::find_by_accessible_label(app.as_ref(), label)
             .next()
@@ -1036,6 +1045,7 @@ fn birthday_cost_hint_wraps_inside_the_column() {
 /// (P6-UI2f) Private / Fast are two equal cards, each a radio-button with a
 /// mark: a pointer pick selects it (the VM's `mode-selected`), the
 /// accessible state tracks the selection, and the other card un-marks.
+/// P6-X63b (Michael 11-27): Fast is preselected.
 #[test]
 fn mode_cards_select_radio() {
     let (app, _vm) = note_app();
@@ -1046,7 +1056,11 @@ fn mode_cards_select_radio() {
         }));
     flush();
     let g = || app.global::<rl_gui::OnboardingRestore>();
-    assert_eq!(g().get_mode_sel(), 0, "the default is Private");
+    assert_eq!(g().get_mode_sel(), 1, "the default is Fast (P6-X63b)");
+    {
+        let v = _vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
+    }
     scroll_steps_to(&app, "Private");
     let priv_card = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
         .next()
@@ -1057,14 +1071,19 @@ fn mode_cards_select_radio() {
     );
     assert_eq!(
         priv_card.accessible_checked(),
-        Some(true),
-        "Private starts selected"
+        Some(false),
+        "Private starts unselected"
     );
 
     let fast_card = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast")
         .next()
         .expect("the Fast card");
-    assert_eq!(fast_card.accessible_checked(), Some(false));
+    assert_eq!(
+        fast_card.accessible_checked(),
+        Some(true),
+        "Fast starts selected (P6-X63b)"
+    );
+
     // P6-V20: the checklist made the form taller — bring the Fast card's
     // centre above the fixed footer before clicking it.
     let steps =
@@ -1098,6 +1117,16 @@ fn mode_cards_select_radio() {
     flush();
     assert_eq!(g().get_mode_sel(), 0, "picking back to the Private card");
     assert_eq!(priv_now.accessible_checked(), Some(true));
+    assert_eq!(
+        fast_now.accessible_checked(),
+        Some(false),
+        "the mark leaves Fast"
+    );
+    // P6-X63b: and Fast again (the click changes the pick, both ways).
+    fast_now.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(g().get_mode_sel(), 1, "picking Fast again");
+    assert_eq!(fast_now.accessible_checked(), Some(true));
 }
 
 // ── (P6-UI2g) the restoring step's progress block ─────────────────────────────
@@ -1195,29 +1224,96 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         bs.width
     );
 
+    // P6-X63b: the steps list (Fast, the default: five steps), centred
+    // under the title; the earlier steps done, the scan now, the finish next.
+    let steps = [
+        ("Connect to the network", "done"),
+        ("Download block headers", "done"),
+        ("Ask the Electrum servers", "done"),
+        ("Scan blocks for this wallet", "now"),
+        ("Finish up", "next"),
+    ];
+    let (mut col_l, mut col_r) = (f32::MAX, f32::MIN);
+    for (name, state) in steps {
+        let row = ElementHandle::find_by_accessible_label(app.as_ref(), name)
+            .next()
+            .unwrap_or_else(|| panic!("the {name:?} step row"));
+        assert_eq!(row.accessible_value().as_deref(), Some(state), "{name}");
+        let (rp, rs) = (row.absolute_position(), row.size());
+        col_l = col_l.min(rp.x - 20.0); // the marker (s3) + the row spacing (s2)
+        col_r = col_r.max(rp.x + rs.width);
+        assert!(
+            rp.y > title.absolute_position().y,
+            "the steps sit under the title"
+        );
+    }
+    assert!(
+        ((col_l + col_r) / 2.0 - window_w / 2.0).abs() < 2.0,
+        "the steps column is centred ({col_l:.1}..{col_r:.1} in {window_w:.0})"
+    );
+
+    // P6-X63b: the lines below the steps may sit under the fold at the
+    // small size: the body scrolls (the restore form's Flickable) — bring
+    // each into full view before measuring it.
+    let scroll =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    let reveal = |label: &str| -> ElementHandle {
+        for _ in 0..80 {
+            if let Some(e) = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .filter(|e| e.absolute_position().y + e.size().height <= window_h + 0.5)
+            {
+                return e;
+            }
+            scroll.scroll(0.0, -24.0);
+            flush();
+        }
+        panic!("{label:?} never came fully into view at {window_w:.0}x{window_h:.0}");
+    };
+
+    // P6-X63b: the weighted total bar, as wide as the step's bar, under it,
+    // its percent the "Overall" line's.
+    let total_bar = reveal("Total progress bar");
+    assert!(
+        (total_bar.size().width - bs.width).abs() < 1.0,
+        "the total bar spans the column"
+    );
+    let pct: u32 = total_bar
+        .accessible_value()
+        .and_then(|v| v.trim_end_matches('%').parse().ok())
+        .expect("the total bar carries a percent");
+    assert!(pct > 0 && pct < 100, "mid-restore total {pct}%");
+    let total_line = reveal("Total progress");
+    assert_eq!(
+        total_line.accessible_value().as_deref(),
+        Some(format!("Overall: {pct}%").as_str())
+    );
+    let total_fill =
+        ElementHandle::find_by_element_id(app.as_ref(), "ScanProgress::total-bar-fill")
+            .next()
+            .expect("the total bar fill");
+    assert!(
+        total_fill.size().width > 0.5 && total_fill.size().width < total_bar.size().width,
+        "the total fill sits between 0 and the track"
+    );
+
     // The blocks line, grouped digits.
-    let blocks = ElementHandle::find_by_accessible_label(app.as_ref(), "Blocks line")
-        .next()
-        .expect("the blocks line");
+    let blocks = reveal("Blocks line");
     assert_eq!(
         blocks.accessible_value().as_deref(),
         Some("Block 412,000 of 1,475,836")
     );
 
     // The ETA + peers lines.
-    let eta = ElementHandle::find_by_accessible_label(app.as_ref(), "ETA line")
-        .next()
-        .expect("the ETA line (eta_secs was seeded)");
+    let eta = reveal("ETA line");
     assert_eq!(eta.accessible_value().as_deref(), Some("in 1 h 10 min"));
-    let peers = ElementHandle::find_by_accessible_label(app.as_ref(), "Peers line")
-        .next()
-        .expect("the peers line");
+    let peers = reveal("Peers line");
     assert_eq!(peers.accessible_value().as_deref(), Some("6 peers"));
 
     // The close note (true since P6-F015).
-    let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Close window note")
-        .next()
-        .expect("the close note");
+    let note = reveal("Close window note");
     assert_eq!(
         note.accessible_value().as_deref(),
         Some(
@@ -1226,9 +1322,7 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     );
 
     // Cancel stays inside the window.
-    let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
-        .next()
-        .expect("the Cancel button on the restoring step");
+    let cancel = reveal("Cancel");
     let cp = cancel.absolute_position();
     let cs = cancel.size();
     assert!(

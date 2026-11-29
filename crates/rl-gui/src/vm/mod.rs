@@ -44,6 +44,7 @@ pub mod password_checklist;
 pub mod price; // P6-X39: the fiat price lookup (and its test seam)
 pub mod receive;
 pub mod router;
+pub mod scan_steps; // P6-X63b: the first-scan screens' step list + total bar
 pub mod second_factor;
 pub mod send;
 pub mod send_review_future;
@@ -340,9 +341,6 @@ pub enum VmResult {
     /// A `Core::check_words` result: the generation it belongs to + the
     /// check outcome (the onboarding restore screen).
     CheckWords(u32, Result<Result<(), WordError>, CoreError>),
-    /// A Fast restore's `CoreHandle::restart` finished (the restore request
-    /// waits for this before hitting `Core::restore_wallet`).
-    RestartDone(u64),
     /// The outcome of `Core::restore_wallet` (the onboarding restore
     /// screen).
     Restore(Result<WalletInfo, CoreError>),
@@ -670,7 +668,6 @@ impl fmt::Debug for VmResult {
             Self::Create(Ok(_info)) => f.write_str("Create(Ok(WalletInfo{redacted}))"),
             Self::Create(Err(e)) => write!(f, "Create(Err({e:?}))"),
             Self::CheckWords(_, res) => write!(f, "CheckWords({res:?})"),
-            Self::RestartDone(_) => f.write_str("RestartDone"),
             Self::Restore(Ok(_info)) => f.write_str("Restore(Ok(WalletInfo{redacted}))"),
             Self::Restore(Err(e)) => write!(f, "Restore(Err({e:?}))"),
             Self::Import(Ok(_info)) => f.write_str("Import(Ok(WalletInfo{redacted}))"),
@@ -836,11 +833,6 @@ pub struct AppVm {
     /// The startup `CoreConfig` (main hands it over): the base for a Fast
     /// restore restart — Electrum on + the gui.toml servers (decision 2).
     base_config: Option<CoreConfig>,
-    /// A Fast restore waiting for its restart to land: `(seq, request)`.
-    /// `None` once the restore itself is fired (or the restart failed).
-    pending_restore: Option<(u64, onboarding_restore::RestoreRequest)>,
-    /// Monotonic restore sequence (stale `RestartDone`s are dropped).
-    restore_seq: u64,
     /// P5-FX-014 (Fable 014): when the last `check_words` fired (`None` =
     /// never) — a keystroke within 150 ms of it skips its check instead.
     words_check_last: Option<Instant>,
@@ -1211,6 +1203,27 @@ pub struct SectionWrites {
     pub assets: u32,
 }
 
+/// P6-X63b: the Electrum warning a fast restore that reached no server
+/// emits (`rl_core::spv::ELECTRUM_UNREACHABLE`): the P2P scan runs instead
+/// and the first-scan screen says so in one plain line.
+#[must_use]
+pub fn is_unreachable_fallback(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.starts_with(rl_core::spv::ELECTRUM_UNREACHABLE))
+}
+
+/// P6-X63b: the step rows as the screens' `ScanStep` model.
+fn scan_step_model(rows: &[scan_steps::StepRow]) -> slint::ModelRc<crate::ScanStep> {
+    let items: Vec<crate::ScanStep> = rows
+        .iter()
+        .map(|r| crate::ScanStep {
+            name: r.kind.name().into(),
+            state: r.state as i32,
+        })
+        .collect();
+    slint::ModelRc::from(items.as_slice())
+}
+
 /// Flatten [`CoreHandle::call`]'s double result: outer = command-thread
 /// transport (panic → `CoreError::Other`), inner = the Core API result.
 fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, CoreError> {
@@ -1312,8 +1325,6 @@ impl AppVm {
             onboarding_import: onboarding_import::OnboardingImportVm::new(),
             onboarding_services: onboarding_services::OnboardingServicesVm::new(),
             base_config: None,
-            pending_restore: None,
-            restore_seq: 0,
             words_check_last: None,
             words_check_throttled: false,
             home: home::HomeVm::new(),
@@ -1857,6 +1868,13 @@ impl AppVm {
             {
                 self.cert_pins.refresh();
                 self.sections.settings.dirty = true;
+            }
+            // P6-X63b: a Fast restore or import that reached no Electrum
+            // server falls back to the P2P scan with one plain line on its
+            // screen (no error toast, no question); a failure mid-exchange
+            // keeps today's warning.
+            if self.first_scan_on_screen() && is_unreachable_fallback(w) {
+                continue;
             }
             self.push_toast(warning_toast(w));
         }
@@ -2408,11 +2426,28 @@ impl AppVm {
     /// The Fast-restart config: the startup config with the Electrum fast
     /// path on ("Fast" is the verified-Electrum fast restore, PLAN §7.2;
     /// the server list rides along with the base, from gui.toml).
+    ///
+    /// P6-X63b (item 3): Fast works with Settings → "Enable Electrum" off.
+    /// The choice is FOR THIS RESTORE OR IMPORT ONLY: the setting is not
+    /// turned on and gui.toml is not written (the next launch starts with
+    /// Electrum off, as the user set it), and an empty server list (the
+    /// setting off with no list) takes the curated servers, as an enabled
+    /// setting with an empty list does (P6-V15).
     #[must_use]
     pub fn fast_restore_config(base: &CoreConfig) -> CoreConfig {
         let mut cfg = base.clone();
         cfg.electrum_enabled = true;
+        if cfg.electrum_servers.is_empty() {
+            cfg.electrum_servers = crate::config::curated_electrum_servers();
+        }
         cfg
+    }
+
+    /// P6-X63b: the Private / Fast toggle on the import screen.
+    pub fn import_mode_selected(&mut self, m: i32) {
+        self.note_activity();
+        self.onboarding_import.mode_selected(m);
+        self.sync_all();
     }
 
     /// The words field was edited (wire): the VM mirrors the text
@@ -2489,8 +2524,10 @@ impl AppVm {
 
     /// The "Restore wallet" button fired (or Return on the form): validate
     /// the form through the VM, then — Private keeps the running Core and
-    /// restores in place; Fast restarts the Core first (Electrum on + the
-    /// gui.toml servers) and restores once the restart lands (decision 2).
+    /// restores in place; Fast restarts the Core (Electrum on + the
+    /// gui.toml servers, decision 2) and creates the wallet on the new
+    /// Core BEFORE its startup runs (P6-X63b: `CoreHandle::restart_then`),
+    /// so the startup's Scan phase takes the verified-Electrum fast path.
     pub fn request_restore(&mut self) {
         self.note_activity();
         let o = self.app.global::<OnboardingRestoreGlobal>();
@@ -2531,6 +2568,7 @@ impl AppVm {
                         // No startup config (only possible outside main):
                         // degrade to a Private restore of the running Core.
                         tracing::warn!("restore: no base config — using Private");
+                        self.onboarding_restore.scan_as_private();
                         let wallet = req.into_wallet();
                         h.call(
                             move |core, rt| rt.block_on(core.restore_wallet(wallet)),
@@ -2540,18 +2578,15 @@ impl AppVm {
                         );
                         return;
                     };
-                    self.restore_seq += 1;
-                    let seq = self.restore_seq;
-                    self.pending_restore = Some((seq, req));
                     let cfg = Self::fast_restore_config(&base);
-                    h.restart(cfg, move |res| match res {
-                        Ok(()) => {
-                            let _ = tx.send(VmResult::RestartDone(seq));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(VmResult::Restore(Err(e)));
-                        }
-                    });
+                    let wallet = req.into_wallet();
+                    h.restart_then(
+                        cfg,
+                        move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                        move |res| {
+                            let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                        },
+                    );
                 } else {
                     let wallet = req.into_wallet();
                     h.call(
@@ -2611,8 +2646,11 @@ impl AppVm {
     /// The "Import wallet" button fired (or Return on the form): validate
     /// through the VM, then `Core::restore_wallet` with the picked source
     /// (dump file / WIF / xpub — P5-A2-3 decision 1). Same call as the
-    /// restore screen; no Fast restart (v0 import has no mode choice — the
-    /// wallet imports in place, full history).
+    /// restore screen, and since P6-X63b the same route: Private imports
+    /// in place (P2P only); Fast (the default) restarts the Core with the
+    /// Electrum fast path on and creates the wallet before its startup
+    /// runs (`CoreHandle::restart_then`). No startup config (only outside
+    /// `main`) degrades Fast to Private, as the restore screen does.
     pub fn request_import(&mut self) {
         self.note_activity();
         let o = self.app.global::<OnboardingImportGlobal>();
@@ -2642,6 +2680,15 @@ impl AppVm {
         // on the result or the cancel.
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
+        let fast_cfg = match (req.fast, &self.base_config) {
+            (true, Some(base)) => Some(Self::fast_restore_config(base)),
+            (true, None) => {
+                tracing::warn!("import: no base config — using Private");
+                self.onboarding_import.scan_as_private();
+                None
+            }
+            (false, _) => None,
+        };
         self.sync_all();
         confirm.zeroize();
         wif.zeroize(); // the frozen RestoreSource holds the key now
@@ -2650,12 +2697,21 @@ impl AppVm {
             Some(h) => {
                 let h = h.clone();
                 let wallet = req.into_wallet();
-                h.call(
-                    move |core, rt| rt.block_on(core.restore_wallet(wallet)),
-                    move |res| {
-                        let _ = tx.send(VmResult::Import(flatten_result(res)));
-                    },
-                );
+                match fast_cfg {
+                    Some(cfg) => h.restart_then(
+                        cfg,
+                        move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                        move |res| {
+                            let _ = tx.send(VmResult::Import(flatten_result(res)));
+                        },
+                    ),
+                    None => h.call(
+                        move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                        move |res| {
+                            let _ = tx.send(VmResult::Import(flatten_result(res)));
+                        },
+                    ),
+                }
             }
             None => {
                 let _ = tx.send(VmResult::Import(Err(CoreError::NotStarted)));
@@ -3007,37 +3063,8 @@ impl AppVm {
                         }
                     }
                 }
-                VmResult::RestartDone(seq) => {
-                    // The Fast restart landed: fire the restore itself —
-                    // unless a newer request (or a cancel) superseded it.
-                    let Some((pseq, req)) = self.pending_restore.take() else {
-                        continue;
-                    };
-                    if pseq != seq || !self.onboarding_restore.restore_in_flight() {
-                        continue;
-                    }
-                    let tx = self.results_tx.clone();
-                    match &self.handle {
-                        Some(h) => {
-                            let h = h.clone();
-                            let wallet = req.into_wallet();
-                            h.call(
-                                move |core, rt| rt.block_on(core.restore_wallet(wallet)),
-                                move |res| {
-                                    let _ = tx.send(VmResult::Restore(flatten_result(res)));
-                                },
-                            );
-                        }
-                        None => {
-                            let _ = tx.send(VmResult::Restore(Err(CoreError::NotStarted)));
-                        }
-                    }
-                }
                 VmResult::Restore(res) => {
                     self.sections.onboarding_restore.dirty = true;
-                    // A restart failure left the request pending; take it
-                    // either way so its SecretStrings drop.
-                    self.pending_restore = None;
                     // The typed password / confirm clears on both outcomes
                     // (the VM's SecretString cleared inside apply_restore).
                     let o = self.app.global::<OnboardingRestoreGlobal>();
@@ -4036,6 +4063,14 @@ impl AppVm {
             return;
         }
         self.request_core_lock();
+    }
+
+    /// P6-X63b: a first-scan screen (restore or import) is showing its
+    /// progress step — where the P2P fallback line takes the place of the
+    /// Electrum warning toast.
+    fn first_scan_on_screen(&self) -> bool {
+        self.onboarding_restore.step() == onboarding_restore::Step::Restoring
+            || self.onboarding_import.step() == onboarding_import::Step::Importing
     }
 
     /// The current route (for tests and shots).
@@ -7150,6 +7185,10 @@ impl AppVm {
         o.set_blocks_line(or_.blocks_line().into());
         o.set_eta_line(or_.eta_line().into());
         o.set_peers_line(or_.peers_line().into());
+        // P6-X63b: the step list, the total bar and the fallback line.
+        o.set_steps(scan_step_model(&or_.step_rows()));
+        o.set_total_fraction(or_.total_fraction() as f32);
+        o.set_note_line(or_.note_line().into());
         o.set_created(or_.created());
     }
 
@@ -7179,6 +7218,15 @@ impl AppVm {
         o.set_blocks_line(oi.blocks_line().into());
         o.set_eta_line(oi.eta_line().into());
         o.set_peers_line(oi.peers_line().into());
+        // P6-X63b: the mode cards, the step list, the total bar and the
+        // fallback line.
+        o.set_mode_sel(match oi.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_steps(scan_step_model(&oi.step_rows()));
+        o.set_total_fraction(oi.total_fraction() as f32);
+        o.set_note_line(oi.note_line().into());
         o.set_created(oi.created());
         // P5-FX-021: the xpub placeholder (chain-derived).
         o.set_xpub_hint(oi.xpub_hint().into());
@@ -7500,6 +7548,11 @@ impl AppVm {
     /// Write the `Home` global now (counted for the P6-V41b test hook).
     fn write_home(&mut self) {
         self.home_syncs += 1;
+        // P6-X69c: X69's settled-state slot is the ONLY source of Home's
+        // "not final yet" note (design §3.3) — poll it in; the slot is
+        // sticky (`None` before any scan phase ran in this process), so
+        // the VM keeps a test-seam value the app never overrides.
+        self.home.set_scan_state(rl_core::spv::spv_scan_state());
         home::sync_to_global(&self.app, &self.home, home::unix_now());
     }
 
@@ -7729,6 +7782,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<OnboardingRestoreGlobal>()
         .on_mode_selected(move |m: i32| {
             with_vm(&v, |vm| vm.mode_selected(m));
+        });
+    // P6-X63b: the import screen's Private / Fast cards (the same component).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_mode_selected(move |m: i32| {
+            with_vm(&v, |vm| vm.import_mode_selected(m));
         });
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()

@@ -1,0 +1,6 @@
+# P6-AS11 (rl-core: asset name check — local name list + Raptoreum explorer)
+.cards/P6-AS11*
+crates/rl-core/src/asset_names.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/queries.rs
+RETRY-NOTES-p6-as11-namecheck.md

@@ -495,6 +495,32 @@ impl CoreHandle {
         cfg: CoreConfig,
         on_done: impl FnOnce(Result<(), CoreError>) + Send + 'static,
     ) {
+        self.restart_then(cfg, |_core, _rt| (), on_done);
+    }
+
+    /// [`Self::restart`], then `before_startup` on the NEW `Core` before
+    /// its startup thread spawns (P6-X63b). A Fast restore or import
+    /// creates its wallet here, so the startup's Scan phase adopts it and
+    /// takes the verified-Electrum fast path (`spv.rs`, the only place it
+    /// lives): a wallet created after the startup had passed that phase
+    /// would reach the steady pump's appear path, which scans P2P from
+    /// the wallet's start. The closure runs on the core-restart thread
+    /// with the slots still held (no call can slip in between) and the
+    /// handle's runtime; its value comes back through `on_done`. It runs
+    /// only when the NEW config started: a refused or failed restart
+    /// drops it unrun (its captured secrets drop with it) and reports
+    /// the restart's error. A panicking step reports `CoreError::Other`
+    /// with the panic message, and the new pair is still installed and
+    /// runs, as for any success (review C2).
+    pub fn restart_then<T, F>(
+        &self,
+        cfg: CoreConfig,
+        before_startup: F,
+        on_done: impl FnOnce(Result<T, CoreError>) + Send + 'static,
+    ) where
+        T: Send + 'static,
+        F: FnOnce(&Core, &Runtime) -> T + Send + 'static,
+    {
         let inner = Arc::clone(&self.inner);
         // `on_done` must fire exactly once, whether the worker thread runs or
         // the spawn itself fails — park it where both paths can reach it.
@@ -509,7 +535,7 @@ impl CoreHandle {
                 // wiring's `subscribe()` reads the same core slot these
                 // guards hold, so a re-wire inside would self-deadlock
                 // (P5-FX-005 retry 2).
-                let result: Result<(Result<(), CoreError>, bool), Box<dyn Any + Send>> =
+                let result: Result<(Result<T, CoreError>, bool), Box<dyn Any + Send>> =
                     catch_unwind(AssertUnwindSafe(|| {
                         // Lock order: core, then driver (the only order this
                         // module uses — no deadlock with `stop`). P6-A2j:
@@ -550,6 +576,23 @@ impl CoreHandle {
                                 // CLI's steady cadence. (Spawn BEFORE the
                                 // slot takes ownership: the spawners borrow
                                 // the driver.)
+                                // P6-X63b: the caller's step on the new
+                                // Core runs first (a Fast restore's wallet
+                                // must exist when the startup scans).
+                                // Review C2: its own catch — both slots
+                                // were taken above, so a panic unwinding
+                                // to the outer catch would drop the new
+                                // pair and leave the app with no Core.
+                                let value = catch_unwind(AssertUnwindSafe(|| {
+                                    before_startup(&core, &inner.runtime)
+                                }))
+                                .map_err(|payload| {
+                                    let msg = panic_message(&payload);
+                                    tracing::error!(
+                                        "core handle: the restart step panicked: {msg}"
+                                    );
+                                    CoreError::Other(msg)
+                                });
                                 driver.spawn_startup();
                                 driver.spawn_pump(PUMP_EVERY);
                                 *core_slot = Some(core);
@@ -558,7 +601,7 @@ impl CoreHandle {
                                     .last_config
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner()) = Some(next_config);
-                                (Ok(()), true)
+                                (value, true)
                             }
                             Err(RestartError::Kept { pair: (core, driver), error }) => {
                                 // Pre-teardown refusal (an unparseable
