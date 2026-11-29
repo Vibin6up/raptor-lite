@@ -23,10 +23,12 @@ use std::sync::atomic::Ordering;
 use rl_core::api::{
     AssetMintDraft, Core, CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase,
 };
+use rl_core::spv::ScanState;
 use rl_core::{Address, Params, RecordingBroadcaster};
 use rl_primitives::asset_tx::{MintAssetTx, NewAssetTx, asset_id_for_txid};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid, inputs_hash};
+use rl_wallet::builder::asset_issue::mint_output;
 use rl_wallet::keys::{Keychain, Mnemonic};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use rusqlite::Connection;
@@ -127,8 +129,9 @@ fn crafted_create(p: &NewAssetTx, to: Hash160, n: u32) -> (RawTx, String) {
     (tx, id)
 }
 
-/// A mint of `asset_id` of any origin. The wallet never checks a mint's
-/// signature: its block is the proof.
+/// A mint of `asset_id` of any origin with a signature nobody made. In a
+/// block it still counts (the block is the proof); outside one it is
+/// nothing (P6-AS6, A5 review C1).
 fn crafted_mint(asset_id: &str, to: Hash160, n: u32) -> RawTx {
     let mut tx = special(10, vec![], to, n);
     tx.extra_payload = MintAssetTx {
@@ -168,19 +171,47 @@ fn mine(dir: &Path, txs: &[&RawTx], height: u64) {
         .unwrap();
 }
 
-/// Write `tx` as seen in the mempool (not in a block).
+/// Write `tx` as seen in the mempool (not in a block) by two peers.
 fn seen(dir: &Path, tx: &RawTx) {
+    seen_by(dir, tx, 2);
+}
+
+/// Write `tx` as seen in the mempool by `peers` peers (1: one peer's word,
+/// status Unverified).
+fn seen_by(dir: &Path, tx: &RawTx, peers: u32) {
     let mut ledger = Ledger::open(wallet_path(dir), Params::REGTEST).unwrap();
     ledger
         .apply(&LedgerEvent::SeenUnconfirmed {
             tx: tx.clone(),
-            peers: 2,
+            peers,
         })
         .unwrap();
 }
 
+/// A plain (version 1) payment of `out` from a coin no wallet here knows.
+fn payment(out: TxOut, n: u32) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::of(b"an outside coin"),
+                vout: n,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFF_FFFF,
+        }],
+        outputs: vec![out],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+/// Synced as the live sync reports it: steady state at `height` and the
+/// scan settled at the tip (P6-AS6, A5 review C2: a mint needs both).
 async fn synced(core: &Core, height: u32) {
     core.test_publish_sync(SyncPhase::SteadyState, height).await;
+    core.test_set_scan_state(ScanState::Settled);
 }
 
 /// Wire a recording stand-in that answers `reject` (or the txid).
@@ -421,8 +452,9 @@ async fn owned_assets_are_the_creates_this_wallet_signs_for() {
 }
 
 /// Mints count from the ledger: in a block = confirmed (any origin and any
-/// target: Core counts every mint), not in a block = pending; a mint of
-/// another asset counts for that asset only; all used refuses.
+/// target: Core counts every mint), an unsigned one outside a block is
+/// nothing; a mint of another asset counts for that asset only; all used
+/// refuses.
 #[tokio::test]
 async fn mints_count_when_in_a_block_and_naming_the_asset() {
     let _lock = lock().await;
@@ -450,9 +482,9 @@ async fn mints_count_when_in_a_block_and_naming_the_asset() {
         let a = owned.iter().find(|a| a.asset_id == want).unwrap();
         (a.mints_confirmed, a.mint_pending)
     };
-    assert_eq!(of(&id), (1, true));
+    assert_eq!(of(&id), (1, false));
     assert_eq!(of(&other_id), (1, false));
-    assert_eq!(refusal(core.draft_asset_mint(&id).await), MINT_PENDING);
+    assert_eq!(core.draft_asset_mint(&id).await.unwrap().mint_number, 2);
     assert_eq!(
         core.draft_asset_mint(&other_id).await.unwrap().mint_number,
         2
@@ -467,6 +499,134 @@ async fn mints_count_when_in_a_block_and_naming_the_asset() {
         refusal(core.draft_asset_mint(&id).await),
         "All 2 mints are used."
     );
+    core.stop();
+}
+
+/// A5 review C1: anyone can relay a type-10 transaction naming our asset
+/// (the id is public) that pays a little to this wallet. One the owner
+/// did not sign never blocks our minting, however many peers show it. Our
+/// own unconfirmed mint does, and so does one the owner key signed
+/// somewhere else (the same wallet on another machine).
+#[tokio::test]
+async fn only_a_mint_the_owner_signed_is_pending() {
+    let _lock = lock().await;
+    let (core, dir, me, id) = crafted_wallet("c1", "SQUATTED", 5).await;
+
+    seen_by(&dir, &crafted_mint(&id, me, 3), 1);
+    seen_by(&dir, &crafted_mint(&id, me, 4), 2);
+    let a = &core.owned_assets().await.unwrap()[0];
+    assert_eq!(
+        (a.mints_confirmed, a.mint_pending),
+        (0, false),
+        "a mint the owner did not sign is not ours to wait for"
+    );
+    let answer = wire(None);
+    let d = core
+        .draft_asset_mint(&id)
+        .await
+        .unwrap_or_else(|e| panic!("mint draft with a forged mint around: {e}"));
+    assert_eq!(d.mint_number, 1);
+    core.confirm(d.draft.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("mint confirm: {e}"));
+    let ours = answer.last().expect("the mint was broadcast");
+
+    // Our own mint is pending.
+    let a = &core.owned_assets().await.unwrap()[0];
+    assert_eq!((a.mints_confirmed, a.mint_pending), (0, true));
+    assert_eq!(refusal(core.draft_asset_mint(&id).await), MINT_PENDING);
+
+    // The same mint as another copy of this wallet sees it: not recorded
+    // as ours, still signed by the owner at the current supply.
+    let conn = Connection::open(wallet_path(&dir)).unwrap();
+    let n = conn
+        .execute(
+            "UPDATE transactions SET is_own = 0 WHERE txid = ?1",
+            [ours.txid().as_bytes().to_vec()],
+        )
+        .unwrap();
+    assert_eq!(n, 1, "the mint row");
+    drop(conn);
+    let a = &core.owned_assets().await.unwrap()[0];
+    assert_eq!((a.mints_confirmed, a.mint_pending), (0, true));
+    assert_eq!(refusal(core.draft_asset_mint(&id).await), MINT_PENDING);
+
+    // A mint that landed in a block first moves the supply: the signature
+    // above no longer matches it (Core refuses it too), so the next mint
+    // is allowed.
+    mine(&dir, &[&crafted_mint(&id, me, 3)], 7);
+    synced(&core, 7).await;
+    let a = &core.owned_assets().await.unwrap()[0];
+    assert_eq!((a.mints_confirmed, a.mint_pending), (1, false));
+    assert_eq!(core.draft_asset_mint(&id).await.unwrap().mint_number, 2);
+    core.stop();
+}
+
+/// A5 review C2: following the tip is not enough. While the scan still
+/// catches up (blocks after a restart), a mint count can be short, so a
+/// mint waits for the scan to settle, at the draft and at the confirm.
+#[tokio::test]
+async fn mint_waits_for_the_scan_to_settle() {
+    let _lock = lock().await;
+    let (core, _dir, _me, id) = crafted_wallet("c2", "SCANNED", 5).await;
+    let answer = wire(None);
+    for state in [ScanState::Initial, ScanState::Recheck, ScanState::CatchUp] {
+        core.test_set_scan_state(state);
+        assert_eq!(
+            refusal(core.draft_asset_mint(&id).await),
+            NOT_SYNCED,
+            "{state:?}"
+        );
+    }
+    core.test_set_scan_state(ScanState::Settled);
+    let d = core.draft_asset_mint(&id).await.unwrap();
+    core.test_set_scan_state(ScanState::CatchUp);
+    assert_eq!(
+        confirm_refusal(core.confirm(d.draft.id, pw()).await),
+        NOT_SYNCED
+    );
+    assert_eq!(answer.calls.load(Ordering::SeqCst), 0, "nothing was sent");
+    core.test_set_scan_state(ScanState::Settled);
+    let d = core.draft_asset_mint(&id).await.unwrap();
+    core.confirm(d.draft.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("mint confirm: {e}"));
+    core.stop();
+}
+
+/// A mint is paid in plain RTM only. A coin carrying an asset (here with
+/// RTM on it) never pays the fee: with too little plain RTM the draft
+/// refuses (S-R5), and with enough it leaves the asset coin alone.
+#[tokio::test]
+async fn a_mint_never_spends_an_asset_coin() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("assetcoin").await;
+    seed_spork22(&dir, Some(SPORK_100));
+    let addr = core.receive_address(None).await;
+    fund(&dir, &addr, 50 * COIN, 0);
+    let me = h160(&addr);
+    let p = payload("HOLDER", me, me, 5);
+    let (create, id) = crafted_create(&p, me, 1);
+    let units = TxOut {
+        value: 1_000 * COIN,
+        ..mint_output(&p, &id).unwrap()
+    };
+    mine(&dir, &[&create, &payment(units, 2)], 6);
+    synced(&core, 6).await;
+    assert_eq!(
+        refusal(core.draft_asset_mint(&id).await),
+        "Not enough RTM. You need 100 RTM for the fee."
+    );
+
+    fund(&dir, &addr, 200 * COIN, 1);
+    synced(&core, 6).await;
+    let d = core.draft_asset_mint(&id).await.unwrap();
+    assert!(!d.draft.inputs.is_empty());
+    for i in &d.draft.inputs {
+        assert!(i.asset.is_none(), "an asset coin pays for nothing: {i:?}");
+    }
+    let spent: u64 = d.draft.inputs.iter().map(|i| i.value_sats.unwrap()).sum();
+    assert!(spent <= 251 * COIN, "{spent}");
     core.stop();
 }
 

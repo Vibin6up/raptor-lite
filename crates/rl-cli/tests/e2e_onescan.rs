@@ -421,7 +421,11 @@ impl SyncRun {
             args.push("--timeout".into());
             args.push(format!("{t}s"));
         }
-        let mut c = std::process::Command::new(rl_cli_path());
+        // A test run started as a background job inherits an ignored SIGINT,
+        // and `sync` keeps it ignored: the quit below would do nothing.
+        // `env` execs, so the child's pid is still rl-cli's own.
+        let mut c = std::process::Command::new("env");
+        c.arg("--default-signal=INT").arg(rl_cli_path());
         c.env_remove("RL_DATA_DIR");
         c.env_remove("RL_VAULT_PASSWORD");
         c.env_remove("RL_2FA_CODE");
