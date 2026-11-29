@@ -7767,6 +7767,23 @@ impl SpvRuntime {
                 // A scan-delivered tx is mined by definition; it also
                 // settles any own broadcast of the same txid.
                 self.own.mined(tx.txid());
+                // P6-X64b (X64-DIAG Fix 1): a bloom false positive — a tx
+                // that cannot touch the wallet (no row for it, pays
+                // nothing, spends nothing) — costs no ledger write, no
+                // header-times rewrite and no change-counter bump: the
+                // counter rebuilds the cached watch set, and a full-scan
+                // round delivers one of these per non-matching tx. The
+                // check IS the apply's own early return (the one shared
+                // `would_book_on` in the ledger), so a real wallet tx in
+                // the scanned range is never skipped — a spend of a coin
+                // booked earlier in the same batch (shared transaction)
+                // is seen and books with the block's time.
+                let Some(ledger) = self.ledger.as_ref() else {
+                    return Ok(());
+                };
+                if !ledger.would_book(&tx).map_err(map_ledger)? {
+                    return Ok(());
+                }
                 // P4-B1-F2: record the confirming block's verified time
                 // first, so the ledger's `Mined` stores it (a restore's
                 // time-locked coin then matures by chain clock, not wall
@@ -12091,6 +12108,323 @@ pub(crate) mod tests {
                 .expect("status read"),
             Some(TxStatus::Final)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X64b (X64-DIAG Fix 1): a scan-delivered bloom false positive — a
+    /// tx that cannot touch the wallet (no row for it, pays nothing we
+    /// watch, spends nothing we hold) — costs NO ledger work: no
+    /// `transactions` row and no change-counter bump (the bump rebuilds the
+    /// cached watch set, so a full-scan batch of non-matching txs was
+    /// rebuilding it on every tx). And a REAL wallet tx in the same scanned
+    /// range still books: a payment to the watched address lands a
+    /// Confirmed row and exactly one counter bump.
+    #[test]
+    fn scan_false_positive_costs_no_ledger_work() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+        use rl_wallet::ledger::change_counter;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-x64b-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // One watched address — the wallet's only interest, so every other
+        // tx is a false positive.
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        fn p2pkh(h: [u8; 20]) -> Vec<u8> {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(&h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        }
+        fn paying(script: Vec<u8>, value: u64) -> RawTx {
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        }
+        let counter_of = |rt: &SpvRuntime| {
+            change_counter(rt.ledger.as_ref().expect("ledger open").db().conn())
+                .expect("counter reads")
+        };
+
+        let (sender, _receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        let fp_h = [9u8; 20];
+        let fp = paying(p2pkh(fp_h), 100);
+        let c0 = counter_of(&rt);
+
+        // The false positive: no row, no counter bump.
+        rt.on_event(SpvEvent::ScanTx {
+            tx: fp.clone(),
+            height: 10,
+            block_hash: Hash256::of(&[0xBB; 32]),
+        })
+        .expect("false positive applies");
+        assert_eq!(
+            counter_of(&rt),
+            c0,
+            "a false positive must not bump the change counter"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&fp.txid())
+                .expect("status read"),
+            None,
+            "a false positive books no row"
+        );
+
+        // A REAL wallet tx in the same scanned range still books: one row,
+        // one bump.
+        let real = paying(p2pkh(h), 5000);
+        rt.on_event(SpvEvent::ScanTx {
+            tx: real.clone(),
+            height: 11,
+            block_hash: Hash256::of(&[0xCC; 32]),
+        })
+        .expect("real tx applies");
+        assert_eq!(
+            counter_of(&rt),
+            c0 + 1,
+            "a real wallet tx bumps exactly once"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&real.txid())
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "a real wallet tx in a scanned range can never be missed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X64b-f1 item 3: the real in-batch spend, at the
+    /// `apply_scan_batch_with_marker` level — one batch holding a payment
+    /// to the watched address, three bloom false positives and a spend of
+    /// that payment, applied in ONE transaction. Both wallet txs book
+    /// Confirmed with their OWN confirming block's time (the spend does
+    /// not inherit the payment's time), the false positives leave no row,
+    /// and the batch's marker commits with the rows.
+    #[test]
+    fn apply_scan_batch_books_the_in_batch_spend_with_block_times() {
+        use rl_primitives::address::Address;
+        use rl_primitives::tx::{TxIn, TxOut, Txid};
+
+        fn p2pkh(h: [u8; 20]) -> Vec<u8> {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(&h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        }
+        fn build(ins: &[(Txid, u32)], outs: &[(Vec<u8>, u64)]) -> RawTx {
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: ins
+                    .iter()
+                    .map(|(t, v)| TxIn {
+                        prev_out: OutPoint { txid: *t, vout: *v },
+                        script_sig: Vec::new(),
+                        sequence: 0xFFFF_FFFF,
+                    })
+                    .collect(),
+                outputs: outs
+                    .iter()
+                    .map(|(s, v)| TxOut {
+                        script: s.clone(),
+                        value: *v,
+                    })
+                    .collect(),
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-x64b-f1-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let path = dir.join("wallet.sqlite");
+        let mut ledger = Ledger::create(&path, net).expect("ledger creates");
+        // One watched address — the wallet's only interest, so the three
+        // payments to other addresses are false positives.
+        let ours_h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(ours_h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        // Block times for heights 10 and 11. The retention policy keeps a
+        // non-mined height only while it is the newest, so seed a mined
+        // row at 10 first, then record both times.
+        ledger
+            .apply(&LedgerEvent::Mined {
+                tx: build(&[], &[(p2pkh(ours_h), 50_000)]),
+                height: 10,
+                block_hash: Hash256::of(&[1u8; 32]),
+            })
+            .expect("seed books at height 10");
+        ledger
+            .note_header_times(&[(10, 1000)])
+            .expect("height 10's time records");
+        ledger
+            .note_header_times(&[(11, 2000)])
+            .expect("height 11's time records");
+
+        // The batch: a payment to us (height 10), three false positives
+        // (height 10) and a spend of that payment (height 11).
+        let f1_h = [9u8; 20];
+        let f2_h = [10u8; 20];
+        let f3_h = [11u8; 20];
+        let pay = build(&[], &[(p2pkh(ours_h), 5000)]);
+        let fp1 = build(&[], &[(p2pkh(f1_h), 100)]);
+        let fp2 = build(&[], &[(p2pkh(f2_h), 100)]);
+        let fp3 = build(&[], &[(p2pkh(f3_h), 100)]);
+        let spend = build(&[(pay.txid(), 0)], &[(p2pkh(f1_h), 4000)]);
+        let events = [
+            SpvEvent::ScanTx {
+                tx: pay.clone(),
+                height: 10,
+                block_hash: Hash256::of(&[0xAA; 32]),
+            },
+            SpvEvent::ScanTx {
+                tx: fp1.clone(),
+                height: 10,
+                block_hash: Hash256::of(&[0xAA; 32]),
+            },
+            SpvEvent::ScanTx {
+                tx: fp2.clone(),
+                height: 10,
+                block_hash: Hash256::of(&[0xAA; 32]),
+            },
+            SpvEvent::ScanTx {
+                tx: fp3.clone(),
+                height: 10,
+                block_hash: Hash256::of(&[0xAA; 32]),
+            },
+            SpvEvent::ScanTx {
+                tx: spend.clone(),
+                height: 11,
+                block_hash: Hash256::of(&[0xBB; 32]),
+            },
+        ];
+
+        let (sender, _receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        )
+        .with_wallet_db(Some(path.clone()));
+
+        rt.apply_scan_batch_with_marker(&events, Some(11))
+            .expect("the batch stores");
+
+        // A booked row's (status, height, time); a false positive has none.
+        let row_of = |id: &Txid| match rt
+            .ledger
+            .as_ref()
+            .expect("ledger open")
+            .db()
+            .conn()
+            .query_row(
+                "SELECT status, height, time FROM transactions WHERE txid = ?1",
+                rusqlite::params![id.as_bytes().to_vec()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            ) {
+            Ok(v) => Some(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => panic!("row read: {e}"),
+        };
+
+        // Both wallet txs: Confirmed, each with its OWN block's time.
+        assert_eq!(
+            row_of(&pay.txid()),
+            Some(("Confirmed".into(), Some(10), 1000)),
+            "the payment books Confirmed with its block's time"
+        );
+        assert_eq!(
+            row_of(&spend.txid()),
+            Some(("Confirmed".into(), Some(11), 2000)),
+            "the in-batch spend books Confirmed with ITS OWN block's time"
+        );
+        // The three false positives: no row.
+        for fp in [&fp1, &fp2, &fp3] {
+            assert_eq!(row_of(&fp.txid()), None, "a false positive books no row");
+        }
+        // The batch's marker committed with its rows (one transaction).
+        let stored: String = rt
+            .ledger
+            .as_ref()
+            .expect("ledger open")
+            .db()
+            .conn()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'scanned_height'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("marker stored");
+        assert_eq!(stored, "11", "the batch's marker stored with its rows");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
