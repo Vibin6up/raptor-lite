@@ -258,6 +258,18 @@ pub enum CoreError {
     /// still change: no plan is made until it settles (P6-X61, Michael
     /// 11-27). Nothing is stored.
     StillSyncing,
+    /// [`Core::draft_send`] (Send and Send all), the redraft, the sweeps
+    /// asset sends, the asset create and the mint: the wallet's SAVED
+    /// first-scan-pending flag is set — restore and key import write it,
+    /// and the round that ends with the scan settled clears it (not
+    /// paused, marker at tip, no floor; reachable by `rl sync`). It survives a restart and covers the cases the live
+    /// sync line cannot (restore right before shutdown, a paused first
+    /// scan, every app start of an already-settled wallet — X77 review
+    /// C1-C2, Michael 11-28). No key (created or older wallets) is
+    /// allowed; an unreadable ledger refuses (fail closed). The
+    /// consolidation plan checks it too and refuses with X61's
+    /// [`CoreError::StillSyncing`]. Nothing else is stored.
+    FirstScanPending,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -427,6 +439,12 @@ impl std::fmt::Display for CoreError {
             CoreError::StillSyncing => write!(
                 f,
                 "The wallet is still syncing. Consolidation can start once it is synced."
+            ),
+            // P6-X77: the send form's words for the same unsettled state
+            // (the first scan's coin list may still change).
+            CoreError::FirstScanPending => write!(
+                f,
+                "The wallet is still syncing. You can send once it is synced."
             ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
@@ -2122,6 +2140,14 @@ impl Core {
     /// with a typed error when spork 22 is unknown (no sync yet), when both
     /// triggers are absent, or when `updatable_by_destination` is set (the
     /// v0 builder hardcodes it `false`, spec 05 §3.5).
+    ///
+    /// `FirstScanPending` (P6-X77-f1) while the wallet's saved
+    /// first-scan-pending flag is set: restore and key import write it,
+    /// and until a round ends with the scan settled — across restarts,
+    /// a paused first scan, and every app start of an already-settled
+    /// wallet (X77 review C1-C2; the live sync line could not see those) —
+    /// Send and Send all refuse. No key (created or older wallets) =
+    /// allowed; an unreadable ledger = refused (fail closed).
     pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }
@@ -2540,7 +2566,8 @@ impl Core {
     /// `StillSyncing` while a sync this process started has not settled
     /// (P6-X61: the latest sync below its target or an uncovered range, the
     /// onboarding screens' gate; before any sync, as in the CLI's one-shot
-    /// `consolidate`, the stored state is used).
+    /// `consolidate`, the stored state is used) or while the saved
+    /// first-scan-pending flag is set (P6-X77).
     pub async fn plan_consolidation(
         &self,
         threshold_sats: u64,
@@ -3042,6 +3069,7 @@ mod tests {
             CoreError::SpendingWindowClosed,
             CoreError::WalletFileChanged,
             CoreError::StillSyncing,
+            CoreError::FirstScanPending,
         ]);
         for e in &errors {
             let msg = e.to_string();

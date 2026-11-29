@@ -2979,6 +2979,9 @@ fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
         .expect("tokio runtime builds");
     rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
         .expect("the backup restores while the app runs");
+    // P6-X77-f1 (X77 Fable review C1): the backup came from a settled
+    // wallet: its first-scan flag is already clear.
+    set_wallet_setting(&dir, "bk-1", "first_scan_pending", "0");
     assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the backup's coin");
 
     // The attach round fails: the wallet is in the slot, its ledger is not
@@ -3285,6 +3288,12 @@ fn x45b_unattached(
         .expect("tokio runtime builds");
     rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
         .expect("the backup restores while the app runs");
+    // P6-X77-f1 (X77 Fable review C1): the backup came from a SETTLED
+    // wallet and the fixture restarts it before attach — its first-scan
+    // flag is already clear. Pin that here: these scenarios test the
+    // attach window, not the first-scan block (it has its own
+    // scenario below).
+    set_wallet_setting(&dir, "bk-1", "first_scan_pending", "0");
     let db = dir.join("main").join("wallets").join("bk-1.sqlite");
     let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
     blocker
@@ -3607,6 +3616,71 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
         "nothing is sent again"
     );
 
+    core.stop();
+}
+
+/// P6-X77-f1 (X77 Fable review C1-C2): **the first-scan block reads the
+/// saved per-wallet flag, not the live sync line.** A mnemonic restore
+/// writes the flag; the round that fails to attach the wallet (as in
+/// scenario 19) settles nothing, so a send is refused from the flag while
+/// the first scan still runs; the one settled steady round the runtime
+/// declares clears the flag to its settled marker (`rl sync` reaches that
+/// point), and the same send drafts again. Both the refusal and the
+/// release are on the saved bit.
+#[test]
+fn a_first_scan_pending_flag_refuses_until_the_settle_round_clears_it() {
+    let payee = mnemonic_first_address("x77f1-probe");
+    let coin = pay_tx(&payee, 46);
+    let (dir, core, _side) = hand_over_app("x77f1-flag", Some((coin, TIP - 5)), TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = restore_while_running(&core, "src-1", BIRTHDAY);
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("1"),
+        "the restore writes the flag"
+    );
+
+    // The round that would attach the wallet fails (the db is write-locked,
+    // as in scenario 19): nothing settles, the flag stays.
+    let db = dir.join("main").join("wallets").join("src-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+
+    rt.block_on(core.unlock(x45b_password()))
+        .expect("the wallet unlocks");
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
+    assert!(
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the flag-set wallet refuses from the saved bit, {refused:?}"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("1"),
+        "the refusal clears nothing"
+    );
+
+    // The good rounds: the scan settles, and the one settled steady round
+    // the runtime declares clears the flag to its settled marker.
+    for round in 2..=8 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+        if wallet_setting(&dir, "src-1", "first_scan_pending").as_deref() == Some("0") {
+            break;
+        }
+    }
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("0"),
+        "the settle round cleared the flag"
+    );
+    rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the settled wallet drafts the same send again");
     core.stop();
 }
 
