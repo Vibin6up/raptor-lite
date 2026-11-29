@@ -820,6 +820,30 @@ pub enum TxStatus {
     Dropped,
 }
 
+/// The issue kind of a tx's raw bytes (P6-AS8, asset-create spec §3.4/§4):
+/// an asset create (type 8) or a mint (type 10) — the activity rows read
+/// "Created asset X" / "Minted X" instead of a plain send to self. Filled
+/// from the raw bytes the same way [`TxSummary::consolidation`] is; every
+/// other tx (and a payload that does not decode) is `None` — the row stays
+/// as it read before, never a panic on chain data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueKind {
+    /// An asset create (raw `03 00 08 00`: version 3, type 8): the new
+    /// asset's name, from the decoded `NewAssetTx` payload.
+    Created {
+        /// The created asset's name (UTF-8, from the payload).
+        name: String,
+    },
+    /// A mint (raw `03 00 0a 00`: version 3, type 10): the minted asset's
+    /// id (the creating txid's hex), from the decoded `MintAssetTx` payload.
+    Minted {
+        /// The minted asset's id.
+        asset_id: String,
+        /// The minted base units: the first output that moves this asset.
+        amount: Option<i64>,
+    },
+}
+
 /// One row of history (PLAN §4.7 `TxChanged(TxSummary)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxSummary {
@@ -850,6 +874,13 @@ pub struct TxSummary {
     /// is accurate. A 1-input self-send is not one. Activity titles such a
     /// row "Input consolidation".
     pub consolidation: bool,
+    /// The issue kind (P6-AS8, asset-create spec §4): an asset create
+    /// (type 8) or a mint (type 10) decoded from the tx's raw bytes, filled
+    /// the same way [`Self::consolidation`] is; `None` for every other tx
+    /// and for a payload that does not decode (the row stays as today).
+    /// Activity titles such a row "Created asset X" / "Minted X"; the tx
+    /// detail's kind line shows the same words.
+    pub issue: Option<IssueKind>,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -880,7 +911,8 @@ pub struct TxDetail {
     pub outputs: Vec<ScriptView>,
     /// Miner fee, if computable (inputs known).
     pub miner_fee_sats: Option<u64>,
-    /// Special fee (futures/assets, whole RTM → satoshi), if any.
+    /// Special fee (asset create/mint, whole RTM → satoshi), when every
+    /// input is ours. It is not part of `miner_fee_sats`.
     pub special_fee_sats: Option<u64>,
 }
 
@@ -2404,11 +2436,13 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
-    // dust (P6-X81): the Dust list — frozen dust, Unfreeze, Sweep alone
+    // dust (P6-X81): the Dust list — frozen dust, Unfreeze (P6-X81b:
+    // "Sweep alone" is gone — a coin of at most 148 sats can never pay
+    // the 192 sat a one-coin sweep costs)
 
     /// The wallet's frozen coins (P6-X81), in ledger order. Incoming dust
     /// payments are booked frozen automatically; this lists them for the
-    /// Dust screen (Unfreeze, Sweep alone). A frozen pending coin is
+    /// Dust screen (Unfreeze). A frozen pending coin is
     /// listed too — the user must be able to unfreeze it without waiting
     /// for confirmation.
     ///
@@ -2457,29 +2491,6 @@ impl Core {
                 .unfreeze_coin(&txid, vout)
                 .map_err(|e: LedgerError| CoreError::Other(e.to_string()))
         })
-    }
-
-    /// Sweep ONE dust coin alone (P6-X81, from the Dust list): that single
-    /// coin by itself through the normal send review — the returned
-    /// [`Draft`] carries the fee the move will pay, so the user sees it
-    /// before confirming with [`Self::confirm`]. Never mixed with other
-    /// coins; a move that cannot clear the dust threshold refuses with
-    /// the same text a send would (`Other("The fee is higher than the
-    /// amount you are sending.")`-shaped, checked at the size rule).
-    ///
-    /// `to_internal`: `true` = the internal (change) chain, `false` = a
-    /// fresh external (receive) address — the same rule as
-    /// [`Self::sweep`].
-    ///
-    /// Errors: `NoWallet`, `WalletLocked`, the coin-change refusal and
-    /// the draft-refusal texts of [`Self::sweep`].
-    pub async fn sweep_dust(
-        &self,
-        txid: Txid,
-        vout: u32,
-        to_internal: bool,
-    ) -> Result<Draft, CoreError> {
-        crate::core::with_runtime(|rt| crate::send::sweep_one_dust(rt, &txid, vout, to_internal))
     }
 
     // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
@@ -4028,6 +4039,7 @@ mod tests {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

@@ -73,11 +73,15 @@ pub enum Screen {
     /// "Lost your authenticator?" (P6-V21): the reset form over the lock
     /// screen (recovery words or the reset code, then the password).
     LockReset = 24,
+    /// The create-asset form (P6-AS9a, asset-create spec §4): the fields,
+    /// the live max-supply line, the owner and Mint-to pickers. Opened from
+    /// the Assets screen's `Create asset` button.
+    AssetCreate = 25,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 25] = [
+    pub const ALL: [Screen; 26] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -103,6 +107,7 @@ impl Screen {
         Screen::OnboardingRestoreBackup,
         Screen::SecondFactorSetup,
         Screen::LockReset,
+        Screen::AssetCreate,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -140,6 +145,7 @@ impl Screen {
             Screen::OnboardingRestoreBackup => "Restore from a backup file",
             Screen::SecondFactorSetup => "Two-Factor Authentication (2FA) setup",
             Screen::LockReset => "Lost your authenticator",
+            Screen::AssetCreate => "Create asset",
         }
     }
 

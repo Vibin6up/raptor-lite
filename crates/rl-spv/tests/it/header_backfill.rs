@@ -26,7 +26,7 @@ use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::Encodable;
 use rl_primitives::network::{Chain, Params};
-use rl_spv::live::{LiveNet, extend_headers};
+use rl_spv::live::{LiveNet, extend_headers, header_run_store};
 use rl_spv::params::MAINNET;
 use rl_spv::pow::pool::{AuditPool, pool_size};
 use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy};
@@ -2589,4 +2589,203 @@ fn x82_a_marker_and_a_stale_prune_sidecar_are_both_resolved() {
         !dir.join(rl_spv::store::prune::PRUNE_PENDING_FILE).exists(),
         "the stale sidecar is dropped"
     );
+}
+
+// ------------------------------------------------------------- P6-X82b
+
+/// P6-X82b (X82 review F1). A cold open killed between seeding the
+/// checkpoint rows and writing `base_height` leaves a store with all
+/// rows and no base — and no dat either, because the cold open's
+/// `HeadersDat::open` ran last. The header run must cold-open it:
+/// before, the shape surfaced as a plain store error and no product
+/// path repaired it (the user would have to delete the chain folder).
+#[test]
+fn x82b_rows_without_a_base_and_no_dat_cold_open_in_the_header_run() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82b-no-base-no-dat");
+    let store = x45c_top_store(&dir, &chain);
+    // The kill: the rows are seeded, the base write never happened.
+    store
+        .db()
+        .execute("DELETE FROM meta WHERE key = 'base_height'", ())
+        .unwrap();
+    drop(store);
+    std::fs::remove_file(dir.join("headers.dat")).unwrap();
+    let store = header_run_store(&dir, X45B_TOP)
+        .expect("rows without a base (and no dat) are uninitialised: the cold open runs");
+    assert_eq!(
+        store.dat.base_height(),
+        X45B_TOP,
+        "the cold base is written"
+    );
+    assert_eq!(store.dat.len(), 0, "a fresh dat; the driver refills it");
+}
+
+/// P6-X82b (X82 review F1). The same rows-without-a-base shape WITH
+/// records in the dat is NOT uninitialised: a live store lost its base
+/// row, and a cold open would stamp a fresh base over its records. The
+/// error is surfaced, and nothing is written.
+#[test]
+fn x82b_rows_without_a_base_and_records_in_the_dat_are_not_stamped_over() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82b-no-base-has-dat");
+    let store = x45c_top_store(&dir, &chain);
+    let dat_before = std::fs::read(dir.join("headers.dat")).unwrap();
+    store
+        .db()
+        .execute("DELETE FROM meta WHERE key = 'base_height'", ())
+        .unwrap();
+    drop(store);
+    let err = header_run_store(&dir, X45B_TOP)
+        .expect_err("records in the dat: the shape is surfaced, not stamped over");
+    match err {
+        rl_spv::live::LiveError::Store(msg) => {
+            assert!(
+                msg.contains("base_height"),
+                "the missing-base error surfaces: {msg}"
+            );
+        }
+        other => panic!("expected a surfaced store error, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(dir.join("headers.dat")).unwrap(),
+        dat_before,
+        "the dat is untouched"
+    );
+    // No base was stamped: a plain open of the directory still fails
+    // the same way (a stamped base would open fine).
+    assert!(Store::open(&dir).is_err(), "no base was written");
+}
+
+/// P6-X82b (X82 review F2). A crash mid-swap leaves the pending marker;
+/// a cleanup that then deletes the header files (but not `chain.sqlite`)
+/// used to fail every open with a not-found I/O error, and nothing
+/// cold-opens over it anymore (item 5). A missing dat counts as zero
+/// records — a count mismatch: the old base is kept, the marker drops,
+/// and the open succeeds (the dat is recreated empty; the driver
+/// refills it). A marker of no records matches no missing dat either.
+#[test]
+fn x82b_a_pending_marker_with_a_missing_dat_keeps_the_old_base() {
+    let chain = build_chain(16);
+    for (tag, records) in [("13", X45B_TOP - A + 5), ("0", 0)] {
+        let dir = tmp_dir(&format!("x82b-marker-no-dat-{tag}"));
+        let store = x45c_top_store(&dir, &chain);
+        // The process died mid-swap: the marker (three fields) says the
+        // new dat holds this many records.
+        x45d_crash_meta(
+            &store,
+            X45B_TOP,
+            &format!("{} {} {}", A, headers_dat::EXTEND_FINAL_FILE, records),
+        );
+        drop(store);
+        // The cleanup deleted the header files (the source too).
+        std::fs::remove_file(dir.join("headers.dat")).unwrap();
+        let store = Store::open(&dir).expect("a missing dat keeps the old base");
+        assert_eq!(store.dat.base_height(), X45B_TOP, "the old base is kept");
+        assert!(!x45d_pending(&store), "the marker is dropped");
+        assert_eq!(store.dat.tip_height(), None, "the dat is recreated empty");
+    }
+}
+
+/// P6-X82b (X82 review F4). Two behaviours with no test that fails
+/// without them:
+///
+/// (a) A peer's first header that does not link to a cursor ANOTHER
+/// peer served is not bad data (the foreign peer cannot know the
+/// cursor): even above the no-ban zone it is not banned — it is asked
+/// again once and completes the extension.
+#[test]
+fn x82b_a_first_header_that_does_not_link_to_a_foreign_cursor_is_not_banned() {
+    use X45dReply::{Empty, Honest, Unlinked};
+    let chain = x45d_chain(X45D_TOP + 10);
+    let table = x45d_rows(&chain);
+    let dir = tmp_dir("x82b-foreign-cursor");
+    let bans = RecordBans::new();
+    let pol = policy(&bans);
+    let h = PEERS[0];
+    let f = PEERS[1];
+    // H serves two honest batches (the cursor stands on its own last
+    // header), then yields the head with an empty reply; F's first
+    // reply does not link to H's cursor (75 >= A + 61, so a ban
+    // condition without the same-peer comparison would fire there).
+    let fetcher = X45dFetcher::new(
+        &chain,
+        &[
+            (h, &[Honest, Honest, Empty], Honest),
+            (f, &[Unlinked], Honest),
+        ],
+    );
+    let res = x45d_run(&fetcher, &dir, table.as_slice(), &pol, &bans);
+    let calls = fetcher.calls.lock().unwrap().clone();
+    assert_eq!(res.expect("the extension completes"), X45D_TOP - 1);
+    assert!(
+        bans.taken().is_empty(),
+        "F's unlinked first header stands on H's cursor: no ban ({calls:?})"
+    );
+    assert_eq!(
+        x45b_temp(&dir),
+        x45b_bytes(&chain[A as usize..X45D_TOP as usize]),
+        "the temp file holds the honest records, each once"
+    );
+    assert_eq!(
+        calls,
+        [
+            (h.to_string(), 5, 35),
+            (h.to_string(), 40, 35),
+            (h.to_string(), 75, 0),
+            // F's first header does not link to H's cursor: a foreign
+            // cursor is not F's bad data — no ban, asked again once.
+            (f.to_string(), 75, 35),
+            (f.to_string(), 5, 35),
+            (f.to_string(), 40, 35),
+            (f.to_string(), 75, 35),
+            (f.to_string(), 110, 35),
+            (f.to_string(), 145, 35),
+            (f.to_string(), 180, 20),
+        ],
+        "F is asked again once and completes the extension"
+    );
+}
+
+/// P6-X82b (X82 review F4). Item 6 makes the marker's delete
+/// best-effort; this test makes it FAIL (a trigger on `meta` that
+/// raises on every delete) and pins the open's behaviour: the open
+/// still succeeds, the leftover marker survives, and the next open
+/// resolves it to the same base. Re-adding the `?` to the drop fails
+/// the first open.
+#[test]
+fn x82b_a_failed_marker_delete_still_reopens_to_the_same_base() {
+    let chain = build_chain(16);
+    let dir = tmp_dir("x82b-del-fail");
+    let store = x45c_top_store(&dir, &chain);
+    // The swap's source is still present: the rename never landed (the
+    // old base stays).
+    headers_dat::append_extension_records(&dir, &chain[A as usize..X45B_TOP as usize]).unwrap();
+    x45d_crash_meta(
+        &store,
+        X45B_TOP,
+        &format!("{} {} {}", A, headers_dat::EXTEND_TMP_FILE, X45B_TOP - A),
+    );
+    // Now the marker's best-effort drop fails.
+    store
+        .db()
+        .execute(
+            "CREATE TRIGGER meta_no_delete AFTER DELETE ON meta \
+             BEGIN SELECT RAISE(ABORT, 'no delete'); END;",
+            (),
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).expect("a failed marker drop does not fail the open");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    assert!(x45d_pending(&store), "the marker survives the failed drop");
+    // The leftover marker resolves to the same base on the next open.
+    store
+        .db()
+        .execute("DROP TRIGGER meta_no_delete", ())
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).expect("the leftover marker re-resolves");
+    x45d_assert_heights(&mut store, &chain, X45B_TOP, 16);
+    assert!(!x45d_pending(&store), "the marker is dropped");
 }

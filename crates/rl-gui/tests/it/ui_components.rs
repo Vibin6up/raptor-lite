@@ -2822,6 +2822,7 @@ fn g34_detail_200(label: String) -> TxDetail {
             label: Some(label),
             instant_locked: false,
             consolidation: false,
+            issue: None,
         },
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],

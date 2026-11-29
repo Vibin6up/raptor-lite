@@ -365,6 +365,92 @@ pub fn kind(e: &CoreError) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The create-asset form (P6-AS9a; asset-create spec section 4 — every string
+// verbatim; `asset_issue.rs` in rl-core holds the same refusals for the
+// Core-side mapping).
+
+/// The form's per-field errors (spec 4, "Errors").
+///
+/// - Use 3 to 128 characters: A-Z, 0-9, dot or underscore.
+/// - This name is reserved.
+/// - Enter a whole number from 1 to 21,000,000,000.
+/// - Enter a number from 1 to 65535.
+/// - Enter 0 to 8.
+/// - The IPFS hash is too long (128 characters at most).
+pub const ASSET_NAME_ERROR: &str = "Use 3 to 128 characters: A-Z, 0-9, dot or underscore.";
+/// Spec 4: a reserved root name (`RTM`, `RAPTOREUM`, `WRTM`, `RTMCOIN`).
+pub const ASSET_NAME_RESERVED_ERROR: &str = "This name is reserved.";
+/// Spec 4: the amount-per-mint field (a whole number, 1 to 21,000,000,000).
+pub const ASSET_AMOUNT_ERROR: &str = "Enter a whole number from 1 to 21,000,000,000.";
+/// Spec 4: the number-of-mints field (1 to 65535).
+pub const ASSET_MINTS_ERROR: &str = "Enter a number from 1 to 65535.";
+/// Spec 4: the decimals field (0 to 8).
+pub const ASSET_DECIMALS_ERROR: &str = "Enter 0 to 8.";
+/// Spec 4: the reference-hash field (at most 128 characters).
+pub const ASSET_REF_HASH_ERROR: &str = "The IPFS hash is too long (128 characters at most).";
+
+/// Spec 4: under an imported owner address (warning style).
+pub const ASSET_IMPORTED_OWNER_WARNING: &str = "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset.";
+
+/// The owner picker's `New address` button (spec 4; Q5).
+pub const NEW_ADDRESS_LABEL: &str = "New address";
+/// The Mint-to picker's first row, its default (spec 4; Q3).
+pub const SAME_AS_OWNER: &str = "Same as owner";
+/// The Mint-to picker's last row: the typed address outside this wallet
+/// (spec 4; Q3).
+pub const OUTSIDE_ROW_LABEL: &str = "Another wallet's address…";
+
+/// The outside address is one no mint can pay to (Core's own sentence).
+pub const ASSET_TARGET_ERROR: &str = "Enter a valid RTM address to receive the minted units.";
+/// Spec 4, the name check: the name is on the local list or the explorer has
+/// it, or the network just refused it. Review is off.
+pub const ASSET_NAME_TAKEN: &str = "This name is taken. Checking names costs nothing.";
+/// Spec 4, the name check: the explorer answered at Review.
+pub const ASSET_NAME_FREE: &str = "Name looks free.";
+/// Spec 4, the name check: the explorer is off, down or slow. Review stays on.
+pub const ASSET_NAME_UNKNOWN: &str = "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing.";
+
+/// Spec 4, the create review sheet's note.
+pub const ASSET_CREATE_NOTE: &str =
+    "The creation fee is not refundable. The name and decimals can never be changed.";
+/// Spec 4, the create review sheet's button.
+pub const ASSET_CREATE_CONFIRM: &str = "Create asset";
+
+/// Spec 4: the fee info line's template. `{}` = the spork-22 asset fee in
+/// whole RTM (both slots the same value: create and every mint each pay it).
+/// The fee is known only from a `draft_asset_create` result in this tree
+/// (`spork22_asset_fee_rt` is `pub(crate)` in rl-core), so the line shows
+/// from the first successful draft on.
+pub fn asset_fee_line(fee_rtm: u32) -> String {
+    format!(
+        "Creating costs {fee_rtm} RTM. Each mint costs {fee_rtm} RTM more. The network sets this fee. Names are first come, first served."
+    )
+}
+
+/// The inline refusal when `draft_asset_create` refuses: Core's sentence
+/// (the spec-4 strings live in `rl_core::asset_issue`, which is not
+/// re-exported; `CoreError::Other` carries them). P6-AS9b: a refusal with
+/// its own type (the wallet is locked, its first scan is running, …) keeps
+/// the words it has on the send form.
+pub fn asset_draft_refusal(e: &CoreError) -> String {
+    const NOT_STARTED: &str = "The wallet couldn't start the create. Nothing was sent. Try again";
+    match e {
+        CoreError::Other(m) if !m.is_empty() => m.clone(),
+        CoreError::Other(_) => NOT_STARTED.to_owned(),
+        // Its own text is about consolidating.
+        CoreError::StillSyncing => super::asset_mint::NOT_SYNCED.to_owned(),
+        typed => {
+            let words = super::send::confirm_error_message(typed);
+            if words.starts_with("Send failed: ") {
+                NOT_STARTED.to_owned()
+            } else {
+                words
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

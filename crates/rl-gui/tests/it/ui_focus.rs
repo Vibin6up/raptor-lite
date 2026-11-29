@@ -335,6 +335,7 @@ fn tx(id: u8) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 

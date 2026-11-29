@@ -55,6 +55,7 @@ pub mod activity_long; // P6-W6b
 pub mod address_book;
 pub mod address_book_empty; // P6-W6b
 pub mod app;
+pub mod asset_create; // P6-AS9a
 pub mod asset_detail;
 pub mod asset_review_sheet;
 pub mod assets;
@@ -349,6 +350,22 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: activity_empty::render,
+    },
+    Shot {
+        // P6-AS9a: the create-asset form (the `Create asset` button's route)
+        // in the offline world — the door's two owner rows, the Mint-to box
+        // on its default, every field empty.
+        name: "asset-create",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: asset_create::render,
+    },
+    Shot {
+        // P6-AS9b: the sheet the form's Review opens.
+        name: "asset-create-review",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: asset_create::render_review,
     },
     Shot {
         name: "assets-empty",
@@ -1115,6 +1132,19 @@ impl ShotCtx {
         vm.lock()
             .unwrap_or_else(|p| p.into_inner())
             .set_tools_door(door);
+        Ok(())
+    }
+
+    /// P6-AS9a: hand the app VM a create-asset door (the form's shot world:
+    /// the offline mainnet has no Core to ask for the owner choices).
+    pub fn set_asset_create_door(
+        &self,
+        door: std::sync::Arc<dyn rl_gui::vm::asset_create::AssetCreateDoor>,
+    ) -> Result<(), ShotError> {
+        let vm = self.active_world().vm()?;
+        vm.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_asset_create_door(door);
         Ok(())
     }
 

@@ -3302,15 +3302,16 @@ const HASH160_LEN: usize = 20;
 
 /// The hash160 a `scriptPubKey` pays, if it is a bare P2PKH
 /// (`OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG`, 25 bytes).
+/// A script cut off inside the hash is `None`, never a panic: any
+/// transaction in a block can carry one.
 #[must_use]
 pub fn p2pkh_hash160(script: &[u8]) -> Option<Hash160> {
     let rest = script.strip_prefix(&P2PKH_PREFIX)?;
-    let (hash, trailer) = rest.split_at(HASH160_LEN);
+    let (hash, trailer) = rest.split_first_chunk::<HASH160_LEN>()?;
     if trailer != [0x88, 0xac] {
         return None;
     }
-    let bytes: [u8; HASH160_LEN] = hash.try_into().ok()?;
-    Some(Hash160::from_stored(bytes))
+    Some(Hash160::from_stored(*hash))
 }
 
 /// The outpoints (txid, vout) `tx` mints for the wallet: every P2PKH

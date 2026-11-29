@@ -39,6 +39,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        issue: None,
     }
 }
 
@@ -71,7 +72,15 @@ fn fake_snapshot(balances: Balances) -> Snapshot {
 /// The app on Home with the VM wired (the same shape as tests/ui_lock.rs,
 /// without a `Core`).
 fn app_on_home() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
-    init_no_event_loop();
+    // P6-X90: the testing backend is per-thread and one process installs one
+    // platform (the toast geometry test builds two apps — one per Home state —
+    // in a thread): init once, like ui_send_window's `init_platform`.
+    thread_local! {
+        static PLATFORM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !PLATFORM.with(|p| p.replace(true)) {
+        init_no_event_loop();
+    }
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
     let vm = Rc::new(Mutex::new(AppVm::new(
@@ -270,6 +279,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 label: None,
                 instant_locked: false,
                 consolidation: false,
+                issue: None,
             },
         ],
         ..Default::default()
@@ -629,6 +639,42 @@ fn one_paused_flag_drives_banner_and_pill_together() {
         let v = vm.lock().expect("vm lock");
         assert!(!v.home().paused_scan(), "the flag stays clear");
     }
+}
+
+/// P6-X69f (X69c review C2): a paused scan reports steady at the tip too, so
+/// the banner also asks the scan-state slot: it stays while the first scan or
+/// the re-check is owed, and goes once the scan is settled.
+#[test]
+fn the_paused_banner_stays_while_the_scan_is_owed() {
+    let (_app, vm) = app_on_home();
+    let steady = || {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::SteadyState,
+                height: 500,
+                target_height: 500,
+                peers: 1,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+        vm.lock().expect("vm lock").home().paused_scan()
+    };
+    vm.lock().expect("vm lock").home_mut().set_paused_scan(true);
+    for owed in [ScanState::Initial, ScanState::Recheck] {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(owed));
+        drop(v);
+        assert!(steady(), "{owed:?}: the banner stays");
+    }
+    vm.lock()
+        .expect("vm lock")
+        .home_mut()
+        .set_scan_state(Some(ScanState::Settled));
+    assert!(!steady(), "settled: the banner goes");
 }
 
 // ── P6-UI2c: the balance card row, the See-all link, the Receive action ───
@@ -1760,6 +1806,7 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
         label: Some(title.to_owned()),
         instant_locked: false,
         consolidation: false,
+        issue: None,
     };
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         tip: Some(TipInfo {
@@ -2121,5 +2168,77 @@ fn home_scan_note_and_words_fit_at_1024_and_480() {
              section, the page scrolls below, nothing clipped",
             wp.y + ws.height
         );
+    }
+}
+
+/// P6-X90: in a small window "Few peers connected (2)" sat over Home's Receive
+/// button. The chip clears both buttons at every height from the minimum up,
+/// with one line and with two, and at the 1024x700 design size.
+#[test]
+fn a_toast_never_covers_the_send_receive_row() {
+    let settle = || {
+        for _ in 0..8 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let short = "Few peers connected (2)";
+    let long = "This payment may still go through; check Activity before sending again.";
+    for (funded, message) in [(true, short), (false, short), (true, long)] {
+        let (app, vm) = app_on_home();
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.home_mut().set_show_peers(funded);
+            if funded {
+                v.handle_flush(&snapshot_to_flush({
+                    let mut s = fake_snapshot(Balances {
+                        confirmed_sats: 1_250_000_000,
+                        unconfirmed_sats: 50_000_000,
+                        future_locked_sats: 200_000_000,
+                        maturing_sats: 300_000_000,
+                    });
+                    s.sync.peers = 2;
+                    s.peers.connected = 2;
+                    s
+                }));
+            }
+            v.push_toast(vm::Toast {
+                kind: vm::ToastKind::Warning,
+                message: message.to_owned(),
+                sticky: true,
+            });
+        }
+        settle();
+        let sizes = (0..=16_i16)
+            .map(|n| (480.0_f32, f32::from(360 + 5 * n)))
+            .chain([(1024.0, 700.0)]);
+        for (w, h) in sizes {
+            app.window()
+                .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                    width: w,
+                    height: h,
+                }));
+            settle();
+            let chip = ElementHandle::find_by_accessible_label(app.as_ref(), message)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::ContentInfo))
+                .unwrap_or_else(|| panic!("{w}x{h}: the toast chip"));
+            let (cp, cz) = (chip.absolute_position(), chip.size());
+            if message == long && w < 1000.0 {
+                assert!(cz.height > 30.0, "{w}x{h}: two lines, {cz:?}");
+            }
+            for id in ["HomeScreen::send-btn", "HomeScreen::receive-btn"] {
+                let btn = ElementHandle::find_by_element_id(app.as_ref(), id)
+                    .next()
+                    .unwrap_or_else(|| panic!("{w}x{h}: {id} renders"));
+                let (bp, bz) = (btn.absolute_position(), btn.size());
+                let clear = cp.x >= bp.x + bz.width
+                    || bp.x >= cp.x + cz.width
+                    || cp.y >= bp.y + bz.height
+                    || bp.y >= cp.y + cz.height;
+                assert!(
+                    clear,
+                    "funded={funded} {w}x{h}: the toast ({cp:?}, {cz:?}) covers {id} ({bp:?}, {bz:?})"
+                );
+            }
+        }
     }
 }

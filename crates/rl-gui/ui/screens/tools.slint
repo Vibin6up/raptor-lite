@@ -250,8 +250,9 @@ export component ToolsScreen inherits Rectangle {
                 }
                 // P6-X88: "Smartnode collateral" (only with such a coin).
                 collateral-section := ToolsCollateralCard { }
-                // P6-X81: "Dust" (frozen dust: Unfreeze / Sweep alone, the
-                // include-dust toggle and its privacy note).
+                // P6-X81: "Dust" (frozen dust: Unfreeze, the include-dust
+                // toggle and its privacy note; hidden while the wallet has
+                // no frozen dust, P6-X81b — the card's own `dust-shown`).
                 dust-section := ToolsDustCard { }
 
                 card := Rectangle {

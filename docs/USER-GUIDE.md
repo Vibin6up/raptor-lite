@@ -207,7 +207,7 @@ the process list for the process's life):
   precedence is file > inline flag > environment.
 
 `create`, `restore`, `import`, `backup`, `restore-backup`, `address`, `receive`, `send`,
-`sweep`, `consolidate`, `asset send` and `future send` take `--password-file`;
+`sweep`, `consolidate`, `asset create`, `asset mint`, `asset send` and `future send` take `--password-file`;
 `create`/`restore` also take `--passphrase-file`; `restore` takes `--words-file` and
 `--wif-file`; `import`'s positional `WIF_FILE` accepts `-` for stdin.
 
@@ -634,6 +634,41 @@ rl-cli asset resolve <ID>
 ```
 where `<ID>` is the asset id (the creating NewAsset txid, 64 hex chars).
 
+### Create and mint an asset
+
+Press **Create asset** on the Assets screen and fill in the form:
+
+- **Name** — 3 to 128 characters: A-Z, 0-9, dot and underscore. Names are first come, first
+  served. With *Check asset names with the Raptoreum explorer* on (see Services) the app tells
+  you whether the name is taken before you review; without it the network checks the name when
+  you create, and a taken name costs nothing.
+- **Decimals** — 0 to 8.
+- **Amount per mint** and **Number of mints** — every mint makes exactly this many tokens, and
+  the number of mints cannot be raised later. The line under them shows the maximum supply.
+- **Owner address** — controls the asset and signs every mint, so it must stay in this wallet.
+  If it is an imported address, keep its private key: your recovery phrase can't restore it.
+- **Mint to** — where each mint's tokens are sent, **Same as owner** unless you pick another
+  address. The app asks before it accepts an address outside this wallet, because tokens minted
+  there belong to whoever holds that address.
+- **Allow changes later** and an IPFS hash are optional.
+
+**Review** opens the review sheet with every value, the **Creation fee**, the **Network fee** and the
+total. The network sets the creation and mint fees (100 RTM each when this was written), they
+are not refundable, and the name and decimals can never be changed.
+
+Creating makes no tokens yet. When the asset is in a block, its page says **You own this asset**
+and shows how many mints are used. Press the mint button, check the review sheet and confirm.
+One mint can wait for a block at a time. Activity shows both, and a restored wallet finds the
+assets it created and their mints again.
+
+From the command line:
+```
+rl-cli asset create --name GOLD.COIN --decimals 2 --amount-per-mint 1000 --mints 5
+rl-cli asset owned
+rl-cli asset mint <ID>
+```
+`asset create` also takes `--owner`, `--mint-to`, `--updatable` and `--ipfs-hash`.
+
 ---
 
 ## Address book
@@ -991,6 +1026,9 @@ services. They are optional and fail-closed — turning one off never blocks the
   (nothing is fetched).
 - **Check for updates** — asks GitHub once a day whether a newer Raptor Lite exists; nothing is
   downloaded automatically.
+- **Check asset names with the Raptoreum explorer** — only when you create an asset: sends the
+  name you pick to explorer.raptoreum.com. It starts on. Turn it off and no name is sent; this
+  switch is saved at once.
 - **IPFS asset previews** — downloads a preview image from the IPFS gateway only when you open
   an asset. Choose **Ask first** (a consent sheet on the first preview), **Always on**, or
   **Off**.
@@ -1253,6 +1291,9 @@ Commands:
 | `sync` | Run until the wallet is synced, printing progress. `--timeout`, `--follow`, `--follow-secs`, `--electrum`, `--electrum-server`. |
 | `balance` | Print RTM balances (confirmed / unconfirmed / future-locked / maturing rewards). |
 | `assets` | List per-asset holdings (id, name, decimals, amount, unique ranges). |
+| `asset create` | Create an asset: draft it, show the review, confirm and broadcast. `--name`, `--decimals`, `--amount-per-mint`, `--mints`, `--owner`, `--mint-to`, `--updatable`, `--ipfs-hash`, `--password-file`, `--yes`. Run `sync` first. |
+| `asset mint <ID>` | Sync, draft the next mint of an asset this wallet owns, show the review, confirm and broadcast. `--timeout`, `--password-file`, `--yes`. |
+| `asset owned` | List the assets this wallet can mint, with the mints used and the supply. |
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |

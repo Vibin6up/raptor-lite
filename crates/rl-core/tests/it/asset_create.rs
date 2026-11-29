@@ -20,16 +20,22 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rl_core::api::{
     AssetCreateDraft, AssetCreateRequest, Core, CoreConfig, CoreError, CreateWallet, OwnerChoice,
     RestoreSource, RestoreWallet, SecretString, TargetChoice,
 };
 use rl_core::broadcast::Broadcaster;
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, REBROADCAST_SECS, ScanPhase, SpvError, SpvEvent, SpvSide,
+    spv_own_tracked, spv_rebroadcast_if_due, spv_register_own,
+};
 use rl_core::{Address, Chain, Params};
 use rl_primitives::asset_tx::NewAssetTx;
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_spv::bloom::policy::WatchSet;
 use rl_wallet::keys::{Keychain, Mnemonic};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use rusqlite::Connection;
@@ -677,5 +683,182 @@ async fn rejects_come_back_as_the_spec_sentences() {
             "a refused create labels nothing"
         );
     }
+    core.stop();
+}
+
+// ── P6-AS4-f1 (Fable C1): the steady rebroadcast ───────────────────
+
+/// A side whose phases are all no-ops: the rebroadcast test needs the
+/// SPV runtime built (`ensure_spv`), never a phase.
+struct NoopSide;
+
+impl SpvSide for NoopSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: 0,
+            hash: Hash256::of(&[0u8; 32]),
+            pow_verified_through: 0,
+            forked_at: None,
+            peers: 0,
+            agreed: false,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: None,
+            live: false,
+        })
+    }
+
+    fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+        Ok(ScanPhase {
+            scanned: 0,
+            events: Vec::new(),
+            withheld: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// A minimal unmined own tx of `tx_type`; `n` keeps the txids distinct.
+fn make_tx(tx_type: u16, n: u32) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type,
+        inputs: vec![],
+        outputs: vec![],
+        nlocktime: 0,
+        extra_payload: n.to_le_bytes().to_vec(),
+    }
+}
+
+/// The rebroadcast builds a runtime of its own (like `spv_pump`): it cannot
+/// run on a test runtime's thread.
+fn run_rebroadcast(now: Instant) -> u32 {
+    std::thread::spawn(move || spv_rebroadcast_if_due(now).unwrap())
+        .join()
+        .expect("the rebroadcast ran")
+}
+
+/// P6-AS4-f1 (Fable C1): a rebroadcast of a create that a peer refused
+/// (the name is taken — re-sending costs a peer a day) is never sent
+/// again, and its refusal does NOT undo the record. The failed round
+/// moves the timer on, so a normal send that was refused retries on the
+/// 10-minute cadence, not every steady round.
+#[tokio::test]
+async fn a_rejected_create_rebroadcast_is_never_sent_again_and_the_timer_moves_on() {
+    let _lock = lock().await;
+    let (core, dir) = hd_wallet("rbcreate").await;
+    rl_core::set_spv_side(Arc::new(NoopSide)).unwrap_or_else(|e| panic!("set_spv_side: {e}"));
+    let answer = Arc::new(Answer::new(Some("tx: bad-assets-dup-name")));
+    rl_core::set_broadcaster(answer.clone()).unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+
+    let create = make_tx(8, 0);
+    let send = make_tx(0, 1);
+    spv_register_own(&create);
+    spv_register_own(&send);
+    assert!(spv_own_tracked(create.txid()), "the create is tracked");
+    assert!(spv_own_tracked(send.txid()), "the send is tracked");
+
+    // Round 1: both go out, both are refused.
+    let t0 = Instant::now();
+    let n = run_rebroadcast(t0);
+    assert_eq!(
+        answer.calls.load(Ordering::SeqCst),
+        2,
+        "both unmined txs went out"
+    );
+    assert_eq!(n, 0, "both were refused");
+
+    // Both stay tracked: the 48 h drop must still find the create (its coins
+    // come back there) and so must its block.
+    assert!(spv_own_tracked(create.txid()), "the create stays tracked");
+    assert!(spv_own_tracked(send.txid()), "the refused send retries");
+
+    // The refusal did not undo the create's record (the coins stay held).
+    let ledger = Ledger::open(
+        dir.join("regtest").join("wallets").join("w.sqlite"),
+        Params::REGTEST,
+    )
+    .unwrap_or_else(|e| panic!("ledger open: {e}"));
+    assert!(
+        matches!(ledger.status_of(&create.txid()), Ok(Some(_))),
+        "the create's ledger row stands (no undo)"
+    );
+    drop(ledger);
+
+    // The failed round moved the timer: before the period, nothing runs.
+    let early = t0 + Duration::from_secs(REBROADCAST_SECS - 1);
+    assert_eq!(run_rebroadcast(early), 0);
+    assert_eq!(
+        answer.calls.load(Ordering::SeqCst),
+        2,
+        "not due: no re-send"
+    );
+
+    // At the period: only the send goes out again.
+    let due = t0 + Duration::from_secs(REBROADCAST_SECS);
+    assert_eq!(run_rebroadcast(due), 0);
+    assert_eq!(
+        answer.calls.load(Ordering::SeqCst),
+        3,
+        "only the send re-sent"
+    );
+    assert_eq!(
+        answer.last().expect("re-sent").txid(),
+        send.txid(),
+        "the create was never re-sent"
+    );
+    core.stop();
+}
+
+/// A broadcaster that reaches no peer.
+struct Offline(AtomicU32);
+
+impl Broadcaster for Offline {
+    fn broadcast<'a>(
+        &'a self,
+        _tx: &'a RawTx,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(CoreError::Other("no peer opened".into())) })
+    }
+}
+
+/// P6-AS4-f1: a rebroadcast round that reached no peer arms no timer. The
+/// next steady round tries again, so a send goes out when the network is
+/// back, not up to ten minutes later.
+#[tokio::test]
+async fn a_rebroadcast_that_reached_no_peer_is_tried_again_at_once() {
+    let _lock = lock().await;
+    let (core, _dir) = hd_wallet("rboffline").await;
+    rl_core::set_spv_side(Arc::new(NoopSide)).unwrap_or_else(|e| panic!("set_spv_side: {e}"));
+    let offline = Arc::new(Offline(AtomicU32::new(0)));
+    rl_core::set_broadcaster(offline.clone()).unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    spv_register_own(&make_tx(0, 2));
+    let t0 = Instant::now();
+    assert_eq!(run_rebroadcast(t0), 0);
+    assert_eq!(run_rebroadcast(t0 + Duration::from_secs(1)), 0);
+    assert_eq!(offline.0.load(Ordering::SeqCst), 2, "tried both rounds");
     core.stop();
 }

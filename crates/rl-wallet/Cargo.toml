@@ -7,8 +7,8 @@ description = "Keychain (BIP39/32/44), ledger, balances, coin selection, tx buil
 
 [dependencies]
 thiserror = { workspace = true }
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.1" }
-rl-store = { path = "../rl-store", version = "1.0.0-rc.1" }
+rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
+rl-store = { path = "../rl-store", version = "1.0.0-rc.2" }
 rusqlite = { workspace = true }
 bip39 = { workspace = true }
 secp256k1 = { workspace = true }

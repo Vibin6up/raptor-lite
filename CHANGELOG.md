@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-11-29
+
+A private test build.
+
+### Added
+
+- **Create and mint assets.** **Assets → Create asset** makes a token (name, decimals, amount per mint, number of mints,
+  owner and mint address), and **Mint** on an asset you created mints the next amount. The creation and mint fees are
+  read from the network and shown in the review. The same in the command line: `rl-cli asset create`, `asset mint` and
+  `asset owned`. A restored wallet finds the assets it created and their mints.
+- Activity and the transaction detail name a create ("Created asset …") and a mint ("Minted …").
+- **Smartnode collateral lock.** A coin of exactly the collateral amount is locked until you unlock it in Tools.
+- Coins too small to move economically are frozen when they arrive; Tools lists them while there are any.
+- Futures: one **Send as a future**, with blocks or time, and a badge that says when it unlocks.
+- A fast (Electrum) import for `dumpwallet` files, WIF keys and account xpubs.
+- The address book groups the addresses you send to and your own; About links to 6up Labs and the source.
+
+### Changed
+
+- One scan, then only new blocks: a restart or a short break no longer scans again what was already scanned. The balance
+  says when it is not final yet.
+- Sending and minting wait until a newly restored wallet's first scan is done.
+- A refused send frees its coins; a send another transaction replaced says so.
+- Opening a large wallet, its Activity and a fast restore are faster.
+
+### Fixed
+
+- Backup target and CSV export races, a scan that was cut off mid-way, dropped and conflicted sends after a chain
+  reorganisation, and many small layout problems at 480×360.
+
 ## [1.0.0-rc.1] - 2026-11-27
 
 Raptor Lite is a fast, light (SPV), self-verifying desktop wallet for the Raptoreum (RTM)

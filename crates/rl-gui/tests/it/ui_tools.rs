@@ -31,7 +31,7 @@ use i_slint_backend_testing::{
 use rl_core::api::{
     AssetSendRequest, Balances, ConsolidationEnd, ConsolidationPlan, ConsolidationProgress,
     ConsolidationRound, ConsolidationStatus, ConsolidationTx, ConsolidationTxState, CoreError,
-    CoreWarning, Draft, DraftId, DustCoin, PlanId, ReceiveAddress, RunId, ScriptView, SecretString,
+    CoreWarning, Draft, DraftId, DustCoin, PlanId, ReceiveAddress, RunId, SecretString,
     SendRequest, TxStatus,
 };
 use rl_core::broadcast::ONE_PEER_WARNING;
@@ -119,12 +119,10 @@ struct Fake {
     unused_err: Mutex<Option<CoreError>>,
     unused_calls: AtomicU32,
     now: AtomicI64,
-    /// P6-X81: the Dust list — the rows `list_dust` returns, the Unfreeze
-    /// and Sweep-alone outpoints it received (in order), and a sweep error.
+    /// P6-X81: the Dust list — the rows `list_dust` returns and the
+    /// Unfreeze outpoints it received (in order).
     dust_rows: Mutex<Vec<DustCoin>>,
     unfrozen: Mutex<Vec<(Txid, u32)>>,
-    swept: Mutex<Vec<(Txid, u32)>>,
-    sweep_err: Mutex<Option<CoreError>>,
     /// P6-X81: each plan's `include_dust` (in call order).
     dust_plans: Mutex<Vec<bool>>,
 }
@@ -172,8 +170,6 @@ impl Fake {
             now: AtomicI64::new(T0),
             dust_rows: Mutex::new(Vec::new()),
             unfrozen: Mutex::new(Vec::new()),
-            swept: Mutex::new(Vec::new()),
-            sweep_err: Mutex::new(None),
             dust_plans: Mutex::new(Vec::new()),
         })
     }
@@ -193,14 +189,6 @@ impl Fake {
 
     fn unfrozen(&self) -> Vec<(Txid, u32)> {
         self.unfrozen.lock().unwrap().clone()
-    }
-
-    fn swept(&self) -> Vec<(Txid, u32)> {
-        self.swept.lock().unwrap().clone()
-    }
-
-    fn set_sweep_err(&self, e: Option<CoreError>) {
-        *self.sweep_err.lock().unwrap() = e;
     }
 
     /// P6-X81: each plan's `include_dust` (in call order).
@@ -375,15 +363,6 @@ impl ToolsDoor for Fake {
         done(Ok(()));
     }
 
-    fn sweep(&self, txid: Txid, vout: u32, done: ToolsDone<Draft>) {
-        self.swept.lock().unwrap().push((txid, vout));
-        if let Some(e) = self.sweep_err.lock().unwrap().clone() {
-            done(Err(e));
-            return;
-        }
-        done(Ok(sweep_draft(7)));
-    }
-
     fn now_unix(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
@@ -397,34 +376,6 @@ fn dust_coin(tag: u8, vout: u32, address: &str, amount_sat: u64, status: TxStatu
         address: address.to_owned(),
         amount_sat,
         status,
-    }
-}
-
-/// P6-X81: a sweep-alone draft — that one coin (148 sats) by itself to an
-/// unused own address, a 100-sat fee the review shows.
-fn sweep_draft(id: u64) -> Draft {
-    Draft {
-        id: DraftId(id),
-        inputs: vec![ScriptView {
-            script: vec![0x16, 0x00, 0x14],
-            address: None,
-            value_sats: Some(148),
-            is_ours: true,
-            asset: None,
-        }],
-        outputs: vec![ScriptView {
-            script: vec![0x76, 0xa9, 0x14, 0x00],
-            address: Some(addr(FRESH)),
-            value_sats: Some(48),
-            is_ours: true,
-            asset: None,
-        }],
-        miner_fee_sats: 100,
-        special_fee_sats: None,
-        size_bytes: 150,
-        warnings: Vec::new(),
-        change_index: Some(0),
-        asset_change_index: None,
     }
 }
 
@@ -2389,20 +2340,19 @@ fn send_all_too_large_opens_input_consolidation() {
 
 // ---- P6-V47: the review sheet asks for what the Send sheet asks for ------
 
+// ---- P6-X81b: the Dust section shows while there is frozen dust ----------
+
 /// The Dust section on the Tools page (P6-X81): the frozen dust is listed
-/// with its Unfreeze / Sweep alone buttons; Unfreeze fires the door (and
-/// the row leaves the list); Sweep alone opens the shared send review
-/// (route 10 over Tools) showing the fee; the "Include dust in
-/// consolidation" toggle is off by default and flips (the re-plan carries
-/// the new state).
+/// with its Unfreeze buttons; Unfreeze fires the door (and the row leaves
+/// the list); the "Include dust in consolidation" toggle is off by default
+/// and flips (the re-plan carries the new state). P6-X81b: "Sweep alone"
+/// is gone (a coin of at most 148 sats can never pay the 192 sat a
+/// one-coin sweep costs), and an open Dust screen stays until the user
+/// leaves it — unfreezing the last coin empties the list but the section
+/// stays.
 #[test]
-fn the_dust_section_unfreezes_and_sweeps_the_frozen_coins() {
-    let (app, vm, fake) = setup();
-    // The shared send review (bootstrap's binding; without it a sweep
-    // draft opens nothing): the same `wire_send` the running app makes.
-    let door: Arc<dyn ReviewDoor> = Arc::new(TooLarge);
-    let (_send_vm, review) = vm::wire_send(&app, Chain::Mainnet, door, Some(&vm));
-    vm.lock().unwrap().set_asset_review(review);
+fn the_dust_section_unfreezes_the_frozen_coins_and_stays_open() {
+    let (app, _vm, fake) = setup();
     // Two frozen dust coins: one confirmed, one unconfirmed.
     fake.set_dust(vec![
         dust_coin(0x51, 0, FIRST, 148, TxStatus::Confirmed),
@@ -2419,9 +2369,17 @@ fn the_dust_section_unfreezes_and_sweeps_the_frozen_coins() {
     }
     open_tools(&app);
 
-    // The section renders: the label, both rows (amount, full address,
-    // status) and their buttons.
+    // The section renders: the label, the intro, both rows (amount, full
+    // address, status) and their Unfreeze buttons — and no "Sweep alone".
     assert!(says(&app, "Dust"), "the section's label");
+    assert!(
+        says(
+            &app,
+            "Coins too small to move economically are frozen when they arrive. \
+             Unfreeze one to spend it with your other coins."
+        ),
+        "the new intro"
+    );
     assert!(
         !says(&app, "No frozen dust"),
         "the rows replace the empty line"
@@ -2434,6 +2392,7 @@ fn the_dust_section_unfreezes_and_sweeps_the_frozen_coins() {
         assert!(says(&app, address), "the row's full address");
         assert!(says(&app, status), "the row's status");
     }
+    assert!(!says(&app, "Sweep alone"), "Sweep alone is gone (P6-X81b)");
     assert_eq!(
         fake.include_dust_plans(),
         vec![false],
@@ -2472,39 +2431,62 @@ fn the_dust_section_unfreezes_and_sweeps_the_frozen_coins() {
     assert!(!says(&app, FIRST), "the unfrozen row left the list");
     assert!(says(&app, FRESH), "the other row stayed");
 
-    // A refused sweep: the error toasts (Core's words, prefixed), no sheet,
-    // the row stays.
-    fake.set_sweep_err(Some(CoreError::Other("the node refused".into())));
-    press(&app, "Sweep alone");
-    tick(1);
-    assert!(
-        says(&app, "Send failed: the node refused"),
-        "the error toast"
-    );
-    assert_eq!(
-        vm.lock().unwrap().route(),
-        Screen::Tools,
-        "a refused sweep opens nothing"
-    );
-    assert!(says(&app, FRESH), "the row stayed");
-    fake.set_sweep_err(None);
-
-    // Sweep alone the remaining row: the draft lands through the shared send
-    // review — route 10 over Tools, the sheet's title, and its fee (100 sats).
-    press(&app, "Sweep alone");
+    // Unfreeze the last row: the list empties ("No frozen dust") but the
+    // section stays open — it is shown until the user leaves the page
+    // (P6-X81b).
+    press(&app, "Unfreeze");
     tick(1);
     assert_eq!(
-        fake.swept(),
-        vec![(Txid::of(&[0x52, 3]), 3), (Txid::of(&[0x52, 3]), 3)],
+        fake.unfrozen(),
+        vec![(Txid::of(&[0x51, 0]), 0), (Txid::of(&[0x52, 3]), 3)],
         "both presses reached the door"
     );
-    assert_eq!(
-        vm.lock().unwrap().route(),
-        Screen::SendReview,
-        "the sheet over the Tools page"
+    assert!(says(&app, "No frozen dust"), "the empty line is back");
+    assert!(
+        says(&app, "Dust"),
+        "the section stays open over its last unfreeze"
     );
-    assert!(says(&app, "Review send"), "the sheet's title");
-    assert!(says(&app, "Miner fee 0.000001"), "the fee the review shows");
+}
+
+/// P6-X81b: while the wallet has no frozen dust (the count read when Tools
+/// opens — the same source the Dust list uses, no polling), the Tools page
+/// has no Dust entry at all.
+#[test]
+fn the_tools_page_has_no_dust_entry_while_there_is_no_frozen_dust() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    assert!(!says(&app, "Dust"), "no section while there is no dust");
+    assert!(
+        !says(&app, "Include dust in consolidation"),
+        "nor its toggle"
+    );
+    assert!(!says(&app, "No frozen dust"), "nor the empty line");
+}
+
+/// P6-X81b: one frozen dust coin — the Tools page shows the Dust entry and
+/// the screen opens with the coin listed (amount, full address, status).
+#[test]
+fn one_frozen_dust_coin_shows_the_dust_entry_and_opens_the_screen() {
+    let (app, _vm, fake) = setup();
+    fake.set_dust(vec![dust_coin(0x53, 1, FRESH, 148, TxStatus::Confirmed)]);
+    // A taller window keeps the Dust section (after export) above the fold.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 2600.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    open_tools(&app);
+    assert!(says(&app, "Dust"), "the section's label");
+    assert!(
+        !says(&app, "No frozen dust"),
+        "the row replaces the empty line"
+    );
+    assert!(says(&app, "0.00000148 RTM"), "the row's amount");
+    assert!(says(&app, FRESH), "the row's full address");
+    assert!(says(&app, "Confirmed"), "the row's status");
 }
 
 /// P6-V47: the consolidation review sheet takes the two-step code the way

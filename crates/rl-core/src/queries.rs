@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rl_primitives::asset_tx::{MintAssetTx, NewAssetTx};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
@@ -36,8 +37,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
 use crate::api::{
-    AssetBalance, CoreError, Direction, FutureDirection, FutureLock, HistoryQuery, ScriptView,
-    Settings, TxDetail, TxStatus, TxSummary,
+    AssetBalance, CoreError, Direction, FutureDirection, FutureLock, HistoryQuery, IssueKind,
+    ScriptView, Settings, TxDetail, TxStatus, TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -324,6 +325,54 @@ fn is_tracked_coin(conn: &Connection, txid: &[u8], vout: u32) -> Result<bool, Co
     .map_err(db_err)
 }
 
+/// P6-AS8 (asset-create spec §3.4/§4): the issue kind of a decoded tx — an
+/// asset create (raw `03 00 08 00`: version 3, type 8) or a mint (`03 00 0a
+/// 00`: type 10), decoded with the `rl_primitives::asset_tx` payloads. A
+/// payload that does not decode is `None`: the row reads as it did before
+/// (never a panic on chain data). Every other tx type is `None`.
+fn issue_kind(tx: &RawTx) -> Option<IssueKind> {
+    match (tx.version, tx.tx_type) {
+        (3, 8) => NewAssetTx::from_payload(&tx.extra_payload)
+            .ok()
+            .filter(|t| plausible_asset_name(&t.name))
+            .map(|t| IssueKind::Created { name: t.name }),
+        (3, 10) => MintAssetTx::from_payload(&tx.extra_payload)
+            .ok()
+            .map(|t| IssueKind::Minted {
+                amount: tx
+                    .outputs
+                    .iter()
+                    .filter_map(|o| Script::new(o.script.clone()).asset_transfer().ok())
+                    .find(|a| a.asset_id == t.asset_id)
+                    .map(|a| a.amount),
+                asset_id: t.asset_id,
+            }),
+        _ => None,
+    }
+}
+
+/// Core's limits for a confirmed asset name. A transaction that no block holds
+/// yet can carry any text, which must not reach a row title.
+fn plausible_asset_name(name: &str) -> bool {
+    (3..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' '))
+}
+
+/// The special fee of an asset create/mint in satoshi (fee × COIN, the
+/// whole-RTM `fee` field of the payload) — `None` for every other tx and
+/// for a payload that does not decode (P6-AS8: `tx_detail` shows it on its
+/// fee line as it already does for futures).
+fn special_fee_sats(tx: &RawTx) -> Option<u64> {
+    let fee = match (tx.version, tx.tx_type) {
+        (3, 8) => NewAssetTx::from_payload(&tx.extra_payload).ok()?.fee,
+        (3, 10) => MintAssetTx::from_payload(&tx.extra_payload).ok()?.fee,
+        _ => return None,
+    };
+    Some(fee as u64 * crate::amount::COIN)
+}
+
 /// Asset ids involved in a tx: the coins it paid (their `utxos.asset_id`)
 /// plus the transfer data of its own asset outputs. Lowercased, deduped.
 /// Test-only: the batched [`history`] folds this into [`UtxoMaps`]; the
@@ -597,6 +646,8 @@ fn history_rows(
                 })?,
                 None => false,
             };
+            // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
+            let issue = raw_tx.as_ref().and_then(issue_kind);
 
             out.push(TxSummary {
                 txid,
@@ -607,6 +658,7 @@ fn history_rows(
                 label,
                 instant_locked: *instant_locked != 0,
                 consolidation,
+                issue,
             });
         }
         if short {
@@ -740,6 +792,8 @@ pub(crate) fn history_oracle(
             Some(tx) => consolidation_shape(tx, txid_bytes, |t, v| is_tracked_coin(conn, t, v))?,
             None => false,
         };
+        // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
+        let issue = raw_tx.as_ref().and_then(issue_kind);
 
         out.push(TxSummary {
             txid,
@@ -750,6 +804,7 @@ pub(crate) fn history_oracle(
             label,
             instant_locked: *instant_locked != 0,
             consolidation,
+            issue,
         });
         if out.len() >= limit {
             break;
@@ -899,7 +954,8 @@ fn future_lock_txids(conn: &Connection) -> Result<HashSet<Vec<u8>>, CoreError> {
 /// Fee math from known inputs: `miner_fee_sats` is `sum(inputs) −
 /// sum(outputs)` when every input's value is known to the ledger, else
 /// `None`. An unknown input shows an empty script and no value.
-/// `special_fee_sats` stays `None` in v0 — futures/assets arrive in P4.
+/// `special_fee_sats` is the asset create/mint special fee (fee × COIN,
+/// P6-AS8) — `None` for every other tx (futures keep their own shape).
 pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
@@ -1009,6 +1065,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
     }
 
     let consolidation = consolidation_shape(&raw_tx, &bytes, |t, v| is_tracked_coin(conn, t, v))?;
+    // P6-AS8: the issue kind + the special fee (fee × COIN), from the raw bytes.
     let summary = TxSummary {
         txid,
         height: height.map(|h| h as u32),
@@ -1018,14 +1075,21 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         label,
         instant_locked: instant_locked != 0,
         consolidation,
+        issue: issue_kind(&raw_tx),
     };
-    let miner_fee_sats = all_inputs_known.then(|| sum_in.saturating_sub(sum_out));
+    // The special fee is paid out of the inputs too: it is not a miner fee.
+    let special_fee = special_fee_sats(&raw_tx).filter(|_| all_inputs_known);
+    let miner_fee_sats = all_inputs_known.then(|| {
+        sum_in
+            .saturating_sub(sum_out)
+            .saturating_sub(special_fee.unwrap_or(0))
+    });
     Ok(Some(TxDetail {
         summary,
         inputs,
         outputs,
         miner_fee_sats,
-        special_fee_sats: None,
+        special_fee_sats: special_fee,
     }))
 }
 
@@ -1641,6 +1705,8 @@ pub(crate) fn summaries_for(
             })
         });
         let label = raw_tx.and_then(|t| first_labeled_output(t, &params, &labels));
+        // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
+        let issue = raw_tx.and_then(issue_kind);
         // The coins read above cover this tx's own outputs and every
         // input's previous tx, so the shape needs no further statement.
         let consolidation = match raw_tx {
@@ -1658,6 +1724,7 @@ pub(crate) fn summaries_for(
             label,
             instant_locked: *instant_locked != 0,
             consolidation,
+            issue,
         })
     };
     Ok(txids
@@ -1704,6 +1771,8 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
         Some(tx) => consolidation_shape(tx, &txid_bytes, |t, v| is_tracked_coin(conn, t, v))?,
         None => false,
     };
+    // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
+    let issue = raw_tx.as_ref().and_then(issue_kind);
     Ok(TxSummary {
         txid: *txid,
         height: height.map(|h| h as u32),
@@ -1713,6 +1782,7 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
         label,
         instant_locked: instant_locked != 0,
         consolidation,
+        issue,
     })
 }
 

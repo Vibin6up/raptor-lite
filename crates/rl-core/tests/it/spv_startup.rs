@@ -1339,13 +1339,16 @@ fn fork_found_mid_round_is_rescanned_in_the_same_round() {
     rt.pump(&WatchedWallet(payee_b))
         .expect("the fork round completes");
 
-    // The scan step ran TWICE: the side's own step 2 (from the pre-cap
-    // point 43 — blind to the branch range) plus the runtime's rescan
-    // from the capped frontier 41. Dropping the rescan fails this and
-    // the booking below (the card's mutation).
+    // The scan step ran three times: the side's own step 2 (from the
+    // pre-cap point 43 — blind to the branch range), the runtime's rescan
+    // from the capped frontier 41, and the re-check of that range for the
+    // coin it booked (P6-X98: its floor is stored before the booking; a
+    // wallet that watches its coins got that re-check at the round's end
+    // already). Dropping the rescan fails this and the booking below (the
+    // card's mutation).
     assert_eq!(
         side.scan_calls.load(Ordering::SeqCst),
-        2,
+        3,
         "one round converges: the fork range is rescanned in the same round"
     );
     assert_eq!(

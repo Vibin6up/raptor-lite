@@ -1,12 +1,16 @@
 // P6-X81: the Tools page's Dust section.
 //
 // Frozen dust (incoming coins too small to move economically) is listed here,
-// each row with "Unfreeze" and "Sweep alone": Unfreeze clears the freeze;
-// Sweep alone sends that one coin by itself through the normal send review
-// (the shared sheet — the fee shows there; it is never mixed with other
-// coins). The "Include dust in consolidation" toggle (off by default) lets a
+// each row with "Unfreeze": Unfreeze clears the freeze, and the coin is spent
+// with the rest of the wallet's coins through the normal send/consolidation
+// paths. The "Include dust in consolidation" toggle (off by default) lets a
 // consolidation run join the frozen dust into round 1, with the privacy note
 // under it: spending dust with real coins links addresses (a dust attack).
+//
+// P6-X81b: the section hides while the wallet has no frozen dust (the count
+// is read when the Tools page opens, from the same source the Dust list
+// uses — `dust-shown`, written by the VM; no polling). It stays until the
+// user leaves the page, even if the last coin is unfrozen on the way.
 //
 // Layout + bindings only (PLAN §7): the VM (src/vm/tools.rs) writes the
 // `ToolsDust` global; the card reports raw input through its callbacks.
@@ -28,6 +32,9 @@ export struct ToolsDustRow {
 
 /// The Dust section's view state (the VM writes; the card reads).
 export global ToolsDust {
+    // P6-X81b: the section is shown while the wallet had frozen dust when
+    // the Tools page was opened (stays until the user leaves the page).
+    in property<bool> dust-shown: false;
     // The "Include dust in consolidation" toggle (off by default — its
     // privacy note sits under it in the card).
     in-out property<bool> include-dust: false;
@@ -35,16 +42,18 @@ export global ToolsDust {
     in property<[ToolsDustRow]> dust-rows: [];
     // The toggle flipped to a new value (its `checked` already holds it).
     callback include-dust-toggled(on: bool);
-    // One row's "Unfreeze" / "Sweep alone" (the row's index in dust-rows).
+    // One row's "Unfreeze" (the row's index in dust-rows).
     callback dust-unfreeze(index: int);
-    callback dust-sweep(index: int);
 }
 
 /// The Dust section card (after the export section on the Tools page).
 export component ToolsDustCard inherits VerticalLayout {
-    padding-bottom: Theme.s3;
+    // P6-X81b: no gap under the export section while the section is hidden.
+    padding-bottom: ToolsDust.dust-shown ? Theme.s3 : 0;
 
-    dust-card := Rectangle {
+    // P6-X81b: the card exists only while the section is shown (an `if`
+    // removes it from layout; a plain `visible: false` would not).
+    if ToolsDust.dust-shown: dust-card := Rectangle {
         background: Theme.surface;
         border-radius: Theme.r-lg;
         border-width: 1px;
@@ -68,7 +77,7 @@ export component ToolsDustCard inherits VerticalLayout {
             }
 
             dust-intro := Text {
-                text: "Coins too small to move economically are frozen when they arrive. Unfreeze one, or sweep it alone — it goes through the normal send review, which shows the fee.";
+                text: "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins.";
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 wrap: word-wrap;
@@ -130,14 +139,6 @@ export component ToolsDustCard inherits VerticalLayout {
                         secondary: true;
                         clicked => {
                             ToolsDust.dust-unfreeze(i);
-                        }
-                    }
-
-                    sweep-btn := KitButton {
-                        text: "Sweep alone";
-                        secondary: true;
-                        clicked => {
-                            ToolsDust.dust-sweep(i);
                         }
                     }
                 }

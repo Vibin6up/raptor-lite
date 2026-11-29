@@ -1,0 +1,17 @@
+# P6-X81b (dust follow-up: remove "Sweep alone", hide Dust when there is none, one collateral test)
+.cards/P6-X81b.owns
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/it/dust.rs
+crates/rl-core/tests/golden/send/**
+# P6-X81b scope disclosure (card body M1): the C3 first-scan test
+# first_scan_flag_refuses_the_dust_sweep calls core.sweep_dust — with
+# sweep_dust removed the test goes with it (P6-X81 precedent for the
+# shared tests/send.rs)
+crates/rl-core/tests/send.rs
+crates/rl-gui/ui/screens/tools-dust.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/src/shots/tools.rs
+crates/rl-gui/tests/it/ui_tools.rs
+RETRY-NOTES-p6-x81b-dustfix.md

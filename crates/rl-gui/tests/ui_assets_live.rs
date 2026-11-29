@@ -33,9 +33,13 @@
 //!    → the SAME review sheet as the plain send flow (route 10) → password
 //!    → Confirm and send → the toast carries the txid and the harness sees
 //!    it in node0's mempool.
-//! 6. P6-AS10: the wallet creates its own asset through the `Core` API; the
+//! 6. P6-AS9b, P6-AS10: the wallet creates its own asset from the create
+//!    form (the name check switched off by its Settings row: nothing here
+//!    asks the public explorer), through the review sheet; the
 //!    Assets list shows it (`Yours`, waiting for its block), its page keeps
-//!    Mint off until the block, then Mint → the review sheet → Confirm; the
+//!    Mint off until the block; a second create of the same name is refused
+//!    by the network (S-E1) with nothing spent and the form as it was;
+//!    then Mint → the review sheet → Confirm; the
 //!    page says the mint is waiting, and after its block the mint count and
 //!    the balance have grown. Core accepting both txs into blocks is the
 //!    judge (`mine-tx`).
@@ -65,10 +69,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{
-    AssetCreateRequest, CoreError, DraftId, OwnerChoice, SecretString, TargetChoice,
-};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use rl_core::api::{CoreError, DraftId, SecretString};
 use rl_core::{Chain, Params, Txid};
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::router::Screen;
@@ -774,50 +776,274 @@ fn asset_phase(dir: &Path) {
 
     mark("asset phase: create/mint/send → UI shows it → sent back");
     mint_own_asset(
-        &app, &appvm, &pump, &handle, &confirms, &send_vm, &review, &addr_s,
+        &app, &appvm, &pump, &handle, &confirms, &send_vm, &review, &door_dyn,
     );
     mark("asset phase: done (own asset created, minted from its page)");
 }
 
-/// P6-AS10: create an asset with the wallet's own address as the owner
-/// through the `Core` API → the asset id. The fee comes from a peer's spork,
-/// so a refusal before it arrived is tried again.
-fn create_own_asset(handle: &CoreHandle, name: &str, owner: &str) -> String {
-    let end = Instant::now() + Duration::from_secs(120);
-    loop {
-        let req = AssetCreateRequest {
-            name: name.to_owned(),
-            decimals: 2,
-            amount_per_mint: 1_000,
-            max_mints: 3,
-            updatable: false,
-            reference_hash: String::new(),
-            owner: OwnerChoice::Address(owner.to_owned()),
-            target: TargetChoice::SameAsOwner,
-        };
+/// The text box with this label.
+fn text_box(app: &rl_gui::App, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .unwrap_or_else(|| panic!("no text box {label:?}"))
+}
+
+/// A click on the rail.
+fn rail(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped, item: &str, screen: Screen) {
+    let el = ElementHandle::find_by_accessible_label(app.as_ref(), item)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+        .unwrap_or_else(|| panic!("no rail item {item:?}"));
+    support::input::clear_toasts_over(app, &el, item);
+    support::input::click(app.as_ref(), &el);
+    wait_for_route(app, vm, pump, screen, Duration::from_secs(30), item);
+}
+
+/// P6-AS9b: the name check off, by its Settings row: regtest has no names on
+/// the public explorer, and a test asks it nothing.
+fn name_check_off(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    handle: &CoreHandle,
+) {
+    const SWITCH: &str = "Check asset names with the Raptoreum explorer";
+    // Tall enough for the whole settings page and the create's sheet: rows
+    // below the fold are off screen, and nothing here scrolls.
+    app.window()
+        .set_size(slint::LogicalSize::new(1024.0, 3000.0));
+    pump.pass(app, vm, None);
+    rail(app, vm, pump, "Settings", Screen::Settings);
+    let on = || {
         let (tx, rx) = mpsc::channel();
         handle.call(
-            move |core, rt| {
-                rt.block_on(async {
-                    let d = core.draft_asset_create(req).await?;
-                    core.confirm(d.draft.id, SecretString::from(PASSWORD.to_owned()))
-                        .await
-                })
-            },
+            |core, rt| rt.block_on(core.asset_name_check_enabled()),
             move |res| {
-                let _ = tx.send(res.and_then(|r| r));
+                let _ = tx.send(res);
             },
         );
-        match rx.recv_timeout(Duration::from_secs(180)) {
-            Ok(Ok(txid)) => return txid.to_string(),
-            Ok(Err(e)) if Instant::now() < end => {
-                mark(&format!("own create not yet: {e}"));
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Ok(Err(e)) => panic!("own create refused: {e}"),
-            Err(e) => panic!("own create: no answer: {e}"),
-        }
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("the switch's read")
+            .expect("the switch")
+    };
+    assert!(on(), "on by default");
+    let el = ElementHandle::find_by_accessible_label(app.as_ref(), SWITCH)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        .expect("the switch's row");
+    assert_eq!(el.accessible_checked(), Some(true));
+    support::input::clear_toasts_over(app, &el, SWITCH);
+    support::input::click(app.as_ref(), &el);
+    let end = Instant::now() + Duration::from_secs(30);
+    while on() {
+        pump.pass(app, vm, None);
+        assert!(Instant::now() < end, "the switch was not written");
+        std::thread::sleep(Duration::from_millis(100));
     }
+    pump.pass(app, vm, None);
+    mark("the name check is off (Settings row)");
+    rail(app, vm, pump, "Assets", Screen::Assets);
+}
+
+/// P6-AS9b: fill the create form (from the Assets list) and press Review →
+/// the review sheet of Core's draft. The fee comes from a peer's spork, so a
+/// refusal before it arrived is tried again.
+fn review_own_create(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped, name: &str) {
+    wait_ui(app, vm, pump, "the scan settled", |_| {
+        rl_core::spv::spv_scan_state() == Some(rl_core::spv::ScanState::Settled)
+    });
+    user_click(app, "Create asset");
+    wait_for_route(
+        app,
+        vm,
+        pump,
+        Screen::AssetCreate,
+        Duration::from_secs(30),
+        "the create form",
+    );
+    wait_ui(app, vm, pump, "the owner rows are in", |a| {
+        !a.global::<rl_gui::AssetCreate>()
+            .get_owner_title()
+            .is_empty()
+    });
+    for (label, text) in [
+        ("Name", name),
+        ("Decimals", "2"),
+        ("Amount per mint", "1000"),
+        ("Number of mints", "3"),
+    ] {
+        support::input::type_into(app.as_ref(), &text_box(app, label), text);
+        pump.pass(app, vm, None);
+    }
+    assert!(shown(
+        app,
+        &format!("Maximum supply: 1000 × 3 mints = 3000 {name}")
+    ));
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        user_click(app, "Review");
+        wait_ui(app, vm, pump, "Review's answer", |a| {
+            a.get_route_mirror() == Screen::SendReview.discriminant()
+                || !a.global::<rl_gui::AssetCreate>().get_refusal().is_empty()
+        });
+        if app.get_route_mirror() == Screen::SendReview.discriminant() {
+            return;
+        }
+        let refusal = app.global::<rl_gui::AssetCreate>().get_refusal();
+        mark(&format!("own create not yet: {refusal}"));
+        assert!(Instant::now() < end, "refused: {refusal}");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// P6-AS9b: the open sheet's Confirm, its result landed as the wiring's
+/// event-loop body lands it.
+#[allow(clippy::too_many_arguments)]
+fn confirm_own_create(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    confirms: &mpsc::Receiver<ConfirmResult>,
+    send_vm: &Arc<Mutex<send::SendVm>>,
+    review: &Arc<Mutex<send::ReviewVm>>,
+    door: &Arc<dyn send::ReviewDoor>,
+) -> ConfirmResult {
+    let id = review
+        .lock()
+        .expect("review vm lock")
+        .draft_id()
+        .expect("the sheet's draft");
+    support::input::type_into(app.as_ref(), &text_box(app, "Password"), PASSWORD);
+    pump.pass(app, vm, None);
+    user_click(app, "Create asset");
+    assert!(
+        app.global::<rl_gui::SendReview>().get_confirming(),
+        "Confirm took the click"
+    );
+    let res = wait_confirm(
+        confirms,
+        "create confirm",
+        app,
+        vm,
+        pump,
+        Duration::from_secs(120),
+    );
+    let tx = vm.lock().expect("vm lock").results_sender();
+    send::land_confirm(app, review, send_vm, door, Some(&tx), id, res.clone());
+    pump.pass(app, vm, None);
+    res
+}
+
+/// P6-AS9b: create `name` from the form → the create's txid. The sheet shows
+/// Core's draft; after Confirm the Assets list shows and the form is empty.
+#[allow(clippy::too_many_arguments)]
+fn create_own_asset(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    confirms: &mpsc::Receiver<ConfirmResult>,
+    send_vm: &Arc<Mutex<send::SendVm>>,
+    review: &Arc<Mutex<send::ReviewVm>>,
+    door: &Arc<dyn send::ReviewDoor>,
+    name: &str,
+) -> String {
+    review_own_create(app, vm, pump, name);
+    for text in [
+        format!("Create {name}"),
+        format!("Name {name}"),
+        "Decimals 2".to_owned(),
+        "Amount per mint 1,000".to_owned(),
+        "Number of mints 3".to_owned(),
+        format!("Maximum supply 1,000 × 3 mints = 3,000 {name}"),
+        "Changes later Not allowed".to_owned(),
+        "Mint to Same as owner".to_owned(),
+        "Creation fee 100 RTM".to_owned(),
+        "The creation fee is not refundable. The name and decimals can never be changed."
+            .to_owned(),
+    ] {
+        assert!(shown(app, &text), "the sheet shows {text:?}");
+    }
+    let res = confirm_own_create(app, vm, pump, confirms, send_vm, review, door);
+    let txid = match res {
+        Ok(t) => t.to_string(),
+        Err(e) => panic!("create confirm failed: {e}"),
+    };
+    wait_for_route(
+        app,
+        vm,
+        pump,
+        Screen::Assets,
+        Duration::from_secs(10),
+        "the list after the create",
+    );
+    assert!(!review.lock().expect("review vm lock").is_asset());
+    assert_eq!(
+        app.global::<rl_gui::AssetCreate>().get_name_text().as_str(),
+        "",
+        "the form is empty"
+    );
+    txid
+}
+
+/// P6-AS9b: the same name again: the network refuses it (S-E1), nothing is
+/// spent, the form keeps its fields and the name shows as taken.
+#[allow(clippy::too_many_arguments)]
+fn create_the_same_name_again(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    pump: &Pumped,
+    handle: &CoreHandle,
+    confirms: &mpsc::Receiver<ConfirmResult>,
+    send_vm: &Arc<Mutex<send::SendVm>>,
+    review: &Arc<Mutex<send::ReviewVm>>,
+    door: &Arc<dyn send::ReviewDoor>,
+    name: &str,
+) {
+    let before = snapshot_once(handle).balances;
+    // The asset's own page has no rail: its Back control leads to the list
+    // (a press while a toast is up closes the toast first).
+    let end = Instant::now() + Duration::from_secs(30);
+    while app.get_route_mirror() != Screen::Assets.discriminant() {
+        assert!(Instant::now() < end, "Back never reached the list");
+        user_click(app, "Back");
+        pump.pass(app, vm, None);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    review_own_create(app, vm, pump, name);
+    let res = confirm_own_create(app, vm, pump, confirms, send_vm, review, door);
+    let want = format!(
+        "The name {name} already exists on the network. Nothing was spent. Pick another name and try again."
+    );
+    match res {
+        Err(CoreError::BroadcastRejected { reason, .. }) => assert_eq!(reason, want),
+        other => panic!("the second create: {other:?}"),
+    }
+    wait_for_route(
+        app,
+        vm,
+        pump,
+        Screen::AssetCreate,
+        Duration::from_secs(10),
+        "back on the form",
+    );
+    assert!(shown(app, &want), "S-E1 on the form");
+    assert_eq!(
+        text_box(app, "Name").accessible_description().as_deref(),
+        Some("This name is taken. Checking names costs nothing.")
+    );
+    for (label, text) in [
+        ("Name", name),
+        ("Decimals", "2"),
+        ("Amount per mint", "1000"),
+        ("Number of mints", "3"),
+    ] {
+        assert_eq!(
+            text_box(app, label).accessible_value().as_deref(),
+            Some(text),
+            "{label} stays"
+        );
+    }
+    assert_eq!(find(app, "Review").accessible_enabled(), Some(false));
+    assert_eq!(snapshot_once(handle).balances, before, "nothing was spent");
+    mark(&format!("the second {name} was refused, nothing spent"));
 }
 
 /// Is an element with this accessible label on screen?
@@ -894,12 +1120,13 @@ fn mint_own_asset(
     confirms: &mpsc::Receiver<ConfirmResult>,
     send_vm: &Arc<Mutex<send::SendVm>>,
     review: &Arc<Mutex<send::ReviewVm>>,
-    owner: &str,
+    door: &Arc<dyn send::ReviewDoor>,
 ) {
     let name = format!("OWN{}", std::process::id());
-    let create = create_own_asset(handle, &name, owner);
+    name_check_off(app, appvm, pump, handle);
+    let create = create_own_asset(app, appvm, pump, confirms, send_vm, review, door, &name);
     wait_mempool_contains(&create, "the own create");
-    mark(&format!("created {name} through the Core API ({create})"));
+    mark(&format!("created {name} from the form ({create})"));
 
     // Owned before its block: listed, marked, Mint off with the reason.
     open_asset_row(app, appvm, pump, &name);
@@ -926,6 +1153,20 @@ fn mint_own_asset(
         app,
         &format!("Minted: 0 of 3 mints (0 {name} of 3,000 {name})")
     ));
+    let model = app.global::<rl_gui::Assets>().get_rows();
+    assert!(
+        model.iter().any(|r| r.name.as_str() == name && r.yours),
+        "the list marks it as this wallet's"
+    );
+
+    // P6-AS9b: the name is taken now, and trying costs nothing.
+    create_the_same_name_again(
+        app, appvm, pump, handle, confirms, send_vm, review, door, &name,
+    );
+    open_asset_row(app, appvm, pump, &name);
+    wait_ui(app, appvm, pump, "Mint is on again", |a| {
+        a.global::<rl_gui::AssetDetail>().get_mint_enabled()
+    });
 
     user_click(app, &mint_label);
     wait_for_route(

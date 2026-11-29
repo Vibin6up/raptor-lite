@@ -7,7 +7,7 @@
 //! strings to the `Home` global (ui/screens/home.slint).
 
 use rl_core::api::{
-    FINALITY_DEPTH, FiatPrice, FutureLock, PeerSummary, SyncPhase, TxStatus, TxSummary,
+    FINALITY_DEPTH, FiatPrice, FutureLock, IssueKind, PeerSummary, SyncPhase, TxStatus, TxSummary,
 };
 
 use crate::{BadgeStatus, StatusTone};
@@ -1223,19 +1223,58 @@ pub fn direction_title(net_sats: i64) -> &'static str {
 /// the Tools section's own name, so a row of "−0.0015 RTM" says what it was.
 pub const CONSOLIDATION_TITLE: &str = "Input consolidation";
 
+/// P6-AS8 (asset-create spec §4): the words of an issue transaction —
+/// "Created asset {name}" for a create (the name is in the payload), and
+/// for a mint "Minted {amount} {name}" with the amount formatted at the
+/// asset's decimals (omitted when the row has no asset transfer) — or
+/// "Minted asset" when the name is unknown. "" for a non-issue row. The
+/// Activity rows and the detail page's kind line share these words.
+#[must_use]
+pub fn issue_kind_words(
+    issue: &Option<IssueKind>,
+    name: Option<&str>,
+    amount: Option<&str>,
+) -> String {
+    match issue {
+        Some(IssueKind::Created { name }) => format!("Created asset {name}"),
+        Some(IssueKind::Minted { .. }) => match name {
+            Some(n) => match amount {
+                Some(a) => format!("Minted {a} {n}"),
+                None => format!("Minted {n}"),
+            },
+            None => "Minted asset".to_owned(),
+        },
+        None => String::new(),
+    }
+}
+
+/// The wallet's own label for an asset's owner address starts with this
+/// (rl-core's create writes it).
+const OWNER_LABEL: &str = "Owner of ";
+
 /// A history row's title (Fable 031 B4): an input consolidation reads
 /// [`CONSOLIDATION_TITLE`] and wins over the label (P6-V27, consolidation
-/// spec §3.4); otherwise the user label wins; otherwise the asset name
-/// (asset lists); otherwise the direction word from [`direction_title`] —
-/// the unlabeled rows were all titled "Raptoreum" before, so a send read
-/// exactly like a receive.
+/// spec §3.4); otherwise the user label wins (but not the wallet's own owner
+/// label over a mint that pays the owner); otherwise the issue kind
+/// ([`issue_kind_words`], P6-AS8) — the name/amount the caller resolved for
+/// the row's asset (its asset context or the held assets); otherwise the
+/// asset name (asset lists); otherwise the direction word from
+/// [`direction_title`] — the unlabeled rows were all titled "Raptoreum"
+/// before, so a send read exactly like a receive.
 #[must_use]
-pub fn row_title(tx: &TxSummary, asset: Option<&str>) -> String {
+pub fn row_title(tx: &TxSummary, asset: Option<&str>, amount: Option<&str>) -> String {
     if tx.consolidation {
         return CONSOLIDATION_TITLE.to_owned();
     }
-    if let Some(l) = &tx.label {
+    if let Some(l) = &tx.label
+        && !(tx.issue.is_some() && l.starts_with(OWNER_LABEL))
+    {
         return l.clone();
+    }
+    // P6-AS8: an asset create/mint reads as what it is (before: a plain
+    // send to self — the asset row's name only).
+    if tx.issue.is_some() {
+        return issue_kind_words(&tx.issue, asset, amount);
     }
     if let Some(a) = asset {
         return a.to_owned();
@@ -1730,33 +1769,34 @@ mod tests {
             label: label.map(str::to_owned),
             instant_locked: false,
             consolidation,
+            issue: None,
         }
     }
 
     #[test]
     fn row_title_prefers_label_then_asset_then_direction() {
         assert_eq!(
-            row_title(&row(Some("alice"), -5, false), Some("RTM")),
+            row_title(&row(Some("alice"), -5, false), Some("RTM"), None),
             "alice",
             "the label wins"
         );
         assert_eq!(
-            row_title(&row(None, 100, false), Some("TOK")),
+            row_title(&row(None, 100, false), Some("TOK"), None),
             "TOK",
             "an asset row keeps its asset name"
         );
         assert_eq!(
-            row_title(&row(None, 150_000_000, false), None),
+            row_title(&row(None, 150_000_000, false), None, None),
             "Received",
             "a net gain reads Received"
         );
         assert_eq!(
-            row_title(&row(None, -50_000_000, false), None),
+            row_title(&row(None, -50_000_000, false), None, None),
             "Sent",
             "a net loss reads Sent"
         );
         assert_eq!(
-            row_title(&row(None, 0, false), None),
+            row_title(&row(None, 0, false), None, None),
             "Raptoreum",
             "a zero-net row keeps the network name"
         );
@@ -1769,23 +1809,113 @@ mod tests {
     #[test]
     fn a_consolidation_row_is_titled_input_consolidation() {
         assert_eq!(
-            row_title(&row(None, -148_088, true), None),
+            row_title(&row(None, -148_088, true), None, None),
             "Input consolidation"
         );
         assert_eq!(
-            row_title(&row(Some("Savings"), -148_088, true), None),
+            row_title(&row(Some("Savings"), -148_088, true), None, None),
             "Input consolidation",
             "the title wins over the destination's label"
         );
         assert_eq!(
-            row_title(&row(None, -296, false), None),
+            row_title(&row(None, -296, false), None, None),
             "Sent",
             "a self-send that is not a consolidation keeps its title"
         );
         assert_eq!(
-            row_title(&row(Some("Savings"), -296, false), None),
+            row_title(&row(Some("Savings"), -296, false), None, None),
             "Savings"
         );
+    }
+
+    /// P6-AS8 (asset-create spec §4): the issue rows read as what they are —
+    /// "Created asset {name}" for a create, "Minted {name}" for a mint (the
+    /// name the caller resolved for the row's asset), "Minted asset" when
+    /// the name is unknown, and a user label still wins over both.
+    #[test]
+    fn row_title_issue_kinds() {
+        let created = IssueKind::Created {
+            name: "RLAS1.B4DA".to_string(),
+        };
+        let minted = IssueKind::Minted {
+            asset_id: "591e02521b822d4ad2ae71679f8eb40de5e423b2627f084b0774a8ccd7442edb"
+                .to_string(),
+            amount: None,
+        };
+        // The create names its asset from the payload.
+        assert_eq!(
+            row_title(
+                &row_with_issue(None, -100_000_000, Some(created.clone())),
+                None,
+                None
+            ),
+            "Created asset RLAS1.B4DA"
+        );
+        // A mint with the resolved name + the transfer's amount.
+        assert_eq!(
+            row_title(
+                &row_with_issue(None, -100_000_000, Some(minted.clone())),
+                Some("RLAS1.B4DA"),
+                Some("1000")
+            ),
+            "Minted 1000 RLAS1.B4DA"
+        );
+        // A mint with the name but no transfer on the row.
+        assert_eq!(
+            row_title(
+                &row_with_issue(None, -100_000_000, Some(minted.clone())),
+                Some("RLAS1.B4DA"),
+                None
+            ),
+            "Minted RLAS1.B4DA"
+        );
+        // The wallet's own label of the owner address hides no mint; on any
+        // other row it stays.
+        assert_eq!(
+            row_title(
+                &row_with_issue(
+                    Some("Owner of RLAS1.B4DA"),
+                    -100_000_000,
+                    Some(minted.clone())
+                ),
+                Some("RLAS1.B4DA"),
+                Some("1000")
+            ),
+            "Minted 1000 RLAS1.B4DA"
+        );
+        assert_eq!(
+            row_title(
+                &row_with_issue(Some("Owner of RLAS1.B4DA"), 5, None),
+                None,
+                None
+            ),
+            "Owner of RLAS1.B4DA"
+        );
+        // A mint without a known name.
+        assert_eq!(
+            row_title(
+                &row_with_issue(None, -100_000_000, Some(minted)),
+                None,
+                Some("1000")
+            ),
+            "Minted asset"
+        );
+        // A user label still wins over the issue title.
+        assert_eq!(
+            row_title(
+                &row_with_issue(Some("my mint"), -100_000_000, Some(created)),
+                Some("RLAS1.B4DA"),
+                Some("1000")
+            ),
+            "my mint"
+        );
+    }
+
+    /// A history row with an issue kind (P6-AS8).
+    fn row_with_issue(label: Option<&str>, net_sats: i64, issue: Option<IssueKind>) -> TxSummary {
+        let mut t = row(label, net_sats, false);
+        t.issue = issue;
+        t
     }
 
     /// Fable 020 item 4 (card test): the pill's four states — "Scan paused"

@@ -2875,28 +2875,34 @@ async fn first_scan_flag_refuses_the_imported_sweep() {
     core.shutdown().await;
 }
 
-/// C3: `sweep_one_dust` carries the guard too.
+/// P6-X69f (X77-f1 review F5): a future send in a first scan answers with
+/// the first-scan refusal, not the spork-22 one: no sync has stored the spork
+/// row yet either.
 #[tokio::test]
-async fn first_scan_flag_refuses_the_dust_sweep() {
+async fn first_scan_flag_refuses_the_future_send_before_the_spork() {
     let _lock = lock().await;
-    let wifs = vec![imported_key(0x77), imported_key(0x78)];
-    let (core, dir) = start_mixed_wallet("f1dust", &wifs).await;
-    let addr = &wifs[0].1;
-    // A small coin on the imported address — the dust-sweep candidate.
-    let dust = synthetic_funding(addr, 2_000);
-    feed_ledger(&dir, &dust, 102, Hash256::of(b"f1dust-block"));
-    set_first_scan_flag(&dir, "1");
-    let e = core.sweep_dust(dust.txid(), 0, true).await.unwrap_err();
-    assert!(
-        matches!(e, CoreError::FirstScanPending),
-        "the dust sweep waits for the first scan: {e:?}"
-    );
-    settle_first_scan(&dir);
-    let d = core
-        .sweep_dust(dust.txid(), 0, true)
+    let (core, dir) = start_wallet("f1future").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
-        .unwrap_or_else(|e| panic!("the dust sweep drafts once the flag is clear: {e}"));
-    assert_eq!(d.inputs.len(), 1, "the dust coin is swept: {d:?}");
+        .unwrap();
+    set_first_scan_flag(&dir, "1");
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::Sats(50_000_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                long_lock: LongLockOverride::None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(e, CoreError::FirstScanPending), "{e:?}");
     core.shutdown().await;
 }
 
