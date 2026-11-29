@@ -1,19 +1,26 @@
 //! P6-X81 (dust): the Dust list through the Core API — incoming dust is
-//! booked frozen and listed, Unfreeze takes it off the list, and Sweep
-//! alone moves ONE coin by itself through the normal send review (the
-//! returned `Draft` shows the fee; a coin the fee eats refuses with the
-//! typed shortfall). No network: a synthetic funding tx feeds the ledger
-//! (the fee_ceiling pattern); one `Core` per process, so every test takes
+//! booked frozen and listed, and Unfreeze takes it off the list.
+//! P6-X81b: the include-dust consolidation option takes the frozen dust
+//! while the smartnode collateral lock still binds (the plan takes the
+//! dust; a confirm that finds the collateral locked refuses before
+//! signing). "Sweep alone" is gone (M1): a coin of at most 148 sats can
+//! never pay the 192 sat a one-coin sweep costs, so there is nothing to
+//! test there. No network: a synthetic funding tx feeds the ledger (the
+//! fee_ceiling pattern); one `Core` per process, so every test takes
 //! LIVE_LOCK and drops its Core before the next starts.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 
-use rl_core::api::{Core, CoreConfig, CreateWallet, SecretString};
+use rl_core::api::{Core, CoreConfig, CoreError, CreateWallet, SecretString};
+use rl_core::broadcast::Broadcaster;
 use rl_core::{Address, Chain, Params};
 use rl_primitives::hash::Hash256;
-use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
 use crate::core_guard::CoreOnly;
@@ -126,17 +133,20 @@ fn fund_mined(data_dir: &Path, addr: &Address, amount_sats: u64, tag: u32) -> Ou
     op
 }
 
-/// Relay one UNCONFIRMED payment (seen by one peer) and return its outpoint.
-fn fund_unconfirmed(data_dir: &Path, addr: &Address, amount_sats: u64, tag: u32) -> OutPoint {
-    let mut tx = base_tx(tag);
-    let op = pay(&mut tx, addr, amount_sats);
-    let path = data_dir.join("regtest").join("wallets").join("w.sqlite");
-    let mut ledger = Ledger::open(&path, Params::REGTEST)
-        .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
-    ledger
-        .apply(&LedgerEvent::SeenUnconfirmed { tx, peers: 1 })
-        .unwrap_or_else(|e| panic!("apply SeenUnconfirmed: {e}"));
-    op
+/// P6-X81b (M2): records every broadcast (the test's confirms all refuse
+/// before signing, so it stays empty).
+#[derive(Default)]
+struct Capture(std::sync::Mutex<Vec<RawTx>>);
+
+impl Broadcaster for Capture {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        self.0.lock().unwrap().push(tx.clone());
+        let id = tx.txid();
+        Box::pin(async move { Ok(id) })
+    }
 }
 
 #[tokio::test]
@@ -187,68 +197,83 @@ async fn incoming_dust_is_listed_and_unfreeze_works() {
     drop(ledger);
 }
 
+/// P6-X81b (M2): with "Include dust in consolidation" on, an include-dust
+/// plan takes the frozen dust coin (and the collateral under the
+/// threshold while it is still unlocked); locking the collateral again
+/// before the confirm makes the confirm refuse to spend it — the
+/// include-dust option does not loosen the smartnode lock. On regtest the
+/// lock's collateral amount is 1,800 RTM (P6-X88,
+/// `rl_wallet::smartnode::lock`).
 #[tokio::test]
-async fn sweep_alone_moves_one_coin_through_the_review() {
+async fn an_include_dust_plan_takes_the_dust_but_confirm_refuses_the_locked_collateral() {
     let _lock = lock().await;
-    let (core, dir) = start_wallet("sweep").await;
+    const RTM: u64 = 100_000_000;
+    const COLLATERAL: u64 = 1_800 * RTM;
+    let (core, dir) = start_wallet("collateral").await;
     let addr = core.receive_address(None).await;
 
-    let op = fund_mined(&dir, &addr, 1_000, 10);
-    let draft = core
-        .sweep_dust(op.txid, op.vout, false)
-        .await
-        .unwrap_or_else(|e| panic!("sweep_dust: {e}"));
+    // Exactly the collateral amount arrives: LOCKED by default. Five
+    // normal coins under the threshold, and one mined dust coin (frozen on
+    // arrival).
+    let op = fund_mined(&dir, &addr, COLLATERAL, 20);
+    for tag in [21u32, 22, 23, 24, 25] {
+        fund_mined(&dir, &addr, RTM, tag);
+    }
+    let dust_op = fund_mined(&dir, &addr, 100, 30);
+    assert!(
+        core.collateral_coins()
+            .await
+            .unwrap_or_else(|e| panic!("collateral_coins: {e}"))
+            .iter()
+            .any(|c| c.outpoint == op && c.locked),
+        "the collateral arrives locked"
+    );
+    assert!(
+        core.list_dust()
+            .await
+            .unwrap_or_else(|e| panic!("list_dust: {e}"))
+            .iter()
+            .any(|c| (c.txid, c.vout) == (dust_op.txid, dust_op.vout)),
+        "the dust coin arrives frozen"
+    );
 
-    // One coin by itself: exactly this input, one output, the fee shown.
-    assert_eq!(draft.inputs.len(), 1, "the sweep takes exactly one coin");
-    let input = &draft.inputs[0];
+    // Unlock the collateral so the plan can take it (it is under the
+    // threshold, like the small coins), and plan WITH the include-dust
+    // option: the frozen dust joins round 1 alongside them.
+    core.set_collateral_locked(op, false)
+        .await
+        .unwrap_or_else(|e| panic!("unlock the collateral: {e}"));
+    let plan = core
+        .plan_consolidation_including_dust(2_000 * RTM, None, None)
+        .await
+        .unwrap_or_else(|e| panic!("plan_consolidation_including_dust: {e}"));
     assert_eq!(
-        input.address,
-        Some(addr.clone()),
-        "the swept coin's address"
+        plan.coins, 7,
+        "the five small coins, the collateral and the dust coin: {plan:?}"
     );
-    assert_eq!(input.value_sats, Some(1_000), "the swept coin's value");
-    assert!(input.is_ours);
-    assert_eq!(draft.outputs.len(), 1);
-    assert!(draft.miner_fee_sats > 0, "the review shows the fee");
-    assert!(
-        draft.miner_fee_sats + draft.outputs[0].value_sats.unwrap_or(0) == 1_000,
-        "fee + output = the coin's value (no change)"
-    );
-    assert!(
-        !draft.warnings.is_empty(),
-        "the sweep says what it does: {:?}",
-        draft.warnings
+    assert_eq!(
+        plan.total_in_sats,
+        COLLATERAL + 5 * RTM + 100,
+        "the plan took the dust coin (its value is in the total)"
     );
 
-    // A coin the fee eats (the true dust case) refuses with the typed
-    // shortfall: the review showing the fee, before anything is stored.
-    let dust_op = fund_mined(&dir, &addr, 100, 11);
-    let err = core
-        .sweep_dust(dust_op.txid, dust_op.vout, true)
+    // Locked again inside the plan's draft TTL: the confirm must refuse
+    // the collateral before anything is signed or broadcast — the
+    // include-dust option loosened nothing (P6-X88b C1, with the dust in).
+    core.set_collateral_locked(op, true)
         .await
-        .unwrap_err();
-    assert!(
-        matches!(err, rl_core::api::CoreError::InsufficientFunds { .. }),
-        "a 100 sat coin cannot pay its own fee: {err}"
-    );
-
-    // An unconfirmed coin is not swept: it might never confirm.
-    let pend_op = fund_unconfirmed(&dir, &addr, 1_000, 12);
-    let err = core
-        .sweep_dust(pend_op.txid, pend_op.vout, false)
+        .unwrap_or_else(|e| panic!("lock the collateral again: {e}"));
+    let cap = Arc::new(Capture::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(cap.clone()))).unwrap();
+    assert_eq!(
+        core.confirm_consolidation(
+            plan.id.unwrap(),
+            SecretString::new("Kp4!zW9#mQ2x".to_string())
+        )
         .await
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("not confirmed yet"),
-        "an unconfirmed coin is refused: {err}"
+        .unwrap_err(),
+        CoreError::CollateralLocked { outpoint: op },
+        "the locked collateral is refused before signing"
     );
-
-    // An unknown outpoint is a typed refusal.
-    let bad = Hash256::of(b"no such coin");
-    let err = core.sweep_dust(bad, 0, false).await.unwrap_err();
-    assert!(
-        err.to_string().contains("Unknown coin"),
-        "typed refusal for an unknown coin: {err}"
-    );
+    assert!(cap.0.lock().unwrap().is_empty(), "nothing broadcast");
 }

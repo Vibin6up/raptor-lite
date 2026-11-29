@@ -2436,11 +2436,13 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
     }
 
-    // dust (P6-X81): the Dust list — frozen dust, Unfreeze, Sweep alone
+    // dust (P6-X81): the Dust list — frozen dust, Unfreeze (P6-X81b:
+    // "Sweep alone" is gone — a coin of at most 148 sats can never pay
+    // the 192 sat a one-coin sweep costs)
 
     /// The wallet's frozen coins (P6-X81), in ledger order. Incoming dust
     /// payments are booked frozen automatically; this lists them for the
-    /// Dust screen (Unfreeze, Sweep alone). A frozen pending coin is
+    /// Dust screen (Unfreeze). A frozen pending coin is
     /// listed too — the user must be able to unfreeze it without waiting
     /// for confirmation.
     ///
@@ -2489,29 +2491,6 @@ impl Core {
                 .unfreeze_coin(&txid, vout)
                 .map_err(|e: LedgerError| CoreError::Other(e.to_string()))
         })
-    }
-
-    /// Sweep ONE dust coin alone (P6-X81, from the Dust list): that single
-    /// coin by itself through the normal send review — the returned
-    /// [`Draft`] carries the fee the move will pay, so the user sees it
-    /// before confirming with [`Self::confirm`]. Never mixed with other
-    /// coins; a move that cannot clear the dust threshold refuses with
-    /// the same text a send would (`Other("The fee is higher than the
-    /// amount you are sending.")`-shaped, checked at the size rule).
-    ///
-    /// `to_internal`: `true` = the internal (change) chain, `false` = a
-    /// fresh external (receive) address — the same rule as
-    /// [`Self::sweep`].
-    ///
-    /// Errors: `NoWallet`, `WalletLocked`, the coin-change refusal and
-    /// the draft-refusal texts of [`Self::sweep`].
-    pub async fn sweep_dust(
-        &self,
-        txid: Txid,
-        vout: u32,
-        to_internal: bool,
-    ) -> Result<Draft, CoreError> {
-        crate::core::with_runtime(|rt| crate::send::sweep_one_dust(rt, &txid, vout, to_internal))
     }
 
     // smartnode collateral lock (P6-X88, spec SMARTNODE-CORE-SPEC F5)
