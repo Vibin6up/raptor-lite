@@ -43,7 +43,8 @@ use crate::App;
 use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
-use crate::vm::asset_mint::{IssueSheet, mint_error_message};
+use crate::vm::asset_create::{AssetCreateResult, CreateOutcome, create_error_message};
+use crate::vm::asset_mint::{IssueKind, IssueSheet, mint_error_message};
 use crate::vm::format::TimeZone;
 use crate::vm::messages::{self, AmountProblem};
 use crate::vm::spend_window::SheetAuth;
@@ -1468,6 +1469,11 @@ const FUTURE_FEE_WARNING_PREFIX: &str = "this future costs ";
 /// same number as its `Mint fee` row (P6-AS10).
 const MINT_FEE_WARNING_PREFIX: &str = "minting costs ";
 
+/// Core's create-fee warning line (rl-core `asset_issue.rs`: `creating this
+/// asset costs N RTM in network fees on top of the miner fee`): the create
+/// review shows the same number as its `Creation fee` row (P6-AS9b).
+const CREATE_FEE_WARNING_PREFIX: &str = "creating this asset costs ";
+
 /// The fee preset's index on the form (0 minimum · 1 priority · 2 custom —
 /// the order of `SendForm.preset-index` in ui/screens/send.slint; P6-V06).
 fn preset_index(preset: FeePreset) -> i32 {
@@ -2333,7 +2339,8 @@ pub struct ReviewVm {
     /// P6-AS10: the last confirm that went out was an issue's, this draft.
     /// Kept through [`Self::cancel`]: the result of a sheet left while its
     /// Confirm ran still gets the issue's words ([`Self::refusal_message`]).
-    issue_confirm: Option<DraftId>,
+    /// P6-AS9b: with its kind (a create has its own words).
+    issue_confirm: Option<(DraftId, IssueKind)>,
     /// P6-V06-F1: the sheet reviews a "Send again at Priority" re-draft —
     /// Core's draft over EXACTLY the refused send's coins. It stays a
     /// same-coins plain send: "Make this a Future" hides (a future rebuild
@@ -2588,11 +2595,26 @@ impl ReviewVm {
     /// Core's own sentences, everything else is [`confirm_error_message`].
     #[must_use]
     pub fn refusal_message(&self, id: DraftId, e: &CoreError) -> String {
-        if self.issue_confirm == Some(id) {
-            mint_error_message(e)
-        } else {
-            confirm_error_message(e)
+        match &self.issue_confirm {
+            Some((sent, IssueKind::Mint)) if *sent == id => mint_error_message(e),
+            Some((sent, IssueKind::Create { .. })) if *sent == id => create_error_message(e),
+            _ => confirm_error_message(e),
         }
+    }
+
+    /// P6-AS9b: draft `id`'s confirm was a create's — the name it creates.
+    #[must_use]
+    pub fn confirmed_create(&self, id: DraftId) -> Option<&str> {
+        match &self.issue_confirm {
+            Some((sent, IssueKind::Create { name })) if *sent == id => Some(name),
+            _ => None,
+        }
+    }
+
+    /// P6-AS9b (A4 review C4): draft `id`'s confirm was an issue's — a mint
+    /// or a create never offers "Send again at Priority".
+    fn confirmed_issue(&self, id: DraftId) -> bool {
+        matches!(&self.issue_confirm, Some((sent, _)) if *sent == id)
     }
 
     /// The asset request the sheet reviews, when this is an asset send.
@@ -2772,8 +2794,9 @@ impl ReviewVm {
     /// rows (P6-M4c), in RTM; and, for a future with no special fee (the
     /// draft's `special_fee_sats` is 0 or absent), Core's `this future costs
     /// 0 RTM …` line (P6-X59, rc.1 polish item 5: nothing to warn about);
-    /// and, for a mint, Core's `minting costs …` line (P6-AS10: the sheet
-    /// shows the fee as its own row).
+    /// and, for a mint or a create, Core's `minting costs …` / `creating this
+    /// asset costs …` line (P6-AS10, P6-AS9b: the sheet shows the fee as its
+    /// own row).
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         let Some(d) = &self.draft else {
@@ -2785,7 +2808,11 @@ impl ReviewVm {
             .iter()
             .filter(|w| !(fee_included && w.starts_with(FEE_INCLUDED_WARNING_PREFIX)))
             .filter(|w| !(no_special_fee && w.starts_with(FUTURE_FEE_WARNING_PREFIX)))
-            .filter(|w| !(self.issue.is_some() && w.starts_with(MINT_FEE_WARNING_PREFIX)))
+            .filter(|w| {
+                !(self.issue.is_some()
+                    && (w.starts_with(MINT_FEE_WARNING_PREFIX)
+                        || w.starts_with(CREATE_FEE_WARNING_PREFIX)))
+            })
             .cloned()
             .collect()
     }
@@ -3147,7 +3174,9 @@ impl ReviewVm {
         self.confirm_error.clear();
         self.confirming = true;
         // P6-AS10: the result's words depend on what went out.
-        self.issue_confirm = self.draft_id().filter(|_| self.issue.is_some());
+        self.issue_confirm = self
+            .draft_id()
+            .zip(self.issue.as_ref().map(|i| i.kind.clone()));
     }
 
     /// A `Core::confirm` is in flight (the busy state).
@@ -3168,7 +3197,11 @@ impl ReviewVm {
     /// re-enters it, the old secret is never echoed).
     pub fn finish_confirm_err(&mut self, e: &CoreError) {
         self.confirming = false;
-        self.confirm_error = confirm_error_message(e);
+        // P6-AS9b: a mint's or a create's own words here too.
+        self.confirm_error = match self.draft_id() {
+            Some(id) => self.refusal_message(id, e),
+            None => confirm_error_message(e),
+        };
     }
 
     /// The error line under the password field ("" = none).
@@ -3722,6 +3755,7 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     // P6-AS10: a mint's title, rows and button ("" / none for a send).
     let issue = vm.issue().cloned().unwrap_or_default();
     g.set_issue_title(SharedString::from(issue.title));
+    g.set_issue_note(SharedString::from(issue.note));
     g.set_issue_confirm(SharedString::from(issue.confirm));
     let issue_rows: Vec<crate::IssueRow> = issue
         .rows
@@ -4024,6 +4058,18 @@ pub fn land_confirm(
     // its send's, so they stay: its own result ends them. Otherwise they
     // end as usual.
     let other_sheet = guard.draft_id().is_some_and(|held| held != id);
+    // P6-AS9b: a create's result goes to its form too (posted last, after
+    // the sheet's own results): sent = the form empties and the list shows
+    // the asset; the name is taken = the fields stay.
+    let created = guard.confirmed_create(id).map(str::to_owned);
+    let outcome = CreateOutcome::of(&res);
+    let landed = |name: String, message: Option<String>| {
+        super::VmResult::AssetCreate(AssetCreateResult::Landed {
+            name,
+            outcome,
+            message,
+        })
+    };
     if other_sheet {
         let other_confirming = guard.confirming();
         let refusal = res.as_ref().err().map(|e| guard.refusal_message(id, e));
@@ -4051,13 +4097,19 @@ pub fn land_confirm(
         drop(sg);
         if let Some(tx) = sheet_tx {
             let _ = tx.send(super::VmResult::ConfirmLanded { refusal: None });
+            if let Some(name) = created {
+                let _ = tx.send(landed(name, None));
+            }
         }
         return;
     }
     // P6-V06 (finding 004): a plain send the network refused for its fee
     // asks Core for the Priority re-draft over the SAME inputs; the button
     // shows only if it lands.
-    let priority_retry = priority_retry_request(&guard, &res);
+    // P6-AS9b (A4 review C4): never for a mint or a create, also when its
+    // sheet is gone.
+    let priority_retry =
+        priority_retry_request(&guard, &res).filter(|_| !guard.confirmed_issue(id));
     // P6-V19b: the window shut under the sheet — the box shows now, the
     // draft stays, and the app VM re-reads the status.
     let window_shut = match &res {
@@ -4085,9 +4137,12 @@ pub fn land_confirm(
         && let Some(tx) = sheet_tx
     {
         let _ = tx.send(super::VmResult::SendSheetClosed);
-        let _ = tx.send(super::VmResult::SendErrorToast(
-            guard.refusal_message(id, e),
-        ));
+        // A create's refusal shows on its form (`landed`, below).
+        if created.is_none() {
+            let _ = tx.send(super::VmResult::SendErrorToast(
+                guard.refusal_message(id, e),
+            ));
+        }
     }
     // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves the form's
     // label for the payee (non-empty only, fire-and-forget).
@@ -4134,6 +4189,13 @@ pub fn land_confirm(
             .filter(|e| keeps_sheet_open(e))
             .map(confirm_error_message);
         let _ = tx.send(super::VmResult::ConfirmLanded { refusal });
+        if let Some(name) = created {
+            let message = failed
+                .as_ref()
+                .filter(|e| !keeps_sheet_open(e))
+                .map(create_error_message);
+            let _ = tx.send(landed(name, message));
+        }
     }
     if let Some(request) = priority_retry {
         request_priority_redraft(app, send_vm, door, id, request);

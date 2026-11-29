@@ -361,6 +361,13 @@ pub const SCREENS: &[Shot] = &[
         render: asset_create::render,
     },
     Shot {
+        // P6-AS9b: the sheet the form's Review opens.
+        name: "asset-create-review",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: asset_create::render_review,
+    },
+    Shot {
         name: "assets-empty",
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,

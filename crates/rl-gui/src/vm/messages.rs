@@ -401,12 +401,27 @@ pub const SAME_AS_OWNER: &str = "Same as owner";
 /// (spec 4; Q3).
 pub const OUTSIDE_ROW_LABEL: &str = "Another wallet's address…";
 
+/// The outside address is one no mint can pay to (Core's own sentence).
+pub const ASSET_TARGET_ERROR: &str = "Enter a valid RTM address to receive the minted units.";
+/// Spec 4, the name check: the name is on the local list or the explorer has
+/// it, or the network just refused it. Review is off.
+pub const ASSET_NAME_TAKEN: &str = "This name is taken. Checking names costs nothing.";
+/// Spec 4, the name check: the explorer answered at Review.
+pub const ASSET_NAME_FREE: &str = "Name looks free.";
+/// Spec 4, the name check: the explorer is off, down or slow. Review stays on.
+pub const ASSET_NAME_UNKNOWN: &str = "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing.";
+
+/// Spec 4, the create review sheet's note.
+pub const ASSET_CREATE_NOTE: &str =
+    "The creation fee is not refundable. The name and decimals can never be changed.";
+/// Spec 4, the create review sheet's button.
+pub const ASSET_CREATE_CONFIRM: &str = "Create asset";
+
 /// Spec 4: the fee info line's template. `{}` = the spork-22 asset fee in
 /// whole RTM (both slots the same value: create and every mint each pay it).
 /// The fee is known only from a `draft_asset_create` result in this tree
 /// (`spork22_asset_fee_rt` is `pub(crate)` in rl-core), so the line shows
-/// from the first successful draft on — P6-AS9b's review sheet takes it
-/// from the same hook.
+/// from the first successful draft on.
 pub fn asset_fee_line(fee_rtm: u32) -> String {
     format!(
         "Creating costs {fee_rtm} RTM. Each mint costs {fee_rtm} RTM more. The network sets this fee. Names are first come, first served."
@@ -415,11 +430,24 @@ pub fn asset_fee_line(fee_rtm: u32) -> String {
 
 /// The inline refusal when `draft_asset_create` refuses: Core's sentence
 /// (the spec-4 strings live in `rl_core::asset_issue`, which is not
-/// re-exported; `CoreError::Other` carries them).
+/// re-exported; `CoreError::Other` carries them). P6-AS9b: a refusal with
+/// its own type (the wallet is locked, its first scan is running, …) keeps
+/// the words it has on the send form.
 pub fn asset_draft_refusal(e: &CoreError) -> String {
+    const NOT_STARTED: &str = "The wallet couldn't start the create. Nothing was sent. Try again";
     match e {
         CoreError::Other(m) if !m.is_empty() => m.clone(),
-        _ => "The wallet couldn't start the create. Nothing was sent. Try again".to_owned(),
+        CoreError::Other(_) => NOT_STARTED.to_owned(),
+        // Its own text is about consolidating.
+        CoreError::StillSyncing => super::asset_mint::NOT_SYNCED.to_owned(),
+        typed => {
+            let words = super::send::confirm_error_message(typed);
+            if words.starts_with("Send failed: ") {
+                NOT_STARTED.to_owned()
+            } else {
+                words
+            }
+        }
     }
 }
 

@@ -376,11 +376,14 @@ impl AssetsVm {
     }
 
     /// P6-AS10: whether the wallet is synced to the tip (Mint waits for it).
-    pub fn set_synced(&mut self, synced: bool) {
-        if self.synced != synced {
+    /// Returns whether that changed.
+    pub fn set_synced(&mut self, synced: bool) -> bool {
+        let changed = self.synced != synced;
+        if changed {
             self.synced = synced;
             self.mint_refusal = None;
         }
+        changed
     }
 
     /// P6-AS10: a Mint press on `asset_id` was refused; `message` shows under

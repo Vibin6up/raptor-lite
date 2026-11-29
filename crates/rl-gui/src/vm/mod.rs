@@ -1013,6 +1013,9 @@ pub struct AppVm {
     /// frozen until [`VmResult::ConfirmLanded`]; an unlock meanwhile says
     /// the payment is still being sent.
     left_while_sending: bool,
+    /// P6-AS9b (tests, shots): the scan state [`Self::mint_synced`] reads
+    /// (`None` = Core's).
+    scan_state_seam: Option<Option<rl_core::spv::ScanState>>,
     /// P6-X31-d1 (C2): the asset form's own draft was still out when a
     /// sheet was left while sending. That draft's result frees the asset
     /// form, not the left send's ([`Self::confirm_landed`]): freed early, a
@@ -1408,6 +1411,7 @@ impl AppVm {
             unlock_weak: false,
             sent_while_locked: None,
             left_while_sending: false,
+            scan_state_seam: None,
             asset_draft_out: false,
             refusal_while_locked: None,
             stale_words_results: 0,
@@ -2099,6 +2103,9 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-AS9b: a create's Review press ends (Core drops its drafts on
+        // lock) and its popup closes; the fields stay.
+        self.asset_create_on_lock();
         // P6-X13 item 2: a Save dialog still open loses its answer (just
         // below); the next unlock tells the user. Auto-lock never waits for
         // a dialog: a user who walks away keeps a locked wallet.
@@ -2815,6 +2822,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2916,6 +2925,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2967,6 +2978,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-AS9b: the create form starts over with it.
+        self.asset_create_forget_wallet();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -3063,6 +3076,15 @@ impl AppVm {
                         // wallet that just unlocked always shows its
                         // recent activity next.
                         self.enter_home();
+                        // P6-AS9b: back on an asset page, what the wallet
+                        // owns is read again (a locked one answered nothing,
+                        // and a send may have landed behind the lock); back
+                        // on the create form, its rows.
+                        match self.router.current() {
+                            Screen::Assets | Screen::AssetDetail => self.issue_assets(),
+                            Screen::AssetCreate => self.enter_asset_create(),
+                            _ => {}
+                        }
                         // P6-X44 C2: an input consolidation's "run again"
                         // notice that came behind the lock screen shows now
                         // (last, so its OK button takes the focus).
@@ -4002,10 +4024,13 @@ impl AppVm {
             }
         }
         // P6-AS10: the scan's state has no event of its own — the asset
-        // page's Mint follows it on the tick (an identical page is not
-        // re-written).
+        // page's Mint follows it on the tick (P6-AS9b: only this answer is
+        // read; the page is written when it changed).
         if self.route() == Screen::AssetDetail {
-            self.sync_asset_detail();
+            let synced = self.mint_synced();
+            if self.assets.set_synced(synced) {
+                assets::sync_detail_to_global(&self.app, &mut self.assets);
+            }
         }
         // P6-X76b: a badge read a wallet change asked for inside the gap —
         // served once the gap has passed.
@@ -4799,6 +4824,8 @@ impl AppVm {
         // P6-V41b: a fresh visit loads at once (no back-off carried over).
         self.settings_retry.reset();
         self.start_services_load();
+        // P6-AS9b: the asset-name check's switch has its own setting.
+        self.read_name_check();
     }
 
     /// Start the `Core::settings` load for the settings screen's services
@@ -6867,6 +6894,11 @@ impl AppVm {
                 || self.left_while_sending
                 || !page_shown)
         {
+            // P6-AS9b: the press's context goes with its draft (not a sheet
+            // that holds a draft: that one is another press's).
+            if !rg.has_draft() {
+                rg.drop_issue(asset_id);
+            }
             drop(rg);
             if !self.left_while_sending {
                 self.assets.end_send();
@@ -7009,6 +7041,11 @@ impl AppVm {
         );
         if sheet {
             let _ = self.router.go_back();
+            // P6-AS9b: the sheet's asset may have moved meanwhile (its mint
+            // is out, its first block came): read it again.
+            if matches!(self.router.current(), Screen::Assets | Screen::AssetDetail) {
+                self.issue_assets();
+            }
         }
         let mut sending = false;
         if let Some(r) = &self.asset_review {
@@ -7423,12 +7460,20 @@ impl AppVm {
         if cur != self.synced_route {
             let left = std::mem::replace(&mut self.synced_route, cur);
             self.wipe_left_route_secrets(left, cur);
+            // P6-AS9b: the create form off the screen waits for nothing.
+            if left == Screen::AssetCreate {
+                self.asset_create_off_screen();
+            }
             // P6-V31: each visit to Settings → Network re-reads the pin
             // file, with the confirm step closed.
             if cur == Screen::SettingsNetwork {
                 self.cert_pins.cancel();
                 self.cert_pins.refresh();
             }
+        }
+        if cur == Screen::AssetCreate {
+            // P6-AS9b: Review follows a send that is still out.
+            self.sync_asset_create();
         }
         self.app.global::<RouterGlobal>().set_route(cur as i32);
         // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
@@ -7715,15 +7760,28 @@ impl AppVm {
         // asks at the draft and again at the confirm: the live sync at the
         // tip, nothing left unscanned, and the scan settled. Read here, so
         // the page never shows an older answer than the rest of its state.
+        let synced = self.mint_synced();
+        self.assets.set_synced(synced);
+        assets::sync_detail_to_global(&self.app, &mut self.assets);
+    }
+
+    /// The wallet is synced as a mint needs it (P6-AS10). P6-AS9b: a scan
+    /// with no state yet is not a settled one, as Core reads it.
+    fn mint_synced(&self) -> bool {
         let steady = self.home.sync().is_some_and(|s| {
             s.phase == rl_core::api::SyncPhase::SteadyState && s.uncovered_below.is_none()
         });
-        let scanning = matches!(
-            rl_core::spv::spv_scan_state(),
-            Some(s) if s != rl_core::spv::ScanState::Settled
-        );
-        self.assets.set_synced(steady && !scanning);
-        assets::sync_detail_to_global(&self.app, &mut self.assets);
+        let scan = match self.scan_state_seam {
+            Some(seam) => seam,
+            None => rl_core::spv::spv_scan_state(),
+        };
+        steady && scan == Some(rl_core::spv::ScanState::Settled)
+    }
+
+    /// Tests and shots without a node: the scan state Mint reads instead of
+    /// the process-wide one.
+    pub fn set_scan_state_seam(&mut self, state: Option<rl_core::spv::ScanState>) {
+        self.scan_state_seam = Some(state);
     }
 
     /// Bring the `Home` global up to date with the home VM (P5-B1-1): the
@@ -8275,6 +8333,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.settings.set_services_update_check(checked);
                 vm.sync_settings();
             });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_name_check_changed(move |checked: bool| {
+            with_vm(&v, |vm| vm.set_name_check(checked));
         });
     let v = vm.clone();
     app.global::<SettingsGlobal>()

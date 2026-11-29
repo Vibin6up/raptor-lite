@@ -54,8 +54,15 @@ const SENTENCES: [&str; 13] = [
     MINT_CHANGED,
 ];
 
+/// S-E1, around the name: another asset has this name (P6-AS9b).
+pub(super) const TAKEN_ON_NETWORK: (&str, &str) = (
+    "The name ",
+    " already exists on the network. Nothing was spent. Pick another name and try again.",
+);
+
 /// Core's sentences around a value: `(before, after)`.
-const SENTENCES_WITH_VALUE: [(&str, &str); 5] = [
+const SENTENCES_WITH_VALUE: [(&str, &str); 6] = [
+    TAKEN_ON_NETWORK,
     (
         "The network's asset fee is ",
         " RTM, above this wallet's limit of 255 RTM. Nothing was sent.",
@@ -66,12 +73,17 @@ const SENTENCES_WITH_VALUE: [(&str, &str); 5] = [
     ("All ", " mints are used."),
 ];
 
+/// `m` is Core's sentence `(before, after)` around some value.
+pub(super) fn is_sentence_around(m: &str, (before, after): (&str, &str)) -> bool {
+    m.len() >= before.len() + after.len() && m.starts_with(before) && m.ends_with(after)
+}
+
 /// Core already said it in the words the user should read.
-fn is_core_sentence(m: &str) -> bool {
+pub(super) fn is_core_sentence(m: &str) -> bool {
     SENTENCES.contains(&m)
-        || SENTENCES_WITH_VALUE.iter().any(|(before, after)| {
-            m.len() >= before.len() + after.len() && m.starts_with(before) && m.ends_with(after)
-        })
+        || SENTENCES_WITH_VALUE
+            .iter()
+            .any(|around| is_sentence_around(m, *around))
 }
 
 /// The words for a mint that was refused, at the draft or at Confirm: Core's
@@ -229,7 +241,7 @@ pub fn owner_view(
 }
 
 /// `XXXXXX…XXXXXX · outside this wallet`.
-fn outside_text(address: &str) -> String {
+pub(super) fn outside_text(address: &str) -> String {
     format!("{} · outside this wallet", tools::short_address(address))
 }
 
@@ -245,16 +257,36 @@ fn short_name(name: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// What the review sheet shows for an asset issue (the mint): its own title,
-/// rows and button instead of the send's outputs and fees.
+/// What an issue sheet reviews: its words differ when the network or the
+/// wallet refuses it ([`send::ReviewVm::refusal_message`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IssueKind {
+    /// A mint of an asset the wallet owns (P6-AS10).
+    #[default]
+    Mint,
+    /// A new asset of this name (P6-AS9b).
+    Create {
+        /// The name, as Core drafted it.
+        name: String,
+    },
+}
+
+/// What the review sheet shows for an asset issue (a mint or a create): its
+/// own title, rows and button instead of the send's outputs and fees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssueSheet {
-    /// The asset the press was for (a draft for another one is dropped).
+    /// The asset the press was for (a draft for another one is dropped); for
+    /// a create, which has no asset yet, the press itself
+    /// ([`crate::vm::asset_create::press_context`]).
     pub asset_id: String,
+    /// A mint or a create.
+    pub kind: IssueKind,
     /// `Mint GOLD`.
     pub title: String,
     /// `(label, value)`, in order.
     pub rows: Vec<(String, String)>,
+    /// The line under the rows (empty = none).
+    pub note: String,
     /// The confirm button.
     pub confirm: String,
 }
@@ -297,8 +329,10 @@ impl IssueSheet {
         ));
         Self {
             asset_id: d.asset_id.clone(),
+            kind: IssueKind::Mint,
             title: format!("Mint {}", d.name),
             rows,
+            note: String::new(),
             confirm: "Mint".to_owned(),
         }
     }

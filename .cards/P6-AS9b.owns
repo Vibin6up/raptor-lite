@@ -1,0 +1,23 @@
+# P6-AS9b (rl-gui: the create's review sheet, confirm, name check and Settings row; carries P6-AS9a, not yet on main)
+.cards/P6-AS9a.owns
+.cards/P6-AS9b.owns
+crates/rl-gui/src/shots/asset_create.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/src/vm/asset_mint.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_asset_create.rs
+crates/rl-gui/tests/it/ui_assets_mint.rs
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+crates/rl-gui/tests/ui_assets_live.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/asset-create.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/settings.slint

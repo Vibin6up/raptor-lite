@@ -75,6 +75,8 @@ export global SendReview {
     in property<string> issue-title: "";
     in property<[IssueRow]> issue-rows;
     in property<string> issue-confirm: "";
+    // P6-AS9b: the line under a create's rows ("" = none).
+    in property<string> issue-note: "";
     out property<bool> is-issue: issue-title != "";
 
     // ── the draft (decision 1: exactly what Core drafted) ──
@@ -335,6 +337,15 @@ export component SendReviewSheet inherits Rectangle {
                         font-size: Theme.t-body;
                         font-weight: 500;
                     }
+                }
+
+                if SendReview.issue-note != "": issue-note-t := Text {
+                    text: SendReview.issue-note;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: SendReview.issue-note;
                 }
 
                 // ── the outputs (decision 1: in the draft's order) ──
