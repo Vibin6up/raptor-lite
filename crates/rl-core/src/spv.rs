@@ -6835,7 +6835,7 @@ impl SpvRuntime {
     /// wallet. The ledger keeps an output only for an address that has a
     /// row, and after a restore an address that only hidden txs paid (the
     /// change of a create, a mint or a future) has none: the payees are
-    /// marked first, as the scan and [`Self::resolve_withheld`] do, again
+    /// marked first, as the scan and `resolve_withheld` do, again
     /// with the grown window until the batch pays no new address.
     ///
     /// A mark that grows the window and a hidden tx the wallet did not know
