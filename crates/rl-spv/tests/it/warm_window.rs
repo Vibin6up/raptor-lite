@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::network::Params;
-use rl_spv::live::{extend_headers, fetch_checkpoint_window};
+use rl_spv::live::{extend_headers, fetch_checkpoint_window, header_run_store};
 use rl_spv::params::MAINNET;
 use rl_spv::pow::pool::{AuditPool, pool_size};
 use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy};
@@ -355,6 +355,41 @@ fn run_extension(
     ))
 }
 
+/// The pass's anchor for a cover run: the lowest checkpoint at or above
+/// the store's base (the `pass_driver` cover rule).
+fn anchor_above(rows: &[Checkpoint], store_base: u64) -> u64 {
+    rows.iter()
+        .filter(|c| c.height >= store_base)
+        .map(|c| c.height)
+        .min()
+        .expect("a checkpoint anchors the store")
+}
+
+/// Like [`run_driver`] but with an explicit resume height and the report
+/// handed back (the caller asserts the verdict).
+fn driver_run(
+    store: &mut Store,
+    table: &CheckpointTable,
+    fetcher: &StubFetcher,
+    anchor: u64,
+    resume: Option<u64>,
+) -> rl_spv::sync::SyncReport {
+    let pol = policy();
+    let mut driver = SyncDriver::with_fetcher(MAINNET, pol, fetcher.clone(), genesis());
+    block_on(driver.run(
+        store,
+        &endpoints(),
+        &tips(),
+        &RunRequest {
+            cps_override: Some(table),
+            mode: SyncMode::Base(anchor),
+            resume_from: resume,
+            deadline: None,
+        },
+    ))
+    .expect("the sync run completes (a store the run cannot fill ends in an error)")
+}
+
 // ------------------------------------------------------------------- tests
 
 /// Card test 1: a cold store at a non-newest checkpoint with real
@@ -638,4 +673,110 @@ fn extension_down_seeds_older_checkpoint_window() {
         st.read_header(TIP).unwrap().hash(),
         chain[TIP as usize].hash()
     );
+}
+
+/// P6-X100 (G1, X82b review item 1): a pending base marker with a
+/// missing or empty `headers.dat` keeps the OLD base on open — the dat
+/// opens empty at that base, and without the header-run reseed the run
+/// appends the cover checkpoint as record 0 (the warm-window depth too
+/// low), dies in the window walk, and every later run fails its
+/// prev-link check. A full header run against the mock peer: the
+/// pre-crash store had been extended down to `P` (base `P - DGW`, records
+/// to the tip) when the data loss took its headers file; the next run
+/// targets `A`, so its base (`A - DGW`) is not the store's — run 1 must
+/// end with headers at the right heights (record 0 sits DGW below the
+/// cover checkpoint `A`, its hash the chain's at that height; the
+/// record at `A` matches the row), and run 2 goes on.
+#[test]
+fn a_pending_marker_with_a_lost_dat_reseeds_at_the_run_base() {
+    let chain = build_chain_pow(TIP);
+    let table = cps(&chain);
+    let rows = table.as_slice().to_vec();
+    let dir = tmp_dir("x100-g1");
+
+    // The pre-crash store: a completed run in the warm-window layout,
+    // extended down to `P` (the dat is based 60 below `P`, records to
+    // the tip) — then a prune was armed, and the data loss took the
+    // headers file with it.
+    {
+        let mut s = Store::open_cold(&dir, P - DGW).unwrap();
+        let records_old = TIP - (P - DGW) + 1;
+        for h in &chain[(P - DGW) as usize..=TIP as usize] {
+            s.append(h).unwrap();
+        }
+        s.close().unwrap();
+        std::fs::write(
+            dir.join(rl_spv::store::prune::PRUNE_PENDING_FILE),
+            format!("{}\n{}\n{}\n", P - DGW, P - DGW + 160, records_old),
+        )
+        .unwrap();
+    }
+    std::fs::remove_file(dir.join("headers.dat")).unwrap();
+
+    let fetcher = StubFetcher::new(chain.clone(), Poison::default());
+
+    // Run 1 — the run's steps over the store it opens: the warm-window
+    // seed (this base has no embedded pre-headers), the driver from the
+    // pass's anchor (`A`, whose row is the highest below the tip).
+    let mut store = header_run_store(&dir, A - DGW).expect("run 1 opens the store");
+    let dbase = store.dat.base_height();
+    if dbase == A - DGW {
+        let window = block_on(fetch_checkpoint_window(
+            &fetcher,
+            &endpoints(),
+            &rows,
+            A,
+            genesis(),
+            deadline(),
+        ))
+        .expect("the window fetch succeeds from clean peers");
+        assert_eq!(window.len(), DGW as usize);
+        for h in &window {
+            store.append(h).unwrap();
+        }
+    }
+    let anchor = anchor_above(&rows, dbase);
+    let resume = store.dat.tip_height().filter(|&t| t >= anchor);
+    let report = driver_run(&mut store, &table, &fetcher, anchor, resume);
+    assert!(
+        report.decision.synced,
+        "run 1 must reach the announced tip (the unreseeded shape appends the cover checkpoint 60 too low and dies in the window walk)"
+    );
+
+    // The driver closed the store — reopen and check where the headers
+    // landed: record 0 sits DGW below the cover checkpoint, its hash the
+    // chain's at that height, the record at the checkpoint the row's.
+    let mut st = Store::open(&dir).expect("reopen after run 1");
+    assert_eq!(
+        st.dat.base_height(),
+        A - DGW,
+        "record 0 sits DGW below the cover checkpoint — not at the lost old base"
+    );
+    assert_eq!(
+        st.read_header(A - DGW).expect("record 0 decodes").hash(),
+        chain[(A - DGW) as usize].hash(),
+        "record 0's hash is the chain's at its height"
+    );
+    assert_eq!(
+        st.read_header(A)
+            .expect("the checkpoint record decodes")
+            .hash(),
+        table.get(A).expect("the cover row").hash,
+        "the record at the cover checkpoint matches its row"
+    );
+    assert_eq!(st.dat.tip_height(), Some(TIP));
+    drop(st);
+
+    // Run 2 — the next run goes on: the store is NOT reseeded (the dat
+    // holds records) and the run resumes at the stored tip.
+    let mut store = header_run_store(&dir, A - DGW).expect("run 2 opens the store");
+    assert_eq!(
+        store.dat.base_height(),
+        A - DGW,
+        "run 2 is not reseeded — the dat holds records"
+    );
+    let anchor = anchor_above(&rows, store.dat.base_height());
+    let resume = store.dat.tip_height().filter(|&t| t >= anchor);
+    let report = driver_run(&mut store, &table, &fetcher, anchor, resume);
+    assert!(report.decision.synced, "run 2 goes on");
 }

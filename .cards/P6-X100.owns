@@ -1,0 +1,8 @@
+# P6-X100 (rl-spv: header store and prune sidecar open after a lost headers.dat — review notes of P6-X82b)
+.cards/P6-X100.owns
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/prune.rs
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/tests/it/header_prune.rs
+crates/rl-spv/tests/it/warm_window.rs

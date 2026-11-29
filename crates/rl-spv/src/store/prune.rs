@@ -207,7 +207,13 @@ pub fn recover_pending_prune(dir: &Path, conn: &Connection, base: u64) -> Result
     let dat = dir.join("headers.dat");
     if staging.exists() {
         // Crash before step 4: the dat still holds the pre-prune layout.
-        let dat_bytes = fs::read(&dat).map_err(StoreError::Io)?;
+        let Some(dat_bytes) = read_dat_or_missing(&dat)? else {
+            // P6-X100 (G2, X82b review item 2): the pre-prune dat is gone
+            // (data loss) — the staged tail cannot be verified against it,
+            // so the prune cannot be completed. Disarm and keep the base;
+            // the header run reseeds the empty dat (its G1 cold open).
+            return disarm(dir, &pending, &staging, Ok(base));
+        };
         if !dat_bytes.len().is_multiple_of(RECORD_SIZE as usize) {
             return Err(StoreError::TruncatedRecord {
                 file_len: dat_bytes.len() as u64,
@@ -237,7 +243,13 @@ pub fn recover_pending_prune(dir: &Path, conn: &Connection, base: u64) -> Result
         return disarm(dir, &pending, &staging, Ok(base));
     }
     // Crash after step 4: the rename landed, the staging file is gone.
-    let dat_bytes = fs::read(&dat).map_err(StoreError::Io)?;
+    let Some(dat_bytes) = read_dat_or_missing(&dat)? else {
+        // P6-X100 (G2, X82b review item 2): the headers file is gone
+        // (data loss) — no layout to verify, so nothing to commit. Disarm
+        // and keep the base; the header run reseeds the empty dat (its G1
+        // cold open).
+        return disarm(dir, &pending, &staging, Ok(base));
+    };
     if !dat_bytes.len().is_multiple_of(RECORD_SIZE as usize) {
         return Err(StoreError::TruncatedRecord {
             file_len: dat_bytes.len() as u64,
@@ -261,6 +273,17 @@ pub fn recover_pending_prune(dir: &Path, conn: &Connection, base: u64) -> Result
         height: target_h,
         reason: "a pending prune left the dat in an unverifiable state",
     })
+}
+
+/// Read the dat's bytes; a missing file (item 1's data loss) is its own
+/// outcome — `None`, which the caller disarms over. Every other read error
+/// stays an error (P6-X100, G2).
+fn read_dat_or_missing(dat: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    match fs::read(dat) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Io(e)),
+    }
 }
 
 /// Drop the sidecar (and any stray staging file) and fsync the directory.
