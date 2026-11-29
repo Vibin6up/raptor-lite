@@ -9483,6 +9483,16 @@ pub fn spv_publish_peers() -> Result<(), CoreError> {
 /// this round (0 when not due, nothing is unmined, or no broadcaster is
 /// wired — the last case leaves the timer unset so the next round
 /// retries once one appears).
+///
+/// P6-AS4-f1 (Fable C1): a create (type 8) a peer REFUSED in the round
+/// leaves the registry after it and is never re-sent — each re-send of a
+/// taken name costs a peer a day of work (DoS 100), and its fee is baked
+/// into the bytes, so only a new draft can ever fix a refusal. A normal
+/// send stays and retries. A refusal never undoes the record (the send's
+/// first broadcast alone decides record or undo, P6-X26). A round in
+/// which the broadcaster ran arms the timer even when every re-send was
+/// refused, so a failure retries on the 10-minute cadence, not every
+/// steady round.
 pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
     if stale_driver_thread() {
         return Ok(0);
@@ -9533,6 +9543,9 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             spv.events.clone(),
         ))
     })?;
+    // P6-AS4-f1 (Fable C1): the creates (type 8) a peer refused this
+    // round — they leave the registry below and are never re-sent.
+    let mut refused_creates: Vec<Txid> = Vec::new();
     let n = if txs.is_empty() {
         0
     } else {
@@ -9545,6 +9558,19 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
                         match b.broadcast(tx).await {
                             Ok(_) => n += 1,
                             Err(e) => {
+                                // P6-AS4-f1 (Fable C1): a refused create
+                                // is gone from the registry — the name is
+                                // taken (or the fee changed) and only a
+                                // new draft can fix it. A normal send
+                                // stays and retries; neither is undone
+                                // (the first broadcast alone decided the
+                                // record, P6-X26).
+                                if tx.tx_type
+                                    == u16::from(rl_primitives::tx::TxType::NewAsset.to_u8())
+                                    && matches!(&e, CoreError::BroadcastRejected { .. })
+                                {
+                                    refused_creates.push(*id);
+                                }
                                 let ev = Event::Warning(CoreWarning::Message(format!(
                                     "rebroadcast {id}: {e}"
                                 )));
@@ -9566,16 +9592,24 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             None => 0,
         }
     };
-    if n > 0 {
-        crate::core::with_runtime(|rt| {
-            let spv = rt
-                .spv
-                .as_mut()
-                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+    crate::core::with_runtime(|rt| {
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        // P6-AS4-f1 (Fable C1): the refused creates leave the registry
+        // (never re-sent); a round that actually ran arms the timer even
+        // when every re-send was refused, so a failure retries on the
+        // 10-minute cadence, not every steady round.
+        for id in refused_creates {
+            spv.own.drop(id);
+            spv.hidden_start.remove(&id);
+        }
+        if !txs.is_empty() && b.is_some() {
             spv.last_rebroadcast = Some(now);
-            Ok(())
-        })?;
-    }
+        }
+        Ok(())
+    })?;
     Ok(n)
 }
 

@@ -1,0 +1,10 @@
+# P6-AS4-f1 (asset create broadcast fixes: Fable C1-C3 + AS6 A-C). owned-check runs
+# under this card id (gate rule 02:2x); the parent card's file list stays in
+# .cards/P6-AS4.owns (covered by the .cards/P6-AS4* glob here).
+crates/rl-core/src/spv.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/tests/it/asset_create.rs
+crates/rl-core/tests/dispatch_create.rs
+crates/rl-spv/src/broadcast.rs
+.cards/P6-AS4*
+RETRY-NOTES-p6-as4f1.md

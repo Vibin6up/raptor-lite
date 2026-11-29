@@ -8,4 +8,7 @@ crates/rl-core/src/consolidate/mod.rs
 crates/rl-core/tests/it/asset_create.rs
 crates/rl-core/tests/it/main.rs
 crates/rl-spv/src/broadcast.rs
-.cards/P6-AS4.owns
+# P6-AS4-f1 (this fix card, Fable C1-C3 + AS6 A-C):
+crates/rl-core/src/spv.rs
+.cards/P6-AS4*
+RETRY-NOTES-p6-as4f1.md
