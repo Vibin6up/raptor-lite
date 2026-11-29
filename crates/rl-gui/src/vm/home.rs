@@ -15,9 +15,11 @@
 //! lookup the `≈ —` placeholder with its tip, lookups off hide the line).
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
+use rl_core::Txid;
 use rl_core::api::{
-    Balances, FiatPrice, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
+    Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
 };
 
 use crate::events::UiFlush;
@@ -45,6 +47,19 @@ pub struct Row {
     /// The row's day and clock ("Today - 3:42 PM"; P6-X37,
     /// [`format::TimeSettings::row_time`]).
     pub subtitle: String,
+    /// P6-X76b: a future row's time left while locked (the badge's
+    /// [`super::futures::FutureBadge::time_left`], "unlocks in ~9 blocks
+    /// (~18 min)"); "" for other rows and once unlocked.
+    pub countdown: String,
+    /// P6-X76b: the future badge's words ("Future locked" / "Future
+    /// unlocked"); "" = not a future.
+    pub future_label: String,
+    /// P6-X76b: the future is still locked (the closed padlock).
+    pub future_locked: bool,
+    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
+    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
+    /// the countdown slot).
+    pub future_short: String,
     /// The signed net amount at the decimals in force (P6-X37,
     /// [`format::browse_net`]).
     pub trailing: String,
@@ -86,6 +101,9 @@ pub struct HomeVm {
     /// The last seen tip height (the "Confirmed n" badge reference — P5-B1-R
     /// finding 3: the Home rows match Activity's badges).
     tip: Option<u32>,
+    /// P6-X76b: the ledger's future locks (`Core::futures`) — a recent row
+    /// that is a future carries the lock badge (joined by txid).
+    futures: Vec<FutureLock>,
     /// The recent rows' raw data, sorted (timestamp desc, txid), capped.
     txs: Vec<TxSummary>,
     /// The minute bucket of the last relative-time re-format (P5-FX-012
@@ -154,6 +172,7 @@ impl HomeVm {
             sync: None,
             fiat: FiatLine::Unknown,
             tip: None,
+            futures: Vec::new(),
             txs: Vec::new(),
             time_minute: 0,
             paused_scan: false,
@@ -289,6 +308,12 @@ impl HomeVm {
         self.tip = Some(height);
     }
 
+    /// P6-X76b: the ledger's future locks (`Core::futures`) — the recent
+    /// rows' lock badges (a row that is a future joins by txid).
+    pub fn set_futures(&mut self, locks: Vec<FutureLock>) {
+        self.futures = locks;
+    }
+
     /// Whether the wallet's scan is paused — the ONE flag behind BOTH the
     /// "Scan paused — Resume" banner (P5-FX-004b, Michael D5) and the pill's
     /// `"Scan paused"` state (Fable 020 item 4; P5-FX-020d merged the two).
@@ -388,24 +413,37 @@ impl HomeVm {
     /// The recent rows formatted against `now` (Unix seconds — tests pin it;
     /// the app passes [`unix_now`]). Badges go through [`format::status_badge`]
     /// (the same mapping as Activity — P5-B1-R finding 3: the tip is the
-    /// reference).
+    /// reference). P6-X76b: a row that is a future carries its lock badge
+    /// (the same [`super::futures::badge`] as Activity and the detail —
+    /// joined by txid against the futures locks).
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
         // P6-V30d: the zone once per refresh, not per row — the effective
         // display zone and hour format (P6-V44).
         let times = format::time_settings();
+        let futures_by_txid: HashMap<&Txid, &FutureLock> =
+            self.futures.iter().map(|l| (&l.txid, l)).collect();
         self.txs
             .iter()
             .map(|t| {
                 let sb = format::status_badge(t.status, t.height, self.tip, t.instant_locked);
+                let fb = futures_by_txid
+                    .get(&t.txid)
+                    .map(|l| super::futures::badge(l, self.tip, now))
+                    .unwrap_or_default();
                 Row {
                     badge: sb.badge,
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title: format::row_title(t, None),
-                    // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
-                    // row's timestamp is its first-seen time).
+                    // P6-X37 item 7: "Today - 3:42 PM".
                     subtitle: times.row_time(t.timestamp, now),
+                    // P6-X76b (review C1): the row's slot shows the SHORT
+                    // time-left form (the Detail keeps the long sentence).
+                    countdown: fb.time_left_short,
+                    future_label: fb.label,
+                    future_locked: fb.locked,
+                    future_short: fb.short,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(t.net_sats),
                     txid: t.txid.to_display_hex(),
@@ -520,6 +558,10 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             instant_locked: r.instant_locked,
             title: SharedString::from(r.title),
             subtitle: SharedString::from(r.subtitle),
+            countdown: SharedString::from(r.countdown),
+            future_label: SharedString::from(r.future_label),
+            future_locked: r.future_locked,
+            future_short: SharedString::from(r.future_short),
             trailing: SharedString::from(r.trailing),
             txid: SharedString::from(r.txid),
         })

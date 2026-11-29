@@ -1693,7 +1693,19 @@ fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), 
         }
     };
     db.settings_set("scan_from", &from.to_string())
-        .map_err(map_store)
+        .map_err(map_store)?;
+    // P6-X77-f1 (X77 Fable review C1): a restored or imported wallet's
+    // FIRST scan is pending until the runtime declares it settled — the
+    // saved flag, written in the same settings batch as the scan-start
+    // height, so a crash between the two cannot lose either. Every
+    // restore / key-import arm reaches here with `restored == true`; the
+    // created-wallet path (`false`) and `restore_backup` (catch-up from a
+    // stored height — no first scan) never set it.
+    if restored {
+        db.settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1")
+            .map_err(map_store)?;
+    }
+    Ok(())
 }
 
 /// P6-A2n: persist a created wallet's birthday — its creation time

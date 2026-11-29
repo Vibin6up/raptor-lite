@@ -50,9 +50,10 @@ use crate::send::{self, Reviewed, WantedCoin};
 use crate::wallet_runtime::CoreRuntime;
 
 pub(crate) use plan::plan;
-// P6-X77: the send guard reuses X61's settled state verbatim — one
-// re-export so `send.rs` checks the same predicate consolidation does.
-pub(crate) use plan::scan_settled;
+// P6-X77-f1: `scan_settled` stays X61's consolidation gate (used inside
+// `plan`); the send paths now read the saved first-scan flag instead
+// (`send::first_scan_pending`), so the re-export the send guard needed is
+// gone.
 use run::{RunState, RunTx};
 
 /// A run is in progress (planning or confirming refuses).
@@ -544,6 +545,7 @@ fn reviewed_for(dest_script: &[u8], tx: &PlannedTx) -> Reviewed {
         size_bytes: tx.size_bytes,
         change_outputs: vec![],
         future_triggers: None,
+        asset_create: None,
     }
 }
 

@@ -126,6 +126,10 @@ pub fn ui_shots(rest: &[String]) -> Result<(), String> {
     // already provided them (a gate hands over a live env), pass them through and
     // do not touch the harness; otherwise bring one up, pass its ports, and take
     // it down again after the run (0 stray nodes).
+    // P6-X85: on its own harness the runner also starts the regtest Electrum
+    // server and passes its endpoints through RL_SHOTS_REGTEST_ELECTRUM, so the
+    // asset scenes resolve real (verified) names. A caller that hands over its
+    // own ports may hand over RL_SHOTS_REGTEST_ELECTRUM too (it is inherited).
     let caller_ports = std::env::var("RL_SHOTS_REGTEST_PORTS").unwrap_or_default();
     if caller_ports.trim().is_empty() {
         let root = paths::repo_root()?;
@@ -148,8 +152,20 @@ pub fn ui_shots(rest: &[String]) -> Result<(), String> {
                 None
             }
         };
+        let electrum = match ports {
+            Some(_) => match crate::regtest::electrum_endpoints() {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    eprintln!(
+                        "ui-shots: regtest electrum failed ({e}); the asset scenes will show unverified metadata"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         let result = match ports {
-            Some(ports) => run_ui_shots_with_ports(rest, &ports),
+            Some(ports) => run_ui_shots_with_ports(rest, &ports, electrum.as_deref()),
             // No usable harness: run anyway — the data scenes print `E2E-SKIP:`
             // and the offline scenes still render.
             None => run_ui_shots_without_ports(rest),
@@ -193,8 +209,13 @@ fn run_ui_shots_without_ports(rest: &[String]) -> Result<(), String> {
 }
 
 /// Run the `ui_shots` binary with `RL_SHOTS_REGTEST_PORTS` set (the ports the
-/// caller handed us, or the harness the runner brought up).
-fn run_ui_shots_with_ports(rest: &[String], ports: &str) -> Result<(), String> {
+/// caller handed us, or the harness the runner brought up), and
+/// `RL_SHOTS_REGTEST_ELECTRUM` when the regtest Electrum server is up (P6-X85).
+fn run_ui_shots_with_ports(
+    rest: &[String],
+    ports: &str,
+    electrum: Option<&str>,
+) -> Result<(), String> {
     let root = paths::repo_root()?;
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&root)
@@ -204,6 +225,9 @@ fn run_ui_shots_with_ports(rest: &[String], ports: &str) -> Result<(), String> {
         .arg("--bin")
         .arg("ui_shots")
         .env("RL_SHOTS_REGTEST_PORTS", ports);
+    if let Some(e) = electrum {
+        cmd.env("RL_SHOTS_REGTEST_ELECTRUM", e);
+    }
     // `--` separates cargo's own flags from the binary's arguments (P5-T2).
     cmd.arg("--");
     for a in rest {

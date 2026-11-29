@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rl_core::api::{
-    AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
-    LongLockOverride, RestoreSource, RestoreWallet, SecretString, SendAmount, SendRequest,
+    AssetCreateRequest, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId,
+    FutureParams, LongLockOverride, OwnerChoice, RestoreSource, RestoreWallet, SecretString,
+    SendAmount, SendRequest, TargetChoice,
 };
 use rl_core::broadcast::P2pBroadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
@@ -899,6 +900,11 @@ async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
+    // P6-X77-f1: the fixture stands for a SETTLED wallet — these tests
+    // fund it synthetically, never run its first scan, so the flag the
+    // restore wrote is cleared here (a settled wallet's marker is what
+    // the runtime would have left after settling it).
+    settle_first_scan(&dir);
     core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
@@ -1034,6 +1040,9 @@ async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, Pat
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
+    // P6-X77-f1: settled-wallet fixture — clear the first-scan flag the
+    // restore wrote (see `start_wif_wallet`).
+    settle_first_scan(&dir);
     core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
@@ -2530,6 +2539,524 @@ async fn regtest_x78_a_retry_after_a_refusal_spends_its_coin_e2e() {
     assert!(
         txv["blockhash"].as_str().is_some(),
         "the retry is mined: {txv}"
+    );
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-X77-f1 (X77 Fable review C1-C4): the first-scan send block reads a
+// SAVED per-wallet settings flag, not the live sync line. The flag is set
+// at restore / key import and cleared at the one place the runtime
+// declares the scan settled; no key (created or older wallets) is allowed,
+// an unreadable value is refused.
+//
+// `send` is a private module, so the key is carried as a literal here — it
+// must stay equal to `FIRST_SCAN_PENDING_KEY` in crates/rl-core/src/send.rs
+// (same pattern as `SPORK_SPECIAL_TX_FEE_ROW` above).
+const FIRST_SCAN_PENDING_KEY: &str = "first_scan_pending";
+
+/// Set (or clear, with `"0"`) the saved first-scan-pending flag.
+fn set_first_scan_flag(data_dir: &Path, value: &str) {
+    let db =
+        rl_store::WalletDb::open(ledger_path(data_dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+    db.settings_set(FIRST_SCAN_PENDING_KEY, value)
+        .unwrap_or_else(|e| panic!("settings_set: {e}"));
+}
+
+/// Read the saved first-scan-pending flag (`None` = absent key).
+fn read_first_scan_flag(data_dir: &Path) -> Option<String> {
+    let db =
+        rl_store::WalletDb::open(ledger_path(data_dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+    db.settings_get(FIRST_SCAN_PENDING_KEY)
+        .unwrap_or_else(|e| panic!("settings_get: {e}"))
+}
+
+/// Fixture for the pre-existing restore-then-send tests below: a restored
+/// wallet treated as ALREADY SETTLED (its first scan ran long ago) —
+/// clears the flag the restore entry point sets.
+fn settle_first_scan(data_dir: &Path) {
+    set_first_scan_flag(data_dir, "0");
+}
+
+/// A broadcaster that refuses every broadcast for its fee (wire code 0x42
+/// shape: `fee: true`) — what the network does when a send's fee is too
+/// low, and what `note_refusal` remembers for one `redraft_at_priority`.
+struct RefuseFee;
+
+impl rl_core::broadcast::Broadcaster for RefuseFee {
+    fn broadcast<'a>(
+        &'a self,
+        _tx: &'a RawTx,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<rl_primitives::tx::Txid, CoreError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async {
+            Err(CoreError::BroadcastRejected {
+                reason: "tx: min relay fee not met".into(),
+                fee: true,
+            })
+        })
+    }
+}
+
+fn send_request(to: &Address, amount: u64) -> SendRequest {
+    SendRequest {
+        to: to.clone(),
+        amount: SendAmount::Sats(amount),
+        label: None,
+        fee_rate_sats_per_vb: None,
+        future: None,
+    }
+}
+
+/// C1/C2, Sats and Max: with the flag set, both drafts are refused with
+/// `FirstScanPending`; with it clear (and the wallet funded) both draft.
+#[tokio::test]
+async fn first_scan_flag_refuses_send_sats_and_max_until_cleared() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("f1sats").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"f1sats-block"),
+    );
+    let dest = core.receive_address(None).await;
+
+    // Flag set: both refusals, before any state is touched.
+    set_first_scan_flag(&dir, "1");
+    let e = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "Sats must wait for the first scan: {e:?}"
+    );
+    let e = core
+        .draft_send(SendRequest {
+            to: dest.clone(),
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "Max must wait for the first scan: {e:?}"
+    );
+
+    // Cleared: both draft.
+    settle_first_scan(&dir);
+    let d = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("Sats drafts once the flag is clear: {e}"));
+    assert_eq!(d.outputs.len(), 2, "payment + change: {d:?}");
+    let m = core
+        .draft_send(SendRequest {
+            to: dest.clone(),
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("Max drafts once the flag is clear: {e}"));
+    assert_eq!(m.outputs.len(), 1, "Max leaves no change: {m:?}");
+    core.shutdown().await;
+}
+
+/// C1, the restore entry point: a restored wallet (key import arm) gets
+/// the flag with its scan-from write, so a send is refused until the flag
+/// is cleared — no sync involved at all (a CLI one-shot never syncs).
+#[tokio::test]
+async fn restore_sets_the_flag_and_a_send_waits_for_it() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x71);
+    let dir = fresh_dir("f1restore");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Wif(wif.to_string()),
+        birthday: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
+    // The restore's own write: the flag is set in the same wallet file.
+    assert_eq!(
+        read_first_scan_flag(&dir).as_deref(),
+        Some("1"),
+        "the restore sets the first-scan-pending flag"
+    );
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"f1restore-block"),
+    );
+    let dest = imported_key(0x72).1;
+    let e = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the send waits for the restored wallet's first scan: {e:?}"
+    );
+    settle_first_scan(&dir);
+    let d = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("allowed once the flag is clear: {e}"));
+    assert_eq!(d.outputs.len(), 2);
+    core.shutdown().await;
+}
+
+/// The flag survives a restart: a second Core on the same data dir still
+/// sees it (the row is plain settings storage, nothing in process memory).
+#[tokio::test]
+async fn first_scan_flag_survives_a_restart() {
+    let _lock = lock().await;
+    let (wif, _addr) = imported_key(0x73);
+    let dir = fresh_dir("f1restart");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg.clone()).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Wif(wif.to_string()),
+        birthday: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
+    assert_eq!(read_first_scan_flag(&dir).as_deref(), Some("1"));
+    core.shutdown().await;
+
+    // Restart on the same dir: the flag is still there.
+    let core = Core::start(cfg.clone()).unwrap_or_else(|e| panic!("Core::start (restart): {e}"));
+    assert_eq!(
+        read_first_scan_flag(&dir).as_deref(),
+        Some("1"),
+        "the flag survives the restart"
+    );
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let dest = imported_key(0x74).1;
+    let e = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the restarted wallet still waits for its first scan: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// C1, the paused first scan: while the scan is paused the settled point
+/// never fires, so the flag stays set and the send stays refused even
+/// though the live line can read settled (a plain Core has no live side —
+/// its sync row reads `0/0`, the settled shape the old live-line check
+/// took for "done").
+#[tokio::test]
+async fn a_paused_first_scan_stays_refused() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("f1paused").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"f1paused-block"),
+    );
+    // The first scan is running (flag from a restore) AND paused: the
+    // settled point cannot fire, so the flag cannot clear.
+    set_first_scan_flag(&dir, "1");
+    let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    rl_spv::scan::scanner::set_scan_pause(Some(std::sync::Arc::clone(&pause)));
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(send_request(&dest, 1_000_000))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "a paused first scan keeps refusing: {e:?}"
+    );
+    // Process-wide token: never leak it into the other tests.
+    pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    rl_spv::scan::scanner::set_scan_pause(None);
+    core.shutdown().await;
+}
+
+/// C4: the redraft guard runs BEFORE the single-use refusal is taken —
+/// a refused redraft leaves the remembered entry for a later attempt.
+#[tokio::test]
+async fn first_scan_flag_refuses_the_redraft_without_consuming_the_entry() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("f1redraft").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"f1redraft-block"),
+    );
+    let dest = core.receive_address(None).await;
+    rl_core::set_broadcaster(std::sync::Arc::new(RefuseFee))
+        .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    let draft = core
+        .draft_send(send_request(&dest, 50_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("draft: {e}"));
+    // The network refuses it for its fee: the refusal is remembered for
+    // ONE redraft at priority.
+    let refused = core
+        .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, CoreError::BroadcastRejected { fee: true, .. }),
+        "the broadcast is refused for its fee: {refused:?}"
+    );
+    // Flag set: the redraft is refused BEFORE the entry is taken.
+    set_first_scan_flag(&dir, "1");
+    let e = core.redraft_at_priority(draft.id).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the redraft waits for the first scan: {e:?}"
+    );
+    // Cleared: the SAME entry is still remembered (the refused attempt
+    // did not consume it) and the re-draft runs.
+    settle_first_scan(&dir);
+    let again = core
+        .redraft_at_priority(draft.id)
+        .await
+        .unwrap_or_else(|e| panic!("the entry survived the refused redraft: {e}"));
+    assert_ne!(again.id, draft.id, "a fresh draft id: {again:?}");
+    assert_eq!(again.outputs.len(), 2, "same payment + change: {again:?}");
+    core.shutdown().await;
+}
+
+/// C3: `sweep_imported` carries the guard — with the flag set the sweep
+/// of an imported coin is refused; cleared, it drafts.
+#[tokio::test]
+async fn first_scan_flag_refuses_the_imported_sweep() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x75), imported_key(0x76)];
+    let (core, dir) = start_mixed_wallet("f1sweep", &wifs).await;
+    let addr = &wifs[0].1;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr, 1_000_000_000),
+        101,
+        Hash256::of(b"f1sweep-block"),
+    );
+    set_first_scan_flag(&dir, "1");
+    let e = core.sweep(false).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the sweep waits for the first scan: {e:?}"
+    );
+    settle_first_scan(&dir);
+    let d = core
+        .sweep(false)
+        .await
+        .unwrap_or_else(|e| panic!("the sweep drafts once the flag is clear: {e}"));
+    assert_eq!(d.inputs.len(), 1, "the imported coin is swept: {d:?}");
+    core.shutdown().await;
+}
+
+/// C3: `sweep_one_dust` carries the guard too.
+#[tokio::test]
+async fn first_scan_flag_refuses_the_dust_sweep() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x77), imported_key(0x78)];
+    let (core, dir) = start_mixed_wallet("f1dust", &wifs).await;
+    let addr = &wifs[0].1;
+    // A small coin on the imported address — the dust-sweep candidate.
+    let dust = synthetic_funding(addr, 2_000);
+    feed_ledger(&dir, &dust, 102, Hash256::of(b"f1dust-block"));
+    set_first_scan_flag(&dir, "1");
+    let e = core.sweep_dust(dust.txid(), 0, true).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the dust sweep waits for the first scan: {e:?}"
+    );
+    settle_first_scan(&dir);
+    let d = core
+        .sweep_dust(dust.txid(), 0, true)
+        .await
+        .unwrap_or_else(|e| panic!("the dust sweep drafts once the flag is clear: {e}"));
+    assert_eq!(d.inputs.len(), 1, "the dust coin is swept: {d:?}");
+    core.shutdown().await;
+}
+
+/// C3: `draft_asset_send` carries the guard BEFORE the verified-metadata
+/// gate (a first scan can still change which asset coins exist).
+#[tokio::test]
+async fn first_scan_flag_refuses_the_asset_send() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x79);
+    let (core, dir) = start_wif_wallet("f1asset", &wif).await;
+    let h160 = match addr {
+        Address::P2pkh(h) => h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+    // Verified metadata for the asset the coin carries.
+    let id = "555555555555555555555555555555555555555555555555555555555555a55e";
+    {
+        let conn = rusqlite::Connection::open(ledger_path(&dir)).unwrap();
+        rl_core::asset_meta::cache_upsert(
+            &conn,
+            &rl_core::asset_meta::CachedMeta {
+                asset_id: id.into(),
+                name: "test".into(),
+                decimals: Some(4),
+                unique: false,
+                reference_hash: None,
+                source: rl_core::MetaSource::Verified,
+            },
+        )
+        .unwrap();
+    }
+    let transfer = rl_primitives::tx::AssetTransfer {
+        asset_id: id.into(),
+        is_unique: false,
+        unique_id: None,
+        amount: 1_000_000_000,
+    };
+    let script = rl_primitives::script::Script::p2pkh_asset_transfer(h160, &transfer)
+        .unwrap_or_else(|e| panic!("asset script: {e}"));
+    let asset_tx = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 0,
+            script: script.as_bytes().to_vec(),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir, &asset_tx, 103, Hash256::of(b"f1asset-block"));
+    // RTM for the fee.
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        104,
+        Hash256::of(b"f1asset-rtm-block"),
+    );
+    let req = AssetSendRequest {
+        to: imported_key(0x7a).1,
+        asset_id: id.into(),
+        amount: 500_000_000,
+        unique_ids: vec![],
+        fee_rate_sats_per_vb: None,
+    };
+    // Flag set: refused before the metadata gate.
+    set_first_scan_flag(&dir, "1");
+    let e = core.draft_asset_send(req.clone()).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the asset send waits for the first scan: {e:?}"
+    );
+    // Cleared: the guard is off — whatever the metadata/selection says
+    // next, it is no longer FirstScanPending.
+    settle_first_scan(&dir);
+    let e = core.draft_asset_send(req.clone()).await;
+    assert!(
+        !matches!(e, Err(CoreError::FirstScanPending)),
+        "the cleared flag lifts the refusal: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// P6-AS4 landed on main at this card's merge: its one create (and mint)
+/// entry point carries the same saved-flag guard as the other spend entry
+/// points — refused while the flag is set, released once it is cleared.
+#[tokio::test]
+async fn first_scan_flag_refuses_the_asset_create() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x7b);
+    let (core, dir) = start_wif_wallet("f1create", &wif).await;
+    // RTM for the spork-22 fee and the miner fee.
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 5_000_000_000),
+        103,
+        Hash256::of(b"f1create-block"),
+    );
+    let req = AssetCreateRequest {
+        name: "TEST".to_string(),
+        decimals: 2,
+        amount_per_mint: 1_000,
+        max_mints: 10,
+        updatable: false,
+        reference_hash: String::new(),
+        owner: OwnerChoice::New,
+        target: TargetChoice::SameAsOwner,
+    };
+    // Flag set: refused before any selection or fee work.
+    set_first_scan_flag(&dir, "1");
+    let e = core.draft_asset_create(req.clone()).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::FirstScanPending),
+        "the create waits for the first scan: {e:?}"
+    );
+    // Cleared: the guard is off — whatever selection says next, it is no
+    // longer FirstScanPending.
+    settle_first_scan(&dir);
+    let e = core.draft_asset_create(req.clone()).await;
+    assert!(
+        !matches!(e, Err(CoreError::FirstScanPending)),
+        "the cleared flag lifts the refusal: {e:?}"
     );
     core.shutdown().await;
 }

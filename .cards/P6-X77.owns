@@ -11,7 +11,7 @@ crates/rl-gui/src/vm/messages.rs
 crates/rl-core/src/consolidate/mod.rs
 # (one-line `pub(crate) use plan::scan_settled;` re-export so `send.rs` reuses X61's exact settled state — the card says "don't build a second one"; `plan` is a private module)
 RETRY-NOTES-P6-X77.md
-.cards/P6-X77.owns
+.cards/P6-X77*
 crates/rl-core/tests/it/restore_coverage.rs
 # (now in the card's owns per Claude 11-28: its 5 x45b scenarios only —
 # redesigned for the FirstScanPending guard; the file is also one of X69's
@@ -32,3 +32,15 @@ crates/rl-core/tests/it/scan_resume.rs
 crates/rl-core/tests/it/spv_startup.rs
 crates/rl-core/tests/it/x69_settle.rs
 crates/rl-core/tests/recheck_pause.rs
+# P6-X77-f1 (same branch, lands under P6-X77): every f1 file the list above lacks
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/consolidate/**
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/lock_tests.rs
+crates/rl-core/tests/send.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/collateral_lock.rs
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/it/asset_create.rs
+crates/rl-cli/tests/e2e_first_scan.rs

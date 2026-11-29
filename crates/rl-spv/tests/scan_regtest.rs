@@ -687,7 +687,10 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
         receives.values().map(Vec::len).sum::<usize>(),
         unsolicited
     );
-    Ok((found, receives, n_headers, unsolicited))
+    // The fetched headers include the genesis (height 0), so the tip
+    // HEIGHT is one less than the count (P6-X64a: the many-receive test
+    // compares this against `scenario.end_height`).
+    Ok((found, receives, n_headers - 1, unsolicited))
 }
 
 // ---------------------------------------------------------------------------
@@ -941,5 +944,294 @@ fn scan_session_shares_one_inbound_channel() {
         tip + 1,
         sink.0.len(),
         scanner.quiet_walks(),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P6-X64a — the long many-receive scan (equal-results guard)
+// ---------------------------------------------------------------------------
+
+/// P6-X64a size: the same 300-block horizon as the acceptance, but every
+/// block pays a watched address 2–3 times (≈ 700 receives) — the
+/// "long many-receive" shape of the card's test item.
+const LONG_N_ADDRESSES: usize = 20;
+
+/// The many-receive scenario (modeled on `run_scenario`, its parameter
+/// choices simplified): every block sends 2–3 payments to random
+/// watched addresses, and every 50 blocks self-spends a watched coin to
+/// a fresh non-watched address (only catchable via the minted-outpoint
+/// `filteradd` — the mint path this card touches).
+fn run_many_receive_scenario(nodes: &[Node], mock_start: u64) -> Result<Scenario, String> {
+    let wallet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .ok_or("no wallet node (0) in env")?;
+
+    let wallet_balance = wallet.rpc("getbalance", &[])?;
+    let balance = wallet_balance.as_f64().unwrap_or(0.0);
+    let start_height = height_of(&wallet)?;
+    eprintln!("many-receive scenario: wallet balance {balance} RTM, height {start_height}");
+
+    let mut addresses = Vec::with_capacity(LONG_N_ADDRESSES);
+    for _ in 0..LONG_N_ADDRESSES {
+        let a = str_of(&wallet.rpc("getnewaddress", &[])?);
+        addresses.push(a);
+    }
+
+    let mine_addr = str_of(&wallet.rpc("getnewaddress", &[])?);
+    let spare_next = || str_of(&wallet.rpc("getnewaddress", &[]).unwrap());
+    let mut seed: u64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(42);
+    let mut rnd = |modulus: u64| -> u64 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % modulus
+    };
+
+    let spent_budget = balance * 0.85;
+    let mut spent = 0.0f64;
+    let mut payments = 0usize;
+    let mut self_spends = Vec::new();
+    // Same mock-clock rules as `run_scenario` (see there): never move
+    // backwards, start above the tip's time.
+    let tip_hash = wallet.rpc("getbestblockhash", &[])?;
+    let tip_time = wallet.rpc("getblockheader", &[tip_hash])?["time"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut mock_t = mock_start.max(tip_time) + 3600;
+
+    for block in 1..=N_BLOCKS {
+        // 2–3 payments to random watched addresses each block.
+        let k = 2 + rnd(2) as usize;
+        for _ in 0..k {
+            let idx = rnd(LONG_N_ADDRESSES as u64) as usize;
+            let amount = 0.1 + (rnd(11) as f64) / 100.0; // 0.10..0.20 RTM
+            if spent + amount > spent_budget {
+                break;
+            }
+            let txid = str_of(
+                &wallet
+                    .rpc(
+                        "sendtoaddress",
+                        &[json!(&addresses[idx]), json!(format!("{amount:.2}"))],
+                    )
+                    .unwrap_or_else(|e| {
+                        eprintln!("payment failed at block {block}: {e}");
+                        Json::Null
+                    }),
+            );
+            if !txid.is_empty() {
+                spent += amount;
+                payments += 1;
+            }
+        }
+
+        // Every 50 blocks: self-spend a watched coin to a fresh
+        // non-watched address (the `run_scenario` pattern, input
+        // pinned).
+        if block % 50 == 0 {
+            let unspent = wallet.rpc("listunspent", &[json!(1)]).unwrap_or(Json::Null);
+            let mut richest: Option<(String, u64, f64)> = None; // txid, vout, amount
+            if let Some(arr) = unspent.as_array() {
+                for u in arr {
+                    let addr = u["address"].as_str().unwrap_or_default();
+                    let amount = u["amount"].as_f64().unwrap_or(0.0);
+                    if !addresses.iter().any(|a| a == addr) || amount < 0.35 {
+                        continue;
+                    }
+                    let txid = str_of(&u["txid"]);
+                    let Some(vout) = u["vout"].as_u64() else {
+                        continue;
+                    };
+                    if txid.is_empty() {
+                        continue;
+                    }
+                    if match richest.as_ref() {
+                        None => true,
+                        Some((_, _, amt)) => amount > *amt,
+                    } {
+                        richest = Some((txid, vout, amount));
+                    }
+                }
+            }
+            if let Some((src_txid, src_vout, amount)) = richest {
+                let target = spare_next();
+                let value = format!("{:.8}", amount - 0.001);
+                let raw = wallet
+                    .rpc(
+                        "createrawtransaction",
+                        &[
+                            json!([{ "txid": src_txid.clone(), "vout": src_vout }]),
+                            json!({ target.clone(): value }),
+                        ],
+                    )
+                    .unwrap_or(Json::Null);
+                if let Some(hex) = raw.as_str() {
+                    if let Ok(signed) = wallet.rpc("signrawtransactionwithwallet", &[json!(hex)]) {
+                        if signed["complete"].as_bool() == Some(true) {
+                            let signed_hex = str_of(&signed["hex"]);
+                            if let Ok(v) = wallet.rpc("sendrawtransaction", &[json!(signed_hex)]) {
+                                let txid = str_of(&v);
+                                if !txid.is_empty() {
+                                    self_spends.push((block, txid.clone()));
+                                    eprintln!(
+                                        "block {block}: self-spend {txid} (src {src_txid}:{src_vout} → {target})"
+                                    );
+                                }
+                            } else {
+                                eprintln!("block {block}: self-spend: sendrawtransaction rejected");
+                            }
+                        } else {
+                            eprintln!("block {block}: self-spend: signing incomplete");
+                        }
+                    } else {
+                        eprintln!("block {block}: self-spend: signrawtransactionwithwallet failed");
+                    }
+                } else {
+                    eprintln!("block {block}: self-spend: createrawtransaction failed");
+                }
+            }
+        }
+
+        if let Err(e) = mine_and_confirm(nodes, &wallet, &mine_addr, &mut mock_t) {
+            eprintln!("block {block}: {e}");
+            return Err(e);
+        }
+        if block % 50 == 0 {
+            eprintln!("block {block}/{N_BLOCKS} mined, {payments} payments so far");
+        }
+    }
+    let end_height = height_of(&wallet)?;
+    settle_tip(nodes, end_height)?;
+
+    let mut oracle: HashMap<String, String> = HashMap::new();
+    let res = wallet
+        .rpc("listreceivedbyaddress", &[json!(0), json!(true)])
+        .unwrap_or(Json::Null);
+    if let Some(arr) = res.as_array() {
+        for r in arr {
+            let addr = str_of(&r["address"]);
+            if !addresses.iter().any(|a| a == &addr) {
+                continue;
+            }
+            if let Some(txids) = r["txids"].as_array() {
+                for t in txids {
+                    oracle.insert(str_of(t), addr.clone());
+                }
+            }
+        }
+    }
+
+    Ok(Scenario {
+        addresses,
+        oracle,
+        self_spends,
+        payments,
+        start_height,
+        end_height,
+    })
+}
+
+/// P6-X64a — the long many-receive scan on the live harness: ≈ 700
+/// receives to 20 watched addresses across the 300-block horizon, plus
+/// periodic self-spends (the minted-outpoint path). Equal-results
+/// guard: every receive the wallet lists is found and pays the listed
+/// address, every self-spend is found, nothing unsolicited is booked —
+/// the same verdict the acceptance applies, at the many-receive scale.
+/// Skips when no live regtest environment is present.
+#[test]
+fn long_many_receive_scan_books_every_payment() {
+    let (nodes, mock_start) = match load_env() {
+        Ok(x) => x,
+        Err(e) => {
+            early_return!("E2E-SKIP: long_many_receive_scan_books_every_payment: {e}");
+            return;
+        }
+    };
+
+    let scenario = match run_many_receive_scenario(&nodes, mock_start) {
+        Ok(s) => s,
+        Err(e) => panic!("many-receive scenario phase failed: {e}"),
+    };
+    eprintln!(
+        "scenario: {} addresses, {} blocks ({}→{}), {} payments, {} self-spends, oracle owes {}",
+        scenario.addresses.len(),
+        scenario.end_height - scenario.start_height,
+        scenario.start_height,
+        scenario.end_height,
+        scenario.payments,
+        scenario.self_spends.len(),
+        scenario.oracle.len()
+    );
+    assert!(
+        scenario.oracle.len() >= 400,
+        "expected a many-receive scenario (oracle owes {})",
+        scenario.oracle.len()
+    );
+
+    let (found, receives, tip, unsolicited) = match run_scan(&nodes, &scenario) {
+        Ok(x) => x,
+        Err(e) => panic!("scan phase failed: {e}"),
+    };
+
+    // Every receive the wallet lists must have been found AND must pay
+    // the listed address.
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for (txid, addr) in &scenario.oracle {
+        let found_here = receives
+            .get(txid)
+            .map(|rs| rs.iter().any(|(a, _)| a == addr))
+            .unwrap_or(false);
+        if !found_here {
+            missing.push((txid.clone(), addr.clone()));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "scan missed {} receives of the wallet's {}: {missing:?}",
+        missing.len(),
+        scenario.oracle.len()
+    );
+    // The minted-outpoint path: every self-spend is found (only
+    // catchable via the filteradd of the minted outpoint).
+    let self_spend_hits = scenario
+        .self_spends
+        .iter()
+        .filter(|(_, t)| found.contains(t.as_str()))
+        .count();
+    for (h, t) in &scenario.self_spends {
+        if !found.contains(t.as_str()) {
+            eprintln!("MISSING self-spend {t} (mined @ scenario block {h})");
+        }
+    }
+    assert_eq!(
+        self_spend_hits,
+        scenario.self_spends.len(),
+        "the minted-outpoint path missed a self-spend"
+    );
+    assert_eq!(
+        unsolicited, 0,
+        "unsolicited txs booked in the scanned range"
+    );
+    assert_eq!(
+        tip, scenario.end_height,
+        "the scan reached the scenario tip"
+    );
+    let rtm_received: f64 = receives
+        .values()
+        .flat_map(Vec::as_slice)
+        .map(|(_, v)| *v as f64 / 1e8)
+        .sum();
+    eprintln!(
+        "X64a many-receive scan: {} receives booked, {} RTM received, {} self-spends found, {} distinct txs (tip {})",
+        receives.values().map(Vec::len).sum::<usize>(),
+        rtm_received,
+        self_spend_hits,
+        found.len(),
+        tip
     );
 }

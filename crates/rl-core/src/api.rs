@@ -258,14 +258,17 @@ pub enum CoreError {
     /// still change: no plan is made until it settles (P6-X61, Michael
     /// 11-27). Nothing is stored.
     StillSyncing,
-    /// [`Core::draft_send`] (Send and Send all): a newly restored or
-    /// imported wallet's FIRST scan — re-check passes included — has not
-    /// settled yet, so the coin list may still change: no draft is made
-    /// until it settles (P6-X77, Michael 11-27). The same settled state as
-    /// [`CoreError::StillSyncing`] (X61): the latest sync below its
-    /// target, or a range below the store base not covered. Later
-    /// catch-ups of a few blocks never refuse — they leave the latest
-    /// report at its target. Nothing is stored.
+    /// [`Core::draft_send`] (Send and Send all), the redraft, the sweeps
+    /// and asset sends: the wallet's SAVED first-scan-pending flag is set —
+    /// restore and key import write it, and the one settled steady round
+    /// clears it (not paused, marker at tip, no floor; reachable by
+    /// `rl sync`). It survives a restart and covers the cases the live
+    /// sync line cannot (restore right before shutdown, a paused first
+    /// scan, every app start of an already-settled wallet — X77 review
+    /// C1-C2, Michael 11-28). No key (created or older wallets) is
+    /// allowed; an unreadable ledger refuses (fail closed). The
+    /// consolidation plan checks it in addition to X61's settled state
+    /// ([`CoreError::StillSyncing`]). Nothing else is stored.
     FirstScanPending,
     /// Anything else (the string is a user-safe description).
     Other(String),
@@ -1002,6 +1005,101 @@ pub struct SendRequest {
     pub fee_rate_sats_per_vb: Option<u32>,
     /// Wrap the payment in a future when set.
     pub future: Option<FutureParams>,
+}
+
+/// Who owns a new asset (asset-create spec Q5): the owner key signs every
+/// mint, so it must be a key this wallet holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerChoice {
+    /// One of this wallet's own addresses ([`Core::asset_owner_choices`]):
+    /// a receive address or an imported key's address.
+    Address(String),
+    /// The next unused receive address, labelled `Owner of NAME` once the
+    /// create is out (HD wallets only).
+    New,
+}
+
+/// Where each mint's units go (asset-create spec table 1.1
+/// `targetAddress`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetChoice {
+    /// The owner address.
+    SameAsOwner,
+    /// Any P2PKH address of this network, in the wallet or outside it
+    /// ([`AssetCreateDraft::target_in_wallet`] says which).
+    Address(String),
+}
+
+/// Request for [`Core::draft_asset_create`] (asset-create spec 1.4, card
+/// A4). The fee is never part of it: Core reads it from spork 22.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetCreateRequest {
+    /// Root name: 3-128 of `A-Z 0-9 . _`, not reserved.
+    pub name: String,
+    /// Decimal places, 0-8.
+    pub decimals: u8,
+    /// Whole units each mint issues, 1 to 21,000,000,000.
+    pub amount_per_mint: u64,
+    /// How many mints, 1-65535.
+    pub max_mints: u32,
+    /// Whether the owner may update the asset later.
+    pub updatable: bool,
+    /// IPFS hash (at most 128 bytes), empty for none.
+    pub reference_hash: String,
+    /// The owner.
+    pub owner: OwnerChoice,
+    /// The mint target.
+    pub target: TargetChoice,
+}
+
+/// A create draft for the review sheet ([`Core::draft_asset_create`]):
+/// the frozen [`Draft`] (inputs, the one RTM change output, the miner fee
+/// and `special_fee_sats` = fee × COIN; `inputs − outputs = miner fee +
+/// special fee` to the satoshi) plus the asset's own lines. Confirm it with
+/// [`Core::confirm`] or [`Core::confirm_unlocked`] by `draft.id`.
+#[derive(Clone, Debug)]
+pub struct AssetCreateDraft {
+    /// The transaction draft.
+    pub draft: Draft,
+    /// The asset name.
+    pub name: String,
+    /// Decimal places.
+    pub decimals: u8,
+    /// Whole units per mint.
+    pub amount_per_mint: u64,
+    /// Number of mints.
+    pub max_mints: u16,
+    /// Updatable by the owner.
+    pub updatable: bool,
+    /// IPFS hash (empty for none).
+    pub reference_hash: String,
+    /// The owner address.
+    pub owner: Address,
+    /// The owner address's own label, if it has one.
+    pub owner_label: Option<String>,
+    /// The owner is an imported key (the sheet says so: its backup is the
+    /// key, not the recovery words).
+    pub owner_imported: bool,
+    /// The mint target.
+    pub target: Address,
+    /// Whether this wallet holds the target's key (Core decides).
+    pub target_in_wallet: bool,
+    /// The spork-22 asset fee in whole RTM, as gated.
+    pub fee_rtm: u32,
+}
+
+/// One row of the owner picker ([`Core::asset_owner_choices`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetOwnerChoice {
+    /// The address.
+    pub address: Address,
+    /// `Your first address` for the first row, else its own label.
+    pub label: Option<String>,
+    /// The first row: receive index 0 (a wallet of imported keys only: its
+    /// first imported address).
+    pub first: bool,
+    /// An imported key's address.
+    pub imported: bool,
 }
 
 /// Request for [`Core::draft_asset_send`] (spec 06).
@@ -1945,11 +2043,13 @@ impl Core {
     /// triggers are absent, or when `updatable_by_destination` is set (the
     /// v0 builder hardcodes it `false`, spec 05 §3.5).
     ///
-    /// `FirstScanPending` (P6-X77, Michael 11-27) while a newly restored
-    /// or imported wallet's first scan runs (re-check passes included):
-    /// the coin list may still change, so Send and Send all are refused
-    /// until it settles — X61's settled state (`StillSyncing` for
-    /// consolidation). Later catch-ups of a few blocks never refuse.
+    /// `FirstScanPending` (P6-X77-f1) while the wallet's saved
+    /// first-scan-pending flag is set: restore and key import write it,
+    /// and until the one settled steady round clears it — across restarts,
+    /// a paused first scan, and every app start of an already-settled
+    /// wallet (X77 review C1-C2; the live sync line could not see those) —
+    /// Send and Send all refuse. No key (created or older wallets) =
+    /// allowed; an unreadable ledger = refused (fail closed).
     pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }
@@ -1964,6 +2064,32 @@ impl Core {
     /// [`Core::confirm`] signs through the builder's `build_asset`.
     pub async fn draft_asset_send(&self, req: AssetSendRequest) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::draft_asset_send(rt, &req))
+    }
+
+    /// Build an asset create for review (P6-AS4; asset-create spec 3.2,
+    /// card A4). Refuses, before any coin is picked, with the spec's
+    /// sentence (`CoreError::Other`): a form value outside spec 1.4, a
+    /// watch-only wallet (S-R6), no spork-22 row (S-R1), asset creation off
+    /// (S-R2), a fee above 255 RTM (S-R3), an owner the wallet cannot sign
+    /// for; then too few RTM coins (S-R5). RTM coins only, one change
+    /// output always. [`Core::confirm`] re-reads the fee (S-R4 when it
+    /// changed), builds and self-checks the type-8 tx, and sends it to one
+    /// peer first; a refusal comes back as `BroadcastRejected` with the
+    /// spec's S-E1/S-E2/S-E6 text, never retried.
+    pub async fn draft_asset_create(
+        &self,
+        req: AssetCreateRequest,
+    ) -> Result<AssetCreateDraft, CoreError> {
+        crate::core::with_runtime(|rt| crate::asset_issue::draft_asset_create(rt, &req))
+    }
+
+    /// The owner picker for [`Self::draft_asset_create`] (P6-AS4): the
+    /// addresses whose keys this wallet holds — `Your first address`
+    /// (receive index 0) first, then the other receive addresses by index,
+    /// then imported keys' addresses — with their own labels. A watch-only
+    /// wallet refuses (S-R6); a locked one is `WalletLocked`.
+    pub async fn asset_owner_choices(&self) -> Result<Vec<AssetOwnerChoice>, CoreError> {
+        crate::core::with_runtime(crate::asset_issue::asset_owner_choices)
     }
 
     /// Sign, finalize and broadcast the draft.
@@ -2017,13 +2143,18 @@ impl Core {
         // change index across the broadcast; release them now it returned.
         // A runtime that is gone has nothing left to release. P6-V06: a
         // refusal for the fee is remembered first (the entry still names
-        // the inputs) for one `redraft_at_priority`.
-        let _ = crate::core::with_runtime(|rt| {
+        // the inputs) for one `redraft_at_priority`. P6-AS4: an asset
+        // create's refusal becomes the spec's sentence, and its new owner
+        // address is labelled once it is out.
+        let spoken = crate::core::with_runtime(|rt| {
             crate::send::note_refusal(rt, draft, &sent);
+            let spoken = crate::asset_issue::after_broadcast(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
-            Ok(())
-        });
-        sent
+            Ok(spoken)
+        })
+        .ok()
+        .flatten();
+        sent.map_err(|e| spoken.unwrap_or(e))
     }
 
     /// Sign, finalize and broadcast the draft of an unlocked wallet, with
@@ -2046,12 +2177,16 @@ impl Core {
         // P6-V33 (addition G), as in `confirm`: release the hold
         // `prepare_confirm` left across the broadcast (P6-V24a: the V17/V33
         // merge missed this path). P6-V06: remember a fee refusal first.
-        let _ = crate::core::with_runtime(|rt| {
+        // P6-AS4: an asset create's outcome, as in `confirm`.
+        let spoken = crate::core::with_runtime(|rt| {
             crate::send::note_refusal(rt, draft, &sent);
+            let spoken = crate::asset_issue::after_broadcast(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
-            Ok(())
-        });
-        sent
+            Ok(spoken)
+        })
+        .ok()
+        .flatten();
+        sent.map_err(|e| spoken.unwrap_or(e))
     }
 
     /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael

@@ -32,7 +32,11 @@
 //! The runner passes the harness P2P ports to the binary through the
 //! `RL_SHOTS_REGTEST_PORTS` env var (comma-separated `host:port` pairs); without it
 //! the data scenes print `E2E-SKIP:` (from `ui_shots.rs`) and the offline scenes still
-//! render.
+//! render. P6-X85: it also starts the harness's regtest Electrum server and passes
+//! its endpoints through `RL_SHOTS_REGTEST_ELECTRUM`; the live regtest world then
+//! turns Electrum on, so the asset ladder's Verified rung resolves real names and
+//! the asset scenes reach the real review sheet. Without it those scenes degrade to
+//! the unverified detail (option B, see `rt_asset_sheet`).
 //!
 //! The render functions are driven by a shared [`ShotCtx`] (the two worlds + the
 //! product-path stage helpers); they return typed errors and never install a platform.
@@ -664,6 +668,10 @@ struct World {
     /// The idle auto-lock is off in this world (the live regtest world only,
     /// see [`World::cfg`]).
     auto_lock_off: bool,
+    /// P6-X85: the harness's regtest Electrum servers (the live regtest world
+    /// only, from `RL_SHOTS_REGTEST_ELECTRUM`). Empty = Electrum off, the
+    /// product default (see [`World::cfg`]).
+    electrum: Vec<String>,
 }
 
 /// The shared shot world: the offline mainnet world, the live regtest world (only when
@@ -727,6 +735,9 @@ impl ShotCtx {
                     .map_err(|e| format!("create {}: {e}", dir.display()))?;
                 let mut world = World::new(WorldKind::Regtest(ports), dir);
                 world.auto_lock_off = true;
+                world.electrum = parse_electrum_list(
+                    &std::env::var("RL_SHOTS_REGTEST_ELECTRUM").unwrap_or_default(),
+                );
                 Some(world)
             }
             _ => None,
@@ -1516,6 +1527,12 @@ impl ShotCtx {
         self.require_regtest()?.rt_asset_unique_sheet()
     }
 
+    /// The asset scenes' last check before the draw (see
+    /// [`World::rt_asset_sheet_recheck`]); `unique` picks the NFT variant.
+    pub fn rt_asset_sheet_recheck(&mut self, unique: bool) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_asset_sheet_recheck(unique)
+    }
+
     /// Adds `n` address-book entries through the product's own add-contact flow (one
     /// is a long 64-char contact name — the product's name limit — to exercise
     /// clipping).
@@ -1617,6 +1634,24 @@ fn parse_port_list(v: &str) -> Vec<(String, u16)> {
         .collect()
 }
 
+/// Parses `RL_SHOTS_REGTEST_ELECTRUM` (P6-X85): the harness's regtest Electrum
+/// endpoints, comma-separated `host:port`; unset or empty = none.
+fn parse_electrum_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// True when the asset review sheet is ON SCREEN: the sheet's global says an
+/// asset draft is open AND the router shows the sheet. P6-X85-F1: the global
+/// alone is not enough — `use_regtest` sends a re-render back to Home while the
+/// draft is still held, so `sheet-open` stays true behind another screen.
+fn asset_sheet_on_screen(route: Screen, sheet_open: bool, is_asset: bool) -> bool {
+    route == Screen::SendReview && sheet_open && is_asset
+}
+
 /// The per-run asset-name suffix: four uppercase letters/digits derived from
 /// the process id and boot time (stable for the life of this process, unique
 /// across runs sharing a long-lived env — see [`World::asset_name`]).
@@ -1645,6 +1680,7 @@ impl World {
             asset_suffix: asset_name_suffix(),
             issued_assets: Vec::new(),
             auto_lock_off: false,
+            electrum: Vec::new(),
         }
     }
 
@@ -1738,6 +1774,13 @@ impl World {
             WorldKind::Regtest(ports) => {
                 cfg.network = Chain::Regtest;
                 cfg.connect = ports.clone();
+                // P6-X85: the harness's regtest Electrum server, when the runner
+                // started one — the metadata ladder's Verified rung, so the asset
+                // scenes show real names and reach the real review sheet.
+                if !self.electrum.is_empty() {
+                    cfg.electrum_enabled = true;
+                    cfg.electrum_servers = self.electrum.clone();
+                }
             }
         }
         cfg
@@ -2015,6 +2058,8 @@ impl World {
     /// The regtest world's full lifecycle: a fresh dir → steady → onboarding create
     /// through services (fiat off) → Done → a second bootstrap on the same dir (the
     /// clean startup scan of the created wallet) → lock → unlock → home → steady.
+    /// With the harness's Electrum server (P6-X85) that start scan is the fast
+    /// restore, and a third bootstrap follows (see Phase C below).
     /// Mirrors `tests/ui_onboarding_live.rs` core#1/core#2. Idempotent: an
     /// already-unlocked running world is left as-is (made sure it is on Home).
     fn stage_rt_unlocked_home(&mut self) -> Result<(), ShotError> {
@@ -2047,7 +2092,25 @@ impl World {
         self.boot()?;
         self.pump("boot to lock", 30, |v| v.route() == Screen::Lock)?;
         self.unlock()?;
-        self.wait_steady("regtest steady after unlock")
+        self.wait_steady("regtest steady after unlock")?;
+        if !self.electrum.is_empty() {
+            // P6-X85: with Electrum on, the Phase B start scan of the new wallet
+            // is the Electrum fast restore. After a fast restore the product
+            // never hands the wallet's watch set to the live side (rl-core
+            // `spv.rs` sets only its own watch; the side's `last_watch` is set
+            // by `scan_batch`/`extend_watch` alone), so the startup mempool
+            // phase and every steady round of that process skip the wallet and
+            // a later payment never shows. Phase C — one more bootstrap on the
+            // same dir: the scanned height is now stored, so the start scan is
+            // the P2P one and the live side watches the wallet. Drop this once
+            // the product hands the watch over after a fast restore.
+            self.stop();
+            self.boot()?;
+            self.pump("boot to lock", 30, |v| v.route() == Screen::Lock)?;
+            self.unlock()?;
+            self.wait_steady("regtest steady after the fast-restore reboot")?;
+        }
+        Ok(())
     }
 
     /// Runs a regtest harness verb (`cargo xtask regtest <args>` from the workspace
@@ -2429,11 +2492,33 @@ impl World {
             self.set_issued(name, step, &id);
         }
         if step < 3 {
+            if !self.electrum.is_empty() {
+                self.rt_wait_synced_to_node_tip("synced past the asset's block")?;
+            }
             self.harness(&["send-asset", &id, amount, &addr])?;
             step = 3;
             self.set_issued(name, step, &id);
         }
         Ok(id)
+    }
+
+    /// P6-X85: waits until the product's synced height (the Home pill's
+    /// `SyncProgress`, emitted after each header pass) reaches node0's tip. With
+    /// Electrum on, the asset scenes call it before the asset reaches the wallet:
+    /// the product resolves a newly held asset the moment it appears, and its
+    /// Verified rung proves the NewAsset tx against a HELD header — a resolve
+    /// that runs while the header pass still trails the create block fails, and
+    /// the product retries an asset only every `ASSET_RESOLVE_RETRY_SECS` (10
+    /// minutes), far past the scene's wait.
+    fn rt_wait_synced_to_node_tip(&self, what: &str) -> Result<(), ShotError> {
+        let out = self.harness(&["rpc", "0", "getblockcount"])?;
+        let tip: u32 = out
+            .trim()
+            .parse()
+            .map_err(|e| format!("{what}: node0 getblockcount {:?}: {e}", out.trim()))?;
+        self.pump(what, asset_row_wait_secs(), move |v| {
+            v.home().sync().is_some_and(|s| s.height >= tip)
+        })
     }
 
     /// The harness asset sequence behind [`Self::rt_assets`]: create a plain asset
@@ -2457,12 +2542,18 @@ impl World {
         let diag = app.global::<rl_gui::Assets>();
         let target_id = id.clone();
         let target_name = name.to_string();
+        // P6-X85: with the harness's Electrum server the row must carry the
+        // real, verified name (the ladder's Verified rung), not the asset id.
+        let verified_only = !self.electrum.is_empty();
         let res = self.pump("asset row", asset_row_wait_secs(), move |_| {
             (0..probe.get_rows().row_count()).any(|i| {
-                probe
-                    .get_rows()
-                    .row_data(i)
-                    .is_some_and(|r| r.asset_id == target_id || r.name == target_name)
+                probe.get_rows().row_data(i).is_some_and(|r| {
+                    if verified_only {
+                        r.name == target_name && !r.unverified
+                    } else {
+                        r.asset_id == target_id || r.name == target_name
+                    }
+                })
             })
         });
         if let Err(e) = res {
@@ -2527,17 +2618,32 @@ impl World {
     /// Drives the product to the fungible-asset review sheet: the plain asset
     /// selected (row click), its send form filled through the detail screen's own
     /// callbacks (faucet + amount), and the send fired (the asset sheet opens).
-    /// Idempotent: a re-render with the sheet already open does nothing.
+    /// A no-op only when the sheet is ON SCREEN (route AND globals). P6-X85-F1:
+    /// on every render after the first, `use_regtest` has sent the world Home
+    /// with the draft still held, so `sheet-open` is stale-true behind another
+    /// route; the draft is closed through the product's own cancel and the
+    /// sheet re-driven (as send_review.rs does). Trusting the global drew the
+    /// asset detail on variants 2–4.
     ///
-    /// PLAN §6.8 degradation (Michael 11-21, option B): the Send button's
-    /// verified-only gate (`send-enabled`) can never flip on in regtest — the
-    /// metadata ladder's only `Verified` writer is the Electrum rung and the
-    /// shots world has no Electrum server. When the product therefore shows the
-    /// selected asset with sending disabled, the scene does NOT stall the 60 s
-    /// ready pump: it leaves the asset detail on screen with the form filled,
-    /// prints the reason and renders that (the way `rt_asset_unique_sheet`
-    /// degrades). The sheet path stays for a verified asset.
+    /// P6-X85: with the harness's regtest Electrum server (the runner's
+    /// default) the metadata verifies — the Electrum rung is the ladder's only
+    /// `Verified` writer — so the Send button's verified-only gate
+    /// (`send-enabled`) opens: the scene waits for it and fails if it never
+    /// opens, then fires the send and the real sheet opens.
+    ///
+    /// PLAN §6.8 degradation (Michael 11-21, option B), kept for a world
+    /// without Electrum: there the gate can never open, so when the product
+    /// shows the selected asset with sending disabled, the scene does NOT stall
+    /// the 60 s ready pump: it leaves the asset detail on screen with the form
+    /// filled, prints the reason and renders that (the way
+    /// `rt_asset_unique_sheet` degrades).
     fn rt_asset_sheet(&mut self) -> Result<(), ShotError> {
+        if self.rt_asset_sheet_shown(false)? {
+            return Ok(());
+        }
+        // A held draft off screen (this scene's last render, or the previous
+        // scene's sheet): close it first, so the global cannot stay stale-true.
+        self.rt_sheet_cancel()?;
         let selected = {
             let app = self.app()?;
             // The detail must be ON SCREEN, not merely remembered: an
@@ -2548,14 +2654,6 @@ impl World {
         };
         if !selected {
             self.rt_asset_select()?;
-        }
-        let open = {
-            let app = self.app()?;
-            let s = app.global::<rl_gui::SendReview>();
-            s.get_sheet_open() && s.get_is_asset()
-        };
-        if open {
-            return Ok(());
         }
         let faucet = self.rt_faucet_address()?;
         {
@@ -2574,6 +2672,14 @@ impl World {
         // unverified state the detail screen shows ("Metadata unverified —
         // sending disabled").
         self.pump_ticks(5);
+        if !self.electrum.is_empty() {
+            // P6-X85: Electrum is on — the asset must verify; a gate that never
+            // opens is a scene failure, not the degraded render.
+            self.pump("asset metadata verified", asset_row_wait_secs(), |_| {
+                self.app()
+                    .is_ok_and(|app| app.global::<rl_gui::AssetDetail>().get_send_enabled())
+            })?;
+        }
         let unverified = {
             let app = self.app()?;
             let d = app.global::<rl_gui::AssetDetail>();
@@ -2593,10 +2699,10 @@ impl World {
         self.app()?
             .global::<rl_gui::AssetDetail>()
             .invoke_send_requested();
-        self.pump("asset sheet open", 60, |_| {
+        self.pump("asset sheet open", 60, |g| {
             self.app().is_ok_and(|app| {
                 let s = app.global::<rl_gui::SendReview>();
-                s.get_sheet_open() && s.get_is_asset()
+                asset_sheet_on_screen(g.route(), s.get_sheet_open(), s.get_is_asset())
             })
         })
     }
@@ -2605,30 +2711,24 @@ impl World {
     /// the harness, selected, its unique id filled, and the send fired. Returns
     /// `true` when the unique sheet is open (render it) and `false` when the
     /// product/harness could not reach that state (the Assets list is left on
-    /// screen instead, with the reason printed).
+    /// screen instead, with the reason printed). A no-op only when the unique
+    /// sheet is ON SCREEN (P6-X85-F1, see [`World::rt_asset_sheet`]): a draft
+    /// held behind Home after `use_regtest` is cancelled and re-driven.
     fn rt_asset_unique_sheet(&mut self) -> Result<bool, ShotError> {
-        {
-            let app = self.app()?;
-            let s = app.global::<rl_gui::SendReview>();
-            let d = app.global::<rl_gui::AssetDetail>();
-            if s.get_sheet_open() && s.get_is_asset() && d.get_is_unique() {
-                return Ok(true);
-            }
-            if s.get_sheet_open() {
-                s.invoke_cancel_pressed();
-                self.pump("sheet closed", 30, |_| !s.get_sheet_open())?;
-            }
+        if self.rt_asset_sheet_shown(true)? {
+            return Ok(true);
         }
+        self.rt_sheet_cancel()?;
         let uid = self.rt_asset_nft()?;
         match uid {
             Some(_) => {
                 self.app()?
                     .global::<rl_gui::AssetDetail>()
                     .invoke_send_requested();
-                self.pump("unique sheet open", 60, |_| {
+                self.pump("unique sheet open", 60, |g| {
                     self.app().is_ok_and(|app| {
                         let s = app.global::<rl_gui::SendReview>();
-                        s.get_sheet_open() && s.get_is_asset()
+                        asset_sheet_on_screen(g.route(), s.get_sheet_open(), s.get_is_asset())
                     })
                 })?;
                 Ok(true)
@@ -2638,6 +2738,54 @@ impl World {
                 Ok(false)
             }
         }
+    }
+
+    /// True when the asset review sheet is on screen now: route AND globals
+    /// (see [`asset_sheet_on_screen`]); `unique` also asks for the NFT variant.
+    fn rt_asset_sheet_shown(&self, unique: bool) -> Result<bool, ShotError> {
+        let route = self.route_now()?;
+        let app = self.app()?;
+        let s = app.global::<rl_gui::SendReview>();
+        let on = asset_sheet_on_screen(route, s.get_sheet_open(), s.get_is_asset());
+        Ok(on && (!unique || app.global::<rl_gui::AssetDetail>().get_is_unique()))
+    }
+
+    /// P6-X85-F1: the asset scenes' last check before the draw. With the
+    /// harness's Electrum server on, both sheets are reachable, so a draw that
+    /// would show another route fails the scene with that route printed
+    /// (variants 2–4 used to draw Home or the asset detail silently). A late
+    /// queued result can still move the route during the settle ticks, so the
+    /// sheet is re-driven once first (as send_review.rs rechecks). Without
+    /// Electrum the degraded draws (the detail with the form filled, the
+    /// Assets list) are the expected ones: nothing to check.
+    fn rt_asset_sheet_recheck(&mut self, unique: bool) -> Result<(), ShotError> {
+        if self.electrum.is_empty() || self.rt_asset_sheet_shown(unique)? {
+            return Ok(());
+        }
+        let scene = if unique {
+            "asset-review-sheet-unique"
+        } else {
+            "asset-review-sheet"
+        };
+        println!(
+            "{scene}: recheck route={:?}: the sheet is not on screen, re-driving once",
+            self.route_now()?
+        );
+        if unique {
+            self.rt_asset_unique_sheet()?;
+        } else {
+            self.rt_asset_sheet()?;
+        }
+        self.pump_ticks(10);
+        if self.rt_asset_sheet_shown(unique)? {
+            return Ok(());
+        }
+        Err(format!(
+            "{scene}: Electrum is on but the review sheet is not on screen before the draw \
+             (route={:?})",
+            self.route_now()?
+        )
+        .into())
     }
 
     /// Issues an NFT through the harness and selects it; when the product can hold
@@ -3071,5 +3219,54 @@ mod auto_lock_world_tests {
         let mut live = World::new(WorldKind::Regtest(vec![("127.0.0.1".to_string(), 1)]), dir);
         live.auto_lock_off = true;
         assert_eq!(live.cfg().auto_lock_minutes, 0);
+    }
+}
+
+#[cfg(test)]
+mod electrum_world_tests {
+    use super::{World, WorldKind, parse_electrum_list};
+
+    /// P6-X85: the runner's `RL_SHOTS_REGTEST_ELECTRUM` list turns Electrum on
+    /// in the live regtest world with exactly those servers; without it every
+    /// world keeps the product default (off).
+    #[test]
+    fn the_regtest_electrum_list_turns_electrum_on_in_the_live_world_only() {
+        assert_eq!(
+            parse_electrum_list(" 127.0.0.1:40001, 127.0.0.1:40002 ,"),
+            vec!["127.0.0.1:40001".to_string(), "127.0.0.1:40002".to_string()]
+        );
+        assert!(parse_electrum_list("").is_empty());
+        let dir = std::env::temp_dir().join("rl-ui-shots-x85-unit");
+        let port = vec![("127.0.0.1".to_string(), 1)];
+        let plain = World::new(WorldKind::Regtest(port.clone()), dir.clone());
+        assert!(!plain.cfg().electrum_enabled, "the product default is off");
+        let mut live = World::new(WorldKind::Regtest(port), dir);
+        live.electrum = parse_electrum_list("127.0.0.1:40001,127.0.0.1:40002");
+        let cfg = live.cfg();
+        assert!(cfg.electrum_enabled);
+        assert_eq!(cfg.electrum_servers, live.electrum);
+    }
+
+    /// P6-X85-F1: the asset review sheet counts as open only while the router
+    /// shows it. A held draft behind Home or the asset detail (a re-render
+    /// after `use_regtest` sent the world Home) is NOT on screen, so the scene
+    /// must cancel and re-drive instead of drawing the wrong route.
+    #[test]
+    fn the_asset_sheet_counts_as_open_only_on_the_send_review_route() {
+        use super::{Screen, asset_sheet_on_screen};
+        assert!(asset_sheet_on_screen(Screen::SendReview, true, true));
+        assert!(
+            !asset_sheet_on_screen(Screen::Home, true, true),
+            "held draft behind Home"
+        );
+        assert!(
+            !asset_sheet_on_screen(Screen::AssetDetail, true, true),
+            "held draft behind the asset detail"
+        );
+        assert!(!asset_sheet_on_screen(Screen::SendReview, false, true));
+        assert!(
+            !asset_sheet_on_screen(Screen::SendReview, true, false),
+            "a plain (non-asset) sheet"
+        );
     }
 }

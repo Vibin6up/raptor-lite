@@ -39,7 +39,6 @@ use crate::{Activity as ActivityGlobal, ActivityItem, App, BadgeStatus};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::format;
-use super::home::unix_now;
 
 /// One page of history (decision 3: load 200 rows, then more on scroll).
 pub const PAGE_SIZE: u32 = 200;
@@ -228,6 +227,15 @@ pub struct Row {
     pub subtitle: String,
     /// The countdown for a future row ("" for non-future rows).
     pub countdown: String,
+    /// P6-X76b: the future badge's words ("Future locked" / "Future
+    /// unlocked"); "" = not a future.
+    pub future_label: String,
+    /// P6-X76b: the future is still locked (the closed padlock).
+    pub future_locked: bool,
+    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
+    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
+    /// the countdown slot).
+    pub future_short: String,
     /// The signed net amount.
     pub trailing: String,
     /// The txid (hex, natural order) — the tap opens the tx detail (P5-B1-3).
@@ -262,8 +270,6 @@ pub struct ActivityVm {
     assets: Vec<AssetRef>,
     /// The last seen tip height (confirmation counts, countdowns).
     tip_height: Option<u32>,
-    /// The time the tip was last seen (the countdown's `now`).
-    tip_time: i64,
     /// Pages in flight for the current question (the screen's load-more
     /// guard; zeroed when the question changes).
     outstanding: u32,
@@ -872,7 +878,6 @@ impl ActivityVm {
     /// The latest tip (the confirmation-count and countdown reference).
     pub fn set_tip(&mut self, height: u32) {
         self.tip_height = Some(height);
-        self.tip_time = unix_now();
     }
 
     /// The futures locks (the Futures filter + the countdowns).
@@ -975,9 +980,21 @@ impl ActivityVm {
                 // direction word (before: an unlabelled row was always
                 // "Raptoreum", so a send read exactly like a receive).
                 let title = format::row_title(s, r.asset.as_ref().map(|a| a.name.as_str()));
-                let countdown = futures_by_txid
+                // P6-X76b: a future row's lock badge — the SAME
+                // [`super::futures::badge`] as Home and the detail (Core's
+                // own `spendable` flag decides locked/unlocked). Its
+                // time-left REPLACES the plain countdown the slot showed
+                // ("in 6 blocks" → "unlocks in ~6 blocks (~12 min)",
+                // "waiting for confirmation" → "unlocks 6 blocks after
+                // confirmation"; the mature incoming coin keeps "Spendable").
+                // P6-X76b (review C1): the countdown slot is narrower than
+                // the Detail's — the row shows the SHORT time-left form
+                // ("after confirmation: 5 blocks / 1 h"; the long sentence
+                // stays in the Detail, where it wraps). The locked/unlocked
+                // words and "Spendable" are identical in both forms.
+                let fb = futures_by_txid
                     .get(&s.txid)
-                    .map(|l| format::countdown(l, self.tip_height, self.tip_time))
+                    .map(|l| super::futures::badge(l, self.tip_height, now))
                     .unwrap_or_default();
                 Row {
                     badge: sb.badge,
@@ -987,7 +1004,10 @@ impl ActivityVm {
                     // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(s.timestamp, now),
-                    countdown,
+                    countdown: fb.time_left_short,
+                    future_label: fb.label,
+                    future_locked: fb.locked,
+                    future_short: fb.short,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
@@ -1056,6 +1076,9 @@ fn items_same(a: &ActivityItem, b: &ActivityItem) -> bool {
         && a.title == b.title
         && a.subtitle == b.subtitle
         && a.countdown == b.countdown
+        && a.future_label == b.future_label
+        && a.future_locked == b.future_locked
+        && a.future_short == b.future_short
         && a.trailing == b.trailing
         && a.txid == b.txid
 }
@@ -1109,25 +1132,29 @@ pub(crate) fn apply_rows(model: &VecModel<ActivityItem>, new: Vec<ActivityItem>)
     }
 }
 
+/// One formatted row into the screen's Slint struct.
+pub(crate) fn item_of(r: Row) -> ActivityItem {
+    ActivityItem {
+        badge_status: r.badge,
+        badge_label: SharedString::from(r.badge_label),
+        instant_locked: r.instant_locked,
+        title: SharedString::from(r.title),
+        subtitle: SharedString::from(r.subtitle),
+        countdown: SharedString::from(r.countdown),
+        future_label: SharedString::from(r.future_label),
+        future_locked: r.future_locked,
+        future_short: SharedString::from(r.future_short),
+        trailing: SharedString::from(r.trailing),
+        txid: SharedString::from(r.txid),
+    }
+}
+
 /// Write the `Activity` global from the VM (the rows model, the filter
 /// mirrors, the load-more guard and the legend lines — the three status words
 /// the info button reveals, P6-BADGE-2 item 2).
 pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     let g = app.global::<ActivityGlobal>();
-    let items: Vec<ActivityItem> = vm
-        .visible(now)
-        .into_iter()
-        .map(|r| ActivityItem {
-            badge_status: r.badge,
-            badge_label: SharedString::from(r.badge_label),
-            instant_locked: r.instant_locked,
-            title: SharedString::from(r.title),
-            subtitle: SharedString::from(r.subtitle),
-            countdown: SharedString::from(r.countdown),
-            trailing: SharedString::from(r.trailing),
-            txid: SharedString::from(r.txid),
-        })
-        .collect();
+    let items: Vec<ActivityItem> = vm.visible(now).into_iter().map(item_of).collect();
     // The screen's ONE model, mutated in place (Fable 022 item 3): no new
     // `VecModel` per pass.
     apply_rows(vm.row_model(), items);
@@ -1301,12 +1328,16 @@ mod tests {
         core.seed(&mut vm);
         vm.set_tip(104);
         // Futures: only the lock's txid, with its countdown (maturity 10 from
-        // confirmation at 100, tip at 104 → 6 blocks left).
+        // confirmation at 100, tip at 104 → 5 blocks left — the spend lands
+        // in the NEXT block, the Futures page's count; P6-X76b: the lock
+        // badge's words and ~2 min a block).
         vm.set_filter(Filter::Futures);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].countdown, "in 6 blocks");
+        assert_eq!(v[0].countdown, "unlocks in ~5 blocks (~10 min)");
+        assert_eq!(v[0].future_label, "Future locked");
+        assert!(v[0].future_locked);
         // The countdown renders on future rows in EVERY view (decision 2).
         vm.set_filter(Filter::All);
         run_first(&mut vm, &core);
@@ -1315,8 +1346,17 @@ mod tests {
             .iter()
             .find(|r| !r.countdown.is_empty())
             .expect("the future row keeps its countdown");
-        assert_eq!(fut.countdown, "in 6 blocks");
-        assert!(v.iter().all(|r| r.countdown.is_empty() || r == fut));
+        assert_eq!(fut.countdown, "unlocks in ~5 blocks (~10 min)");
+        // Review P6-X76b r1 (the restored check): a NON-future row carries
+        // neither the badge's words nor a countdown.
+        v.iter().filter(|r| r.txid != fut.txid).for_each(|r| {
+            assert!(r.future_label.is_empty(), "a non-future row's words: {r:?}");
+            assert!(!r.future_locked, "a non-future row's padlock: {r:?}");
+            assert!(
+                r.countdown.is_empty(),
+                "a non-future row's countdown: {r:?}"
+            );
+        });
     }
 
     #[test]
@@ -1601,10 +1641,11 @@ mod tests {
             format::countdown(&lock_id(0, Some(10), None, None), Some(10), now),
             "waiting for confirmation"
         );
-        // Maturity only, tip known: blocks from the confirming block.
+        // Maturity only, tip known: blocks from the confirming block (the
+        // spend lands in the NEXT block — review C3: 10 − (104 + 1 − 100)).
         assert_eq!(
             format::countdown(&lock_id(0, Some(10), None, Some(100)), Some(104), now),
-            "in 6 blocks"
+            "in 5 blocks"
         );
         // Maturity only, no tip: the time trigger is absent too → Locked.
         assert_eq!(
@@ -1616,16 +1657,18 @@ mod tests {
             format::countdown(&lock_id(0, None, Some(7200), Some(100)), Some(104), now),
             "in 1 h"
         );
-        // Both: whichever comes first, 120 s per block. Maturity 8 blocks
-        // (= 16 min at 120 s) beats 2 h of lock-time with 1 h elapsed.
+        // Both: whichever comes first, 120 s per block. Maturity 8 (= 3
+        // blocks left from tip 104 — review C3) beats the 1 h of lock-time
+        // left after 1 h elapsed.
         assert_eq!(
             format::countdown(&lock_id(0, Some(8), Some(7200), Some(100)), Some(104), now),
-            "in 4 blocks"
+            "in 3 blocks"
         );
-        // Tip lag past both triggers: clamped at zero, never negative.
+        // Tip lag past both triggers: clamped at zero, never negative — the
+        // stale count reads as the smallest step (review C3).
         assert_eq!(
             format::countdown(&lock_id(0, Some(1), Some(60), Some(100)), Some(120), now),
-            "in 0 blocks"
+            "in 1 block"
         );
         // humanize_secs shapes.
         assert_eq!(format::humanize_secs(45), "in 45 s");
@@ -1976,20 +2019,7 @@ mod tests {
             }
         }
         // Reference: the rows formatted exactly as `sync_to_global` does.
-        let items: Vec<ActivityItem> = vm
-            .visible(now)
-            .into_iter()
-            .map(|r| ActivityItem {
-                badge_status: r.badge,
-                badge_label: SharedString::from(r.badge_label),
-                instant_locked: r.instant_locked,
-                title: SharedString::from(r.title),
-                subtitle: SharedString::from(r.subtitle),
-                countdown: SharedString::from(r.countdown),
-                trailing: SharedString::from(r.trailing),
-                txid: SharedString::from(r.txid),
-            })
-            .collect();
+        let items: Vec<ActivityItem> = vm.visible(now).into_iter().map(item_of).collect();
         let rebuilt = VecModel::from(items.clone());
         let rebuilt_items: Vec<ActivityItem> = (0..rebuilt.row_count())
             .map(|i| rebuilt.row_data(i).expect("rebuilt row in range"))
@@ -2052,20 +2082,7 @@ mod tests {
     /// them through the model diff (the tests cannot call
     /// `sync_to_global` itself — it needs an `App`).
     fn sync_items(vm: &mut ActivityVm, now: i64) {
-        let items: Vec<ActivityItem> = vm
-            .visible(now)
-            .into_iter()
-            .map(|r| ActivityItem {
-                badge_status: r.badge,
-                badge_label: SharedString::from(r.badge_label),
-                instant_locked: r.instant_locked,
-                title: SharedString::from(r.title),
-                subtitle: SharedString::from(r.subtitle),
-                countdown: SharedString::from(r.countdown),
-                trailing: SharedString::from(r.trailing),
-                txid: SharedString::from(r.txid),
-            })
-            .collect();
+        let items: Vec<ActivityItem> = vm.visible(now).into_iter().map(item_of).collect();
         apply_rows(vm.row_model(), items);
     }
 

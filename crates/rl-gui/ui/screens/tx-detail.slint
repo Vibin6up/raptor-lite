@@ -13,6 +13,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitAddressInput, KitBadge, KitButton, KitCard, KitScrollbar, BadgeStatus } from "../components/kit.slint";
+import { FutureBadge } from "../components/future-badge.slint"; // P6-X76b
 import { KitIconButton } from "../components/icon-button.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitFocusRing } from "../components/kit.slint"; // P6-V28
@@ -167,6 +168,18 @@ export global TxDetail {
     in property<bool> explorer-links: false;
     // The one-time explorer notice is up (Open / Cancel).
     in property<bool> explorer-notice-open: false;
+    // P6-X76b: the future badge's words ("Future locked" / "Future
+    // unlocked") — "" = not a future (the badge line hides).
+    in property<string> future-label: "";
+    // P6-X76b: the future is still locked (the closed padlock).
+    in property<bool> future-locked: false;
+    // P6-X76b: the time left while locked ("unlocks in ~9 blocks (~18 min)";
+    // "Spendable" once a mature incoming coin unlocks) — "" otherwise.
+    in property<string> future-text: "";
+    // P6-X76b item 2 (review C2): the second info line, joined by the VM —
+    // "Confirmations: N · Block height: 1,458,817" ("Block height: N" alone
+    // while the tip is unknown; "" for an unconfirmed tx — the line hides).
+    in property<string> block-info: "";
     // P6-UI2b: the money colour decision — an output's value reads in the
     // TEXT colour (before: success green; on an outgoing payment that lit
     // every output, coins that left the wallet included). Direction is the
@@ -308,12 +321,56 @@ export component TxDetailScreen inherits Rectangle {
                     value: TxDetail.amount;
                 }
 
-                time-t := Text {
-                    text: TxDetail.time;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Transaction time " + self.text;
+                // P6-X76b item 2 (review C2): the time on its own line, then
+                // where the tx landed — "Confirmations: N · Block height: H"
+                // always on its own second line (the VM joins the string; it
+                // wraps at the narrow window instead of running past the
+                // column edge — the one-line version overflowed 448 px with
+                // a year-old tx's confirmations).
+                info-lines := VerticalLayout {
+                    spacing: Theme.s1;
+                    cross-axis-alignment: start;
+
+                    time-t := Text {
+                        text: TxDetail.time;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Transaction time " + self.text;
+                    }
+
+                    if TxDetail.block-info != "": block-info-t := Text {
+                        text: TxDetail.block-info;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
+                    }
+                }
+
+                // P6-X76b: the future's lock badge — a closed padlock while
+                // locked (the time left beside it), an open one once either
+                // trigger matured the coin (a mature incoming coin reads
+                // "Spendable", as the rows do).
+                if TxDetail.future-label != "": future-row := HorizontalLayout {
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    future-badge := FutureBadge {
+                        locked: TxDetail.future-locked;
+                        short: TxDetail.future-label;
+                    }
+
+                    if TxDetail.future-text != "": future-text-t := Text {
+                        text: TxDetail.future-text;
+                        color: TxDetail.future-text == "Spendable" ? Theme.success : Theme.accent-text;
+                        font-size: Theme.t-caption;
+                        font-weight: 500;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: self.text;
+                    }
                 }
 
                 // The fee breakdown. P6-V13 (finding 018, reverses P6-M9):

@@ -7921,6 +7921,34 @@ impl SpvRuntime {
                             eprintln!("scan: settled at {tip}");
                         }
                         set_scan_state(ScanState::Settled);
+                        // P6-X77-f1 (X77 Fable review C1): the ONE place
+                        // the runtime declares the scan settled (not
+                        // paused, the stored marker at the tip, nothing
+                        // owed) — so this is also the one place the saved
+                        // first-scan flag is cleared. `rl sync` reaches it
+                        // through the same steady round as the live side,
+                        // and a wallet whose first scan settles on startup
+                        // gets it from this round too. Written only when
+                        // the flag is `"1"`: a steady round on a created
+                        // wallet (no key) or a settled one (`"0"`) does
+                        // no write. A failed clear leaves the flag set —
+                        // sends stay refused (fail closed) and the next
+                        // steady round retries.
+                        if let Some(path) = self.wallet_db.as_deref()
+                            && self
+                                .read_setting(path, crate::send::FIRST_SCAN_PENDING_KEY)
+                                .as_deref()
+                                == Some("1")
+                        {
+                            match self.write_setting(path, crate::send::FIRST_SCAN_PENDING_KEY, "0")
+                            {
+                                Ok(()) => {}
+                                Err(e) => eprintln!(
+                                    "scan: clearing the first-scan flag failed ({e}) — \
+                                     sends stay refused until a steady round clears it"
+                                ),
+                            }
+                        }
                     } else {
                         set_scan_state(ScanState::CatchUp);
                     }

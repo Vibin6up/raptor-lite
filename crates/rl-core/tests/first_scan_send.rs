@@ -621,44 +621,28 @@ fn send_and_send_all_refuse_until_the_first_scan_has_settled() {
     // ---- A later catch-up of a few blocks never blocks: the first-scan
     // debt is gone (`uncovered_below` stays None), so a few new blocks only
     // put the wallet briefly back to "still syncing" while its catch-up
-    // batch runs — the same window X61's consolidation gate shows — and
-    // the draft goes as soon as it converges. ----
+    // batch runs — the same window X61's consolidation gate shows.
+    // P6-X77-f1 (X77 Fable review C2): the block reads the SAVED first-scan
+    // flag, which the settle round already cleared — a catch-up can never
+    // reopen it, so the draft must go straight, with no
+    // `FirstScanPending` at all (X77's live-line guard refused during
+    // exactly this window; the flag does not). ----
     mine_one();
     mine_one();
-    let catchup_deadline = Instant::now() + Duration::from_secs(120);
-    let mut saw_catchup_refusal = false;
-    let d2 = loop {
-        match core_call(&rt, || core.draft_send(req(SendAmount::Max, &to))) {
-            Err(CoreError::FirstScanPending) => {
-                let snap = core.snapshot();
-                assert!(
-                    snap.sync.uncovered_below.is_none(),
-                    "a catch-up must not reopen the first-scan debt: uncovered={:?}",
-                    snap.sync.uncovered_below
-                );
-                if !saw_catchup_refusal {
-                    saw_catchup_refusal = true;
-                    eprintln!(
-                        "x77 e2e: catch-up still syncing (phase={:?} h{}/{}), waiting for the batch",
-                        snap.sync.phase, snap.sync.height, snap.sync.target_height
-                    );
-                }
-                assert!(
-                    Instant::now() < catchup_deadline,
-                    "the catch-up never converged"
-                );
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            Err(other) => panic!("a normal catch-up must not fail a draft, got {other:?}"),
-            Ok(d) => break d,
-        }
-    };
+    let d2 = core_call(&rt, || core.draft_send(req(SendAmount::Max, &to))).unwrap_or_else(|e| {
+        let snap = core.snapshot();
+        panic!(
+            "the catch-up draft must go straight — no FirstScanPending (the \
+                 saved flag was cleared by the settle round) and no other error; \
+                 got {e:?} (phase={:?} h{}/{} uncovered={:?})",
+            snap.sync.phase, snap.sync.height, snap.sync.target_height, snap.sync.uncovered_below
+        )
+    });
     assert!(!d2.outputs.is_empty(), "the catch-up draft is a real draft");
     let snap = core.snapshot();
     eprintln!(
-        "x77 e2e: catch-up draft allowed (phase={:?} h{}/{}; brief window seen: {})",
-        snap.sync.phase, snap.sync.height, snap.sync.target_height, saw_catchup_refusal
+        "x77 e2e: catch-up draft allowed straight (phase={:?} h{}/{})",
+        snap.sync.phase, snap.sync.height, snap.sync.target_height
     );
 
     // Clean shutdown (bounded joins + WAL flush); the harness goes down

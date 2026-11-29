@@ -2176,12 +2176,13 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // P6-X88: Core's own sentence ("Not enough funds: this send needs
         // the locked smartnode collateral. …"), worded in messages.rs.
         CoreError::CollateralLocked { .. } => messages::COLLATERAL_LOCKED.to_owned(),
-        // P6-X77 (Michael 11-27): a first scan still running — the coin
-        // list may still change, so Send and Send all are refused until it
-        // settles. Core's own sentence (the same Display text).
-        CoreError::FirstScanPending => {
-            "The wallet is still syncing. You can send once it is synced.".to_owned()
-        }
+        // P6-X77-f1 (X77 review C5): Core's own sentence, word for word —
+        // worded in messages.rs (`FIRST_SCAN_PENDING`) and pinned to Core's
+        // Display by the send.rs test, so the GUI can never drift from the
+        // words Core prints. The send is refused while the wallet's saved
+        // first-scan-pending flag is set (restore/import until the runtime
+        // settles the first scan).
+        CoreError::FirstScanPending => messages::FIRST_SCAN_PENDING.to_owned(),
         other => format!("Send failed: {other}"),
     }
 }

@@ -56,6 +56,13 @@ pub(crate) fn plan(
     if !scan_settled(&rt.events.snapshot().sync) {
         return Err(CoreError::StillSyncing);
     }
+    // P6-X77-f1 (C3): AND the saved first-scan flag — the live line above
+    // is X61's catch-up window; the flag is the first scan itself (set at
+    // restore / import, cleared at the settled point), refused with the
+    // same typed error every send path uses.
+    if send::first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
     // The selectable coins, less every reserved one (`load`) and every coin
     // a confirm in flight holds (P6-V33: its own-broadcast hold lands only
     // when the broadcast returns).
