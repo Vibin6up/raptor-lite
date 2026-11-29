@@ -52,7 +52,7 @@ use rl_primitives::tx::{AssetTransfer, RawTx, TxOut, TxType, inputs_hash};
 use rl_store::WalletDb;
 use rl_wallet::builder::asset_issue::{
     CompactSigner, IssueError, MintRequest, NewAssetRequest, build_mint_with, build_new_asset_with,
-    mint_output, new_asset_payload, verify_mint, verify_new_asset,
+    mint_output, mint_signed_by_owner, new_asset_payload, verify_mint, verify_new_asset,
 };
 use rl_wallet::builder::{KeyPath, KeySource, PrevOut, SignedTx, SpendInput};
 use rl_wallet::coinselect::{self, Coin};
@@ -703,8 +703,14 @@ fn mintable_kind(p: &NewAssetTx) -> bool {
 
 /// The ledger's creates of the mintable kind (the query skips a row that
 /// does not decode or hash to its txid) with their mints: confirmed = in a
-/// block, pending = any other live mint row naming the asset.
-fn asset_states(db: &WalletDb) -> Result<Vec<AssetState>, CoreError> {
+/// block (any origin: the block is the proof); pending = a live mint row
+/// naming the asset that is not in a block and is either our own broadcast
+/// or signed by the asset's owner over the sign string at the confirmed
+/// supply (P6-AS6, A5 review C1). Any peer can hand the wallet an
+/// unconfirmed tx that pays one of its addresses; only the owner key can
+/// make one that passes Core's mint check, so a junk mint never blocks
+/// minting, while the owner's own mint made elsewhere still does.
+fn asset_states(db: &WalletDb, params: &crate::Params) -> Result<Vec<AssetState>, CoreError> {
     let ledger = |e: rl_wallet::ledger::LedgerError| CoreError::Io(e.to_string());
     let creates = issue_query::asset_creates(db.conn()).map_err(ledger)?;
     let mints = issue_query::asset_mints(db.conn()).map_err(ledger)?;
@@ -714,9 +720,18 @@ fn asset_states(db: &WalletDb) -> Result<Vec<AssetState>, CoreError> {
         .map(|create| {
             let of = || mints.iter().filter(|m| m.asset_id == create.asset_id);
             let confirmed = of().filter(|m| m.confirmed).count();
-            let mint_pending = of().any(|m| !m.confirmed);
+            let mints_confirmed = u32::try_from(confirmed).unwrap_or(u32::MAX);
+            // Core's supply before the next mint (spec 1.3); an overflow
+            // (unreachable) signs nothing that could match.
+            let supply = u64::from(mints_confirmed).checked_mul(units_per_mint(&create.payload));
+            let mint_pending = of().filter(|m| !m.confirmed).any(|m| {
+                m.is_own
+                    || supply.is_some_and(|s| {
+                        mint_signed_by_owner(&create.payload, s, &m.payload, params)
+                    })
+            });
             AssetState {
-                mints_confirmed: u32::try_from(confirmed).unwrap_or(u32::MAX),
+                mints_confirmed,
                 mint_pending,
                 create,
             }
@@ -736,12 +751,18 @@ fn own_owner(rt: &CoreRuntime, db: &WalletDb, h: Hash160) -> Result<Option<Owner
     }
 }
 
-/// Synced to the tip: the live sync follows the tip and no history below
-/// the scan start is left unscanned (the rule the CLI line and the GUI
-/// pill use, `SyncProgress::uncovered_below`).
+/// Synced to the tip: the live sync follows the tip, no history below the
+/// scan start is left unscanned (the rule the CLI line and the GUI pill
+/// use, `SyncProgress::uncovered_below`), and the scan itself has settled
+/// (P6-AS6, A5 review C2): `SteadyState` is also emitted on a new tip
+/// before that round's scan and for a paused scan, so the scan slot must
+/// say the stored marker is at the tip with nothing owed (X69's
+/// `ScanState::Settled`).
 fn is_synced(rt: &CoreRuntime) -> bool {
     let s = rt.events.snapshot().sync;
-    s.phase == SyncPhase::SteadyState && s.uncovered_below.is_none()
+    s.phase == SyncPhase::SteadyState
+        && s.uncovered_below.is_none()
+        && crate::spv::spv_scan_state() == Some(crate::spv::ScanState::Settled)
 }
 
 /// Whole units per mint: `amount / COIN`, Core's own integer division for
@@ -805,7 +826,7 @@ pub(crate) fn owned_assets(rt: &CoreRuntime) -> Result<Vec<OwnedAsset>, CoreErro
     }
     send::require_keys(rt)?;
     let mut out = Vec::new();
-    for s in asset_states(db)? {
+    for s in asset_states(db, &rt.params)? {
         let p = &s.create.payload;
         if own_owner(rt, db, p.owner_address)?.is_none() {
             continue;
@@ -846,7 +867,7 @@ pub(crate) fn draft_asset_mint(
     send::require_keys(rt)?;
     // Core prints ids in lower case; a pasted id may not be.
     let wanted = asset_id.trim().to_ascii_lowercase();
-    let state = asset_states(db)?
+    let state = asset_states(db, &rt.params)?
         .into_iter()
         .find(|s| s.create.asset_id == wanted)
         .ok_or_else(|| refuse(NOT_OWNED))?;
@@ -1086,7 +1107,7 @@ pub(crate) fn sign_mint(
         return Err(refuse(S_R4));
     }
     let db = send::wallet_db(rt)?;
-    let unchanged = asset_states(db)?.into_iter().any(|s| {
+    let unchanged = asset_states(db, &rt.params)?.into_iter().any(|s| {
         s.create.asset_id == op.asset_id
             && s.create.confirmed
             && !s.mint_pending

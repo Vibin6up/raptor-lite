@@ -653,7 +653,7 @@ pub fn spv_scan_state() -> Option<ScanState> {
     }
 }
 
-fn set_scan_state(state: ScanState) {
+pub(crate) fn set_scan_state(state: ScanState) {
     let n = match state {
         ScanState::Initial => 1,
         ScanState::Recheck => 2,
