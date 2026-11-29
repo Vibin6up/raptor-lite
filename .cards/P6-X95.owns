@@ -1,0 +1,4 @@
+# P6-X95 (by hand, Claude 11-29): a short P2PKH-like script must not panic the scan
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/it/scan_hardening.rs
+.cards/P6-X95.owns
