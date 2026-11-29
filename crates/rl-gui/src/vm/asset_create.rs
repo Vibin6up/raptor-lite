@@ -244,7 +244,9 @@ pub trait AssetCreateDoor: Send + Sync {
 /// The longest one explorer call of the form (the name-list refresh, or the
 /// one question at Review) may take: "slow" is the Unknown state. It also
 /// bounds how long such a call can keep one of the Core handle's lanes.
-const EXPLORER_MAX: Duration = Duration::from_secs(10);
+/// P6-X101 (P6-AS9b-R F4): 3 s — the button stays greyed without a word
+/// saying why, and the spec asks one question at Review.
+const EXPLORER_MAX: Duration = Duration::from_secs(3);
 
 /// `work` until it is done, `stop` fires (its sender is gone), or
 /// [`EXPLORER_MAX`] passed (`None` for the last two).
@@ -266,11 +268,40 @@ async fn until_stopped<T>(
         .flatten()
 }
 
+/// The form's stop pair (P6-X101, P6-AS9b-R Q5, extracted for the unit
+/// test): one sender per explorer call still out. `stoppable()` gives a
+/// call its stop receiver; `stop_all()` drops every sender still held —
+/// ending every refresh or question out, the same way
+/// `AssetCreateDoor::stop_explorer` does.
+#[derive(Default)]
+struct ExplorerStops {
+    senders: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl ExplorerStops {
+    /// The stop side of a new explorer call.
+    fn stoppable(&self) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut senders = self.senders.lock().unwrap_or_else(|p| p.into_inner());
+        senders.retain(|s| !s.is_closed());
+        senders.push(tx);
+        rx
+    }
+
+    /// End every call still out.
+    fn stop_all(&self) {
+        self.senders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+}
+
 /// The production door: every call runs on the Core command thread.
 pub struct CoreAssetCreateDoor {
     handle: CoreHandle,
     /// One sender per explorer call still out (dropping it ends the call).
-    stops: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
+    stops: ExplorerStops,
 }
 
 impl CoreAssetCreateDoor {
@@ -279,17 +310,8 @@ impl CoreAssetCreateDoor {
     pub fn new(handle: CoreHandle) -> Self {
         Self {
             handle,
-            stops: Mutex::new(Vec::new()),
+            stops: ExplorerStops::default(),
         }
-    }
-
-    /// The stop side of a new explorer call.
-    fn stoppable(&self) -> tokio::sync::oneshot::Receiver<()> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut stops = self.stops.lock().unwrap_or_else(|p| p.into_inner());
-        stops.retain(|s| !s.is_closed());
-        stops.push(tx);
-        rx
     }
 }
 
@@ -323,7 +345,7 @@ impl AssetCreateDoor for CoreAssetCreateDoor {
     }
 
     fn names_refresh(&self, done: Box<dyn FnOnce() + Send + 'static>) {
-        let stop = self.stoppable();
+        let stop = self.stops.stoppable();
         self.handle.call(
             move |core, rt| {
                 // A refresh that is stopped or too slow keeps the pages it
@@ -340,7 +362,7 @@ impl AssetCreateDoor for CoreAssetCreateDoor {
         ask_explorer: bool,
         done: Box<dyn FnOnce(NameStatus) + Send + 'static>,
     ) {
-        let stop = ask_explorer.then(|| self.stoppable());
+        let stop = ask_explorer.then(|| self.stops.stoppable());
         self.handle.call(
             move |core, rt| match stop {
                 None => rt.block_on(core.asset_name_status(&name, false)),
@@ -364,7 +386,7 @@ impl AssetCreateDoor for CoreAssetCreateDoor {
     }
 
     fn stop_explorer(&self) {
-        self.stops.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.stops.stop_all();
     }
 }
 
@@ -401,12 +423,17 @@ impl CreateOutcome {
 }
 
 /// Core's refusals with no type of their own say "nothing was sent" (or are
-/// one of its whole sentences) when that is so; any other text is an answer
-/// the wallet does not know (a call that died half-way), so the create may
-/// be out.
+/// one of its whole sentences) when that is so; a refusal BEFORE signing —
+/// a stale draft, no broadcaster wired (P6-X101, P6-AS9b-R F1) — is not
+/// sent too; any other text is an answer the wallet does not know (a call
+/// that died half-way), so the create may be out.
 fn may_have_gone_out(m: &str) -> bool {
     m.contains(MAY_STILL_GO_THROUGH)
-        || !(is_core_sentence(m) || m.to_ascii_lowercase().contains("nothing was sent"))
+        || !(is_core_sentence(m)
+            || m.to_ascii_lowercase().contains("nothing was sent")
+            // Core's pre-signing refusals, exactly as send.rs words them.
+            || m.starts_with("draft is stale")
+            || m.starts_with("no broadcaster wired"))
 }
 
 /// The words for a create the wallet or the network refused at Confirm:
@@ -422,6 +449,11 @@ pub fn create_error_message(e: &CoreError) -> String {
             format!("The network did not accept this. Nothing was spent. ({reason})")
         }
         CoreError::Other(m) if is_core_sentence(m) || m.contains(MAY_STILL_GO_THROUGH) => m.clone(),
+        // P6-X101 (P6-AS9b-R F1): the stale draft is Core's pre-signing
+        // refusal — nothing was sent, so the form reads it as such (its own
+        // words, not the network's). A missing broadcaster keeps the send's
+        // line (the `other` arm below).
+        CoreError::Other(m) if m.starts_with("draft is stale") => m::ASSET_CREATE_STALE.to_owned(),
         CoreError::Other(m) if may_have_gone_out(m) => format!("{MAY_STILL_GO_THROUGH}."),
         CoreError::StillSyncing => NOT_SYNCED.to_owned(),
         other => send::confirm_error_message(other),
@@ -2441,6 +2473,15 @@ mod tests {
                 "The wallet could not confirm it holds the owner key. Nothing was sent.".to_owned(),
             ),
             CoreError::Other("The disk is full. Nothing was sent.".to_owned()),
+            // P6-X101 (P6-AS9b-R F1): Core's refusals BEFORE signing — its
+            // real texts, word for word (send.rs:2761/2768/2820/2842,
+            // lock_state.rs:422): nothing was signed, so the fields stay.
+            CoreError::Other("draft is stale: inputs changed".to_owned()),
+            CoreError::Other("draft is stale: an input is held by another send".to_owned()),
+            CoreError::Other(
+                "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
+                    .to_owned(),
+            ),
             CoreError::StillSyncing,
         ] {
             assert_eq!(of(not_sent), CreateOutcome::NotSent);
@@ -2494,6 +2535,25 @@ mod tests {
         let own = format!("Stored badly. {MAY_STILL_GO_THROUGH}.");
         assert_eq!(create_error_message(&CoreError::Other(own.clone())), own);
         assert_eq!(create_error_message(&CoreError::StillSyncing), NOT_SYNCED);
+        // P6-X101 (P6-AS9b-R F1): the pre-signing refusals read "nothing
+        // was sent" — the stale draft in its own words, a missing
+        // broadcaster on the send's line.
+        for stale in [
+            "draft is stale: inputs changed",
+            "draft is stale: an input is held by another send",
+        ] {
+            assert_eq!(
+                create_error_message(&CoreError::Other(stale.to_owned())),
+                m::ASSET_CREATE_STALE
+            );
+        }
+        assert_eq!(
+            create_error_message(&CoreError::Other(
+                "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
+                    .to_owned()
+            )),
+            "Send failed: no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
+        );
     }
 
     fn draft() -> AssetCreateDraft {
@@ -2604,5 +2664,97 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         assert_eq!(rt.block_on(until_stopped(async { 7 }, rx)), Some(7));
         drop(tx);
+    }
+
+    /// P6-X101 (P6-AS9b-R Q5): the form's production stop pair —
+    /// `stoppable()` then the form's stop (what
+    /// `AssetCreateDoor::stop_explorer` calls): every call still out ends,
+    /// at once (its `until_stopped` race reads None, not the cap), and a
+    /// call that ended on its own is pruned by the next `stoppable`.
+    #[test]
+    fn stopping_ends_every_call_that_is_still_out() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let stops = ExplorerStops::default();
+        let a = stops.stoppable();
+        let b = stops.stoppable();
+        assert_eq!(
+            stops
+                .senders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            2,
+            "both out"
+        );
+        // The form's stop: every call still out ends.
+        stops.stop_all();
+        rt.block_on(async {
+            let never = std::future::pending::<u8>();
+            let t0 = std::time::Instant::now();
+            for rx in [a, b] {
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), until_stopped(never.clone(), rx))
+                        .await,
+                    Ok(None),
+                    "the stop ends the call"
+                );
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(1),
+                "the stop ends it at once, not at the cap"
+            );
+        });
+        // A call that ended on its own (its receiver dropped) is pruned by
+        // the next stoppable, so the vec never grows.
+        let c = stops.stoppable();
+        drop(c);
+        stops.stoppable();
+        assert_eq!(
+            stops
+                .senders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            1,
+            "the ended one is pruned; only the new call is out"
+        );
+    }
+
+    /// P6-X101 (P6-AS9b-R Q5): a call that neither finishes nor stops gives
+    /// up at its cap — the 3 s the form waits for the explorer. The real
+    /// clock (tokio's `pause` is unstable and off here), bounded by an
+    /// outer timeout: a regression (the cap gone) is a failed assert, not a
+    /// hang.
+    #[test]
+    fn until_stopped_gives_up_at_the_cap() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let never = std::future::pending::<u8>();
+            // The stop side stays alive: the cap, not a stop, must end it.
+            let (_tx, stop) = tokio::sync::oneshot::channel();
+            let t0 = std::time::Instant::now();
+            let res = tokio::time::timeout(
+                EXPLORER_MAX + Duration::from_secs(7),
+                until_stopped(never, stop),
+            )
+            .await;
+            let res = match res {
+                Ok(res) => res,
+                Err(_) => panic!("until_stopped did not end at the cap"),
+            };
+            let elapsed = t0.elapsed();
+            assert_eq!(res, None, "the cap ends it, not the work");
+            assert!(elapsed >= EXPLORER_MAX, "ended early: {elapsed:?}");
+            assert!(
+                elapsed < EXPLORER_MAX + Duration::from_secs(5),
+                "ended late: {elapsed:?}"
+            );
+        });
     }
 }
