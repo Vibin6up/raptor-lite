@@ -788,6 +788,34 @@ impl Ledger {
         relevant_on(self.db.conn(), &self.params, tx)
     }
 
+    /// P6-X64b (X64-DIAG Fix 1): would a `Mined` apply of `tx` book anything?
+    ///
+    /// The negation of `on_mined`'s early return: true when the ledger
+    /// already holds a row for the txid (an unmined own send, or an earlier
+    /// apply in the same scan batch) or the tx is `relevant` to the
+    /// wallet. The scan path (rl-core's `on_event` ScanTx arm) asks this
+    /// BEFORE touching the ledger so a bloom false positive — a tx that
+    /// cannot touch the wallet — costs no ledger write, no header-times
+    /// rewrite and no change-counter bump: a counter bump rebuilds the
+    /// cached watch set (rl-core keys it on the counter), and a full-scan
+    /// round delivers hundreds of them per batch.
+    ///
+    /// Cost when it returns false: one `transactions` lookup plus
+    /// `relevant_on`'s cached `EXISTS` probes (at most one per output,
+    /// one per input only when no output hit).
+    ///
+    /// The check reads the same connection state as the apply that would
+    /// follow, so it and the apply agree inside an open scan batch
+    /// transaction: a spend of a coin booked earlier in the batch is still
+    /// seen and still books with the block's time.
+    pub fn would_book(&self, tx: &RawTx) -> Result<bool, LedgerError> {
+        let conn = self.db.conn();
+        if load_tx_row(conn, &tx.txid())?.is_some() {
+            return Ok(true);
+        }
+        relevant_on(conn, &self.params, tx)
+    }
+
     /// Current balances (PLAN §6.4): Available (Confirmed + Final + Instant
     /// incoming + own unconfirmed change), Pending (foreign `Pending`
     /// incoming — an `Unverified` coin counts nowhere, Fable F17), Locked
@@ -1449,12 +1477,30 @@ impl Ledger {
     /// or a live tip stores O(wallet txs) times, not the whole chain. The
     /// SPV layer records headers as it verifies them; until then the
     /// ledger behaves exactly as before (wall-clock time trigger).
+    ///
+    /// P6-X64b (X64-DIAG Fix 1): a call whose rows are ALL already stored
+    /// with the same time — a recheck, or a redelivered scan tx at an
+    /// already-recorded height — is a no-op: no `header_times` rewrite and
+    /// no change-counter bump. The counter bump rebuilds the cached watch
+    /// set (rl-core keys it on the counter), so re-logging nothing new must
+    /// not cost that. A different time for a stored height (a reorg
+    /// replacement) or a new height still writes and bumps, exactly as
+    /// before. Skipping the write is safe because the stored row is a pure
+    /// function of (map, mined heights, keep heights) and the map changed
+    /// not: whatever the last save kept, this call would keep the same.
     pub fn note_header_times(&mut self, rows: &[(u64, i64)]) -> Result<(), LedgerError> {
         if rows.is_empty() {
             return Ok(());
         }
         let conn = self.db.conn();
         let mut map = load_header_times(conn)?;
+        if !rows
+            .iter()
+            .any(|(height, time)| map.get(height) != Some(time))
+        {
+            // Nothing new to store: no rewrite, no counter bump.
+            return Ok(());
+        }
         for (height, time) in rows {
             map.insert(*height, *time);
         }

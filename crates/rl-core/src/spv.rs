@@ -7214,6 +7214,23 @@ impl SpvRuntime {
                 // A scan-delivered tx is mined by definition; it also
                 // settles any own broadcast of the same txid.
                 self.own.mined(tx.txid());
+                // P6-X64b (X64-DIAG Fix 1): a bloom false positive — a tx
+                // that cannot touch the wallet (no row for it, pays
+                // nothing, spends nothing) — costs no ledger write, no
+                // header-times rewrite and no change-counter bump: the
+                // counter rebuilds the cached watch set, and a full-scan
+                // round delivers one of these per non-matching tx. The
+                // check mirrors the apply's own early return exactly, so a
+                // real wallet tx in the scanned range is never skipped —
+                // a spend of a coin booked earlier in the same batch
+                // (shared transaction) is seen and books with the block's
+                // time.
+                let Some(ledger) = self.ledger.as_ref() else {
+                    return Ok(());
+                };
+                if !ledger.would_book(&tx).map_err(map_ledger)? {
+                    return Ok(());
+                }
                 // P4-B1-F2: record the confirming block's verified time
                 // first, so the ledger's `Mined` stores it (a restore's
                 // time-locked coin then matures by chain clock, not wall
@@ -11394,6 +11411,130 @@ pub(crate) mod tests {
                 .expect("status read"),
             Some(TxStatus::Final)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X64b (X64-DIAG Fix 1): a scan-delivered bloom false positive — a
+    /// tx that cannot touch the wallet (no row for it, pays nothing we
+    /// watch, spends nothing we hold) — costs NO ledger work: no
+    /// `transactions` row and no change-counter bump (the bump rebuilds the
+    /// cached watch set, so a full-scan batch of non-matching txs was
+    /// rebuilding it on every tx). And a REAL wallet tx in the same scanned
+    /// range still books: a payment to the watched address lands a
+    /// Confirmed row and exactly one counter bump.
+    #[test]
+    fn scan_false_positive_costs_no_ledger_work() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+        use rl_wallet::ledger::change_counter;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-x64b-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // One watched address — the wallet's only interest, so every other
+        // tx is a false positive.
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        fn p2pkh(h: [u8; 20]) -> Vec<u8> {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(&h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        }
+        fn paying(script: Vec<u8>, value: u64) -> RawTx {
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        }
+        let counter_of = |rt: &SpvRuntime| {
+            change_counter(rt.ledger.as_ref().expect("ledger open").db().conn())
+                .expect("counter reads")
+        };
+
+        let (sender, _receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        let fp_h = [9u8; 20];
+        let fp = paying(p2pkh(fp_h), 100);
+        let c0 = counter_of(&rt);
+
+        // The false positive: no row, no counter bump.
+        rt.on_event(SpvEvent::ScanTx {
+            tx: fp.clone(),
+            height: 10,
+            block_hash: Hash256::of(&[0xBB; 32]),
+        })
+        .expect("false positive applies");
+        assert_eq!(
+            counter_of(&rt),
+            c0,
+            "a false positive must not bump the change counter"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&fp.txid())
+                .expect("status read"),
+            None,
+            "a false positive books no row"
+        );
+
+        // A REAL wallet tx in the same scanned range still books: one row,
+        // one bump.
+        let real = paying(p2pkh(h), 5000);
+        rt.on_event(SpvEvent::ScanTx {
+            tx: real.clone(),
+            height: 11,
+            block_hash: Hash256::of(&[0xCC; 32]),
+        })
+        .expect("real tx applies");
+        assert_eq!(
+            counter_of(&rt),
+            c0 + 1,
+            "a real wallet tx bumps exactly once"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&real.txid())
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "a real wallet tx in a scanned range can never be missed"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
