@@ -182,8 +182,18 @@ pub struct HistoryEntry {
     /// The transaction's txid (display hex from the server decoded into
     /// internal wire bytes — the sanctioned reversal site).
     pub tx_hash: Hash256,
-    /// Block height of the entry, or `-1` for a mempool entry.
+    /// Block height of the entry; for a mempool entry `0` (every input is
+    /// confirmed) or `-1` (an input is itself in the mempool).
     pub height: i64,
+}
+
+impl HistoryEntry {
+    /// Whether the server lists the entry as mined: heights 0 and -1 are the
+    /// protocol's two mempool marks (P6-X93).
+    #[must_use]
+    pub fn is_mined(&self) -> bool {
+        self.height > 0
+    }
 }
 
 /// One entry of a `blockchain.scripthash.listunspent` result.
@@ -381,7 +391,7 @@ impl ElectrumClient {
     /// display-order hex of [`crate::scripthash_of_script`] — the single
     /// SHA256 of the script, reversed for display, exactly as the Electrum
     /// protocol defines it. Entries come back in the server's order
-    /// (chronological on a healthy server); `height == -1` marks a mempool
+    /// (chronological on a healthy server); `height` 0 or -1 marks a mempool
     /// entry.
     ///
     /// A history over [`MAX_HISTORY_PER_ADDRESS`] entries is refused as
@@ -1041,7 +1051,7 @@ pub fn parse_version_result(v: &Value) -> Result<String, String> {
 }
 
 /// Decode a `blockchain.scripthash.get_history` result value: an array of
-/// `{tx_hash: <64-hex display>, height: i64}` objects (`height == -1` for
+/// `{tx_hash: <64-hex display>, height: i64}` objects (`height` 0 or -1 for
 /// mempool entries). The txid is decoded into its internal wire bytes via
 /// [`Hash256::from_display_hex`] (the only sanctioned reversal site).
 pub fn decode_history_result(v: &Value) -> Result<Vec<HistoryEntry>, String> {
