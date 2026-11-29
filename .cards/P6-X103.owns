@@ -1,0 +1,5 @@
+# P6-X103: rl-cli live tests — the two slow ones (follow_regtest, e2e_asset_issue) prove the same in a fraction
+.cards/P6-X103*
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-cli/tests/e2e_asset_issue.rs
+RETRY-NOTES-P6-X103-slowcli.md
