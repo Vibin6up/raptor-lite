@@ -2926,7 +2926,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// P6-X107: the live peers that hold the main pass up but stay (see
-    /// [`Self::note_held`] and [`Self::retire_stalled`]): the caller, which
+    /// `note_held` and `retire_stalled`): the caller, which
     /// knows other peers, may replace them. Empty outside the main pass.
     #[must_use]
     pub fn held_peers(&self) -> Vec<HeldPeer> {
