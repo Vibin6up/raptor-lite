@@ -50,6 +50,10 @@ use crate::send::{self, Reviewed, WantedCoin};
 use crate::wallet_runtime::CoreRuntime;
 
 pub(crate) use plan::plan;
+// P6-X77-f1: `scan_settled` stays X61's consolidation gate (used inside
+// `plan`); the send paths now read the saved first-scan flag instead
+// (`send::first_scan_pending`), so the re-export the send guard needed is
+// gone.
 use run::{RunState, RunTx};
 
 /// A run is in progress (planning or confirming refuses).
@@ -867,6 +871,27 @@ mod tests {
             .await
             .unwrap_or_else(|e| panic!("idle: {e}"));
         assert_eq!(plan.coins, n32(COINS));
+        // P6-X77-f1: a first scan that has not settled refuses too, while
+        // the line reads settled (paused, or no sync in this process).
+        let flag = |value: &'static str| {
+            crate::core::with_runtime(move |rt| {
+                crate::send::wallet_db(rt)?
+                    .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, value)
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        };
+        flag("1");
+        let e = core
+            .plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .expect_err("the first scan is pending");
+        assert_eq!(e, CoreError::StillSyncing);
+        flag("0");
+        core.plan_consolidation(THRESHOLD, None, Some(1))
+            .await
+            .unwrap_or_else(|e| panic!("cleared: {e}"));
         core.shutdown().await;
     }
 

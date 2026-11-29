@@ -1,0 +1,31 @@
+# P6-X77-f1.owns — first-scan send block via a saved per-wallet flag (X77 Fable review C1-C5)
+# P6-X77's own files (same branch, stacked; owned-check diffs against merge-base(main, HEAD))
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/first_scan_send.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/src/vm/messages.rs
+RETRY-NOTES-P6-X77-f1.md
+.cards/P6-X77.owns
+.cards/P6-X77-f1.owns
+crates/rl-core/tests/it/restore_coverage.rs
+# f1 additions (per the card body): the clear point, the restore/import entry points, consolidate
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/consolidate/**
+# main tests that restore and send in-process (body: "fix those in their test files only")
+crates/rl-core/tests/send.rs
+# more in-process restore-then-send fixtures (body: "fix those in their test files only"):
+# the synthetic-funded wallets clear the saved flag after their restore
+crates/rl-core/tests/consolidate.rs
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/collateral_lock.rs
+crates/rl-core/tests/it/send_golden.rs
+# the card body's live CLI e2e: restore, send refused, rl sync, send allowed
+crates/rl-cli/tests/e2e_first_scan.rs
+crates/rl-core/src/lock_tests.rs
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/tests/it/asset_create.rs

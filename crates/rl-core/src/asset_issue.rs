@@ -347,9 +347,21 @@ pub(crate) fn draft_asset_create(
     req: &AssetCreateRequest,
 ) -> Result<AssetCreateDraft, CoreError> {
     validate(req)?;
-    send::wallet_db(rt)?;
-    if is_watch_only(rt) {
-        return Err(refuse(S_R6));
+    {
+        let db = send::wallet_db(rt)?;
+        if is_watch_only(rt) {
+            return Err(refuse(S_R6));
+        }
+        // P6-X77-f1 (P6-AS4 is on main at this card's merge): the same
+        // first-scan guard as every other spend entry point — a create
+        // issues its mints in this same tx and pays the spork-22 fee, so
+        // a wallet whose first scan has not settled refuses here too
+        // (the saved flag, not the live line). Checked BEFORE the fee
+        // gate: while the first scan runs the fee is still unknown too,
+        // and S-R1 must not mask the FirstScanPending refusal.
+        if send::first_scan_pending(db)? {
+            return Err(CoreError::FirstScanPending);
+        }
     }
     let fee = gate_fee(send::spork22_asset_fee_rt(rt))?;
     send::purge_expired_drafts(rt);
@@ -858,9 +870,13 @@ pub(crate) fn draft_asset_mint(
     rt: &mut CoreRuntime,
     asset_id: &str,
 ) -> Result<AssetMintDraft, CoreError> {
-    send::wallet_db(rt)?;
+    let db = send::wallet_db(rt)?;
     if is_watch_only(rt) {
         return Err(refuse(S_R6));
+    }
+    // P6-X77-f1: as in the create; a first scan has not counted every mint.
+    if send::first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
     }
     send::purge_expired_drafts(rt);
     let db = send::wallet_db(rt)?;

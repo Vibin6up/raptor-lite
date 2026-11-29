@@ -226,6 +226,12 @@ pub fn gateway_unknown(e: &CoreError) -> String {
 /// UI test pins the two together).
 pub const COLLATERAL_LOCKED: &str = "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode.";
 
+/// Send's line for a send refused while the wallet's saved first-scan-pending
+/// flag is set (`CoreError::FirstScanPending`, P6-X77-f1): Core's own
+/// sentence, word for word (the send.rs test pins the two together, so the
+/// GUI can never drift from the words Core prints).
+pub const FIRST_SCAN_PENDING: &str = "The wallet is still syncing. You can send once it is synced.";
+
 /// Core's refusal of a lock change for a coin that is no longer a
 /// collateral (`Core::set_collateral_locked`), shown as it is.
 pub const COLLATERAL_GONE: &str = "That coin is no longer a smartnode collateral in this wallet.";
@@ -354,6 +360,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::BackupInDataFolder => "BackupInDataFolder",
         CoreError::CollateralLocked { .. } => "CollateralLocked",
         CoreError::StillSyncing => "StillSyncing",
+        CoreError::FirstScanPending => "FirstScanPending",
         CoreError::Other(_) => "Other",
     }
 }

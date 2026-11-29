@@ -843,6 +843,14 @@ async fn imported_key_owner_mints() {
             1,
             "compressed {compressed}"
         );
+        // P6-X77-f1: an imported key's first scan has not counted every
+        // mint yet, whatever the live line reads.
+        let e = core.draft_asset_mint(&id).await.unwrap_err();
+        assert!(matches!(e, CoreError::FirstScanPending), "{e:?}");
+        rl_store::WalletDb::open(wallet_path(&dir))
+            .unwrap()
+            .settings_set("first_scan_pending", "0")
+            .unwrap();
         let answer = wire(None);
         let d = core.draft_asset_mint(&id).await.unwrap();
         assert!(d.owner_imported);
