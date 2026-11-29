@@ -483,6 +483,10 @@ async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>,
 #[derive(Clone)]
 pub struct ServiceClient {
     inner: reqwest::Client,
+    /// P6-X101 (P6-AS9b-R F3): the same client following NO redirect — the
+    /// asset-name check's only client (a hijacked explorer answer must not
+    /// point the wallet at another host); see [`Self::fetch_text_no_redirect`].
+    no_redirect: reqwest::Client,
     /// The effective proxy URL, normalised to `socks5h://` (remote DNS).
     proxy: Option<reqwest::Url>,
     /// The toggles this client enforces on every service call.
@@ -535,20 +539,35 @@ impl ServiceClient {
                 Some(url)
             }
         };
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            // CoinGecko's CDN rejects the default reqwest User-Agent with a
-            // 403 ("add a descriptive User-Agent"); identify the wallet.
-            .user_agent(format!(
-                "RaptorLite/{} (https://github.com/Vibin6up/raptor-lite)",
-                env!("CARGO_PKG_VERSION")
-            ));
-        if let Some(url) = &proxy {
-            builder = builder.proxy(reqwest::Proxy::all(url.clone()).map_err(ServiceError::Http)?);
-        }
-        let inner = builder.build().map_err(ServiceError::Http)?;
+        let user_agent = format!(
+            "RaptorLite/{} (https://github.com/Vibin6up/raptor-lite)",
+            env!("CARGO_PKG_VERSION")
+        );
+        // One client per rung (P6-X101, P6-AS9b-R F3): the plain one keeps
+        // following redirects (prices, the update check, IPFS); the
+        // no-redirect one serves the asset-name check, so a hijacked
+        // explorer answer may refuse the name but must not point the wallet
+        // at a host the Settings row does not name. Both share the timeout,
+        // the User-Agent (CoinGecko's CDN rejects the default) and the
+        // SOCKS5 proxy.
+        let build_client = |no_redirect: bool| -> Result<reqwest::Client, ServiceError> {
+            let mut builder = reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .user_agent(user_agent.clone());
+            if no_redirect {
+                builder = builder.redirect(reqwest::redirect::Policy::none());
+            }
+            if let Some(url) = &proxy {
+                builder =
+                    builder.proxy(reqwest::Proxy::all(url.clone()).map_err(ServiceError::Http)?);
+            }
+            builder.build().map_err(ServiceError::Http)
+        };
+        let no_redirect = build_client(true)?;
+        let inner = build_client(false)?;
         Ok(Self {
             inner,
+            no_redirect,
             proxy,
             settings,
             endpoints,
@@ -570,13 +589,12 @@ impl ServiceClient {
     /// One attempt at a request: transport errors and 5xx/429 statuses are
     /// failures; everything else (including 4xx — the caller interprets,
     /// e.g. a CoinGecko 404 = unknown coin id) is delivered.
-    async fn attempt(&self, url: &str) -> Result<reqwest::Response, ServiceError> {
-        let resp = self
-            .inner
-            .get(url)
-            .send()
-            .await
-            .map_err(ServiceError::Http)?;
+    async fn attempt(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+    ) -> Result<reqwest::Response, ServiceError> {
+        let resp = client.get(url).send().await.map_err(ServiceError::Http)?;
         let status = resp.status();
         if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(ServiceError::HttpStatus(status));
@@ -590,7 +608,17 @@ impl ServiceClient {
     /// rate limit on the first answer is met with a short backoff before
     /// the retry (P4F-9) — the other statuses retry immediately.
     async fn send(&self, url: &str) -> Result<reqwest::Response, ServiceError> {
-        let first = match self.attempt(url).await {
+        self.send_on(&self.inner, url).await
+    }
+
+    /// The one retry on the given client (P6-X101: the redirect policy
+    /// travels with the client, so the no-redirect rung retries too).
+    async fn send_on(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+    ) -> Result<reqwest::Response, ServiceError> {
+        let first = match self.attempt(client, url).await {
             Ok(resp) => return Ok(resp),
             Err(e) => e,
         };
@@ -603,7 +631,7 @@ impl ServiceClient {
             // do not hammer a limiter that just told us to slow down.
             tokio::time::sleep(RETRY_BACKOFF_429).await;
         }
-        self.attempt(url).await.map_err(|_| first)
+        self.attempt(client, url).await.map_err(|_| first)
     }
 
     /// Fetch a URL as text (P4F-9: the body is capped — 64 KiB for the
@@ -611,7 +639,25 @@ impl ServiceClient {
     /// Content-Length is stopped by the capped read). Ungated — the
     /// service methods below apply the wallet's toggles.
     pub async fn fetch_text(&self, url: &str) -> Result<String, ServiceError> {
-        let resp = self.send(url).await?;
+        self.fetch_text_with(&self.inner, url).await
+    }
+
+    /// `fetch_text` without following redirects (P6-X101, P6-AS9b-R F3):
+    /// the asset-name check's only client. A redirect answer is delivered
+    /// AS IT IS (a 302 with no usable body), never a fetch of its
+    /// `Location` — a hijacked explorer reply may refuse the name, it must
+    /// not point the wallet at a host the Settings row does not name.
+    /// Prices, the update check and IPFS keep following redirects.
+    pub async fn fetch_text_no_redirect(&self, url: &str) -> Result<String, ServiceError> {
+        self.fetch_text_with(&self.no_redirect, url).await
+    }
+
+    async fn fetch_text_with(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+    ) -> Result<String, ServiceError> {
+        let resp = self.send_on(client, url).await?;
         let body = read_capped(resp, self.text_body_cap(url)).await?;
         String::from_utf8(body)
             .map_err(|e| ServiceError::BadJson(format!("response is not UTF-8: {e}")))
@@ -1083,4 +1129,103 @@ fn read_multihash(b: &[u8]) -> Result<(u64, u64, u64, &[u8]), CidError> {
         )));
     }
     Ok((codec, mh_type, mh_len, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests run a mock HTTP server on 127.0.0.1 (zero network
+    //! beyond localhost, PLAN §6.10).
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use super::{ServiceClient, ServicesSettings};
+
+    /// A two-path mock: `/redirect` answers 302 to `Location: /target`;
+    /// `/target` answers 200 with its body. Both hit counts are kept.
+    struct RedirectMock {
+        base: String,
+        redirects: std::sync::Arc<AtomicUsize>,
+        targets: std::sync::Arc<AtomicUsize>,
+    }
+
+    fn start_redirect_mock() -> RedirectMock {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirects = std::sync::Arc::new(AtomicUsize::new(0));
+        let targets = std::sync::Arc::new(AtomicUsize::new(0));
+        let (r, t) = (redirects.clone(), targets.clone());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 512];
+                while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        Err(_) => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                let resp = if path == "/redirect" {
+                    r.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 302 Found\r\nLocation: /target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else if path == "/target" {
+                    t.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\ntaken"
+                        .to_owned()
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                if stream.write_all(resp.as_bytes()).is_err() {
+                    continue;
+                }
+                let _ = stream.flush();
+            }
+        });
+        RedirectMock {
+            base: format!("http://{addr}"),
+            redirects,
+            targets,
+        }
+    }
+
+    /// P6-X101 (P6-AS9b-R F3): the asset-name check never follows a
+    /// redirect — the 302 to another path IS the answer (an empty body,
+    /// which the caller reads as "unknown"), and the second path is never
+    /// asked. The plain rung keeps following: prices, the update check and
+    /// IPFS rely on their redirects.
+    #[tokio::test]
+    async fn the_name_check_never_follows_a_redirect() {
+        let mock = start_redirect_mock();
+        let client = ServiceClient::new(None, ServicesSettings::default()).unwrap();
+        let body = client
+            .fetch_text_no_redirect(&format!("{}/redirect", mock.base))
+            .await
+            .unwrap();
+        assert_eq!(body, "", "the 302's own answer, not the target's");
+        assert_eq!(mock.redirects.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            mock.targets.load(Ordering::SeqCst),
+            0,
+            "the second path is never asked"
+        );
+        // The plain rung still follows the same redirect.
+        let followed = client
+            .fetch_text(&format!("{}/redirect", mock.base))
+            .await
+            .unwrap();
+        assert_eq!(followed, "taken");
+        assert_eq!(mock.targets.load(Ordering::SeqCst), 1);
+    }
 }

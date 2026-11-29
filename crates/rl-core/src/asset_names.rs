@@ -39,10 +39,13 @@
 //! [`rl_services::ServiceClient`] (SOCKS5 proxy, 10 s timeout, one retry,
 //! 256 KiB body cap already in it) — never a second client, at most ONE
 //! refresh at a time (single-flight guard) and one request per check, never
-//! a panic on a hostile reply. A wrong reply can only mislabel a name, never
-//! money: the check is a hint (one-peer-first stays — the explorer can lag a
-//! block and never sees the mempool), not a money gate. Log nothing but
-//! counts.
+//! a panic on a hostile reply. P6-X101 (P6-AS9b-R F3): every name request
+//! goes over the client's NO-REDIRECT rung (`fetch_text_no_redirect`) — a
+//! hijacked explorer answer may refuse, it must not point the wallet at a
+//! host the Settings row does not name. A wrong reply can only mislabel a
+//! name, never money: the check is a hint (one-peer-first stays — the
+//! explorer can lag a block and never sees the mempool), not a money gate.
+//! Log nothing but counts.
 //!
 //! The toggle is `settings/services/asset_name_check` (default ON), read and
 //! written by [`Core::asset_name_check_enabled`] /
@@ -446,7 +449,7 @@ async fn fetch_page(
         "{}/api/assets?limit={PAGE_LIMIT}&page={page_no}&sortBy=first_seen&sortOrder=desc",
         base.trim_end_matches('/')
     );
-    let body = client.fetch_text(&url).await?;
+    let body = client.fetch_text_no_redirect(&url).await?;
     parse_page(&body).ok_or_else(|| ServiceError::BadJson("hostile /api/assets list reply".into()))
 }
 
@@ -461,7 +464,7 @@ async fn fetch_search(
         base.trim_end_matches('/'),
         encode_query(name)
     );
-    let body = client.fetch_text(&url).await?;
+    let body = client.fetch_text_no_redirect(&url).await?;
     parse_search(&body, name)
         .ok_or_else(|| ServiceError::BadJson("hostile /api/assets search reply".into()))
 }

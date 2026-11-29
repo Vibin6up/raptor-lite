@@ -1,0 +1,8 @@
+# P6-X101 (rl-gui create: the review's small notes — F1, F3, F4, Q5 tests, labels)
+.cards/P6-X101.owns
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/ui/screens/asset-create.slint
+crates/rl-gui/tests/it/ui_asset_create.rs
+crates/rl-services/src/lib.rs
+crates/rl-core/src/asset_names.rs

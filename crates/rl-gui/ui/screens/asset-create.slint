@@ -298,7 +298,8 @@ export component AssetCreateScreen inherits Rectangle {
                     Text {
                         text: "Amount per mint";
                         color: Theme.muted;
-                        font-size: Theme.t-caption;
+                        // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
+                        font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     amount-info := InfoDot {
@@ -325,7 +326,8 @@ export component AssetCreateScreen inherits Rectangle {
                     Text {
                         text: "Number of mints";
                         color: Theme.muted;
-                        font-size: Theme.t-caption;
+                        // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
+                        font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     mints-info := InfoDot {
@@ -363,7 +365,8 @@ export component AssetCreateScreen inherits Rectangle {
                     Text {
                         text: "Owner address";
                         color: Theme.muted;
-                        font-size: Theme.t-caption;
+                        // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
+                        font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     owner-info := InfoDot {
@@ -424,7 +427,8 @@ export component AssetCreateScreen inherits Rectangle {
                     Text {
                         text: "Mint to";
                         color: Theme.muted;
-                        font-size: Theme.t-caption;
+                        // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
+                        font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     target-info := InfoDot {
