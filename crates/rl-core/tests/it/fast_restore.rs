@@ -2585,3 +2585,145 @@ fn a_refused_only_server_falls_back_like_an_unreachable_one() {
     assert!(refusal_messages(&dead_events).is_empty());
     let _ = std::fs::remove_dir_all(&pin_dir);
 }
+
+/// A TLS-route listener (port 50002 on a free 127.x.y.z) that accepts the
+/// TCP connection through the kernel backlog and then never says a word:
+/// the TLS handshake waits for a reply that never comes.
+fn silent_tls_listener(salt: u32) -> (String, TcpListener) {
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos()
+        ^ std::process::id().rotate_left(7)
+        ^ salt.rotate_left(17);
+    for i in 0..64u32 {
+        let x = seed.wrapping_add(i.wrapping_mul(2_654_435_761));
+        let ip = format!(
+            "127.{}.{}.{}",
+            100 + x % 100,
+            (x >> 8) % 250 + 1,
+            (x >> 16) % 250 + 1
+        );
+        if let Ok(l) = TcpListener::bind((ip.as_str(), 50002)) {
+            return (format!("{ip}:50002"), l);
+        }
+    }
+    panic!("a free 127.x.y.z:50002");
+}
+
+/// P6-X63b (the GUI's quick fallback): two servers that accept the TCP
+/// connection but never finish the TLS handshake. The transport's own
+/// bounds are 15 s per handshake, so the fast path used to wait 30 s
+/// before the P2P scan; the shared connect budget caps it at about 10 s.
+/// The P2P scan then books the wallet as the unreachable case does, and
+/// the warning says no server was reachable (the GUI shows its plain
+/// "using the peer-to-peer network instead" line for it).
+#[test]
+fn silent_servers_fall_back_to_p2p_within_the_connect_budget() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let (s1, _l1) = silent_tls_listener(1);
+    let (s2, _l2) = silent_tls_listener(2);
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db, _rt) = run_runtime_with(
+        "x63b-silent",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![s1, s2],
+            socks5: None,
+        }),
+        &[a, b],
+        None,
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(14),
+        "the P2P fallback waited {took:?} for silent servers (budget about 10 s)"
+    );
+    assert!(!calls.is_empty(), "the P2P scan runs");
+    let warns = disagreements(&events);
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(
+        warns[0].starts_with("no reachable electrum server"),
+        "{warns:?}"
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// P6-X63b review C1: the connect budget is shared, but a silent FIRST
+/// server (SYNs dropped, or a hung TLS handshake) must not spend all of
+/// it: each untried server gets a fair share of what is left, so the
+/// honest second server is still tried inside the budget and the restore
+/// comes from it. No P2P scan and no `ElectrumDisagreement` (the GUI's
+/// "couldn't reach the Electrum servers" line would be untrue while one
+/// server is up). The completeness cross-check then cannot reach the
+/// silent server and keeps the restore with its "not cross-checked"
+/// warning. The old code gave the first attempt the whole 10 s, never
+/// tried the second server, and ran the P2P scan.
+#[test]
+fn silent_first_server_restores_from_the_second_within_the_budget() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let (s1, _l1) = silent_tls_listener(3);
+    let fe2 = FakeElectrum::start(honest_state(&sc, tables));
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db, _rt) = run_runtime_with(
+        "x63b-silent-first",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![s1, fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+        None,
+    );
+    let took = started.elapsed();
+    assert!(
+        calls.is_empty(),
+        "the restore must come from server 2, not the P2P scan: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "server 2 was reachable, so no fallback warning: {:?}",
+        disagreements(&events)
+    );
+    assert_eq!(fe2.history_requests().len(), 2, "{:?}", fe2.calls());
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+    // Server 1's share (5 s of the 10 s budget), then the cross-check's
+    // own try at it (the transport's 15 s handshake bound): about 20 s.
+    // Before P6-X63b it was 15 s + 15 s.
+    assert!(
+        took < Duration::from_secs(28),
+        "the restore from server 2 took {took:?}"
+    );
+}

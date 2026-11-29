@@ -229,18 +229,25 @@ in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 
 **Passphrase (optional)** if your words had one. Then it asks **When was it created?** (see
 *Birthday* below) and how to scan:
 
-- **Private** (P2P only, slower). The wallet talks only to Raptoreum peers and verifies
-  everything itself. This is the private choice.
-- **Fast** (Electrum, verified). A curated Electrum server supplies history quickly, and every
-  answer is proven against the wallet's own headers before it is used. The trade-off is
-  privacy: *the Electrum server learns this wallet's addresses.*
+- **Private** (P2P only, slower). *Raptoreum peers only. A key or wallet with a long history can
+  take an hour or more.* The wallet talks only to Raptoreum peers and verifies everything itself.
+- **Fast** (Electrum, verified), picked for you. *Asks Electrum servers, which see your IP address
+  and the addresses you ask about (a VPN hides your IP).* A curated Electrum server supplies
+  history quickly, and every answer is proven against the wallet's own headers before it is used.
+  Fast works even with **Enable Electrum** off in **Settings → Network**: it asks the servers for
+  this one restore only and leaves the setting off, so afterwards the wallet syncs over P2P only.
 
 From the keyboard, Tab reaches the **Private** and **Fast** cards: Space or Enter picks one, and
 the arrow keys switch between them (Left or Up for Private, Right or Down for Fast). A screen
 reader reads them as two radio buttons and can pick one.
 
-Press **Restore wallet** to start. The restore shows its progress; you can close the window,
-and it picks up where it left off when you open the wallet again. If the app closes or fails
+Press **Restore wallet** to start. The restore shows its progress: the steps (**Connect to the
+network**, **Download block headers**, **Ask the Electrum servers** for Fast, **Scan blocks for
+this wallet**, **Finish up**), each marked done, now or next; the current step's bar with its
+numbers; and an overall progress bar that only moves forward. If no Electrum server answers within
+about 10 seconds, Fast switches to the peer-to-peer scan by itself and says so: *Couldn't reach
+the Electrum servers. Using the peer-to-peer network instead (slower, more private).* You can
+close the window, and it picks up where it left off when you open the wallet again. If the app closes or fails
 while it is storing a block's payments, it scans that block again next time, so no payment is
 skipped.
 
@@ -280,8 +287,10 @@ source:
 - **xpub** — a watch-only account key, in **Account xpub (watch-only)**. The wallet can receive
   and follow balances, but it cannot spend.
 
-Press **Import wallet** to start. An imported wallet has no recovery words: if you forget its
-password, keep your original key or file.
+Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
+and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
+and bars as a restore. An imported wallet has no recovery words: if you forget its password,
+keep your original key or file.
 
 ### From the command line
 ```
@@ -1173,15 +1182,16 @@ are in the changelog's known limitations.
 - To catch a stale wallet up quickly, run `rl-cli sync`, which runs until the wallet is steady
   (add `--timeout 5m` to stop after a duration). A one-shot short `sync` saves progress per scan
   batch, so for a very stale wallet use a longer run (or the GUI, which runs a catch-up sync).
-- Restore in **Fast** mode, with **Enable Electrum** on in **Settings → Network**; the answers
-  are still verified against your own headers.
+- Restore or import in **Fast** mode (the default; it works with **Enable Electrum** off too);
+  the answers are still verified against your own headers.
 - `rl-cli sync --follow` keeps following new tips after steady state (a steady-state pump every
   5 s) until Ctrl-C.
 
 ### Electrum off
 
 If you disabled Electrum, the wallet falls back to P2P only: everything still works and is fully
-self-verified, but restores and initial syncs are slower. Turn **Enable Electrum** back on
+self-verified, but syncs are slower. A **Fast** restore or import still asks the Electrum servers
+for that one scan (pick **Private** to avoid it). Turn **Enable Electrum** back on
 under **Settings → Network** when you want the speed. Note again the privacy trade-off: the Electrum
 server learns your wallet's addresses.
 

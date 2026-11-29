@@ -16,8 +16,10 @@
 //! opens), newest first — P5-A2-2-F1.
 //!
 //! Mode (PLAN §7.2): Private restores on the running Core (P2P only); Fast
-//! first restarts it with the Electrum fast path on (decision 2 —
-//! `fast_restore_config` in `vm/mod.rs`), then restores. Progress
+//! (the default since P6-X63b, Michael 11-27) restarts it with the
+//! Electrum fast path on (decision 2 — `fast_restore_config` in
+//! `vm/mod.rs`) and creates the wallet on the new Core before its startup
+//! runs, so the startup's Scan phase takes the fast path. Progress
 //! (P6-UI2g): the restoring step shows a centred block — phase title, bar,
 //! blocks / ETA / peers lines — filled from the real `Sync` numbers
 //! (`sync_progress` + `restore_lines`, P5-FX-020c) and the runtime step
@@ -31,10 +33,12 @@
 
 use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
+use super::scan_steps::{ScanSteps, StepRow};
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
     WordError,
 };
+use rl_core::spv::FastRestoreStatus;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -327,12 +331,15 @@ pub struct OnboardingRestoreVm {
     eta_line: String,
     /// The peers line ("6 peers" / "1 peer").
     peers_line: String,
+    /// P6-X63b: the restoring step's step list and total bar.
+    steps: ScanSteps,
     created: bool,
 }
 
 impl OnboardingRestoreVm {
-    /// A fresh form: 12-word default, "I don't know" birthday, Private mode
-    /// (the safe default — P2P only); the picker range ends at the current
+    /// A fresh form: 12-word default, "I don't know" birthday, Fast mode
+    /// (P6-X63b, Michael 11-27: "they will prefer the speed of electrum and
+    /// they should be steered to it"); the picker range ends at the current
     /// month (the clock, P5-A2-2-F1).
     pub fn new() -> Self {
         Self::with_now(system_now())
@@ -360,7 +367,7 @@ impl OnboardingRestoreVm {
             word_counter: String::new(),
             now,
             birthday_sel: 0,
-            mode: Mode::Private,
+            mode: Mode::Fast,
             restore_in_flight: false,
             scan_in_progress: false,
             error: String::new(),
@@ -370,6 +377,7 @@ impl OnboardingRestoreVm {
             blocks_line: String::new(),
             eta_line: String::new(),
             peers_line: String::new(),
+            steps: ScanSteps::new(true),
             created: false,
         }
     }
@@ -382,6 +390,43 @@ impl OnboardingRestoreVm {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// P6-X63b: the restoring step's rows (empty outside the step).
+    #[must_use]
+    pub fn step_rows(&self) -> Vec<StepRow> {
+        if self.step == Step::Restoring {
+            self.steps.rows()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// P6-X63b: the total bar's fill, 0..=1.
+    #[must_use]
+    pub fn total_fraction(&self) -> f64 {
+        if self.step == Step::Restoring {
+            self.steps.total()
+        } else {
+            0.0
+        }
+    }
+
+    /// P6-X63b: the "using the peer-to-peer network instead" line ("" when
+    /// Fast reached its servers, or for Private).
+    #[must_use]
+    pub fn note_line(&self) -> &'static str {
+        if self.step == Step::Restoring {
+            self.steps.note_line()
+        } else {
+            ""
+        }
+    }
+
+    /// P6-X63b: the restore runs P2P only after all (a Fast pick with no
+    /// startup config to restart on): the step list is the Private one.
+    pub fn scan_as_private(&mut self) {
+        self.steps = ScanSteps::new(false);
     }
 
     pub fn word_count_sel(&self) -> usize {
@@ -722,6 +767,7 @@ impl OnboardingRestoreVm {
             // P6-UI2g: seed the block with the idle lines ("Starting"
             // title, no bar, zero lines) until the first real `Sync`.
             self.apply_lines(Self::placeholder_lines());
+            self.steps = ScanSteps::new(self.mode == Mode::Fast);
             self.step = Step::Restoring;
             self.restore_in_flight = true;
             return Some(RestoreRequest {
@@ -790,6 +836,7 @@ impl OnboardingRestoreVm {
             return false;
         }
         self.apply_lines(scan_lines(p, ctx));
+        self.steps.update(p, ctx);
         if self.scan_in_progress && first_scan_settled(p, ctx) {
             self.scan_in_progress = false;
             self.step = Step::Done;
@@ -960,6 +1007,8 @@ pub struct ScanContext {
     pub pass: Option<u32>,
     /// The header extension's `(fetched, total)` headers while one runs.
     pub extension: Option<(u64, u64)>,
+    /// P6-X63b: the startup fast restore's status (`None` before it ran).
+    pub fast: Option<FastRestoreStatus>,
 }
 
 impl ScanContext {
@@ -971,6 +1020,7 @@ impl ScanContext {
             step: rl_core::spv::spv_sync_step(),
             pass: rl_core::spv::spv_scan_pass(),
             extension: rl_core::spv::spv_header_extension(),
+            fast: rl_core::spv::spv_fast_restore_status(),
         }
     }
 
@@ -979,6 +1029,7 @@ impl ScanContext {
         self.step.as_deref().is_some_and(|s| !s.is_empty())
             || self.pass.is_some()
             || self.extension.is_some()
+            || self.fast == Some(FastRestoreStatus::Asking)
     }
 }
 
@@ -1094,6 +1145,10 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         format!("Retrying in {secs} s")
     } else if extension.is_some() {
         "Downloading older headers".to_string()
+    } else if ctx.fast == Some(FastRestoreStatus::Asking) {
+        // P6-X63b: the Fast exchange runs (the scan numbers wait for it).
+        bar_visible = false;
+        "Asking the Electrum servers".to_string()
     } else if let Some(step) = ctx.step.as_deref().filter(|s| !s.is_empty()) {
         let mut chars = step.chars();
         match chars.next() {
@@ -1803,6 +1858,7 @@ mod tests {
             step: Some("checking 2 withheld transactions".to_string()),
             pass: Some(2),
             extension: None,
+            fast: None,
         };
         assert_eq!(
             scan_lines(&s, &both).title,
@@ -1983,5 +2039,82 @@ mod tests {
             dbg.contains("secret-name"),
             "the (non-secret) name may print"
         );
+    }
+
+    // ── P6-X63b: Fast by default, the steps and the total bar ──
+
+    fn x63b_restoring(fast: bool) -> OnboardingRestoreVm {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        vm.words_edited(phrase);
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        if !fast {
+            vm.mode_selected(0);
+        }
+        let req = vm
+            .begin_restore("m", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "")
+            .expect("valid form submits");
+        assert_eq!(req.fast, fast);
+        vm
+    }
+
+    fn x63b_now(vm: &OnboardingRestoreVm) -> Option<&'static str> {
+        vm.step_rows()
+            .iter()
+            .find(|r| r.state == crate::vm::scan_steps::StepState::Now)
+            .map(|r| r.kind.name())
+    }
+
+    /// P6-X63b (Michael 11-27): Fast is preselected on the restore screen
+    /// (it was Private), and the request says so.
+    #[test]
+    fn x63b_restore_defaults_to_fast() {
+        let vm = OnboardingRestoreVm::with_now(NOW);
+        assert_eq!(vm.mode(), Mode::Fast);
+        let vm = x63b_restoring(true);
+        assert_eq!(vm.step_rows().len(), 5, "the Fast list");
+    }
+
+    /// P6-X63b: the restoring step's rows and total follow the phases for
+    /// both picks; the total never drops; the fallback line shows only for
+    /// a Fast restore that reached no server.
+    #[test]
+    fn x63b_restore_steps_total_and_fallback_line() {
+        use rl_core::spv::FastRestoreStatus;
+        let sync = |phase, height, target_height| SyncProgress {
+            phase,
+            height,
+            target_height,
+            peers: 2,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        };
+        let none = ScanContext::default();
+        let unreachable = ScanContext {
+            fast: Some(FastRestoreStatus::Unreachable),
+            ..ScanContext::default()
+        };
+        // Private: four steps, the scan carries the bar, no line ever.
+        let mut p = x63b_restoring(false);
+        assert_eq!(p.step_rows().len(), 4);
+        p.sync_progress_in(&sync(SyncPhase::Headers, 50, 100), &none);
+        assert_eq!(x63b_now(&p), Some("Download block headers"));
+        let t1 = p.total_fraction();
+        p.sync_progress_in(&sync(SyncPhase::Scanning, 0, 1000), &unreachable);
+        p.sync_progress_in(&sync(SyncPhase::Scanning, 500, 1000), &unreachable);
+        assert_eq!(x63b_now(&p), Some("Scan blocks for this wallet"));
+        assert!(p.total_fraction() > t1);
+        assert_eq!(p.note_line(), "");
+        // Fast, unreachable: the line, the Private list, the total holds.
+        let mut f = x63b_restoring(true);
+        f.sync_progress_in(&sync(SyncPhase::Headers, 100, 100), &none);
+        let t2 = f.total_fraction();
+        f.sync_progress_in(&sync(SyncPhase::Scanning, 1, 1000), &unreachable);
+        assert_eq!(f.note_line(), crate::vm::scan_steps::FALLBACK_LINE);
+        assert_eq!(f.step_rows().len(), 4);
+        assert!(f.total_fraction() >= t2);
     }
 }
