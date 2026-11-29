@@ -1,33 +1,47 @@
-//! Asset name check (P6-AS11; ASSET-CREATE-SPEC §0 Q4, "Update 11-28"):
-//! before a create, tell the user a name is taken the way Core-Qt turns the
-//! field red — but cheaply: no background traffic, nothing for wallets that
-//! never create.
+//! Asset name check (P6-AS11, fixed by P6-AS11-f1; ASSET-CREATE-SPEC §0 Q4,
+//! "Update 11-28"): before a create, tell the user a name is taken the way
+//! Core-Qt turns the field red — but cheaply: no background traffic, nothing
+//! for wallets that never create.
 //!
 //! Two rungs:
 //! 1. **The local list** — `asset_names(name, asset_id, first_seen)` beside
 //!    the `asset_meta` cache table (created with `CREATE TABLE IF NOT EXISTS`,
 //!    like it). [`Core::asset_names_refresh`] — the GUI calls it when the
 //!    Create screen opens — builds the list on first use (page through the
-//!    explorer's `/api/assets`, newest first; today ~35 pages / 3,455 assets)
-//!    and afterwards only when the last refresh is > 10 minutes old (then it
-//!    fetches the newest pages until a page holds a name already stored —
-//!    usually one request). Only rows that are roots AND pass
-//!    [`rl_primitives::asset_tx::is_valid_root_name`] are stored; junk rows
-//!    and oversize replies are ignored; the list is capped at 200,000 rows.
+//!    explorer's `/api/assets`, newest first; today ~35 pages / 3,455
+//!    assets; at most 200 pages per call) and afterwards only when the last
+//!    refresh is > 10 minutes old (then it fetches the newest pages until a
+//!    page holds a name already stored — usually one request). The first
+//!    build RESUMES where it stopped (`next_page`, saved after each stored
+//!    page) and is only "complete" once the last page arrives or a page
+//!    stores 0 new names (`build_complete`) — a name stored by
+//!    [`Core::asset_name_status`] never counts as a finished build. The
+//!    throttle is on the recorded refresh time ALONE (`0 <= now - last <=
+//!    10 min`; a future timestamp does not throttle) — an empty list is
+//!    throttled too. Only rows that are roots AND pass
+//!    [`rl_primitives::asset_tx::is_valid_root_name`] are stored; rows whose
+//!    `_id` is not hex or is longer than 64 chars are skipped; junk rows and
+//!    oversize replies are ignored; the list is capped at 200,000 rows.
 //! 2. **The Raptoreum explorer** — [`Core::asset_name_status`] checks the
 //!    local list first (a hit is [`NameStatus::Taken`], NO request) and, when
 //!    the GUI passes `ask_explorer` (the user pressed Review), asks the
 //!    explorer ONCE for that exact name: an exact match (`name == NAME &&
-//!    isRoot`) is `Taken` (and stored), no match is `Free`, and any error,
-//!    the toggle off, or a timeout is `Unknown`.
+//!    isRoot`) is `Taken` (and stored); a COMPLETE reply with no match is
+//!    `Free` — a CUT-OFF reply (the page holds 100 rows or
+//!    `hasNextPage` is true) can only be `Unknown`, the match may sit on a
+//!    later page; a name that fails
+//!    [`rl_primitives::asset_tx::is_valid_root_name`] is `Unknown` at once
+//!    (no request); and any error, the toggle off, or a timeout is
+//!    `Unknown`.
 //!
 //! All traffic goes over the wallet's one outbound
 //! [`rl_services::ServiceClient`] (SOCKS5 proxy, 10 s timeout, one retry,
-//! 256 KiB body cap already in it) — never a second client, never more than
-//! one request in flight, never a panic on a hostile reply. A wrong reply
-//! can only mislabel a name, never money: the check is a hint (one-peer-first
-//! stays — the explorer can lag a block and never sees the mempool), not a
-//! money gate. Log nothing but counts.
+//! 256 KiB body cap already in it) — never a second client, at most ONE
+//! refresh at a time (single-flight guard) and one request per check, never
+//! a panic on a hostile reply. A wrong reply can only mislabel a name, never
+//! money: the check is a hint (one-peer-first stays — the explorer can lag a
+//! block and never sees the mempool), not a money gate. Log nothing but
+//! counts.
 //!
 //! The toggle is `settings/services/asset_name_check` (default ON), read and
 //! written by [`Core::asset_name_check_enabled`] /
@@ -57,8 +71,9 @@ const REFRESH_TTL_SECS: i64 = 10 * 60;
 /// The local list's row cap (rows beyond it are trimmed, oldest first).
 pub(crate) const NAME_CAP: i64 = 200_000;
 /// Defensive cap on one build (a hostile `hasNextPage: true` forever must
-/// not loop forever): 1,000 pages = 100,000 names.
-const MAX_PAGES: u32 = 1_000;
+/// not loop forever): 200 pages = 20,000 names per call; a longer build
+/// resumes on the next refresh (a 0-new-names page stops it long before).
+const MAX_PAGES: u32 = 200;
 
 /// The answer to "is this name taken?"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +82,7 @@ pub enum NameStatus {
     /// match.
     Taken,
     /// The local list has no such name and the explorer answered with no
-    /// exact match.
+    /// exact match (in a COMPLETE reply — a cut-off one is `Unknown`).
     Free,
     /// Could not be checked (check off, no wallet, the explorer down/slow,
     /// or a hostile reply). A hint only — the network checks the name when
@@ -137,10 +152,18 @@ fn asset_id_of(v: Option<&serde_json::Value>) -> Option<String> {
     }
 }
 
+/// A usable explorer `_id`: hex (the live id is a Mongo ObjectID string —
+/// string or number stringified) and at most 64 chars; anything else marks
+/// a hostile row (L3).
+fn valid_asset_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Parse one `/api/assets` list page (P6-AS11's live-verified shape).
 /// `None` for a hostile reply (not JSON, or not a success reply) — never a
 /// panic. Row level: a row that is not an object, has no string `name`, has
-/// no usable `_id`, is not `isRoot`, or fails
+/// no usable `_id` (absent, not hex, or longer than 64 chars), is not
+/// `isRoot`, or fails
 /// [`rl_primitives::asset_tx::is_valid_root_name`] is skipped (junk rows
 /// are ignored, never stored).
 pub(crate) fn parse_page(body: &str) -> Option<Page> {
@@ -160,6 +183,9 @@ pub(crate) fn parse_page(body: &str) -> Option<Page> {
         let Some(asset_id) = asset_id_of(o.get("_id")) else {
             continue; // junk row
         };
+        if !valid_asset_id(&asset_id) {
+            continue; // L3: non-hex or >64-char _id — a hostile row
+        }
         let is_root = o
             .get("isRoot")
             .and_then(serde_json::Value::as_bool)
@@ -185,10 +211,15 @@ pub(crate) fn parse_page(body: &str) -> Option<Page> {
     Some(Page { rows, has_next })
 }
 
-/// Parse one `?search=NAME` reply. `None` for a hostile reply. An exact
+/// Parse one `?search=NAME` reply. `None` for a hostile reply, or for a
+/// CUT-OFF reply without an exact match (the page holds 100 rows or
+/// `hasNextPage` is true — C1: such a reply can only be `Unknown`, the
+/// exact row may sit on a later page; it must never be `NoMatch`). An exact
 /// match is `name == NAME` AND `isRoot` (ASSET-CREATE-SPEC §0 Q4) —
 /// substring-only hits are not a match, and the comparison is
-/// case-sensitive (root names are upper case).
+/// case-sensitive (root names are upper case). A match whose `_id` is not
+/// hex / >64 chars is STILL a match — the junk id is just dropped (stored
+/// empty); the name signal must not be lost.
 pub(crate) fn parse_search(body: &str, name: &str) -> Option<SearchReply> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     if !success_true(&v) {
@@ -207,7 +238,9 @@ pub(crate) fn parse_search(body: &str, name: &str) -> Option<SearchReply> {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false)
         {
-            let asset_id = asset_id_of(o.get("_id")).unwrap_or_default();
+            let asset_id = asset_id_of(o.get("_id"))
+                .filter(|id| valid_asset_id(id))
+                .unwrap_or_default();
             let first_seen = o
                 .get("first_seen")
                 .and_then(serde_json::Value::as_i64)
@@ -217,6 +250,17 @@ pub(crate) fn parse_search(body: &str, name: &str) -> Option<SearchReply> {
                 first_seen,
             });
         }
+    }
+    let has_next = v
+        .get("pagination")
+        .and_then(|p| p.get("hasNextPage"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    // C1: a cut-off reply (a full 100-row page, or hasNextPage) cannot say
+    // "no match" — no exact match + cut off → None (the caller says
+    // Unknown, never Free).
+    if has_next || data.len() >= PAGE_LIMIT as usize {
+        return None;
     }
     Some(SearchReply::NoMatch)
 }
@@ -243,7 +287,8 @@ fn encode_query(s: &str) -> String {
 
 /// Create the list tables when absent (idempotent, like the `asset_meta`
 /// migration): the name list, and a one-row meta holding the last successful
-/// refresh time (unix seconds).
+/// refresh time (unix seconds), the build-complete flag (C2), and the
+/// resume page for a half-finished build.
 pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS asset_names (\
@@ -277,6 +322,52 @@ fn store_last_refresh(conn: &Connection, ts: i64) -> rusqlite::Result<()> {
         "INSERT INTO asset_names_meta (key, value) VALUES ('last_refresh', ?1)\
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         params![ts],
+    )?;
+    Ok(())
+}
+
+/// Whether the first full build reached its end (1 = complete; absent reads
+/// as 0 = "not yet"). Only a refresh that stops naturally (the last page, or
+/// a page that stores 0 new names) sets this — a name stored by
+/// [`Core::asset_name_status`] NEVER does, so an exact-match-only list still
+/// gets a full build (C2).
+fn build_complete(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT value FROM asset_names_meta WHERE key = 'build_complete'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|v| v.unwrap_or(0))
+}
+
+fn set_build_complete(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO asset_names_meta (key, value) VALUES ('build_complete', 1)\
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [],
+    )?;
+    Ok(())
+}
+
+/// The page a half-finished build resumes at (absent → 1). Saved AFTER each
+/// stored page, so a refresh that dies mid-build never refetches a stored
+/// page (C2).
+fn next_page(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.query_row(
+        "SELECT value FROM asset_names_meta WHERE key = 'next_page'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|v| v.unwrap_or(1).max(1) as u32)
+}
+
+fn store_next_page(conn: &Connection, page_no: u32) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO asset_names_meta (key, value) VALUES ('next_page', ?1)\
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![page_no as i64],
     )?;
     Ok(())
 }
@@ -410,6 +501,11 @@ pub(crate) mod test_seam {
 // the Core surface (the GUI calls these)
 // ---------------------------------------------------------------------------
 
+/// One refresh at a time (L2, single-flight guard): a concurrent
+/// `asset_names_refresh` waits here, then re-reads the (now fresh) refresh
+/// time and throttles.
+static REFRESH_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
 impl Core {
     /// Whether the asset name check is on (`settings/services/asset_name_check`,
     /// default ON). A missing key reads ON; a corrupt value fails closed
@@ -441,15 +537,29 @@ impl Core {
     }
 
     /// Refresh the local asset-name list — the GUI calls it when the Create
-    /// screen opens. Off → nothing. Empty list → page through all pages
-    /// (newest first). Otherwise only when the last refresh is > 10 minutes
-    /// old: then fetch the newest pages until a page holds a name already
-    /// stored (usually one request). Never panics on a hostile reply — the
-    /// error comes back as [`CoreError::Service`] (the refresh time is left
-    /// untouched, so the next call retries).
+    /// screen opens. Off → nothing. While the first build is not complete:
+    /// RESUME it at the saved page (a first run starts at 1) and page
+    /// newest-first until the last page arrives or a page stores 0 NEW names
+    /// (at most 200 pages per call — a longer build continues on the next
+    /// call; a name stored by [`Core::asset_name_status`] never counts as a
+    /// finished build). Once complete: incremental — fetch the newest pages
+    /// until a page holds a name already stored (usually one request). The
+    /// throttle is on the recorded refresh time ALONE — `0 <= now - last <=
+    /// 10 min` (a future timestamp does not throttle) — so an empty list is
+    /// throttled too. One refresh at a time (single-flight guard). Never
+    /// panics on a hostile reply — the error comes back as
+    /// [`CoreError::Service`] (the refresh time is left untouched, so the
+    /// next call resumes from the saved page).
     pub async fn asset_names_refresh(&self) -> Result<RefreshOutcome, CoreError> {
-        // (1) The toggle, then the throttle decision — one sync DB step.
-        let Some((socks5, rows, last)) = crate::core::with_runtime(|rt| {
+        // L2: one refresh at a time — a concurrent caller waits here, then
+        // re-reads the (now fresh) refresh time below and throttles.
+        let _flight = REFRESH_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+
+        // (1) The toggle, then the decision inputs — one sync DB step.
+        let Some((socks5, last, complete, resume_at)) = crate::core::with_runtime(|rt| {
             let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
             let enabled = match db
                 .settings_get(SERVICE_ASSET_NAME_CHECK_KEY)
@@ -460,11 +570,12 @@ impl Core {
             };
             if !enabled {
                 return Ok(None);
-            }
+            };
             ensure_tables(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
-            let rows = count_names(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
             let last = last_refresh(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
-            Ok(Some((rt.cfg.socks5.clone(), rows, last)))
+            let complete = build_complete(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
+            let resume_at = next_page(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
+            Ok(Some((rt.cfg.socks5.clone(), last, complete, resume_at)))
         })?
         else {
             return Ok(RefreshOutcome::Disabled);
@@ -474,15 +585,11 @@ impl Core {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        // The throttle binds only a non-empty list: an empty list is always
-        // a (re)build, and a non-empty list without a recorded refresh is
-        // stale by definition.
-        let incremental = rows > 0;
-        if incremental
-            && last
-                .map(|t| now.saturating_sub(t) <= REFRESH_TTL_SECS)
-                .unwrap_or(false)
-        {
+        // L1 + L2: the throttle binds on the recorded time ALONE (an empty
+        // or all-junk list is throttled too) and only on
+        // `0 <= now - last <= TTL` — a future last_refresh (clock skew)
+        // does not throttle forever, and no recorded refresh never does.
+        if last.is_some_and(|t| t <= now && now - t <= REFRESH_TTL_SECS) {
             return Ok(RefreshOutcome::Throttled);
         }
 
@@ -494,12 +601,20 @@ impl Core {
         let base = explorer_base();
 
         // (3) The page walk: one request in flight at a time, newest first.
-        let mut page_no = 1u32;
+        // A build (the first full build, or a resume of a half-finished
+        // one) starts at the SAVED page and stops when a page stores 0 NEW
+        // names or the last page arrives; the incremental walk starts at 1
+        // and stops at the frontier (a page holding a known name).
+        let incremental = complete == 1;
+        let mut page_no = if incremental { 1 } else { resume_at };
         let mut stored_total = 0u32;
+        let mut pages_fetched = 0u32;
+        let mut build_done = false;
         loop {
             let page = fetch_page(&client, &base, page_no)
                 .await
                 .map_err(|e| CoreError::Service(e.to_string()))?;
+            pages_fetched += 1;
             let (frontier, stored) = crate::core::with_runtime(|rt| {
                 let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
                 let frontier = incremental
@@ -507,42 +622,75 @@ impl Core {
                         .map_err(|e| CoreError::Io(e.to_string()))?;
                 let stored =
                     store_rows(db.conn(), &page.rows).map_err(|e| CoreError::Io(e.to_string()))?;
+                // C2: save the resume point AFTER this stored page — the
+                // next call picks up here, never refetching a stored page.
+                store_next_page(db.conn(), page_no + 1)
+                    .map_err(|e| CoreError::Io(e.to_string()))?;
                 Ok((frontier, stored))
             })?;
             stored_total += stored;
-            if frontier || !page.has_next || page_no >= MAX_PAGES {
+            let stop = if incremental {
+                frontier || !page.has_next
+            } else {
+                // L4: in a build, a page that stores 0 new names IS the
+                // frontier (a repeated page, a junk-only page) — stop
+                // before a hostile hasNextPage loop can run.
+                stored == 0 || !page.has_next
+            };
+            if stop {
+                build_done = !incremental;
+                break;
+            }
+            // L4: defensive cap on THIS call — a build longer than 200 pages
+            // stays incomplete and resumes on the next refresh.
+            if pages_fetched >= MAX_PAGES {
                 break;
             }
             page_no += 1;
         }
 
-        // (4) Finalize: the cap, then the refresh time (only on success).
+        // (4) Finalize: the cap, then the refresh time (only on success); a
+        // build that stopped naturally is now COMPLETE — the next refresh is
+        // incremental.
         crate::core::with_runtime(|rt| {
             let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
             trim_to_cap(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
+            if build_done {
+                set_build_complete(db.conn()).map_err(|e| CoreError::Io(e.to_string()))?;
+            }
             store_last_refresh(db.conn(), now).map_err(|e| CoreError::Io(e.to_string()))?;
             Ok(())
         })?;
 
         tracing::debug!(
-            pages = page_no,
+            pages = pages_fetched,
             stored = stored_total,
+            incremental,
             "asset name list refresh"
         );
         Ok(RefreshOutcome::Refreshed {
-            pages: page_no,
+            pages: pages_fetched,
             stored: stored_total,
         })
     }
 
-    /// Check one name (ASSET-CREATE-SPEC §0 Q4). The local list first: a
-    /// hit is [`NameStatus::Taken`] with NO request. With `ask_explorer`
-    /// (the GUI passes it when the user presses Review) and the check on:
-    /// ONE `?search=` query — an exact match is `Taken` (and stored), no
-    /// match is `Free`; the check off, the explorer down/slow, a hostile
+    /// Check one name (ASSET-CREATE-SPEC §0 Q4). A name that fails
+    /// [`rl_primitives::asset_tx::is_valid_root_name`] is `Unknown` at once
+    /// with NO request (L3: Core would reject it, so it can never be taken).
+    /// The local list first: a hit is [`NameStatus::Taken`] with NO request.
+    /// With `ask_explorer` (the GUI passes it when the user presses Review)
+    /// and the check on: ONE `?search=` query — an exact match is `Taken`
+    /// (and stored), a COMPLETE reply with no match is `Free`; a CUT-OFF
+    /// reply (100 rows or hasNextPage) is `Unknown` (C1: the match may sit
+    /// on a later page); the check off, the explorer down/slow, a hostile
     /// reply, or any other error is `Unknown`. Never more than one request
-    /// in flight. A hint only — never a money gate.
+    /// in flight per check. A hint only — never a money gate.
     pub async fn asset_name_status(&self, name: &str, ask_explorer: bool) -> NameStatus {
+        // (0) L3: a name Core would reject can never be taken — Unknown at
+        // once, with no request and no DB work.
+        if !is_valid_root_name(name) {
+            return NameStatus::Unknown;
+        }
         // (1) The local list first (no request).
         let local_hit = match crate::core::with_runtime(|rt| {
             let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
@@ -630,7 +778,9 @@ mod tests {
             .enumerate()
             .map(|(i, n)| {
                 serde_json::json!({
-                    "_id": format!("id{i}_f{first_seen}"),
+                    // A hex `_id` (L3: the parser skips non-hex / >64-char
+                    // ids; the old "id{i}_f{first_seen}" ids were not hex).
+                    "_id": format!("{:016x}", ((first_seen as u64) << 16) | i as u64),
                     "name": n,
                     "isRoot": true,
                     "first_seen": first_seen + i as i64,
@@ -800,7 +950,10 @@ mod tests {
         (core, dir)
     }
 
-    /// Seed the local list with one row + a recorded refresh time.
+    /// Seed the local list with one row + a recorded refresh time, and mark
+    /// the build COMPLETE (C2: an unfinished build would make the next
+    /// refresh resume it, not go incremental). Raw SQL: compiles with or
+    /// without the `build_complete` helper (red-first run).
     fn seed_list(name: &str, asset_id: &str, last_refresh_secs: i64) {
         crate::core::with_runtime(|rt| {
             let db = rt.db.as_ref().unwrap();
@@ -815,9 +968,41 @@ mod tests {
             )
             .unwrap();
             store_last_refresh(db.conn(), last_refresh_secs).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO asset_names_meta (key, value) VALUES ('build_complete', 1)\
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [],
+                )
+                .unwrap();
             Ok(())
         })
         .unwrap();
+    }
+
+    /// Read the list size + the three meta values (the resume state) via
+    /// raw SQL (absent keys read as their "not built yet" defaults).
+    fn read_meta() -> (i64, Option<i64>, u32, i64) {
+        crate::core::with_runtime(|rt| {
+            let db = rt.db.as_ref().unwrap();
+            let conn = db.conn();
+            let meta = |key: &str| -> Option<i64> {
+                conn.query_row(
+                    "SELECT value FROM asset_names_meta WHERE key = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+            };
+            Ok((
+                count_names(conn).unwrap(),
+                meta("last_refresh"),
+                meta("next_page").unwrap_or(1) as u32,
+                meta("build_complete").unwrap_or(0),
+            ))
+        })
+        .unwrap()
     }
 
     // -- pure parses -------------------------------------------------------
@@ -845,8 +1030,14 @@ mod tests {
         assert!(!p.has_next);
 
         // Junk rows are ignored; non-root and invalid-root names never land.
-        let body = r#"{"success":true,"data":[null,42,{"name":"NOID","isRoot":true},{"_id":"x"},{"_id":"y","name":"ok name","isRoot":true},{"_id":"z","name":"BAD-NAME","isRoot":true},{"_id":"w","name":"SUB.ROOT","isRoot":false},{"_id":"v","name":"RTM","isRoot":true},{"_id":"u","name":"GOOD_1","isRoot":true}],"pagination":{"hasNextPage":true}}"#;
-        let p = parse_page(body).expect("parses");
+        // L3: the ids are hex (each junk row below is skipped for its
+        // ORIGINAL reason), and a `_id` longer than 64 chars or not hex
+        // skips the row (the last two rows — both names otherwise valid).
+        let long_id = "f".repeat(65);
+        let body = format!(
+            r#"{{"success":true,"data":[null,42,{{"name":"NOID","isRoot":true}},{{"_id":"1a"}},{{"_id":"1b","name":"ok name","isRoot":true}},{{"_id":"1c","name":"BAD-NAME","isRoot":true}},{{"_id":"1d","name":"SUB.ROOT","isRoot":false}},{{"_id":"1e","name":"RTM","isRoot":true}},{{"_id":"1f","name":"GOOD_1","isRoot":true}},{{"_id":"{long_id}","name":"LONGID","isRoot":true}},{{"_id":"gh","name":"HEXBAD","isRoot":true}}],"pagination":{{"hasNextPage":true}}}}"#
+        );
+        let p = parse_page(&body).expect("parses");
         assert_eq!(
             p.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["GOOD_1"],
@@ -1047,6 +1238,8 @@ mod tests {
         .unwrap();
         assert_eq!(n, 5, "the names landed in the local list");
         assert!(last.unwrap() > 0, "the refresh time is recorded");
+        let (_, _, _, comp) = read_meta();
+        assert_eq!(comp, 1, "the build is complete after the last page");
         core.shutdown().await;
     }
 
@@ -1348,5 +1541,365 @@ mod tests {
             .await
             .expect_err("declared 300 KiB > the 256 KiB cap");
         assert!(matches!(err, ServiceError::BodyTooLarge { .. }), "{err:?}");
+    }
+
+    // -- P6-AS11-f1 (review C1, C2, L1-L4) -----------------------------------
+
+    #[test]
+    fn parse_search_cut_off_is_never_no_match() {
+        fn mk(n: usize, has_next: bool, extra: Option<serde_json::Value>) -> String {
+            let mut data: Vec<serde_json::Value> = (0..n)
+                .map(|i| {
+                    serde_json::json!({
+                        "_id": format!("{:04x}", i),
+                        "name": format!("FOO{i}"),
+                        "isRoot": true,
+                    })
+                })
+                .collect();
+            if let Some(x) = extra {
+                data.push(x);
+            }
+            serde_json::json!({
+                "success": true,
+                "data": data,
+                "pagination": { "totalPages": 9, "hasNextPage": has_next }
+            })
+            .to_string()
+        }
+        // C1: 100 non-matching rows + hasNextPage (the card's scenario) —
+        // the reply is cut off; it cannot say "no match" (None → Unknown).
+        assert_eq!(parse_search(&mk(100, true, None), "FOO"), None);
+        // A full page of 100 even with hasNextPage false: the exact row may
+        // sit on a page the server did not announce → cut off too.
+        assert_eq!(parse_search(&mk(100, false, None), "FOO"), None);
+        // 99 rows, no next page — a complete reply → NoMatch (Free).
+        assert_eq!(
+            parse_search(&mk(99, false, None), "FOO"),
+            Some(SearchReply::NoMatch)
+        );
+        // An exact match on a cut-off page still wins.
+        let exact = serde_json::json!({"_id":"77","name":"FOO","isRoot":true,"first_seen":3});
+        assert_eq!(
+            parse_search(&mk(100, true, Some(exact)), "FOO"),
+            Some(SearchReply::ExactMatch {
+                asset_id: "77".into(),
+                first_seen: 3
+            })
+        );
+        // L3: an exact match whose _id is not hex is STILL a match (the name
+        // signal must not be lost) — the junk id is dropped (stored empty).
+        let bad_id = serde_json::json!({"_id":"xy!","name":"FOO","isRoot":true});
+        assert_eq!(
+            parse_search(&mk(10, false, Some(bad_id)), "FOO"),
+            Some(SearchReply::ExactMatch {
+                asset_id: String::new(),
+                first_seen: 0
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn cut_off_search_is_unknown_never_free() {
+        let _g = crate::core::test_guard();
+        // 100 non-matching rows + hasNextPage: a cut-off reply.
+        let names: Vec<String> = (0..100).map(|i| format!("FOO{i}")).collect();
+        let body: serde_json::Value = serde_json::json!({
+            "success": true,
+            "data": names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| serde_json::json!({
+                    "_id": format!("{:04x}", i),
+                    "name": n,
+                    "isRoot": true,
+                    "first_seen": 1,
+                }))
+                .collect::<Vec<_>>(),
+            "pagination": { "totalPages": 9, "hasNextPage": true }
+        });
+        let route = "/api/assets?search=FOO&limit=100";
+        let mock = mock_server(vec![(
+            route.into(),
+            200,
+            body.to_string().into_bytes(),
+            None,
+        )]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("cutoff").await;
+
+        assert_eq!(
+            core.asset_name_status("FOO", true).await,
+            NameStatus::Unknown,
+            "a cut-off search must not say the name is free"
+        );
+        assert_eq!(mock.hits(route), 1, "one request");
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn half_built_build_resumes_at_the_saved_page() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let p2 = "/api/assets?limit=100&page=2&sortBy=first_seen&sortOrder=desc";
+        let p3 = "/api/assets?limit=100&page=3&sortBy=first_seen&sortOrder=desc";
+        let mock = mock_server(vec![
+            (
+                p1.into(),
+                200,
+                page_body(&["AAA", "BBB"], 100, true).into_bytes(),
+                None,
+            ),
+            (p2.into(), 500, b"boom".to_vec(), None),
+        ]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("resume").await;
+
+        // C2: the first run stores page 1, then page 2 is 500 → a typed
+        // error; the refresh time stays untouched and the build is HALF
+        // BUILT (next_page=2, build_complete=0).
+        let err = core.asset_names_refresh().await.expect_err("500 on page 2");
+        assert!(matches!(err, CoreError::Service(_)), "{err:?}");
+        let (n, last, nxt, comp) = read_meta();
+        assert_eq!(n, 2, "page 1's rows are stored");
+        assert_eq!(last, None, "a failed refresh is not recorded");
+        assert_eq!(nxt, 2, "the resume point is saved after each stored page");
+        assert_eq!(comp, 0, "a half-built build is never treated as done");
+
+        // Page 2 recovers: the NEXT call resumes at page 2 (not page 1) and
+        // finishes the build.
+        drop(_guard);
+        let mock2 = mock_server(vec![
+            (
+                p1.into(),
+                200,
+                page_body(&["AAA", "BBB"], 100, true).into_bytes(),
+                None,
+            ),
+            (
+                p2.into(),
+                200,
+                page_body(&["CCC"], 90, true).into_bytes(),
+                None,
+            ),
+            (
+                p3.into(),
+                200,
+                page_body(&["DDD"], 80, false).into_bytes(),
+                None,
+            ),
+        ]);
+        let _guard2 = BaseGuard::new(&mock2.base);
+        let out = core.asset_names_refresh().await.expect("the resumed build");
+        assert_eq!(
+            out,
+            RefreshOutcome::Refreshed {
+                pages: 2,
+                stored: 2
+            },
+            "resumes at page 2 and stops at the last page"
+        );
+        assert_eq!(
+            mock2.hits(p1),
+            0,
+            "page 1 was already stored — never refetched"
+        );
+        assert_eq!(mock2.hits(p2), 1);
+        assert_eq!(mock2.hits(p3), 1);
+        let (n, last, _, comp) = read_meta();
+        assert_eq!(n, 4, "all four names landed");
+        assert!(last.unwrap() > 0, "the completed build records its refresh");
+        assert_eq!(
+            comp, 1,
+            "the build is complete now — the next refresh is incremental"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stored_exact_match_does_not_make_the_next_refresh_incremental() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let p2 = "/api/assets?limit=100&page=2&sortBy=first_seen&sortOrder=desc";
+        let search = "/api/assets?search=FOO&limit=100";
+        let mock = mock_server(vec![
+            (
+                search.into(),
+                200,
+                r#"{"success":true,"data":[{"_id":"77","name":"FOO","isRoot":true,"first_seen":42}]}"#
+                    .as_bytes()
+                    .to_vec(),
+                None,
+            ),
+            (p1.into(), 200, page_body(&["FOO", "NEW1"], 10, true).into_bytes(), None),
+            (p2.into(), 200, page_body(&["NEW2"], 5, false).into_bytes(), None),
+        ]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("exactfirst").await;
+
+        // C2: an exact match stored into an EMPTY list (no build ever ran).
+        assert_eq!(core.asset_name_status("FOO", true).await, NameStatus::Taken);
+        // The next refresh must still be a FULL build: it walks PAST the
+        // known FOO (the incremental frontier would stop at it) and only
+        // finishes when the last page arrives.
+        let out = core.asset_names_refresh().await.expect("a full build");
+        assert_eq!(
+            out,
+            RefreshOutcome::Refreshed {
+                pages: 2,
+                stored: 2
+            },
+            "the build continues past the stored exact match"
+        );
+        assert_eq!(mock.hits(p1), 1);
+        assert_eq!(
+            mock.hits(p2),
+            1,
+            "page 2 was fetched — no premature frontier"
+        );
+        let (n, _, _, comp) = read_meta();
+        assert_eq!(n, 3, "FOO kept, NEW1 + NEW2 added");
+        assert_eq!(comp, 1);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn empty_list_is_throttled_on_the_last_refresh_alone() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let mock = mock_server(vec![(
+            p1.into(),
+            200,
+            page_body(&["NEW1"], 10, false).into_bytes(),
+            None,
+        )]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("emptythrottle").await;
+
+        // L2: the throttle is on last_refresh ALONE — an empty (or all-junk)
+        // list is throttled too. A recorded refresh seconds ago → nothing.
+        crate::core::with_runtime(|rt| {
+            let db = rt.db.as_ref().unwrap();
+            ensure_tables(db.conn()).unwrap();
+            store_last_refresh(db.conn(), now()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            core.asset_names_refresh().await.unwrap(),
+            RefreshOutcome::Throttled
+        );
+        assert_eq!(mock.total(), 0, "nothing within the 10-minute window");
+
+        // An old refresh goes — even with an empty list.
+        crate::core::with_runtime(|rt| {
+            let db = rt.db.as_ref().unwrap();
+            store_last_refresh(db.conn(), now() - (REFRESH_TTL_SECS + 1)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            core.asset_names_refresh().await.unwrap(),
+            RefreshOutcome::Refreshed {
+                pages: 1,
+                stored: 1
+            }
+        );
+        assert_eq!(mock.total(), 1);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_future_last_refresh_does_not_throttle() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let mock = mock_server(vec![(
+            p1.into(),
+            200,
+            page_body(&["NEW1"], 10, false).into_bytes(),
+            None,
+        )]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("future").await;
+
+        // L1: the throttle binds only on 0 <= now - last <= TTL. A future
+        // last_refresh (clock skew) is outside the window — it must NOT
+        // throttle forever (now - last is negative, not saturated to 0).
+        // A row is seeded so the old (rows-gated) throttle would have bound.
+        seed_list("OLDX", "seed", now() + 600);
+        assert_eq!(
+            core.asset_names_refresh().await.unwrap(),
+            RefreshOutcome::Refreshed {
+                pages: 1,
+                stored: 1
+            },
+            "a future timestamp does not throttle"
+        );
+        assert_eq!(mock.total(), 1);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn invalid_name_is_unknown_with_zero_requests() {
+        let _g = crate::core::test_guard();
+        let mock = mock_server(Vec::new()); // any request would 404 but still count
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("invalidname").await;
+
+        // L3: a name Core would reject can never be taken — Unknown at once,
+        // with NO request (lowercase, a space, a reserved name, empty).
+        for bad in ["foo", "bad name", "RTM", ""] {
+            assert_eq!(
+                core.asset_name_status(bad, true).await,
+                NameStatus::Unknown,
+                "{bad}"
+            );
+        }
+        assert_eq!(mock.total(), 0, "no request for a name Core would reject");
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_repeated_full_page_stops_the_build() {
+        let _g = crate::core::test_guard();
+        let p1 = "/api/assets?limit=100&page=1&sortBy=first_seen&sortOrder=desc";
+        let p2 = "/api/assets?limit=100&page=2&sortBy=first_seen&sortOrder=desc";
+        let p3 = "/api/assets?limit=100&page=3&sortBy=first_seen&sortOrder=desc";
+        // L4: a hostile server repeats the same full page forever
+        // (hasNextPage: true + duplicate content): the build must stop when
+        // a page stores 0 new names — long before MAX_PAGES.
+        let names: Vec<String> = (0..PAGE_LIMIT as usize)
+            .map(|i| format!("REP{i:03}"))
+            .collect();
+        let body = page_body(
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+            10,
+            true,
+        );
+        let bytes = body.into_bytes();
+        let mock = mock_server(vec![
+            (p1.into(), 200, bytes.clone(), None),
+            (p2.into(), 200, bytes.clone(), None),
+            (p3.into(), 200, bytes, None),
+        ]);
+        let _guard = BaseGuard::new(&mock.base);
+        let (core, _dir) = test_core("repeat").await;
+
+        let out = core.asset_names_refresh().await.expect("the build");
+        assert_eq!(
+            out,
+            RefreshOutcome::Refreshed {
+                pages: 2,
+                stored: 100
+            },
+            "page 2 stored 0 new rows → the build stops there"
+        );
+        assert_eq!(mock.hits(p3), 0, "page 3 is never fetched");
+        let (_, _, _, comp) = read_meta();
+        assert_eq!(
+            comp, 1,
+            "a 0-new-names page is the frontier — the build is complete"
+        );
+        core.shutdown().await;
     }
 }
