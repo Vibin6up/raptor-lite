@@ -183,10 +183,15 @@ Before the words are shown, Back leaves without creating anything. After that, l
 first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already exists, and its
 words can be shown again in Settings → Security.
 
-When you finish creating, restoring or importing a wallet, Home asks once: "Turn on Two-Factor
-Authentication (2FA)?" with **Set up now** and **Later**. **Later** leaves one line on Home
-("Two-Factor Authentication (2FA) is off.") with **Set it up** and a ✕ (**Dismiss**); after that
-the app does not ask again, and the setting stays in **Settings → Security** (see
+When you finish creating, restoring or importing a wallet, the **Outbound services** screen lists
+the requests Raptor Lite makes for you (prices, the update check, asset previews), each with a
+switch. All are optional, and you can change them later in **Settings → Services** (see
+[Services](#services)).
+
+Then Home asks once: "Turn on Two-Factor Authentication (2FA)?" with **Set up now** and
+**Later**. **Later** leaves one line on Home ("Two-Factor Authentication (2FA) is off.") with
+**Set it up** and a ✕ (**Dismiss**); after that the app does not ask again, and the setting
+stays in **Settings → Security** (see
 [Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)).
 
 From the command line the same thing is `rl-cli create`:
@@ -558,12 +563,10 @@ Each row carries a status word:
   **Unconfirmed** while the wallet does not know the chain's tip yet).
 - **Confirmed** — six confirmations deep, every header PoW-verified.
 - **Unverified** — one peer reported the payment and no second peer has relayed it yet.
+- **Conflicted** — another spend of the same coins reached a block first, so this payment can't
+  confirm any more. The coins it held that the other spend did not take are free again at once.
 - **Dropped** — an unconfirmed send that no peer has shown for 48 hours (never while the scan is
   paused or behind); the coins it still held are free again.
-
-A send that lost to another spend of the same coins (a double-spend that reached a block first)
-stays Unconfirmed 0/6, and clears itself after 48 h: it turns **Dropped**, and the coins it held
-that the other spend did not take are free again.
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
 allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
@@ -688,7 +691,8 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 **Tools** sits in the navigation above Settings. It holds the tools you need now and then: first
 **Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)), then
-**Export transactions** and **Input consolidation**.
+**Export transactions** and **Input consolidation**. Two more sections show up only when the
+wallet holds such coins: **Smartnode collateral** and **Dust**.
 
 ### Export transactions
 
@@ -823,6 +827,20 @@ the addresses you have already shared.
 From the command line, `rl-cli consolidate --below <SATS>` does the same, one round per run,
 and prints the same warning when a second run is needed (see the
 [CLI reference](#cli-reference)).
+
+### Smartnode collateral
+
+A coin of exactly the smartnode collateral amount (1,800,000 RTM) is locked by itself, so no send,
+sweep or consolidation spends it. Each such coin has a row with its amount, where it sits on the
+chain, and **Unlock** or **Lock**. **Unlock** asks first: spending that coin ends its smartnode,
+which then earns no more rewards.
+
+### Dust
+
+Coins too small to move economically are frozen when they arrive. Each one has a row with
+**Unfreeze**, which lets you spend it with your other coins. **Include dust in consolidation** is
+off by default: spending dust together with real coins lets an observer link your addresses (a
+dust attack).
 
 ---
 
@@ -1033,8 +1051,9 @@ services. They are optional and fail-closed — turning one off never blocks the
   an asset. Choose **Ask first** (a consent sheet on the first preview), **Always on**, or
   **Off**.
 
-From the command line, `rl-cli services set <name> on|off|ask` manages the same toggles — names
-are `fiat-price`, `update-check`, `ipfs-previews` (`ask` only applies to `ipfs-previews`).
+From the command line, `rl-cli services set <name> on|off|ask` manages three of them — names
+are `fiat-price`, `update-check`, `ipfs-previews` (`ask` only applies to `ipfs-previews`). The asset
+name check has its switch in Settings only.
 
 ---
 
