@@ -36,35 +36,36 @@ use rusqlite::Connection;
 
 use crate::core_guard::CoreOnly;
 
-const PASSWORD: &str = "Kp4!zW9#mQ2x";
-const COIN: u64 = 100_000_000;
+pub(crate) const PASSWORD: &str = "Kp4!zW9#mQ2x";
+pub(crate) const COIN: u64 = 100_000_000;
 /// Spork 22 at 0x6464: futures 100 RTM, asset 100 RTM (regtest today).
-const SPORK_100: i64 = 25_700;
+pub(crate) const SPORK_100: i64 = 25_700;
 /// Spork 22 at 0x6564: the asset byte is 101 RTM.
-const SPORK_101: i64 = 25_956;
+pub(crate) const SPORK_101: i64 = 25_956;
 /// Core's OFF value (src/spork.h:80): a future timestamp, so inactive.
-const SPORK_OFF: i64 = 4_070_908_800;
+pub(crate) const SPORK_OFF: i64 = 4_070_908_800;
 /// Active, asset byte 0 (futures 100 RTM, asset 0): Core calls it
 /// maintenance.
-const SPORK_ASSET_ZERO: i64 = 100;
+pub(crate) const SPORK_ASSET_ZERO: i64 = 100;
 
-const S_R1: &str =
+pub(crate) const S_R1: &str =
     "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again.";
-const S_R2: &str = "The network has asset creation switched off right now. Try again later.";
-const S_R4: &str =
+pub(crate) const S_R2: &str =
+    "The network has asset creation switched off right now. Try again later.";
+pub(crate) const S_R4: &str =
     "The asset fee changed while you were reviewing. Nothing was sent. Review again.";
-const S_R6: &str = "This is a watch-only wallet, so it can't create or mint assets.";
+pub(crate) const S_R6: &str = "This is a watch-only wallet, so it can't create or mint assets.";
 
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
-async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
+pub(crate) async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
     LIVE_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await
 }
 
-fn fresh_dir(tag: &str) -> PathBuf {
+pub(crate) fn fresh_dir(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -77,7 +78,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn start_core(dir: &Path) -> Core {
+pub(crate) fn start_core(dir: &Path) -> Core {
     Core::start(CoreConfig {
         data_dir: dir.to_path_buf(),
         network: Chain::Regtest,
@@ -103,7 +104,7 @@ fn settle_first_scan(dir: &Path) {
 }
 
 /// A fresh HD wallet, unlocked.
-async fn hd_wallet(tag: &str) -> (CoreOnly, PathBuf) {
+pub(crate) async fn hd_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let core = start_core(&dir);
     core.create_wallet(CreateWallet {
@@ -121,7 +122,7 @@ async fn hd_wallet(tag: &str) -> (CoreOnly, PathBuf) {
 
 /// Write spork 22's row (or no row) into the SPV chain store, as the
 /// sporks phase would. `None` creates the table with no row.
-fn seed_spork22(data_dir: &Path, value: Option<i64>) {
+pub(crate) fn seed_spork22(data_dir: &Path, value: Option<i64>) {
     let chain_dir = data_dir.join("regtest");
     std::fs::create_dir_all(&chain_dir).unwrap();
     let conn = Connection::open(chain_dir.join("chain.sqlite")).unwrap();
@@ -139,7 +140,7 @@ fn seed_spork22(data_dir: &Path, value: Option<i64>) {
 
 /// Fund `addr` with one mined payment and advance the tip to cover it
 /// (the fee_ceiling.rs helper; `n` makes the funding tx distinct).
-fn fund(data_dir: &Path, addr: &Address, amount_sats: u64, n: u32) {
+pub(crate) fn fund(data_dir: &Path, addr: &Address, amount_sats: u64, n: u32) {
     let h160 = match addr {
         Address::P2pkh(h) => *h,
         other => panic!("P2PKH-only test: {other:?}"),
@@ -184,7 +185,7 @@ fn fund(data_dir: &Path, addr: &Address, amount_sats: u64, n: u32) {
         .unwrap();
 }
 
-fn request(name: &str) -> AssetCreateRequest {
+pub(crate) fn request(name: &str) -> AssetCreateRequest {
     AssetCreateRequest {
         name: name.to_string(),
         decimals: 2,
@@ -205,20 +206,20 @@ fn refusal(r: Result<AssetCreateDraft, CoreError>) -> String {
 }
 
 /// An address no wallet in these tests owns.
-fn foreign() -> Address {
+pub(crate) fn foreign() -> Address {
     Address::P2pkh(Hash160::from_stored([0x5A; 20]))
 }
 
 /// The node stand-in: counts broadcasts, keeps the last tx, and answers
 /// with its txid or with the peer's reject text (nothing leaves the test).
-struct Answer {
-    calls: AtomicU32,
+pub(crate) struct Answer {
+    pub(crate) calls: AtomicU32,
     last: Mutex<Option<RawTx>>,
     reject: Option<String>,
 }
 
 impl Answer {
-    fn new(reject: Option<&str>) -> Self {
+    pub(crate) fn new(reject: Option<&str>) -> Self {
         Self {
             calls: AtomicU32::new(0),
             last: Mutex::new(None),
@@ -226,7 +227,7 @@ impl Answer {
         }
     }
 
-    fn last(&self) -> Option<RawTx> {
+    pub(crate) fn last(&self) -> Option<RawTx> {
         self.last.lock().unwrap().clone()
     }
 }

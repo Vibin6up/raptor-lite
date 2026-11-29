@@ -546,6 +546,7 @@ fn reviewed_for(dest_script: &[u8], tx: &PlannedTx) -> Reviewed {
         change_outputs: vec![],
         future_triggers: None,
         asset_create: None,
+        asset_mint: None,
     }
 }
 

@@ -39,6 +39,7 @@ use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
+use rl_gui::vm::onboarding_restore::Mode;
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -184,10 +185,11 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     // where the testing backend reports it as clipped. Give the window room
     // for the whole form so every element in the flow stays reachable
     // without scrolling (the 480x360 shot verifies the scrolled layout).
+    // P6-X63b: the Private / Fast cards made the form taller (900 → 1100).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 900.0,
+            height: 1100.0,
         }));
     for _ in 0..10 {
         flush();
@@ -285,6 +287,53 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     );
     assert_eq!(gi().get_step(), 0, "the form shows first");
 
+    // P6-X63b (Michael 11-27): the import screen carries the restore
+    // screen's Private / Fast cards (the shared component), Fast
+    // preselected; a click moves the mark and reaches the VM.
+    let mode_card = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .find(|e| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::RadioButton)
+            })
+            .unwrap_or_else(|| panic!("the {label} card"))
+    };
+    let note_text = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+            .accessible_value()
+            .map(|s| s.to_string())
+    };
+    assert_eq!(gi().get_mode_sel(), 1, "Fast is preselected");
+    assert_eq!(mode_card("Fast").accessible_checked(), Some(true));
+    assert_eq!(mode_card("Private").accessible_checked(), Some(false));
+    assert_eq!(
+        note_text("Fast mode privacy note").as_deref(),
+        Some(
+            "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+        )
+    );
+    assert_eq!(
+        note_text("Private mode note").as_deref(),
+        Some("Raptoreum peers only. A key or wallet with a long history can take an hour or more.")
+    );
+    mode_card("Private").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(gi().get_mode_sel(), 0, "the Private click");
+    assert_eq!(mode_card("Private").accessible_checked(), Some(true));
+    assert_eq!(mode_card("Fast").accessible_checked(), Some(false));
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_import().mode(), Mode::Private);
+    }
+    mode_card("Fast").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(gi().get_mode_sel(), 1, "the Fast click");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_import().mode(), Mode::Fast);
+    }
+
     let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
         .next()
         .expect("the name field");
@@ -373,7 +422,12 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     }
 
     // 8. (e) The valid dumpwallet file: the wallet is created in Core and
-    //    the route goes to the SERVICES screen (decision 2).
+    //    the route goes to the SERVICES screen (decision 2). P6-X63b: picked
+    //    Private through its card — P2P only, the wallet is created in place
+    //    (no restart: it lands in this Core's data dir).
+    mode_card("Private").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(gi().get_mode_sel(), 0);
     pick_row("Dump file");
     let path_field = ElementHandle::find_by_accessible_label(app.as_ref(), "dumpwallet file path")
         .next()
@@ -460,6 +514,36 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         shown("Import progress").as_deref(),
         Some("Downloading headers")
     );
+    // P6-X63b: the steps list (Private: no Electrum step) and the total.
+    let total = |shown: &dyn Fn(&str) -> Option<String>| -> u32 {
+        shown("Total progress bar")
+            .and_then(|s| s.trim_end_matches('%').parse().ok())
+            .expect("the total bar carries a percent")
+    };
+    assert_eq!(shown("Connect to the network").as_deref(), Some("done"));
+    assert_eq!(shown("Download block headers").as_deref(), Some("now"));
+    assert_eq!(
+        shown("Scan blocks for this wallet").as_deref(),
+        Some("next")
+    );
+    assert_eq!(shown("Finish up").as_deref(), Some("next"));
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Ask the Electrum servers")
+            .next()
+            .is_none(),
+        "a Private import lists no Electrum step"
+    );
+    let t_headers = total(&shown);
+    assert_eq!(
+        shown("Total progress").as_deref(),
+        Some(format!("Overall: {t_headers}%").as_str())
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
+            .next()
+            .is_none(),
+        "no fallback line for a Private import"
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
             .next()
@@ -472,7 +556,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         target_height: 120_000,
         peers: 3,
         eta_secs: Some(3_000),
-        ..quiet
+        ..quiet.clone()
     });
     assert_eq!(shown("Import progress").as_deref(), Some("Scanning blocks"));
     assert!(
@@ -487,6 +571,38 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     );
     assert_eq!(shown("ETA line").as_deref(), Some("in 50 min"));
     assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
+    // P6-X63b: the scan is the current step, the earlier ones are done,
+    // and the total moved up with it.
+    assert_eq!(shown("Download block headers").as_deref(), Some("done"));
+    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
+    let t_scan0 = total(&shown);
+    assert!(
+        t_scan0 > t_headers,
+        "the total follows the phase ({t_headers} → {t_scan0})"
+    );
+    feed(SyncProgress {
+        phase: SyncPhase::Scanning,
+        height: 60_500,
+        target_height: 120_000,
+        peers: 3,
+        eta_secs: Some(1_500),
+        ..quiet.clone()
+    });
+    let t_scan1 = total(&shown);
+    assert!(
+        t_scan1 > t_scan0,
+        "the scan moves the total ({t_scan0} → {t_scan1})"
+    );
+    // A new block's header round mid-scan: the total never goes back.
+    feed(SyncProgress {
+        phase: SyncPhase::Headers,
+        height: 120_000,
+        target_height: 120_001,
+        peers: 3,
+        ..quiet.clone()
+    });
+    assert!(total(&shown) >= t_scan1, "the total never decreases");
+    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
     assert_eq!(
         shown("Close window note").as_deref(),
         Some(
@@ -695,10 +811,12 @@ fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
             .next()
             .expect("the steps Flickable");
+    // P6-X63b: until the whole button is in view (the mode cards above it
+    // made the form taller; a sliver in view is findable but not enough).
     for _ in 0..80 {
         if ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
             .next()
-            .is_some()
+            .is_some_and(|b| b.absolute_position().y + b.size().height <= 700.0)
         {
             break;
         }
@@ -714,6 +832,21 @@ fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
     let btn_top = btn.absolute_position().y;
     let s2 = 8.0; // Theme.s2 — the form's layout spacing
     let field_bottom = field.absolute_position().y + field.size().height;
+    // P6-X63b: the restore screen's Private / Fast cards sit right above
+    // the button (as on the restore screen): the phantom-row gaps are
+    // measured to the cards' top, and the cards sit one spacing above the
+    // button.
+    let cards = ElementHandle::find_by_element_id(app.as_ref(), "ModeCards::private-card")
+        .next()
+        .expect("the mode cards show on the import form");
+    let cards_top = cards.absolute_position().y;
+    assert!(
+        btn_top - (cards_top + cards.size().height) <= s2 + 0.5,
+        "gap from the mode cards to the Import button {:.1} px exceeds one layout spacing",
+        btn_top - (cards_top + cards.size().height)
+    );
+    let btn_top_raw = btn_top;
+    let btn_top = cards_top;
     if source == 2 {
         // The caveat line renders between the xpub field and the button.
         let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Watch-only notice")
@@ -746,7 +879,7 @@ fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
     // P6-V20: the button is inside the window once scrolled to (it was above
     // the fold before the checklist; the gap checks above still catch the
     // phantom rows P5-V-F5 fixed).
-    let btn_bottom = btn_top + btn.size().height;
+    let btn_bottom = btn_top_raw + btn.size().height;
     assert!(
         btn_bottom <= 700.0,
         "the Import button's bottom {btn_bottom:.1} px is outside the window at 1024×700"

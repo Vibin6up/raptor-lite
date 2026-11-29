@@ -194,6 +194,26 @@ const FINALITY_PACER_KEY: &str = "finality";
 /// restore hanging out the per-reply timeout per request.
 const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
+/// P6-X63b (Michael 11-27, the GUI's quick fallback): the time ALL the
+/// configured servers together get to connect and finish the TLS
+/// handshake before the fast path gives up on Electrum and the P2P scan
+/// runs — no error screen, no question. The transport's own 15 s connect
+/// and 15 s handshake bounds apply per server, so two silent servers
+/// used to hold a restore up to a minute before the fallback; this caps
+/// the wait at about 10 s in total. Until a server connects, each attempt
+/// gets a fair share of what is left (split over it and the untried
+/// servers after it), so a silent first server cannot spend the whole
+/// budget and leave the next one untried: the fallback is for NONE of
+/// them connecting. Once a server has connected, a failure mid-exchange
+/// keeps the exchange deadline above (today's rule).
+pub const ELECTRUM_CONNECT_BUDGET: Duration = Duration::from_secs(10);
+
+/// P6-X63b: the start of the message an Electrum fast restore that
+/// reached no server carries (`CoreWarning::ElectrumDisagreement`), so a
+/// display can tell "no server answered, the P2P scan runs instead"
+/// apart from a disagreement mid-exchange.
+pub const ELECTRUM_UNREACHABLE: &str = "no reachable electrum server";
+
 /// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
 /// completeness cross-check's subscribe burst to the other server —
 /// the same small-reply shape as the exchange, so the same 20 s bound.
@@ -401,6 +421,52 @@ pub fn spv_scan_pass() -> Option<u32> {
         0 | 1 => None,
         n => Some(n),
     }
+}
+
+/// P6-X63b: what this startup's fast restore (the verified Electrum
+/// path) is doing, for the first-scan screens' step list and their
+/// "using the peer-to-peer network instead" line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastRestoreStatus {
+    /// The exchange with the Electrum servers is running.
+    Asking,
+    /// The servers' history was proven and kept.
+    Done,
+    /// No server connected within [`ELECTRUM_CONNECT_BUDGET`] (or every
+    /// one refused): the P2P scan runs instead.
+    Unreachable,
+    /// A server answered but the exchange failed (a disagreement, an
+    /// unproven reply, a timeout mid-exchange): the P2P scan runs, with
+    /// the `ElectrumDisagreement` warning as before.
+    Failed,
+}
+
+/// P6-X63b: the fast-restore status slot (0 = no attempt in this
+/// startup; 1..=4 = the [`FastRestoreStatus`] variants). Process-global
+/// like [`SCAN_PASS`]: one startup runs at a time.
+static FAST_RESTORE_STATUS: AtomicU32 = AtomicU32::new(0);
+
+/// P6-X63b: the startup fast restore's status, `None` while this
+/// startup has not tried it.
+pub fn spv_fast_restore_status() -> Option<FastRestoreStatus> {
+    match FAST_RESTORE_STATUS.load(Ordering::Acquire) {
+        1 => Some(FastRestoreStatus::Asking),
+        2 => Some(FastRestoreStatus::Done),
+        3 => Some(FastRestoreStatus::Unreachable),
+        4 => Some(FastRestoreStatus::Failed),
+        _ => None,
+    }
+}
+
+fn set_fast_restore_status(status: Option<FastRestoreStatus>) {
+    let n = match status {
+        None => 0,
+        Some(FastRestoreStatus::Asking) => 1,
+        Some(FastRestoreStatus::Done) => 2,
+        Some(FastRestoreStatus::Unreachable) => 3,
+        Some(FastRestoreStatus::Failed) => 4,
+    };
+    FAST_RESTORE_STATUS.store(n, Ordering::Release);
 }
 
 /// P6-X60: the pass slot for pass index `pass` of a pass loop (0-based),
@@ -1087,7 +1153,7 @@ enum FastRestoreError {
 impl std::fmt::Display for FastRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable(d) => write!(f, "no reachable electrum server: {d}"),
+            Self::Unreachable(d) => write!(f, "{ELECTRUM_UNREACHABLE}: {d}"),
             Self::TipMismatch(d) => write!(f, "electrum tip disagreement: {d}"),
             Self::Unproven(u) => write!(f, "{u}"),
             Self::Exchange(d) => write!(f, "electrum exchange failed: {d}"),
@@ -1738,6 +1804,9 @@ impl SpvRuntime {
     /// to filter, nothing to observe) and a warning is emitted — a
     /// wallet without addresses has no unconfirmed txs to track.
     pub fn startup(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        // P6-X63b: a new startup has not tried the fast path yet (a
+        // restart after an earlier attempt must not show its outcome).
+        set_fast_restore_status(None);
         // P5-FX-011 (Michael's D8): a fresh process has an empty
         // rebroadcast registry — the ledger's unmined `OwnBroadcast`
         // rows are the persistent record of what is still owed. Reload
@@ -2075,7 +2144,18 @@ impl SpvRuntime {
                     // exchange each round would delay the fallback by
                     // the whole deadline).
                     let fast = if self.fast_restore_armed() && !self.fast_restore_failed {
-                        match self.electrum_fast_restore(wallet, &watch, start) {
+                        // P6-X63b: the first-scan screens show the step and,
+                        // when no server answered, the P2P fallback line.
+                        set_fast_restore_status(Some(FastRestoreStatus::Asking));
+                        nudge_sync_progress();
+                        let outcome = self.electrum_fast_restore(wallet, &watch, start);
+                        set_fast_restore_status(Some(match &outcome {
+                            Ok(_) => FastRestoreStatus::Done,
+                            Err(FastRestoreError::Unreachable(_)) => FastRestoreStatus::Unreachable,
+                            Err(_) => FastRestoreStatus::Failed,
+                        }));
+                        nudge_sync_progress();
+                        match outcome {
                             Ok(r) => Some(r),
                             Err(e) => {
                                 self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
@@ -4764,32 +4844,74 @@ impl SpvRuntime {
                 ))
             };
             let mut last_error: Option<FastRestoreError> = None;
+            // P6-X63b: the connect budget, shared by every server until
+            // one has connected (then the exchange deadline alone rules).
+            let connect_deadline = Instant::now() + ELECTRUM_CONNECT_BUDGET;
+            let mut connected_once = false;
             for (idx, server) in cfg.servers.iter().enumerate() {
                 if Instant::now() >= deadline {
                     last_error = Some(deadline_err());
                     break;
                 }
+                let connect_left = connect_deadline.saturating_duration_since(Instant::now());
+                if !connected_once && connect_left.is_zero() {
+                    last_error = Some(FastRestoreError::Unreachable(format!(
+                        "no server connected within {ELECTRUM_CONNECT_BUDGET:?}"
+                    )));
+                    break;
+                }
                 let endpoint = match Self::electrum_endpoint(server, cfg.socks5.as_deref()) {
                     Some(e) => e,
                     None => {
-                        last_error = Some(FastRestoreError::Unreachable(
-                            format!("{server}: not a host:port"),
-                        ));
+                        // P6-X63b: after a server connected, its failure
+                        // (a mid-exchange one, today's rule) stays the
+                        // reported error: "unreachable" is only for no
+                        // reach at all (the GUI's plain fallback line).
+                        if !connected_once {
+                            last_error = Some(FastRestoreError::Unreachable(
+                                format!("{server}: not a host:port"),
+                            ));
+                        }
                         continue;
                     }
                 };
                 // P6-V31: a refused TLS key is an unreachable server.
-                let mut client = match ElectrumClient::connect_pinned(
-                    &endpoint,
-                    self.electrum_pins.as_ref(),
-                )
-                .await
-                {
-                    Ok(c) => c,
-                    Err(e) => {
+                // P6-X63b: before the first connect, the attempt gets a
+                // fair share of what is left of the shared connect budget:
+                // what is left, split over this server and the untried
+                // ones after it (review C1). One silent server (SYNs
+                // dropped, a hung TLS handshake) then cannot spend the
+                // whole budget and leave the next server untried. A
+                // server that fails fast leaves its share to the rest;
+                // the last one gets all that is left.
+                let untried = u32::try_from(cfg.servers.len() - idx)
+                    .unwrap_or(u32::MAX)
+                    .max(1);
+                let connect_share = connect_left / untried;
+                let connect =
+                    ElectrumClient::connect_pinned(&endpoint, self.electrum_pins.as_ref());
+                let attempt = if connected_once {
+                    Ok(connect.await)
+                } else {
+                    tokio::time::timeout(connect_share, connect).await
+                };
+                let mut client = match attempt {
+                    Ok(Ok(c)) => {
+                        connected_once = true;
+                        c
+                    }
+                    Ok(Err(e)) => {
                         self.note_cert_refusal(&e);
+                        if !connected_once {
+                            last_error = Some(FastRestoreError::Unreachable(format!(
+                                "{server}: {e}"
+                            )));
+                        }
+                        continue;
+                    }
+                    Err(_elapsed) => {
                         last_error = Some(FastRestoreError::Unreachable(format!(
-                            "{server}: {e}"
+                            "{server}: no connection within its {connect_share:?} share of the {ELECTRUM_CONNECT_BUDGET:?} connect budget"
                         )));
                         continue;
                     }
