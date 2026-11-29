@@ -87,6 +87,20 @@ const SPORK_SPECIAL_TX_FEE_ID: &str = "10021";
 /// with the frozen `set_settings` row; `None`/absent = preset default).
 pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";
 
+/// P6-X77-f1 (X77 Fable review C1/C2): the saved first-scan-pending flag.
+/// The wallet's FIRST scan (the one that runs after a restore or key
+/// import, from the persisted scan-from height) can still change the
+/// coin list, so sends wait for it. The flag lives in the settings table
+/// of the wallet file itself: `Some("1")` = pending, `Some("0")` =
+/// settled marker, `None` (key absent — every wallet that was created,
+/// not restored) = allowed. Written by the restore / import entry points
+/// (`wallet_runtime`) and cleared at the ONE place the runtime declares
+/// the scan settled (`spv::emit_steady`'s settled branch) — `rl sync`
+/// reaches that point, a restart mid-first-scan keeps it set, and a plain
+/// CLI one-shot that never syncs refuses until the user syncs (C1: the
+/// live sync line read all four wrong).
+pub(crate) const FIRST_SCAN_PENDING_KEY: &str = "first_scan_pending";
+
 /// A draft is valid for ten minutes from creation (Fable F13): while it
 /// sits unconfirmed its inputs can move under it — a spend by another tx,
 /// our own unmined broadcast (the P3-H5 hold), a confirmation. An expired
@@ -1042,6 +1056,11 @@ fn draft_send_from(
                     "destination-updatable futures are not supported yet (the v0 builder hardcodes updatableByDestination=false)".into(),
                 ));
             }
+            // P6-X77-f1: early in a first scan the spork row is missing too;
+            // the first-scan refusal is the one to show.
+            if first_scan_pending(wallet_db(rt)?)? {
+                return Err(CoreError::FirstScanPending);
+            }
             let fee_rt = spork22_futures_fee_rt(rt).ok_or_else(|| {
                 CoreError::Other(
                     "future send refused: spork 22 (the futures fee) is unknown — run `sync` so the sporks phase lands first"
@@ -1072,6 +1091,20 @@ fn draft_send_from(
     let keychain = rt.keychain.as_ref();
     let imported = rt.imported.as_ref();
     require_keys(rt)?;
+
+    // P6-X77-f1 (X77 Fable review C1/C2; supersedes P6-X77): refuse Send
+    // (fixed amount — `Max` dispatches to `draft_send_max` above, which
+    // carries the same guard) while this wallet's FIRST scan is pending —
+    // the saved flag, set by the restore / import entry points and
+    // cleared at the one place the runtime declares the scan settled.
+    // The live sync line was the wrong source (it read settled in the
+    // CLI — which never syncs — after a restart mid-first-scan, while a
+    // first scan is paused, and right after a restore; and unsettled on
+    // every app start of a settled wallet). No key (created or older
+    // wallets) is allowed; any other value is refused (fail closed).
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
 
     // 1. Coins: the ledger's selectable utxos (`DraftContext`). P6-V03
     //    (finding 025): each coin carries its REAL input size — 180 B on an
@@ -1381,6 +1414,13 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     let keychain = rt.keychain.as_ref();
     require_keys(rt)?;
     let db = wallet_db(rt)?;
+    // P6-X77-f1: the same first-scan guard as `draft_send_from` — Send
+    // all is its own builder (line: the `Max` arm returns here), so it
+    // needs the same saved-flag refusal while the wallet's first scan
+    // has not settled (C1/C2: the flag, not the live line).
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
 
     // 1. Coins: the ledger's selectable utxos (`DraftContext`) — ALL of
     //    them; there is no selection step for Max. Finding 001: only the
@@ -1542,6 +1582,13 @@ pub(crate) fn draft_asset_send(
     // 1. Verified-metadata gate (PLAN §6.8) — before the ledger, before
     //    any draft state.
     let db = wallet_db(rt)?;
+    // P6-X77-f1 (C3): the first-scan guard before the metadata gate — a
+    // wallet whose first scan is still running may gain (or lose) asset
+    // coins as it settles, so an asset send waits for it like a plain
+    // send does.
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
     // P6-AS5 (spec 3.4): an asset this wallet created gets its verified row
     // from its own confirmed creating tx, once.
     crate::asset_issue::verify_meta_from_ledger(db, &req.asset_id);
@@ -2228,6 +2275,31 @@ fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
             .ok()
             .map(Some)
             .ok_or_else(|| CoreError::Other(format!("corrupt {FEE_RATE_KEY} setting"))),
+    }
+}
+
+/// P6-X77-f1 (X77 Fable review C1/C2): the send-side read of the saved
+/// first-scan flag. This REPLACES the live sync line (`scan_settled`) as
+/// the Send / Send-all / redraft / sweep / asset-send gate:
+///
+/// - absent key (`None`) = allowed — created wallets and every wallet
+///   written before this flag existed;
+/// - `"1"` = refused with [`CoreError::FirstScanPending`] until the
+///   runtime clears it at the settled point (`spv::note_settled`);
+/// - `"0"` = allowed (the settled marker, kept so a re-restore into the
+///   same file sees a definite state);
+/// - anything else is refused like `"1"` (fail closed) until a settled
+///   scan clears it the same way; a read error is refused too.
+///
+/// The live line is kept only for consolidation (X61), which has its own
+/// window semantics; the flag is what makes the CLI one-shot, a restart
+/// mid-first-scan, a paused scan and the first seconds after a restore
+/// all behave the same (C1), and stops a settled wallet from reading
+/// "unsettled" on every app start (C2).
+pub(crate) fn first_scan_pending(db: &WalletDb) -> Result<bool, CoreError> {
+    match db.settings_get(FIRST_SCAN_PENDING_KEY).map_err(core_err)? {
+        None => Ok(false),
+        Some(v) => Ok(v != "0"),
     }
 }
 
@@ -2962,6 +3034,14 @@ pub(crate) fn redraft_at_priority(
     rt: &mut CoreRuntime,
     refused: DraftId,
 ) -> Result<Draft, CoreError> {
+    // P6-X77-f1 (C4): the first-scan guard BEFORE `refused_for_fee.take()`
+    // — a refused redraft must not consume the single-use remembered
+    // entry, or the next attempt would see `UnknownDraft` and the
+    // "send again at Priority" offer would be lost.
+    let db = wallet_db(rt)?;
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
     let Some((id, r)) = rt.refused_for_fee.take() else {
         return Err(CoreError::UnknownDraft);
     };
@@ -3092,6 +3172,12 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         CoreError::Other("this wallet holds no imported keys — import one first".into())
     })?;
     let db = wallet_db(rt)?;
+    // P6-X77-f1 (C3): the same first-scan guard as `draft_send` — a sweep
+    // built on a coin list the first scan can still change is a sweep of
+    // nothing.
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
 
     // 1. Coins: the ledger's selectable utxos (`DraftContext`).
     let ctx = DraftContext::load(rt, db)?;
@@ -3279,6 +3365,10 @@ pub(crate) fn sweep_one_dust(
         }
     };
     let db = wallet_db(rt)?;
+    // P6-X77-f1 (C3): the same first-scan guard as `draft_send`.
+    if first_scan_pending(db)? {
+        return Err(CoreError::FirstScanPending);
+    }
 
     // 1. The one coin, straight from the ledger (frozen coins are not in
     //    `selectable_utxos`; this path spends it on purpose).
@@ -4785,7 +4875,9 @@ mod tests {
     #[allow(clippy::expect_used, clippy::unwrap_used)]
     mod v32 {
         use super::b32;
-        use super::f13::{CountingBroadcaster, feed_mined_funding, foreign_addr, start_unlocked};
+        use super::f13::{
+            CountingBroadcaster, feed_mined_funding, foreign_addr, ledger_path, start_unlocked,
+        };
         use super::*;
         use crate::api::{AssetSendRequest, RestoreSource, RestoreWallet};
         use crate::asset_meta::MetaSource;
@@ -4941,6 +5033,13 @@ mod tests {
             .unwrap();
             core.unlock(SecretString::new(PW.to_string()))
                 .await
+                .unwrap();
+            // P6-X77-f1 (X77 Fable review C1): the fixture funds the wallet
+            // with mined coins — its first scan is settled, so clear the
+            // saved first-scan flag the restore writes ("0" = settled).
+            WalletDb::open(ledger_path(&dir))
+                .unwrap()
+                .settings_set("first_scan_pending", "0")
                 .unwrap();
             (core, dir)
         }
