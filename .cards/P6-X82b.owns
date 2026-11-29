@@ -1,0 +1,11 @@
+# P6-X82b (rl-spv: F1 cold-open one transaction, F2 missing dat mid-swap, F5 probe fallback, F4 two tests)
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/error.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/sml_probe.rs
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/tests/it/header_backfill.rs
+crates/rl-spv/tests/it/main.rs
+.cards/P6-X82b.owns
+RETRY-NOTES-p6-x82b-storefix.md

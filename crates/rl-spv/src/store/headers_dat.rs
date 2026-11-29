@@ -1191,10 +1191,16 @@ pub(crate) fn recover_pending_extension(
             return Ok(base);
         }
         if let Some(records) = records {
-            let have = fs::metadata(dir.join("headers.dat"))
-                .map_err(StoreError::Io)?
-                .len()
-                / RECORD_SIZE;
+            // P6-X82b (X82 review F2): a dat a cleanup deleted counts
+            // as zero records — a count mismatch that keeps the old
+            // base and drops the marker (the open then creates an empty
+            // dat the driver refills), not an open error. Any other
+            // metadata failure still surfaces.
+            let have = match fs::metadata(dir.join("headers.dat")) {
+                Ok(m) => m.len() / RECORD_SIZE,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(StoreError::Io(e)),
+            };
             if have != records {
                 // The rename did not land on this dat: keep the old
                 // base (best-effort marker drop, as above).
