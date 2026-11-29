@@ -10240,6 +10240,7 @@ mod tests {
                 let txs: Vec<RawTx> = self.inner.blocks[(*h - 1) as usize]
                     .ids
                     .iter()
+                    .filter(|id| !self.time.kept.borrow().contains(id))
                     .filter_map(|id| self.inner.by_txid.get(id))
                     .filter(|tx| self.inner.matches(tx))
                     .cloned()
@@ -10251,7 +10252,13 @@ mod tests {
             Ok(())
         }
         fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
-            self.inner.request_txs(txids)
+            let kept = self.time.kept.borrow();
+            let given: Vec<Hash256> = txids
+                .iter()
+                .filter(|id| !kept.contains(id))
+                .copied()
+                .collect();
+            self.inner.request_txs(&given)
         }
         fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
             self.inner.add_elements(items)
@@ -10299,12 +10306,14 @@ mod tests {
         }
     }
 
-    /// The time in a rig, for all its peers.
+    /// What all peers of a rig have in common: the time, mostly.
     struct RigTime {
         /// A poll takes this long.
         poll_ms: std::cell::Cell<u64>,
         /// A stretch of the chain that takes six times as long.
         dense: std::cell::Cell<Option<(u64, u64)>>,
+        /// Txs that no peer delivers.
+        kept: std::cell::RefCell<BTreeSet<Hash256>>,
     }
 
     /// The peers dialed so far: host, and whether it was dropped.
@@ -10323,7 +10332,13 @@ mod tests {
         peers: ScriptedPeers,
         paid: BTreeSet<Hash256>,
         seen: BTreeSet<Hash256>,
+        withheld: Vec<(Hash256, u64)>,
         next: u64,
+    }
+
+    /// The tx that pays the wallet of a [`SwitchRig`] in block `h`.
+    fn pays_at(h: u64) -> RawTx {
+        repro_receive_tx(10_000_000 + h as u32, Hash160::from_stored([11u8; 20]))
     }
 
     const SWITCH_BLOCKS: u64 = 4600;
@@ -10339,7 +10354,7 @@ mod tests {
             let mut extras = vec![Vec::new(); nblocks as usize];
             let mut paid = BTreeSet::new();
             for h in (200..=nblocks).step_by(200) {
-                let tx = repro_receive_tx(10_000_000 + h as u32, mine);
+                let tx = pays_at(h);
                 paid.insert(tx.txid());
                 extras[(h - 1) as usize].push(tx);
             }
@@ -10366,6 +10381,7 @@ mod tests {
             let time = Rc::new(RigTime {
                 poll_ms: std::cell::Cell::new(10),
                 dense: std::cell::Cell::new(None),
+                kept: std::cell::RefCell::default(),
             });
             let peers = Rc::new(std::cell::RefCell::new(Vec::new()));
             let dial = {
@@ -10426,6 +10442,7 @@ mod tests {
                 peers,
                 paid,
                 seen: BTreeSet::new(),
+                withheld: Vec::new(),
                 next: 1,
             }
         }
@@ -10441,6 +10458,7 @@ mod tests {
             let b = self.net.scan_batch(&self.watch, self.next).unwrap();
             assert!(b.scanned + 1 >= self.next, "the frontier went back");
             self.next = b.scanned + 1;
+            self.withheld.extend(b.withheld);
             for ev in b.events {
                 if let ScanEvent::Tx { tx, .. } = ev {
                     self.seen.insert(tx.txid());
@@ -10470,6 +10488,21 @@ mod tests {
         fn forget_failure(&self, host: &str) {
             self.net
                 .record_dial(&Endpoint::new(host.to_string(), 22), true);
+        }
+
+        /// `host` does not answer the next dial, and is up when a speed check
+        /// asks, which needs no batch boundary.
+        fn revive_when_asked(&self, host: &'static str, pace: Pace) {
+            self.paces.borrow_mut().remove(host);
+            self.net
+                .record_dial(&Endpoint::new(host.to_string(), 22), false);
+            SCRIPTED_DIALS.with_borrow_mut(|d| {
+                let paces = Rc::clone(&self.paces);
+                d.as_mut().unwrap().speed = Box::new(move |_| {
+                    paces.borrow_mut().insert(host.to_string(), pace);
+                    pace.shows()
+                });
+            });
         }
 
         /// Everything dialed so far: (second, host).
@@ -10629,20 +10662,8 @@ mod tests {
             "x107-mute",
             &[(A, Some(QUICK)), (B, Some(mute)), (C, Some(QUICK))],
         );
-        // Only A and B at first: C is taken out after the first dial.
-        rig.paces.borrow_mut().remove(C);
-        // It comes back when the check asks the rig's table, which needs no
-        // batch boundary.
-        rig.net
-            .record_dial(&Endpoint::new(C.to_string(), 22), false);
-        SCRIPTED_DIALS.with_borrow_mut(|d| {
-            let d = d.as_mut().unwrap();
-            let paces = Rc::clone(&rig.paces);
-            d.speed = Box::new(move |_| {
-                paces.borrow_mut().insert(C.to_string(), QUICK);
-                QUICK.shows()
-            });
-        });
+        // Only A and B at first.
+        rig.revive_when_asked(C, QUICK);
         assert!(!rig.batch());
         assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
         // Mute from 2.4 s on, replaced 10 s later (the quick one had its
@@ -10651,6 +10672,33 @@ mod tests {
         assert!(rig.secs() < 40, "{}", rig.secs());
         assert_eq!(rig.slow_marks(), [format!("{B}:22")]);
         rig.finish();
+    }
+
+    /// P6-X107-f1: nobody delivers the payment in block 200, and then one of
+    /// the two peers goes mute. The replaced scanner is the only one that saw
+    /// the payment missing: the batch hands it out all the same, once.
+    #[test]
+    fn a_switch_inside_the_batch_keeps_its_withheld_payment() {
+        // Both have nothing to say between two blocks, so the missing payment
+        // is asked for again at once.
+        let mute = Pace {
+            gap_ms: 45,
+            answers: 300,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-withheld",
+            &[(A, Some(pace(45))), (B, Some(mute)), (C, None)],
+        );
+        rig.revive_when_asked(C, pace(45));
+        let missing = (pays_at(200).txid(), 200);
+        rig.time.kept.borrow_mut().insert(missing.0);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
+        assert_eq!(rig.withheld, [missing], "found at or below block 300");
+        assert!(!rig.batch());
+        assert!(!rig.batch());
+        assert_eq!(rig.withheld, [missing], "once");
+        assert!(!rig.seen.contains(&missing.0));
     }
 
     /// P6-X107 7d: a session of two is refilled once when a third and a
@@ -11050,29 +11098,85 @@ mod tests {
         assert_eq!(rig.connected(), [A, B, C, E], "{:?}", rig.dials());
     }
 
-    /// P6-X107 5b: peers that are all slow (a slow line) are not replaced by
-    /// a bench that looked faster; nor is one at 60 % of the others. And
-    /// blocks that take six times as long do not make it a slower one: it
-    /// is in them, and out of them, later than the others.
-    #[test]
-    fn equally_slow_peers_and_one_at_sixty_percent_stay() {
-        for (tag, gap_ms, dense, until) in [
-            ("x107-bench-even", 12, None, 3000),
-            ("x107-bench-sixty", 20, None, 2000),
-            ("x107-bench-dense", 20, Some((1500, 2200)), 2000),
-        ] {
-            let mut rig = bench_rig(tag, pace(12), pace(gap_ms), Some(QUICK));
-            rig.time.dense.set(dense);
-            // (The lag rule knows no speed: it would drop the one at 60 % in
-            // the end.)
-            while rig.next <= until {
-                assert!(!rig.batch());
-                assert_eq!(rig.dialed(), BENCH_START, "{tag}");
-                assert_eq!(rig.connected(), [A, B, C, D], "{tag}");
-            }
-            assert!(rig.secs() > 33, "{tag}: {}", rig.secs());
-            assert!(rig.slow_marks().is_empty(), "{tag}");
+    /// P6-X107 5b: D serves one block in `gap_ms`, the others one in 12 ms,
+    /// and the bench looks faster: nobody is replaced up to block `until`,
+    /// which is past the first boundary where the rule judges.
+    fn the_session_stays(tag: &str, gap_ms: u64, dense: Option<(u64, u64)>, until: u64) {
+        let mut rig = bench_rig(tag, pace(12), pace(gap_ms), Some(QUICK));
+        rig.time.dense.set(dense);
+        while rig.next <= until {
+            assert!(!rig.batch());
+            assert_eq!(rig.dialed(), BENCH_START, "{tag}");
+            assert_eq!(rig.connected(), [A, B, C, D], "{tag}");
         }
+        assert!(rig.secs() > 33, "{tag}: {}", rig.secs());
+        assert!(rig.slow_marks().is_empty(), "{tag}");
+    }
+
+    /// P6-X107 5b: peers that are all slow (a slow line) are not replaced by
+    /// a bench that looked faster.
+    #[test]
+    fn equally_slow_peers_stay() {
+        the_session_stays("x107-bench-even", 12, None, 4000);
+    }
+
+    /// P6-X107 5b: nor is one at 60 % of the others. (The lag rule knows no
+    /// speed: it would drop that one in the end.)
+    #[test]
+    fn a_peer_at_sixty_percent_stays() {
+        the_session_stays("x107-bench-sixty", 20, None, 3000);
+    }
+
+    /// P6-X107 5b: and blocks that take six times as long do not make it a
+    /// slower one: it is in them, and out of them, later than the others.
+    #[test]
+    fn a_peer_at_sixty_percent_stays_in_dense_blocks() {
+        the_session_stays("x107-bench-dense", 20, Some((1500, 2200)), 2001);
+    }
+
+    /// P6-X107-f1: the wallet's addresses grow at the very boundary where the
+    /// session changes: the new scanner watches the new one from its first
+    /// block on.
+    #[test]
+    fn a_switch_at_the_boundary_where_the_watch_grows_takes_it_along() {
+        let mut rig = bench_rig("x107-bench-grow", QUICK, THIRD, Some(QUICK));
+        let mine = std::mem::take(&mut rig.watch.hash160s);
+        rig.watch.hash160s.push(Hash160::from_stored([12u8; 20]));
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.next, 3001);
+        // (Only what matched by chance.)
+        rig.seen.clear();
+        rig.watch.hash160s.extend(mine);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B, C, E]);
+        for h in [3200, 3400] {
+            assert!(rig.seen.contains(&pays_at(h).txid()), "{h}");
+        }
+        // (The blocks below are the growth re-check's, rl-core's.)
+        rig.paid = (3200..=6000)
+            .step_by(200)
+            .map(|h| pays_at(h).txid())
+            .collect();
+        assert_eq!(rig.paid.len(), 15);
+        rig.finish();
+    }
+
+    /// P6-X107-f1: the bench peer was banned (by another part of the app)
+    /// after it was measured: it is not dialed.
+    #[test]
+    fn a_bench_peer_that_was_banned_is_not_dialed() {
+        let mut rig = bench_rig("x107-bench-banned", QUICK, THIRD, Some(QUICK));
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.next, 3001);
+        let banned = (Endpoint::new(E.to_string(), 22), BadData::InvalidPmt);
+        drain_session_bans(&rig.dir, vec![banned], &mut BTreeSet::new());
+        assert!(!rig.batch());
+        assert_eq!(rig.dialed(), BENCH_START);
+        assert!(!rig.connected().contains(&E.to_string()));
     }
 
     /// P6-X107 5b: who served slowly in this scan is the last one to dial in
