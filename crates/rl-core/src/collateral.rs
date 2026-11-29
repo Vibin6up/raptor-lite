@@ -13,9 +13,10 @@
 //! coin locked after its consolidation plan was made is refused there with
 //! the same error. And the reverse direction, `set_locked` refuses to
 //! LOCK a coin a consolidation is already sending (its confirm holds the
-//! coin reserved while it signs, and a run keeps it until the run ends):
-//! `CoreError::Other` of `IN_CONSOLIDATION` — locking it now would strand
-//! the consolidation. Unlocking is never refused.
+//! coin reserved while it signs, and the run keeps it until that coin's
+//! transaction is sent, refused or dropped): `CoreError::Other` of
+//! `IN_CONSOLIDATION` — locking it now would not stop the transaction that
+//! spends it. Unlocking is never refused.
 //!
 //! Why not `FLAG_FROZEN`: the ledger flag is a stored per-row bit with no
 //! Core API, and the lock must hold BY DEFAULT for a coin nobody marked.
@@ -186,11 +187,11 @@ pub(crate) fn set_locked(
     if !is_collateral {
         return Err(CoreError::Other(NOT_A_COLLATERAL.into()));
     }
-    // P6-X88c C1: locking a coin a consolidation is sending would strand it
-    // (its next transaction spends it and the smartnode ends). The coin is
-    // reserved by a confirm that is signing or a run that has not ended;
-    // refuse the LOCK. Unlocking is never refused (the coin is being moved
-    // to the wallet's own address, so nothing can be lost by unlocking).
+    // P6-X88c C1: a lock would not stop a consolidation that already spends
+    // this coin, so the user would believe in a lock that does not hold. The
+    // coin is reserved by a confirm that is signing, or by a run whose
+    // transaction for it is not settled yet; refuse the LOCK. Unlocking is
+    // never refused.
     if locked && rt.consolidation.reserved().contains(&outpoint) {
         return Err(CoreError::Other(IN_CONSOLIDATION.into()));
     }

@@ -2463,7 +2463,10 @@ impl Core {
     /// the wallet (P6-X88, contract change). There is no global off.
     /// Errors: `NoWallet`; `Other("That coin is no longer a smartnode
     /// collateral in this wallet.")` for a coin that is not one of
-    /// [`Self::collateral_coins`] now; the store's write error.
+    /// [`Self::collateral_coins`] now; `Other("This coin is in a
+    /// consolidation that is being sent. Lock it once that finishes.")` when
+    /// locking a coin a consolidation holds (P6-X88c; unlocking is never
+    /// refused); the store's write error.
     pub async fn set_collateral_locked(
         &self,
         outpoint: OutPoint,

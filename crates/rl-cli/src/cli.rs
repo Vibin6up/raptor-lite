@@ -2518,13 +2518,19 @@ fn confirm_error_message(e: &CoreError) -> String {
             "broadcast rejected: two network peers refused it ({r}). {}",
             rl_core::broadcast::NOTHING_RECORDED
         ),
-        // P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked
-        // after the plan) gets its own line; the Send sentence's "this send"
-        // is wrong here. Send's draft refusal keeps its own text.
+        _ => e.to_string(),
+    }
+}
+
+/// P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked after
+/// the plan) gets its own line: the Send sentence's "this send" is wrong
+/// there. Send, asset sends, sweeps and futures keep Core's own sentence.
+fn consolidate_confirm_error_message(e: &CoreError) -> String {
+    match e {
         CoreError::CollateralLocked { .. } => {
             "A coin in this plan is a locked smartnode collateral. Nothing was sent.".into()
         }
-        _ => e.to_string(),
+        _ => confirm_error_message(e),
     }
 }
 
@@ -4179,7 +4185,13 @@ fn consolidate_flow(
     }
     let run = match calls.confirm(id, password) {
         Ok(r) => r,
-        Err(e) => return report_error(&confirm_error_message(&e), json, v1_exit_code(&e)),
+        Err(e) => {
+            return report_error(
+                &consolidate_confirm_error_message(&e),
+                json,
+                v1_exit_code(&e),
+            );
+        }
     };
     calls.listen_for_ctrl_c();
     if json {
@@ -7159,13 +7171,19 @@ mod tests {
             },
         };
         assert_eq!(
-            confirm_error_message(&e),
+            consolidate_confirm_error_message(&e),
             "A coin in this plan is a locked smartnode collateral. Nothing was sent."
         );
-        // The catch-all keeps every other confirm refusal's own text.
+        // Every other command's confirm keeps Core's own sentence.
+        assert_eq!(confirm_error_message(&e), e.to_string());
+        // Every other consolidation refusal keeps the shared text.
         assert_eq!(
-            confirm_error_message(&CoreError::WrongPassword),
+            consolidate_confirm_error_message(&CoreError::WrongPassword),
             CoreError::WrongPassword.to_string()
+        );
+        assert_eq!(
+            consolidate_confirm_error_message(&CoreError::SpendingWindowClosed),
+            confirm_error_message(&CoreError::SpendingWindowClosed)
         );
     }
 }
