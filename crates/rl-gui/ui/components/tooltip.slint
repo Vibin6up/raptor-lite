@@ -16,6 +16,7 @@
 // Base elements and theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { PopPos } from "pop-pos.slint";
 
 export component KitTooltip inherits Rectangle {
     // The one line of text ("Back", "Home", "Wallet unlocked — click to lock").
@@ -25,6 +26,24 @@ export component KitTooltip inherits Rectangle {
     // The wait before the box appears (Theme.m-normal + Theme.m-fast = 350 ms would be
     // two motion tokens; the finding asks for 300 ms, so it is this one literal).
     in property<duration> delay: 300ms;
+    // The owner's box in the parent's coordinates, and the area the box stays inside
+    // (its origin in the parent's coordinates and its size; 0 = no constraint on that
+    // axis). P6-X109: the box opens beside its owner by the shared PopPos rule
+    // (pop-pos.slint) — 8 px below it, left edges aligned, slid left to stay inside the
+    // area, above when no room below. A caller that passes no area (size 0) gets the
+    // plain below placement, and a `tooltip-end` owner keeps its old right-edge
+    // alignment.
+    in property<length> anchor-x: 0px;
+    in property<length> anchor-y: 0px;
+    in property<length> anchor-width: 0px;
+    in property<length> anchor-height: 0px;
+    in property<length> area-x: 0px;
+    in property<length> area-y: 0px;
+    in property<length> area-width: 0px;
+    in property<length> area-height: 0px;
+    // A button at the window's right edge aligns the box's right edge with its own
+    // (only while no area is given — with one, the clamp does the same).
+    in property<bool> tooltip-end: false;
 
     // Test mirror: the box is on screen now.
     out property<bool> showing: root.visible;
@@ -40,6 +59,12 @@ export component KitTooltip inherits Rectangle {
     visible: root.shown && root.text != "" && (root.armed || root.delay <= 0ms);
     width: label.preferred-width + 2 * Theme.s2;
     height: label.preferred-height + 2 * Theme.s1;
+    // P6-X109: beside the owner (the shared PopPos rule, pop-pos.slint). Without an
+    // area on the x axis a tooltip-end owner keeps its old right-edge alignment.
+    x: root.tooltip-end && root.area-width <= 0px
+        ? root.anchor-x + root.anchor-width - self.width
+        : PopPos.x(root.anchor-x, self.width, root.area-x, root.area-width);
+    y: PopPos.y(root.anchor-y, root.anchor-height, self.height, root.area-y, root.area-height);
     border-radius: Theme.r-sm;
     background: Theme.surface;
     border-color: Theme.border;
