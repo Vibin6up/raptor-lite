@@ -1,0 +1,7 @@
+# P6-X88c: no lock on a coin being consolidated (C1); the consolidation's own refusal line (C2); lock docs (C3)
+.cards/P6-X88c.owns
+crates/rl-core/src/collateral.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/it/collateral_lock.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-cli/src/cli.rs
