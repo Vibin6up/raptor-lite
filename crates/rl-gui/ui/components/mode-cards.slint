@@ -143,11 +143,11 @@ export component ModeCards inherits HorizontalLayout {
             // blocks, so a Private (P2P) scan catches them only through RL's
             // full-block catch-up — anything older than about a day is missed,
             // and a coin an old future spent still reads spendable. Tokens
-            // someone else sent DO reach a Private restore (the full-block
-            // scan sees the asset data inside the output) — which is why this
-            // note says "assets you created or minted", not "asset
-            // transactions". word-wrap: the sentence outgrows the half-width
-            // card on one line.
+            // someone else sent DO reach a Private restore (the filtered-block
+            // scan (public-key-hash matches) finds the output by its key hash,
+            // asset data or not) — which is why this note says "assets you
+            // created or minted", not "asset transactions". word-wrap: the
+            // sentence outgrows the half-width card on one line.
             futures-note := Text {
                 text: "Private can miss futures and assets you created or minted more than about a day ago.";
                 color: Theme.muted;
@@ -267,8 +267,8 @@ export component ModeCards inherits HorizontalLayout {
             // hash of its WHOLE script, and a token output's script carries the
             // asset data, so a token someone else sent in a transaction that
             // paid this wallet no RTM never comes back to the wallet; a
-            // Private (full-block) restore scans it and finds it. The Private
-            // notes' style: content width, word-wrap.
+            // Private restore's filtered-block scan (public-key-hash matches)
+            // finds it. The Private notes' style: content width, word-wrap.
             tokens-note := Text {
                 text: "Fast can miss tokens other people sent you. Private finds those.";
                 color: Theme.muted;

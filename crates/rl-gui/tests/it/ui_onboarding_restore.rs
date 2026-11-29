@@ -768,7 +768,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
 /// Fast: Electrum lists an output under the hash of its whole script, and a
 /// token output's script carries the asset data — so a token someone else
 /// sent (in a transaction that paid the wallet no RTM) never comes back; a
-/// Private restore finds it.
+/// Private restore's filtered-block scan (public-key-hash matches) finds it.
 const FUTURES_NOTE: &str =
     "Private can miss futures and assets you created or minted more than about a day ago.";
 const FAST_TOKENS_NOTE: &str = "Fast can miss tokens other people sent you. Private finds those.";

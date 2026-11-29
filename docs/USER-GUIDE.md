@@ -278,14 +278,14 @@ older is missed, and a coin an old future spent can still read as spendable. The
 the Electrum servers instead: they list everything that pays the wallet's own scripts, so they
 find the wallet's own futures, creates and mints, and tokens the wallet sent or got back as
 change. But a token someone else sends sits in an output whose script carries the asset's data,
-and the servers index outputs by the hash of the whole script, so that token never comes back to
-the wallet — even when the same transaction paid it nothing.
+and the servers index outputs by the hash of the whole script, so that token comes back only if
+the same transaction also paid the wallet RTM.
 
 Which mode to pick: if the wallet used futures or created or minted assets, restore in **Fast** —
 the servers list that older history too, and the wallet still proves each answer against its own
 headers before it uses it (a server cannot fake a transaction, but it can leave one out — a
-better choice, not a guarantee). A wallet that also received tokens from other people sees them
-only in a **Private** restore.
+better choice, not a guarantee). A wallet that also received tokens from other people, in
+transactions that paid it no RTM, sees those only in a **Private** restore.
 
 **Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
 **I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
