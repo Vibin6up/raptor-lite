@@ -16,8 +16,8 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
-import { KitFocusRing } from "../components/kit.slint"; // P6-W31: the mode cards' ring
-import { ScanProgress } from "../components/scan-progress.slint"; // P6-X60
+import { ModeCards } from "../components/mode-cards.slint"; // P6-X63b: shared with import
+import { ScanProgress, ScanStep } from "../components/scan-progress.slint"; // P6-X60, P6-X63b
 import { ListView } from "std-widgets.slint";
 
 /// The restore screen's view state (the VM writes; the form reads).
@@ -43,7 +43,7 @@ export global OnboardingRestore {
     // "I don't know" is selected — the full-history cost line.
     in property<string> birthday-hint: "";
     in property<[string]> months: []; // ["I don't know", "<current month>", ..., "<genesis month>"]
-    in property<int> mode-sel: 0; // 0 = Private, 1 = Fast
+    in property<int> mode-sel: 1; // 0 = Private, 1 = Fast (the default, P6-X63b)
     in property<bool> restore-in-flight: false;
     in property<string> error: "";
     in property<string> progress: "";
@@ -55,6 +55,10 @@ export global OnboardingRestore {
     in property<string> blocks-line: "";
     in property<string> eta-line: "";
     in property<string> peers-line: "";
+    // P6-X63b: the step list, the total bar and the P2P fallback line.
+    in property<[ScanStep]> steps;
+    in property<float> total-fraction: 0.0;
+    in property<string> note-line: "";
     in property<bool> created: false;
     callback words-edited(t: string);
     callback count-selected(n: int);
@@ -65,56 +69,8 @@ export global OnboardingRestore {
     callback password-edited(t: string, name: string); // P6-V20
 }
 
-// P6-W31 (left from V28): a Private / Fast card's keyboard stop (one per card, over
-// the card). Space / Return pick the card; Left / Up pick Private and Right / Down
-// pick Fast (the radio-group arrows — the screen moves the focus with the pick). The
-// kit ring shows while the card holds KEYBOARD focus; a pointer press drops it.
-component ModeCardKeys inherits FocusScope {
-    in property<int> mode: 0;
-    in-out property<bool> keyboard-focus: false;
-    callback pick(mode: int);
-
-    // P6-W36 (delta review a3 F1): the radio role, label and state sit on this focused
-    // stop (they were on the pointer TouchArea, which never holds the focus), and the
-    // default action picks the card as Space does.
-    in property<string> label;
-    in property<bool> checked: false;
-    accessible-role: AccessibleRole.radio-button;
-    accessible-checkable: true;
-    accessible-checked: root.checked;
-    accessible-label: root.label;
-    accessible-action-default => {
-        root.pick(root.mode);
-    }
-
-    focus-gained(reason) => {
-        root.keyboard-focus = reason != FocusReason.pointer-click;
-    }
-    focus-lost(reason) => {
-        root.keyboard-focus = false;
-    }
-    key-pressed(event) => {
-        if (event.text == Key.Space || event.text == Key.Return) {
-            root.pick(root.mode);
-            return accept;
-        }
-        if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
-            root.pick(0);
-            return accept;
-        }
-        if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
-            root.pick(1);
-            return accept;
-        }
-        return reject;
-    }
-
-    KitFocusRing {
-        shown: root.has-focus && root.keyboard-focus;
-        target-width: root.width;
-        target-height: root.height;
-    }
-}
+// P6-X63b: the mode cards (and their keyboard stops) live in
+// components/mode-cards.slint, shared with the import screen.
 
 export component OnboardingRestoreScreen inherits FocusScope {
     // Window focus lands here while this screen is shown; it forwards to the
@@ -363,230 +319,14 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             }
                         }
 
-                        // Private / Fast (PLAN §7.2) as two equal cards (P6-UI2f): each
-                        // carries a radio mark and its own note (the privacy note under
-                        // Fast, the futures note under Private — wording unchanged), and
-                        // the selection is a 2 px accent BORDER, not a fill (the old
-                        // filled row read as a solid block next to bare text).
-                        // `stretch` on the cross axis: both cards take the row's height
-                        // (the taller note wins), so the pair stays equal.
-                        mode-row := HorizontalLayout {
+                        // Private / Fast (PLAN §7.2): the shared cards (P6-X63b —
+                        // the import screen shows the same component; Fast is the
+                        // default on both, Michael 11-27).
+                        mode-row := ModeCards {
                             width: parent.width;
-                            spacing: Theme.s2;
-                            cross-axis-alignment: stretch;
-
-                            private-card := Rectangle {
-                                width: (parent.width - Theme.s2) / 2;
-                                background: Theme.surface;
-                                border-radius: Theme.r-md;
-                                border-color: OnboardingRestore.mode-sel == 0 ? Theme.accent : Theme.border;
-                                border-width: Theme.s1 / 2;
-
-                                VerticalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    padding: Theme.s3;
-                                    spacing: Theme.s2;
-                                    cross-axis-alignment: start;
-
-                                    private-header := HorizontalLayout {
-                                        spacing: Theme.s2;
-                                        cross-axis-alignment: center;
-
-                                        private-radio := Rectangle {
-                                            width: Theme.s3;
-                                            height: Theme.s3;
-                                            border-radius: Theme.s3 / 2;
-                                            border-width: Theme.s1 / 2;
-                                            border-color: OnboardingRestore.mode-sel == 0
-                                                ? Theme.accent : Theme.muted;
-                                            accessible-role: none;
-
-                                            private-radio-dot := Rectangle {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                width: Theme.s2;
-                                                height: Theme.s2;
-                                                border-radius: Theme.s2 / 2;
-                                                background: Theme.accent;
-                                                visible: OnboardingRestore.mode-sel == 0;
-                                                accessible-role: none;
-                                            }
-                                        }
-
-                                        private-title-t := Text {
-                                            accessible-role: none;
-                                            text: "Private";
-                                            color: Theme.text;
-                                            font-size: Theme.t-body;
-                                            font-weight: 600;
-                                        }
-                                    }
-
-                                    private-subtitle-t := Text {
-                                        accessible-role: none;
-                                        text: "P2P only, slower";
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                    }
-
-                                    // P5-FX-016i (Michael's 11-14 call, "A for now"): Core
-                                    // never puts tx types 6-10 (futures, asset txs) in
-                                    // filtered blocks, so a Private (P2P) restore catches
-                                    // them only through RL's full-block catch-up — anything
-                                    // older than about a day is missed, and a coin an old
-                                    // future spent still reads spendable. The note lives
-                                    // under the Private card (P6-UI2f: each card carries
-                                    // its own note) and points such wallets at Fast
-                                    // (Electrum, verified). word-wrap: the sentence
-                                    // outgrows the half-width card on one line.
-                                    futures-note := Text {
-                                        text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                        wrap: TextWrap.word-wrap;
-                                        // The card layout's CONTENT width: `parent.width`
-                                        // is the layout's full width, padding included
-                                        // (P6-UI2f-R F1: the text wrapped into the s3
-                                        // padding and touched the card border).
-                                        width: parent.width - 2 * Theme.s3;
-                                        accessible-role: AccessibleRole.text;
-                                        accessible-label: "Private mode futures note";
-                                        accessible-value: self.text;
-                                    }
-                                }
-
-                                private-key := ModeCardKeys {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    mode: 0;
-                                    label: "Private";
-                                    checked: OnboardingRestore.mode-sel == 0;
-                                    pick(m) => {
-                                        OnboardingRestore.mode-selected(m);
-                                        if (m == 1) {
-                                            fast-key.focus();
-                                        }
-                                    }
-                                }
-
-                                private-click := TouchArea {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    accessible-role: none; // P6-W36: the radio is private-key
-                                    pointer-event(e) => {
-                                        if (e.kind == PointerEventKind.down) {
-                                            // P6-W36 (a3 F1): both cards: a ring left on the other card (Tab to it,
-                                            // then a click here) went stale.
-                                            private-key.keyboard-focus = false;
-                                            fast-key.keyboard-focus = false;
-                                        }
-                                    }
-                                    clicked => {
-                                        OnboardingRestore.mode-selected(0);
-                                    }
-                                }
-                            }
-
-                            fast-card := Rectangle {
-                                width: (parent.width - Theme.s2) / 2;
-                                background: Theme.surface;
-                                border-radius: Theme.r-md;
-                                border-color: OnboardingRestore.mode-sel == 1 ? Theme.accent : Theme.border;
-                                border-width: Theme.s1 / 2;
-
-                                VerticalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    padding: Theme.s3;
-                                    spacing: Theme.s2;
-                                    cross-axis-alignment: start;
-
-                                    fast-header := HorizontalLayout {
-                                        spacing: Theme.s2;
-                                        cross-axis-alignment: center;
-
-                                        fast-radio := Rectangle {
-                                            width: Theme.s3;
-                                            height: Theme.s3;
-                                            border-radius: Theme.s3 / 2;
-                                            border-width: Theme.s1 / 2;
-                                            border-color: OnboardingRestore.mode-sel == 1
-                                                ? Theme.accent : Theme.muted;
-                                            accessible-role: none;
-
-                                            fast-radio-dot := Rectangle {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                width: Theme.s2;
-                                                height: Theme.s2;
-                                                border-radius: Theme.s2 / 2;
-                                                background: Theme.accent;
-                                                visible: OnboardingRestore.mode-sel == 1;
-                                                accessible-role: none;
-                                            }
-                                        }
-
-                                        fast-title-t := Text {
-                                            accessible-role: none;
-                                            text: "Fast";
-                                            color: Theme.text;
-                                            font-size: Theme.t-body;
-                                            font-weight: 600;
-                                        }
-                                    }
-
-                                    fast-subtitle-t := Text {
-                                        accessible-role: none;
-                                        text: "Electrum, verified";
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                    }
-
-                                    // Fable 031 (B3): the one-line privacy note under the
-                                    // Fast option (the same one the network screen gets
-                                    // under "Enable Electrum"): the server learns this
-                                    // wallet's addresses.
-                                    fast-note := Text {
-                                        text: "The Electrum server learns this wallet's addresses.";
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                        wrap: TextWrap.word-wrap;
-                                        // The content width, as the futures note's.
-                                        width: parent.width - 2 * Theme.s3;
-                                        accessible-role: AccessibleRole.text;
-                                        accessible-label: "Fast mode privacy note";
-                                    }
-                                }
-
-                                fast-key := ModeCardKeys {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    mode: 1;
-                                    label: "Fast";
-                                    checked: OnboardingRestore.mode-sel == 1;
-                                    pick(m) => {
-                                        OnboardingRestore.mode-selected(m);
-                                        if (m == 0) {
-                                            private-key.focus();
-                                        }
-                                    }
-                                }
-
-                                fast-click := TouchArea {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    accessible-role: none; // P6-W36: the radio is fast-key
-                                    pointer-event(e) => {
-                                        if (e.kind == PointerEventKind.down) {
-                                            private-key.keyboard-focus = false; // P6-W36 (a3 F1): both cards
-                                            fast-key.keyboard-focus = false;
-                                        }
-                                    }
-                                    clicked => {
-                                        OnboardingRestore.mode-selected(1);
-                                    }
-                                }
+                            mode-sel: OnboardingRestore.mode-sel;
+                            mode-selected(m) => {
+                                OnboardingRestore.mode-selected(m);
                             }
                         }
 
@@ -628,6 +368,9 @@ export component OnboardingRestoreScreen inherits FocusScope {
                         blocks-line: OnboardingRestore.blocks-line;
                         eta-line: OnboardingRestore.eta-line;
                         peers-line: OnboardingRestore.peers-line;
+                        steps: OnboardingRestore.steps;
+                        total-fraction: OnboardingRestore.total-fraction;
+                        note-line: OnboardingRestore.note-line;
                         close-note: "You can close the window. The restore picks up where it left off when you open the wallet again.";
                         cancel => {
                             OnboardingRestore.cancel-requested();

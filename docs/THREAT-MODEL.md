@@ -120,7 +120,16 @@ PLAN §13 rates bloom privacy "weak by nature — Certain".
 
 ### 5.2 Electrum proves facts, not completeness
 
-The Electrum accelerator is off by default (PLAN §5.11). When on, every fact
+The Electrum accelerator's Settings switch is off by default, so steady-state
+sync is P2P only (PLAN §5.11). The GUI's restore-from-words and import screens
+preselect **Fast** (P6-X63b, Michael 11-27: "they will prefer the speed of
+electrum and they should be steered to it"): unless the user picks Private, that one
+first scan asks the Electrum servers, even with the switch off. The servers
+then see the user's IP address and the addresses the wallet asks about (a VPN
+or the SOCKS5 setting hides the IP; the addresses are what Fast trades for
+speed). The card says so in those words before the user starts. When no
+server connects within 10 s the scan falls back to P2P on its own and the
+screen says so. When on, every fact
 it reports is cryptographically proven (§3.5), so a malicious server cannot
 forge a confirmed tx. What it cannot prove is **completeness**: a server can
 silently leave history out. Detection is a cross-check, not a guarantee —

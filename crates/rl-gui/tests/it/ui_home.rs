@@ -20,8 +20,10 @@ use rl_core::api::{
     Balances, FutureDirection, FutureLock, PeerSummary, Snapshot, SyncPhase, SyncProgress,
     TxStatus, TxSummary, WalletInfo,
 };
+use rl_core::spv::ScanState;
 use rl_core::{BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush, snapshot_to_flush};
+use rl_gui::vm::home::UNSETTLED_NOTE;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -1846,5 +1848,278 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_1024_and_480() {
                 "{at}: the pill overlaps by {ox:.1}x{oy:.1} px"
             );
         }
+    }
+}
+
+/// P6-X69c (card test): an `it` through the real Home. While X69's
+/// settled-state slot is unsettled the note "Still scanning. This balance is
+/// not final yet." shows under the card; the reopen words carry the
+/// re-check's real numbers ("Checking for spent coins, X of Y") and the short
+/// catch-up's count ("Catching up N new blocks") — and once settled (or with
+/// no scan phase in the process) nothing shows. The node-less test process
+/// keeps the slot at `None`, so the test seam sets X69's state on the VM
+/// (in production `AppVm::write_home` polls `rl_core::spv::spv_scan_state`).
+#[test]
+fn home_scan_note_shows_unsettled_and_hides_settled() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // Settled world (the fake snapshot's steady state), no scan phase in this
+    // process: no note, no words.
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+            confirmed_sats: 1_250_000_000,
+            ..Balances::default()
+        })));
+    assert!(home().get_scan_note_text().is_empty(), "settled: no note");
+    assert!(
+        home().get_scan_progress_text().is_empty(),
+        "settled: no words"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), UNSETTLED_NOTE)
+            .next()
+            .is_none(),
+        "the real Home renders no note line while settled"
+    );
+
+    // An in-flight first scan: the note only (the scan's own words live on
+    // the onboarding screens — X60/X63b own those, not Home).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(ScanState::Initial));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::Scanning,
+                height: 100,
+                target_height: 1_000_000,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+    }
+    assert_eq!(
+        home().get_scan_note_text().as_str(),
+        "Still scanning. This balance is not final yet."
+    );
+    assert!(
+        home().get_scan_progress_text().is_empty(),
+        "no progress words on Home while the first scan runs"
+    );
+
+    // Unsettled re-check: the note + "Checking for spent coins, X of Y"
+    // (the re-check's cursor of the marker, from its per-batch progress).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(ScanState::Recheck));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::Scanning,
+                height: 12_345,
+                target_height: 31_000_000,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+    }
+    assert_eq!(
+        home().get_scan_note_text().as_str(),
+        "Still scanning. This balance is not final yet."
+    );
+    assert_eq!(
+        home().get_scan_progress_text().as_str(),
+        "Checking for spent coins, 12,345 of 31,000,000"
+    );
+    // The REAL Home renders both lines (the screen binds the global).
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Still scanning. This balance is not final yet."
+        )
+        .next()
+        .is_some(),
+        "the real Home renders the note"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Checking for spent coins, 12,345 of 31,000,000"
+        )
+        .next()
+        .is_some(),
+        "the real Home renders the re-check words"
+    );
+
+    // A short catch-up after the scan finished: the balance IS final — no
+    // note, only the words.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(ScanState::CatchUp));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::Scanning,
+                height: 30_999_950,
+                target_height: 31_000_000,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+    }
+    assert!(
+        home().get_scan_note_text().is_empty(),
+        "catch-up: the balance is final — no note"
+    );
+    assert_eq!(
+        home().get_scan_progress_text().as_str(),
+        "Catching up 50 new blocks"
+    );
+
+    // Caught up: the words clear too.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::SteadyState,
+                height: 31_000_000,
+                target_height: 31_000_000,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+    }
+    assert!(
+        home().get_scan_progress_text().is_empty(),
+        "caught up: no words"
+    );
+
+    // Settled: everything clears (one more flush writes the globals).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.home_mut().set_scan_state(Some(ScanState::Settled));
+        v.handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+            confirmed_sats: 1_250_000_000,
+            ..Balances::default()
+        })));
+    }
+    assert!(home().get_scan_note_text().is_empty(), "settled: no note");
+    assert!(
+        home().get_scan_progress_text().is_empty(),
+        "settled: no words"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), UNSETTLED_NOTE)
+            .next()
+            .is_none(),
+        "the real Home hides the note line once settled"
+    );
+}
+
+/// P6-X69c (card test): the note and the worst-case words (a long-history
+/// re-check) fit the window at 1024x700 and at the 480x360 minimum — both
+/// lines sit in the FIXED section above the rows Flickable, so at the
+/// minimum size the PAGE scrolls (P6-MT1b) and the lines render in full:
+/// their boxes stay inside the window, below the balance card, nothing
+/// clipped.
+#[test]
+fn home_scan_note_and_words_fit_at_1024_and_480() {
+    let (app, vm) = app_on_home();
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        // The worst-case words: a long-history re-check.
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.home_mut().set_scan_state(Some(ScanState::Recheck));
+            v.handle_flush(&UiFlush {
+                sync: Some(SyncProgress {
+                    phase: SyncPhase::Scanning,
+                    height: 99_999_999,
+                    target_height: 999_999_999,
+                    peers: 3,
+                    eta_secs: None,
+                    last_error: None,
+                    next_retry_secs: None,
+                    uncovered_below: None,
+                }),
+                ..Default::default()
+            });
+        }
+        settle();
+        let note = ElementHandle::find_by_accessible_label(app.as_ref(), UNSETTLED_NOTE)
+            .next()
+            .unwrap_or_else(|| panic!("{w}x{h}: the note renders"));
+        let words = ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Checking for spent coins, 99,999,999 of 999,999,999",
+        )
+        .next()
+        .unwrap_or_else(|| panic!("{w}x{h}: the words render"));
+        let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+            .next()
+            .expect("the balance card");
+        let (np, ns) = (note.absolute_position(), note.size());
+        let (wp, ws) = (words.absolute_position(), words.size());
+        let (cp, cs) = (card.absolute_position(), card.size());
+        assert!(
+            np.x >= 0.0 && np.x + ns.width <= w,
+            "{w}x{h}: the note lies inside the window ({:.1}..{:.1})",
+            np.x,
+            np.x + ns.width
+        );
+        assert!(
+            wp.x >= 0.0 && wp.x + ws.width <= w,
+            "{w}x{h}: the words lie inside the window ({:.1}..{:.1})",
+            wp.x,
+            wp.x + ws.width
+        );
+        assert!(
+            np.y >= cp.y + cs.height - 1.0,
+            "{w}x{h}: the note sits BELOW the card (note y={:.1}, card bottom={:.1})",
+            np.y,
+            cp.y + cs.height
+        );
+        assert!(
+            wp.y >= np.y + ns.height,
+            "{w}x{h}: the words sit BELOW the note (words y={:.1}, note bottom={:.1})",
+            wp.y,
+            np.y + ns.height
+        );
+        assert!(
+            wp.y - (np.y + ns.height) <= 13.0,
+            "{w}x{h}: the words sit DIRECTLY under the note (gap {:.1} px — the page \
+             column spacing is s3 = 12 px)",
+            wp.y - (np.y + ns.height)
+        );
+        assert!(
+            wp.y + ws.height <= h,
+            "{w}x{h}: the words' bottom ({:.1}) stays inside the window — the fixed \
+             section, the page scrolls below, nothing clipped",
+            wp.y + ws.height
+        );
     }
 }
