@@ -60,7 +60,7 @@
 //! Filters are reloaded on every ban-triggered reload and at every 500
 //! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -545,6 +545,14 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     expected: HashMap<Hash256, Expectation>,
     /// Per peer: txids it still owes delivery of.
     pending_from: HashMap<usize, Vec<Hash256>>,
+    /// Blocks each peer was asked for BEFORE the last re-partition and has
+    /// not answered yet (P6-X107), with how often: those answers come first
+    /// on the wire and were computed under the filter of that time, which
+    /// did not hold the moved share, so they confirm nothing.
+    stale_answers: Vec<HashMap<u64, u32>>,
+    /// Peers retired or banned mid-pass (P6-X107): what still arrives from
+    /// them is dropped ([`Self::reassign`] asked the others for it again).
+    out: Vec<bool>,
     /// Txids delivered at least once (dedupes a second peer's copy).
     delivered: HashSet<Hash256>,
     /// Each delivered txid → the peer that FIRST delivered it (P4-A2-4):
@@ -833,6 +841,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             batch_cache: HashMap::new(),
             expected: HashMap::new(),
             pending_from: HashMap::new(),
+            stale_answers: vec![HashMap::new(); n],
+            out: vec![false; n],
             delivered: HashSet::new(),
             delivered_by: HashMap::new(),
             withheld: Vec::new(),
@@ -1108,14 +1118,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 let Some((i, msg)) = inbox.try_pop() else {
                     break;
                 };
-                if i < self.inbound_stage.len() && self.banned[i].is_none() {
+                if i < self.inbound_stage.len() && self.banned[i].is_none() && !self.out[i] {
                     self.inbound_stage[i].push_back(msg);
                     staged += 1;
                 }
             }
         }
         for i in 0..self.peers.len() {
-            if self.banned[i].is_some() {
+            if self.banned[i].is_some() || self.out[i] {
                 continue;
             }
             // Shared-channel peers deliver their scan payloads through
@@ -1132,8 +1142,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     match msg {
                         ScanMessage::MerkleBlock(mb) => self.handle_merkle_block(i, mb, sink)?,
                         ScanMessage::Tx(tx) => self.handle_tx(i, tx, sink)?,
-                        ScanMessage::NotFound(txid) => {
-                            acted |= self.resolve_lost(i, txid, false, sink)?;
+                        ScanMessage::NotFound(hash) => {
+                            // A block it was asked for before a
+                            // re-partition is answered by this too.
+                            let height = self.inflight_height(i, &hash);
+                            if let Some(height) = height {
+                                self.take_stale_answer(i, height);
+                            }
+                            acted |= self.resolve_lost(i, hash, false, sink)?;
                         }
                         // inv / islock (PLAN §5.9): the mempool watcher's
                         // surface, not the scanner's — the scanner drives
@@ -1144,9 +1160,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 None => acted |= self.flush_dry_peer(i, sink)?,
             }
         }
-        self.retire_dead(sink)?;
-        self.retire_stalled(sink)?;
-        self.retire_lagging(sink)?;
+        self.retire_dead()?;
+        self.retire_stalled()?;
+        self.retire_lagging()?;
         if self.done {
             // The current pass just finished — by a confirming
             // round-trip above, or because a retirement (a dead or a
@@ -1562,6 +1578,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for q in self.inflight.iter_mut() {
             q.clear();
         }
+        self.stale_answers.iter_mut().for_each(HashMap::clear);
         self.next_batch = vec![0; self.peers.len()];
         self.audit_cursor = vec![0; self.peers.len()];
         self.pass_done.clear();
@@ -1631,7 +1648,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 // stripped a match out of its PMT. `MalformedMessage` is
                 // the closest reason rl-p2p's enum offers — the PMT lied
                 // by omission (its four reasons predate the audit).
-                self.ban(h, BadData::MalformedMessage, sink)?;
+                self.ban(h, BadData::MalformedMessage)?;
             } else {
                 sink.event(ScanEvent::Warning {
                     message: format!(
@@ -1721,6 +1738,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for q in self.inflight.iter_mut() {
             q.clear();
         }
+        self.stale_answers.iter_mut().for_each(HashMap::clear);
         self.next_batch = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
@@ -1870,25 +1888,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .collect()
     }
 
-    /// Bitmask of the live peers.
-    fn live_mask(&self) -> u8 {
-        self.live_peers().iter().fold(0u8, |m, &i| m | (1 << i))
-    }
-
     /// The confirmation mask of the current pass: in the defence
     /// (phase 3) only the peers holding the defence load
     /// (`defence_peers` — every live peer at the pass's start); a peer
     /// that connected later holds no defence filter and confirms
     /// nothing. In the audit (phase 4) the audit-load peers
-    /// (`audit_peers`, same shape). In every other phase the live set.
+    /// (`audit_peers`, same shape). In every other phase the peers of the
+    /// current load, dead or not (P6-X107): each holds a share nobody else
+    /// does, so a height asked for after one of them died must wait for
+    /// the re-partition ([`Self::retire_dead`]), not go without its share.
     fn defence_mask(&self) -> u8 {
-        if self.phase == 3 {
-            self.defence_peers.iter().fold(0u8, |m, &i| m | (1 << i))
-        } else if self.phase == 4 {
-            self.audit_peers.iter().fold(0u8, |m, &i| m | (1 << i))
-        } else {
-            self.live_mask()
-        }
+        let peers = match self.phase {
+            3 => &self.defence_peers,
+            4 => &self.audit_peers,
+            _ => &self.last_load_peers,
+        };
+        peers.iter().fold(0u8, |m, &i| m | (1 << i))
     }
 
     /// The height range of batch `b` (clamped at the pass end).
@@ -2090,17 +2105,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Ban peer `p` for 24 h (bad data) and move its ranges to the
     /// survivors: a fresh load across them (the banned peer's element
     /// share is re-partitioned into survivors, and the banned peer never
-    /// sees the elements again), everything not yet confirmed loses its
-    /// old confirmations (the old load no longer applies), and the
-    /// survivors' in-flight window already covers those heights. Only
+    /// sees the elements again) and every unfinished height starts over
+    /// under it ([`Self::reassign`]). Only
     /// live peers can survive: a dead session cannot confirm and is
     /// retired separately (without a ban) by [`Self::retire_dead`].
-    fn ban(
-        &mut self,
-        p: usize,
-        reason: BadData,
-        sink: &mut impl ScanSink,
-    ) -> Result<(), ScanError> {
+    fn ban(&mut self, p: usize, reason: BadData) -> Result<(), ScanError> {
         tlog!("TRACE ban peer={p} reason={}", reason.as_str());
         let now = (self.clock)();
         self.banned[p] = Some((now.saturating_add(BAN_DURATION_SECS), reason));
@@ -2119,23 +2128,36 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             });
         }
 
-        self.reassign(&[p], &survivors, sink)
+        self.reassign(&[p], &survivors)
     }
 
-    /// Move the unfinished work of `deads` (peers whose sessions died or
-    /// drained) onto `survivors`: a fresh filter partition across the
-    /// survivors only (each dead peer's element share is re-partitioned
-    /// into them), every not-yet-confirmed height loses its old
-    /// confirmations (the old load no longer applies), and the dead
-    /// peers' in-flight windows and owed txids are void (the
-    /// survivors' window already covers those heights, and the re-fetch
-    /// re-establishes tx delivery).
-    fn reassign(
-        &mut self,
-        deads: &[usize],
-        survivors: &[usize],
-        sink: &mut impl ScanSink,
-    ) -> Result<(), ScanError> {
+    /// Move the unfinished work of `deads` (peers whose sessions died, were
+    /// retired or banned) onto `survivors`: a fresh filter partition across
+    /// the survivors only, so each dead peer's element share is in one of
+    /// theirs, and every unfinished height starts over under it: it loses
+    /// ALL its confirmations and is requested again from every survivor.
+    ///
+    /// P6-X107: a survivor's old confirmation must not stand. It proves the
+    /// block, but the survivor looked at it with a filter that did not hold
+    /// the moved share, so a payment to it would be passed over with the
+    /// height reported as scanned. For the same reason the survivors'
+    /// answers still on the way (asked before the new filters) are counted
+    /// in `stale_answers` and confirm nothing. Finished heights keep their
+    /// state: every share was looked at there.
+    ///
+    /// The cost is at most one window ([`MAX_INFLIGHT_BATCHES`]) per
+    /// re-partition.
+    fn reassign(&mut self, deads: &[usize], survivors: &[usize]) -> Result<(), ScanError> {
+        // What a survivor was asked for and has not answered.
+        for &i in survivors {
+            let bit = 1u8 << i;
+            for h in self.inflight[i].iter().flat_map(|b| &b.heights) {
+                if self.confirmed.get(h).is_none_or(|c| c & bit == 0) {
+                    *self.stale_answers[i].entry(*h).or_insert(0) += 1;
+                }
+            }
+        }
+
         // Fresh partition across the survivors only, under the CURRENT
         // pass's key (the audit pass re-partitions its re-salt, not the
         // session key).
@@ -2146,39 +2168,75 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             self.audit_peers.retain(|&i| survivors.contains(&i));
         }
 
-        // The dead peers' confirmation bits are void for every
-        // unfinished height: their shares were re-partitioned into the
-        // survivors. The survivors' own confirmations stand (PMT
-        // verification does not depend on the filter load), and their
-        // queues may already have consumed those blocks — there is no
-        // way to make them re-verify, so those bits are kept.
+        // Every unfinished height starts over.
         let survivor_mask: u8 = survivors.iter().fold(0, |m, &j| m | (1 << j));
-        let unfinished: Vec<u64> = self
+        let unfinished: BTreeSet<u64> = self
             .mask
             .keys()
             .copied()
             .filter(|h| !self.pass_done.contains(h))
             .collect();
         for h in &unfinished {
-            let conf = self.confirmed.get(h).copied().unwrap_or(0) & survivor_mask;
-            self.confirmed.insert(*h, conf);
+            self.confirmed.insert(*h, 0);
             self.mask.insert(*h, survivor_mask);
         }
         // P4F-15 (finding 032): the rewrite changed who owes what —
         // rebuild the debt/completion counters from the maps.
         self.rebuild_counters();
 
-        // The dead peers' in-flight work and owed txids are void.
+        // The dead peers' in-flight work and owed txids are void. A txid no
+        // survivor owes is listed anew by the block's next answer if it is
+        // the wallet's; a false positive of a dead peer's filter is not, and
+        // the height must not wait for it.
+        let mut batches: BTreeMap<usize, std::sync::Arc<Batch>> = BTreeMap::new();
+        for q in &self.inflight {
+            batches.extend(q.iter().map(|b| (b.idx, std::sync::Arc::clone(b))));
+        }
         for &p in deads {
+            self.out[p] = true;
+            if let Some(stage) = self.inbound_stage.get_mut(p) {
+                stage.clear();
+            }
             self.inflight[p] = VecDeque::new();
-            self.pending_from.remove(&p);
+            for txid in self.pending_from.remove(&p).unwrap_or_default() {
+                let owed = self.pending_from.values().any(|v| v.contains(&txid));
+                if let Some(e) = self.expected.get(&txid)
+                    && !e.delivered
+                    && !owed
+                {
+                    let height = e.height;
+                    self.expected.remove(&txid);
+                    if let Some(c) = self.remaining.get_mut(&height) {
+                        *c = c.saturating_sub(1);
+                    }
+                }
+            }
         }
 
-        // Unfinished heights may complete immediately if the survivors
-        // had already confirmed them under the new load (no-op check,
-        // cheap for the few heights involved).
-        for h in unfinished {
-            self.complete_if_done(h, sink);
+        // Ask every survivor again, batch by batch.
+        let mut again: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+        for h in &unfinished {
+            if let Some(b) = self.batch_index(*h) {
+                again.entry(b).or_default().push(*h);
+            }
+        }
+        for (&b, heights) in &again {
+            let batch = match batches.get(&b) {
+                Some(batch) => std::sync::Arc::clone(batch),
+                None => std::sync::Arc::new(self.build_batch(b)?),
+            };
+            for &i in survivors {
+                let q = &mut self.inflight[i];
+                if let Err(at) = q.binary_search_by_key(&b, |x| x.idx) {
+                    q.insert(at, std::sync::Arc::clone(&batch));
+                }
+                match self.peers[i].request_filtered_blocks(heights) {
+                    // Dead on the send: it owes these heights now, so
+                    // `retire_dead` takes it next.
+                    Ok(()) | Err(PeerError::Dead(_)) => {}
+                    Err(e) => return Err(ScanError::from(e)),
+                }
+            }
         }
         Ok(())
     }
@@ -2194,14 +2252,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// caller reconnects and resumes). A peer that confirmed everything
     /// it was asked for and only owes tx deliveries is not retired: the
     /// tx re-request path handles it.
-    fn retire_dead(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_dead(&mut self) -> Result<(), ScanError> {
         if self.phase == 3 || self.phase == 4 {
             // The defence/audit is best-effort: a dead pass peer simply
             // stops confirming. Its mask bits move to the surviving
             // pass peers (a PMT from another partition still
             // verifies the same heights); when none survive, `step`'s
             // quiet round abandons the pass — the main scan already
-            // finished, and hardening must not stall it.
+            // finished, and hardening must not stall it. So the dead
+            // peer's share is NOT looked at a second time there (nor when
+            // one stalls or lags in these passes): best effort, unlike the
+            // main passes, where `reassign` scans the share again (P6-X107).
             let pass_peers = if self.phase == 3 {
                 &self.defence_peers
             } else {
@@ -2284,7 +2345,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 reason,
             });
         }
-        self.reassign(&deads, &survivors, sink)
+        self.reassign(&deads, &survivors)
     }
 
     /// Retire peers that stalled without advancing (PLAN §5.3): a
@@ -2302,7 +2363,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// [`Self::retire_dead`]. In the defence phase the same rule applies
     /// to the defence peers, whose mask bits move to the surviving
     /// defence peers as in the dead case.
-    fn retire_stalled(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_stalled(&mut self) -> Result<(), ScanError> {
         let now = (self.clock)();
         let stalled: Vec<usize> = if self.phase == 3 || self.phase == 4 {
             let pass_peers = if self.phase == 3 {
@@ -2406,7 +2467,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .into_iter()
             .filter(|&i| !stalled.contains(&i))
             .collect();
-        self.reassign(&stalled, &survivors, sink)
+        self.reassign(&stalled, &survivors)
     }
 
     /// Retire a peer that lags the group (P6-A2o, PLAN §5.3 companion):
@@ -2433,7 +2494,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// same rule applies to the pass peers, whose mask bits move to the
     /// surviving pass peers as in the dead case (best-effort: when none
     /// survive, `step`'s quiet round abandons the pass).
-    fn retire_lagging(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_lagging(&mut self) -> Result<(), ScanError> {
         let now = (self.clock)();
         // P6-A2o-F1: at most one walk per clock second (see
         // `lag_checked_at`). The marks and `LAG_SECS` count whole seconds,
@@ -2613,7 +2674,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .into_iter()
             .filter(|&i| !lagging.contains(&i))
             .collect();
-        self.reassign(&lagging, &survivors, sink)
+        self.reassign(&lagging, &survivors)
     }
 
     /// Record that peer `i` just advanced a height it owes (a verified
@@ -2662,50 +2723,51 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // 1. The payload header must decode.
         let mut d = Decoder::new(&mb.header);
         let Ok(hdr) = BlockHeader::decode(&mut d) else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+            return self.ban(p, BadData::MalformedMessage);
         };
         // 2. It must be one of the heights we asked this peer for (its
         //    hash equals our stored header at that height).
-        let Some(height) = self.inflight[p]
-            .iter()
-            .find_map(|b| b.by_hash.get(&hdr.hash()).copied())
-        else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+        let Some(height) = self.inflight_height(p, &hdr.hash()) else {
+            return self.ban(p, BadData::MalformedMessage);
         };
         let Some(stored) = self.headers.header_at(height) else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+            return self.ban(p, BadData::MalformedMessage);
         };
         // 3. The PMT must extract cleanly and reproduce the stored
         //    merkle root (the proof the txids ride on).
         let Ok(prim) = decode_pmt(&mb.mtree) else {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         };
         let Ok(matches) = prim.extract_matches() else {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         };
         if matches.root != stored.merkle_root {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         }
 
         // 4. Record the confirmation under the current load — and mark
         //    the advance (PLAN §5.3): this peer just confirmed a height
-        //    it owes, so its stall clock resets.
+        //    it owes, so its stall clock resets. An answer asked for before
+        //    a re-partition is an advance too, but no confirmation: its
+        //    filter did not hold the share that moved (P6-X107).
         let bit = 1u8 << p;
-        let old_conf = *self.confirmed.entry(height).or_insert(0);
-        if old_conf & bit == 0 {
-            // P4F-15 (finding 032): the counters move with the bit.
-            let m = self.mask.get(&height).copied().unwrap_or(0);
-            if m & bit != 0 && !self.pass_done.contains(&height) {
-                self.owed[p] = self.owed[p].saturating_sub(1);
-                if let Some(b) = self.batch_index(height)
-                    && (old_conf & m) != m
-                    && ((old_conf | bit) & m) == m
-                {
-                    self.batch_done[b] += 1;
+        if !self.take_stale_answer(p, height) {
+            let old_conf = *self.confirmed.entry(height).or_insert(0);
+            if old_conf & bit == 0 {
+                // P4F-15 (finding 032): the counters move with the bit.
+                let m = self.mask.get(&height).copied().unwrap_or(0);
+                if m & bit != 0 && !self.pass_done.contains(&height) {
+                    self.owed[p] = self.owed[p].saturating_sub(1);
+                    if let Some(b) = self.batch_index(height)
+                        && (old_conf & m) != m
+                        && ((old_conf | bit) & m) == m
+                    {
+                        self.batch_done[b] += 1;
+                    }
                 }
             }
+            *self.confirmed.entry(height).or_insert(0) |= bit;
         }
-        *self.confirmed.entry(height).or_insert(0) |= bit;
         self.note_advance(p);
 
         // 5. Register the matched txids we are owed.
@@ -2777,6 +2839,27 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
         self.complete_if_done(height, sink);
         self.maybe_release()
+    }
+
+    /// The height peer `p` was asked for whose block has `hash`.
+    fn inflight_height(&self, p: usize, hash: &Hash256) -> Option<u64> {
+        self.inflight[p]
+            .iter()
+            .find_map(|b| b.by_hash.get(hash).copied())
+    }
+
+    /// Is peer `p`'s answer for `height` one it was asked for before the
+    /// last re-partition ([`Self::reassign`])? Counts it off.
+    fn take_stale_answer(&mut self, p: usize, height: u64) -> bool {
+        let stale = &mut self.stale_answers[p];
+        let Some(n) = stale.get_mut(&height) else {
+            return false;
+        };
+        *n -= 1;
+        if *n == 0 {
+            stale.remove(&height);
+        }
+        true
     }
 
     /// Process one full `tx` from peer `p`.
