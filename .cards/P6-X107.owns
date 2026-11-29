@@ -7,3 +7,7 @@ crates/rl-spv/src/live/mod.rs
 crates/rl-spv/src/peers.rs
 crates/rl-spv/tests/it/peer_order.rs
 crates/rl-core/src/live.rs
+crates/rl-spv/src/scan/mod.rs
+crates/rl-spv/src/scan/speed.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-core/src/spv.rs

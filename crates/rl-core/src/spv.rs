@@ -397,6 +397,27 @@ fn set_sync_step(step: Option<String>) {
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = step;
 }
 
+/// P6-X107: the step while a scan looks for its peers.
+const PEER_SEARCH_STEP: &str = "looking for fast peers";
+
+/// P6-X107: the step [`PEER_SEARCH_STEP`] stands in for (a re-check of
+/// earlier blocks looks for peers too).
+static STEP_BEFORE_SEARCH: Mutex<Option<String>> = Mutex::new(None);
+
+/// P6-X107: show [`PEER_SEARCH_STEP`] while a scan looks for its peers (the
+/// observer [`crate::live::wire_live_side`] registers).
+pub(crate) fn show_peer_search(on: bool) {
+    let mut before = STEP_BEFORE_SEARCH.lock().unwrap_or_else(|p| p.into_inner());
+    if on {
+        *before = spv_sync_step();
+        set_sync_step(Some(PEER_SEARCH_STEP.to_owned()));
+    } else {
+        set_sync_step(before.take());
+    }
+    drop(before);
+    nudge_sync_progress();
+}
+
 /// P6-X60: the running header extension's `(fetched, total)` headers, or
 /// `None`. A wallet that starts below the header store's base (an older
 /// birthday, a key import) waits for the header pass to extend the store

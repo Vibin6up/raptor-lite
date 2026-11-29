@@ -79,6 +79,47 @@ impl SqliteAddressStore {
         })
     }
 
+    /// P6-X107: the endpoints found slow as scan peers (`host:port`) and the
+    /// unix second each mark ends; empty when none was ever saved.
+    pub(crate) fn slow_marks(&self) -> std::collections::BTreeMap<String, u64> {
+        let read = || -> rusqlite::Result<_> {
+            let conn = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut stmt = conn.prepare("SELECT address, slow_until FROM slow_peers")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+            rows.collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    /// P6-X107: save [`Self::slow_marks`]. The table is created here, outside
+    /// the schema version: an older version of the wallet never looks at it.
+    pub(crate) fn save_slow_marks(
+        &self,
+        marks: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<(), AddressStoreError> {
+        let write = |conn: &Connection| -> rusqlite::Result<()> {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS slow_peers (
+                     address TEXT PRIMARY KEY,
+                     slow_until INTEGER NOT NULL
+                 );
+                 DELETE FROM slow_peers;",
+            )?;
+            for (address, until) in marks {
+                tx.execute(
+                    "INSERT INTO slow_peers (address, slow_until) VALUES (?1, ?2)",
+                    params![address, *until as i64],
+                )?;
+            }
+            tx.commit()
+        };
+        write(&*self.conn()?).map_err(|e| AddressStoreError::Persist(format!("slow peers: {e}")))
+    }
+
     fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, AddressStoreError> {
         self.inner
             .lock()

@@ -903,6 +903,8 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     // step of it re-sends the cached progress so the screens read
     // `spv_header_extension` again.
     rl_spv::live::set_extension_observer(Some(Arc::new(crate::spv::nudge_sync_progress)));
+    // P6-X107: the same while a scan looks for its peers.
+    rl_spv::live::set_peer_search_observer(Some(Arc::new(crate::spv::show_peer_search)));
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())

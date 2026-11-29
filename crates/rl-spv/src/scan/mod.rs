@@ -32,6 +32,7 @@
 pub mod headers;
 pub mod peer;
 pub mod scanner;
+pub(crate) mod speed;
 pub mod tcp;
 
 pub use headers::{HeaderProvider, MemoryHeaders};
