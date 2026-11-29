@@ -484,6 +484,11 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// (its range moves to the survivors, see [`Self::retire_stalled`]);
     /// the initial value is the construction time, so a peer that never
     /// answers stalls STALL_SECS seconds after its first request.
+    /// P6-X107: the clock of a peer that owes nothing starts anew when
+    /// it begins to owe ([`Self::note_owing`]). A fast peer confirms its
+    /// window, then waits for a slow one; the time it waited is not a
+    /// stall of its own, and judging it by that retired the fast peers
+    /// the moment the next batch was requested.
     last_advance: Vec<u32>,
     /// Per peer: the clock time at which the peer first stood lagging
     /// the group — every other confirming peer had already confirmed
@@ -1982,6 +1987,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             let conf = self.confirmed.get(h).copied().unwrap_or(0);
             for i in 0..self.peers.len() {
                 if add & (1 << i) != 0 && conf & (1 << i) == 0 {
+                    if self.owed[i] == 0 {
+                        self.note_owing(i);
+                    }
                     self.owed[i] += 1;
                 }
             }
@@ -2387,6 +2395,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 "TRACE stall-retire peer={d} stalled_s={}",
                 now.saturating_sub(self.last_advance[d])
             );
+            // One plain stderr line, as for a lag retirement (P6-X107).
+            eprintln!(
+                "rl-spv retire_stalled: peer={d} height={}",
+                self.open.iter().min().copied().unwrap_or(self.tip)
+            );
             self.peers[d].disconnect();
         }
         let survivors: Vec<usize> = survivors
@@ -2397,10 +2410,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// Retire a peer that lags the group (P6-A2o, PLAN §5.3 companion):
-    /// a non-banned peer that still owes confirmations while every
-    /// other confirming peer has already confirmed
+    /// a non-banned peer that still owes confirmations while enough of
+    /// the others ([`policy::MIN_SCAN_PEERS`], or every one of them when
+    /// there are fewer) have each already confirmed
     /// [`policy::LAG_SHARE_PERCENT`] percent of the heights it owes is
-    /// behind the group, not mid round-trip. This is the dribble hole
+    /// behind the group, not mid round-trip. P6-X107: it used to take
+    /// EVERY other peer, so two equally slow peers hid each other and
+    /// the scan ran at their pace for good; the peers that are ahead are
+    /// as many as a scan needs, so the ones behind are retired together. This is the dribble hole
     /// [`Self::retire_stalled`] leaves open: a peer that confirms once
     /// every few seconds resets its [`policy::STALL_SECS`] total-silence
     /// clock on every confirmation and never stalls, so its unconfirmed
@@ -2438,8 +2455,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             (0..self.peers.len()).collect()
         };
         // One walk over the open heights: for each peer still owing a
-        // confirmation there, count how many of those heights EVERY
-        // other confirming peer has already confirmed. The denominator
+        // confirmation there, count per OTHER peer how many of those
+        // heights that one has already confirmed. The denominator
         // is the per-peer `owed` counter mirror (O(1)); debug builds
         // re-derive it in `owes_confirmation` against the same maps.
         //
@@ -2453,20 +2470,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             "open set diverged from the open-height counter"
         );
         self.lag_walk_max = self.lag_walk_max.max(self.open.len() as u64);
-        let mut all_others_confirmed = vec![0u64; self.peers.len()];
+        let n = self.peers.len();
+        let mut confirmed_by = vec![vec![0u64; n]; n];
         for h in &self.open {
             let Some(mask) = self.mask.get(h) else {
                 continue;
             };
             let conf = self.confirmed.get(h).copied().unwrap_or(0);
-            for (p, _) in self.peers.iter().enumerate() {
+            for (p, by) in confirmed_by.iter_mut().enumerate() {
                 let bit = 1u8 << p;
                 if *mask & bit == 0 || conf & bit != 0 {
                     continue;
                 }
-                let others = *mask & !bit;
-                if others != 0 && conf & others == others {
-                    all_others_confirmed[p] += 1;
+                let others = *mask & conf;
+                for (q, count) in by.iter_mut().enumerate() {
+                    *count += u64::from((others >> q) & 1);
                 }
             }
         }
@@ -2474,24 +2492,32 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // the group's share, cleared when it catches back up. The mark
         // is NOT touched by a confirmation in between — that is what
         // keeps a dribbler's mark alive across its trickles.
-        for &p in &scope {
-            if self.banned[p].is_some() || self.peers[p].exhausted() {
-                continue;
-            }
+        let live: Vec<usize> = scope
+            .iter()
+            .copied()
+            .filter(|&p| self.banned[p].is_none() && !self.peers[p].exhausted())
+            .collect();
+        for &p in &live {
             let owed = self.owed[p];
-            let behind = owed > 0
-                && all_others_confirmed[p].saturating_mul(100)
-                    >= owed.saturating_mul(policy::LAG_SHARE_PERCENT as u64);
+            let others = live.len() - 1;
+            let ahead = live
+                .iter()
+                .filter(|&&q| {
+                    q != p
+                        && confirmed_by[p][q].saturating_mul(100)
+                            >= owed.saturating_mul(policy::LAG_SHARE_PERCENT as u64)
+                })
+                .count();
+            let behind = owed > 0 && others > 0 && ahead >= policy::MIN_SCAN_PEERS.min(others);
             match (behind, self.lagging_since[p]) {
                 (true, None) => self.lagging_since[p] = Some(now),
                 (false, Some(_)) => self.lagging_since[p] = None,
                 _ => {}
             }
         }
-        let lagging: Vec<usize> = scope
+        let lagging: Vec<usize> = live
             .iter()
             .copied()
-            .filter(|&p| self.banned[p].is_none() && !self.peers[p].exhausted())
             .filter(|&p| {
                 self.lagging_since[p]
                     .is_some_and(|since| now.saturating_sub(since) >= policy::LAG_SECS)
@@ -2579,7 +2605,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // laggard (P6-A2o measurement; neither value is a secret).
             eprintln!(
                 "rl-spv retire_lagging: peer={d} height={}",
-                self.mask.keys().min().copied().unwrap_or(self.tip)
+                self.open.iter().min().copied().unwrap_or(self.tip)
             );
             self.peers[d].disconnect();
         }
@@ -2594,6 +2620,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// merkleblock, or a tx/notfound settling an owed txid): reset its
     /// PLAN §5.3 stall clock.
     fn note_advance(&mut self, i: usize) {
+        self.last_advance[i] = (self.clock)();
+    }
+
+    /// Record that peer `i`, which owed nothing until now, begins to owe
+    /// confirmations (P6-X107): its PLAN §5.3 stall clock starts here. A
+    /// peer that owes all the time never passes here, so a silent one is
+    /// still retired [`policy::STALL_SECS`] seconds after it stopped.
+    fn note_owing(&mut self, i: usize) {
         self.last_advance[i] = (self.clock)();
     }
 
@@ -3222,7 +3256,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// at pass boundaries and after a peer death rewrites the mask bits
     /// — rare events, so the O(heights) walk there is cheap.
     fn rebuild_counters(&mut self) {
-        self.owed = vec![0; self.peers.len()];
+        let owed_before = std::mem::replace(&mut self.owed, vec![0; self.peers.len()]);
         self.batch_done = vec![0; self.nbatches];
         // P6-F013 (finding 013, item 1): re-derive the open-height
         // counter in the same walk (a pass boundary or a peer-death
@@ -3259,6 +3293,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 && let Some(b) = self.batch_index(*h)
             {
                 self.batch_done[b] += 1;
+            }
+        }
+        // P6-X107: a peer the rewrite gave its first debt (a retired
+        // peer's heights moved to it) starts its stall clock now.
+        for (i, before) in owed_before.into_iter().enumerate() {
+            if before == 0 && self.owed[i] > 0 {
+                self.note_owing(i);
             }
         }
     }
