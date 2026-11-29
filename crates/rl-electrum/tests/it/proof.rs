@@ -414,16 +414,19 @@ async fn mempool_entry_refused() {
         height: 100,
         root: h(99),
     };
-    let entry = HistoryEntry {
-        tx_hash: t.txid,
-        height: -1,
-    };
-    let (mut client, _rx) = client_with(Vec::new()).await;
+    // P6-X93: 0 (confirmed inputs) is a mempool mark too, not block 0.
+    for height in [-1, 0] {
+        let entry = HistoryEntry {
+            tx_hash: t.txid,
+            height,
+        };
+        let (mut client, _rx) = client_with(Vec::new()).await;
 
-    let err = VerifiedEntry::prove(&mut client, &store, &anchor, &entry)
-        .await
-        .expect_err("mempool entry must be refused");
-    expect_unproven(&err, UnprovenKind::HeaderNotHeld);
+        let err = VerifiedEntry::prove(&mut client, &store, &anchor, &entry)
+            .await
+            .expect_err("mempool entry must be refused");
+        expect_unproven(&err, UnprovenKind::HeaderNotHeld);
+    }
 }
 
 /// The fetched raw tx that hashes to a different txid refuses.
@@ -668,10 +671,17 @@ async fn mempool_entries_skipped() {
         tx_hash: t.txid,
         height: -1,
     };
+    // P6-X93: a pending payment whose inputs are all confirmed is listed at
+    // height 0; it used to be asked for a proof in block 0, which failed the
+    // whole restore.
+    let pending = HistoryEntry {
+        tx_hash: h(2),
+        height: 0,
+    };
     let replies = vec![merkle_reply(1, 5, t.pos, &t.branch), raw_reply(2, &t.raw)];
     let (mut client, _rx) = client_with(replies).await;
 
-    let v = VerifiedHistory::prove_all(&mut client, &store, &anchor, &[mempool, mined])
+    let v = VerifiedHistory::prove_all(&mut client, &store, &anchor, &[mempool, pending, mined])
         .await
         .expect("mempool entries are skipped, the mined entry proves");
     assert_eq!(v.len(), 1);

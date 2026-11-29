@@ -158,6 +158,19 @@ fn wallet_path(dir: &Path) -> PathBuf {
     dir.join("regtest").join("wallets").join("w.sqlite")
 }
 
+/// P6-X77-f1: clear the saved first-scan-pending flag (`"0"` = the
+/// settled marker) — the restore entry points write `"1"`, and these
+/// fixtures stand for settled wallets (they fund synthetically, never
+/// run the first scan). Must match `FIRST_SCAN_PENDING_KEY` in
+/// `crates/rl-core/src/send.rs` (the module is private, so the literal
+/// travels with each test file).
+fn settle_first_scan(dir: &Path) {
+    let db =
+        rl_store::WalletDb::open(wallet_path(dir)).unwrap_or_else(|e| panic!("open ledger: {e}"));
+    db.settings_set("first_scan_pending", "0")
+        .unwrap_or_else(|e| panic!("settings_set: {e}"));
+}
+
 fn open_db(dir: &Path) -> Option<rusqlite::Connection> {
     let path = wallet_path(dir);
     if !path.exists() {
@@ -422,6 +435,9 @@ impl Fx {
             })
             .await
             .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+        // P6-X77-f1: settled-wallet fixture — clear the flag the restore
+        // wrote (the tests fund synthetically, never run the first scan).
+        settle_first_scan(&self.dir);
     }
 
     async fn unlock(&self) {

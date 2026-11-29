@@ -471,10 +471,19 @@ fn x69_r1_a_paused_scan_does_not_read_settled() {
     rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
     let (mut rt, _rx, db_path, base, starts) = floor_fixture("x69-r1-c5", BASE);
     let wallet = OneWallet(Hash160::from_stored([0xA5; 20]));
+    // P6-X77-f1: a restored wallet's flag keeps its sends refused while its
+    // first scan is paused, and goes with the settled scan.
+    let flag = |db_path: &Path| setting(db_path, "first_scan_pending");
+    rl_store::WalletDb::open(&db_path)
+        .unwrap()
+        .settings_set("first_scan_pending", "1")
+        .unwrap();
 
     rt.startup(&wallet).expect("the paused startup completes");
     assert_eq!(setting(&db_path, "scan_growth_floor"), Some("50".into()));
     assert!(starts.lock().unwrap().is_empty(), "nothing was re-checked");
+    rt.pump(&wallet).expect("a paused round completes");
+    assert_eq!(flag(&db_path).as_deref(), Some("1"), "paused");
     assert_eq!(
         spv_scan_state(),
         Some(ScanState::CatchUp),
@@ -490,6 +499,7 @@ fn x69_r1_a_paused_scan_does_not_read_settled() {
         Some(ScanState::Settled),
         "resumed, re-checked, marker at the tip"
     );
+    assert_eq!(flag(&db_path).as_deref(), Some("0"), "settled");
 
     rl_spv::scan::scanner::set_scan_pause(None);
 }

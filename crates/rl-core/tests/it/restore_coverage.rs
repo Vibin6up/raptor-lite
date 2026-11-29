@@ -277,6 +277,10 @@ struct RestoreSide {
     /// scan step resumes from, as the live side's step 2 does (`None`: the
     /// round has no scan step, as before).
     step2_db: Mutex<Option<PathBuf>>,
+    /// P6-X93: the watch the runtime handed over (by a scan or
+    /// `extend_watch`), as the live side's `last_watch`: its rounds skip
+    /// their scan step while it is empty.
+    handed: Mutex<WatchSet>,
     /// The chain's tip hash (both stores share the same tail, so one
     /// hash serves every round).
     tip_hash: BlockHash,
@@ -363,7 +367,8 @@ impl SpvSide for RestoreSide {
         })
     }
 
-    fn scan(&self, _watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        *self.handed.lock().unwrap() = watch.clone();
         self.scan_starts.lock().unwrap().push(start);
         let mut events: Vec<SpvEvent> = Vec::new();
         if let Some(msg) = self.live_clamp_warning(start) {
@@ -421,12 +426,14 @@ impl SpvSide for RestoreSide {
             .parse::<u64>()
             .ok()
         });
+        let watch = self.handed.lock().unwrap().clone();
         if let Some(scanned) = resume
+            && !watch.is_empty()
             && scanned < TIP
             && scanned + 1 >= self.store_base()
         {
             let ph = self
-                .scan(&WatchSet::default(), scanned + 1)
+                .scan(&watch, scanned + 1)
                 .expect("the scripted scan never fails");
             scan.push(PumpScanBatch {
                 events: ph.events,
@@ -443,7 +450,8 @@ impl SpvSide for RestoreSide {
         }
     }
 
-    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        *self.handed.lock().unwrap() = watch.clone();
         Ok(())
     }
 
@@ -536,6 +544,7 @@ fn restore_extends_a_high_based_store_and_books_the_coin_below_the_old_base() {
         coin: Some((tx.clone(), COIN_HEIGHT)),
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -639,6 +648,7 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         coin: None,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -787,6 +797,7 @@ fn a_created_wallets_first_scan_is_fully_covered() {
         coin: None,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1288,6 +1299,7 @@ fn fast_restore_proves_the_coin_without_p2p_headers_from_genesis() {
         coin: None,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: headers[(TIP - base) as usize].hash(),
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1340,6 +1352,103 @@ fn fast_restore_proves_the_coin_without_p2p_headers_from_genesis() {
         wallet_setting(&dir, "fast-1", "scanned_height"),
         Some(TIP.to_string())
     );
+    // P6-X93: the side was handed the wallet's watch (it was asked for no
+    // scan, so nothing else hands it over): the window and the booked coin.
+    let handed = side.handed.lock().unwrap().clone();
+    assert!(handed.hash160s.contains(&payee), "{handed:?}");
+    assert!(
+        handed
+            .outpoints
+            .iter()
+            .any(|o| o.txid == txid && o.vout == 0),
+        "{handed:?}"
+    );
+
+    core.stop();
+}
+
+/// P6-X93 (X85 review P1, X77 fix check F1): a server one block behind
+/// answers the fast restore. The rounds of the SAME session scan the block
+/// it did not have: a payment in it is booked and the marker reaches the
+/// tip, with no restart. Before, the side never got the wallet's watch and
+/// every round skipped the wallet.
+#[test]
+fn a_fast_restore_from_a_lagging_server_scans_the_rest_in_the_same_session() {
+    let dir = data_dir("fast-lag");
+    let chain_dir = dir.join("main");
+    let base = new_wallet_base();
+    let hashes = chain_hashes();
+    let fake = FakeElectrum::start();
+    let core = core_with_electrum(&dir, &fake.server);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: "fast-lag".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: None,
+    }))
+    .expect("restore lands");
+    let payee = match rt.block_on(core.receive_address(None)) {
+        Address::P2pkh(h) => h,
+        other => panic!("expected a P2PKH receive address, got {other:?}"),
+    };
+    let coin = pay_tx(&payee, 7);
+    let headers = weave_headers(base, &coin, COIN_H2, &hashes);
+    build_weave_store(&chain_dir, base, &headers);
+    *fake.state.lock().unwrap() = FakeState {
+        server_tip: TIP - 1,
+        server_tip_header_hex: header_hex(&headers[(TIP - 1 - base) as usize]),
+        tables: tables_for_coin(&coin, &payee, COIN_H2, &headers, base),
+    };
+    // The block the server does not have yet pays the wallet again.
+    let late = pay_tx(&payee, 8);
+    let side = Arc::new(RestoreSide {
+        chain_dir: chain_dir.clone(),
+        extended: None,
+        extend_ok: Arc::new(AtomicBool::new(true)),
+        pending_cover: Mutex::new(None),
+        cover_requests: Mutex::new(Vec::new()),
+        scan_starts: Mutex::new(Vec::new()),
+        warnings: Mutex::new(Vec::new()),
+        coin: Some((late.clone(), TIP)),
+        coin_emitted: AtomicBool::new(false),
+        step2_db: Mutex::new(Some(chain_dir.join("wallets").join("fast-lag.sqlite"))),
+        handed: Mutex::new(WatchSet::default()),
+        tip_hash: headers[(TIP - base) as usize].hash(),
+    });
+    set_spv_side(side.clone()).expect("spv side wires");
+
+    spv_startup().expect("the lagging server's fast restore lands");
+    assert_eq!(
+        wallet_setting(&dir, "fast-lag", "scanned_height"),
+        Some((TIP - 1).to_string()),
+        "the resume point is the server's tip"
+    );
+    assert!(side.scan_starts.lock().unwrap().is_empty());
+
+    spv_pump().expect("round 1");
+    // The block is scanned (and, with a coin booked in it, checked once more
+    // for a spend of that coin: P6-X69); nothing below it is.
+    let starts = side.scan_starts.lock().unwrap().clone();
+    assert!(
+        !starts.is_empty() && starts.iter().all(|s| *s == TIP),
+        "the round scans the one block the server did not have: {starts:?}"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "fast-lag", "scanned_height"),
+        Some(TIP.to_string())
+    );
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == late.txid())
+        .expect("the late payment is booked in the same session");
+    assert_eq!(row.height, Some(TIP as u32));
 
     core.stop();
 }
@@ -1415,6 +1524,7 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
         coin: Some((coin.clone(), COIN_H2)),
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1571,6 +1681,7 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
         coin: Some((coin.clone(), COIN_H2)),
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER) as usize],
     });
     set_spv_side(side.clone()).expect("spv side wires");
@@ -1707,6 +1818,7 @@ fn running_app(
         coin,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         // The tip's own hash: `chain_hashes` keeps each header's PARENT
         // at `height - COVER`, so the tip's hash is one further on. With
         // it the runtime's tip-header time check matches the stored
@@ -2507,6 +2619,7 @@ fn hand_over_app(
         coin,
         coin_emitted: AtomicBool::new(false),
         step2_db: Mutex::new(None),
+        handed: Mutex::new(WatchSet::default()),
         tip_hash: hashes[(TIP - COVER + 1) as usize],
     });
     let side = Arc::new(HandOverSide {
@@ -2866,6 +2979,9 @@ fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
         .expect("tokio runtime builds");
     rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
         .expect("the backup restores while the app runs");
+    // P6-X77-f1 (X77 Fable review C1): the backup came from a settled
+    // wallet: its first-scan flag is already clear.
+    set_wallet_setting(&dir, "bk-1", "first_scan_pending", "0");
     assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the backup's coin");
 
     // The attach round fails: the wallet is in the slot, its ledger is not
@@ -3172,6 +3288,12 @@ fn x45b_unattached(
         .expect("tokio runtime builds");
     rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
         .expect("the backup restores while the app runs");
+    // P6-X77-f1 (X77 Fable review C1): the backup came from a SETTLED
+    // wallet and the fixture restarts it before attach — its first-scan
+    // flag is already clear. Pin that here: these scenarios test the
+    // attach window, not the first-scan block (it has its own
+    // scenario below).
+    set_wallet_setting(&dir, "bk-1", "first_scan_pending", "0");
     let db = dir.join("main").join("wallets").join("bk-1.sqlite");
     let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
     blocker
@@ -3494,6 +3616,71 @@ fn a_failed_undo_before_the_ledger_is_attached_is_retried_after_the_attach() {
         "nothing is sent again"
     );
 
+    core.stop();
+}
+
+/// P6-X77-f1 (X77 Fable review C1-C2): **the first-scan block reads the
+/// saved per-wallet flag, not the live sync line.** A mnemonic restore
+/// writes the flag; the round that fails to attach the wallet (as in
+/// scenario 19) settles nothing, so a send is refused from the flag while
+/// the first scan still runs; the one settled steady round the runtime
+/// declares clears the flag to its settled marker (`rl sync` reaches that
+/// point), and the same send drafts again. Both the refusal and the
+/// release are on the saved bit.
+#[test]
+fn a_first_scan_pending_flag_refuses_until_the_settle_round_clears_it() {
+    let payee = mnemonic_first_address("x77f1-probe");
+    let coin = pay_tx(&payee, 46);
+    let (dir, core, _side) = hand_over_app("x77f1-flag", Some((coin, TIP - 5)), TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = restore_while_running(&core, "src-1", BIRTHDAY);
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("1"),
+        "the restore writes the flag"
+    );
+
+    // The round that would attach the wallet fails (the db is write-locked,
+    // as in scenario 19): nothing settles, the flag stays.
+    let db = dir.join("main").join("wallets").join("src-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+
+    rt.block_on(core.unlock(x45b_password()))
+        .expect("the wallet unlocks");
+    let refused = rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)));
+    assert!(
+        matches!(refused, Err(CoreError::FirstScanPending)),
+        "the flag-set wallet refuses from the saved bit, {refused:?}"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("1"),
+        "the refusal clears nothing"
+    );
+
+    // The good rounds: the scan settles, and the one settled steady round
+    // the runtime declares clears the flag to its settled marker.
+    for round in 2..=8 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+        if wallet_setting(&dir, "src-1", "first_scan_pending").as_deref() == Some("0") {
+            break;
+        }
+    }
+    assert_eq!(
+        wallet_setting(&dir, "src-1", "first_scan_pending").as_deref(),
+        Some("0"),
+        "the settle round cleared the flag"
+    );
+    rt.block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the settled wallet drafts the same send again");
     core.stop();
 }
 

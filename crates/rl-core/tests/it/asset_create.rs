@@ -97,6 +97,18 @@ pub(crate) fn start_core(dir: &Path) -> Core {
     .unwrap_or_else(|e| panic!("Core::start: {e}"))
 }
 
+/// P6-X77-f1 (X77 Fable review C1-C4): a restore writes the saved
+/// first-scan flag (`"1"`); these fixtures fund the wallet with mined
+/// coins — its first scan is settled, so clear it ("0"). The literal key
+/// must stay equal to `FIRST_SCAN_PENDING_KEY` in crates/rl-core/src/send.rs
+/// (the constant is private to the crate).
+fn settle_first_scan(dir: &Path) {
+    let db = rl_store::WalletDb::open(dir.join("regtest").join("wallets").join("w.sqlite"))
+        .unwrap_or_else(|e| panic!("open wallet db: {e}"));
+    db.settings_set("first_scan_pending", "0")
+        .unwrap_or_else(|e| panic!("settings_set: {e}"));
+}
+
 /// A fresh HD wallet, unlocked.
 pub(crate) async fn hd_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
@@ -506,6 +518,8 @@ async fn imported_key_owner_is_accepted() {
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+    // P6-X77-f1: settled fixture (see settle_first_scan).
+    settle_first_scan(&dir);
     let core = CoreOnly::new(core);
     core.unlock(SecretString::new(PASSWORD.to_string()))
         .await
