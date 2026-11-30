@@ -244,6 +244,36 @@ fn welcome_screen_opens_create_restore_import() {
     }
 }
 
+/// P6-R14 F1: the other import button starts a fresh form; the same one
+/// again keeps what was typed.
+#[test]
+fn the_other_import_button_starts_its_own_form() {
+    let (app, vm) = setup_at(Screen::OnboardingWelcome, 1024, 700);
+    let g = app.global::<rl_gui::OnboardingImport>();
+    let pick = |label: &str| {
+        by_label(app.as_ref(), label, AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        pump();
+    };
+    let back = || {
+        escape(&app);
+        pump();
+    };
+    pick("Import a dump file");
+    g.set_name("main".into());
+    g.set_dump_path("/tmp/dump.txt".into());
+    vm.lock().unwrap().onboarding_import_mut().mode_selected(0);
+    back();
+    pick("Import a dump file");
+    assert_eq!(g.get_dump_path(), "/tmp/dump.txt");
+    assert_eq!(g.get_mode_sel(), 0);
+    back();
+    pick("Import a private key");
+    assert_eq!(g.get_mode_sel(), 1, "Fast again");
+    assert_eq!(g.get_dump_path(), "");
+    assert_eq!(g.get_name(), "main", "the name stays");
+}
+
 // ── Item 4: the Settings root links to its three pages ────────────────────
 
 #[test]

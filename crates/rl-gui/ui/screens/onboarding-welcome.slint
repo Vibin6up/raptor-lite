@@ -31,7 +31,7 @@ export component OnboardingWelcomeScreen inherits Rectangle {
     background: Theme.bg;
 
     // P6-X59 (rc.1 polish item 3): the content scrolls. At the 480x360 minimum the
-    // mark, the title, the sentence and the four choices are taller than the window
+    // mark, the title and the choices are taller than the window
     // (rc.1 cut "Restore from a backup file" off at the bottom, no scrollbar), so they
     // sit in a Flickable with the kit scrollbar beside it (cookbook pattern 30). The
     // column is at least the viewport's height, so where it fits (1024x700) it stays
@@ -73,17 +73,6 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                 horizontal-alignment: center;
                 accessible-role: AccessibleRole.text;
                 accessible-label: @tr("Welcome to Raptor Lite");
-            }
-
-            sub-t := Text {
-                text: @tr("Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file.");
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                font-weight: 400;
-                wrap: TextWrap.word-wrap;
-                horizontal-alignment: center;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: sub-t.text;
             }
 
             choices := VerticalLayout {

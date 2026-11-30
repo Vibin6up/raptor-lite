@@ -2619,6 +2619,21 @@ impl AppVm {
         }
     }
 
+    /// One of the Welcome screen's two import buttons (P6-X139). The other
+    /// one than last time starts its own form (P6-R14 F1): the first one's
+    /// path, xpub and mode go; the name stays.
+    fn import_selected(&mut self, source: i32) {
+        let before = self.onboarding_import.source_sel();
+        self.onboarding_import_mut().source_selected(source);
+        if self.onboarding_import.source_sel() != before {
+            self.onboarding_import_mut().mode_selected(1);
+            let g = self.app.global::<OnboardingImportGlobal>();
+            g.set_dump_path(SharedString::new());
+            g.set_xpub(SharedString::new());
+        }
+        self.navigate(Screen::OnboardingImport);
+    }
+
     /// The Unlock button fired (pointer click, Space or Return): run
     /// `Core::unlock` with the field's password. The result lands in
     /// [`AppVm::pump_results`].
@@ -8994,10 +9009,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<OnboardingWelcomeGlobal>()
         .on_import_selected(move |source: i32| {
-            with_vm(&v, |vm| {
-                vm.onboarding_import_mut().source_selected(source);
-                vm.navigate(Screen::OnboardingImport);
-            });
+            with_vm(&v, |vm| vm.import_selected(source));
         });
     // Nav rail / menu panel (P5-FX-002a items 2–3): a pick resets the stack
     // to [Home] or [Home, X] (vm.nav_to — never a push, so a pick never

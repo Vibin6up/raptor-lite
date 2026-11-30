@@ -279,6 +279,9 @@ pub const SERVICE_NOT_RUNNING: &str =
 /// A file could not be read or written.
 pub const FILE_PROBLEM: &str =
     "Couldn't read or save a wallet file. Check the folder and free disk space, then try again";
+/// A send that reached too few peers (P6-R13 F1): nothing left the wallet.
+pub const NOT_SENT_OFFLINE: &str =
+    "Couldn't reach the network, so nothing was sent. Check your internet connection and try again";
 /// Another copy of the app holds the folder (Core's own wording, which the
 /// user guide quotes as a heading).
 pub const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wallet folder";

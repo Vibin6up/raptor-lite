@@ -1484,7 +1484,7 @@ const CREATE_FEE_WARNING_PREFIX: &str = "creating this asset costs ";
 /// names every coin, for the command line ("sweep left one asset coin in
 /// place on R… — spend it with `asset send`"): a wallet with fifty of them
 /// had fifty bars on the sheet.
-const LEFT_ASSETS: &str = "Your assets stay in this wallet. Send them from the Assets page.";
+const LEFT_ASSETS: &str = "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee.";
 const LEFT_FROZEN: &str = "Frozen coins stay in this wallet.";
 const LEFT_MATURING: &str = "Maturing coins stay in this wallet.";
 const LEFT_FUTURES: &str = "Coins locked in futures stay in this wallet.";
@@ -2275,6 +2275,11 @@ pub fn confirm_own_words(e: &CoreError) -> Option<String> {
         // first-scan-pending flag is set (restore/import until the runtime
         // settles the first scan).
         CoreError::FirstScanPending => crate::i18n::tr(messages::FIRST_SCAN_PENDING).into_owned(),
+        // P6-R13 F1: a broadcast failure is an `Io` too, but no file problem.
+        CoreError::Io(m) if m.starts_with(rl_core::broadcast::NETWORK_NOT_REACHED) => {
+            crate::i18n::tr(messages::NOT_SENT_OFFLINE).into_owned()
+        }
+        CoreError::Io(m) if m.starts_with(rl_core::broadcast::BROADCAST_FAILED) => return None,
         // P6-X126: a file I/O failure (a wallet file could not be read or
         // saved) gets the plain folder words, not the raw error.
         CoreError::Io(_) => crate::i18n::tr(messages::FILE_PROBLEM).into_owned(),
@@ -7085,6 +7090,17 @@ mod tests {
         assert_eq!(
             confirm_error_message(&CoreError::Io("wallet.sqlite: no space left".into())),
             messages::FILE_PROBLEM
+        );
+        // P6-R13 F1: a send without a connection says so, and any other
+        // failed broadcast is a failed send, never a file problem.
+        let io = |start: &str| CoreError::Io(format!("{start}: could not open 3 endpoints"));
+        assert_eq!(
+            confirm_error_message(&io(rl_core::broadcast::NETWORK_NOT_REACHED)),
+            messages::NOT_SENT_OFFLINE
+        );
+        assert!(
+            confirm_error_message(&io(rl_core::broadcast::BROADCAST_FAILED))
+                .starts_with("Send failed: ")
         );
     }
 
