@@ -140,7 +140,9 @@ wallet file sits in that folder's `wallets` folder.
 ## First run — create a wallet
 
 On first launch the welcome screen offers **Create a new wallet**, **Restore from words**,
-**Import a private key** and **Restore from a backup file**. Creating a wallet takes three steps.
+**Import a private key**, **Import a dump file** and **Restore from a backup file**. Its
+**Language** list changes the language at once (see [Settings](#settings)). Creating a wallet
+takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
@@ -222,8 +224,9 @@ the process list for the process's life):
 ## Restore and import
 
 Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
-the two apart: **Restore from words** takes your recovery words, and **Import a private key**
-takes a dump file, a WIF key or an xpub. **Restore from a backup file** opens a backup file made
+them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
+or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
+screen. **Restore from a backup file** opens a backup file made
 under **Tools** (see [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
@@ -525,7 +528,8 @@ a set time, past its confirmation.
 
 The **Futures** screen lists your **Incoming** and **Outgoing** locks, each with its amount,
 unlock rule (blocks or time) and a live countdown. A lock is spendable when either trigger has
-fired. **Send a future** opens the Send screen.
+fired. **History** below them lists the futures you received and sent, newest first (the last
+100), also after they are spent. **Send a future** opens the Send screen.
 
 To send a future, fill in the Send form as usual and press **Next**. On the review sheet, turn
 on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time from now in
@@ -565,6 +569,10 @@ activity. Open Activity page again to retry."
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
+
+A right-click on a row (or the Menu key on the chosen row) opens a menu: **Show details**,
+**Copy transaction ID**, **Copy address**, **Copy amount**, **Edit label** and **View in
+explorer**. An item that does not fit the row is greyed out.
 
 Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 PM",
 "Yesterday - 3:42 PM", "Nov 10 - 3:42 PM" for an earlier day this year, and
@@ -866,9 +874,18 @@ dust attack).
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
-**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal places**, and
-then the **Services** section.
+**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Language**,
+**Theme** (**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal
+places**, and then the **Services** section.
+
+**Language** offers English and 25 more: Chinese (Simplified), Czech, Danish, Dutch, Filipino,
+Finnish, French, German, Greek, Hungarian, Indonesian, Italian, Japanese, Korean, Malay,
+Norwegian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish, Turkish, Ukrainian and
+Vietnamese. Open the list, type to search (a language's own name or its English one) and pick
+one: the app changes at once. The translations are machine-made and machine-checked; a text
+without one stays English. Recovery words, RTM, this guide, the command line, the exported CSV
+file and a few technical messages are English in every language. Dates follow the language,
+times follow **Time format**.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install

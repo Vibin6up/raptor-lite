@@ -47,11 +47,14 @@ msgstr " cunhagens já foram realizadas."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" não é uma moeda suportada (a lista é fixa)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" não é um endereço de servidor válido no formato host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} está listado duas vezes"
 
 msgid "#{} is not held"
-msgstr "#{} não é mantido"
+msgstr "#{} não está nesta carteira"
 
 msgid "(unknown)"
 msgstr "(desconhecido)"
@@ -357,16 +360,16 @@ msgid "Ask the Electrum servers"
 msgstr "Consultar os servidores Electrum"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Perguntar a {} pelos metadados deste ativo? O servidor saberá que você tem interesse neste ativo."
+msgstr "Consultar {} para obter os metadados deste ativo? O servidor saberá que você tem interesse neste ativo."
 
 msgid "Asking the Electrum servers"
 msgstr "Consultando os servidores Electrum"
 
 msgid "Asking the server…"
-msgstr "Perguntando ao servidor…"
+msgstr "Consultando o servidor…"
 
 msgid "Asking {}…"
-msgstr "Perguntando a {}…"
+msgstr "Consultando {}…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Consulta servidores Electrum, que veem seu endereço IP e os endereços que você consulta (uma VPN oculta seu IP)."
@@ -585,7 +588,7 @@ msgid "Choose a wallet name"
 msgstr "Escolha um nome para a carteira"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Escolha como começar: criar uma nova carteira, restaurar uma de suas palavras ou de um arquivo de backup, ou importar uma chave privada ou um arquivo de despejo."
+msgstr "Escolha como começar: crie uma nova carteira, restaure uma carteira a partir das palavras de recuperação ou de um arquivo de backup, ou importe uma chave privada ou um arquivo de exportação de chaves."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Escolha um endereço que pertença a esta carteira"
@@ -625,6 +628,12 @@ msgstr "Código do seu aplicativo"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Moedas em futuros que são desbloqueadas após um número definido de blocos ou um prazo definido."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "As moedas travadas em futuros permanecem nesta carteira."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "As moedas que ainda não podem ser gastas permanecem nesta carteira."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Moedas de valor tão baixo que não compensa transferi-las são congeladas assim que chegam. Descongele uma delas para gastá-la junto com suas outras moedas."
@@ -891,7 +900,7 @@ msgid "Decimals"
 msgstr "Casas decimais"
 
 msgid "Decimals: {}"
-msgstr "Decimais: {}"
+msgstr "Casas decimais: {}"
 
 msgid "Delete"
 msgstr "Excluir"
@@ -1041,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Digite a senha com a qual o backup foi feito."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Insira o caminho do seu arquivo dumpwallet"
+msgstr "Insira o caminho do arquivo de exportação de chaves gerado pelo comando dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Digite o código de redefinição que você salvou ao ativar a autenticação de dois fatores (2FA) e a senha da carteira. Isso desativa a 2FA e mantém a carteira bloqueada."
@@ -1184,6 +1193,9 @@ msgstr "Primeira transação"
 msgid "From"
 msgstr "De"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "As moedas congeladas permanecem nesta carteira."
+
 msgid "Full history cost"
 msgstr "Custo do histórico completo"
 
@@ -1278,7 +1290,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Se você desativar essa opção, qualquer pessoa que usar este computador poderá enviar fundos enquanto a carteira estiver desbloqueada."
 
 msgid "Import a dump file"
-msgstr "Importar um arquivo de despejo"
+msgstr "Importar arquivo de exportação de chaves"
 
 msgid "Import a private key"
 msgstr "Importar uma chave privada"
@@ -1287,7 +1299,7 @@ msgid "Import a wallet"
 msgstr "Importar uma carteira"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Importação cancelada — a WIF foi limpa"
+msgstr "Importação cancelada. A chave privada WIF foi removida do formulário."
 
 msgid "Import progress"
 msgstr "Progresso da importação"
@@ -1413,7 +1425,7 @@ msgid "Load preview?"
 msgstr "Carregar prévia?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Carregar a pré-visualização de {}? O gateway aprende seu endereço IP e qual ativo você abriu."
+msgstr "Carregar a pré-visualização de {}? O gateway saberá qual é o seu endereço IP e qual ativo você abriu."
 
 msgid "Loading activity…"
 msgstr "Carregando atividade…"
@@ -1513,6 +1525,9 @@ msgstr "Em maturação"
 
 msgid "Maturing balance "
 msgstr "Saldo em maturação "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "As moedas em maturação permanecem nesta carteira."
 
 msgid "Max 0.01 RTM"
 msgstr "Máx. 0,01 RTM"
@@ -1674,7 +1689,7 @@ msgid "New address"
 msgstr "Novo endereço"
 
 msgid "New address error {}"
-msgstr "Erro de novo endereço {}"
+msgstr "Erro ao gerar novo endereço: {}"
 
 msgid "New contact"
 msgstr "Novo contato"
@@ -1722,7 +1737,7 @@ msgid "No frozen dust"
 msgstr "Sem poeira congelada"
 
 msgid "No futures yet"
-msgstr "Nenhum futuro ainda"
+msgstr "Ainda não há futuros"
 
 msgid "No incoming locks"
 msgstr "Nenhum bloqueio recebido"
@@ -2130,7 +2145,7 @@ msgid "Restore a wallet"
 msgstr "Restaurar uma carteira"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Restauração cancelada — suas palavras foram limpas"
+msgstr "Restauração cancelada. As palavras de recuperação foram removidas do formulário."
 
 msgid "Restore from a backup file"
 msgstr "Restaurar a partir de um arquivo de backup"
@@ -2535,7 +2550,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Essa chave estendida não pode ser lida. Cole-a novamente, completa e sem alterações"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Esse arquivo não pode ser lido como um dump do Raptoreum Core. Escolha o arquivo que o dumpwallet escreveu"
+msgstr "Não foi possível ler esse arquivo como uma exportação de chaves do Raptoreum Core. Escolha o arquivo gerado pelo comando dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Isso não é um endereço Raptoreum. Verifique e tente novamente"
@@ -2547,7 +2562,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "O servidor Electrum fica sabendo quais são os endereços desta carteira. Também recebe seu endereço IP, a menos que um proxy esteja ativo. O Raptor Lite confere as informações do servidor com os cabeçalhos dos blocos que ele próprio verificou."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Os servidores Electrum não conseguiram concluir a solicitação. Usando a rede ponto a ponto em vez disso (mais lento, mais privado)."
+msgstr "Os servidores Electrum não conseguiram concluir a solicitação. A solicitação será feita pela rede ponto a ponto, que é mais lenta e oferece mais privacidade."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Os servidores Electrum estavam lentos demais. Usando a rede ponto a ponto (mais lenta e mais privada)."
@@ -2576,11 +2591,20 @@ msgstr "As cunhagens do ativo mudaram enquanto você revisava. Nada foi enviado.
 msgid "The certificate of "
 msgstr "O certificado de "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "O certificado de {} não pode ser verificado porque o arquivo de certificados salvos ({} na pasta de dados) está danificado, então a carteira não usa este servidor: mova esse arquivo para outro lugar para recomeçar"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "O certificado de {} não pode ser registrado porque o arquivo de certificados salvos ({} na pasta de dados) não pode ser gravado, então a carteira não usa este servidor: verifique se a pasta de dados é gravável e não está cheia"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "O certificado de {} mudou, então a carteira não usa este servidor: o servidor pode ter uma nova chave, ou alguém pode estar interceptando a conexão"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "A alteração não pôde ser confirmada. Desbloqueie com sua nova senha; se for recusada, sua antiga senha ainda funciona."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "O checksum não corresponde — verifique as palavras novamente"
+msgstr "A soma de verificação não confere. Verifique as palavras de recuperação novamente."
 
 msgid "The code you saved"
 msgstr "O código que você salvou"
@@ -2718,7 +2742,7 @@ msgid "The password you use now"
 msgstr "A senha que você usa agora"
 
 msgid "The passwords don't match"
-msgstr "As senhas não correspondem"
+msgstr "As senhas não coincidem"
 
 msgid "The phrase needs 12 or 24 words"
 msgstr "A frase precisa de 12 ou 24 palavras"
@@ -2910,7 +2934,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Este pagamento ainda pode ser confirmado. Confira em Atividade antes de enviar novamente"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Este pagamento ainda pode ser processado; verifique a Atividade antes de enviar novamente."
+msgstr "Este pagamento ainda pode ser concluído. Verifique a Atividade antes de enviar novamente."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Este plano expirou ou foi substituído. Nada foi enviado. Revise novamente"
@@ -2919,7 +2943,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Esta prévia não é uma imagem que a carteira pode exibir"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Esta restauração usa {} palavras — você digitou {}"
+msgstr "Esta restauração exige {} palavras. Você digitou {}."
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Esta execução: 1 transação, combinando {} em uma saída."
@@ -2948,6 +2972,9 @@ msgstr "Esta carteira não possui {} de identificação única: {}."
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Esta carteira não possui este ativo, portanto não pode cunhá-lo."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "Esta carteira não tem moedas para enviar agora."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Esta carteira não tem palavras de recuperação. Se você esquecer esta senha, não poderá recuperar as chaves armazenadas na carteira. Guarde a chave ou o arquivo original."
 
@@ -2955,7 +2982,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Esta carteira só tem chaves importadas, por isso não há um endereço novo. Escolha um dos endereços existentes."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Esta carteira tem muitos pagamentos para uma importação rápida. Usando a rede ponto a ponto em vez disso (mais lento, mais privado)."
+msgstr "Esta carteira tem pagamentos demais para uma importação rápida. A importação será feita pela rede ponto a ponto, que é mais lenta e oferece mais privacidade."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Esta carteira tem moedas de baixo valor demais para enviá-las em uma única transação."
@@ -3036,7 +3063,7 @@ msgid "Total leaving your wallet"
 msgstr "Total a debitar da carteira"
 
 msgid "Total leaving your wallet {}"
-msgstr "Total saindo da sua carteira {}"
+msgstr "Total que sai da sua carteira {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Total que sai da sua carteira: {} (apenas taxas)"
@@ -3417,10 +3444,10 @@ msgid "You receive"
 msgstr "Você recebe"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "Você digitou 12 palavras — alterne para 12 acima (ou continue digitando)"
+msgstr "Você digitou 12 palavras. Selecione a opção de 12 palavras acima ou continue digitando."
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "Você digitou 24 palavras — alterne para 24 acima"
+msgstr "Você digitou 24 palavras. Selecione a opção de 24 palavras acima."
 
 msgid "Your 12 or 24 words"
 msgstr "Suas 12 ou 24 palavras"
@@ -3430,6 +3457,9 @@ msgstr "Seus endereços"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Sua resposta não foi salva. Tente novamente."
+
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Seus ativos permanecem nesta carteira. Envie-os pela página Ativos."
 
 msgid "Your code"
 msgstr "Seu código"
@@ -3510,7 +3540,7 @@ msgid "change error"
 msgstr "erro de alteração"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "verificando blocos anteriores por endereços recém-cobertos"
+msgstr "verificando blocos anteriores em busca de endereços que passaram a ser monitorados"
 
 msgid "checking {} withheld transactions"
 msgstr "verificando {} transações retidas"
@@ -3553,6 +3583,9 @@ msgstr "caminho do arquivo dumpwallet"
 
 msgid "e.g. main"
 msgstr "ex.: principal"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "restauração rápida electrum: completude não verificada (nenhum segundo servidor acessível) — a restauração é mantida"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled deve ser um booleano"
@@ -3618,7 +3651,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: time_zone desconhecida; usando o fuso horário detectado"
 
 msgid "history re-fetched: {}"
-msgstr "histórico reobtido: {}"
+msgstr "histórico obtido novamente: {}"
 
 msgid "import warning {}: {}"
 msgstr "aviso de importação {}: {}"
@@ -3765,10 +3798,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… ou cole"
 
 msgid "reading 1 block for futures and assets"
-msgstr "lendo 1 bloco para futuros e ativos"
+msgstr "lendo 1 bloco em busca de futuros e ativos"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "lendo {} blocos para futuros e ativos"
+msgstr "lendo {} blocos em busca de futuros e ativos"
 
 msgid "reconnect failed: {}"
 msgstr "falha na reconexão: {}"
@@ -3825,16 +3858,25 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled deve ser um booleano"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "troco RTM sub-poeira {} sats absorvido na taxa"
+msgstr "o troco em RTM ({} sats) ficou abaixo do mínimo e foi somado à taxa"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "troco sub-poeira {} sats absorvido na taxa"
+msgstr "o troco ({} sats) ficou abaixo do mínimo e foi somado à taxa"
 
 msgid "subnet"
 msgstr "sub-rede"
 
 msgid "subnets"
 msgstr "sub-redes"
+
+msgid "the name contains a control character"
+msgstr "o nome contém um caractere de controle"
+
+msgid "the name is empty"
+msgstr "o nome está vazio"
+
+msgid "the name is longer than 64 characters"
+msgstr "o nome tem mais de 64 caracteres"
 
 msgid "the recovery words"
 msgstr "as palavras de recuperação"
@@ -3960,19 +4002,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "Entradas combinadas: {} de {}. 1 transação não foi aceita"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} de {} combinados; 1 transação não foi aceita: seus {} permanecem inalterados"
+msgstr "Foi possível combinar {} de {}. 1 transação não foi aceita. Não houve alteração em {} dessa transação."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} de {} combinados; 1 transação não foi aceita: seu {} permanece inalterado"
+msgstr "Foi possível combinar {} de {}. 1 transação não foi aceita. Não houve alteração em {} dessa transação."
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "Entradas combinadas: {} de {}. {} transações não foram aceitas"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} de {} combinados; {} transações não foram aceitas: seus {} permanecem inalterados"
+msgstr "Foi possível combinar {} de {}. {} transações não foram aceitas. Não houve alteração em {} dessas transações."
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} de {} combinados; {} transações não foram aceitas: seu {} permanece inalterado"
+msgstr "Foi possível combinar {} de {}. {} transações não foram aceitas. Não houve alteração em {} dessas transações."
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} de {} pares conectados, {} {}"
@@ -4029,10 +4071,10 @@ msgid "{}/{} Peers - {} {}"
 msgstr "{}/{} Pares - {} {}"
 
 msgid "{}: met"
-msgstr "{}: atingido"
+msgstr "{}: requisito atendido"
 
 msgid "{}: not met"
-msgstr "{}: não atingido"
+msgstr "{}: requisito não atendido"
 
 msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
 msgstr "{}{} não pode ser verificado porque o arquivo de certificados salvos ({} na pasta de dados) está danificado, então a carteira não usa este servidor: mova esse arquivo para outro lugar para recomeçar"

@@ -47,6 +47,9 @@ msgstr " εκδόσεις έχουν εξαντληθεί."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "Το νόμισμα «{}» δεν υποστηρίζεται (η λίστα είναι σταθερή)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "Η καταχώριση «{}» δεν είναι έγκυρη διεύθυνση διακομιστή σε μορφή host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} αναφέρεται δύο φορές"
 
@@ -582,7 +585,7 @@ msgid "Choose a password"
 msgstr "Επιλέξτε κωδικό πρόσβασης"
 
 msgid "Choose a strong password"
-msgstr "Επιλέξτε ισχυρό κωδικό πρόσβασης"
+msgstr "Ισχυρός κωδικός"
 
 msgid "Choose a wallet name"
 msgstr "Επιλέξτε όνομα πορτοφολιού"
@@ -628,6 +631,12 @@ msgstr "Κωδικός από την εφαρμογή σας"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Νομίσματα σε πληρωμές Future που ξεκλειδώνουν μετά από καθορισμένο αριθμό μπλοκ ή καθορισμένο χρονικό διάστημα."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Τα νομίσματα που είναι κλειδωμένα σε futures παραμένουν σε αυτό το πορτοφόλι."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Τα νομίσματα που δεν μπορούν να χρησιμοποιηθούν ακόμα παραμένουν σε αυτό το πορτοφόλι."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Τα νομίσματα που είναι πολύ μικρής αξίας για να συμφέρει η μεταφορά τους παγώνουν κατά τη λήψη. Ξεπαγώστε ένα για να το ξοδέψετε μαζί με τα υπόλοιπα νομίσματά σας."
@@ -1190,6 +1199,9 @@ msgstr "Πρώτη συναλλαγή"
 msgid "From"
 msgstr "Από"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Τα παγωμένα νομίσματα παραμένουν σε αυτό το πορτοφόλι."
+
 msgid "Full history cost"
 msgstr "Κόστος πλήρους ιστορικού"
 
@@ -1537,6 +1549,9 @@ msgstr "Υπό ωρίμανση"
 
 msgid "Maturing balance "
 msgstr "Υπόλοιπο υπό ωρίμανση "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Τα νομίσματα που ωριμάζουν παραμένουν σε αυτό το πορτοφόλι."
 
 msgid "Max 0.01 RTM"
 msgstr "Μέγ. 0,01 RTM"
@@ -2606,6 +2621,15 @@ msgstr "Οι εκδόσεις του περιουσιακού στοιχείου
 msgid "The certificate of "
 msgstr "Το πιστοποιητικό του "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Το πιστοποιητικό του {} δεν μπορεί να ελεγχθεί επειδή το αρχείο αποθηκευμένων πιστοποιητικών ({} στον φάκελο δεδομένων) είναι κατεστραμμένο, οπότε το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή: μετακινήστε αυτό το αρχείο για να ξεκινήσετε από την αρχή"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Το πιστοποιητικό του {} δεν μπορεί να καταγραφεί επειδή το αρχείο αποθηκευμένων πιστοποιητικών ({} στον φάκελο δεδομένων) δεν μπορεί να γραφτεί, οπότε το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή: βεβαιωθείτε ότι ο φάκελος δεδομένων είναι εγγράψιμος και όχι γεμάτος"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Το πιστοποιητικό του {} άλλαξε, οπότε το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή: ο διακομιστής μπορεί να έχει νέο κλειδί ή κάποιος μπορεί να παρεμβαίνει στη σύνδεση"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Δεν ήταν δυνατή η επιβεβαίωση της αλλαγής. Ξεκλειδώστε το πορτοφόλι με τον νέο σας κωδικό πρόσβασης. Αν απορριφθεί, ο παλιός σας κωδικός πρόσβασης εξακολουθεί να λειτουργεί."
 
@@ -2977,6 +3001,9 @@ msgstr "Το πορτοφόλι δεν κατέχει τα εξής μοναδι
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Αυτό το πορτοφόλι δεν κατέχει το περιουσιακό στοιχείο, οπότε δεν μπορεί να εκδώσει μονάδες του."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Αυτό το πορτοφόλι δεν έχει νομίσματα που μπορεί να στείλει αυτή τη στιγμή."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Αυτό το πορτοφόλι δεν έχει λέξεις ανάκτησης. Αν ξεχάσετε αυτόν τον κωδικό πρόσβασης, δεν θα μπορέσετε να ανακτήσετε τα κλειδιά που περιέχει. Κρατήστε το αρχικό σας κλειδί ή αρχείο."
@@ -3467,6 +3494,9 @@ msgstr "Οι διευθύνσεις σας"
 msgid "Your answer was not saved. Try again."
 msgstr "Η απάντησή σας δεν αποθηκεύτηκε. Δοκιμάστε ξανά."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Τα περιουσιακά σας στοιχεία παραμένουν σε αυτό το πορτοφόλι. Στείλτε τα από τη σελίδα Περιουσιακών Στοιχείων."
+
 msgid "Your code"
 msgstr "Ο κωδικός σας"
 
@@ -3589,6 +3619,9 @@ msgstr "Διαδρομή αρχείου dumpwallet"
 
 msgid "e.g. main"
 msgstr "π.χ. κύριο"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "γρήγορη επαναφορά electrum: η πληρότητα δεν διασταυρώθηκε (δεν υπάρχει δεύτερος διακομιστής προσβάσιμος) — η επαναφορά διατηρείται"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "Το electrum.enabled πρέπει να είναι λογική τιμή"
@@ -3871,6 +3904,15 @@ msgstr "υποδίκτυο"
 
 msgid "subnets"
 msgstr "υποδίκτυα"
+
+msgid "the name contains a control character"
+msgstr "το όνομα περιέχει χαρακτήρα ελέγχου"
+
+msgid "the name is empty"
+msgstr "το όνομα είναι κενό"
+
+msgid "the name is longer than 64 characters"
+msgstr "το όνομα είναι μεγαλύτερο από 64 χαρακτήρες"
 
 msgid "the recovery words"
 msgstr "των λέξεων ανάκτησης"

@@ -47,6 +47,9 @@ msgstr " emisiuni au fost epuizate."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "„{}” nu este o valută acceptată (lista este fixă)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "„{}” nu este o adresă de server validă în formatul host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} este listat de două ori"
 
@@ -73,6 +76,9 @@ msgstr "--smoke rulează doar pe regtest (rețeaua este {})"
 
 msgid "0 to 8"
 msgstr "De la 0 la 8"
+
+msgid "1 block"
+msgstr "1 bloc"
 
 msgid "1 day"
 msgstr "1 zi"
@@ -108,7 +114,7 @@ msgid "12 words"
 msgstr "12 cuvinte"
 
 msgid "12-hour"
-msgstr "12 ore"
+msgstr "Format de 12 ore"
 
 msgid "12.5 RTM"
 msgstr "12,5 RTM"
@@ -117,7 +123,7 @@ msgid "24 words"
 msgstr "24 de cuvinte"
 
 msgid "24-hour"
-msgstr "24 ore"
+msgstr "Format de 24 de ore"
 
 msgid "2FA code"
 msgstr "Cod 2FA"
@@ -270,7 +276,7 @@ msgid "All {} mints are used."
 msgstr "S-au epuizat toate emisiunile ({} în total)."
 
 msgid "All {} words valid"
-msgstr "Toate cele {} cuvinte sunt valide"
+msgstr "Sunt valide toate cuvintele introduse ({})"
 
 msgid "Allow changes later"
 msgstr "Permite modificări ulterior"
@@ -576,13 +582,13 @@ msgid "Choose a password"
 msgstr "Alegeți o parolă"
 
 msgid "Choose a strong password"
-msgstr "Alege o parolă puternică"
+msgstr "Parolă puternică"
 
 msgid "Choose a wallet name"
 msgstr "Alegeți un nume de portofel"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Alegeți cum să începeți: creați un portofel nou, restaurați unul din cuvintele sale sau dintr-un fișier de copie de rezervă, sau importați o cheie privată sau un fișier dump."
+msgstr "Alegeți cum să începeți: creați un portofel nou, restaurați unul folosind cuvintele de recuperare sau un fișier cu o copie de rezervă ori importați o cheie privată sau un fișier dump."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Alegeți una dintre adresele proprii ale acestui portofel"
@@ -622,6 +628,12 @@ msgstr "Codul din aplicația dvs."
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Monede din transferuri cu blocare, care se deblochează după un număr stabilit de blocuri sau după un interval stabilit."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Monedele blocate în futures rămân în acest portofel."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Monedele care nu pot fi cheltuite încă rămân în acest portofel."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Monedele a căror valoare este prea mică pentru a justifica costul transferului sunt înghețate la primire. Dezghețați una ca s-o cheltuiți împreună cu celelalte monede."
@@ -1035,7 +1047,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Introduceți parola folosită la crearea copiei de rezervă."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Introduceți calea către fișierul dumpwallet"
+msgstr "Introduceți calea către fișierul generat de comanda dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Introduceți codul de resetare pe care l-ați salvat când ați activat autentificarea cu doi factori (2FA) și parola portofelului. Astfel dezactivați 2FA. Portofelul rămâne blocat."
@@ -1047,7 +1059,7 @@ msgid "Enter the wallet password."
 msgstr "Introduceți parola portofelului."
 
 msgid "Enter your WIF private key"
-msgstr "Introduceți cheia privată WIF"
+msgstr "Introduceți cheia privată în format WIF"
 
 msgid "Enter your account xpub"
 msgstr "Introduceți xpub-ul contului"
@@ -1158,7 +1170,7 @@ msgid "Fee must be {} sat/vB"
 msgstr "Rata comisionului trebuie să fie de {} sat/vB"
 
 msgid "Fee {}"
-msgstr "Comisioane {}"
+msgstr "Comision {}"
 
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Obține prețul actual al RTM de la CoinGecko. Prin această solicitare, CoinGecko vă află adresa IP."
@@ -1178,6 +1190,9 @@ msgstr "Prima tranzacție"
 msgid "From"
 msgstr "De la"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Monedele înghețate rămân în acest portofel."
+
 msgid "Full history cost"
 msgstr "Costul restaurării întregului istoric"
 
@@ -1194,7 +1209,7 @@ msgid "Futures"
 msgstr "Transferuri cu blocare"
 
 msgid "Futures history"
-msgstr "Istoric futures"
+msgstr "Istoricul tranzacțiilor cu deblocare amânată"
 
 msgid "Header {} of {}"
 msgstr "Antet {} din {}"
@@ -1278,7 +1293,7 @@ msgid "Import a wallet"
 msgstr "Importă un portofel"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Import anulat — WIF a fost șters"
+msgstr "Import anulat — cheia privată în format WIF a fost ștearsă din formular"
 
 msgid "Import progress"
 msgstr "Progres import"
@@ -1410,7 +1425,7 @@ msgid "Load preview?"
 msgstr "Încărcați previzualizarea?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Încărcați previzualizarea din {}? Gateway-ul învață adresa dvs. IP și activul pe care l-ați deschis."
+msgstr "Încărcați previzualizarea de la {}? Gateway-ul va afla adresa dvs. IP și ce activ ați deschis."
 
 msgid "Loading activity…"
 msgstr "Se încarcă activitatea…"
@@ -1514,6 +1529,9 @@ msgstr "În maturizare"
 msgid "Maturing balance "
 msgstr "Sold în curs de maturizare "
 
+msgid "Maturing coins stay in this wallet."
+msgstr "Monedele care ating maturitatea rămân în acest portofel."
+
 msgid "Max 0.01 RTM"
 msgstr "Max 0,01 RTM"
 
@@ -1554,7 +1572,7 @@ msgid "Miner fee "
 msgstr "Comision de minare "
 
 msgid "Miner fee {}"
-msgstr "Comisioane miner {}"
+msgstr "Comision pentru miner {}"
 
 msgid "Minimize"
 msgstr "Minimizează"
@@ -1587,7 +1605,7 @@ msgid "Mint to another wallet?"
 msgstr "Emiteți către alt portofel?"
 
 msgid "Mint to {}"
-msgstr "Mint către {}"
+msgstr "Emite către {}"
 
 msgid "Mint {}"
 msgstr "Emiteți {}"
@@ -1602,7 +1620,7 @@ msgid "Minted to"
 msgstr "Emis către"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Mint către {} · în afara acestui portofel"
+msgstr "Emis către {} · în afara acestui portofel"
 
 msgid "Minted {}"
 msgstr "Emis: {}"
@@ -1677,7 +1695,7 @@ msgid "New address"
 msgstr "Adresă nouă"
 
 msgid "New address error {}"
-msgstr "Eroare adresă nouă {}"
+msgstr "Eroare la generarea adresei noi: {}"
 
 msgid "New contact"
 msgstr "Contact nou"
@@ -1725,7 +1743,7 @@ msgid "No frozen dust"
 msgstr "Nicio sumă infimă înghețată"
 
 msgid "No futures yet"
-msgstr "Niciun futures încă"
+msgstr "Încă nu există tranzacții cu deblocare amânată"
 
 msgid "No incoming locks"
 msgstr "Niciun transfer cu blocare primit"
@@ -1869,7 +1887,7 @@ msgid "Open Input Consolidation"
 msgstr "Deschide consolidarea intrărilor"
 
 msgid "Open address {} in the explorer"
-msgstr "Deschideți adresa {} în explorer"
+msgstr "Deschideți adresa {} în explorator"
 
 msgid "Open asset details"
 msgstr "Deschide detaliile activului"
@@ -1932,7 +1950,7 @@ msgid "Owner of GOLD"
 msgstr "Deținătorul GOLD"
 
 msgid "Owner {}"
-msgstr "Deținător {}"
+msgstr "Proprietar {}"
 
 msgid "P2P only, slower"
 msgstr "Doar P2P, mai lent"
@@ -2136,7 +2154,7 @@ msgid "Restore a wallet"
 msgstr "Restaurează un portofel"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Restaurare anulată — cuvintele au fost șterse"
+msgstr "Restaurare anulată — cuvintele de recuperare au fost șterse din formular"
 
 msgid "Restore from a backup file"
 msgstr "Restaurează dintr-un fișier cu o copie de rezervă"
@@ -2433,13 +2451,13 @@ msgid "Special (asset) fee"
 msgstr "Comision special (activ)"
 
 msgid "Special (asset) fee {}"
-msgstr "Comisioane special (activ) {}"
+msgstr "Comision special (activ) {}"
 
 msgid "Special (future) fee"
 msgstr "Comision special (transfer cu blocare)"
 
 msgid "Special (future) fee {}"
-msgstr "Comisioane special (future) {}"
+msgstr "Comision special (tranzacție cu deblocare amânată) {}"
 
 msgid "Special fee"
 msgstr "Comision special"
@@ -2541,7 +2559,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Această cheie extinsă nu poate fi citită. Lipiți-o din nou, completă și fără modificări"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Acest fișier nu poate fi citit ca un dump Raptoreum Core. Alegeți fișierul scris de dumpwallet"
+msgstr "Acest fișier nu poate fi citit ca dump Raptoreum Core. Alegeți fișierul generat de comanda dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Nu este o adresă Raptoreum. Verificați-o și încercați din nou"
@@ -2553,7 +2571,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "Serverul Electrum află adresele acestui portofel. Află și adresa dvs. IP dacă proxy-ul este dezactivat. Raptor Lite compară informațiile serverului cu antetele blocurilor pe care le-a verificat independent."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Serverele Electrum nu au putut finaliza cererea. Se folosește în schimb rețeaua peer-to-peer (mai lent, mai privat)."
+msgstr "Serverele Electrum nu au putut finaliza cererea. Se folosește acum rețeaua peer-to-peer, care este mai lentă și oferă mai multă confidențialitate."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Serverele Electrum au răspuns prea lent. Se folosește rețeaua peer-to-peer, care este mai lentă, dar oferă mai multă confidențialitate."
@@ -2581,6 +2599,15 @@ msgstr "Emisiunile activului s-au schimbat în timpul verificării. Nu s-a trimi
 
 msgid "The certificate of "
 msgstr "Certificatul serverului "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Certificatul pentru {} nu poate fi verificat deoarece fișierul cu certificatele salvate ({} în folderul de date) este deteriorat, astfel încât portofelul nu folosește acest server: mutați acel fișier în altă parte pentru a începe din nou"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Certificatul pentru {} nu poate fi înregistrat deoarece fișierul cu certificatele salvate ({} în folderul de date) nu poate fi scris, astfel încât portofelul nu folosește acest server: verificați dacă folderul de date este scriibil și nu este plin"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Certificatul pentru {} s-a schimbat, astfel încât portofelul nu mai folosește acest server: serverul poate avea o cheie nouă sau cineva poate intercepta conexiunea"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Modificarea nu a putut fi confirmată. Deblocați portofelul cu parola nouă. Dacă parola nouă nu este acceptată, parola veche încă funcționează."
@@ -2916,7 +2943,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Este posibil ca plata să fie totuși confirmată. Verificați în Activitate înainte de a o trimite din nou"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Această plată poate totuși trece; verificați Activitatea înainte de a trimite din nou."
+msgstr "Plata s-ar putea totuși finaliza. Verificați secțiunea Activitate înainte de a trimite din nou."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Planul a expirat sau a fost înlocuit. Nu s-a trimis nimic. Verificați din nou planul"
@@ -2925,7 +2952,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Această previzualizare nu este o imagine pe care portofelul o poate afișa"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Această restaurare necesită {} cuvinte — ați tastat {}"
+msgstr "Număr de cuvinte necesar pentru restaurare: {}. Ați introdus {}."
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Această rundă combină {} într-o singură ieșire, printr-o tranzacție."
@@ -2954,6 +2981,9 @@ msgstr "ID-uri unice care lipsesc din acest portofel: {} {}."
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Acest portofel nu deține activul, așa că nu poate emite unități noi din el."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "Acest portofel nu are monede pe care le poate trimite chiar acum."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Acest portofel nu are cuvinte de recuperare. Dacă uitați această parolă, cheile din el nu pot fi recuperate. Păstrați-vă cheia sau fișierul original."
 
@@ -2961,7 +2991,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Acest portofel conține doar chei importate, așa că nu poate genera adrese noi. Alegeți una dintre adresele sale."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Acest portofel are prea multe plăți pentru o importare rapidă. Se folosește în schimb rețeaua peer-to-peer (mai lent, mai privat)."
+msgstr "Acest portofel are prea multe plăți pentru un import în modul Rapid. Se folosește acum rețeaua peer-to-peer, care este mai lentă și oferă mai multă confidențialitate."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Acest portofel are prea multe monede de valoare mică pentru a le trimite într-o singură tranzacție."
@@ -3042,7 +3072,7 @@ msgid "Total leaving your wallet"
 msgstr "Total care părăsește portofelul"
 
 msgid "Total leaving your wallet {}"
-msgstr "Total care părăsește portofelul {}"
+msgstr "Total debitat din portofel {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Total care va ieși din portofel: {} (doar comisioane)"
@@ -3282,7 +3312,7 @@ msgid "Version {}"
 msgstr "Versiunea {}"
 
 msgid "View in explorer"
-msgstr "Vizualizează în explorer"
+msgstr "Vezi în explorator"
 
 msgid "WIF private key"
 msgstr "cheie privată WIF"
@@ -3420,10 +3450,10 @@ msgid "You receive"
 msgstr "Primiți"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "Ați tastat 12 cuvinte — comutați la 12 mai sus (sau continuați să tastați)"
+msgstr "Ați tastat 12 cuvinte — alegeți opțiunea de 12 cuvinte de mai sus (sau continuați să tastați)"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "Ați tastat 24 de cuvinte — comutați la 24 mai sus"
+msgstr "Ați tastat 24 de cuvinte — alegeți opțiunea de 24 de cuvinte de mai sus"
 
 msgid "Your 12 or 24 words"
 msgstr "Cele 12 sau 24 de cuvinte"
@@ -3433,6 +3463,9 @@ msgstr "Adresele dvs."
 
 msgid "Your answer was not saved. Try again."
 msgstr "Răspunsul dvs. nu a fost salvat. Încercați din nou."
+
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Activele rămân în acest portofel. Trimite-le din pagina Active."
 
 msgid "Your code"
 msgstr "Codul dvs."
@@ -3513,10 +3546,10 @@ msgid "change error"
 msgstr "eroare schimbare"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "verific block-uri anterioare pentru adrese acoperite nou"
+msgstr "se verifică blocurile anterioare pentru adresele nou incluse"
 
 msgid "checking {} withheld transactions"
-msgstr "verific {} tranzacții reținute"
+msgstr "se verifică tranzacțiile reținute ({})"
 
 msgid "clipboard unavailable or no address"
 msgstr "clipboardul nu este disponibil sau nu există nicio adresă"
@@ -3556,6 +3589,9 @@ msgstr "Calea către fișierul dumpwallet"
 
 msgid "e.g. main"
 msgstr "ex. principal"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "restaurare rapidă electrum: completitudinea nu a fost verificată (niciun al doilea server accesibil) — restaurarea este păstrată"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled trebuie să fie un boolean"
@@ -3600,7 +3636,7 @@ msgid "fetch previews without asking"
 msgstr "descarcă previzualizări fără a întreba"
 
 msgid "few peers: {}"
-msgstr "puțini peers: {}"
+msgstr "puține noduri: {}"
 
 msgid "field"
 msgstr "câmp"
@@ -3621,7 +3657,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: time_zone necunoscut; se folosește zona orară detectată"
 
 msgid "history re-fetched: {}"
-msgstr "istoric reîncărcat: {}"
+msgstr "istoric preluat din nou: {}"
 
 msgid "import warning {}: {}"
 msgstr "avertisment de import {}: {}"
@@ -3696,7 +3732,7 @@ msgid "locked"
 msgstr "blocat"
 
 msgid "looking for fast peers"
-msgstr "căutare peeri rapizi"
+msgstr "se caută noduri rapide"
 
 msgid "name check card"
 msgstr "card verificare nume"
@@ -3765,10 +3801,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… sau lipește"
 
 msgid "reading 1 block for futures and assets"
-msgstr "citesc 1 block pentru future și active"
+msgstr "se scanează 1 bloc pentru tranzacții cu deblocare amânată și active"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "citesc {} block-uri pentru future și active"
+msgstr "se scanează blocuri ({}) pentru tranzacții cu deblocare amânată și active"
 
 msgid "reconnect failed: {}"
 msgstr "reconectare eșuată: {}"
@@ -3825,16 +3861,25 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled trebuie să fie un boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "rest sub-pulbere RTM {} sats absorbit în comisioane"
+msgstr "restul în RTM ({} satoshi) este sub pragul minim și se adaugă la comision"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "rest sub-pulbere {} sats absorbit în comisioane"
+msgstr "restul ({} satoshi) este sub pragul minim și se adaugă la comision"
 
 msgid "subnet"
 msgstr "subrețea"
 
 msgid "subnets"
 msgstr "subrețele"
+
+msgid "the name contains a control character"
+msgstr "numele conține un caracter de control"
+
+msgid "the name is empty"
+msgstr "numele este gol"
+
+msgid "the name is longer than 64 characters"
+msgstr "numele are mai mult de 64 de caractere"
 
 msgid "the recovery words"
 msgstr "cuvintele de recuperare"
@@ -3849,7 +3894,7 @@ msgid "this future costs "
 msgstr "acest transfer cu blocare costă "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "acest future costă {} RTM în comisioane de rețea, în plus față de taxa minerului"
+msgstr "pentru această tranzacție cu deblocare amânată se percepe un comision de rețea de {} RTM, în plus față de comisionul pentru miner"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format trebuie să fie \"12h\" sau \"24h\" (valoare primită: {})"
@@ -3861,7 +3906,7 @@ msgid "time_zone_manual must be a boolean"
 msgstr "time_zone_manual trebuie să fie un boolean"
 
 msgid "toggle"
-msgstr "comutare"
+msgstr "comutator"
 
 msgid "tomorrow around {}"
 msgstr "mâine în jur de {}"
@@ -3912,7 +3957,7 @@ msgid "your IPFS gateway"
 msgstr "gateway-ul dvs. IPFS"
 
 msgid "{} (yours) {}"
-msgstr "{} (al tău) {}"
+msgstr "{} (vă aparține) {}"
 
 msgid "{} ({} times)"
 msgstr "{} (de {} ori)"
@@ -3942,7 +3987,7 @@ msgid "{} hours"
 msgstr "{} ore"
 
 msgid "{} inputs"
-msgstr "{} intrări"
+msgstr "intrări: {}"
 
 msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
 msgstr "Garanțiile blocate pentru smartnode-uri ({} în total, {} RTM) nu sunt incluse și rămân în portofel."
@@ -3963,19 +4008,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} din {} combinate; 1 tranzacție nu a fost acceptată"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} din {} combinate; 1 tranzacție nu a fost acceptată: {} rămân neschimbate"
+msgstr "S-au combinat {} din {}. O tranzacție nu a fost acceptată. Intrările ei au rămas neschimbate ({})."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} din {} combinate; 1 tranzacție nu a fost acceptată: {} rămâne neschimbat"
+msgstr "S-au combinat {} din {}. O tranzacție nu a fost acceptată. Intrarea ei a rămas neschimbată ({})."
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} din {} combinate. Tranzacții neacceptate: {}"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} din {} combinate; {} tranzacții nu au fost acceptate: {} rămân neschimbate"
+msgstr "S-au combinat {} din {}. Tranzacții neacceptate: {}. Intrările lor au rămas neschimbate ({})."
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} din {} combinate; {} tranzacții nu au fost acceptate: {} rămâne neschimbat"
+msgstr "S-au combinat {} din {}. Tranzacții neacceptate: {}. Intrarea aferentă acestora a rămas neschimbată ({})."
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "Noduri conectate: {} din {} · {} {}"
@@ -4029,7 +4074,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · în afara acestui portofel"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} mint = {} {}"
+msgstr "{} × {} (emiteri) = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Un nod a respins tranzacția ({}). {}. {}"

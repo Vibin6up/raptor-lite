@@ -47,6 +47,9 @@ msgstr " liikkeeseenlaskukertaa on käytetty."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" ei ole tuettu valuutta (lista on kiinteä)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" ei ole kelvollinen host:port-palvelinmerkintä"
+
 msgid "#{} is listed twice"
 msgstr "#{} on listattu kahdesti"
 
@@ -629,6 +632,12 @@ msgstr "Koodi sovelluksestasi"
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Future-maksuihin lukitut kolikot vapautuvat tietyn lohkomäärän tai ajan kuluttua."
 
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Future-maksuihin lukitut kolikot pysyvät tässä lompakossa."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Kolikot, joita ei voi vielä käyttää, pysyvät tässä lompakossa."
+
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Kolikot, joiden siirtäminen ei ole kannattavaa, jäädytetään niiden saapuessa. Poista kolikon jäädytys, jos haluat käyttää sitä muiden kolikoidesi kanssa."
 
@@ -1190,6 +1199,9 @@ msgstr "Ensimmäinen tapahtuma"
 msgid "From"
 msgstr "Alkaen"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Jäädytetyt kolikot pysyvät tässä lompakossa."
+
 msgid "Full history cost"
 msgstr "Koko historian haun vaatima aika"
 
@@ -1538,6 +1550,9 @@ msgstr "Kypsymässä"
 msgid "Maturing balance "
 msgstr "Kypsyvä saldo "
 
+msgid "Maturing coins stay in this wallet."
+msgstr "Kypsyvät kolikot pysyvät tässä lompakossa."
+
 msgid "Max 0.01 RTM"
 msgstr "Enint. 0,01 RTM"
 
@@ -1551,10 +1566,10 @@ msgid "Maximum supply"
 msgstr "Enimmäismäärä"
 
 msgid "Maximum supply: {} × {} mints = {}"
-msgstr "Enimmäismäärä: {} × {} liikkeellelaskua = {}"
+msgstr "Enimmäismäärä: {} × {} liikkeeseenlaskua = {}"
 
 msgid "Maximum supply: {} × {} mints = {} {}"
-msgstr "Enimmäismäärä: {} × {} liikkeellelaskua = {} {}"
+msgstr "Enimmäismäärä: {} × {} liikkeeseenlaskua = {} {}"
 
 msgid "May"
 msgstr "Touko"
@@ -2609,6 +2624,15 @@ msgstr "Omaisuuserän liikkeeseenlaskutilanne muuttui tarkistuksen aikana. Mitä
 msgid "The certificate of "
 msgstr "Palvelimen "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Sertifikaattia osoitteessa {} ei voi tarkistaa, koska tallennettu sertifikaattitiedosto ({} datakansiosta) on vaurioitunut, joten lompakko ei käytä tätä palvelinta: siirrä tiedosto pois aloittaaksesi alusta"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Sertifikaattia osoitteessa {} ei voi tallentaa, koska tallennettua sertifikaattitiedostoa ({} datakansiosta) ei voi kirjoittaa, joten lompakko ei käytä tätä palvelinta: tarkista, että datakansio on kirjoitettavissa ja ei ole täynnä"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Sertifikaatti osoitteessa {} muuttui, joten lompakko ei käytä tätä palvelinta: palvelimella saattaa olla uusi avain tai joku saattaa keskeyttää yhteyden"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Salasanan vaihtoa ei voitu vahvistaa. Avaa lompakon lukitus uudella salasanallasi. Jos uutta salasanaa ei hyväksytä, vanha salasanasi toimii edelleen."
 
@@ -2980,6 +3004,9 @@ msgstr "Tässä lompakossa ei ole yksilöllisiä {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Tämä lompakko ei omista tätä omaisuuserää, joten se ei voi laskea sitä liikkeeseen."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Tässä lompakossa ei ole kolikoita, joita voi lähettää nyt."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Tässä lompakossa ei ole palautussanoja. Jos unohdat tämän salasanan, lompakon avaimia ei voi palauttaa. Säilytä alkuperäinen avain tai tiedosto."
@@ -3470,6 +3497,9 @@ msgstr "Osoitteesi"
 msgid "Your answer was not saved. Try again."
 msgstr "Vastaustasi ei tallennettu. Yritä uudelleen."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Omaisuuserät pysyvät tässä lompakossa. Lähetä ne Omaisuuserät-sivulta."
+
 msgid "Your code"
 msgstr "Koodisi"
 
@@ -3592,6 +3622,9 @@ msgstr "dumpwallet-tiedoston polku"
 
 msgid "e.g. main"
 msgstr "esim. päälompakko"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "electrum nopea palautus: eheyttä ei ole ristitarkistettu (toinen palvelin ei ole tavoitettavissa) — palautus säilytetään"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled-arvon on oltava totuusarvo"
@@ -3878,6 +3911,15 @@ msgstr "aliverkko"
 msgid "subnets"
 msgstr "aliverkot"
 
+msgid "the name contains a control character"
+msgstr "nimi sisältää ohjausmerkin"
+
+msgid "the name is empty"
+msgstr "nimi on tyhjä"
+
+msgid "the name is longer than 64 characters"
+msgstr "nimi on pidempi kuin 64 merkkiä"
+
 msgid "the recovery words"
 msgstr "palautussanat"
 
@@ -4077,7 +4119,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · tämän lompakon ulkopuolella"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} minttiä = {} {}"
+msgstr "{} × {} liikkeeseenlaskua = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Vertainen hylkäsi sen ({}). {}. {}"

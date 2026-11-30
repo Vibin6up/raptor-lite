@@ -47,6 +47,9 @@ msgstr " Prägungen wurden bereits durchgeführt."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "„{}“ ist keine unterstützte Währung. Die Währungsliste ist vorgegeben"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" ist kein gültiger host:port-Servereintrag"
+
 msgid "#{} is listed twice"
 msgstr "#{} ist doppelt aufgeführt"
 
@@ -564,7 +567,7 @@ msgid "Choose a password"
 msgstr "Passwort festlegen"
 
 msgid "Choose a strong password"
-msgstr "Starkes Passwort wählen"
+msgstr "Starkes Passwort"
 
 msgid "Choose a wallet name"
 msgstr "Namen für das Wallet eingeben"
@@ -607,6 +610,12 @@ msgstr "Code aus Ihrer App"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Coins in Futures, die nach einer festgelegten Anzahl von Blöcken oder nach Ablauf einer festgelegten Wartezeit entsperrt werden."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "In Futures gesperrte Coins verbleiben in diesem Wallet."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Coins, die noch nicht ausgegeben werden können, verbleiben in diesem Wallet."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Coins werden beim Eingang eingefroren, wenn ihr Betrag zu klein ist, um sie wirtschaftlich zu übertragen. Geben Sie einen solchen Coin frei, um ihn zusammen mit Ihren anderen Coins auszugeben."
@@ -1163,6 +1172,9 @@ msgstr "Erste Transaktion"
 msgid "From"
 msgstr "Von"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Gefrorene Coins verbleiben in diesem Wallet."
+
 msgid "Full history cost"
 msgstr "Aufwand für den vollständigen Transaktionsverlauf"
 
@@ -1492,6 +1504,9 @@ msgstr "In der Reifezeit"
 
 msgid "Maturing balance "
 msgstr "Guthaben in der Reifezeit "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Reifende Coins verbleiben in diesem Wallet."
 
 msgid "Max 0.01 RTM"
 msgstr "Max. 0,01 RTM"
@@ -2436,7 +2451,7 @@ msgid "Step 3 of 3 — verify three words."
 msgstr "Schritt 3 von 3 — Drei Wörter überprüfen."
 
 msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
-msgstr "Scanne noch. Dieses Guthaben ist noch nicht endgültig. Senden ist deaktiviert, bis der Scan abgeschlossen ist."
+msgstr "Scan läuft noch. Dieses Guthaben ist noch nicht endgültig. Senden ist deaktiviert, bis der Scan abgeschlossen ist."
 
 msgid "Stop"
 msgstr "Stopp"
@@ -2533,6 +2548,15 @@ msgstr "Die Prägungen des Assets haben sich während der Prüfung geändert. Es
 
 msgid "The certificate of "
 msgstr "Das Zertifikat von "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Das Zertifikat von {} kann nicht geprüft werden, da die gespeicherte Zertifikatsdatei ({} im Datenordner) beschädigt ist, daher verwendet die Wallet diesen Server nicht: Verschieben Sie diese Datei, um neu zu beginnen."
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Das Zertifikat von {} kann nicht gespeichert werden, da die gespeicherte Zertifikatsdatei ({} im Datenordner) nicht beschrieben werden kann, daher verwendet die Wallet diesen Server nicht: Prüfen Sie, ob der Datenordner beschreibbar und nicht voll ist."
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Das Zertifikat von {} hat sich geändert, daher verwendet die Wallet diesen Server nicht: Der Server hat möglicherweise einen neuen Schlüssel oder jemand fängt die Verbindung ab"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Die Änderung konnte nicht bestätigt werden. Entsperren Sie das Wallet mit dem neuen Passwort. Wird es abgelehnt, funktioniert das alte Passwort weiterhin."
@@ -2905,6 +2929,9 @@ msgstr "Dieses Wallet enthält folgende eindeutige {} {} nicht."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dieses Wallet besitzt dieses Asset nicht und kann es daher nicht prägen."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Dieses Wallet hat keine Coins, die es jetzt senden kann."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Dieses Wallet hat keine Wiederherstellungswörter. Wenn Sie dieses Passwort vergessen, lassen sich die Schlüssel im Wallet nicht wiederherstellen. Bewahren Sie Ihren ursprünglichen Schlüssel oder Ihre ursprüngliche Datei auf."
@@ -3392,6 +3419,9 @@ msgstr "Ihre Adressen"
 msgid "Your answer was not saved. Try again."
 msgstr "Ihre Antwort wurde nicht gespeichert. Versuchen Sie es erneut."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Ihre Assets verbleiben in diesem Wallet. Senden Sie sie von der Assets-Seite aus."
+
 msgid "Your code"
 msgstr "Ihr Code"
 
@@ -3423,7 +3453,7 @@ msgid "Your words, separated by spaces"
 msgstr "Ihre Wörter, durch Leerzeichen getrennt"
 
 msgid "Yours"
-msgstr "Ihr Asset"
+msgstr "Ihres"
 
 msgid "a consent sheet on the first preview"
 msgstr "Vor der ersten Vorschau um Erlaubnis fragen"
@@ -3514,6 +3544,9 @@ msgstr "dumpwallet-Dateipfad"
 
 msgid "e.g. main"
 msgstr "z. B. main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Electrum-Schnellwiederherstellung: Vollständigkeit nicht gegengeprüft (kein zweiter Server erreichbar) — die Wiederherstellung wird beibehalten."
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled muss ein boolescher Wert sein"
@@ -3788,6 +3821,15 @@ msgstr "Subnetz"
 msgid "subnets"
 msgstr "Subnetze"
 
+msgid "the name contains a control character"
+msgstr "Der Name enthält ein Steuerzeichen"
+
+msgid "the name is empty"
+msgstr "Der Name ist leer"
+
+msgid "the name is longer than 64 characters"
+msgstr "Der Name ist länger als 64 Zeichen"
+
 msgid "the recovery words"
 msgstr "den Wiederherstellungswörtern"
 
@@ -3981,7 +4023,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · außerhalb dieses Wallets"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} Prägevorgänge = {} {}"
+msgstr "{} × {} Prägungen = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Ein Peer hat es abgelehnt ({}). {}. {}"

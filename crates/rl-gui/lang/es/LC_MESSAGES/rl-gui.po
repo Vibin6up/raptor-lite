@@ -47,6 +47,9 @@ msgstr " acuñaciones."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" no es una moneda admitida (la lista es fija)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" no es una dirección de servidor válida con el formato host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} aparece dos veces"
 
@@ -579,7 +582,7 @@ msgid "Choose a password"
 msgstr "Elija una contraseña"
 
 msgid "Choose a strong password"
-msgstr "Elija una contraseña segura"
+msgstr "Contraseña segura"
 
 msgid "Choose a wallet name"
 msgstr "Elija un nombre para la billetera"
@@ -625,6 +628,12 @@ msgstr "Código de su aplicación"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Monedas en pagos con bloqueo que se desbloquean tras un número determinado de bloques o un tiempo fijo."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Las monedas bloqueadas en pagos con bloqueo permanecen en esta billetera."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Las monedas que aún no se pueden gastar permanecen en esta billetera."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Las monedas cuyo valor es demasiado bajo para que resulte rentable moverlas se congelan al llegar. Descongele una para gastarla con sus otras monedas."
@@ -1181,6 +1190,9 @@ msgstr "Primera transacción"
 msgid "From"
 msgstr "Desde"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Las monedas congeladas permanecen en esta billetera."
+
 msgid "Full history cost"
 msgstr "Costo del historial completo"
 
@@ -1519,6 +1531,9 @@ msgstr "En maduración"
 
 msgid "Maturing balance "
 msgstr "Saldo en maduración "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Las monedas que maduran permanecen en esta billetera."
 
 msgid "Max 0.01 RTM"
 msgstr "Máx. 0.01 RTM"
@@ -2591,6 +2606,15 @@ msgstr "Las acuñaciones del activo cambiaron mientras revisaba la operación. N
 msgid "The certificate of "
 msgstr "El certificado de "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "No se puede verificar el certificado de {} porque el archivo de certificados guardados ({} en la carpeta de datos) está dañado, por lo que la billetera no usa este servidor: mueva ese archivo a un lado para empezar de nuevo"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "No se puede registrar el certificado de {} porque el archivo de certificados guardados ({} en la carpeta de datos) no se puede escribir, por lo que la billetera no usa este servidor: compruebe que la carpeta de datos es escribible y no está llena"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "El certificado de {} cambió, por lo que la billetera no usa este servidor: el servidor puede tener una nueva clave, o alguien puede estar interceptando la conexión"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "No se pudo confirmar el cambio. Desbloquee la billetera con su nueva contraseña. Si la billetera no la acepta, su contraseña anterior sigue funcionando."
 
@@ -2962,6 +2986,9 @@ msgstr "Esta billetera no tiene unidades con {} de valor único: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Esta billetera no posee este activo, por lo que no puede acuñarlo."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Esta billetera no tiene monedas que pueda enviar ahora mismo."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Esta billetera no tiene palabras de recuperación. Si olvida esta contraseña, no podrá recuperar las claves que contiene. Conserve la clave original o el archivo original."
@@ -3446,6 +3473,9 @@ msgstr "Sus direcciones"
 msgid "Your answer was not saved. Try again."
 msgstr "Su respuesta no se guardó. Inténtelo de nuevo."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Sus activos permanecen en esta billetera. Envíelos desde la página Activos."
+
 msgid "Your code"
 msgstr "Su código"
 
@@ -3568,6 +3598,9 @@ msgstr "ruta del archivo dumpwallet"
 
 msgid "e.g. main"
 msgstr "p. ej. principal"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "restauración rápida de electrum: la integridad no se verificó cruzadamente (no hay un segundo servidor accesible) — se mantiene la restauración"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled debe ser un booleano"
@@ -3850,6 +3883,15 @@ msgstr "subred"
 
 msgid "subnets"
 msgstr "subredes"
+
+msgid "the name contains a control character"
+msgstr "el nombre contiene un carácter de control"
+
+msgid "the name is empty"
+msgstr "el nombre está vacío"
+
+msgid "the name is longer than 64 characters"
+msgstr "el nombre tiene más de 64 caracteres"
 
 msgid "the recovery words"
 msgstr "las palabras de recuperación"

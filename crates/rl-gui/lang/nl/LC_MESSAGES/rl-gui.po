@@ -44,11 +44,14 @@ msgstr " mints zijn gebruikt."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" is geen ondersteunde munteenheid (de lijst is vast)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" is geen geldige serververmelding in de vorm host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} staat twee keer vermeld"
 
 msgid "#{} is not held"
-msgstr "#{} wordt niet vastgehouden"
+msgstr "Deze wallet bevat #{} niet"
 
 msgid "(unknown)"
 msgstr "(onbekend)"
@@ -57,7 +60,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr ", en ook opnieuw opstarten met de vorige instellingen is mislukt ({})"
 
 msgid ", ready {}"
-msgstr ", klaar {}"
+msgstr ", {} klaar"
 
 msgid ", whichever comes first"
 msgstr ", afhankelijk van wat het eerst gebeurt"
@@ -79,9 +82,6 @@ msgstr "1 dag"
 
 msgid "1 hour"
 msgstr "1 uur"
-
-msgid "1 input"
-msgstr "1 invoer"
 
 msgid "1 minute"
 msgstr "1 minuut"
@@ -105,7 +105,7 @@ msgid "12 words"
 msgstr "12 woorden"
 
 msgid "12-hour"
-msgstr "12-uur"
+msgstr "12-uursnotatie"
 
 msgid "12.5 RTM"
 msgstr "12,5 RTM"
@@ -114,7 +114,7 @@ msgid "24 words"
 msgstr "24 woorden"
 
 msgid "24-hour"
-msgstr "24-uur"
+msgstr "24-uursnotatie"
 
 msgid "2FA code"
 msgstr "2FA-code"
@@ -348,16 +348,16 @@ msgid "Ask the Electrum servers"
 msgstr "Electrum-servers raadplegen"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Vraag {} naar de metagegevens van dit asset? De server leert dat u geïnteresseerd bent in dit asset."
+msgstr "Bij {} de metagegevens van dit asset opvragen? De server komt te weten dat u geïnteresseerd bent in dit asset."
 
 msgid "Asking the Electrum servers"
 msgstr "Electrum-servers raadplegen"
 
 msgid "Asking the server…"
-msgstr "Server bevraagd…"
+msgstr "Gegevens opvragen bij de server…"
 
 msgid "Asking {}…"
-msgstr "{} bevraagd…"
+msgstr "Gegevens opvragen bij {}…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Raadpleegt Electrum-servers. Die zien uw IP-adres en voor welke adressen u gegevens opvraagt. Met een VPN zien ze uw eigen IP-adres niet."
@@ -498,10 +498,10 @@ msgid "Cancel"
 msgstr "Annuleren"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Kan niet kopiëren door meerdere adressen"
+msgstr "Kopiëren kan niet omdat er meerdere adressen zijn"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Kan niet kopiëren door meerdere outputs"
+msgstr "Kopiëren kan niet omdat er meerdere outputs zijn"
 
 msgid "Catching up 1 new block"
 msgstr "1 nieuw blok verwerken"
@@ -531,7 +531,7 @@ msgid "Check for updates"
 msgstr "Controleer op updates"
 
 msgid "Check the fields marked in red."
-msgstr "Controleer de velden die in rood zijn gemarkeerd."
+msgstr "Controleer de rood gemarkeerde velden."
 
 msgid "Check this computer's date and time."
 msgstr "Controleer de datum en tijd van deze computer."
@@ -567,13 +567,13 @@ msgid "Choose a password"
 msgstr "Kies een wachtwoord"
 
 msgid "Choose a strong password"
-msgstr "Kies een sterk wachtwoord"
+msgstr "Sterk wachtwoord"
 
 msgid "Choose a wallet name"
 msgstr "Kies een walletnaam"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Kies hoe te starten: maak een nieuwe wallet, herstel er een van de woorden of een backup-bestand, of importeer een privésleutel of een dump-bestand."
+msgstr "Kies hoe u wilt beginnen: maak een nieuwe wallet aan, herstel een wallet met de herstelwoorden of een back-upbestand, of importeer een privésleutel of een dumpbestand."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Kies een van de eigen adressen van deze wallet"
@@ -610,6 +610,12 @@ msgstr "Code uit uw app"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Munten in futures die na een vast aantal blokken of na een vaste tijd worden ontgrendeld."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Munten die in futures zijn vergrendeld, blijven in deze wallet."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Munten die nog niet kunnen worden besteed, blijven in deze wallet."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Munten die te klein zijn om tegen redelijke kosten te verzenden, worden bij ontvangst bevroren. Geef een munt vrij om die samen met uw andere munten te besteden."
@@ -987,7 +993,7 @@ msgid "Enter a password."
 msgstr "Voer een wachtwoord in."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Voer een geldige zin van 12 of 24 woorden in"
+msgstr "Voer een geldige herstelzin van 12 of 24 woorden in"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Voer een geldig RTM-adres in om de geminte eenheden te ontvangen."
@@ -1029,7 +1035,7 @@ msgid "Enter your WIF private key"
 msgstr "Voer uw WIF-privésleutel in"
 
 msgid "Enter your account xpub"
-msgstr "Voer uw account xpub in"
+msgstr "Voer de xpub van uw account in"
 
 msgid "Enter your current password"
 msgstr "Voer uw huidige wachtwoord in"
@@ -1136,6 +1142,9 @@ msgstr "De kosten moeten tussen 1 en 1000 sat/vB liggen"
 msgid "Fee must be {} sat/vB"
 msgstr "De kosten moeten {} sat/vB bedragen"
 
+msgid "Fee {}"
+msgstr "Kosten {}"
+
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Haalt de actuele RTM-prijs op bij CoinGecko. Bij dit verzoek krijgt CoinGecko uw IP-adres te zien."
 
@@ -1157,6 +1166,9 @@ msgstr "Eerste transactie"
 msgid "From"
 msgstr "Van"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Bevroren munten blijven in deze wallet."
+
 msgid "Full history cost"
 msgstr "Kosten van een volledige geschiedenisscan"
 
@@ -1170,7 +1182,7 @@ msgid "Future unlocked"
 msgstr "Future ontgrendeld"
 
 msgid "Futures history"
-msgstr "Future-geschiedenis"
+msgstr "Geschiedenis van futures"
 
 msgid "General"
 msgstr "Algemeen"
@@ -1257,7 +1269,7 @@ msgid "Import a wallet"
 msgstr "Wallet importeren"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Import geannuleerd — de WIF is gewist"
+msgstr "Import geannuleerd — de WIF-privésleutel is uit het invoerveld gewist"
 
 msgid "Import progress"
 msgstr "Importvoortgang"
@@ -1380,7 +1392,7 @@ msgid "Load preview?"
 msgstr "Voorbeeld laden?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "De preview van {} laden? De gateway leert uw IP-adres en welk asset u opende."
+msgstr "De preview van {} laden? De gateway komt uw IP-adres te weten en ziet welk asset u hebt geopend."
 
 msgid "Loading activity…"
 msgstr "Activiteit laden…"
@@ -1484,6 +1496,9 @@ msgstr "In rijping"
 msgid "Maturing balance "
 msgstr "Saldo in rijping "
 
+msgid "Maturing coins stay in this wallet."
+msgstr "Munten die rijpen blijven in deze wallet."
+
 msgid "Max 0.01 RTM"
 msgstr "Max 0,01 RTM"
 
@@ -1520,6 +1535,9 @@ msgstr "Miningkosten"
 msgid "Miner fee "
 msgstr "Miningkosten "
 
+msgid "Miner fee {}"
+msgstr "Minerkosten {}"
+
 msgid "Minimize"
 msgstr "Minimaliseren"
 
@@ -1554,7 +1572,7 @@ msgid "Minted to"
 msgstr "Gemint op adres"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Gemined naar {} · buiten deze wallet"
+msgstr "Gemint naar {} · buiten deze wallet"
 
 msgid "Minted {}"
 msgstr "{} gemint"
@@ -1629,7 +1647,7 @@ msgid "New address"
 msgstr "Nieuw adres"
 
 msgid "New address error {}"
-msgstr "Nieuw adres fout {}"
+msgstr "Nieuw adres aanmaken mislukt: {}"
 
 msgid "New contact"
 msgstr "Nieuw contact"
@@ -2088,7 +2106,7 @@ msgid "Restore a wallet"
 msgstr "Wallet herstellen"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Herstel geannuleerd — uw woorden zijn gewist"
+msgstr "Herstel geannuleerd — de ingevoerde herstelwoorden zijn gewist"
 
 msgid "Restore from a backup file"
 msgstr "Herstellen uit een back-upbestand"
@@ -2382,13 +2400,13 @@ msgid "Special (asset) fee"
 msgstr "Speciale kosten (asset)"
 
 msgid "Special (asset) fee {}"
-msgstr "Speciale (asset) fee {}"
+msgstr "Speciale assetkosten {}"
 
 msgid "Special (future) fee"
 msgstr "Speciale kosten (future)"
 
 msgid "Special (future) fee {}"
-msgstr "Speciale (future) fee {}"
+msgstr "Speciale futurekosten {}"
 
 msgid "Special fee"
 msgstr "Speciale kosten"
@@ -2487,7 +2505,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Die uitgebreide sleutel kan niet worden gelezen. Plak hem opnieuw, volledig en zonder wijzigingen"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Dat bestand kan niet worden gelezen als een Raptoreum Core dump. Kies het bestand dat dumpwallet heeft geschreven"
+msgstr "Dit bestand kan niet worden gelezen als dumpbestand van Raptoreum Core. Kies het bestand dat dumpwallet heeft weggeschreven"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Dat is geen Raptoreum-adres. Controleer het en probeer het opnieuw"
@@ -2499,7 +2517,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "De Electrum-server krijgt de adressen van deze wallet te zien. De server ziet ook uw IP-adres als u geen proxy gebruikt. Raptor Lite controleert de gegevens van de server aan de hand van blokheaders die het zelf heeft geverifieerd."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "De Electrum-servers konden de aanvraag niet afwerken. Gebruik in plaats daarvan het peer-to-peernetwerk (langzamer, privacyvriendelijker)."
+msgstr "De Electrum-servers konden het verzoek niet afhandelen. De wallet schakelt over op het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "De Electrum-servers waren te traag. De wallet gebruikt nu het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
@@ -2527,6 +2545,15 @@ msgstr "De mints van de asset zijn gewijzigd terwijl u de gegevens controleerde.
 
 msgid "The certificate of "
 msgstr "Het certificaat van "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Het certificaat van {} kan niet worden gecontroleerd omdat het opgeslagen certificatenbestand ({} in de map met gegevens) beschadigd is, dus de wallet gebruikt deze server niet: verplaats dat bestand om opnieuw te beginnen"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Het certificaat van {} kan niet worden opgeslagen omdat het opgeslagen certificatenbestand ({} in de map met gegevens) niet kan worden geschreven, dus de wallet gebruikt deze server niet: controleer of de map met gegevens schrijfbaar is en niet vol is"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Het certificaat van {} is gewijzigd, dus de wallet gebruikt deze server niet: de server heeft mogelijk een nieuwe sleutel, of iemand intercepteert mogelijk de verbinding"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "De wijziging kon niet worden bevestigd. Ontgrendel met uw nieuwe wachtwoord; als dit wordt geweigerd, werkt uw oude wachtwoord nog steeds."
@@ -2673,7 +2700,7 @@ msgid "The passwords don't match"
 msgstr "De wachtwoorden komen niet overeen"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "De zin heeft 12 of 24 woorden nodig"
+msgstr "De herstelzin moet uit 12 of 24 woorden bestaan"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "De voorbeeldweergave kon niet worden geladen. Probeer het later opnieuw"
@@ -2862,7 +2889,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Deze betaling kan alsnog doorgaan. Controleer Activiteit voordat u opnieuw verzendt"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Deze betaling kan nog steeds doorgaan; controleer Activiteit voordat u opnieuw verzendt."
+msgstr "Deze betaling kan alsnog worden verwerkt. Kijk bij Activiteit voordat u de betaling opnieuw verstuurt."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Dit plan is verlopen of vervangen. Er is niets verzonden. Controleer het plan opnieuw"
@@ -2871,7 +2898,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "De voorbeeldweergave is geen afbeelding die de wallet kan tonen"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Dit herstel vereist {} woorden — u heeft {} getypt"
+msgstr "Voor dit herstel zijn {} woorden nodig — u hebt er {} ingevoerd"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Deze ronde omvat 1 transactie die {} samenvoegt tot één output."
@@ -2900,6 +2927,9 @@ msgstr "Deze wallet bevat geen unieke {} {}."
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Deze wallet is geen eigenaar van deze asset en kan deze daarom niet minten."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "Deze wallet heeft geen munten die nu kunnen worden verzonden."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Deze wallet heeft geen herstelwoorden. Als u dit wachtwoord vergeet, kunnen de sleutels erin niet worden hersteld. Bewaar uw oorspronkelijke sleutel of bestand."
 
@@ -2907,7 +2937,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Deze wallet bevat alleen geïmporteerde sleutels. Daardoor is er geen nieuw adres beschikbaar. Kies een bestaand adres van deze wallet."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Deze wallet heeft te veel betalingen voor een snelle import. Gebruik in plaats daarvan het peer-to-peernetwerk (langzamer, privacyvriendelijker)."
+msgstr "Deze wallet bevat te veel betalingen voor de importmodus ‘Snel’. De wallet schakelt over op het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Deze wallet heeft te veel kleine munten om in één transactie te verzenden."
@@ -2991,7 +3021,7 @@ msgid "Total leaving your wallet"
 msgstr "Totaal uit uw wallet"
 
 msgid "Total leaving your wallet {}"
-msgstr "Totaal uit uw wallet {}"
+msgstr "Totaal dat uw wallet verlaat {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Totaalbedrag dat uit uw wallet gaat: {} (alleen kosten)"
@@ -3117,7 +3147,7 @@ msgid "Unique IDs"
 msgstr "Unieke ID's"
 
 msgid "Unique IDs: {}"
-msgstr "Unieke IDs: {}"
+msgstr "Unieke ID's: {}"
 
 msgid "Unknown script"
 msgstr "Onbekend script"
@@ -3234,7 +3264,7 @@ msgid "Version {}"
 msgstr "Versie {}"
 
 msgid "View in explorer"
-msgstr "Bekijk in explorer"
+msgstr "In de explorer bekijken"
 
 msgid "WIF private key"
 msgstr "WIF-privésleutel"
@@ -3375,10 +3405,10 @@ msgid "You receive"
 msgstr "U ontvangt"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "U heeft 12 woorden getypt — schakel hierboven over naar 12 (of blijf typen)"
+msgstr "U hebt 12 woorden ingevoerd — kies hierboven 12 (of typ verder)"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "U heeft 24 woorden getypt — schakel hierboven over naar 24"
+msgstr "U hebt 24 woorden ingevoerd — kies hierboven 24"
 
 msgid "Your 12 or 24 words"
 msgstr "Uw 12 of 24 woorden"
@@ -3388,6 +3418,9 @@ msgstr "Uw adressen"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Uw antwoord is niet opgeslagen. Probeer het opnieuw."
+
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Uw assets blijven in deze wallet. Stuur ze vanaf de Assets-pagina."
 
 msgid "Your code"
 msgstr "Uw code"
@@ -3468,7 +3501,7 @@ msgid "change error"
 msgstr "Fout bij wijzigen van het wachtwoord"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "eerdere blokken controleren op nieuw gedekte adressen"
+msgstr "eerdere blokken controleren op adressen die nu ook worden gevolgd"
 
 msgid "checking {} withheld transactions"
 msgstr "{} achtergehouden transacties controleren"
@@ -3511,6 +3544,9 @@ msgstr "Pad naar het dumpwallet-bestand"
 
 msgid "e.g. main"
 msgstr "bijv. Hoofdwallet"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Snel herstel via Electrum: volledigheid niet gecontroleerd (geen tweede server bereikbaar) — het herstel blijft behouden"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled moet een booleaanse waarde zijn"
@@ -3720,10 +3756,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… of plak hier"
 
 msgid "reading 1 block for futures and assets"
-msgstr "1 blok lezen voor futures en assets"
+msgstr "1 blok scannen op futures en assets"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "{} blokken lezen voor futures en assets"
+msgstr "{} blokken scannen op futures en assets"
 
 msgid "reconnect failed: {}"
 msgstr "herverbinden mislukt: {}"
@@ -3780,10 +3816,22 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled moet een booleaanse waarde zijn"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "sub-stof RTM-wisselgeld {} sats opgenomen in de fee"
+msgstr "RTM-wisselgeld onder de dustgrens ({} sats) wordt bij de kosten opgeteld"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "sub-stof wisselgeld {} sats opgenomen in de fee"
+msgstr "Wisselgeld onder de dustgrens ({} sats) wordt bij de kosten opgeteld"
+
+msgid "subnets"
+msgstr "subnetten"
+
+msgid "the name contains a control character"
+msgstr "de naam bevat een besturingsteken"
+
+msgid "the name is empty"
+msgstr "de naam is leeg"
+
+msgid "the name is longer than 64 characters"
+msgstr "de naam is langer dan 64 tekens"
 
 msgid "the recovery words"
 msgstr "de herstelwoorden"
@@ -3798,7 +3846,7 @@ msgid "this future costs "
 msgstr "deze Future-transactie kost "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "deze future kost {} RTM aan netwerkfees bovenop de miner fee"
+msgstr "Deze future kost {} RTM aan netwerkkosten boven op de minerkosten"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format moet \"12h\" of \"24h\" zijn (ontvangen: {})"
@@ -3810,7 +3858,7 @@ msgid "time_zone_manual must be a boolean"
 msgstr "time_zone_manual moet een booleaanse waarde zijn"
 
 msgid "toggle"
-msgstr "omzetten"
+msgstr "omschakelen"
 
 msgid "tomorrow around {}"
 msgstr "morgen rond {}"
@@ -3861,7 +3909,7 @@ msgid "your IPFS gateway"
 msgstr "uw IPFS-gateway"
 
 msgid "{} (yours) {}"
-msgstr "{} (de uwe) {}"
+msgstr "{} (van u) {}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} keer)"
@@ -3890,9 +3938,6 @@ msgstr "{} u {} min"
 msgid "{} hours"
 msgstr "{} uur"
 
-msgid "{} inputs"
-msgstr "{} invoer"
-
 msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
 msgstr "{} vergrendelde smartnode-onderpanden ({} RTM) worden buiten de consolidatie gehouden en blijven in de wallet."
 
@@ -3912,19 +3957,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} van {} samengevoegd; 1 transactie werd niet geaccepteerd"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} van {} gecombineerd; 1 transactie werd niet geaccepteerd: de {} blijven ongewijzigd"
+msgstr "{} van {} gecombineerd. 1 transactie is niet geaccepteerd. De bijbehorende {} blijven ongewijzigd."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} van {} gecombineerd; 1 transactie werd niet geaccepteerd: de {} blijft ongewijzigd"
+msgstr "{} van {} gecombineerd. 1 transactie is niet geaccepteerd. Bij die transactie blijft het volgende ongewijzigd: {}"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} van {} samengevoegd; {} transacties werden niet geaccepteerd"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} van {} gecombineerd; {} transacties werden niet geaccepteerd: de {} blijven ongewijzigd"
+msgstr "{} van {} gecombineerd. {} transacties zijn niet geaccepteerd. De bijbehorende {} blijven ongewijzigd."
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} van {} gecombineerd; {} transacties werden niet geaccepteerd: de {} blijft ongewijzigd"
+msgstr "{} van {} gecombineerd. {} transacties zijn niet geaccepteerd. Bij die transacties blijft het volgende ongewijzigd: {}"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} van {} peers verbonden, {} {}"
@@ -3972,7 +4017,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · buiten deze wallet"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} minten = {} {}"
+msgstr "{} × {} mintacties = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Een peer weigerde het ({}). {}. {}"

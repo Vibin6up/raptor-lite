@@ -47,6 +47,9 @@ msgstr " 回に達しています。"
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" はサポートされていない通貨です（リストは固定されています）"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "「{}」は有効なサーバー指定ではありません。host:port 形式で入力してください"
+
 msgid "#{} is listed twice"
 msgstr "#{} が2回リストされています"
 
@@ -626,6 +629,12 @@ msgstr "認証アプリのコード"
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "所定の数のブロックが追加されるか、所定の時間が経過するとロックが解除されるフューチャーのコインです。"
 
+msgid "Coins locked in futures stay in this wallet."
+msgstr "未来にロックされたコインはこのウォレットに留まります。"
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "まだ使用できないコインはこのウォレットに留まります。"
+
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "手数料に見合わないほど少額のコインは、受け取った時点で凍結されます。他のコインと一緒に使うには、そのコインの凍結を解除してください。"
 
@@ -1187,6 +1196,9 @@ msgstr "最初の取引"
 msgid "From"
 msgstr "開始日"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "凍結されたコインはこのウォレットに留まります。"
+
 msgid "Full history cost"
 msgstr "履歴全体のスキャン目安"
 
@@ -1534,6 +1546,9 @@ msgstr "報酬の解禁待ち"
 
 msgid "Maturing balance "
 msgstr "解禁待ちの報酬残高 "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "満期を迎えるコインはこのウォレットに留まります。"
 
 msgid "Max 0.01 RTM"
 msgstr "最大 0.01 RTM"
@@ -2606,6 +2621,15 @@ msgstr "確認中にこのアセットの発行状況が変わりました。何
 msgid "The certificate of "
 msgstr "証明書（ "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "保存された証明書ファイル（データフォルダ内の {}）が破損しているため、{} の証明書を照合できません。ウォレットはこのサーバーを使用しません。ファイルを移動してやり直してください"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "保存された証明書ファイル（データフォルダ内の {}）に書き込めないため、{} の証明書を記録できません。ウォレットはこのサーバーを使用しません。データフォルダが書き込み可能で、容量が満杯でないことを確認してください"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{} の証明書が変更されたため、ウォレットはこのサーバーを使用しません。サーバーに新しい鍵があるか、誰かが接続を傍受している可能性があります"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "変更を確認できませんでした。新しいパスワードでロックを解除してください。受け付けられない場合は、以前のパスワードでロックを解除できます。"
 
@@ -2977,6 +3001,9 @@ msgstr "このウォレットはユニーク {} {} を保有していません�
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "このウォレットはこのアセットの所有者ではないため、発行できません。"
+
+msgid "This wallet has no coins it can send right now."
+msgstr "このウォレットには、現在送信できるコインがありません。"
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "このウォレットにはリカバリーワードがありません。このパスワードを忘れると、このウォレットに保存した鍵は復元できません。元の鍵またはファイルを保管してください。"
@@ -3464,6 +3491,9 @@ msgstr "あなたのアドレス"
 msgid "Your answer was not saved. Try again."
 msgstr "回答が保存されませんでした。もう一度お試しください。"
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "アセットはこのウォレットに留まります。アセットページから送信してください。"
+
 msgid "Your code"
 msgstr "コード"
 
@@ -3495,7 +3525,7 @@ msgid "Your words, separated by spaces"
 msgstr "スペース区切りのリカバリーワード"
 
 msgid "Yours"
-msgstr "自分のアセット"
+msgstr "自分"
 
 msgid "a consent sheet on the first preview"
 msgstr "最初のプレビュー時に同意画面を表示"
@@ -3586,6 +3616,9 @@ msgstr "dumpwallet ファイルのパス"
 
 msgid "e.g. main"
 msgstr "例: main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Electrum 高速復元：完全性のクロスチェックなし（第2のサーバーに到達不能）— 復元は保持されます"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled はブール値である必要があります"
@@ -3859,6 +3892,15 @@ msgstr "サブネット"
 
 msgid "subnets"
 msgstr "サブネット"
+
+msgid "the name contains a control character"
+msgstr "名前に制御文字が含まれています"
+
+msgid "the name is empty"
+msgstr "名前が空です"
+
+msgid "the name is longer than 64 characters"
+msgstr "名前の長さが64文字を超えています"
 
 msgid "the recovery words"
 msgstr "リカバリーワード"

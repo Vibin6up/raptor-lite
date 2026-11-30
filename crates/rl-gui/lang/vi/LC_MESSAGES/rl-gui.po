@@ -47,6 +47,9 @@ msgstr " lượt phát hành đều đã được dùng."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" không nằm trong danh sách đơn vị tiền tệ được hỗ trợ (danh sách cố định)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" không phải là địa chỉ máy chủ hợp lệ theo dạng host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} được liệt kê hai lần"
 
@@ -623,6 +626,12 @@ msgstr "Mã từ ứng dụng của bạn"
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Coin trong các khoản Future sẽ mở khóa sau số khối hoặc khoảng thời gian đã định."
 
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Coin bị khóa trong các khoản future vẫn nằm trong ví này."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Coin chưa thể chi tiêu vẫn nằm trong ví này."
+
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Khi nhận được khoản coin quá nhỏ để đáng trả phí giao dịch, ví sẽ đóng băng khoản đó. Bạn có thể bỏ đóng băng để chi tiêu khoản này cùng các coin khác."
 
@@ -1187,6 +1196,9 @@ msgstr "Giao dịch đầu tiên"
 msgid "From"
 msgstr "Từ"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Coin bị đóng băng vẫn nằm trong ví này."
+
 msgid "Full history cost"
 msgstr "Chi phí quét toàn bộ lịch sử"
 
@@ -1534,6 +1546,9 @@ msgstr "Chờ đủ xác nhận"
 
 msgid "Maturing balance "
 msgstr "Số dư chờ đủ xác nhận "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Coin đến hạn vẫn nằm trong ví này."
 
 msgid "Max 0.01 RTM"
 msgstr "Tối đa 0.01 RTM"
@@ -2603,6 +2618,15 @@ msgstr "Thông tin về các lượt phát hành của tài sản đã thay đ�
 msgid "The certificate of "
 msgstr "Chứng chỉ của "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Không thể kiểm tra chứng chỉ của {} vì tệp chứng chỉ đã lưu ({} trong thư mục dữ liệu) bị hỏng, vì vậy ví không sử dụng máy chủ này: hãy di chuyển tệp đó sang nơi khác để bắt đầu lại"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Không thể ghi lại chứng chỉ của {} vì tệp chứng chỉ đã lưu ({} trong thư mục dữ liệu) không thể ghi được, vì vậy ví không sử dụng máy chủ này: hãy kiểm tra xem thư mục dữ liệu có thể ghi được và không đầy đủ"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Chứng chỉ của {} đã thay đổi, vì vậy ví không sử dụng máy chủ này: máy chủ có thể có khóa mới, hoặc ai đó có thể đang chặn kết nối"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Không thể xác nhận việc đổi mật khẩu. Hãy mở khóa bằng mật khẩu mới. Nếu mật khẩu mới không được chấp nhận, bạn vẫn có thể dùng mật khẩu cũ."
 
@@ -2974,6 +2998,9 @@ msgstr "Ví này không sở hữu {} duy nhất {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ví này không sở hữu tài sản đó nên không thể phát hành thêm."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Ví này không có coin nào có thể gửi ngay bây giờ."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Ví này không có cụm từ khôi phục. Nếu quên mật khẩu này, bạn sẽ không thể khôi phục các khóa trong ví. Hãy giữ lại khóa hoặc tệp gốc."
@@ -3464,6 +3491,9 @@ msgstr "Địa chỉ của bạn"
 msgid "Your answer was not saved. Try again."
 msgstr "Câu trả lời của bạn không được lưu. Hãy thử lại."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Tài sản của bạn vẫn nằm trong ví này. Gửi chúng từ trang Tài sản."
+
 msgid "Your code"
 msgstr "Mã của bạn"
 
@@ -3586,6 +3616,9 @@ msgstr "Đường dẫn tệp dumpwallet"
 
 msgid "e.g. main"
 msgstr "Ví dụ: ví chính"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "khôi phục nhanh electrum: tính toàn vẹn không được đối chiếu chéo (không có máy chủ thứ hai nào có thể truy cập) — quá trình khôi phục được giữ nguyên"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled phải là boolean"
@@ -3859,6 +3892,15 @@ msgstr "mạng con"
 
 msgid "subnets"
 msgstr "các mạng con"
+
+msgid "the name contains a control character"
+msgstr "tên chứa ký tự điều khiển"
+
+msgid "the name is empty"
+msgstr "tên đang trống"
+
+msgid "the name is longer than 64 characters"
+msgstr "tên dài hơn 64 ký tự"
 
 msgid "the recovery words"
 msgstr "các từ khôi phục"

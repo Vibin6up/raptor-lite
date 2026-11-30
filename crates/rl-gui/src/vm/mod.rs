@@ -5901,6 +5901,7 @@ impl AppVm {
         // language (the sections are all marked by `note_activity`).
         self.restore_months_for = None;
         self.receive.mark_rows_dirty();
+        self.assets.forget_written();
         self.sync_send_form();
         self.export_zone_changed();
         self.sync_security();
@@ -8047,8 +8048,8 @@ impl AppVm {
             onboarding_restore::Step::Restoring => 1,
             onboarding_restore::Step::Done => 2,
         });
-        o.set_name_error(or_.name_error().into());
-        o.set_password_error(or_.password_error().into());
+        o.set_name_error(crate::i18n::tr_dyn(or_.name_error()).into());
+        o.set_password_error(crate::i18n::tr_dyn(or_.password_error()).into());
         o.set_checks(or_.checklist().to_ui());
         o.set_confirm_error(or_.confirm_error().into());
         o.set_word_error(or_.word_error().into());
@@ -8102,8 +8103,8 @@ impl AppVm {
         let o = self.app.global::<OnboardingImportGlobal>();
         let oi = &self.onboarding_import;
         o.set_step(oi.step().discriminant());
-        o.set_name_error(oi.name_error().into());
-        o.set_password_error(oi.password_error().into());
+        o.set_name_error(crate::i18n::tr_dyn(oi.name_error()).into());
+        o.set_password_error(crate::i18n::tr_dyn(oi.password_error()).into());
         o.set_checks(oi.checklist().to_ui());
         o.set_confirm_error(oi.confirm_error().into());
         o.set_source_sel(oi.source_sel().discriminant());
@@ -8217,11 +8218,11 @@ impl AppVm {
             self.sections.lock.dirty = false;
             self.sections.lock.writes += 1;
             let g = self.app.global::<LockGlobal>();
-            g.set_error(self.lock.error().into());
+            g.set_error(crate::i18n::tr_dyn(&self.lock.error()).into());
             g.set_unlock_in_flight(self.lock.unlock_in_flight());
             // P6-V19a: the code box, its line, the notice and the wait.
             g.set_code_shown(self.lock.code_shown());
-            g.set_code_error(self.lock.code_error().into());
+            g.set_code_error(crate::i18n::tr_dyn(&self.lock.code_error()).into());
             g.set_notice(self.lock_notice_text());
             g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
@@ -8237,8 +8238,8 @@ impl AppVm {
             o.set_step(oc.step().discriminant());
             o.set_step_subtitle(oc.step_subtitle().as_ref().into());
             o.set_checks(oc.checklist().to_ui());
-            o.set_name_error(oc.name_error().into());
-            o.set_password_error(oc.password_error().into());
+            o.set_name_error(crate::i18n::tr_dyn(oc.name_error()).into());
+            o.set_password_error(crate::i18n::tr_dyn(oc.password_error()).into());
             o.set_confirm_error(oc.confirm_error().into());
             o.set_error(oc.error().into());
             o.set_create_in_flight(oc.create_in_flight());

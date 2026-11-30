@@ -47,6 +47,9 @@ msgstr " kibocsátási lehetőséget felhasználták."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "a(z) „{}” nem támogatott pénznem (a lista rögzített)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "a(z) „{}” nem érvényes szervercím (host:port formátum szükséges)"
+
 msgid "#{} is listed twice"
 msgstr "#{} kétszer szerepel"
 
@@ -585,7 +588,7 @@ msgid "Choose a password"
 msgstr "Válasszon jelszót"
 
 msgid "Choose a strong password"
-msgstr "Válasszon erős jelszót"
+msgstr "Erős jelszó"
 
 msgid "Choose a wallet name"
 msgstr "Válasszon nevet a tárcának"
@@ -631,6 +634,12 @@ msgstr "Kód az alkalmazásából"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Időzárolt utalásokban lévő érmék, amelyek megadott számú blokk vagy megadott időtartam elteltével válnak elkölthetővé."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "A jövőbeli ügyletekben zárolt érmék ebben a tárcában maradnak."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "A még nem költöthető érmék ebben a tárcában maradnak."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "A gazdaságosan meg nem mozgatható kis értékű érméket a tárca beérkezéskor befagyasztja. Ha valamelyiket a többi érmével együtt szeretné elkölteni, oldja fel a befagyasztását."
@@ -1193,6 +1202,9 @@ msgstr "Első tranzakció"
 msgid "From"
 msgstr "Kezdődátum"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "A befagyasztott érmék ebben a tárcában maradnak."
+
 msgid "Full history cost"
 msgstr "A teljes előzmény visszaállításának költsége"
 
@@ -1540,6 +1552,9 @@ msgstr "Érés alatt"
 
 msgid "Maturing balance "
 msgstr "Érés alatt álló egyenleg "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Az érettségre váró érmék ebben a tárcában maradnak."
 
 msgid "Max 0.01 RTM"
 msgstr "Max. 0,01 RTM"
@@ -2609,6 +2624,15 @@ msgstr "Az ellenőrzés közben megváltoztak az eszköz kibocsátási adatai. N
 msgid "The certificate of "
 msgstr "A(z) "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "A(z) {} tanúsítványa nem ellenőrizhető, mert a mentett tanúsítványok fájlja ({} a mappában) sérült, ezért a tárca nem használja ezt a szervert: tedd félre a fájlt az újrakezdéshez"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "A(z) {} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok fájlja ({} a mappában) nem írható, ezért a tárca nem használja ezt a szervert: ellenőrizd, hogy a mappa írható-e és nem-e tele"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "A(z) {} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert: a szervernek új kulcsa lehet, vagy valaki lehallgathatja a kapcsolatot"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Nem sikerült megerősíteni a módosítást. Oldja fel a tárcát az új jelszavával. Ha a tárca nem fogadja el, a régi jelszava továbbra is működik."
 
@@ -2980,6 +3004,9 @@ msgstr "A tárcában nincs ilyen egyedi {}: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ez a tárca nem tulajdonosa az eszköznek, ezért nem bocsáthat ki belőle új egységeket."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Ebben a tárcában nincsenek most küldhető érmék."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Ehhez a tárcához nem tartoznak visszaállítási szavak. Ha elfelejti ezt a jelszót, a tárcában lévő kulcsok nem állíthatók vissza. Őrizze meg az eredeti kulcsot vagy fájlt."
@@ -3470,6 +3497,9 @@ msgstr "Saját címek"
 msgid "Your answer was not saved. Try again."
 msgstr "A válasz mentése nem sikerült. Próbálja újra."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Az eszközök ebben a tárcában maradnak. Küldje el őket az Eszközök oldalon."
+
 msgid "Your code"
 msgstr "A kódja"
 
@@ -3592,6 +3622,9 @@ msgstr "A dumpwallet exportfájl elérési útja"
 
 msgid "e.g. main"
 msgstr "pl. fő"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "electrum gyors visszaállítás: a teljesség nem ellenőrzött (nincs elérhető második szerver) — a visszaállítás megtartásra kerül"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "Az electrum.enabled-nek logikai értéket kell tartalmaznia"
@@ -3877,6 +3910,15 @@ msgstr "alhálózat"
 
 msgid "subnets"
 msgstr "alhálózatok"
+
+msgid "the name contains a control character"
+msgstr "a név vezérlő karaktert tartalmaz"
+
+msgid "the name is empty"
+msgstr "a név üres"
+
+msgid "the name is longer than 64 characters"
+msgstr "a név hosszabb, mint 64 karakter"
 
 msgid "the recovery words"
 msgstr "a visszaállítási szavak"

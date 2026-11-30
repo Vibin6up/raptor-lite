@@ -464,7 +464,8 @@ impl SettingsVm {
             .iter()
             .find(|s| !electrum_server_is_valid(s))
         {
-            self.electrum_error = format!("\"{bad}\" is not a valid host:port server entry");
+            self.electrum_error =
+                crate::i18n::tr_args("\"{}\" is not a valid host:port server entry", &[bad]);
         } else {
             self.electrum_error.clear();
         }

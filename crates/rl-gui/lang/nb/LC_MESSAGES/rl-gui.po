@@ -44,6 +44,9 @@ msgstr " utstedelsene er brukt opp."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" er ikke en støttet valuta (listen er fast)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "«{}» er ikke en gyldig serveradresse i formatet host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} er oppført to ganger"
 
@@ -582,7 +585,7 @@ msgid "Choose a password"
 msgstr "Velg et passord"
 
 msgid "Choose a strong password"
-msgstr "Velg et sterkt passord"
+msgstr "Sterkt passord"
 
 msgid "Choose a wallet name"
 msgstr "Velg et lommeboknavn"
@@ -628,6 +631,12 @@ msgstr "Kode fra appen din"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mynter i tidslåste betalinger som låses opp etter et bestemt antall blokker eller en bestemt tid."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Mynter låst i future-betalinger forblir i denne lommeboken."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Mynter som ennå ikke kan brukes, forblir i denne lommeboken."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Mynter som er for små til at det lønner seg å flytte dem, fryses når de mottas. Opphev frysingen av én mynt for å bruke den sammen med de andre myntene dine."
@@ -1184,6 +1193,9 @@ msgstr "Første transaksjon"
 msgid "From"
 msgstr "Fra"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Frosne mynter forblir i denne lommeboken."
+
 msgid "Full history cost"
 msgstr "Kostnad ved full historikk"
 
@@ -1528,6 +1540,9 @@ msgstr "Modner"
 
 msgid "Maturing balance "
 msgstr "Saldo under modning "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Mynter som modner forblir i denne lommeboken."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks 0,01 RTM"
@@ -2588,6 +2603,15 @@ msgstr "Utstedelsene for aktivumet endret seg mens du så over utkastet. Ingenti
 msgid "The certificate of "
 msgstr "Sertifikatet til "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Sertifikatet for {} kan ikke kontrolleres fordi filen med lagrede sertifikater ({} i data-mappen) er skadet, så lommeboken bruker ikke denne serveren: flytt filen til siden for å starte på nytt"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Sertifikatet for {} kan ikke registreres fordi filen med lagrede sertifikater ({} i data-mappen) ikke kan skrives, så lommeboken bruker ikke denne serveren: sjekk at data-mappen er skrivbar og ikke full"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Sertifikatet for {} har endret seg, så lommeboken bruker ikke denne serveren: serveren kan ha en ny nøkkel, eller noen kan avlytte forbindelsen"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Endringen kunne ikke bekreftes. Lås opp med det nye passordet ditt. Hvis det ikke godtas, fungerer det gamle passordet fortsatt."
 
@@ -2959,6 +2983,9 @@ msgstr "Denne lommeboken har ikke følgende unike {}: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Denne lommeboken eier ikke dette aktivumet, så den kan ikke utstede det."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Denne lommeboken har ingen mynter den kan sende akkurat nå."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Denne lommeboken har ingen gjenopprettingsord. Hvis du glemmer dette passordet, kan nøklene i den ikke gjenopprettes. Bevar den opprinnelige nøkkelen eller filen."
@@ -3449,6 +3476,9 @@ msgstr "Adressene dine"
 msgid "Your answer was not saved. Try again."
 msgstr "Svaret ditt ble ikke lagret. Prøv igjen."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Aktivene dine forblir i denne lommeboken. Send dem fra Aktivum-siden."
+
 msgid "Your code"
 msgstr "Koden din"
 
@@ -3571,6 +3601,9 @@ msgstr "Filsti til dumpwallet-filen"
 
 msgid "e.g. main"
 msgstr "f.eks. hoved"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Electrum rask gjenoppretting: fullstendighet ikke krysskontrollert (ingen andre serverer tilgjengelig) — gjenopprettingen beholdes"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled må være en boolsk verdi"
@@ -3856,6 +3889,15 @@ msgstr "subnett"
 
 msgid "subnets"
 msgstr "subnett"
+
+msgid "the name contains a control character"
+msgstr "navnet inneholder et kontrolltegn"
+
+msgid "the name is empty"
+msgstr "navnet er tomt"
+
+msgid "the name is longer than 64 characters"
+msgstr "navnet er lengre enn 64 tegn"
 
 msgid "the recovery words"
 msgstr "gjenopprettingsordene"

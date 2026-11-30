@@ -105,7 +105,7 @@ pub fn problem_message(password: &str, wallet_name: &str) -> Option<String> {
         Some(PasswordProblem::Common | PasswordProblem::ContainsWalletName) => {
             Some(crate::i18n::tr(TOO_COMMON).into_owned())
         }
-        Some(p) => Some(p.to_string()),
+        Some(p) => Some(crate::i18n::tr_dyn(&p.to_string())),
     }
 }
 

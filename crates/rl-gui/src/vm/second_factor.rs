@@ -921,11 +921,11 @@ impl AppVm {
         let sf = &self.second_factor;
         let g = self.app.global::<SecondFactorGlobal>();
         g.set_ready(sf.setup.ready());
-        g.set_begin_error(sf.setup.begin_error().into());
+        g.set_begin_error(crate::i18n::tr_dyn(sf.setup.begin_error()).into());
         g.set_has_reset_code(sf.setup.has_reset_code());
-        g.set_code_error(sf.setup.code_error().into());
-        g.set_password_error(sf.setup.password_error().into());
-        g.set_note(sf.setup.note().into());
+        g.set_code_error(crate::i18n::tr_dyn(&sf.setup.code_error()).into());
+        g.set_password_error(crate::i18n::tr_dyn(sf.setup.password_error()).into());
+        g.set_note(crate::i18n::tr_dyn(sf.setup.note()).into());
         g.set_in_flight(sf.setup.in_flight());
         g.set_waiting(sf.setup.waiting());
         g.set_nudge_shown(sf.card_shown());
@@ -1016,8 +1016,8 @@ impl AppVm {
         s.set_two_step_state(sec.two_step_state_text().into());
         s.set_two_step_reset_note(sec.two_step_reset_note().into());
         s.set_off_prompt_open(sec.off_prompt_open());
-        s.set_off_error(sec.off_error().into());
-        s.set_off_code_error(sec.off_code_error().into());
+        s.set_off_error(crate::i18n::tr_dyn(sec.off_error()).into());
+        s.set_off_code_error(crate::i18n::tr_dyn(&sec.off_code_error()).into());
         s.set_off_note(sec.off_note().into());
         s.set_off_in_flight(sec.off_in_flight());
         s.set_off_waiting(sec.off_waiting());
@@ -1160,7 +1160,7 @@ impl AppVm {
         let sf = &self.second_factor;
         let g = self.app.global::<LockResetGlobal>();
         g.set_code_kind(sf.reset_kind() == ResetKind::Code);
-        g.set_error(sf.reset.error().into());
+        g.set_error(crate::i18n::tr_dyn(&sf.reset.error()).into());
         g.set_in_flight(sf.reset.in_flight());
         g.set_waiting(sf.reset.waiting());
     }

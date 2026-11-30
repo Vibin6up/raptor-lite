@@ -446,6 +446,15 @@ impl AssetsVm {
         ASSET_NOTE
     }
 
+    /// The language changed: the next syncs write everything again (the
+    /// kept views hold untranslated words too).
+    pub fn forget_written(&mut self) {
+        self.last_note = None;
+        self.last_form = AssetFormView::default();
+        self.last_preview = PreviewView::default();
+        self.last_verify = VerifyView::default();
+    }
+
     /// The user acted (a row tap): the first-visit explanation is no longer
     /// needed and stays gone.
     pub fn hide_note(&mut self) {
@@ -1293,7 +1302,7 @@ pub fn sync_to_global(app: &App, vm: &mut AssetsVm) {
     }
     let g = app.global::<AssetsGlobal>();
     g.set_rows(rows_model(&rows));
-    g.set_note(note.into());
+    g.set_note(crate::i18n::tr_dyn(note).into());
     vm.last_view = rows;
     vm.last_note = Some(note);
 }
@@ -1351,7 +1360,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     // failed text and the decoded image (RGBA8, off-thread — pattern 18).
     g.set_preview_state(p.state.clone().into());
     g.set_preview_gateway(p.gateway.clone().into());
-    g.set_preview_error(p.error.clone().into());
+    g.set_preview_error(crate::i18n::tr_dyn(&p.error).into());
     g.set_preview_width(p.width as f32);
     g.set_preview_height(p.height as f32);
     // "Verify this asset" (P5-FX-024b): the sheet's state word, the server
@@ -1359,7 +1368,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let vf = vm.verify_view();
     g.set_verify_state(vf.state.clone().into());
     g.set_verify_server(vf.server.clone().into());
-    g.set_verify_error(vf.error.clone().into());
+    g.set_verify_error(crate::i18n::tr_dyn(&vf.error).into());
     let image = match p.image.as_ref() {
         Some(bytes) => Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
             bytes, p.width, p.height,

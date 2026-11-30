@@ -1480,6 +1480,41 @@ const MINT_FEE_WARNING_PREFIX: &str = "minting costs ";
 /// review shows the same number as its `Creation fee` row (P6-AS9b).
 const CREATE_FEE_WARNING_PREFIX: &str = "creating this asset costs ";
 
+/// What a Send all leaves in the wallet, one line per kind (P6-L8). Core
+/// names every coin, for the command line ("sweep left one asset coin in
+/// place on R… — spend it with `asset send`"): a wallet with fifty of them
+/// had fifty bars on the sheet.
+const LEFT_ASSETS: &str = "Your assets stay in this wallet. Send them from the Assets page.";
+const LEFT_FROZEN: &str = "Frozen coins stay in this wallet.";
+const LEFT_MATURING: &str = "Maturing coins stay in this wallet.";
+const LEFT_FUTURES: &str = "Coins locked in futures stay in this wallet.";
+const LEFT_OTHER: &str = "Coins that can't be spent yet stay in this wallet.";
+
+/// A Send all with nothing to send (P6-L8): Core's refusal names every coin.
+const NOTHING_TO_SEND: &str = "This wallet has no coins it can send right now.";
+/// How that refusal starts (rl-core send.rs).
+const NOTHING_TO_SEND_PREFIX: &str = "no spendable coins to send";
+
+/// The sheet's line for one of Core's "sweep left one … coin in place on …"
+/// warnings (rl-core send.rs, `sweep_skip_note`); `None` for any other.
+fn left_in_wallet(warning: &str) -> Option<&'static str> {
+    let (kinds, _) = warning
+        .strip_prefix("sweep left one ")?
+        .split_once(" coin in place on ")?;
+    let is = |kind: &str| kinds.split('+').any(|k| k == kind);
+    Some(if is("asset") {
+        LEFT_ASSETS
+    } else if is("frozen") {
+        LEFT_FROZEN
+    } else if is("immature") {
+        LEFT_MATURING
+    } else if is("future-locked") {
+        LEFT_FUTURES
+    } else {
+        LEFT_OTHER
+    })
+}
+
 /// The fee preset's index on the form (0 minimum · 1 priority · 2 custom —
 /// the order of `SendForm.preset-index` in ui/screens/send.slint; P6-V06).
 fn preset_index(preset: FeePreset) -> i32 {
@@ -2225,6 +2260,9 @@ pub fn confirm_own_words(e: &CoreError) -> Option<String> {
         CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => {
             crate::i18n::tr_dyn(m)
         }
+        CoreError::Other(m) if m.starts_with(NOTHING_TO_SEND_PREFIX) => {
+            crate::i18n::tr(NOTHING_TO_SEND).into_owned()
+        }
         // P6-X88: Core's own sentence ("Not enough funds: this send needs
         // the locked smartnode collateral. …"), worded in messages.rs.
         CoreError::CollateralLocked { .. } => {
@@ -2842,7 +2880,8 @@ impl ReviewVm {
     /// 0 RTM …` line (P6-X59, rc.1 polish item 5: nothing to warn about);
     /// and, for a mint or a create, Core's `minting costs …` / `creating this
     /// asset costs …` line (P6-AS10, P6-AS9b: the sheet shows the fee as its
-    /// own row).
+    /// own row); and what a Send all leaves behind is said once per kind
+    /// ([`left_in_wallet`]).
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         let Some(d) = &self.draft else {
@@ -2850,7 +2889,9 @@ impl ReviewVm {
         };
         let fee_included = self.fee_included();
         let no_special_fee = d.special_fee_sats.unwrap_or(0) == 0;
-        d.warnings
+        let mut out: Vec<String> = Vec::new();
+        for w in d
+            .warnings
             .iter()
             .filter(|w| !(fee_included && w.starts_with(FEE_INCLUDED_WARNING_PREFIX)))
             .filter(|w| !(no_special_fee && w.starts_with(FUTURE_FEE_WARNING_PREFIX)))
@@ -2859,8 +2900,14 @@ impl ReviewVm {
                     && (w.starts_with(MINT_FEE_WARNING_PREFIX)
                         || w.starts_with(CREATE_FEE_WARNING_PREFIX)))
             })
-            .cloned()
-            .collect()
+        {
+            match left_in_wallet(w) {
+                Some(line) if out.iter().any(|o| o == line) => {}
+                Some(line) => out.push(line.to_owned()),
+                None => out.push(w.clone()),
+            }
+        }
+        out
     }
 
     /// P6-M4c: the draft was built with Fee included (the recorded
@@ -5976,6 +6023,47 @@ mod tests {
         assert_eq!(vm.special_fee_text(), None);
         assert_eq!(vm.total_text(), "2.0002");
         assert!(vm.warnings().is_empty());
+    }
+
+    /// P6-L8: a Send all's left coins are one line per kind, in order; the
+    /// other warnings stay as they are. Its refusal names no coin.
+    #[test]
+    fn send_all_says_once_per_kind_what_stays() {
+        let left = |kind: &str| format!("sweep left one {kind} coin in place on Rx — do this");
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            None,
+            vec![
+                left("asset"),
+                "dust output".to_owned(),
+                left("frozen"),
+                left("asset"),
+                left("immature+frozen"),
+                left("immature"),
+                left("future-locked"),
+                left("unspendable"),
+            ],
+        ));
+        assert_eq!(
+            vm.warnings(),
+            [
+                LEFT_ASSETS,
+                "dust output",
+                LEFT_FROZEN,
+                LEFT_MATURING,
+                LEFT_FUTURES,
+                LEFT_OTHER
+            ]
+        );
+        assert_eq!(
+            confirm_error_message(&CoreError::Other(format!(
+                "no spendable coins to send: {}",
+                left("frozen")
+            ))),
+            NOTHING_TO_SEND
+        );
     }
 
     /// P6-X68 (screenshot review): the sheet's miner-fee row carries the

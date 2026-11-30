@@ -47,11 +47,14 @@ msgstr " )."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" — неподдерживаемая валюта (список фиксирован)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "«{}» — недопустимый адрес сервера. Используйте формат host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} указан дважды"
 
 msgid "#{} is not held"
-msgstr "#{} не удерживается"
+msgstr "#{} отсутствует в кошельке"
 
 msgid "(unknown)"
 msgstr "(неизвестно)"
@@ -270,7 +273,7 @@ msgid "All {} mints are used."
 msgstr "Все выпуски использованы (всего {})."
 
 msgid "All {} words valid"
-msgstr "Все {} слов валидны"
+msgstr "Все введённые слова прошли проверку ({})"
 
 msgid "Allow changes later"
 msgstr "Разрешить изменения позже"
@@ -579,13 +582,13 @@ msgid "Choose a password"
 msgstr "Выберите пароль"
 
 msgid "Choose a strong password"
-msgstr "Выберите надёжный пароль"
+msgstr "Надёжный пароль"
 
 msgid "Choose a wallet name"
 msgstr "Выберите имя кошелька"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Выберите способ запуска: создать новый кошелёк, восстановить его по словам или файлу резервной копии, либо импортировать приватный ключ или файл дампа."
+msgstr "Выберите, с чего начать: создайте новый кошелёк, восстановите существующий по фразе восстановления или из файла резервной копии либо импортируйте приватный ключ или файл дампа."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Выберите один из адресов этого кошелька"
@@ -625,6 +628,12 @@ msgstr "Код из вашего приложения"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Монеты в платежах с блокировкой. Они разблокируются через заданное число блоков или по истечении заданного времени."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Монеты, заблокированные в платежах с блокировкой, остаются в этом кошельке."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Монеты, которые пока нельзя потратить, остаются в этом кошельке."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Монеты, которые невыгодно переводить из-за их малой суммы, замораживаются при получении. Чтобы потратить такую монету вместе с другими, разморозьте её."
@@ -708,13 +717,13 @@ msgid "Copy address"
 msgstr "Копировать адрес"
 
 msgid "Copy amount"
-msgstr "Скопировать сумму"
+msgstr "Копировать сумму"
 
 msgid "Copy contact address"
 msgstr "Копировать адрес контакта"
 
 msgid "Copy contact address {}"
-msgstr "Скопировать адрес контакта {}"
+msgstr "Копировать адрес контакта {}"
 
 msgid "Copy failed"
 msgstr "Ошибка копирования"
@@ -726,7 +735,7 @@ msgid "Copy my address"
 msgstr "Копировать мой адрес"
 
 msgid "Copy my address {}"
-msgstr "Скопировать мой адрес {}"
+msgstr "Копировать мой адрес {}"
 
 msgid "Copy output address"
 msgstr "Копировать адрес выхода"
@@ -861,7 +870,7 @@ msgid "Custom fee (sat/vB)"
 msgstr "Своя ставка комиссии (sat/vB)"
 
 msgid "Custom · {} sat/vB"
-msgstr "Свой · {} sat/vB"
+msgstr "Своя ставка · {} sat/vB"
 
 msgid "Dark"
 msgstr "Тёмная"
@@ -891,7 +900,7 @@ msgid "Decimals"
 msgstr "Десятичные знаки"
 
 msgid "Decimals: {}"
-msgstr "Десятичные: {}"
+msgstr "Знаков после запятой: {}"
 
 msgid "Delete"
 msgstr "Удалить"
@@ -1041,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Введите пароль, с которым была создана резервная копия."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Введите путь к файлу dumpwallet"
+msgstr "Введите путь к файлу, созданному командой dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Введите код сброса, который вы сохранили при включении двухфакторной аутентификации (2FA), и ваш пароль. Это отключит 2FA; кошелёк останется заблокированным."
@@ -1053,10 +1062,10 @@ msgid "Enter the wallet password."
 msgstr "Введите пароль кошелька."
 
 msgid "Enter your WIF private key"
-msgstr "Введите ваш приватный ключ WIF"
+msgstr "Введите свой приватный ключ в формате WIF"
 
 msgid "Enter your account xpub"
-msgstr "Введите xpub вашего аккаунта"
+msgstr "Введите xpub своего счёта"
 
 msgid "Enter your current password"
 msgstr "Введите текущий пароль"
@@ -1187,6 +1196,9 @@ msgstr "Первая транзакция"
 msgid "From"
 msgstr "С"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Замороженные монеты остаются в этом кошельке."
+
 msgid "Full history cost"
 msgstr "Затраты на восстановление полной истории"
 
@@ -1290,7 +1302,7 @@ msgid "Import a wallet"
 msgstr "Импортировать кошелёк"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Импорт отменён — WIF очищен"
+msgstr "Импорт отменён. Поле для ключа WIF очищено."
 
 msgid "Import progress"
 msgstr "Прогресс импорта"
@@ -1431,7 +1443,7 @@ msgid "Load preview?"
 msgstr "Загрузить предпросмотр?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Загрузить предпросмотр из {}? Шлюз узнает ваш IP-адрес и открытый вами актив."
+msgstr "Загрузить предпросмотр из {}? Шлюз узнает ваш IP-адрес и то, какой актив вы открыли."
 
 msgid "Loading activity…"
 msgstr "Загрузка истории…"
@@ -1534,6 +1546,9 @@ msgstr "Созревание"
 
 msgid "Maturing balance "
 msgstr "Баланс созревающих наград "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Монеты, приходящие в срок, остаются в этом кошельке."
 
 msgid "Max 0.01 RTM"
 msgstr "Макс. 0.01 RTM"
@@ -1698,7 +1713,7 @@ msgid "New address"
 msgstr "Новый адрес"
 
 msgid "New address error {}"
-msgstr "Ошибка нового адреса {}"
+msgstr "Не удалось создать новый адрес: {}"
 
 msgid "New contact"
 msgstr "Новый контакт"
@@ -2145,7 +2160,7 @@ msgid "Requests {} RTM"
 msgstr "Запрошено {} RTM"
 
 msgid "Requests {} RTM for {}"
-msgstr "Запрашивает {} RTM за {}"
+msgstr "Запрашивается {} RTM. Назначение платежа: {}"
 
 msgid "Reset code"
 msgstr "Код сброса"
@@ -2163,7 +2178,7 @@ msgid "Restore a wallet"
 msgstr "Восстановить кошелёк"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Восстановление отменено — ваши слова очищены"
+msgstr "Восстановление отменено. Введённые слова удалены из формы."
 
 msgid "Restore from a backup file"
 msgstr "Восстановить из файла резервной копии"
@@ -2457,13 +2472,13 @@ msgid "Special (asset) fee"
 msgstr "Спец. комиссия (актив)"
 
 msgid "Special (asset) fee {}"
-msgstr "Специальная (актив) комиссия {}"
+msgstr "Специальная комиссия за операцию с активом: {}"
 
 msgid "Special (future) fee"
 msgstr "Спец. комиссия (платёж с блокировкой)"
 
 msgid "Special (future) fee {}"
-msgstr "Специальная (платёж с блокировкой) комиссия {}"
+msgstr "Специальная комиссия за платёж с блокировкой: {}"
 
 msgid "Special fee"
 msgstr "Специальная комиссия"
@@ -2565,7 +2580,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Этот расширенный ключ не читается. Вставьте его снова, полностью и без изменений"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Этот файл не читается как дамп Raptoreum Core. Выберите файл, который создал dumpwallet"
+msgstr "Этот файл не удалось прочитать как дамп Raptoreum Core. Выберите файл, созданный командой dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Это не адрес Raptoreum. Проверьте и попробуйте снова"
@@ -2577,7 +2592,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "Сервер Electrum узнаёт адреса этого кошелька и, если прокси отключён, ваш IP-адрес. Raptor Lite сверяет данные сервера с заголовками блоков, которые проверил самостоятельно."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Серверы Electrum не смогли завершить запрос. Вместо этого используется одноранговая сеть (медленнее, приватнее)."
+msgstr "Серверы Electrum не смогли выполнить запрос. Используется одноранговая сеть. Это займёт больше времени и повысит конфиденциальность."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Серверы Electrum работали слишком медленно. Вместо этого используется одноранговая сеть (медленнее, приватнее)."
@@ -2606,11 +2621,20 @@ msgstr "Данные о выпусках актива изменились во 
 msgid "The certificate of "
 msgstr "Сертификат "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Сертификат {} нельзя проверить, потому что файл сохранённых сертификатов ({} в папке данных) повреждён, поэтому кошелёк не использует этот сервер: переместите этот файл в сторону, чтобы начать заново"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Сертификат {} нельзя записать, потому что файл сохранённых сертификатов ({} в папке данных) недоступен для записи, поэтому кошелёк не использует этот сервер: проверьте, что папка данных доступна для записи и не заполнена"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Сертификат {} изменился, поэтому кошелёк не использует этот сервер: у сервера может быть новый ключ, или кто-то перехватывает соединение"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Не удалось подтвердить смену пароля. Разблокируйте кошелёк новым паролем. Если кошелёк его не примет, прежний пароль всё ещё действует."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "Контрольная сумма не совпадает — проверьте слова"
+msgstr "Контрольная сумма не совпадает. Проверьте слова ещё раз."
 
 msgid "The code you saved"
 msgstr "Код, который вы сохранили"
@@ -2940,7 +2964,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Этот платёж всё ещё может пройти. Перед повторной отправкой проверьте его статус в разделе «История»"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Этот платёж всё ещё может пройти; проверьте Активность перед повторной отправкой."
+msgstr "Этот платёж ещё может пройти. Перед повторной отправкой проверьте раздел «Активность»."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Срок действия этого плана истёк или он был заменён. Ничего не отправлено. Проверьте снова"
@@ -2949,7 +2973,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Кошелёк не может отобразить этот предпросмотр как изображение"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Это восстановление требует {} слов — вы ввели {}"
+msgstr "Требуемое число слов для восстановления: {}. Вы ввели: {}"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Будет отправлена 1 транзакция. Она объединит {} в один выход."
@@ -2978,6 +3002,9 @@ msgstr "Этот кошелёк не содержит уникальных {} {}
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Этот кошелёк не владеет этим активом, поэтому не может его выпустить."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "В этом кошельке нет монет, которые можно отправить прямо сейчас."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "У этого кошелька нет слов восстановления. Если вы забудете этот пароль, ключи в нём нельзя будет восстановить. Сохраните исходный ключ или файл."
 
@@ -2985,7 +3012,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "В этом кошельке есть только импортированные ключи, поэтому он не может создать новый адрес. Выберите один из имеющихся адресов."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "В этом кошельке слишком много платежей для быстрого импорта. Вместо этого используется одноранговая сеть (медленнее, приватнее)."
+msgstr "В этом кошельке слишком много платежей для импорта в режиме «Быстрый». Используется одноранговая сеть. Это займёт больше времени и повысит конфиденциальность."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "В этом кошельке слишком много мелких монет, чтобы отправить их в одной транзакции."
@@ -3069,7 +3096,7 @@ msgid "Total leaving your wallet"
 msgstr "Всего спишется с кошелька"
 
 msgid "Total leaving your wallet {}"
-msgstr "Всего покидает ваш кошелёк {}"
+msgstr "Всего к списанию с вашего кошелька: {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Сумма списания с кошелька: {} (только комиссии)"
@@ -3453,10 +3480,10 @@ msgid "You receive"
 msgstr "Вы получаете"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "Вы ввели 12 слов — переключитесь на 12 выше (или продолжайте вводить)"
+msgstr "Вы ввели 12 слов. Выберите выше вариант на 12 слов или продолжайте ввод"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "Вы ввели 24 слова — переключитесь на 24 выше"
+msgstr "Вы ввели 24 слова. Выберите выше вариант на 24 слова"
 
 msgid "Your 12 or 24 words"
 msgstr "Ваши 12 или 24 слова"
@@ -3466,6 +3493,9 @@ msgstr "Ваши адреса"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Ваш ответ не был сохранён. Попробуйте ещё раз."
+
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Ваши активы остаются в этом кошельке. Отправляйте их со страницы Активы."
 
 msgid "Your code"
 msgstr "Ваш код"
@@ -3589,6 +3619,9 @@ msgstr "Путь к файлу dumpwallet"
 
 msgid "e.g. main"
 msgstr "напр. main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "быстрое восстановление Electrum: полнота не перепроверена (нет доступа ко второму серверу) — восстановление сохранено"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled должен быть логическим значением"
@@ -3816,10 +3849,10 @@ msgid "scroll position"
 msgstr "позиция прокрутки"
 
 msgid "second"
-msgstr "секунда"
+msgstr "с"
 
 msgid "seconds"
-msgstr "секунд"
+msgstr "с"
 
 msgid "set $RL_DATA_DIR or $APPDATA"
 msgstr "задайте $RL_DATA_DIR или $APPDATA"
@@ -3852,16 +3885,25 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled должен быть логическим значением"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "сдача RTM ниже пыли {} сатов поглощена комиссией"
+msgstr "сдача в RTM ({} сатоши) ниже порога пыли и добавлена к комиссии"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "сдача ниже пыли {} сатов поглощена комиссией"
+msgstr "сдача ({} сатоши) ниже порога пыли и добавлена к комиссии"
 
 msgid "subnet"
 msgstr "подсеть"
 
 msgid "subnets"
 msgstr "подсети"
+
+msgid "the name contains a control character"
+msgstr "имя содержит управляющий символ"
+
+msgid "the name is empty"
+msgstr "имя пустое"
+
+msgid "the name is longer than 64 characters"
+msgstr "имя длиннее 64 символов"
 
 msgid "the recovery words"
 msgstr "слова восстановления"
@@ -3876,7 +3918,7 @@ msgid "this future costs "
 msgstr "этот платёж с блокировкой стоит "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "этот платёж с блокировкой стоит {} RTM в сетевых комиссиях сверх комиссии майнера"
+msgstr "за этот платёж с блокировкой взимается сетевая комиссия в размере {} RTM сверх комиссии майнера"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format должен быть \"12h\" или \"24h\" (получено {})"
@@ -3978,7 +4020,7 @@ msgid "{} hours"
 msgstr "{} ч"
 
 msgid "{} inputs"
-msgstr "{} входов"
+msgstr "Входов: {}"
 
 msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
 msgstr "Заблокированные залоги смартнод остаются в кошельке. Из объединения исключено залогов: {}, на общую сумму {} RTM."
@@ -4002,19 +4044,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} из {} объединено; 1 транзакция не принята"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} из {} объединено; 1 транзакция не принята: её {} не изменены"
+msgstr "Объединено {} из {}. Не принята 1 транзакция. Её {} без изменений"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} из {} объединено; 1 транзакция не принята: её {} не изменён"
+msgstr "Объединено {} из {}. Не принята 1 транзакция. Её {} без изменений"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "Объединено {} из {}. Транзакций не принято: {}"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} из {} объединено; {} транзакций не приняты: их {} не изменены"
+msgstr "Объединено {} из {}. Транзакций не принято: {}. Их {} без изменений"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} из {} объединено; {} транзакций не приняты: их {} не изменён"
+msgstr "Объединено {} из {}. Транзакций не принято: {}. Их {} без изменений"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "Подключено {} из {} пиров, {} {}"
@@ -4068,7 +4110,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · вне этого кошелька"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} выпусков = {} {}"
+msgstr "{} × {} (число выпусков) = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Пир отклонил транзакцию ({}). {}. {}"

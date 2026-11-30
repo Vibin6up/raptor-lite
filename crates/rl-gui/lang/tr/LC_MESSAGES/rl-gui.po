@@ -47,11 +47,14 @@ msgstr " basım hakkının tamamı kullanıldı."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" desteklenen bir para birimi değil (liste sabittir)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" geçerli bir host:port sunucu girdisi değil"
+
 msgid "#{} is listed twice"
 msgstr "#{} iki kez listeleniyor"
 
 msgid "#{} is not held"
-msgstr "#{} tutulmuyor"
+msgstr "#{} bu cüzdanda bulunmuyor"
 
 msgid "(unknown)"
 msgstr "(bilinmiyor)"
@@ -84,7 +87,7 @@ msgid "1 hour"
 msgstr "1 saat"
 
 msgid "1 input"
-msgstr "1 giriş"
+msgstr "1 girdi"
 
 msgid "1 minute"
 msgstr "1 dakika"
@@ -111,7 +114,7 @@ msgid "12 words"
 msgstr "12 kelime"
 
 msgid "12-hour"
-msgstr "12 saatlik"
+msgstr "12 saat"
 
 msgid "12.5 RTM"
 msgstr "12,5 RTM"
@@ -120,7 +123,7 @@ msgid "24 words"
 msgstr "24 kelime"
 
 msgid "24-hour"
-msgstr "24 saatlik"
+msgstr "24 saat"
 
 msgid "2FA code"
 msgstr "2FA kodu"
@@ -273,7 +276,7 @@ msgid "All {} mints are used."
 msgstr "{} basım hakkının tamamı kullanıldı."
 
 msgid "All {} words valid"
-msgstr "Tüm {} kelime geçerli"
+msgstr "{} kelimenin tamamı geçerli"
 
 msgid "Allow changes later"
 msgstr "Daha sonra değişikliklere izin ver"
@@ -357,7 +360,7 @@ msgid "Ask the Electrum servers"
 msgstr "Electrum sunucularına sor"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "{} varlığının meta verilerini isteyin mi? Sunucu, bu varlıkla ilgilendiğinizi öğrenir."
+msgstr "{} sunucusundan bu varlığın meta verileri istensin mi? Sunucu, bu varlıkla ilgilendiğinizi öğrenir."
 
 msgid "Asking the Electrum servers"
 msgstr "Electrum sunucularına soruluyor"
@@ -366,7 +369,7 @@ msgid "Asking the server…"
 msgstr "Sunucuya soruluyor…"
 
 msgid "Asking {}…"
-msgstr "{} soruluyor…"
+msgstr "{} sunucusuna soruluyor…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Electrum sunucularına sorgu gönderir. Bu sunucular IP adresinizi ve sorguladığınız adresleri görür (VPN, IP adresinizi gizler)."
@@ -432,7 +435,7 @@ msgid "Available "
 msgstr "Kullanılabilir "
 
 msgid "Available: {} RTM"
-msgstr "Mevcut: {} RTM"
+msgstr "Kullanılabilir: {} RTM"
 
 msgid "Available: … RTM"
 msgstr "Kullanılabilir: … RTM"
@@ -582,13 +585,13 @@ msgid "Choose a password"
 msgstr "Bir parola seçin"
 
 msgid "Choose a strong password"
-msgstr "Güçlü bir parola seçin"
+msgstr "Güçlü parola"
 
 msgid "Choose a wallet name"
 msgstr "Bir cüzdan adı seçin"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Nasıl başlanacağını seçin: yeni bir cüzdan oluşturun, kelimelerden veya yedek dosyasından geri yükleyin veya özel anahtar veya döküm dosyası içe aktarın."
+msgstr "Nasıl başlamak istediğinizi seçin: Yeni bir cüzdan oluşturun, mevcut bir cüzdanı kurtarma kelimeleriyle veya yedek dosyasından geri yükleyin ya da bir özel anahtarı veya döküm dosyasını içe aktarın."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Bu cüzdana ait adreslerden birini seçin"
@@ -628,6 +631,12 @@ msgstr "Uygulamanızdaki kod"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Belirlenen sayıda blok geçince veya süre dolunca kilidi açılan vadeli gönderimlerdeki coinler."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Geleceklerde kilitli coinler bu cüzdanda kalır."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Henüz harcanamayan coinler bu cüzdanda kalır."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Ekonomik olarak aktarılamayacak kadar küçük tutarlı coinler, cüzdana geldiklerinde dondurulur. Birini diğer coinlerinizle birlikte harcamak için dondurma işlemini geri alın."
@@ -717,7 +726,7 @@ msgid "Copy contact address"
 msgstr "Kişinin adresini kopyala"
 
 msgid "Copy contact address {}"
-msgstr "Kişi adresini kopyala {}"
+msgstr "Kişi adresini kopyala: {}"
 
 msgid "Copy failed"
 msgstr "Kopyalama başarısız"
@@ -729,7 +738,7 @@ msgid "Copy my address"
 msgstr "Adresimi kopyala"
 
 msgid "Copy my address {}"
-msgstr "Adresimi kopyala {}"
+msgstr "Adresimi kopyala: {}"
 
 msgid "Copy output address"
 msgstr "Çıktı adresini kopyala"
@@ -744,7 +753,7 @@ msgid "Copy transaction id"
 msgstr "İşlem kimliğini kopyala"
 
 msgid "Copy {}"
-msgstr "{} kopyala"
+msgstr "Kopyala: {}"
 
 msgid "Could not open the explorer: {}"
 msgstr "Gezgin açılamadı: {}"
@@ -894,13 +903,13 @@ msgid "Decimals"
 msgstr "Ondalık basamak sayısı"
 
 msgid "Decimals: {}"
-msgstr "Ondalık: {}"
+msgstr "Ondalık basamak sayısı: {}"
 
 msgid "Delete"
 msgstr "Sil"
 
 msgid "Delete {}"
-msgstr "{} sil"
+msgstr "“{}” kaydını sil"
 
 msgid "Delete {}? The name will also disappear from history rows."
 msgstr "{} adres defterinden silinsin mi? Bu ad artık işlem geçmişinde de görünmeyecek."
@@ -966,13 +975,13 @@ msgid "Edit label"
 msgstr "Etiketi düzenle"
 
 msgid "Edit label of {}"
-msgstr "{} etiketini düzenle"
+msgstr "“{}” kaydının etiketini düzenle"
 
 msgid "Edit transaction label"
 msgstr "İşlem etiketini düzenle"
 
 msgid "Edit {}"
-msgstr "{} düzenle"
+msgstr "“{}” kaydını düzenle"
 
 msgid "Electrum servers"
 msgstr "Electrum sunucuları"
@@ -1017,7 +1026,7 @@ msgid "Enter a password."
 msgstr "Bir parola girin."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Geçerli bir 12 veya 24 kelimelik ifade girin"
+msgstr "12 veya 24 kelimelik geçerli bir kurtarma ifadesi girin"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Basılan birimleri almak için geçerli bir RTM adresi girin."
@@ -1044,7 +1053,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Yedek alınırken kullanılan parolayı girin."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "dumpwallet dosyanızın yolunu girin"
+msgstr "dumpwallet komutunun oluşturduğu dosyanın yolunu girin"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "İki Faktörlü Kimlik Doğrulama (2FA) özelliğini açarken kaydettiğiniz sıfırlama kodunu ve parolanızı girin. Bu işlem 2FA'yı kapatır. Cüzdan kilitli kalır."
@@ -1056,10 +1065,10 @@ msgid "Enter the wallet password."
 msgstr "Cüzdan parolasını girin."
 
 msgid "Enter your WIF private key"
-msgstr "WIF özel anahtarınızı girin"
+msgstr "WIF biçimindeki özel anahtarınızı girin"
 
 msgid "Enter your account xpub"
-msgstr "Hesap xpub'unuzu girin"
+msgstr "Hesabınızın xpub anahtarını girin"
 
 msgid "Enter your current password"
 msgstr "Mevcut parolanızı girin"
@@ -1190,6 +1199,9 @@ msgstr "İlk işlem"
 msgid "From"
 msgstr "Başlangıç"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Dondurulmuş coinler bu cüzdanda kalır."
+
 msgid "Full history cost"
 msgstr "Tüm geçmişi taramanın maliyeti"
 
@@ -1206,7 +1218,7 @@ msgid "Futures"
 msgstr "Vadeli gönderimler"
 
 msgid "Futures history"
-msgstr "Gelecek geçmişi"
+msgstr "Vadeli transfer geçmişi"
 
 msgid "General"
 msgstr "Genel"
@@ -1284,7 +1296,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Bu ayarı kapatırsanız, cüzdanın kilidi açıkken bu bilgisayarı kullanan herkes gönderim yapabilir."
 
 msgid "Import a dump file"
-msgstr "Bir döküm dosyası içe aktar"
+msgstr "Döküm dosyasını içe aktar"
 
 msgid "Import a private key"
 msgstr "Özel anahtarı içe aktar"
@@ -1293,7 +1305,7 @@ msgid "Import a wallet"
 msgstr "Cüzdanı içe aktar"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "İçe aktarma iptal edildi — WIF temizlendi"
+msgstr "İçe aktarma iptal edildi — WIF giriş alanı temizlendi"
 
 msgid "Import progress"
 msgstr "İçe aktarma ilerlemesi"
@@ -1434,7 +1446,7 @@ msgid "Load preview?"
 msgstr "Önizleme yüklensin mi?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "{} adresinden önizlemeyi yükle? Geçit IP adresinizi ve açtığınız varlığı öğrenir."
+msgstr "Önizleme {} adresinden yüklensin mi? Ağ geçidi, IP adresinizi ve hangi varlığı açtığınızı öğrenir."
 
 msgid "Loading activity…"
 msgstr "Etkinlik yükleniyor…"
@@ -1535,6 +1547,9 @@ msgstr "Olgunlaşan"
 msgid "Maturing balance "
 msgstr "Olgunlaşan bakiye "
 
+msgid "Maturing coins stay in this wallet."
+msgstr "Olgunlaşan coinler bu cüzdanda kalır."
+
 msgid "Max 0.01 RTM"
 msgstr "Maks 0,01 RTM"
 
@@ -1602,7 +1617,7 @@ msgid "Mint to another wallet?"
 msgstr "Basılan tokenler başka bir cüzdana gönderilsin mi?"
 
 msgid "Mint to {}"
-msgstr "{} adresine bas"
+msgstr "Varlığı {} adresine bas"
 
 msgid "Mint {}"
 msgstr "{} bas"
@@ -1617,7 +1632,7 @@ msgid "Minted to"
 msgstr "Basım adresi"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "{} adresine basıldı · bu cüzdanın dışında"
+msgstr "Varlık {} adresine basıldı · adres bu cüzdana ait değil"
 
 msgid "Minted {}"
 msgstr "{} basıldı"
@@ -1692,7 +1707,7 @@ msgid "New address"
 msgstr "Yeni adres"
 
 msgid "New address error {}"
-msgstr "Yeni adres hatası {}"
+msgstr "Yeni adres oluşturma hatası: {}"
 
 msgid "New contact"
 msgstr "Yeni kişi"
@@ -1740,7 +1755,7 @@ msgid "No frozen dust"
 msgstr "Dondurulmuş toz yok"
 
 msgid "No futures yet"
-msgstr "Henüz gelecek yok"
+msgstr "Henüz vadeli transfer yok"
 
 msgid "No incoming locks"
 msgstr "Gelen kilit yok"
@@ -1887,7 +1902,7 @@ msgid "Open Input Consolidation"
 msgstr "Girdi birleştirmeyi aç"
 
 msgid "Open address {} in the explorer"
-msgstr "{} adresini gezgicide aç"
+msgstr "{} adresini blok gezgininde aç"
 
 msgid "Open asset details"
 msgstr "Varlık ayrıntılarını aç"
@@ -1950,7 +1965,7 @@ msgid "Owner of GOLD"
 msgstr "GOLD'un sahibi"
 
 msgid "Owner {}"
-msgstr "Sahip {}"
+msgstr "Sahibi: {}"
 
 msgid "P2P only, slower"
 msgstr "Sadece P2P, daha yavaş"
@@ -2097,7 +2112,7 @@ msgid "Received {}"
 msgstr "{} alındı"
 
 msgid "Receiving address {}"
-msgstr "Alım adresi {}"
+msgstr "Ödeme alma adresi: {}"
 
 msgid "Recent activity"
 msgstr "Son etkinlikler"
@@ -2109,7 +2124,7 @@ msgid "Recipient gets"
 msgstr "Alıcıya ulaşacak tutar"
 
 msgid "Recipient gets {}"
-msgstr "Alıcı {} alır"
+msgstr "Alıcının alacağı tutar: {}"
 
 msgid "Reconnecting"
 msgstr "Yeniden bağlanıyor"
@@ -2139,7 +2154,7 @@ msgid "Requests {} RTM"
 msgstr "{} RTM isteniyor"
 
 msgid "Requests {} RTM for {}"
-msgstr "{} RTM için {} talep eder"
+msgstr "{1} için {0} RTM talep ediyor"
 
 msgid "Reset code"
 msgstr "Sıfırlama kodu"
@@ -2157,7 +2172,7 @@ msgid "Restore a wallet"
 msgstr "Cüzdanı geri yükle"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Geri yükleme iptal edildi — kelimeleriniz temizlendi"
+msgstr "Geri yükleme iptal edildi — girilen kurtarma kelimeleri temizlendi"
 
 msgid "Restore from a backup file"
 msgstr "Yedek dosyasından geri yükle"
@@ -2427,7 +2442,7 @@ msgid "Show words (the backup)"
 msgstr "Kurtarma kelimelerini göster (yedek)"
 
 msgid "Show {}"
-msgstr "{} göster"
+msgstr "Göster: {}"
 
 msgid "Showing the words failed — try again"
 msgstr "Kelimeler gösterilemedi — tekrar deneyin"
@@ -2454,13 +2469,13 @@ msgid "Special (asset) fee"
 msgstr "Varlık işlemine özel ücret"
 
 msgid "Special (asset) fee {}"
-msgstr "Özel (varlık) ücreti {}"
+msgstr "Özel ücret (varlık): {}"
 
 msgid "Special (future) fee"
 msgstr "Vadeli gönderime özel ücret"
 
 msgid "Special (future) fee {}"
-msgstr "Özel (gelecek) ücreti {}"
+msgstr "Özel ücret (vadeli transfer): {}"
 
 msgid "Special fee"
 msgstr "Özel ücret"
@@ -2559,22 +2574,22 @@ msgid "That did not match this wallet."
 msgstr "Bu cüzdanla eşleşmedi."
 
 msgid "That extended key can't be read. Paste it again, complete and without changes"
-msgstr "Bu genişletilmiş anahtar okunamıyor. Bunu tekrar yapıştırın, eksiksiz ve değişiklik olmadan"
+msgstr "Bu genişletilmiş anahtar okunamıyor. Anahtarı eksiksiz ve değiştirmeden yeniden yapıştırın"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Bu dosya bir Raptoreum Core dökümü olarak okunamıyor. dumpwallet'in yazdığı dosyayı seçin"
+msgstr "Bu dosya Raptoreum Core dökümü olarak okunamıyor. dumpwallet komutunun oluşturduğu dosyayı seçin"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Bu bir Raptoreum adresi değil. Kontrol edin ve tekrar deneyin"
 
 msgid "That private key can't be read. Paste it again, complete and without changes"
-msgstr "Bu özel anahtar okunamıyor. Bunu tekrar yapıştırın, eksiksiz ve değişiklik olmadan"
+msgstr "Bu özel anahtar okunamıyor. Anahtarı eksiksiz ve değiştirmeden yeniden yapıştırın"
 
 msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
 msgstr "Electrum sunucusu bu cüzdanın adreslerini öğrenir. Vekil sunucu etkin değilse IP adresinizi de öğrenir. Raptor Lite, sunucunun verdiği bilgileri kendi doğruladığı blok başlıklarıyla karşılaştırır."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Electrum sunucuları isteği tamamlayamadı. Bunun yerine aynı düzeyde ağ kullanılıyor (daha yavaş, daha gizli)."
+msgstr "Electrum sunucuları isteği tamamlayamadı. Bunun yerine eşler arası ağ kullanılıyor (daha yavaş çalışır, ancak gizliliği daha iyi korur)."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum sunucuları çok yavaştı. Eşler arası ağ kullanılıyor (daha yavaş, gizliliği daha iyi korur)."
@@ -2603,11 +2618,20 @@ msgstr "İnceleme sırasında varlığın basım işlemleri değişti. Hiçbir �
 msgid "The certificate of "
 msgstr "Sunucu sertifikası ( "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{} sertifikası, veri klasöründeki ({}) kayıtlı sertifikalar dosyası hasarlı olduğu için doğrulanamıyor, bu yüzden cüzdan bu sunucuyu kullanmıyor: baştan başlamak için o dosyayı başka yere taşıyın"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{} sertifikası, veri klasöründeki ({}) kayıtlı sertifikalar dosyasına yazılamadığı için kaydedilemiyor, bu yüzden cüzdan bu sunucuyu kullanmıyor: veri klasörünün yazılabilir ve dolu olmadığını kontrol edin"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{} sertifikası değişti, bu yüzden cüzdan bu sunucuyu kullanmıyor: sunucunun yeni bir anahtarı olabilir veya bağlantıyı biri kesiyor olabilir"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Değişiklik doğrulanamadı. Cüzdanın kilidini yeni parolanızla açmayı deneyin. Yeni parola kabul edilmezse eski parolanız hâlâ geçerlidir."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "Sağlama uyuşmuyor — kelimeleri tekrar kontrol edin"
+msgstr "Sağlama toplamı uyuşmuyor — kurtarma kelimelerini tekrar kontrol edin"
 
 msgid "The code you saved"
 msgstr "Kaydettiğiniz kod"
@@ -2748,7 +2772,7 @@ msgid "The passwords don't match"
 msgstr "Parolalar uyuşmuyor"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "İfade 12 veya 24 kelime gerektirir"
+msgstr "Kurtarma ifadesi 12 veya 24 kelimeden oluşmalıdır"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Önizleme yüklenemedi. Daha sonra tekrar deneyin"
@@ -2946,7 +2970,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Bu önizleme, cüzdanın gösterebileceği bir görüntü değil"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Bu geri yükleme {} kelime alır — {} yazdınız"
+msgstr "Bu geri yükleme için {} kelime gerekiyor — {} kelime girdiniz"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Bu turda 1 işlem var. Birleştirilecekler ({}) tek bir çıktıda toplanacak."
@@ -2975,6 +2999,9 @@ msgstr "Bu cüzdanda şu benzersiz {} bulunmuyor: {}."
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Bu cüzdan varlığın sahibi olmadığı için basım yapamaz."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "Bu cüzdanda şu an gönderebileceği coin yok."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Bu cüzdanda kurtarma kelimeleri yok. Bu parolayı unutursanız cüzdandaki anahtarlar kurtarılamaz. Orijinal anahtarınızı veya dosyanızı saklayın."
 
@@ -2982,7 +3009,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Bu cüzdan yalnızca içe aktarılmış anahtarlar içerdiği için yeni adres oluşturamaz. Mevcut adreslerinden birini seçin."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Bu cüzdanda Hızlı içe aktarma için çok fazla ödeme var. Bunun yerine aynı düzeyde ağ kullanılıyor (daha yavaş, daha gizli)."
+msgstr "Bu cüzdanda Hızlı içe aktarma için çok fazla ödeme var. Bunun yerine eşler arası ağ kullanılıyor (daha yavaş çalışır, ancak gizliliği daha iyi korur)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Bu cüzdanda, tek bir işlemde gönderilemeyecek kadar çok sayıda küçük coin var."
@@ -3066,7 +3093,7 @@ msgid "Total leaving your wallet"
 msgstr "Cüzdanınızdan çıkacak toplam tutar"
 
 msgid "Total leaving your wallet {}"
-msgstr "Cüzdanınızdan çıkan toplam {}"
+msgstr "Cüzdanınızdan çıkan toplam tutar: {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Cüzdanınızdan çıkan toplam: {} (sadece ücretler)"
@@ -3075,7 +3102,7 @@ msgid "Total sent"
 msgstr "Gönderilen toplam tutar"
 
 msgid "Total sent {}"
-msgstr "Gönderilen toplam {}"
+msgstr "Gönderilen toplam tutar: {}"
 
 msgid "Total {}"
 msgstr "Toplam {}"
@@ -3192,7 +3219,7 @@ msgid "Unique IDs"
 msgstr "Benzersiz kimlikler"
 
 msgid "Unique IDs: {}"
-msgstr "Benzersiz Kimlikler: {}"
+msgstr "Benzersiz kimlikler: {}"
 
 msgid "Unknown script"
 msgstr "Bilinmeyen betik"
@@ -3309,7 +3336,7 @@ msgid "Version {}"
 msgstr "Sürüm {}"
 
 msgid "View in explorer"
-msgstr "Gezginde görüntüle"
+msgstr "Blok gezgininde görüntüle"
 
 msgid "WIF private key"
 msgstr "WIF biçiminde özel anahtar"
@@ -3464,6 +3491,9 @@ msgstr "Adresleriniz"
 msgid "Your answer was not saved. Try again."
 msgstr "Cevabınız kaydedilmedi. Tekrar deneyin."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Varlıklarınız bu cüzdanda kalır. Varlıklar sayfasından gönderin."
+
 msgid "Your code"
 msgstr "Kodunuz"
 
@@ -3543,7 +3573,7 @@ msgid "change error"
 msgstr "parola değiştirme hatası"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "yeni kapsanan adresler için önceki blokları kontrol ediliyor"
+msgstr "tarama kapsamına yeni giren adresler için önceki bloklar kontrol ediliyor"
 
 msgid "checking {} withheld transactions"
 msgstr "{} bekletilen işlem kontrol ediliyor"
@@ -3586,6 +3616,9 @@ msgstr "dumpwallet dosya yolu"
 
 msgid "e.g. main"
 msgstr "örn. ana"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "electrum hızlı geri yükleme: bütünlük çapraz doğrulanmadı (ikinci sunucuya ulaşılamıyor) — geri yükleme korundu"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled bir mantıksal değer olmalıdır"
@@ -3630,7 +3663,7 @@ msgid "fetch previews without asking"
 msgstr "önizlemeleri sormadan yükler"
 
 msgid "few peers: {}"
-msgstr "az sayıda aynı düzeyde: {}"
+msgstr "eş düğüm sayısı düşük: {}"
 
 msgid "field"
 msgstr "alan"
@@ -3732,7 +3765,7 @@ msgid "locked"
 msgstr "kilitli"
 
 msgid "looking for fast peers"
-msgstr "hızlı aynı düzeyde düğümler aranıyor"
+msgstr "hızlı eş düğümler aranıyor"
 
 msgid "name check card"
 msgstr "ad denetimi kartı"
@@ -3801,10 +3834,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… veya yapıştır"
 
 msgid "reading 1 block for futures and assets"
-msgstr "gelecekler ve varlıklar için 1 blok okunuyor"
+msgstr "vadeli transferler ve varlıklar için 1 blok okunuyor"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "gelecekler ve varlıklar için {} blok okunuyor"
+msgstr "vadeli transferler ve varlıklar için {} blok okunuyor"
 
 msgid "reconnect failed: {}"
 msgstr "yeniden bağlanma başarısız: {}"
@@ -3861,16 +3894,25 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled bir mantıksal değer olmalıdır"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "toz altı RTM para üstü {} sat ücrette emildi"
+msgstr "Toz eşiğinin altındaki RTM para üstü ({} sat) işlem ücretine eklendi"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "toz altı para üstü {} sat ücrette emildi"
+msgstr "Toz eşiğinin altındaki para üstü ({} sat) işlem ücretine eklendi"
 
 msgid "subnet"
 msgstr "alt ağ"
 
 msgid "subnets"
 msgstr "alt ağlar"
+
+msgid "the name contains a control character"
+msgstr "isim bir kontrol karakteri içeriyor"
+
+msgid "the name is empty"
+msgstr "isim boş"
+
+msgid "the name is longer than 64 characters"
+msgstr "isim 64 karakterden uzun"
 
 msgid "the recovery words"
 msgstr "kurtarma kelimeleri"
@@ -3885,7 +3927,7 @@ msgid "this future costs "
 msgstr "bu vadeli gönderimin maliyeti "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "bu gelecek, madenci ücretinin üzerine ağ ücreti olarak {} RTM maliyetine sahiptir"
+msgstr "Bu vadeli transfer için madenci ücretine ek olarak {} RTM ağ ücreti alınır"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format \"12h\" veya \"24h\" olmalıdır (alınan: {})"
@@ -3948,7 +3990,7 @@ msgid "your IPFS gateway"
 msgstr "IPFS geçidiniz"
 
 msgid "{} (yours) {}"
-msgstr "{} (sizin) {}"
+msgstr "{} (size ait) {}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} kez)"
@@ -4005,19 +4047,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} / {} girdi birleştirildi. 1 işlem kabul edilmedi"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} / {} birleştirildi; 1 işlem kabul edilmedi: {} değişmedi"
+msgstr "{} / {} birleştirildi. 1 işlem kabul edilmedi. Bu işleme ait {} değişmedi"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} / {} birleştirildi; 1 işlem kabul edilmedi: {} değişmedi"
+msgstr "{} / {} birleştirildi. 1 işlem kabul edilmedi. Bu işleme ait {} değişmedi"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} / {} girdi birleştirildi. {} işlem kabul edilmedi"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} / {} birleştirildi; {} işlem kabul edilmedi: {} değişmedi"
+msgstr "{} / {} birleştirildi. {} işlem kabul edilmedi. Bu işlemlere ait {} değişmedi"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} / {} birleştirildi; {} işlem kabul edilmedi: {} değişmedi"
+msgstr "{} / {} birleştirildi. {} işlem kabul edilmedi. Bu işlemlere ait {} değişmedi"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} / {} eş düğüm bağlı, {} {}"

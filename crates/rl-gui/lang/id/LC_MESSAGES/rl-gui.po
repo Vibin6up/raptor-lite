@@ -44,6 +44,9 @@ msgstr " jatah pencetakan sudah digunakan."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "\"{}\" bukan mata uang yang didukung (daftar tetap)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" bukan entri server host:port yang valid"
+
 msgid "#{} is listed twice"
 msgstr "#{} terdaftar dua kali"
 
@@ -567,7 +570,7 @@ msgid "Choose a password"
 msgstr "Pilih kata sandi"
 
 msgid "Choose a strong password"
-msgstr "Pilih kata sandi yang kuat"
+msgstr "Kata sandi kuat"
 
 msgid "Choose a wallet name"
 msgstr "Pilih nama dompet"
@@ -613,6 +616,12 @@ msgstr "Kode dari aplikasi Anda"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Koin dalam Future yang kuncinya terbuka setelah jumlah blok atau jangka waktu yang ditentukan tercapai."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Koin terkunci di future tetap di dana ini."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Koin yang belum bisa dibelanjakan tetap di dana ini."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Koin yang nilainya terlalu kecil untuk dipindahkan tanpa biaya yang tidak sepadan akan dibekukan saat diterima. Cabut pembekuan satu koin agar dapat dibelanjakan bersama koin lain."
@@ -1160,6 +1169,9 @@ msgstr "Transaksi pertama"
 msgid "From"
 msgstr "Dari"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Koin beku tetap di dana ini."
+
 msgid "Full history cost"
 msgstr "Beban pemindaian riwayat lengkap"
 
@@ -1486,6 +1498,9 @@ msgstr "Belum matang"
 
 msgid "Maturing balance "
 msgstr "Saldo belum matang "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Koin yang jatuh tempo tetap di dana ini."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks 0,01 RTM"
@@ -2540,6 +2555,15 @@ msgstr "Jumlah pencetakan aset berubah selama peninjauan. Tidak ada yang dikirim
 msgid "The certificate of "
 msgstr "Sertifikat dari "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Sertifikat {} tidak dapat diperiksa karena file sertifikat yang disimpan ({} di folder data) rusak, sehingga dana tidak menggunakan server ini: pindahkan file tersebut untuk memulai ulang"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Sertifikat {} tidak dapat dicatat karena file sertifikat yang disimpan ({} di folder data) tidak dapat ditulis, sehingga dana tidak menggunakan server ini: periksa bahwa folder data dapat ditulis dan tidak penuh"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Sertifikat {} berubah, sehingga dana tidak menggunakan server ini: server mungkin memiliki kunci baru, atau seseorang mungkin sedang memotong koneksi"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Perubahan tidak dapat dikonfirmasi. Buka kunci dengan kata sandi baru; jika ditolak, kata sandi lama masih berfungsi."
 
@@ -2911,6 +2935,9 @@ msgstr "Dompet ini tidak memiliki {} unik {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dompet ini tidak memiliki aset tersebut sehingga tidak dapat mencetaknya."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Dana ini tidak memiliki koin yang bisa dikirim sekarang."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Dompet ini tidak memiliki kata pemulihan. Jika Anda lupa kata sandi ini, kunci di dalam dompet tidak dapat dipulihkan. Simpan kunci atau file asli Anda."
@@ -3395,6 +3422,9 @@ msgstr "Alamat Anda"
 msgid "Your answer was not saved. Try again."
 msgstr "Jawaban Anda tidak disimpan. Coba lagi."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Aset Anda tetap di dana ini. Kirim dari halaman Aset."
+
 msgid "Your code"
 msgstr "Kode Anda"
 
@@ -3517,6 +3547,9 @@ msgstr "Jalur file dumpwallet"
 
 msgid "e.g. main"
 msgstr "mis. utama"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "pulihkan cepat electrum: kelengkapan tidak diverifikasi silang (tidak ada server kedua yang dapat dijangkau) — pemulihan tetap dipertahankan"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled harus berupa boolean"
@@ -3796,6 +3829,15 @@ msgstr "kembalian sebesar {} sats dimasukkan ke biaya transaksi karena berada di
 
 msgid "subnets"
 msgstr "subnet"
+
+msgid "the name contains a control character"
+msgstr "nama mengandung karakter kontrol"
+
+msgid "the name is empty"
+msgstr "nama kosong"
+
+msgid "the name is longer than 64 characters"
+msgstr "nama lebih dari 64 karakter"
 
 msgid "the recovery words"
 msgstr "kata pemulihan"

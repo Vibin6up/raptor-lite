@@ -47,8 +47,11 @@ msgstr " émissions autorisées ont toutes eu lieu."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "« {} » n'est pas une devise prise en charge (la liste est fixe)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "« {} » n'est pas une adresse de serveur valide (format attendu : hôte:port)"
+
 msgid "#{} is listed twice"
-msgstr "#{} est listé deux fois"
+msgstr "#{} figure deux fois dans la liste"
 
 msgid "#{} is not held"
 msgstr "#{} n'est pas détenu"
@@ -267,7 +270,7 @@ msgid "All {} mints are used."
 msgstr "Les {} émissions autorisées ont toutes eu lieu."
 
 msgid "All {} words valid"
-msgstr "Tous les {} mots sont valides"
+msgstr "Les {} mots sont valides"
 
 msgid "Allow changes later"
 msgstr "Autoriser des modifications plus tard"
@@ -351,7 +354,7 @@ msgid "Ask the Electrum servers"
 msgstr "Interroger les serveurs Electrum"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Demander à {} les métadonnées de cet actif ? Le serveur apprend que vous êtes intéressé par cet actif."
+msgstr "Demander à {} les métadonnées de cet actif ? Le serveur saura que cet actif vous intéresse."
 
 msgid "Asking the Electrum servers"
 msgstr "Interrogation des serveurs Electrum"
@@ -507,10 +510,10 @@ msgid "Cancel"
 msgstr "Annuler"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Impossible de copier en raison de plusieurs adresses"
+msgstr "Copie impossible : plusieurs adresses"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Impossible de copier en raison de plusieurs sorties"
+msgstr "Copie impossible : plusieurs sorties"
 
 msgid "Catching up 1 new block"
 msgstr "Synchronisation d'un nouveau bloc"
@@ -579,13 +582,13 @@ msgid "Choose a password"
 msgstr "Choisissez un mot de passe"
 
 msgid "Choose a strong password"
-msgstr "Choisissez un mot de passe robuste"
+msgstr "Mot de passe robuste"
 
 msgid "Choose a wallet name"
 msgstr "Choisissez un nom de portefeuille"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Choisissez comment démarrer : créer un nouveau portefeuille, en restaurer un à partir de ses mots ou d'un fichier de sauvegarde, ou importer une clé privée ou un fichier de décharge."
+msgstr "Choisissez comment commencer : créez un portefeuille, restaurez-en un à partir de sa phrase de récupération ou d’un fichier de sauvegarde, ou importez une clé privée ou un fichier d’exportation."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Choisissez l'une des adresses de ce portefeuille"
@@ -622,6 +625,12 @@ msgstr "Code de votre application"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Fonds issus d’envois à échéance, déverrouillés après un nombre défini de blocs ou un délai défini."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Les pièces verrouillées dans les envois à échéance restent dans ce portefeuille."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Les pièces qui ne peuvent pas encore être dépensées restent dans ce portefeuille."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Les fonds reçus en montants trop faibles pour justifier les frais d’un transfert sont gelés à la réception. Dégelez l’un de ces petits montants pour le dépenser avec vos autres fonds."
@@ -1008,7 +1017,7 @@ msgid "Enter a password."
 msgstr "Saisissez un mot de passe."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Saisir une phrase valide de 12 ou 24 mots"
+msgstr "Saisissez une phrase de récupération valide de 12 ou 24 mots"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Saisissez une adresse RTM valide pour recevoir les unités émises."
@@ -1035,7 +1044,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Saisissez le mot de passe utilisé pour créer la sauvegarde."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Saisissez le chemin vers votre fichier dumpwallet"
+msgstr "Saisissez le chemin d’accès au fichier d’exportation créé par dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Saisissez le code de réinitialisation que vous avez enregistré lors de l'activation de l'authentification à deux facteurs (2FA), ainsi que votre mot de passe. Cela désactive la 2FA ; le portefeuille reste verrouillé."
@@ -1050,7 +1059,7 @@ msgid "Enter your WIF private key"
 msgstr "Saisissez votre clé privée WIF"
 
 msgid "Enter your account xpub"
-msgstr "Saisissez votre xpub de compte"
+msgstr "Saisissez la clé publique étendue (xpub) de votre compte"
 
 msgid "Enter your current password"
 msgstr "Saisissez votre mot de passe actuel"
@@ -1181,6 +1190,9 @@ msgstr "Première transaction"
 msgid "From"
 msgstr "De"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Les pièces gelées restent dans ce portefeuille."
+
 msgid "Full history cost"
 msgstr "Coût de l'historique complet"
 
@@ -1275,7 +1287,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Si vous désactivez cette option, toute personne ayant accès à cet ordinateur pourra envoyer des fonds tant que le portefeuille sera déverrouillé."
 
 msgid "Import a dump file"
-msgstr "Importer un fichier de vidage"
+msgstr "Importer un fichier d’exportation"
 
 msgid "Import a private key"
 msgstr "Importer une clé privée"
@@ -1284,7 +1296,7 @@ msgid "Import a wallet"
 msgstr "Importer un portefeuille"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Importation annulée — le WIF a été effacé"
+msgstr "Importation annulée — la clé privée WIF saisie a été effacée du formulaire"
 
 msgid "Import progress"
 msgstr "Progression de l'importation"
@@ -1422,7 +1434,7 @@ msgid "Load preview?"
 msgstr "Charger l’aperçu ?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Charger l'aperçu depuis {} ? La passerelle apprend votre adresse IP et l'actif que vous avez ouvert."
+msgstr "Charger l’aperçu depuis {} ? La passerelle connaîtra votre adresse IP et saura quel actif vous avez ouvert."
 
 msgid "Loading activity…"
 msgstr "Chargement de l'activité…"
@@ -1526,6 +1538,9 @@ msgstr "En cours de maturation"
 msgid "Maturing balance "
 msgstr "Solde en cours de maturation "
 
+msgid "Maturing coins stay in this wallet."
+msgstr "Les pièces arrivant à échéance restent dans ce portefeuille."
+
 msgid "Max 0.01 RTM"
 msgstr "Max 0,01 RTM"
 
@@ -1563,7 +1578,7 @@ msgid "Miner fee "
 msgstr "Frais de minage "
 
 msgid "Miner fee {}"
-msgstr "Frais du mineur {}"
+msgstr "Frais de minage {}"
 
 msgid "Minimize"
 msgstr "Réduire"
@@ -1593,7 +1608,7 @@ msgid "Mint to another wallet?"
 msgstr "Émettre les jetons à destination d’un autre portefeuille ?"
 
 msgid "Mint to {}"
-msgstr "Émettre vers {}"
+msgstr "Émettre à l’adresse {}"
 
 msgid "Mint {}"
 msgstr "Émettre {}"
@@ -1608,7 +1623,7 @@ msgid "Minted to"
 msgstr "Adresse destinataire"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Émis vers {} · hors de ce portefeuille"
+msgstr "Émis à l’adresse {} · adresse externe au portefeuille"
 
 msgid "Minted {}"
 msgstr "Émission de {}"
@@ -1680,7 +1695,7 @@ msgid "New address"
 msgstr "Nouvelle adresse"
 
 msgid "New address error {}"
-msgstr "Erreur d'adresse nouvelle {}"
+msgstr "Impossible de générer une nouvelle adresse : {}"
 
 msgid "New contact"
 msgstr "Nouveau contact"
@@ -2136,7 +2151,7 @@ msgid "Restore a wallet"
 msgstr "Restaurer un portefeuille"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Restauration annulée — vos mots ont été effacés"
+msgstr "Restauration annulée — les mots de récupération saisis ont été effacés du formulaire"
 
 msgid "Restore from a backup file"
 msgstr "Restaurer depuis un fichier de sauvegarde"
@@ -2541,22 +2556,22 @@ msgid "That did not match this wallet."
 msgstr "Cela ne correspond pas à ce portefeuille."
 
 msgid "That extended key can't be read. Paste it again, complete and without changes"
-msgstr "Cette clé étendue ne peut pas être lue. Collez-la à nouveau, complète et sans modification"
+msgstr "Impossible de lire cette clé étendue. Collez-la à nouveau en entier, sans la modifier"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Ce fichier ne peut pas être lu comme un dump Raptoreum Core. Choisissez le fichier écrit par dumpwallet"
+msgstr "Impossible de lire ce fichier au format d’exportation de Raptoreum Core. Sélectionnez le fichier créé par la commande dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Ce n'est pas une adresse Raptoreum. Vérifiez-la et réessayez"
 
 msgid "That private key can't be read. Paste it again, complete and without changes"
-msgstr "Cette clé privée ne peut pas être lue. Collez-la à nouveau, complète et sans modification"
+msgstr "Impossible de lire cette clé privée. Collez-la à nouveau en entier, sans la modifier"
 
 msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
 msgstr "Le serveur Electrum voit les adresses de ce portefeuille et, sauf si un proxy est actif, votre adresse IP. Raptor Lite compare les réponses du serveur aux en-têtes de blocs qu’il a lui-même vérifiés."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Les serveurs Electrum n'ont pas pu terminer la demande. Utilisation du réseau pair à pair à la place (plus lent, plus privé)."
+msgstr "Les serveurs Electrum n’ont pas pu terminer le traitement de la demande. Le portefeuille bascule sur le réseau pair à pair (plus lent, mais plus confidentiel)."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Les serveurs Electrum étaient trop lents. Le portefeuille passe au réseau pair à pair, plus lent mais offrant davantage de confidentialité."
@@ -2584,6 +2599,15 @@ msgstr "Les émissions de l'actif ont changé pendant votre vérification. Rien 
 
 msgid "The certificate of "
 msgstr "Le certificat de "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Le certificat de {} ne peut pas être vérifié car le fichier des certificats enregistrés ({} dans le dossier de données) est endommagé, le portefeuille n'utilise donc pas ce serveur : déplacez ce fichier pour recommencer"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Le certificat de {} ne peut pas être enregistré car le fichier des certificats enregistrés ({} dans le dossier de données) n'est pas accessible en écriture, le portefeuille n'utilise donc pas ce serveur : vérifiez que le dossier de données est accessible en écriture et non plein"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Le certificat de {} a changé, le portefeuille n'utilise donc pas ce serveur : le serveur a peut-être une nouvelle clé, ou quelqu'un intercepte peut-être la connexion"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Le changement de mot de passe n'a pas pu être confirmé. Déverrouillez le portefeuille avec votre nouveau mot de passe. S'il est refusé, votre ancien mot de passe fonctionne toujours."
@@ -2919,7 +2943,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Ce paiement peut encore aboutir. Consultez Activité avant de relancer l'envoi"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Ce paiement peut toujours passer ; vérifiez l'Activité avant d'envoyer à nouveau."
+msgstr "Ce paiement pourrait encore aboutir. Consultez la rubrique Activité avant de relancer l’envoi."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Ce plan a expiré ou a été remplacé. Rien n'a été envoyé. Vérifiez à nouveau le plan"
@@ -2957,6 +2981,9 @@ msgstr "Identifiants uniques non détenus par ce portefeuille : {} {}."
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ce portefeuille ne possède pas cet actif et ne peut donc pas en émettre d'unités."
 
+msgid "This wallet has no coins it can send right now."
+msgstr "Ce portefeuille n'a aucune pièce qu'il peut envoyer pour l'instant."
+
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Ce portefeuille n'a pas de mots de récupération. Si vous oubliez ce mot de passe, les clés qu'il contient ne peuvent pas être récupérées. Conservez votre clé ou fichier d'origine."
 
@@ -2964,7 +2991,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Ce portefeuille ne contient que des clés importées et ne peut donc pas générer de nouvelle adresse. Choisissez l'une de ses adresses."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Ce portefeuille a trop de paiements pour une importation rapide. Utilisation du réseau pair à pair à la place (plus lent, plus privé)."
+msgstr "Ce portefeuille contient trop de paiements pour une importation en mode Rapide. Le portefeuille bascule sur le réseau pair à pair (plus lent, mais plus confidentiel)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Ce portefeuille compte trop d’entrées de faible montant pour effectuer cet envoi en une seule transaction."
@@ -3045,7 +3072,7 @@ msgid "Total leaving your wallet"
 msgstr "Total débité de votre portefeuille"
 
 msgid "Total leaving your wallet {}"
-msgstr "Total quittant votre portefeuille {}"
+msgstr "Total à débiter de votre portefeuille {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Total débité du portefeuille : {} (frais uniquement)"
@@ -3420,10 +3447,10 @@ msgid "You receive"
 msgstr "Vous recevez"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "Vous avez saisi 12 mots — passez à 12 ci-dessus (ou continuez à saisir)"
+msgstr "Vous avez saisi 12 mots — sélectionnez « 12 » ci-dessus (ou poursuivez la saisie)"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "Vous avez saisi 24 mots — passez à 24 ci-dessus"
+msgstr "Vous avez saisi 24 mots — sélectionnez « 24 » ci-dessus"
 
 msgid "Your 12 or 24 words"
 msgstr "Vos 12 ou 24 mots"
@@ -3433,6 +3460,9 @@ msgstr "Vos adresses"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Votre réponse n'a pas été enregistrée. Réessayez."
+
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Vos actifs restent dans ce portefeuille. Envoyez-les depuis la page Actifs."
 
 msgid "Your code"
 msgstr "Votre code"
@@ -3489,10 +3519,10 @@ msgid "are worth less than the fee to move them, so they stay"
 msgstr "valent moins que les frais de transfert et restent donc en place"
 
 msgid "around {}"
-msgstr "environ {}"
+msgstr "vers {}"
 
 msgid "around {} {}, {}"
-msgstr "environ {} {}, {}"
+msgstr "vers {} {}, {}"
 
 msgid "auto-lock error"
 msgstr "Erreur de verrouillage automatique"
@@ -3513,7 +3543,7 @@ msgid "change error"
 msgstr "Erreur de modification"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "vérification des blocs antérieurs pour les adresses nouvellement couvertes"
+msgstr "vérification des blocs antérieurs pour les adresses désormais suivies"
 
 msgid "checking {} withheld transactions"
 msgstr "vérification de {} transactions retenues"
@@ -3556,6 +3586,9 @@ msgstr "Chemin du fichier dumpwallet"
 
 msgid "e.g. main"
 msgstr "ex. principal"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "restauration rapide Electrum : intégrité non croisée (aucun second serveur joignable) — la restauration est conservée"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled doit être un booléen"
@@ -3621,7 +3654,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml : time_zone inconnu ; utilisation du fuseau horaire détecté"
 
 msgid "history re-fetched: {}"
-msgstr "historique ré-consulté : {}"
+msgstr "historique récupéré à nouveau : {}"
 
 msgid "import warning {}: {}"
 msgstr "avertissement d’importation {} : {}"
@@ -3828,16 +3861,25 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled doit être un booléen"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "monnaie rendue RTM sous le seuil de poussière {} sats absorbée par les frais"
+msgstr "le montant à rendre en RTM ({} sats) est inférieur au seuil de poussière et s’ajoute aux frais"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "monnaie rendue sous le seuil de poussière {} sats absorbée par les frais"
+msgstr "le montant à rendre ({} sats) est inférieur au seuil de poussière et s’ajoute aux frais"
 
 msgid "subnet"
 msgstr "sous-réseau"
 
 msgid "subnets"
 msgstr "sous-réseaux"
+
+msgid "the name contains a control character"
+msgstr "le nom contient un caractère de contrôle"
+
+msgid "the name is empty"
+msgstr "le nom est vide"
+
+msgid "the name is longer than 64 characters"
+msgstr "le nom est plus long que 64 caractères"
 
 msgid "the recovery words"
 msgstr "les mots de récupération"
@@ -3852,7 +3894,7 @@ msgid "this future costs "
 msgstr "cet envoi à échéance coûte "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "cet envoi à échéance coûte {} RTM en frais réseau en plus des frais de mineur"
+msgstr "cet envoi à échéance coûte {} RTM en frais de réseau en plus des frais de minage"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format doit être « 12h » ou « 24h » (obtenu {})"
@@ -3915,7 +3957,7 @@ msgid "your IPFS gateway"
 msgstr "votre passerelle IPFS"
 
 msgid "{} (yours) {}"
-msgstr "{} (le vôtre) {}"
+msgstr "{} (à vous) {}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} fois)"
@@ -3969,19 +4011,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "Regroupement : {} sur {}. 1 transaction n'a pas été acceptée"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} sur {} regroupés ; 1 transaction n'a pas été acceptée : ses {} sont inchangés"
+msgstr "Regroupement effectué pour {} sur {}. Une transaction n’a pas été acceptée. Pour cette transaction, aucun changement concernant {}."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} sur {} regroupés ; 1 transaction n'a pas été acceptée : son {} est inchangé"
+msgstr "Regroupement effectué pour {} sur {}. Une transaction n’a pas été acceptée. Pour cette transaction, aucun changement concernant {}."
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "Regroupement : {} sur {}. {} transactions n'ont pas été acceptées"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} sur {} regroupés ; {} transactions n'ont pas été acceptées : leurs {} sont inchangés"
+msgstr "Regroupement effectué pour {} sur {}. {} transactions n’ont pas été acceptées. Pour ces transactions, aucun changement concernant {}."
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} sur {} regroupés ; {} transactions n'ont pas été acceptées : leur {} est inchangé"
+msgstr "Regroupement effectué pour {} sur {}. {} transactions n’ont pas été acceptées. Pour ces transactions, aucun changement concernant {}."
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} sur {} pairs connectés, {} {}"
@@ -4038,10 +4080,10 @@ msgid "{}/{} Peers - {} {}"
 msgstr "{}/{} pairs – {} {}"
 
 msgid "{}: met"
-msgstr "{} : atteint"
+msgstr "{} : critère rempli"
 
 msgid "{}: not met"
-msgstr "{} : non atteint"
+msgstr "{} : critère non rempli"
 
 msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
 msgstr "{}{} ne peut pas être vérifié, car le fichier des certificats enregistrés ({} dans le dossier de données) est endommagé. Le portefeuille n'utilise donc pas ce serveur. Mettez ce fichier de côté pour repartir de zéro"

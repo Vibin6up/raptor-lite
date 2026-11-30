@@ -137,7 +137,7 @@ pub fn change_password_error_message(e: &CoreError) -> String {
         CoreError::WeakPassword(PasswordProblem::Common | PasswordProblem::ContainsWalletName) => {
             crate::i18n::tr(password_checklist::TOO_COMMON).into_owned()
         }
-        CoreError::WeakPassword(p) => p.to_string(),
+        CoreError::WeakPassword(p) => crate::i18n::tr_dyn(&p.to_string()),
         _ => crate::i18n::tr(
             "The change could not be confirmed. Unlock with your new \
               password; if it is refused, your old password still works.",

@@ -494,9 +494,9 @@ impl AppVm {
     pub(super) fn sync_backup(&self) {
         let g = self.app.global::<ToolsBackupGlobal>();
         let b = &self.backup;
-        g.set_file_error(b.file_error.as_str().into());
-        g.set_password_error(b.password_error.as_str().into());
-        g.set_code_error(b.code_line().into());
+        g.set_file_error(crate::i18n::tr_dyn(&b.file_error).into());
+        g.set_password_error(crate::i18n::tr_dyn(&b.password_error).into());
+        g.set_code_error(crate::i18n::tr_dyn(&b.code_line()).into());
         g.set_done_text(b.done_text.as_str().into());
         g.set_code_shown(b.code_shown());
         g.set_busy(b.busy());
@@ -507,10 +507,10 @@ impl AppVm {
         let g = self.app.global::<RestoreBackupGlobal>();
         let r = &self.restore_backup;
         g.set_file_text(r.file_text().into());
-        g.set_file_error(r.file_error.as_str().into());
-        g.set_name_error(r.name_error.as_str().into());
-        g.set_password_error(r.password_error.as_str().into());
-        g.set_form_error(r.form_error.as_str().into());
+        g.set_file_error(crate::i18n::tr_dyn(&r.file_error).into());
+        g.set_name_error(crate::i18n::tr_dyn(&r.name_error).into());
+        g.set_password_error(crate::i18n::tr_dyn(&r.password_error).into());
+        g.set_form_error(crate::i18n::tr_dyn(&r.form_error).into());
         g.set_busy(r.busy());
     }
 

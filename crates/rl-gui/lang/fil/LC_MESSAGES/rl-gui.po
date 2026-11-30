@@ -44,6 +44,9 @@ msgstr " mint ay nagamit na."
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "Hindi suportado ang currency na \"{}\" (takda ang listahan)"
 
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "Hindi wasto ang \"{}\" bilang entry ng server na dapat nasa anyong host:port"
+
 msgid "#{} is listed twice"
 msgstr "#{} ay nakalista nang dalawang beses"
 
@@ -519,7 +522,7 @@ msgid "Choose a password"
 msgstr "Pumili ng password"
 
 msgid "Choose a strong password"
-msgstr "Pumili ng matibay na password"
+msgstr "Matibay na password"
 
 msgid "Choose a wallet name"
 msgstr "Pumili ng pangalan ng wallet"
@@ -562,6 +565,12 @@ msgstr "Code mula sa iyong app"
 
 msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mga coin sa mga Future na mag-a-unlock pagkalipas ng itinakdang bilang ng mga block o sa takdang oras."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Mananatili ang mga coin na nakalock sa future sa purse na ito."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Mananatili ang mga coin na hindi pa maaaring gastusin sa purse na ito."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Fini-freeze pagkatanggap ang mga coin na hindi sulit ilipat dahil napakaliit ng halaga. I-unfreeze ang isa para magastos ito kasama ng iba mong coin."
@@ -1082,6 +1091,9 @@ msgstr "Unang transaksyon"
 msgid "From"
 msgstr "Mula"
 
+msgid "Frozen coins stay in this wallet."
+msgstr "Mananatili ang mga frozen coin sa purse na ito."
+
 msgid "Full history cost"
 msgstr "Oras ng buong pag-scan"
 
@@ -1387,6 +1399,9 @@ msgstr "Nagma-mature"
 
 msgid "Maturing balance "
 msgstr "Balanse na nagma-mature "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Mananatili ang mga maturing coin sa purse na ito."
 
 msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
 msgstr "Hindi pa puwedeng gamitin ang Max sa pagpapadalang may Future lock. Maglagay ng tiyak na halaga"
@@ -2375,6 +2390,15 @@ msgstr "Nagbago ang mga mint ng asset habang nirerepaso mo ang transaksyon. Wala
 msgid "The certificate of "
 msgstr "Ang sertipiko ng "
 
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Hindi ma-check ang sertipiko ng {} dahil nasira ang file ng mga natatagong sertipiko ({} sa data folder), kaya hindi ginagamit ng purse ang server na ito: ilipat ang file na iyon upang magsimula muli"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Hindi ma-record ang sertipiko ng {} dahil hindi maaaring isulat ang file ng mga natatagong sertipiko ({} sa data folder), kaya hindi ginagamit ng purse ang server na ito: suriin kung maaaring isulat at hindi puno ang data folder"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Nagbago ang sertipiko ng {}, kaya hindi ginagamit ng purse ang server na ito: maaaring may bagong key ang server, o maaaring may nag-i-intercept ng koneksyon"
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Hindi nakumpirma ang pagbabago. I-unlock ang wallet gamit ang bago mong password. Kung hindi ito tanggapin, gagana pa rin ang luma mong password."
 
@@ -2743,6 +2767,9 @@ msgstr "Hindi hawak ng wallet na ito ang natatanging {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Hindi pag-aari ng wallet na ito ang asset, kaya hindi nito ito puwedeng i-mint."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Walang coin ang purse na itong maaaring ipadala ngayon."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Ang wallet na ito ay walang mga salita sa pag-recover. Kapag nakalimutan mo ang password na ito, hindi na mare-recover ang mga key na nasa wallet. Itago ang orihinal mong key o file."
@@ -3218,6 +3245,9 @@ msgstr "Ang iyong mga address"
 msgid "Your answer was not saved. Try again."
 msgstr "Hindi na-save ang iyong sagot. Subukan ulit."
 
+msgid "Your assets stay in this wallet. Send them from the Assets page."
+msgstr "Mananatili ang iyong mga asset sa purse na ito. Ipadala mula sa Assets page."
+
 msgid "Your code"
 msgstr "Ang iyong code"
 
@@ -3334,6 +3364,9 @@ msgstr "Path ng dumpwallet file"
 
 msgid "e.g. main"
 msgstr "hal. main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "electrum fast restore: hindi cross-check ang kumpleto (walang maabot na ikalawang server) — pinapanatili ang restore"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "Ang electrum.enabled ay dapat boolean"
@@ -3562,6 +3595,15 @@ msgstr "sub-dust RTM change {} sats ay inabsorb sa bayad"
 
 msgid "sub-dust change {} sats absorbed into the fee"
 msgstr "sub-dust change {} sats ay inabsorb sa bayad"
+
+msgid "the name contains a control character"
+msgstr "ang pangalan ay may control character"
+
+msgid "the name is empty"
+msgstr "ang pangalan ay walang laman"
+
+msgid "the name is longer than 64 characters"
+msgstr "ang pangalan ay mas mahaba kaysa 64 na karakter"
 
 msgid "the recovery words"
 msgstr "ang mga salita sa pag-recover"
