@@ -1097,6 +1097,9 @@ struct CompareOut {
     asset_extras: Vec<(Txid, u64)>,
 }
 
+/// Payments of the test wallet: (transaction, amount).
+type Entries = Vec<(Txid, u64)>;
+
 /// Split the missing union into what a scan of the range must find and what
 /// it can't: a transaction that pays no watched hash160 (`truth_paying`) and
 /// spends none of `range_coins` (the watched coins received in the range).
@@ -1105,7 +1108,7 @@ fn split_older_spends(
     raws: &BTreeMap<Txid, RawTx>,
     truth_paying: &BTreeSet<Txid>,
     range_coins: &HashSet<OutPoint>,
-) -> (Vec<(Txid, u64)>, Vec<(Txid, u64)>) {
+) -> (Entries, Entries) {
     missing.iter().copied().partition(|(t, _)| {
         truth_paying.contains(t)
             || raws
