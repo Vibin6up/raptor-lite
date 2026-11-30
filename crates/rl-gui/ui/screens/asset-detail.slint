@@ -11,6 +11,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitButton, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitAddressInput } from "../components/address-input.slint";
+import { KitAmountFit } from "../components/amount-fit.slint"; // P6-X133
 import { KitAmountInput } from "../components/amount-input.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 
@@ -194,11 +195,9 @@ export component AssetDetailScreen inherits Rectangle {
             }
 
             if AssetDetail.has-asset:
-            amount-t := Text {
+            amount-t := KitAmountFit {
                 text: AssetDetail.amount;
-                color: Theme.text;
-                font-size: Theme.t-amount;
-                font-weight: 700;
+                text-color: Theme.text;
                 accessible-role: AccessibleRole.content-info;
                 accessible-label: "Asset amount";
             }

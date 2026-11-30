@@ -2120,6 +2120,72 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
     );
 }
 
+/// P6-X133 (the owner's rc3c note): the Available amount never runs off a
+/// narrow window, up to every coin there can be; a wide window and a small
+/// sum keep the full size, and the card keeps its height.
+#[test]
+fn x133_the_available_amount_fits_a_narrow_window() {
+    let (app, vm) = app_on_home();
+    let (mut heights, mut widths) = (Vec::new(), Vec::new());
+    for (w, sats) in [
+        (1024.0_f32, 2_100_000_000_000_000_000_u64),
+        (480.0, 1_250_000_000),
+        (480.0, 362_183_450_019_076),
+        (480.0, 2_100_000_000_000_000_000),
+    ] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: 700.0,
+            }));
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            balances: Some(Balances {
+                confirmed_sats: sats,
+                ..Balances::default()
+            }),
+            ..Default::default()
+        });
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+        let find = |id: &str| {
+            ElementHandle::find_by_element_id(app.as_ref(), id)
+                .next()
+                .unwrap_or_else(|| panic!("{w}: {id}"))
+        };
+        let (card, title, amount) = (
+            find("HomeScreen::available"),
+            find("AvailableCard::title-t"),
+            find("AvailableCard::amount-t"),
+        );
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let (ap, asz) = (amount.absolute_position(), amount.size());
+        assert!(
+            ap.x + asz.width <= cp.x + cs.width - 24.0 + 1.0,
+            "{w}, {sats}: the amount ends at {:.1}, the card's content at {:.1}",
+            ap.x + asz.width,
+            cp.x + cs.width - 24.0
+        );
+        assert!(
+            ap.x >= title.absolute_position().x + title.size().width,
+            "{w}, {sats}: the amount starts right of its title"
+        );
+        widths.push(asz.width);
+        heights.push((w, cs.height));
+    }
+    let narrow: Vec<f32> = heights
+        .iter()
+        .filter(|(w, _)| *w < 500.0)
+        .map(|(_, h)| *h)
+        .collect();
+    assert!(
+        narrow.iter().all(|h| (h - narrow[0]).abs() <= 1.0),
+        "the card keeps its height: {narrow:?}"
+    );
+    // The largest sum: its full size at 1024, smaller at 480.
+    assert!(widths[0] > widths[3] + 50.0, "{widths:?}");
+}
+
 /// P6-X69c (card test): the note and the worst-case words (a long-history
 /// re-check) fit the window at 1024x700 and at the 480x360 minimum — both
 /// lines sit in the FIXED section above the rows Flickable, so at the
