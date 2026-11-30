@@ -92,17 +92,17 @@ export component OnboardingServicesScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Outbound services";
+            text: @tr("Outbound services");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Outbound services";
+            accessible-label: @tr("Outbound services");
         }
 
         sub-t := Text {
-            text: "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off.";
+            text: @tr("Raptor Lite makes these outbound requests for you. All are optional — turn any of them off.");
             color: Theme.muted;
             font-size: Theme.t-caption;
             wrap: TextWrap.word-wrap;
@@ -142,7 +142,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                         // P6-MT1a: findable for the inset/highlight test (the card
                         // is the reference box its content is inset from).
                         accessible-role: AccessibleRole.groupbox;
-                        accessible-label: "prices card";
+                        accessible-label: @tr("prices card");
 
                         // P6-MT1a (M2): no `cross-axis-alignment` — children stretch
                         // to the padded content box, so the title row and the note
@@ -161,7 +161,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 cross-axis-alignment: center;
 
                                 price-title-t := Text {
-                                    text: "Show RTM prices";
+                                    text: @tr("Show RTM prices");
                                     color: Theme.text;
                                     font-size: Theme.t-body;
                                     font-weight: 600;
@@ -175,7 +175,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 // reader says "Show RTM prices", not "toggle".
                                 price-toggle := KitToggle {
                                     label: "";
-                                    accessible-label: "Show RTM prices";
+                                    accessible-label: @tr("Show RTM prices");
                                     checked <=> OnboardingServices.fiat-price;
                                     changed => {
                                         OnboardingServices.fiat-price-changed(self.checked);
@@ -184,7 +184,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                             }
 
                             price-note-t := Text {
-                                text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
+                                text: @tr("Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
@@ -200,7 +200,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                         border-color: Theme.border;
                         border-width: 1px;
                         accessible-role: AccessibleRole.groupbox;
-                        accessible-label: "updates card";
+                        accessible-label: @tr("updates card");
 
                         VerticalLayout {
                             width: parent.width;
@@ -213,7 +213,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 cross-axis-alignment: center;
 
                                 update-title-t := Text {
-                                    text: "Check for updates";
+                                    text: @tr("Check for updates");
                                     color: Theme.text;
                                     font-size: Theme.t-body;
                                     font-weight: 600;
@@ -222,7 +222,7 @@ export component OnboardingServicesScreen inherits FocusScope {
 
                                 update-toggle := KitToggle {
                                     label: "";
-                                    accessible-label: "Check for updates";
+                                    accessible-label: @tr("Check for updates");
                                     checked <=> OnboardingServices.update-check;
                                     changed => {
                                         OnboardingServices.update-check-changed(self.checked);
@@ -231,7 +231,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                             }
 
                             update-note-t := Text {
-                                text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                                text: @tr("Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
@@ -247,7 +247,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                         border-color: Theme.border;
                         border-width: 1px;
                         accessible-role: AccessibleRole.groupbox;
-                        accessible-label: "name check card";
+                        accessible-label: @tr("name check card");
 
                         VerticalLayout {
                             width: parent.width;
@@ -260,7 +260,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 cross-axis-alignment: center;
 
                                 name-check-title-t := Text {
-                                    text: "Check asset names with the Raptoreum explorer";
+                                    text: @tr("Check asset names with the Raptoreum explorer");
                                     color: Theme.text;
                                     font-size: Theme.t-body;
                                     font-weight: 600;
@@ -278,7 +278,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 // toggles (P6-MT1a a11y grant).
                                 name-check-toggle := KitToggle {
                                     label: "";
-                                    accessible-label: "Check asset names with the Raptoreum explorer";
+                                    accessible-label: @tr("Check asset names with the Raptoreum explorer");
                                     checked <=> OnboardingServices.name-check;
                                     changed => {
                                         OnboardingServices.name-check-changed(self.checked);
@@ -287,7 +287,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                             }
 
                             name-check-note-t := Text {
-                                text: "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.";
+                                text: @tr("Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
@@ -303,7 +303,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                         border-color: Theme.border;
                         border-width: 1px;
                         accessible-role: AccessibleRole.groupbox;
-                        accessible-label: "ipfs card";
+                        accessible-label: @tr("ipfs card");
 
                         VerticalLayout {
                             width: parent.width;
@@ -318,22 +318,22 @@ export component OnboardingServicesScreen inherits FocusScope {
                             padding-bottom: Theme.s2;
 
                             ipfs-title-t := Text {
-                                text: "IPFS asset previews";
+                                text: @tr("IPFS asset previews");
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                             }
 
                             ipfs-note-t := Text {
-                                text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                                text: @tr("Downloads a preview image from the IPFS gateway only when you open an asset.");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
                             }
 
                             ipfs-ask := KitListRow {
-                                title: "Ask first";
-                                subtitle: "a consent sheet on the first preview";
+                                title: @tr("Ask first");
+                                subtitle: @tr("a consent sheet on the first preview");
                                 selected: OnboardingServices.ipfs-sel == 0;
                                 clicked => {
                                     OnboardingServices.ipfs-selected(0);
@@ -341,8 +341,8 @@ export component OnboardingServicesScreen inherits FocusScope {
                             }
 
                             ipfs-on := KitListRow {
-                                title: "Always on";
-                                subtitle: "fetch previews without asking";
+                                title: @tr("Always on");
+                                subtitle: @tr("fetch previews without asking");
                                 selected: OnboardingServices.ipfs-sel == 1;
                                 clicked => {
                                     OnboardingServices.ipfs-selected(1);
@@ -350,8 +350,8 @@ export component OnboardingServicesScreen inherits FocusScope {
                             }
 
                             ipfs-off := KitListRow {
-                                title: "Off";
-                                subtitle: "never fetch previews";
+                                title: @tr("Off");
+                                subtitle: @tr("never fetch previews");
                                 selected: OnboardingServices.ipfs-sel == 2;
                                 clicked => {
                                     OnboardingServices.ipfs-selected(2);
@@ -371,7 +371,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                         border-color: Theme.warning;
                         border-width: 1px;
                         accessible-role: AccessibleRole.groupbox;
-                        accessible-label: "import warnings card";
+                        accessible-label: @tr("import warnings card");
 
                         VerticalLayout {
                             width: parent.width;
@@ -380,12 +380,12 @@ export component OnboardingServicesScreen inherits FocusScope {
                             padding: Theme.s3;
 
                             warn-title-t := Text {
-                                text: "Your import left some items behind";
+                                text: @tr("Your import left some items behind");
                                 color: Theme.warning;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                                 accessible-role: AccessibleRole.text;
-                                accessible-label: "Import warnings heading";
+                                accessible-label: @tr("Import warnings heading");
                             }
 
                             for warning[i] in OnboardingServices.import-warnings : warn-line-t := Text {
@@ -394,7 +394,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
                                 accessible-role: AccessibleRole.content-info;
-                                accessible-label: "import warning \{i + 1}: \{warning}";
+                                accessible-label: @tr("import warning {}: {}", i + 1, warning);
                             }
                     }
                 }
@@ -403,11 +403,11 @@ export component OnboardingServicesScreen inherits FocusScope {
                 // wallet to write to yet, so the load errors and the AppVm
                 // retries while this screen is showing.
                 if OnboardingServices.load-state == 0 : loading-t := Text {
-                    text: "Loading your settings…";
+                    text: @tr("Loading your settings…");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     width: parent.width;
-                    accessible-label: "Loading settings";
+                    accessible-label: @tr("Loading settings");
                 }
 
                 if OnboardingServices.error != "" : err-t := Text {
@@ -419,7 +419,7 @@ export component OnboardingServicesScreen inherits FocusScope {
                 }
 
                 done-btn := KitButton {
-                    text: OnboardingServices.saved ? "Continue" : "Done";
+                    text: OnboardingServices.saved ? @tr("Continue") : @tr("Done");
                     disabled: OnboardingServices.save-in-flight
                               || OnboardingServices.load-state == 0;
                     clicked => {

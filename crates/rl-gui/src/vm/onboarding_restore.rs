@@ -135,7 +135,11 @@ impl Month {
 
     /// The picker's label ("November 2026").
     fn label(self) -> String {
-        format!("{} {}", MONTH_NAMES[(self.month - 1) as usize], self.year)
+        format!(
+            "{} {}",
+            crate::i18n::tr(MONTH_NAMES[(self.month - 1) as usize]),
+            self.year
+        )
     }
 }
 
@@ -210,7 +214,7 @@ fn last_day(year: i32, month: i32) -> i32 {
 /// then every month from `now` back to the genesis month — newest first
 /// (P5-A2-2-F1 decisions 1–2).
 pub fn month_labels(now: Month) -> Vec<String> {
-    let mut out = vec!["I don't know".to_string()];
+    let mut out = vec![crate::i18n::tr("I don't know").into_owned()];
     for i in (Month::GENESIS.index()..=now.index()).rev() {
         out.push(Month::from_index(i).label());
     }
@@ -459,14 +463,16 @@ impl OnboardingRestoreVm {
     /// itself says what full-history scanning costs. Empty for a picked
     /// month (the birthday bounds the scan — no cost line needed).
     #[must_use]
-    pub fn birthday_hint(&self) -> &'static str {
+    pub fn birthday_hint(&self) -> std::borrow::Cow<'static, str> {
         // P6-X136 item 3: "scans from the first block" is only true in Private
         // mode — while Fast is selected the line stays empty (it follows the
         // mode choice, not just the "I don't know" row).
         if self.birthday_sel == 0 && self.mode == Mode::Private {
-            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+            crate::i18n::tr(
+                "Scans from the first block: about 118 MB of headers and roughly 40 minutes.",
+            )
         } else {
-            ""
+            "".into()
         }
     }
 
@@ -628,13 +634,14 @@ impl OnboardingRestoreVm {
     fn too_many_message(&self) -> String {
         let n = self.word_count_typed();
         if n == 24 && self.word_count_sel == 12 {
-            "You've typed 24 words — switch to 24 above".to_string()
+            crate::i18n::tr("You've typed 24 words — switch to 24 above").to_string()
         } else if n == 12 && self.word_count_sel == 24 {
-            "You've typed 12 words — switch to 12 above (or keep typing)".to_string()
+            crate::i18n::tr("You've typed 12 words — switch to 12 above (or keep typing)")
+                .to_string()
         } else {
-            format!(
-                "This restore takes {} words — you've typed {n}",
-                self.word_count_sel
+            crate::i18n::tr_args(
+                "This restore takes {} words — you've typed {}",
+                &[&self.word_count_sel.to_string(), &n.to_string()],
             )
         }
     }
@@ -645,11 +652,11 @@ impl OnboardingRestoreVm {
         self.word_counter = if n == 0 {
             String::new()
         } else if n < sel {
-            format!("{n} of {sel} words")
+            crate::i18n::tr_args("{} of {} words", &[&n.to_string(), &sel.to_string()])
         } else if n > sel {
-            format!("{n} words")
+            crate::i18n::tr_args("{} words", &[&n.to_string()])
         } else if self.words_ok {
-            format!("All {sel} words valid")
+            crate::i18n::tr_args("All {} words valid", &[&sel.to_string()])
         } else {
             "checking…".to_string()
         };
@@ -691,15 +698,19 @@ impl OnboardingRestoreVm {
             Err(WordError::Unknown { position }) => {
                 // Core positions are 0-indexed; the user counts from 1.
                 self.words_ok = false;
-                self.word_error = format!("Word {} isn't in the list", position + 1);
+                self.word_error = crate::i18n::tr_args(
+                    "Word {} isn't in the list",
+                    &[&(position + 1).to_string()],
+                );
             }
             Err(WordError::Checksum) => {
                 self.words_ok = false;
-                self.word_error = "The checksum doesn't match — re-check the words".to_string();
+                self.word_error =
+                    crate::i18n::tr("The checksum doesn't match — re-check the words").to_string();
             }
             Err(WordError::Count) => {
                 self.words_ok = false;
-                self.word_error = "The phrase needs 12 or 24 words".to_string();
+                self.word_error = crate::i18n::tr("The phrase needs 12 or 24 words").to_string();
             }
         }
         self.refresh_word_counter();
@@ -736,7 +747,7 @@ impl OnboardingRestoreVm {
         self.confirm_error = if password == confirm {
             String::new()
         } else {
-            "The passwords don't match".to_owned()
+            crate::i18n::tr("The passwords don't match").into_owned()
         };
     }
 
@@ -773,7 +784,7 @@ impl OnboardingRestoreVm {
         let name_err = super::onboarding_create::name_error_for(name);
         self.name_error = name_err.map(|s| s.to_string()).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "Choose a password".to_string();
+            self.password_error = crate::i18n::tr("Choose a password").to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
@@ -782,7 +793,7 @@ impl OnboardingRestoreVm {
         self.judge_confirm(password, confirm);
         if !self.words_ok {
             if self.word_error.is_empty() {
-                self.word_error = "Enter a valid 12 or 24 word phrase".to_string();
+                self.word_error = crate::i18n::tr("Enter a valid 12 or 24 word phrase").to_string();
             }
             self.refresh_word_counter();
         }
@@ -932,7 +943,7 @@ impl OnboardingRestoreVm {
         self.restore_in_flight = false;
         self.clear_progress_lines();
         self.wipe_words();
-        self.error = "Restore cancelled — your words were cleared".to_string();
+        self.error = crate::i18n::tr("Restore cancelled — your words were cleared").to_string();
         CancelOutcome::PreVault
     }
 
@@ -1094,11 +1105,9 @@ impl ScanContext {
     #[must_use]
     pub fn checking_line(&self) -> Option<String> {
         self.checking().map(|(done, total)| {
-            format!(
-                "Checking payment {} of {}",
-                super::format::group_digits(done),
-                super::format::group_digits(total)
-            )
+            let done = super::format::group_digits(done);
+            let total = super::format::group_digits(total);
+            crate::i18n::tr_args("Checking payment {} of {}", &[&done, &total])
         })
     }
 
@@ -1117,7 +1126,7 @@ impl ScanContext {
             return None;
         }
         Some(if withheld {
-            WITHHELD_WORDS.to_owned()
+            crate::i18n::tr(WITHHELD_WORDS).into_owned()
         } else {
             super::sync_bar::capitalize_first(step)
         })
@@ -1216,18 +1225,16 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         // 0 — the space it takes stays, so nothing jumps.
         String::new()
     } else if bar_visible {
-        format!(
-            "Block {} of {}",
-            super::format::group_digits(height),
-            super::format::group_digits(target)
-        )
+        let height = super::format::group_digits(height);
+        let target = super::format::group_digits(target);
+        crate::i18n::tr_args("Block {} of {}", &[&height, &target])
     } else {
-        format!("Block {}", super::format::group_digits(height))
+        crate::i18n::tr_args("Block {}", &[&super::format::group_digits(height)])
     };
     let peers = if p.peers == 1 {
-        "1 peer".to_string()
+        crate::i18n::tr("1 peer").to_string()
     } else {
-        format!("{} peers", p.peers)
+        crate::i18n::tr_args("{} peers", &[&p.peers.to_string()])
     };
     // P6-X60: a header extension owns the bar and the count while it runs
     // (the store goes down to the wallet's start before the scan can).
@@ -1235,16 +1242,14 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     if let Some((done, total)) = extension {
         bar_visible = true;
         bar_fraction = (done as f64 / total as f64).min(1.0);
-        blocks = format!(
-            "Header {} of {}",
-            super::format::group_digits(done.min(total)),
-            super::format::group_digits(total)
-        );
+        let done = super::format::group_digits(done.min(total));
+        let total = super::format::group_digits(total);
+        blocks = crate::i18n::tr_args("Header {} of {}", &[&done, &total]);
     }
     let title = if let Some(secs) = p.next_retry_secs {
-        format!("Retrying in {secs} s")
+        crate::i18n::tr_args("Retrying in {} s", &[&secs.to_string()])
     } else if extension.is_some() {
-        "Downloading older headers".to_string()
+        crate::i18n::tr("Downloading older headers").to_string()
     } else if ctx.fast == Some(FastRestoreStatus::Asking) {
         // P6-X63b: the Fast exchange runs (the scan numbers wait for it).
         // P6-X113: once a server has listed the payments, the bar and the
@@ -1255,7 +1260,7 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
             bar_fraction = fraction;
             blocks = line;
         }
-        "Asking the Electrum servers".to_string()
+        crate::i18n::tr("Asking the Electrum servers").to_string()
     } else if let Some(words) = ctx.step_words(p) {
         words
     } else if let Some(pass) = ctx.pass {
@@ -1263,17 +1268,20 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         // spends need another look, or a new address), so the scan goes over
         // the range again — said, not hidden (the owner, 11-27). A WIF import
         // has one address, so the words must cover both kinds of growth.
-        format!("Pass {pass}: checking again for spent coins and new addresses")
+        crate::i18n::tr_args(
+            "Pass {}: checking again for spent coins and new addresses",
+            &[&pass.to_string()],
+        )
     } else if p.uncovered_below.is_some() {
         // P6-X135: the phase's own words on the first-scan screens — the
         // Home pill keeps its "incomplete: …" wording.
-        "Downloading older headers".to_string()
+        crate::i18n::tr("Downloading older headers").to_string()
     } else {
         match p.phase {
-            SyncPhase::Idle => "Starting".to_string(),
-            SyncPhase::Headers => "Downloading headers".to_string(),
-            SyncPhase::Scanning => "Scanning blocks".to_string(),
-            SyncPhase::SteadyState => "Finishing up".to_string(),
+            SyncPhase::Idle => crate::i18n::tr("Starting").to_string(),
+            SyncPhase::Headers => crate::i18n::tr("Downloading headers").to_string(),
+            SyncPhase::Scanning => crate::i18n::tr("Scanning blocks").to_string(),
+            SyncPhase::SteadyState => crate::i18n::tr("Finishing up").to_string(),
         }
     };
     RestoreLines {

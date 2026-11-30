@@ -425,3 +425,72 @@ fn assets_labels_switch_to_german_and_back() {
     let _ = app.hide();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── P6-L7: the setup screens ───────────────────────────────────────────────
+
+/// P6-L7: a label of a setup screen changes with the language and back —
+/// the restore-from-backup screen's title and file caption (slint) read
+/// German under Deutsch and English again under Englisch, and the Rust
+/// side's words ride the same table through `i18n::tr`.
+#[test]
+fn restore_backup_labels_switch_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("restore-backup-lang");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, _vm) = app_on(Screen::OnboardingRestoreBackup, cfg);
+
+    // English: the screen title and the file caption carry the English
+    // wording, letter for letter.
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Restore from a backup file")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Backup file")
+            .next()
+            .is_some(),
+        "the English file caption renders"
+    );
+
+    // The switch: the Slint texts go German at once…
+    assert!(i18n::select("de"), "the German table loads");
+    pump();
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Aus Sicherungsdatei wiederherstellen")
+            .next()
+            .is_some(),
+        "the title is German after the switch"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Sicherungsdatei")
+            .next()
+            .is_some(),
+        "the file caption is German after the switch"
+    );
+    // …and the Rust side's words with them.
+    assert_eq!(i18n::tr("Choose a password"), "Passwort festlegen");
+
+    // And back to English: the original wording returns.
+    assert!(i18n::select("en"), "back to English");
+    pump();
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Restore from a backup file")
+            .next()
+            .is_some(),
+        "the English title is back"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Backup file")
+            .next()
+            .is_some(),
+        "the English file caption is back"
+    );
+    assert_eq!(i18n::tr("Choose a password"), "Choose a password");
+
+    let _ = app.hide();
+    let _ = std::fs::remove_dir_all(&dir);
+}
