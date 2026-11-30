@@ -58,6 +58,11 @@ const BAD_WIF: &str = "definitely-not-a-wif";
 /// Not base58check-valid → Core rejects it on the xpub path.
 const BAD_XPUB: &str = "tpub-not-base58!!";
 
+/// A regtest P2PKH address (from the published vectors) pasted where a WIF key
+/// is expected: a valid base58check of the wrong length, so Core decodes it
+/// through the WIF path and its typed error names the line.
+const PASTED_ADDR: &str = "yLMQFeatLD6TbHJW7v7yvsHigPwMLvx6Gc";
+
 // ── Published regtest test vectors (test-vectors/keys/regtest_derivation.
 //    json) — the only key material this test uses (closed lane). ────────
 const MNEMONIC_RT24: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice \
@@ -390,8 +395,8 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         assert!(!v.onboarding_import().created());
         assert_eq!(
             v.onboarding_import().error(),
-            "Couldn't import the wallet. Check what you entered and try again",
-            "the malformed WIF gets the plain import sentence (P6-V29a)"
+            "That private key can't be read. Paste it again, complete and without changes",
+            "the malformed WIF gets the private-key sentence (P6-X127)"
         );
     }
     assert_eq!(
@@ -399,6 +404,25 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         Screen::OnboardingImport.discriminant(),
         "a failed import does not route on"
     );
+
+    // (c') An ADDRESS pasted as the WIF key: it decodes through the same WIF
+    //    path, so Core's typed error names the line and the form shows the
+    //    private-key sentence — never the raw address (P6-X127).
+    pick_row("WIF");
+    wif_field.set_accessible_value(PASTED_ADDR);
+    fill_import_form(&name, &pw, &cf);
+    flush();
+    import_btn.mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_import().created());
+        assert_eq!(
+            v.onboarding_import().error(),
+            "That private key can't be read. Paste it again, complete and without changes",
+            "an address pasted as the key shows the private-key sentence (P6-X127)"
+        );
+    }
 
     // 7. (d) A malformed xpub: same shape, the extended-key error comes back.
     pick_row("xpub");
@@ -417,8 +441,8 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         assert!(!v.onboarding_import().created());
         assert_eq!(
             v.onboarding_import().error(),
-            "Couldn't import the wallet. Check what you entered and try again",
-            "the malformed xpub gets the plain import sentence (P6-V29a)"
+            "That extended key can't be read. Paste it again, complete and without changes",
+            "the malformed xpub gets the extended-key sentence (P6-X127)"
         );
     }
 

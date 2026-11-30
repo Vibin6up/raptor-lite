@@ -277,6 +277,62 @@ pub const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wall
 /// create / restore). The live UI test pins them through a real Core.
 const WALLET_EXISTS_CORE_TEXT: &str = "a wallet already exists";
 
+// Import-failure sentences (P6-X127): Core's `ImportError` text is the only
+// part of the input that survives into the error, and it could echo what the
+// user pasted (a WIF, an address, a key), so it is never shown — each
+// beginning below maps to a fixed sentence instead.
+/// A pasted private key (WIF) will not read: a wrong WIF, an address pasted
+/// as the key, or a WIF from another network all arrive as `WIF at line …`.
+const IMPORT_WIF_BAD: &str =
+    "That private key can't be read. Paste it again, complete and without changes";
+/// An extended key (xpub) will not read: a dump-file `# extended …` line
+/// (`extended key at line …`), or a typed xpub the key layer rejects
+/// (`private key: …` / `extended-key version prefix …`, both through
+/// `map_key`).
+const IMPORT_EXTENDED_KEY_BAD: &str =
+    "That extended key can't be read. Paste it again, complete and without changes";
+/// A file the importer cannot read as a Raptoreum Core `dumpwallet` output.
+const IMPORT_DUMP_FILE_BAD: &str =
+    "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote";
+
+/// Beginnings of Core's `ImportError` text that name an extended-key (xpub)
+/// fault: the dump-file `# extended …` line, plus a typed xpub that
+/// `WatchOnly::from_xpub` rejects (`KeyError::PrivateKey` → `private key: …`,
+/// `KeyError::VersionPrefix` → `extended-key version prefix …`). Both fold
+/// through `map_key`, so a bad typed xpub arrives without a line number.
+const EXTENDED_KEY_PREFIXES: &[&str] = &[
+    "extended key at line ",
+    "private key: not a parseable extended public key",
+    "extended-key version prefix",
+];
+/// Beginnings that name a dump-file fault — every `ImportError` variant the
+/// `import_dump` parser emits.
+const DUMP_FILE_PREFIXES: &[&str] = &[
+    "dump file is not",
+    "malformed dump line ",
+    "bad timestamp ",
+    "mnemonic at line ",
+    "HD seed at line ",
+    "chain counter at line ",
+    "address mismatch at line ",
+    "script address mismatch at line ",
+];
+
+/// The import-only sentence for an `Other` error (P6-X127): the fixed line
+/// for the WIF / extended-key / dump-file beginnings above, else the import
+/// catch-all. Never returns the raw text (it could hold the pasted input).
+fn import_sentence(m: &str) -> &'static str {
+    if m.starts_with("WIF at line ") {
+        IMPORT_WIF_BAD
+    } else if EXTENDED_KEY_PREFIXES.iter().any(|p| m.starts_with(p)) {
+        IMPORT_EXTENDED_KEY_BAD
+    } else if DUMP_FILE_PREFIXES.iter().any(|p| m.starts_with(p)) {
+        IMPORT_DUMP_FILE_BAD
+    } else {
+        "Couldn't import the wallet. Check what you entered and try again"
+    }
+}
+
 /// The error line for a failed create / restore / import. Logs the error
 /// KIND only: these calls carry a password and words or a key, so the
 /// `Display` never reaches the log.
@@ -285,6 +341,10 @@ pub fn wallet_setup_failed(flow: WalletSetup, e: &CoreError) -> String {
     tracing::warn!(?flow, kind = kind(e), "wallet setup failed");
     match e {
         CoreError::Other(m) if m.starts_with(WALLET_EXISTS_CORE_TEXT) => WALLET_EXISTS.to_owned(),
+        // The import flow maps Core's `ImportError` beginnings to fixed
+        // sentences (never the raw text); the other flows keep their
+        // catch-all (P6-X127).
+        CoreError::Other(m) if flow == WalletSetup::Import => import_sentence(m).to_owned(),
         // Core's password rule already speaks to the user (finding 064's
         // wording); only the trailing period goes.
         CoreError::WeakPassword(p) => p.to_string().trim_end_matches('.').to_owned(),
@@ -867,6 +927,78 @@ mod tests {
         }
         assert_eq!(kind(&e), "Other");
         assert_eq!(kind(&CoreError::Service(PW.into())), "Service");
+    }
+
+    #[test]
+    fn import_setup_sentences_by_beginning() {
+        // P6-X127: the raw `Other` text could hold the pasted input, so the
+        // Import flow shows a fixed sentence per beginning and never the raw
+        // text. Only the Import flow maps these — Create/Restore keep their
+        // own catch-all.
+        const WIF_BAD: &str =
+            "That private key can't be read. Paste it again, complete and without changes";
+        const EXT_BAD: &str =
+            "That extended key can't be read. Paste it again, complete and without changes";
+        const DUMP_BAD: &str = "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote";
+
+        // A wrong WIF, a pasted address, and a wrong-network WIF all arrive
+        // through the WIF path as `WIF at line …`.
+        for wif in [
+            "WIF at line 0: bad base58 character",
+            "WIF at line 0: WIF payload is 24 bytes; expected 33 (uncompressed) or 34 ending in \
+             0x01 (compressed)",
+            "WIF at line 0: WIF prefix 0x80 != regtest WIF prefix 0xef",
+        ] {
+            let e = CoreError::Other(wif.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, WIF_BAD);
+            assert_plain(&m, wif);
+        }
+        // An extended key: a dump-file `# extended …` line, or a typed xpub
+        // the key layer rejects (no line number).
+        for ext in [
+            "extended key at line 3: invalid base58 character",
+            "private key: not a parseable extended public key (xpub/tpub)",
+            "extended-key version prefix does not match chain 'regtest' (got Main, want RegTest)",
+        ] {
+            let e = CoreError::Other(ext.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, EXT_BAD);
+            assert_plain(&m, ext);
+        }
+        // Every dump-file fault → the dump sentence.
+        for dump in [
+            "dump file is not valid UTF-8 (first invalid byte at offset 10)",
+            "malformed dump line 4: unexpected line",
+            "bad timestamp \"2026-13-99\" at line 2: bad month",
+            "mnemonic at line 1: bad word count",
+            "HD seed at line 1: seed is 64 bits; BIP32 allows 128–512",
+            "chain counter at line 2: not an integer",
+            "address mismatch at line 5: WIF address != `# addr=` value",
+            "script address mismatch at line 6: P2SH address != `# addr=` value",
+        ] {
+            let e = CoreError::Other(dump.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, DUMP_BAD);
+            assert_plain(&m, dump);
+        }
+        // Unrecognised text keeps the import catch-all (never the raw text).
+        let other = CoreError::Other(format!("bad input near {WORDS} / {PW}"));
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Import, &other),
+            "Couldn't import the wallet. Check what you entered and try again"
+        );
+        // The mapping is Import-only: the same beginning in another flow is
+        // that flow's own catch-all.
+        let wif = CoreError::Other("WIF at line 0: bad base58 character".into());
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Create, &wif),
+            "Couldn't create the wallet. Try again"
+        );
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Restore, &wif),
+            "Couldn't restore the wallet. Check what you entered and try again"
+        );
     }
 
     #[test]

@@ -59,8 +59,15 @@ fn seconds_words(n: u64) -> String {
 /// The password is never echoed back — PLAN §8 (closed lane). The
 /// two-step answers and the changed wallet file use Core's own plain
 /// sentences (P6-V19a).
+///
+/// P6-X127: a wallet database made by a newer Raptor Lite (`StoreError::NewerWallet`
+/// arriving as `Other`) shows Core's sentence verbatim — no "Unlock failed:"
+/// prefix.
 #[must_use]
 pub fn unlock_error_message(e: &CoreError) -> String {
+    // The first words of `StoreError::NewerWallet` (a wallet made by a newer
+    // app).
+    const NEWER_WALLET_CORE_TEXT: &str = "This wallet was made by a newer version";
     match e {
         CoreError::WrongPassword => "Wrong password".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
@@ -74,6 +81,7 @@ pub fn unlock_error_message(e: &CoreError) -> String {
         // P6-X126: a file I/O failure (the wallet file could not be read)
         // gets the plain folder words, not the raw error.
         CoreError::Io(_) => crate::vm::messages::FILE_PROBLEM.to_owned(),
+        CoreError::Other(m) if m.starts_with(NEWER_WALLET_CORE_TEXT) => m.clone(),
         other => format!("Unlock failed: {other}"),
     }
 }
@@ -355,6 +363,21 @@ mod tests {
         assert_eq!(
             unlock_error_message(&CoreError::Io("wallet.sqlite: no space left".into())),
             crate::vm::messages::FILE_PROBLEM
+        );
+    }
+
+    /// P6-X127: a wallet database made by a newer Raptor Lite shows Core's
+    /// sentence verbatim on the lock screen — no "Unlock failed:" prefix.
+    #[test]
+    fn unlock_shows_the_newer_wallet_sentence_verbatim() {
+        const SENTENCE: &str =
+            "This wallet was made by a newer version of Raptor Lite. Update the app to open it.";
+        let m = unlock_error_message(&CoreError::Other(SENTENCE.to_owned()));
+        assert_eq!(m, SENTENCE);
+        // A different `Other` text keeps the "Unlock failed:" prefix.
+        assert_eq!(
+            unlock_error_message(&CoreError::Other("some other failure".to_owned())),
+            "Unlock failed: some other failure"
         );
     }
 
