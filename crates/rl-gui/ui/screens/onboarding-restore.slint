@@ -66,6 +66,9 @@ export global OnboardingRestore {
     callback restore-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
+    // P6-X121: the repeat field lost the focus.
+    callback confirm-blurred(password: string, confirm: string);
+    callback confirm-edited;
 }
 
 // P6-X63b: the mode cards (and their keyboard stops) live in
@@ -80,8 +83,48 @@ export component OnboardingRestoreScreen inherits FocusScope {
     // focus() still forwards to the first control.
     focus-on-tab-navigation: false;
 
-    // Test mirror (PLAN §7): did focus land in the name field.
-    out property<bool> name-focused: name-field.has-focus;
+    // Test mirror (PLAN §7).
+    out property<bool> name-focused: name-field.focus-ring-shown;
+    // P6-X121: any field error stands: the line beside the button shows.
+    property<bool> fields-in-error: OnboardingRestore.name-error != ""
+        || OnboardingRestore.password-error != ""
+        || OnboardingRestore.confirm-error != ""
+        || OnboardingRestore.word-error != "";
+
+    // P6-X121: the form's one submit (the button, Return). A refused form gives its
+    // first field with an error the keyboard focus, in view.
+    function submit() {
+        if (OnboardingRestore.step != 0) {
+            return;
+        }
+        OnboardingRestore.restore-requested();
+        if (OnboardingRestore.name-error != "") {
+            name-field.focus();
+            root.reveal(name-field.absolute-position.y, name-field.height);
+        } else if (OnboardingRestore.password-error != "") {
+            pw-field.focus();
+            root.reveal(pw-field.absolute-position.y, pw-field.height);
+        } else if (OnboardingRestore.confirm-error != "") {
+            cf-field.focus();
+            root.reveal(cf-field.absolute-position.y, cf-field.height);
+        } else if (OnboardingRestore.word-error != "") {
+            words-field.focus();
+            // The words' error is the counter line.
+            root.reveal(words-field.absolute-position.y,
+                counter-row.absolute-position.y + counter-row.height
+                    - words-field.absolute-position.y);
+        }
+    }
+    // The whole field in view, its label and error line too (focus() alone scrolls to
+    // the input's line). `top` is in the window, like `absolute-position`.
+    function reveal(top: length, height: length) {
+        if (top < steps-scroll.absolute-position.y) {
+            steps-scroll.content-y += steps-scroll.absolute-position.y - top;
+        } else if (top + height > steps-scroll.absolute-position.y + steps-scroll.height) {
+            steps-scroll.content-y -=
+                top + height - steps-scroll.absolute-position.y - steps-scroll.height;
+        }
+    }
 
     background := Rectangle {
         width: parent.width;
@@ -93,9 +136,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
     KeyBinding {
         keys: @keys(Return);
         activated => {
-            if OnboardingRestore.step == 0 {
-                OnboardingRestore.restore-requested();
-            }
+            root.submit();
         }
     }
 
@@ -176,6 +217,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             changed value => {
                                 OnboardingRestore.password-edited(OnboardingRestore.password, self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -196,6 +238,13 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 changed value => {
                                     OnboardingRestore.password-edited(self.value, OnboardingRestore.name);
                                 }
+                                // P6-X121: a mismatch can be mended here too.
+                                edited => {
+                                    if (OnboardingRestore.confirm-error != "") {
+                                        OnboardingRestore.confirm-edited();
+                                    }
+                                }
+                                submitted => { root.submit(); }
                             }
 
                             cf-field := KitField {
@@ -205,6 +254,14 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 error: OnboardingRestore.confirm-error;
                                 placeholder: "Type it again";
                                 width: (parent.width - Theme.s2) / 2;
+                                // P6-X121: a stale mismatch line goes while the user fixes it.
+                                edited => {
+                                    OnboardingRestore.confirm-edited();
+                                }
+                                left-field => {
+                                    OnboardingRestore.confirm-blurred(OnboardingRestore.password, OnboardingRestore.confirm-password);
+                                }
+                                submitted => { root.submit(); }
                             }
                         }
 
@@ -221,6 +278,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             changed value => {
                                 OnboardingRestore.words-edited(self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Live counter line + the word-count choice (P6-UI2f): a
@@ -262,6 +320,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 value <=> OnboardingRestore.passphrase;
                                 placeholder: "empty if none";
                                 width: (parent.width - Theme.s2) / 2;
+                                submitted => { root.submit(); }
                             }
 
                             bday-col := VerticalLayout {
@@ -411,7 +470,6 @@ export component OnboardingRestoreScreen inherits FocusScope {
             spacing: Theme.s2;
 
             actions := HorizontalLayout {
-                width: parent.width;
                 height: Theme.control-h;
                 cross-axis-alignment: center;
                 spacing: Theme.s3;
@@ -430,8 +488,19 @@ export component OnboardingRestoreScreen inherits FocusScope {
                     // P6-V20: enabled only when Core's rule passes.
                     disabled: OnboardingRestore.restore-in-flight || !OnboardingRestore.checks.ok;
                     clicked => {
-                        OnboardingRestore.restore-requested();
+                        root.submit();
                     }
+                }
+
+                // P6-X121: after the buttons, which keep their place.
+                if root.fields-in-error : Text {
+                    text: "Check the fields marked in red.";
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
                 }
             }
         }

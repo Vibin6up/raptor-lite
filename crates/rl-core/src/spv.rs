@@ -254,6 +254,18 @@ pub const ELECTRUM_UNREACHABLE: &str = "no reachable electrum server";
 /// can say it in plain words; see [`ELECTRUM_UNREACHABLE`].
 pub const ELECTRUM_TOO_SLOW: &str = "the electrum servers were too slow";
 
+/// P6-X121: the same for one address with more history than a server (or our
+/// per-address cap, [`rl_electrum::MAX_HISTORY_PER_ADDRESS`]) takes.
+pub const HISTORY_TOO_LARGE: &str = "the history is too long";
+
+/// P6-X121: the same for an exchange that broke off mid-way. With
+/// [`ELECTRUM_CROSS_CHECK_DISAGREED`] right after it, the two servers
+/// contradicted each other instead.
+pub const ELECTRUM_EXCHANGE_FAILED: &str = "electrum exchange failed";
+
+/// P6-X121: see [`ELECTRUM_EXCHANGE_FAILED`].
+pub const ELECTRUM_CROSS_CHECK_DISAGREED: &str = "electrum completeness cross-check disagreed";
+
 /// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
 /// completeness cross-check's subscribe burst to the other server —
 /// the same small-reply shape as the exchange, so the same 20 s bound.
@@ -1292,6 +1304,9 @@ enum FastRestoreError {
     /// P6-X113: out of time — the exchange's deadline or a reply's read
     /// timeout ([`ELECTRUM_TOO_SLOW`]).
     TooSlow(String),
+    /// P6-X121: a history refused as too long ([`HISTORY_TOO_LARGE`]): our own
+    /// cap or the server's "history too large" reply.
+    HistoryTooLarge(String),
     /// Another transport, JSON or decode failure mid-exchange.
     Exchange(String),
 }
@@ -1302,25 +1317,36 @@ impl FastRestoreError {
         match e {
             rl_electrum::ElectrumError::Unproven(u) => Self::Unproven(u),
             e @ rl_electrum::ElectrumError::Timeout => Self::TooSlow(format!("{what}: {e}")),
+            // P6-X121: our cap, or the server's own reply saying it.
+            e @ rl_electrum::ElectrumError::HistoryTooLarge { .. } => {
+                Self::HistoryTooLarge(format!("{what}: {e}"))
+            }
+            rl_electrum::ElectrumError::Rpc { code, message }
+                if message.to_ascii_lowercase().contains("history too large") =>
+            {
+                Self::HistoryTooLarge(format!("{what}: {message} (code {code})"))
+            }
             e => Self::Exchange(format!("{what}: {e}")),
         }
     }
 
-    /// The class says the server told something else than we hold (or than
-    /// the other server): never hidden behind a later one's slowness.
-    fn is_contradiction(&self) -> bool {
-        matches!(
-            self,
-            Self::TipMismatch(_) | Self::Unproven(_) | Self::Disagreed(_)
-        )
+    /// How much the class says: a server that told something else than we hold
+    /// (or than the other server) is never hidden behind a later server's
+    /// failure, nor (P6-X121) a too long history behind a slow or broken one.
+    fn weight(&self) -> u8 {
+        match self {
+            Self::TipMismatch(_) | Self::Unproven(_) | Self::Disagreed(_) => 2,
+            Self::HistoryTooLarge(_) => 1,
+            Self::TooSlow(_) | Self::Exchange(_) | Self::Unreachable(_) => 0,
+        }
     }
 
-    /// The reported error after `next`: the latest one, but running out of
-    /// time does not replace a contradiction.
+    /// The reported error after `next`: the latest one, unless the one before
+    /// it says more.
     fn after(last: Option<Self>, next: Self) -> Self {
-        match (last, next) {
-            (Some(last), Self::TooSlow(_)) if last.is_contradiction() => last,
-            (_, next) => next,
+        match last {
+            Some(last) if last.weight() > next.weight() => last,
+            _ => next,
         }
     }
 
@@ -1371,10 +1397,11 @@ impl std::fmt::Display for FastRestoreError {
             Self::Unproven(u) => write!(f, "{u}"),
             Self::Disagreed(d) => write!(
                 f,
-                "electrum exchange failed: electrum completeness cross-check disagreed: {d}"
+                "{ELECTRUM_EXCHANGE_FAILED}: {ELECTRUM_CROSS_CHECK_DISAGREED}: {d}"
             ),
             Self::TooSlow(d) => write!(f, "{ELECTRUM_TOO_SLOW}: {d}"),
-            Self::Exchange(d) => write!(f, "electrum exchange failed: {d}"),
+            Self::HistoryTooLarge(d) => write!(f, "{HISTORY_TOO_LARGE}: {d}"),
+            Self::Exchange(d) => write!(f, "{ELECTRUM_EXCHANGE_FAILED}: {d}"),
         }
     }
 }
@@ -19794,7 +19821,8 @@ mod x113_tests {
             &FastRestoreError::Disagreed("d".into()),
         );
         is(FastRestoreError::after(Some(slow("a")), tip()), &tip());
-        is(FastRestoreError::after(Some(tip()), gone()), &gone());
+        // P6-X121: nor does a broken exchange (a passing toast since then).
+        is(FastRestoreError::after(Some(tip()), gone()), &tip());
     }
 
     /// The log's line says the reason without naming a tx, a scripthash or
@@ -19848,5 +19876,92 @@ mod x113_tests {
             .filter(|ms| progress_nudge_due(&mut last, t0 + Duration::from_millis(*ms)))
             .collect();
         assert_eq!(shown, vec![0, 250, 500, 750]);
+    }
+}
+
+// P6-X121: the history a server refuses as too long.
+#[cfg(test)]
+mod x121_tests {
+    use super::*;
+
+    /// Both forms of the refusal — our per-address cap and the server's
+    /// own JSON-RPC reply — are the class's own; neither is "too slow"
+    /// and a JSON-RPC error that does not say it stays an exchange
+    /// failure.
+    #[test]
+    fn both_forms_of_a_too_long_history_are_their_own_class() {
+        use rl_electrum::ElectrumError as E;
+        let cap = FastRestoreError::from_client(
+            "history burst",
+            E::HistoryTooLarge {
+                cap: 10_000,
+                detail: "one address over the cap".into(),
+            },
+        );
+        let cap_text = cap.to_string();
+        assert!(cap_text.starts_with(HISTORY_TOO_LARGE), "{cap_text}");
+        assert!(cap_text.contains("10000"), "{cap_text}");
+
+        let rpc = FastRestoreError::from_client(
+            "history.burst",
+            E::Rpc {
+                code: -8,
+                message: "History too large".into(),
+            },
+        );
+        let rpc_text = rpc.to_string();
+        assert!(rpc_text.starts_with(HISTORY_TOO_LARGE), "{rpc_text}");
+
+        let other = FastRestoreError::from_client(
+            "block.headers",
+            E::Rpc {
+                code: -32600,
+                message: "Invalid Request".into(),
+            },
+        );
+        let other_text = other.to_string();
+        assert!(
+            other_text.starts_with("electrum exchange failed: "),
+            "{other_text}"
+        );
+    }
+
+    /// The refusal is about our data: a later slow server never hides it, and it
+    /// hides no contradiction.
+    #[test]
+    fn a_slow_server_does_not_hide_a_too_long_history() {
+        let big = || FastRestoreError::HistoryTooLarge("one address over the cap".into());
+        let slow = || FastRestoreError::TooSlow("a".into());
+        let tip = || FastRestoreError::TipMismatch("t".into());
+        let is = |e: FastRestoreError, want: &FastRestoreError| {
+            assert_eq!(e.to_string(), want.to_string());
+        };
+        is(FastRestoreError::after(None, big()), &big());
+        is(FastRestoreError::after(Some(big()), slow()), &big());
+        is(FastRestoreError::after(Some(slow()), big()), &big());
+        is(FastRestoreError::after(Some(big()), tip()), &tip());
+        is(FastRestoreError::after(Some(tip()), big()), &tip());
+    }
+
+    /// The log's line for the class never names an address, whatever the
+    /// server's reply said.
+    #[test]
+    fn the_log_line_masks_a_too_long_history() {
+        let addr = "RMrpKvgkVFcuJXFTdKnGiLKNvGEPTZWmvg";
+        let e = FastRestoreError::from_client(
+            "history burst",
+            rl_electrum::ElectrumError::Rpc {
+                code: -8,
+                message: format!("history too large for {addr}"),
+            },
+        );
+        let line = e.log_line("x1.example.org:50002");
+        assert!(!line.contains(addr), "{line}");
+        assert!(
+            line.starts_with("spv: electrum fast restore from x1.example.org:50002 failed: "),
+            "{line}"
+        );
+        assert!(line.contains(HISTORY_TOO_LARGE), "{line}");
+        assert!(!line.contains('\n'), "{line}");
     }
 }

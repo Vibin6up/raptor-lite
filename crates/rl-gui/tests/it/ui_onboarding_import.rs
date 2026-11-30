@@ -32,6 +32,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
+use crate::support::input::{click, press_key, type_into, type_keys_focused};
+use crate::ui_focus;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
@@ -1401,4 +1403,61 @@ fn x118_the_fill_starts_at_the_left_edge() {
             }
         }
     }
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the import form.
+#[test]
+fn import_wrong_repeat_password_stays_in_view_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+    let screen = "OnboardingImportScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Import wallet", PASSWORD, |scroll| {
+        let el = ui_focus::wheel_to(&app, scroll, "dumpwallet file path", -24.0);
+        type_into(&*app, &el, "/tmp/x121-dump.txt");
+        ui_focus::pump();
+    });
+}
+
+/// A press with an empty source: its box gets the focus, in view; the error
+/// goes as soon as something is typed, and the next press is not refused for
+/// it again (it was: the error stayed until another source was picked).
+#[test]
+fn import_empty_source_takes_the_focus_and_is_judged_again() {
+    let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+    let box_ = |label: &str| ui_focus::control(&*app, label);
+    type_into(&*app, &box_("Wallet name"), "Test wallet");
+    type_into(&*app, &box_("Vault password"), PASSWORD);
+    type_into(&*app, &box_("Repeat the password"), PASSWORD);
+    ui_focus::pump();
+    let scroll = "OnboardingImportScreen::steps-scroll";
+    click(
+        &*app,
+        &ui_focus::wheel_to(&app, scroll, "Import wallet", -24.0),
+    );
+    ui_focus::pump();
+    ui_focus::pump();
+    let path = "dumpwallet file path";
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(path));
+    assert!(
+        box_(path)
+            .accessible_description()
+            .is_some_and(|d| !d.is_empty())
+    );
+    type_keys_focused(&*app, "/tmp/x121-dump.txt");
+    ui_focus::pump();
+    assert_eq!(box_(path).accessible_description().as_deref(), Some(""));
+    press_key(&*app, slint::platform::Key::Return);
+    ui_focus::pump();
+    // No Core here: the call itself fails, but the form let it through.
+    assert_eq!(
+        vm.lock().expect("vm").onboarding_import().source_error(),
+        ""
+    );
+    assert!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_password()
+            .is_empty(),
+        "the form was accepted (its password boxes empty then)"
+    );
 }

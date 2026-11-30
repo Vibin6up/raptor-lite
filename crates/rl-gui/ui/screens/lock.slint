@@ -63,7 +63,7 @@ export component LockScreen inherits FocusScope {
     forward-focus: field;
 
     // Test mirror (PLAN §7): did the VM (re-)focus the password field.
-    out property<bool> field-focused: field.has-focus;
+    out property<bool> field-focused: field.focus-ring-shown;
 
     public function focus-field() { field.focus(); }
     public function focus-unlock() { unlock.focus(); }
