@@ -1,0 +1,10 @@
+# P6-X112 — badnet: scan rehearsal over slow/dead peers against Electrum
+#
+# ONE new file: crates/rl-core/examples/badnet.rs — the release rehearsal
+# (loopback proxies with per-peer modes, a mainnet scan through them via
+# LiveNet::scan_batch, the pinned-TLS Electrum truth, and the missing/extra
+# report), including its #[cfg(test)] suite (throttle, drop/mute state,
+# mode parser, one-block filter, set compare). No product file changes,
+# no new dependency.
+crates/rl-core/examples/badnet.rs
+.cards/P6-X112.owns
