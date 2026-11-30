@@ -2919,3 +2919,464 @@ fn silent_first_server_restores_from_the_second_within_the_budget() {
         "the restore from server 2 took {took:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P6-X113 A: a refused scan start goes back to the header pass. The refusal
+// used to leave the startup at the scan phase, so no header pass ran again
+// in the process and a store based above the start was never extended
+// (measured 11-29 on mainnet: "the store is being extended down first" at
+// every retry, for ever).
+// ---------------------------------------------------------------------------
+
+/// What [`CoverSide`] saw, and its scripted failures.
+#[derive(Default)]
+struct CoverState {
+    /// The lowest header the side holds.
+    base: u64,
+    /// The last `cover_from` ask (the live side's persistent cover).
+    asked: Option<u64>,
+    /// Every `cover_from` ask, in order.
+    asks: Vec<u64>,
+    /// `headers()` calls so far.
+    passes: usize,
+    /// Header passes that cannot extend the store yet (from the first on).
+    failing_passes: usize,
+    /// `sml()` calls so far, and which of them fail (by number, from 0).
+    smls: usize,
+    failing_smls: Vec<usize>,
+    /// Every start `scan` was given.
+    scans: Vec<u64>,
+}
+
+/// A side whose store is extended down only inside a header pass that was
+/// asked for the wallet's full cover.
+struct CoverSide {
+    full: u64,
+    tip_hash: Hash256,
+    state: Mutex<CoverState>,
+}
+
+impl CoverSide {
+    fn new(sc: &Scenario, base: u64, full: u64) -> Arc<Self> {
+        Arc::new(Self {
+            full,
+            tip_hash: sc.blocks[TIP as usize].hash(),
+            state: Mutex::new(CoverState {
+                base,
+                ..CoverState::default()
+            }),
+        })
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut CoverState) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+}
+
+impl SpvSide for CoverSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.with(|s| {
+            s.passes += 1;
+            if s.passes > s.failing_passes && s.asked == Some(self.full) {
+                s.base = s.base.min(self.full);
+            }
+        });
+        Ok(HeaderPhase {
+            tip: TIP,
+            hash: self.tip_hash,
+            pow_verified_through: TIP,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        let fails = self.with(|s| {
+            let n = s.smls;
+            s.smls += 1;
+            s.failing_smls.contains(&n)
+        });
+        if fails {
+            return Err(SpvError::Phase {
+                phase: "sml",
+                message: "no sml".into(),
+            });
+        }
+        Ok(tip - 8)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(TIP),
+            live: true,
+        })
+    }
+
+    fn scan(&self, _watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.with(|s| s.scans.push(start));
+        Ok(ScanPhase {
+            scanned: TIP,
+            events: Vec::new(),
+            withheld: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase::default())
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn cover_from(&self, height: u64) {
+        self.with(|s| {
+            s.asked = Some(height);
+            s.asks.push(height);
+        });
+    }
+
+    fn covers(&self, height: u64) -> bool {
+        self.with(|s| height >= s.base)
+    }
+}
+
+/// A mainnet runtime (the chain with a checkpoint table: its new-wallet
+/// base is not genesis) over a [`CoverSide`]. Without a server the wallet's
+/// cover is asked from the first pass on; with one (a port nothing listens
+/// on) the fast restore is armed and fails.
+fn cover_runtime(
+    tag: &str,
+    side: &Arc<CoverSide>,
+    settings: &[(&str, &str)],
+    server: Option<String>,
+) -> (SpvRuntime, broadcast::Receiver<Event>, PathBuf) {
+    let (_dir, db) = make_wallet_db(tag, settings);
+    let (tx, rx) = broadcast::channel::<Event>(256);
+    let rt = SpvRuntime::new(Chain::Mainnet, side.clone(), None, tx, clock_fixed(0), None)
+        .with_wallet_db(Some(db.clone()))
+        .with_electrum(server.map(|s| ElectrumConfig {
+            servers: vec![s],
+            socks5: None,
+        }));
+    (rt, rx, db)
+}
+
+/// A loopback address nothing listens on.
+fn dead_server() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("127.0.0.1:{}", l.local_addr().unwrap().port())
+}
+
+/// The measured bug: the fast restore of a full-history wallet fails, the
+/// P2P fallback's start is below the store's base, and the startup is
+/// refused. The NEXT startup runs the header pass again, now with the full
+/// cover, and the scan runs from the start.
+#[test]
+fn x113_a_refused_fallback_runs_the_header_pass_again() {
+    let sc = scenario();
+    let side = CoverSide::new(&sc, 8, 0);
+    let (mut rt, mut rx, db) = cover_runtime(
+        "x113-refused",
+        &side,
+        &[("scan_from", "1")],
+        Some(dead_server()),
+    );
+    let wallet = ScriptedWallet::new(vec![addr(1)]);
+
+    let err = rt
+        .startup(&wallet)
+        .expect_err("a start below the store is refused");
+    assert!(
+        err.to_string()
+            .contains("scan start 1 is below the stored headers"),
+        "{err}"
+    );
+    assert_eq!(disagreements(&drain_events(&mut rx)).len(), 1);
+    side.with(|s| {
+        assert_eq!(s.passes, 1);
+        // The header pass asked for the new-wallet base only, the refusal
+        // for the wallet's own cover.
+        assert_eq!(s.asks.len(), 2, "{:?}", s.asks);
+        assert!(s.asks[0] > 0, "{:?}", s.asks);
+        assert_eq!(s.asks[1], 0, "{:?}", s.asks);
+        assert!(s.scans.is_empty(), "{:?}", s.scans);
+    });
+    assert_eq!(scanned_height(&db), None);
+
+    rt.startup(&wallet)
+        .expect("the header pass extended the store, so the scan runs");
+    side.with(|s| {
+        assert_eq!(s.passes, 2, "the retry must run the header pass again");
+        assert_eq!(s.asks[2..], [0], "with the full cover: {:?}", s.asks);
+        assert_eq!(s.scans, vec![1], "the P2P scan runs from the start");
+    });
+    assert_eq!(scanned_height(&db), Some(TIP.to_string()));
+    assert!(
+        disagreements(&drain_events(&mut rx)).is_empty(),
+        "one exchange per process: the retry does not ask Electrum again"
+    );
+}
+
+/// The same refusal as long as the peers cannot deliver: every retry runs
+/// one header pass, and the first one that lands the extension lets the
+/// scan run.
+#[test]
+fn x113_every_retry_of_a_refused_start_runs_one_header_pass() {
+    let sc = scenario();
+    let side = CoverSide::new(&sc, 8, 0);
+    side.with(|s| s.failing_passes = 3);
+    let (mut rt, _rx, db) = cover_runtime("x113-retries", &side, &[("scan_from", "1")], None);
+    let wallet = ScriptedWallet::new(vec![addr(1)]);
+    for pass in 1..=3 {
+        rt.startup(&wallet).expect_err("not covered yet");
+        side.with(|s| {
+            assert_eq!(s.passes, pass);
+            assert!(s.scans.is_empty());
+        });
+        assert_eq!(scanned_height(&db), None);
+    }
+    rt.startup(&wallet).expect("covered");
+    side.with(|s| {
+        assert_eq!(s.passes, 4);
+        assert_eq!(s.scans, vec![1]);
+    });
+}
+
+/// The re-check's refusal (a growth floor below the store's base) is the
+/// same dead end, with the same way out.
+#[test]
+fn x113_a_refused_recheck_runs_the_header_pass_again() {
+    let sc = scenario();
+    let side = CoverSide::new(&sc, 8, 3);
+    // The first pass cannot extend (no peer served the headers).
+    side.with(|s| s.failing_passes = 1);
+    let tip = TIP.to_string();
+    let (mut rt, _rx, db) = cover_runtime(
+        "x113-recheck",
+        &side,
+        &[("scanned_height", tip.as_str()), ("scan_growth_floor", "2")],
+        None,
+    );
+    let wallet = ScriptedWallet::new(vec![addr(1)]);
+
+    let err = rt
+        .startup(&wallet)
+        .expect_err("a re-check below the store is refused");
+    assert!(
+        err.to_string()
+            .contains("scan re-check start 3 is below the stored headers"),
+        "{err}"
+    );
+    side.with(|s| {
+        assert_eq!(s.passes, 1);
+        assert!(s.scans.is_empty(), "{:?}", s.scans);
+    });
+
+    rt.startup(&wallet)
+        .expect("the header pass extended the store, so the re-check runs");
+    side.with(|s| {
+        assert_eq!(s.passes, 2, "the retry must run the header pass again");
+        assert_eq!(
+            s.scans.first(),
+            Some(&3),
+            "the re-check reads from its floor: {:?}",
+            s.scans
+        );
+    });
+    let d = WalletDb::open(&db).unwrap();
+    assert_eq!(d.settings_get("scan_growth_floor").unwrap(), None);
+}
+
+/// Running the finality phases a second time: an outage in the first run
+/// ends when the second run's chain succeeds. (The steady round would
+/// otherwise go on treating it as down: `Locked` events ignored, the chain
+/// fetched again.)
+#[test]
+fn x113_a_repeated_finality_chain_ends_the_outage() {
+    let sc = scenario();
+    let side = CoverSide::new(&sc, 8, 0);
+    side.with(|s| {
+        s.failing_passes = 1;
+        s.failing_smls = vec![0];
+    });
+    let (mut rt, _rx, _db) = cover_runtime("x113-fin-up", &side, &[("scan_from", "1")], None);
+    let wallet = ScriptedWallet::new(vec![addr(1)]);
+    rt.startup(&wallet).expect_err("not covered yet");
+    assert!(!rt.chainlock_live(), "the sml phase failed");
+    rt.startup(&wallet).expect("covered");
+    assert!(rt.chainlock_live(), "the second chain is live");
+    assert_eq!(side.with(|s| s.smls), 2);
+    rt.pump(&wallet).expect("a steady round");
+    assert_eq!(
+        side.with(|s| s.smls),
+        2,
+        "no outage stands, so the round has nothing to retry"
+    );
+}
+
+/// ...and one that fails the second time is down: the first run's live
+/// flag does not outlive the chain that set it.
+#[test]
+fn x113_a_repeated_finality_chain_that_fails_is_down() {
+    let sc = scenario();
+    let side = CoverSide::new(&sc, 8, 0);
+    side.with(|s| {
+        s.failing_passes = 1;
+        s.failing_smls = vec![1];
+    });
+    let (mut rt, _rx, _db) = cover_runtime("x113-fin-down", &side, &[("scan_from", "1")], None);
+    let wallet = ScriptedWallet::new(vec![addr(1)]);
+    rt.startup(&wallet).expect_err("not covered yet");
+    assert!(rt.chainlock_live(), "the first chain is live");
+    rt.startup(&wallet).expect("covered");
+    assert!(!rt.chainlock_live(), "the second chain failed");
+    rt.pump(&wallet).expect("a steady round");
+    assert_eq!(side.with(|s| s.smls), 3, "the round retries the chain");
+    assert!(rt.chainlock_live(), "and it recovered");
+}
+
+// ---------------------------------------------------------------------------
+// P6-X113 B: the exchange's deadline follows the work, and the cross-check
+// after a long exchange has its time.
+// ---------------------------------------------------------------------------
+
+/// The exchange's base budget in these tests (60 s in the app).
+const X113_BASE: Duration = Duration::from_secs(1);
+
+/// A history that lists payment A `n` times (the server proves each row on
+/// its own: 2 replies a row, the block's header is held).
+fn x113_tables(sc: &Scenario, n: usize) -> Tables {
+    let mut tables = Tables::default();
+    tables_for(sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables.histories.insert(
+        sh_of(&addr(1)),
+        vec![(sc.pay_a.0.txid().to_display_hex(), 3); n],
+    );
+    tables
+}
+
+/// A fake server over `tables` whose replies come `delay` apart.
+fn x113_server(sc: &Scenario, tables: Tables, delay: Duration) -> FakeElectrum {
+    let mut st = honest_state(sc, tables);
+    st.reply_delay = delay;
+    FakeElectrum::start(st)
+}
+
+/// What one startup with the short budget did.
+struct X113Run {
+    scans: Vec<(usize, u64)>,
+    events: Vec<Event>,
+    db: PathBuf,
+    took: Duration,
+}
+
+fn x113_run(tag: &str, sc: &Scenario, servers: &[&FakeElectrum]) -> X113Run {
+    let a = addr(1);
+    let (dir, db) = make_wallet_db(tag, &[]);
+    let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
+    note_address(&ledger, &a, 0);
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    let (tx, mut rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        tx,
+        clock_fixed(0),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db.clone()))
+    .with_chain_dir(make_chain_dir(sc))
+    .with_electrum(Some(ElectrumConfig {
+        servers: servers.iter().map(|s| s.server.clone()).collect(),
+        socks5: None,
+    }))
+    .with_electrum_exchange_base(X113_BASE);
+    let started = Instant::now();
+    rt.startup(&ScriptedWallet::new(vec![a])).unwrap();
+    X113Run {
+        scans: side.scan_calls(),
+        events: drain_events(&mut rx),
+        db,
+        took: started.elapsed(),
+    }
+}
+
+/// How often a server was asked for statuses (the cross-check's question).
+fn status_asks(fe: &FakeElectrum) -> usize {
+    fe.calls()
+        .iter()
+        .filter(|c| c.starts_with("blockchain.scripthash.subscribe"))
+        .count()
+}
+
+/// An exchange longer than its base budget at a steady 100 replies/s is
+/// kept, and the second server still cross-checks it.
+#[test]
+fn x113_a_long_exchange_is_kept_and_cross_checked() {
+    let sc = scenario();
+    let fe1 = x113_server(&sc, x113_tables(&sc, 75), Duration::from_millis(10));
+    let fe2 = x113_server(&sc, x113_tables(&sc, 75), Duration::ZERO);
+    let run = x113_run("x113-long-agree", &sc, &[&fe1, &fe2]);
+    assert!(run.took > X113_BASE + X113_BASE / 4, "{:?}", run.took);
+    assert!(
+        disagreements(&run.events).is_empty(),
+        "{:?}",
+        disagreements(&run.events)
+    );
+    assert!(
+        message_warnings(&run.events).is_empty(),
+        "{:?}",
+        message_warnings(&run.events)
+    );
+    assert!(run.scans.is_empty(), "no P2P scan: {:?}", run.scans);
+    assert_eq!((status_asks(&fe1), status_asks(&fe2)), (1, 1));
+    assert_eq!(utxo_rows(&run.db).len(), 1);
+    assert_eq!(scanned_height(&run.db), Some(TIP.to_string()));
+}
+
+/// ...and a second server that disagrees still discards it.
+#[test]
+fn x113_a_long_exchange_still_loses_a_disagreeing_cross_check() {
+    let sc = scenario();
+    let fe1 = x113_server(&sc, x113_tables(&sc, 75), Duration::from_millis(10));
+    let fe2 = x113_server(&sc, x113_tables(&sc, 74), Duration::ZERO);
+    let run = x113_run("x113-long-differ", &sc, &[&fe1, &fe2]);
+    assert!(run.took > X113_BASE + X113_BASE / 4, "{:?}", run.took);
+    let warns = disagreements(&run.events);
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(warns[0].contains("status differs"), "{}", warns[0]);
+    assert_eq!(run.scans.len(), 1, "the P2P fallback ran: {:?}", run.scans);
+    assert_eq!(scanned_height(&run.db), Some(TIP.to_string()));
+}
+
+/// The cross-check gets its own time however little the exchange left: a
+/// second server that takes 3 s to answer agrees, although the budget ended
+/// long before.
+#[test]
+fn x113_the_cross_check_has_time_after_a_late_exchange() {
+    let sc = scenario();
+    let fe1 = x113_server(&sc, x113_tables(&sc, 20), Duration::from_millis(10));
+    let fe2 = x113_server(&sc, x113_tables(&sc, 20), Duration::from_secs(3));
+    let run = x113_run("x113-floor", &sc, &[&fe1, &fe2]);
+    assert!(run.took > Duration::from_secs(3), "{:?}", run.took);
+    assert!(
+        message_warnings(&run.events).is_empty(),
+        "the restore must be cross-checked: {:?}",
+        message_warnings(&run.events)
+    );
+    assert!(disagreements(&run.events).is_empty());
+    assert!(run.scans.is_empty(), "no P2P scan: {:?}", run.scans);
+    assert_eq!(status_asks(&fe2), 1);
+}

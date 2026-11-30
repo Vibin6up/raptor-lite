@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use crate::client::{
     ElectrumClient, HeaderProof, HistoryEntry, LineCheck, MAX_HISTORY_PER_ADDRESS,
-    MAX_HISTORY_PER_BURST, burst_too_large, history_too_large, reply_cap,
+    MAX_HISTORY_PER_BURST, PROOF_REPLY_CREDIT, burst_too_large, history_too_large, reply_cap,
 };
 use crate::error::ElectrumError;
 use crate::{decode_header_proof, decode_hex_string, decode_merkle_result};
@@ -301,7 +301,7 @@ impl VerifiedHistory {
             .max(reply_cap("blockchain.transaction.get_merkle"))
             .max(reply_cap("blockchain.block.header"));
         client
-            .request_stream(n, cap, LineCheck::Plain, make, on_reply)
+            .request_stream(n, cap, LineCheck::Plain, PROOF_REPLY_CREDIT, make, on_reply)
             .await?;
 
         // The burst succeeded, so every mined entry proved.

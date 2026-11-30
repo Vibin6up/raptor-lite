@@ -66,6 +66,20 @@ pub const MAX_HISTORY_PER_ADDRESS: usize = 10_000;
 /// it the server is refused like an over-long single history.
 pub const MAX_HISTORY_PER_BURST: usize = 50_000;
 
+/// P6-X113: what one reply of the proof burst adds to the read deadline
+/// ([`ElectrumClient::with_read_deadline`]), so the budget follows the
+/// work instead of cutting every long history. Measured 11-29 against a
+/// live server: 3,815 payments (3 requests each below the header base) =
+/// 10,872 replies in 70.8 s, steady at about 155 replies/s; a fixed 60 s
+/// deadline therefore cut every key with more than about 3,200 payments.
+/// 20 ms a reply is a third of that speed: a server that keeps answering
+/// faster than 50 replies/s is never cut, a slower one (the trickler of
+/// finding 012) still is, once the base budget and what it earned are
+/// spent. The work itself is capped ([`MAX_HISTORY_PER_ADDRESS`],
+/// [`MAX_HISTORY_PER_BURST`]). History replies earn nothing: a server
+/// cannot buy time with lines that prove nothing.
+pub const PROOF_REPLY_CREDIT: Duration = Duration::from_millis(20);
+
 /// The reply-line cap for one method (finding 041): most methods answer
 /// in a few hundred bytes, so the blanket [`MAX_REPLY_BYTES`] (8 MiB) is
 /// a generous worst case a malicious server (or a MITM, since TLS accepts
@@ -349,11 +363,26 @@ impl ElectrumClient {
     /// expired deadline fails the read immediately as a timeout. The
     /// fast-restore exchange shares one deadline across the whole
     /// exchange, so a slow or trickling server hits it instead of
-    /// holding the restore out the per-reply timeout per request.
+    /// holding the restore out the per-reply timeout per request. The
+    /// replies of a proof burst move it on ([`PROOF_REPLY_CREDIT`]).
     #[must_use]
     pub fn with_read_deadline(mut self, deadline: Instant) -> Self {
         self.read_deadline = Some(deadline);
         self
+    }
+
+    /// The overall read deadline, `None` without one: where
+    /// [`Self::with_read_deadline`] put it, plus what the replies of a
+    /// proof burst earned since ([`PROOF_REPLY_CREDIT`], P6-X113).
+    #[must_use]
+    pub fn read_deadline(&self) -> Option<Instant> {
+        self.read_deadline
+    }
+
+    /// Move the overall read deadline of a live connection (see
+    /// [`Self::with_read_deadline`]).
+    pub fn set_read_deadline(&mut self, deadline: Instant) {
+        self.read_deadline = Some(deadline);
     }
 
     /// Provenance of this connection (version once fetched, fingerprint
@@ -651,6 +680,7 @@ impl ElectrumClient {
             reqs.len(),
             cap,
             LineCheck::Plain,
+            Duration::ZERO,
             |i| (reqs[i].0, reqs[i].1.clone()),
             |pos, result| {
                 out[pos] = result;
@@ -671,12 +701,16 @@ impl ElectrumClient {
     /// `request_many`; an error from `on_reply` also ends the burst. After
     /// any error the connection is mid-burst: the caller drops it, as
     /// after a failed `request_many`. `cap` bounds each reply line;
-    /// `check` adds the history pre-parse check ([`LineCheck::History`]).
+    /// `check` adds the history pre-parse check ([`LineCheck::History`]);
+    /// `credit` is what each matched reply adds to the read deadline
+    /// (P6-X113: [`PROOF_REPLY_CREDIT`] for the proof burst, nothing for
+    /// every other one).
     pub(crate) async fn request_stream<'m, M, F>(
         &mut self,
         n: usize,
         cap: usize,
         check: LineCheck,
+        credit: Duration,
         mut make: M,
         mut on_reply: F,
     ) -> Result<(), ElectrumError>
@@ -687,15 +721,20 @@ impl ElectrumClient {
         // Finding 041: when the caller has not set a read deadline, bound
         // the whole burst with one — a base of 120 s plus 2 s per request —
         // so a server that answers with blank lines (or stalls) cannot
-        // hold the exchange open indefinitely. The prior deadline is
-        // restored on every exit (the inner burst completes either way).
-        let prev = self.read_deadline;
-        if prev.is_none() {
+        // hold the exchange open indefinitely. It is dropped again on every
+        // exit (the inner burst completes either way). The caller's own
+        // deadline stays, with what the burst earned (P6-X113).
+        let own = self.read_deadline.is_none();
+        if own {
             // 120 s base + 2 s per request, in one addition.
             self.read_deadline = Some(Instant::now() + Duration::from_secs(120 + 2 * n as u64));
         }
-        let result = self.burst(n, cap, check, &mut make, &mut on_reply).await;
-        self.read_deadline = prev;
+        let result = self
+            .burst(n, cap, check, credit, &mut make, &mut on_reply)
+            .await;
+        if own {
+            self.read_deadline = None;
+        }
         result
     }
 
@@ -707,6 +746,7 @@ impl ElectrumClient {
         n: usize,
         cap: usize,
         check: LineCheck,
+        credit: Duration,
         make: &mut M,
         on_reply: &mut F,
     ) -> Result<(), ElectrumError>
@@ -719,6 +759,7 @@ impl ElectrumClient {
         for i in 0..n {
             while pending.len() == PIPELINE_WINDOW {
                 let (pos, result) = self.take_reply(&pending, cap, check).await?;
+                self.earn(credit);
                 pending.retain(|&p| p.1 != pos);
                 on_reply(pos, result)?;
             }
@@ -734,10 +775,18 @@ impl ElectrumClient {
         }
         while !pending.is_empty() {
             let (pos, result) = self.take_reply(&pending, cap, check).await?;
+            self.earn(credit);
             pending.retain(|&p| p.1 != pos);
             on_reply(pos, result)?;
         }
         Ok(())
+    }
+
+    /// A matched reply moves the read deadline on by `credit` (P6-X113).
+    fn earn(&mut self, credit: Duration) {
+        if let Some(deadline) = self.read_deadline.as_mut() {
+            *deadline += credit;
+        }
     }
 
     /// The typed history burst: every `scripthash`'s full history in one
@@ -762,6 +811,7 @@ impl ElectrumClient {
             scripthashes.len(),
             reply_cap(GET_HISTORY),
             LineCheck::History,
+            Duration::ZERO,
             |i| (GET_HISTORY, json!([scripthashes[i]])),
             |i, result| {
                 let history = decode_history_result(&result)

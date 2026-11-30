@@ -1,0 +1,9 @@
+# P6-X113 (fast restore: the deadline follows the work, a refused start runs the header pass again)
+.cards/P6-X113.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs

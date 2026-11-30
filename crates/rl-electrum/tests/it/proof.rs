@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rl_electrum::{
     CheckpointAnchor, ElectrumClient, ElectrumError, Endpoint, HeldHeaders, HistoryEntry,
@@ -955,6 +955,198 @@ async fn prove_many_empty_history_keeps_its_slot() {
         .expect("no mined entries: nothing to prove");
     assert!(vhs2[0].entries().is_empty());
     assert!(rx2.try_recv().is_err(), "no request may have been sent");
+}
+
+// ---------------------------------------------------------------------------
+// P6-X113 B: the read deadline follows the work. A fixed deadline cut every
+// history of more than about 3,200 payments (measured 11-29: 3,815 payments
+// = 10,872 replies in 70.8 s against a 60 s deadline).
+// ---------------------------------------------------------------------------
+
+/// A server that answers the first connection's requests in order, one
+/// reply per `interval` on an absolute schedule, with `answer(method)` as
+/// the result; after `limit` replies it goes silent and keeps reading.
+async fn spawn_paced<A>(interval: Duration, limit: usize, answer: A) -> SocketAddr
+where
+    A: Fn(&str) -> Value + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (read_half, mut write_half) = tokio::io::split(stream);
+        let mut reader = tokio::io::BufReader::new(read_half);
+        let mut schedule: Option<tokio::time::Interval> = None;
+        let mut line = String::new();
+        let mut sent = 0usize;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if sent >= limit {
+                continue;
+            }
+            // The first request starts the clock (its reply is one
+            // interval later).
+            let clock = schedule.get_or_insert_with(|| {
+                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval)
+            });
+            clock.tick().await;
+            let req: Value = serde_json::from_str(&line).expect("request is valid JSON");
+            let reply = json!({
+                "id": req["id"],
+                "result": answer(req["method"].as_str().unwrap_or_default()),
+            });
+            if write_half
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                break;
+            }
+            sent += 1;
+        }
+    });
+    addr
+}
+
+/// The proof answers for one tx, as a [`spawn_paced`] server gives them.
+fn proof_answers(t: &TxTree, height: u64) -> impl Fn(&str) -> Value + Send + 'static {
+    let merkle = json!({
+        "block_height": height,
+        "pos": t.pos,
+        "merkle": t.branch.iter().map(|m| m.to_display_hex()).collect::<Vec<_>>(),
+    });
+    let raw = Value::String(hex(&t.raw));
+    move |method| match method {
+        "blockchain.transaction.get_merkle" => merkle.clone(),
+        _ => raw.clone(),
+    }
+}
+
+/// A client with a read deadline `base` from now (the exchange's budget).
+async fn client_with_base(addr: SocketAddr, base: Duration) -> ElectrumClient {
+    ElectrumClient::connect(&Endpoint::tcp("127.0.0.1", addr.port()))
+        .await
+        .expect("connect")
+        .with_read_timeout(Duration::from_secs(5))
+        .with_read_deadline(Instant::now() + base)
+}
+
+/// `n` entries of the same proven tx (2 requests each: its block is held).
+fn paced_proof(n: usize) -> (TxTree, Store, CheckpointAnchor, Vec<HistoryEntry>) {
+    let t = tx_tree();
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(5, header_with(t.root));
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+    let history = vec![
+        HistoryEntry {
+            tx_hash: t.txid,
+            height: 5,
+        };
+        n
+    ];
+    (t, store, anchor, history)
+}
+
+/// The exchange's budget in these tests (60 s in the app).
+const BASE: Duration = Duration::from_secs(1);
+
+/// 60 replies a second (above the 50 a reply's 20 ms stand for) for longer
+/// than the whole budget: the burst ends well.
+#[tokio::test]
+async fn x113_a_steady_server_outlasts_the_base_budget() {
+    let (t, store, anchor, history) = paced_proof(75);
+    let addr = spawn_paced(
+        Duration::from_micros(16_667),
+        usize::MAX,
+        proof_answers(&t, 5),
+    )
+    .await;
+    let mut client = client_with_base(addr, BASE).await;
+    let started = Instant::now();
+    let vhs = VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&history])
+        .await
+        .expect("150 replies at 60/s are proven");
+    assert_eq!(vhs[0].entries().len(), 75);
+    assert!(
+        started.elapsed() > 2 * BASE,
+        "the burst must have outlasted the base: {:?}",
+        started.elapsed()
+    );
+}
+
+/// 5 replies a second: cut within the base plus what the replies earned.
+#[tokio::test]
+async fn x113_a_trickling_server_is_still_cut() {
+    let (t, store, anchor, history) = paced_proof(75);
+    let addr = spawn_paced(Duration::from_millis(200), usize::MAX, proof_answers(&t, 5)).await;
+    let mut client = client_with_base(addr, BASE).await;
+    let started = Instant::now();
+    let err = VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&history])
+        .await
+        .expect_err("30 s of replies do not fit");
+    assert!(matches!(err, ElectrumError::Timeout), "{err:?}");
+    let took = started.elapsed();
+    // Five or six replies came: at most 120 ms on top of the base.
+    assert!(took >= Duration::from_millis(950), "{took:?}");
+    assert!(took < Duration::from_millis(1_700), "{took:?}");
+}
+
+/// A server that sends nothing is cut at the base, as before; one that
+/// answers and then stops, at the base plus what it earned.
+#[tokio::test]
+async fn x113_a_silent_server_is_cut_at_the_base() {
+    for replies in [0usize, 10] {
+        let (t, store, anchor, history) = paced_proof(75);
+        let addr = spawn_paced(Duration::from_millis(1), replies, proof_answers(&t, 5)).await;
+        let mut client = client_with_base(addr, BASE).await;
+        let started = Instant::now();
+        let err = VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&history])
+            .await
+            .expect_err("nothing (more) comes");
+        assert!(matches!(err, ElectrumError::Timeout), "{err:?}");
+        let took = started.elapsed();
+        let earned = Duration::from_millis(20 * replies as u64);
+        assert!(
+            took + Duration::from_millis(50) >= BASE + earned,
+            "{replies} replies: {took:?}"
+        );
+        assert!(
+            took < BASE + earned + Duration::from_millis(500),
+            "{replies} replies: {took:?}"
+        );
+    }
+}
+
+/// Only the proof burst earns time: history lines at the same 60/s are cut
+/// at the base.
+#[tokio::test]
+async fn x113_the_history_burst_earns_no_time() {
+    let addr = spawn_paced(Duration::from_micros(16_667), usize::MAX, |_| json!([])).await;
+    let mut client = client_with_base(addr, BASE).await;
+    let names: Vec<String> = (0..150u8).map(|n| h(n).to_display_hex()).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let started = Instant::now();
+    let err = client
+        .scripthash_get_histories(&refs)
+        .await
+        .expect_err("2.5 s of history replies do not fit the base");
+    assert!(matches!(err, ElectrumError::Timeout), "{err:?}");
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(950), "{took:?}");
+    assert!(took < Duration::from_millis(1_700), "{took:?}");
 }
 
 // ---------------------------------------------------------------------------

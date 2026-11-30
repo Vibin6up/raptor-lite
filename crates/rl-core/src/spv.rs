@@ -197,9 +197,17 @@ const FINALITY_PACER_KEY: &str = "finality";
 /// P4F-6 (finding 012): one overall deadline for the whole Electrum
 /// exchange — the tip check plus every history burst of every server
 /// tried must finish within 60 s (twice PLAN §2.3's 30 s target for the
-/// step). A slow or trickling server then loses: the scan phase falls
-/// back to the P2P scan with a warning naming the cause, instead of the
-/// restore hanging out the per-reply timeout per request.
+/// step), plus what the proofs earn. A slow or trickling server then
+/// loses: the scan phase falls back to the P2P scan with a warning naming
+/// the cause, instead of the restore hanging out the per-reply timeout
+/// per request.
+///
+/// P6-X113: this is the BASE. Every reply of the proof burst moves the
+/// deadline on ([`rl_electrum::PROOF_REPLY_CREDIT`], 20 ms): 60 s flat cut
+/// every key with more than about 3,200 payments (measured 11-29: 3,815
+/// payments = 10,872 replies in 70.8 s, about 155 replies/s). A server
+/// slower than 50 replies/s is still cut. Connects, the tip check and the
+/// history bursts earn nothing.
 const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// P6-X63b (the owner, 11-27, the GUI's quick fallback): the time ALL the
@@ -225,8 +233,11 @@ pub const ELECTRUM_UNREACHABLE: &str = "no reachable electrum server";
 /// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
 /// completeness cross-check's subscribe burst to the other server —
 /// the same small-reply shape as the exchange, so the same 20 s bound.
-/// The cross-check runs on the exchange's overall deadline; this only
+/// The cross-check runs on the exchange's overall deadline; this
 /// bounds a reply that never comes on an otherwise live connection.
+/// P6-X113: it is also the least time each side of the check gets after
+/// the exchange, however late that one ended (a check cut at once would
+/// keep every long restore unchecked).
 const ELECTRUM_CROSS_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The completeness cross-check's outcome (P4F-7, finding 010, layer
@@ -1315,11 +1326,14 @@ pub struct SpvRuntime {
     /// the P2P fallback as 016b designed it without re-running the
     /// exchange on every coverage-gate retry (a persistent disagreement
     /// or outage would otherwise delay the fallback by the whole
-    /// exchange deadline each round; the live side keeps extending the
-    /// store in its background header passes, and the gate admits the
+    /// exchange deadline each round; every retry's header phase asks for
+    /// the full cover and extends the store, and the gate admits the
     /// scan once the store covers the start). A fresh process starts
     /// `false`: there the accelerator gets one more best-effort try.
     fast_restore_failed: bool,
+    /// P6-X113: the exchange's base budget, [`ELECTRUM_EXCHANGE_DEADLINE`]
+    /// outside the tests.
+    electrum_exchange_base: Duration,
     /// P6-X69e: the fast restore succeeded in this process: the history
     /// below the resume point is proven and booked, not scanned by a pass
     /// that was cut (see [`Self::widened_floor`]).
@@ -1606,6 +1620,7 @@ impl SpvRuntime {
             electrum_pins: Arc::new(crate::electrum_pins::ElectrumPins::in_memory()),
             cert_refusals_warned: std::sync::Mutex::new(BTreeSet::new()),
             fast_restore_failed: false,
+            electrum_exchange_base: ELECTRUM_EXCHANGE_DEADLINE,
             fast_restored: false,
             scan_covered: false,
             assets_resolved: 0,
@@ -1707,6 +1722,15 @@ impl SpvRuntime {
     #[must_use]
     pub fn with_electrum(mut self, cfg: Option<ElectrumConfig>) -> Self {
         self.electrum = cfg;
+        self
+    }
+
+    /// P6-X113: a short base budget for the fast restore's exchange, so a
+    /// test can outlast it without a minute's wait.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_electrum_exchange_base(mut self, base: Duration) -> Self {
+        self.electrum_exchange_base = base;
         self
     }
 
@@ -1864,7 +1888,15 @@ impl SpvRuntime {
     /// depth alone.
     ///
     /// Resumable: a failing REQUIRED phase is remembered and the next
-    /// call retries from there (the caller loops until `Ok`).
+    /// call retries from there (the caller loops until `Ok`). The one
+    /// exception (P6-X113): a scan start (or re-check) below the stored
+    /// headers is refused in the scan phase but fixed in the header phase,
+    /// so the next call starts at the headers again — only a header pass
+    /// extends the store down, and before `started` the startup's own is
+    /// the only one there is. Headers, SML, sporks and ChainLock may
+    /// therefore run more than once per startup: a repeated header pass
+    /// follows forks and re-applies the tip like the first one, and the
+    /// finality state is that of the latest run.
     /// `Event::Sync` transitions are emitted as phases change. With an
     /// empty watch set the scan and mempool phases are skipped (nothing
     /// to filter, nothing to observe) and a warning is emitted — a
@@ -2000,6 +2032,10 @@ impl SpvRuntime {
                         chainlocked_height: None,
                         agreed: h.agreed,
                     };
+                    // P6-X113: a repeated header phase starts the finality
+                    // chain over, so the live flag an earlier run set goes
+                    // with its pin (the Chainlock phase sets both again).
+                    self.cl_live = false;
                     // P4-B1-F7 decision 1: by the time `headers()` returns
                     // the side has stored the tip header — note its verified
                     // time (the same hash check as the `Tip` arm) BEFORE the
@@ -2058,6 +2094,14 @@ impl SpvRuntime {
                     self.publish_peers_startup();
                     let cl = self.side.chainlock(self.tip.height);
                     match cl {
+                        // P6-X113: a refused scan start runs this chain a
+                        // second time; success ends an outage the first
+                        // run left (the steady round would ignore `Locked`
+                        // events and fetch the chain again).
+                        Ok(cl) if self.finality_down => {
+                            self.finality_recovered(cl)?;
+                            self.next_phase = Phase::Scan;
+                        }
                         Ok(cl) => {
                             self.tip.chainlocked_height = cl.chainlocked_height;
                             self.cl_live = cl.live;
@@ -2162,12 +2206,10 @@ impl SpvRuntime {
                     if let Recheck::ScanFailed(e) = rechecked {
                         return Err(e);
                     }
+                    // P6-X113: the refused start goes back to the header
+                    // phase. Only a header pass extends the store, and the
+                    // pump's rounds (the other ones) run after `started`.
                     // P6-X45b (X52a review C1): not while the scan is paused.
-                    // A failed startup cannot extend the store (the retry
-                    // resumes at this phase, and the header passes that
-                    // extend it are the Headers phase and the pump's
-                    // rounds), so a paused start with a floor below the
-                    // base sat "incomplete" with no tip until a restart.
                     // Paused, the start finishes as it did before P6-X52a;
                     // the pump's first round holds the re-check, says
                     // "incomplete" and asks for the headers.
@@ -2178,6 +2220,7 @@ impl SpvRuntime {
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
                         self.publish_peers_startup();
+                        self.next_phase = Phase::Headers;
                         return Err(CoreError::Other(format!(
                             "scan re-check start {from} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
                         )));
@@ -2253,10 +2296,12 @@ impl SpvRuntime {
                     // run and to persist `scanned_height`: it surfaces
                     // `uncovered_below` (the CLI line and the GUI pill
                     // then say "incomplete: history below N not scanned
-                    // yet") and fails this startup — the driver retries
-                    // (in production the live side's background header
-                    // passes extend the store down — P5-FX-016a), until
-                    // the start is covered. Nothing reports synced while
+                    // yet") and fails this startup — the driver retries,
+                    // each time from the header phase (P6-X113), whose pass
+                    // extends the store down (P5-FX-016a), until the start
+                    // is covered. Before P6-X113 the retry resumed here: no
+                    // header pass ran again and the store stayed where it
+                    // was (measured 11-29). Nothing reports synced while
                     // it stands; the pre-Fable-016 behaviour clamped the
                     // start up and silently lost coins below the base. A
                     // resume PAST the tip (scanned_height == tip: the
@@ -2268,9 +2313,9 @@ impl SpvRuntime {
                         // restore's own cover. When armed, the header
                         // pass asked the side for the new-wallet base
                         // only, so ask for the full 016b cover now
-                        // (birthday checkpoint / genesis); the live
-                        // side's background header passes extend the
-                        // store down to it while the gate keeps refusing.
+                        // (birthday checkpoint / genesis). The retry's
+                        // header phase asks for it too (the exchange has
+                        // failed by then) and its pass extends the store.
                         if self.fast_restore_armed()
                             && let Some(cover) = self.cover_height()
                         {
@@ -2290,6 +2335,7 @@ impl SpvRuntime {
                             self.tip.height,
                             None,
                         );
+                        self.next_phase = Phase::Headers;
                         return Err(CoreError::Other(format!(
                             "scan start {start} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
                         )));
@@ -5141,10 +5187,10 @@ impl SpvRuntime {
     /// plain thread; the broadcaster side builds its own runtimes).
     ///
     /// P4F-6 (findings 012+013): the whole exchange — every server
-    /// tried — runs under one [`ELECTRUM_EXCHANGE_DEADLINE`] budget, and
-    /// each client's reply reads are additionally bounded by the
-    /// remaining time (plus a 20 s per-reply timeout,
-    /// [`ELECTRUM_FAST_READ_TIMEOUT`]). No failure class aborts the
+    /// tried — runs under one [`ELECTRUM_EXCHANGE_DEADLINE`] budget (plus
+    /// what the proofs earn, P6-X113), and each client's reply reads are
+    /// additionally bounded by the remaining time (plus a 20 s per-reply
+    /// timeout, [`ELECTRUM_FAST_READ_TIMEOUT`]). No failure class aborts the
     /// restore: unreachable, tip disagreement, exchange and unproven
     /// errors all move on to the next server, and only when every
     /// server has failed is the last error returned (named "the
@@ -5174,10 +5220,15 @@ impl SpvRuntime {
             // client's reply reads are shortened by the remaining time —
             // neither a stalled socket nor a trickling server can hold
             // the restore out the per-reply timeout per request.
-            let deadline = Instant::now() + ELECTRUM_EXCHANGE_DEADLINE;
+            // P6-X113: the proofs a server answers move it on; `deadline`
+            // follows the client's after each exchange, so the next
+            // server and the cross-check run on the moved one.
+            let base = self.electrum_exchange_base;
+            let mut deadline = Instant::now() + base;
             let deadline_err = || {
                 FastRestoreError::Exchange(format!(
-                    "electrum exchange deadline ({ELECTRUM_EXCHANGE_DEADLINE:?}) exceeded: a server was too slow or trickled"
+                    "electrum exchange deadline ({base:?} and {:?} per proof reply) exceeded: a server was too slow or trickled",
+                    rl_electrum::PROOF_REPLY_CREDIT
                 ))
             };
             let mut last_error: Option<FastRestoreError> = None;
@@ -5255,10 +5306,12 @@ impl SpvRuntime {
                 }
                 .with_read_timeout(ELECTRUM_FAST_READ_TIMEOUT)
                 .with_read_deadline(deadline);
-                match self
+                let outcome = self
                     .electrum_exchange_one(&mut client, wallet, initial_watch, start)
-                    .await
-                {
+                    .await;
+                // P6-X113: with the time this server's proofs earned.
+                deadline = client.read_deadline().unwrap_or(deadline);
+                match outcome {
                     Ok(r) => {
                         // P4F-7 (finding 010, layer 1): cross-check
                         // completeness with the OTHER curated server.
@@ -5379,6 +5432,8 @@ impl SpvRuntime {
             .map(|sh| ("blockchain.scripthash.subscribe", json!([sh])))
             .collect();
 
+        // P6-X113: an exchange that ended late leaves the check its time.
+        primary.set_read_deadline(deadline.max(Instant::now() + ELECTRUM_CROSS_READ_TIMEOUT));
         // The primary's own statuses, on its live connection (one
         // burst). A transport failure here is a check that could not
         // run, not a disagreement — the exchange already proved
@@ -5395,6 +5450,8 @@ impl SpvRuntime {
         }
         let primary_status: Vec<CrossStatus> = primary_results.iter().map(cross_status).collect();
 
+        // P6-X113: and the other servers theirs.
+        let deadline = deadline.max(Instant::now() + ELECTRUM_CROSS_READ_TIMEOUT);
         let mut any_checked = false;
         for other in other_servers {
             if Instant::now() >= deadline {
