@@ -8410,7 +8410,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>().on_source_blurred(
         move |kind: i32, text: SharedString| {
-            let t = text.to_string();
+            let t = Zeroizing::new(text.to_string());
             with_vm(&v, |vm| {
                 vm.onboarding_import_mut().source_blurred(kind, &t);
                 vm.sync_all();

@@ -44,6 +44,7 @@ use rl_core::api::{
 };
 use std::fmt;
 use std::path::PathBuf;
+use zeroize::Zeroize;
 
 use super::onboarding_create::name_error_for;
 
@@ -507,11 +508,23 @@ impl OnboardingImportVm {
             Source::Wif => RestoreSource::Wif(wif.trim().to_string()),
             Source::Xpub => RestoreSource::Xpub(xpub.trim().to_string()),
         };
+        let reads = self.judge_source(source);
+        if !reads {
+            // The form scrolls the field into view and focuses it.
+            self.source_focus_seq += 1;
+        }
+        reads
+    }
+
+    /// Reads `source` with Core's parser; an unreadable one sets the field's
+    /// sentence. The copy of a private key is wiped.
+    fn judge_source(&mut self, mut source: RestoreSource) -> bool {
         let reads = import_source_reads(&source, self.chain);
         if !reads {
             self.source_error = messages::unreadable_source_sentence(&source).to_owned();
-            // The form scrolls the field into view and focuses it.
-            self.source_focus_seq += 1;
+        }
+        if let RestoreSource::Wif(w) = &mut source {
+            w.zeroize();
         }
         reads
     }
@@ -520,7 +533,8 @@ impl OnboardingImportVm {
     /// like the submit pre-check (`kind` is the row index; a blur from a
     /// non-selected row — the row changed before it landed — is ignored).
     /// An empty field has nothing to say yet; the dump path is judged by
-    /// Core at the import, like the file itself.
+    /// Core at the import, like the file itself. No focus bump: the user is
+    /// on the way to another field (a bump would pull them back for good).
     pub fn source_blurred(&mut self, kind: i32, text: &str) {
         let sel = Source::from_discriminant(kind);
         if self.source_sel != sel {
@@ -537,11 +551,7 @@ impl OnboardingImportVm {
             // file itself.
             Source::DumpFile => return,
         };
-        if !import_source_reads(&source, self.chain) {
-            self.source_error = messages::unreadable_source_sentence(&source).to_owned();
-            // The form scrolls the field into view and focuses it.
-            self.source_focus_seq += 1;
-        }
+        self.judge_source(source);
     }
 
     /// The password field was cleared (leaving the screen, a result).
@@ -603,17 +613,17 @@ impl OnboardingImportVm {
             Source::Wif => Some(RestoreSource::Wif(wif.trim().to_string())),
             Source::Xpub => Some(RestoreSource::Xpub(xpub.trim().to_string())),
         };
-        if !self.source_error.is_empty() {
+        let others_ok = self.name_error.is_empty()
+            && self.password_error.is_empty()
+            && self.confirm_error.is_empty();
+        if others_ok && !self.source_error.is_empty() {
             // P6-X135: the sentence landed (the empty-field case, judged
             // again on every submit) — the form scrolls the field into view
             // and focuses it (the screen drives this from the global seq).
+            // An earlier field in error keeps the focus (`submit()`).
             self.source_focus_seq += 1;
         }
-        let ready = self.name_error.is_empty()
-            && self.password_error.is_empty()
-            && self.confirm_error.is_empty()
-            && self.source_error.is_empty()
-            && source.is_some();
+        let ready = others_ok && self.source_error.is_empty() && source.is_some();
         let source = source?;
         if !ready {
             return None;
@@ -1227,8 +1237,31 @@ mod tests {
             vm.source_error(),
             "That extended key can't be read. Paste it again, complete and without changes"
         );
+        // A blur never takes the focus back: the user is on the way out.
+        assert_eq!(vm.source_focus_seq(), 0);
     }
 
+    /// P6-X135: the focus goes to the source field only when it is the first
+    /// field in error.
+    #[test]
+    fn x135_an_earlier_field_in_error_keeps_the_focus() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(
+            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+                .is_none()
+        );
+        assert!(!vm.name_error().is_empty() && !vm.source_error().is_empty());
+        assert_eq!(vm.source_focus_seq(), 0, "the name field is first");
+        assert!(
+            vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+                .is_none()
+        );
+        assert_eq!(vm.source_focus_seq(), 1);
+    }
+
+    /// An importing VM whose import result has landed (the first scan
+    /// runs).
     fn x60_importing() -> OnboardingImportVm {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);

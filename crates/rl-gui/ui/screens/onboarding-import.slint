@@ -114,7 +114,7 @@ export component OnboardingImportScreen inherits FocusScope {
         OnboardingImport.import-requested();
         // A refused form gives its first field with an error the keyboard
         // focus, in view. The SOURCE field needs no local bump: every path
-        // that sets its error (the pre-check, a blur, begin_import, a Core
+        // that should take the focus (the pre-check, begin_import, a Core
         // refusal) bumps the global `source-focus-seq`, which the fields'
         // bindings watch.
         if (OnboardingImport.name-error != "") {
