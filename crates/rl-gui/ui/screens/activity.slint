@@ -17,6 +17,7 @@ import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "
 import { ListView } from "std-widgets.slint";
 import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
+import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
 /// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
@@ -265,6 +266,18 @@ export component ActivityScreen inherits Rectangle {
                         Activity.load-more-requested();
                     }
                 }
+                // P6-X132: the Menu key / Shift+F10 opens the row menu for the
+                // current row, at its visible position (row pitch s8, the same
+                // clamp `moved` scrolls with).
+                menu-opened(i) => {
+                    RowMenu.open(Activity.rows[i].txid,
+                        list.absolute-position.x + Theme.s2,
+                        list.absolute-position.y
+                            + Math.max(0px,
+                                Math.min(i * Theme.s8 + list.content-y,
+                                    list.height - Theme.s8))
+                            + Theme.s8 / 2);
+                }
 
             list := ListView {
                 width: parent.width;
@@ -301,6 +314,11 @@ export component ActivityScreen inherits Rectangle {
                     list-nav.pick(idx);
                     Activity.row-clicked(item.txid);
                 }
+                // P6-X132: the right click opens the row menu at the pointer.
+                menu-requested(x, y) => {
+                    list-nav.pick(idx);
+                    RowMenu.open(item.txid, x, y);
+                }
             }
 
             // P6-X48 (X46 review C3): the rows' height read from the model as
@@ -319,6 +337,10 @@ export component ActivityScreen inherits Rectangle {
             scrolled() => {
                 // P6-V34 (finding 063): the user's wheel or drag scroll is input.
                 AutoLock.activity();
+                // P6-X132: a scroll closes the row menu.
+                if (RowMenu.txid != "") {
+                    RowMenu.close();
+                }
                 if self.near-end && !Activity.loading-more {
                     Activity.load-more-requested();
                 }

@@ -587,9 +587,17 @@ impl TxDetailVm {
     }
 
     /// The links render: the setting is on and the network has a public
-    /// explorer (mainnet; regtest shows no links).
-    fn links_live(&self) -> bool {
+    /// explorer (mainnet; regtest shows no links). P6-X132: public — the
+    /// row menu's "View in explorer" item shows under the same condition.
+    pub fn links_live(&self) -> bool {
         self.explorer_links && self.network == Chain::Mainnet
+    }
+
+    /// The wallet's chain (P6-X132: the row menu's Copy-address rule needs
+    /// its address-display params).
+    #[must_use]
+    pub fn network(&self) -> Chain {
+        self.network
     }
 
     /// The typed address behind a row's display string — only an address

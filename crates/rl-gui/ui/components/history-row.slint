@@ -22,6 +22,7 @@ import { Theme } from "../theme.slint";
 import { KitBadge, BadgeStatus } from "badge.slint";
 import { KitFocusRing } from "focus.slint";
 import { KitRowBadge } from "row-badge.slint"; // P6-X111: the row badge
+import { AutoLock } from "auto-lock.slint"; // P6-X132: a right click counts as activity
 
 export component KitHistoryRow inherits Rectangle {
     in property <BadgeStatus> badge-status: unverified;
@@ -54,6 +55,9 @@ export component KitHistoryRow inherits Rectangle {
     // P6-V28 (finding 031): the current row of a keyboard list (KitRowNav).
     in property <bool> focused-row: false;
     callback clicked();
+    // P6-X132: a right click on the row opens the row menu at that point
+    // (window coordinates — the screen wires it to `RowMenu.open(txid, x, y)`).
+    callback menu-requested(x: length, y: length);
 
     // Below 560 px the badge sits under the label (Fable 036's breakpoint).
     // A parent whose row width comes out of its own layout pass (Home's rows
@@ -87,6 +91,17 @@ export component KitHistoryRow inherits Rectangle {
         accessible-label: "Open transaction details";
         clicked => {
             root.clicked();
+        }
+        // P6-X132: the right button opens the row menu at the pointer. A
+        // right release never fires `clicked` (the area's button is Left),
+        // so left clicks behave exactly as before. Opening counts as
+        // activity for the auto-lock, as a click does.
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                AutoLock.activity();
+                root.menu-requested(root.absolute-position.x + self.mouse-x,
+                    root.absolute-position.y + self.mouse-y);
+            }
         }
     }
 

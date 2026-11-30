@@ -90,6 +90,8 @@ export global Toasts {
 // unlocked and idle past the limit.
 import { AutoLock } from "components/auto-lock.slint";
 export { AutoLock } from "components/auto-lock.slint";
+import { KitMenu, RowMenu } from "components/row-menu.slint"; // P6-X132: the row menu
+export { RowMenu, RowMenuItemId } from "components/row-menu.slint"; // P6-X132: the VM reaches both
 
 export component App inherits Window {
     title: "Raptor Lite";
@@ -382,9 +384,18 @@ export component App inherits Window {
         // Escape goes back (decision 1): the VM pops the stack; at the root it
         // dismisses the on-screen toast; on the lock screen it does nothing
         // (the lock screen has no back — a correct unlock is the only way out).
+        // P6-X132: while the row menu is open, Escape closes IT first — the
+        // route stays put (a focused row list closes it in its own key handler;
+        // this catches every other focus).
         KeyBinding {
             keys: @keys(Escape);
-            activated => { Router.escape(); }
+            activated => {
+                if (RowMenu.txid != "") {
+                    RowMenu.close();
+                } else {
+                    Router.escape();
+                }
+            }
         }
 
         lock-screen := LockScreen { visible: Router.route == 0; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
@@ -538,6 +549,20 @@ export component App inherits Window {
         closed => {
             Home.scan-notice-closed();
         }
+    }
+
+    // P6-X132: the row menu (the owner, 11-30): one overlay for every screen
+    // that renders transaction rows — the box at the pointer over the
+    // invisible full-window grab (row-menu.slint). Declared after the screens
+    // and notices, so it sits above them; before the title bar and the
+    // resize edges, so the window stays movable while it is open. It shows
+    // while RowMenu.txid != "" (the VM clears it: Esc, a press outside, a
+    // scroll, an item's choice, or the lock screen).
+    row-menu := KitMenu {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
     }
 
     // P6-M16: the Windows title bar (only when Rust turned it on — never on Linux).
