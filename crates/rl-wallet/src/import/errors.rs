@@ -64,6 +64,62 @@ pub enum ImportError {
     /// the script bytes.
     #[error("script address mismatch at line {line}: P2SH address != `# addr=` value")]
     ScriptAddressMismatch { line: usize },
+
+    /// The `wallet.dat` file layer is not a readable Berkeley DB 4.8 btree
+    /// environment (P7-W1b). `detail` is the `bdb` reader's typed failure
+    /// text — file bytes are never echoed.
+    #[error("wallet.dat file: {detail}")]
+    BdbFile { detail: String },
+
+    /// A record the reader parses in full (a "needed" type) whose value is
+    /// truncated or internally inconsistent (P7-W1b). `rtype` is the
+    /// record's type string — public metadata, never secret material.
+    #[error("wallet.dat record of type `{rtype}` is malformed")]
+    MalformedRecord { rtype: &'static str },
+
+    /// The wallet is encrypted — an `mkey`, `ckey` or `chdchain` record is
+    /// present (P7-W1b: the next card opens those).
+    #[error("wallet.dat is encrypted")]
+    Encrypted,
+
+    /// Both plain `key` and `ckey` records are present — Core never leaves
+    /// both on disk, so the file is a torn encrypt (P7-W1b, W0 P8).
+    #[error("wallet.dat carries both plain key and ckey records")]
+    MixedKeyCkey,
+
+    /// An old `wkey` record is present — Core refuses to load such a
+    /// wallet ("try loading with version 0.17") (P7-W1b).
+    #[error("wallet.dat carries an unsupported wkey record")]
+    Wkey,
+
+    /// `minversion` names a feature newer than the newest this build knows
+    /// (`FEATURE_LATEST`, 120200 in Core) (P7-W1b).
+    #[error(
+        "wallet.dat requires features newer than this build (minversion {minversion} > {latest})"
+    )]
+    TooNew { minversion: i32, latest: i32 },
+
+    /// A `key` record whose private key will not parse (P7-W1b): not the
+    /// 214/279-byte DER form, a broken DER prefix, or a scalar that fails
+    /// secp256k1 verification. No bytes are echoed.
+    #[error("wallet.dat key record carries a corrupt private key")]
+    KeyCorrupt,
+
+    /// A `key` record's public key does not match its private key — the
+    /// point is always derived and compared, even when the stored hash
+    /// matches (P7-W1b).
+    #[error("wallet.dat key record: derived public key does not match")]
+    KeyPubkeyMismatch,
+
+    /// A `key` record's stored 32-byte hash does not equal
+    /// `Hash(pubkey || privkey)` (P7-W1b).
+    #[error("wallet.dat key record: stored hash does not match")]
+    KeyHashMismatch,
+
+    /// An `hdchain` record is damaged (P7-W1b): wrong version, seed does
+    /// not match its stored id, or the value is truncated.
+    #[error("wallet.dat hdchain record is damaged")]
+    HdCorrupt,
 }
 
 impl From<crate::keys::errors::KeyError> for ImportError {
@@ -109,6 +165,16 @@ impl From<crate::keys::errors::KeyError> for ImportError {
                 line: 0,
                 detail: e.to_string(),
             },
+        }
+    }
+}
+
+impl From<super::bdb::BdbError> for ImportError {
+    /// Fold the file-layer reader's typed errors into the importer's error
+    /// type (P7-W1b): the message is static text, never file content.
+    fn from(e: super::bdb::BdbError) -> Self {
+        ImportError::BdbFile {
+            detail: e.to_string(),
         }
     }
 }

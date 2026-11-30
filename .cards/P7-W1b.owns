@@ -1,0 +1,7 @@
+# P7-W1b: a wallet.dat's records become an import (plain wallets, v1.1).
+crates/rl-wallet/src/import/wallet_dat.rs
+crates/rl-wallet/src/import/errors.rs
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-wallet/src/import/mod.rs
+crates/rl-wallet/src/import/bdb.rs
+.cards/P7-W1b.*
