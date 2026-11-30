@@ -197,7 +197,7 @@ export component OnboardingImportScreen inherits FocusScope {
                 // Collapses to 0 height when inactive but stays DECLARED, so
                 // `name-field` below always exists for the forward-focus binding.
                 form := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingImport.step == 0;
                     height: OnboardingImport.step == 0 ? self.preferred-height : 0;
 
@@ -428,7 +428,7 @@ export component OnboardingImportScreen inherits FocusScope {
 
                 // ── Step 1: importing ──────────────────────────────────────────────
                 importing := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingImport.step == 1;
                     // The column's preferred height (a plain Rectangle's own
                     // is 0 — the restore screen's P6-UI2g note).
@@ -483,11 +483,9 @@ export component OnboardingImportScreen inherits FocusScope {
             // As wide as the form's content column (capped at
             // `content-max-sheet`), centred, so the buttons sit under the
             // fields, not under the window edge.
-            width: Math.min(parent.width, Theme.content-max-sheet);
+            width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
             visible: OnboardingImport.step == 0;
             height: OnboardingImport.step == 0 ? self.preferred-height : 0;
-            padding-left: Theme.s4;
-            padding-right: Theme.s4;
             padding-bottom: Theme.s4;
             padding-top: Theme.s2;
             spacing: Theme.s2;

@@ -221,7 +221,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                     // Inset by s8 (the content layout's padding does not apply to
                     // explicitly-sized children in 1.18.1): one margin for the whole
                     // step, inherited by its full-width children.
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingRestore.step == 0;
                     height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
 
@@ -433,7 +433,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                 // ── Step 1: restoring ──────────────────────────────────────────────
                 restoring := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingRestore.step == 1;
                     // The COLUMN's preferred height (P6-UI2g): a plain
                     // Rectangle's own `preferred-height` is 0, so anchoring on
@@ -491,11 +491,9 @@ export component OnboardingRestoreScreen inherits FocusScope {
             // As wide as the form's content column (capped at
             // `content-max-sheet`), centred, so the buttons sit under the
             // words box, not under the window edge.
-            width: Math.min(parent.width, Theme.content-max-sheet);
+            width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
             visible: OnboardingRestore.step == 0;
             height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
-            padding-left: Theme.s4;
-            padding-right: Theme.s4;
             padding-bottom: Theme.s4;
             padding-top: Theme.s2;
             spacing: Theme.s2;

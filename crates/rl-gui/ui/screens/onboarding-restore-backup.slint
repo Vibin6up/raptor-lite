@@ -80,7 +80,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                 cross-axis-alignment: center;
 
                 form := VerticalLayout {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     spacing: Theme.s2;
 
                     intro-t := Text {

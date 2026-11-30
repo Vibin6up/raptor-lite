@@ -275,6 +275,18 @@ fn welcome_picker_translates_the_welcome() {
         Language::German
     );
 
+    // A line the VM wrote at the start follows too.
+    click(
+        &*app,
+        "Aus Sicherungsdatei wiederherstellen",
+        AccessibleRole::Button,
+    );
+    assert_eq!(
+        app.global::<rl_gui::OnboardingRestoreBackup>()
+            .get_file_text(),
+        "Noch keine Datei ausgewählt."
+    );
+
     let _ = app.hide();
     let _ = std::fs::remove_dir_all(&dir);
 }
