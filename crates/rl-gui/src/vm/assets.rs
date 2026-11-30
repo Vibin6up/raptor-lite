@@ -446,6 +446,15 @@ impl AssetsVm {
         ASSET_NOTE
     }
 
+    /// The language changed: the next syncs write everything again (the
+    /// kept views hold untranslated words too).
+    pub fn forget_written(&mut self) {
+        self.last_note = None;
+        self.last_form = AssetFormView::default();
+        self.last_preview = PreviewView::default();
+        self.last_verify = VerifyView::default();
+    }
+
     /// The user acted (a row tap): the first-visit explanation is no longer
     /// needed and stays gone.
     pub fn hide_note(&mut self) {
@@ -496,10 +505,11 @@ impl AssetsVm {
             caption: if a.created_confirmed {
                 String::new()
             } else {
-                asset_mint::WAITING_ROW.to_owned()
+                crate::i18n::tr(asset_mint::WAITING_ROW).into_owned()
             },
             amount: format!("0 {}", a.name),
-            status: if unverified { "Unverified" } else { "Verified" }.to_owned(),
+            status: crate::i18n::tr(if unverified { "Unverified" } else { "Verified" })
+                .into_owned(),
             unverified,
             yours: true,
         }
@@ -513,14 +523,14 @@ impl AssetsVm {
             has_asset: true,
             name: a.name.clone(),
             asset_id: a.asset_id.clone(),
-            status: if !a.created_confirmed {
+            status: crate::i18n::tr(if !a.created_confirmed {
                 asset_mint::WAITING_ROW
             } else if unverified {
                 "Unverified"
             } else {
                 "Verified"
-            }
-            .to_owned(),
+            })
+            .into_owned(),
             send_enabled: false,
             unverified,
             waiting: !a.created_confirmed,
@@ -582,7 +592,7 @@ impl AssetsVm {
         // sub-line, P6-X68), raw base units, sending disabled (PLAN §6.8).
         AssetDetailView {
             has_asset: true,
-            name: "Unverified asset".to_owned(),
+            name: crate::i18n::tr("Unverified asset").into_owned(),
             asset_id: b.asset_id.clone(),
             status,
             send_enabled: false,
@@ -782,7 +792,7 @@ impl AssetsVm {
                     self.verify = VerifyState::default();
                 } else {
                     self.verify.state = "failed".into();
-                    self.verify.error = messages::asset_not_verified(source).to_owned();
+                    self.verify.error = messages::asset_not_verified(source).into_owned();
                 }
             }
             ResolveOutcome::Failed { message } => {
@@ -859,11 +869,11 @@ impl AssetsVm {
             }
         };
         self.amount_error = if base <= 0 {
-            "The amount must be greater than 0".to_owned()
+            crate::i18n::tr("The amount must be greater than 0").into_owned()
         } else if base > b.balance {
-            format!(
+            crate::i18n::tr_args(
                 "Exceeds the held amount ({})",
-                decimal_amount(b.balance, m.decimals)
+                &[decimal_amount(b.balance, m.decimals).as_str()],
             )
         } else {
             String::new()
@@ -1025,7 +1035,7 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
             },
             // The amount carries the ticker (ui-design-pass part 2).
             amount: format!("{} {}", decimal_amount(balance.balance, m.decimals), m.name),
-            status: "Verified".to_owned(),
+            status: crate::i18n::tr("Verified").into_owned(),
             unverified: false,
             yours: false, // P6-AS10: `AssetsVm::view` knows
         };
@@ -1033,13 +1043,16 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
     let short = short_id(&balance.asset_id);
     AssetRowView {
         asset_id: balance.asset_id.clone(),
-        name: "Unverified asset".to_owned(),
+        name: crate::i18n::tr("Unverified asset").into_owned(),
         // The sentence that used to sit in the badge is the caption now
         // (ui-design-pass part 2); the badge says only the status word.
-        caption: format!("{short} · metadata unverified — sending disabled"),
+        caption: crate::i18n::tr_args(
+            "{} · metadata unverified — sending disabled",
+            &[short.as_str()],
+        ),
         // Unverified rows show raw base units, suffixed "units".
         amount: format!("{} units", grouped_i64(balance.balance)),
-        status: "Unverified".to_owned(),
+        status: crate::i18n::tr("Unverified").into_owned(),
         unverified: true,
         yours: false,
     }
@@ -1065,7 +1078,7 @@ fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, b
             }
         }
     };
-    (status.to_owned(), verified)
+    (crate::i18n::tr(status).into_owned(), verified)
 }
 
 /// A held-asset amount on Core's 10^8 (COIN) grid, like RTM: base units
@@ -1162,7 +1175,7 @@ fn first_unheld(held: &[u64], lo: u64, hi: u64) -> u64 {
 pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, String> {
     let s = s.trim();
     if s.is_empty() {
-        return Err("No unique IDs".to_owned());
+        return Err(crate::i18n::tr("No unique IDs").into_owned());
     }
     let mut pairs: Vec<(u64, u64)> = Vec::new();
     for tok in s.split(',') {
@@ -1173,12 +1186,15 @@ pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, 
         let (lo, hi) = unique_token(t)?;
         let miss = first_unheld(held, lo, hi);
         if miss <= hi {
-            return Err(format!("#{miss} is not held"));
+            return Err(crate::i18n::tr_args(
+                "#{} is not held",
+                &[miss.to_string().as_str()],
+            ));
         }
         pairs.push((lo, hi));
     }
     if pairs.is_empty() {
-        return Err("No unique IDs".to_owned());
+        return Err(crate::i18n::tr("No unique IDs").into_owned());
     }
     // Sorted by start; an overlap between two tokens is a duplicate id.
     pairs.sort_by_key(|&(lo, _)| lo);
@@ -1186,7 +1202,10 @@ pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, 
     let mut first_seen = true;
     for (lo, hi) in &pairs {
         if !first_seen && *lo <= last_hi {
-            return Err(format!("#{lo} is listed twice"));
+            return Err(crate::i18n::tr_args(
+                "#{} is listed twice",
+                &[lo.to_string().as_str()],
+            ));
         }
         last_hi = *hi;
         first_seen = false;
@@ -1283,7 +1302,7 @@ pub fn sync_to_global(app: &App, vm: &mut AssetsVm) {
     }
     let g = app.global::<AssetsGlobal>();
     g.set_rows(rows_model(&rows));
-    g.set_note(note.into());
+    g.set_note(crate::i18n::tr_dyn(note).into());
     vm.last_view = rows;
     vm.last_note = Some(note);
 }
@@ -1331,9 +1350,9 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     // The send form (P5-A4-1b): the field VALUES are never written back
     // (two-way bound user input — writing would stomp a half-typed value);
     // only the VM-side state is.
-    g.set_address_error(f.address_error.clone().into());
-    g.set_amount_error(f.amount_error.clone().into());
-    g.set_unique_error(f.unique_error.clone().into());
+    g.set_address_error(crate::i18n::tr_dyn(&f.address_error).into());
+    g.set_amount_error(crate::i18n::tr_dyn(&f.amount_error).into());
+    g.set_unique_error(crate::i18n::tr_dyn(&f.unique_error).into());
     g.set_is_unique(f.is_unique);
     g.set_send_ready(f.send_ready);
     g.set_send_busy(f.send_busy);
@@ -1341,7 +1360,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     // failed text and the decoded image (RGBA8, off-thread — pattern 18).
     g.set_preview_state(p.state.clone().into());
     g.set_preview_gateway(p.gateway.clone().into());
-    g.set_preview_error(p.error.clone().into());
+    g.set_preview_error(crate::i18n::tr_dyn(&p.error).into());
     g.set_preview_width(p.width as f32);
     g.set_preview_height(p.height as f32);
     // "Verify this asset" (P5-FX-024b): the sheet's state word, the server
@@ -1349,7 +1368,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let vf = vm.verify_view();
     g.set_verify_state(vf.state.clone().into());
     g.set_verify_server(vf.server.clone().into());
-    g.set_verify_error(vf.error.clone().into());
+    g.set_verify_error(crate::i18n::tr_dyn(&vf.error).into());
     let image = match p.image.as_ref() {
         Some(bytes) => Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
             bytes, p.width, p.height,
@@ -1683,7 +1702,7 @@ impl PreviewDoor for AssetCoreDoor {
                 on_done(match res {
                     Ok(outcome) => outcome,
                     Err(e) => PreviewOutcome::Failed {
-                        message: messages::preview_failed(&e).to_owned(),
+                        message: messages::preview_failed(&e).into_owned(),
                     },
                 })
             },
@@ -1707,7 +1726,7 @@ impl PreviewDoor for AssetCoreDoor {
                         meta: meta.meta(),
                     },
                     Ok(Err(e)) | Err(e) => ResolveOutcome::Failed {
-                        message: messages::asset_verify_failed(&e).to_owned(),
+                        message: messages::asset_verify_failed(&e).into_owned(),
                     },
                 })
             },
@@ -1744,7 +1763,7 @@ pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> Previe
         },
         Err(CoreError::NotACid(_)) => PreviewOutcome::NotACid,
         Err(e) => PreviewOutcome::Failed {
-            message: messages::preview_failed(&e).to_owned(),
+            message: messages::preview_failed(&e).into_owned(),
         },
     }
 }
@@ -1816,7 +1835,7 @@ pub fn wire_asset_preview(
                 let _ = tx.send(super::VmResult::AssetPreview {
                     asset_id: id,
                     outcome: PreviewOutcome::Failed {
-                        message: messages::previews_not_turned_on(&e).to_owned(),
+                        message: messages::previews_not_turned_on(&e).into_owned(),
                     },
                 });
             }

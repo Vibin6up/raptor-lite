@@ -48,7 +48,9 @@ mod ui_export;
 mod ui_focus;
 mod ui_futures;
 mod ui_home;
+mod ui_home_activity_row_tip; // P6-X111-f1
 mod ui_home_price;
+mod ui_lang;
 mod ui_lock;
 mod ui_messages;
 mod ui_nav;
@@ -59,6 +61,7 @@ mod ui_password_checklist;
 mod ui_pop_pos;
 mod ui_receive;
 mod ui_router;
+mod ui_row_menu; // P6-X132
 mod ui_scrollbars_main;
 mod ui_scrollbars_settings;
 mod ui_second_factor;

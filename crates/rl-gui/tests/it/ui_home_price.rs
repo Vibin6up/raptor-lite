@@ -666,6 +666,9 @@ fn f_a_failed_lookup_clears_a_typed_fiat_amount() {
     vm.lock()
         .expect("vm lock")
         .backdate_price_lookup(vm::PRICE_REFRESH);
+    vm.lock()
+        .expect("vm lock")
+        .backdate_kept_price(vm::PRICE_KEEP);
     wait_for_line(&app, &vm, PLACEHOLDER, "the refresh failed");
 
     go_send(&app, &vm);
@@ -699,6 +702,58 @@ fn f_a_failed_lookup_clears_a_typed_fiat_amount() {
     });
     settle(&app, &vm);
     assert_no_amount_left(&app, "after the price came back");
+    finish(handle, dir);
+}
+
+/// P6-X134 (the owner, 11-30): a refresh that fails keeps the last price on
+/// Home for 30 minutes; the Send form does not use it. After that the
+/// placeholder holds the line, and a price that comes back replaces it.
+#[test]
+fn x134_a_failed_refresh_keeps_the_last_price_for_30_minutes() {
+    let (handle, dir) = real_core("kept");
+    let _stop = StopOnDrop::new(&handle);
+    let prices = prices(&[("usd", 0.0042)]);
+    let (app, vm) = app_on_home(&handle, &prices);
+    wait_for_line(&app, &vm, "≈ $0.00", "the USD figure on first show");
+
+    prices.lock().expect("prices lock").table.clear();
+    let look_again = |kept_for: std::time::Duration| {
+        let asked = prices.lock().expect("prices lock").asked;
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.backdate_kept_price(kept_for);
+            v.backdate_price_lookup(vm::PRICE_REFRESH);
+        }
+        pump_until(&app, &vm, "the lookup went out", |_, _| {
+            prices.lock().expect("prices lock").asked > asked
+        });
+        settle(&app, &vm);
+        settle(&app, &vm);
+    };
+    let minute = std::time::Duration::from_secs(60);
+    for _ in 0..2 {
+        look_again(14 * minute);
+        assert_eq!(fiat_text(&app), "≈ $0.00", "kept after a failed refresh");
+    }
+    go_send(&app, &vm);
+    settle(&app, &vm);
+    assert!(
+        !send_form(&app).get_fiat_available(),
+        "the form has no price of its own"
+    );
+    back_home(&app, &vm);
+    look_again(3 * minute);
+    wait_for_line(&app, &vm, PLACEHOLDER, "31 minutes old: no figure");
+
+    prices
+        .lock()
+        .expect("prices lock")
+        .table
+        .insert("usd".to_owned(), 0.0042);
+    vm.lock()
+        .expect("vm lock")
+        .backdate_price_lookup(PRICE_RETRY);
+    wait_for_line(&app, &vm, "≈ $0.00", "the price is back");
     finish(handle, dir);
 }
 

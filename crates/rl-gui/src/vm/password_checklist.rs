@@ -71,9 +71,9 @@ impl PasswordChecklist {
         if r.too_long {
             PasswordProblem::TooLong.to_string()
         } else if r.all_whitespace {
-            PasswordProblem::AllWhitespace.to_string()
+            crate::i18n::tr_dyn(&PasswordProblem::AllWhitespace.to_string())
         } else if r.checklist_met() && r.too_common() {
-            TOO_COMMON.to_owned()
+            crate::i18n::tr(TOO_COMMON).into_owned()
         } else {
             String::new()
         }
@@ -103,9 +103,9 @@ pub fn problem_message(password: &str, wallet_name: &str) -> Option<String> {
     match r.problem() {
         None => None,
         Some(PasswordProblem::Common | PasswordProblem::ContainsWalletName) => {
-            Some(TOO_COMMON.to_owned())
+            Some(crate::i18n::tr(TOO_COMMON).into_owned())
         }
-        Some(p) => Some(p.to_string()),
+        Some(p) => Some(crate::i18n::tr_dyn(&p.to_string())),
     }
 }
 

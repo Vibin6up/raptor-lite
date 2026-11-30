@@ -48,6 +48,7 @@ use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProg
 use crate::asset_meta::MetaSource;
 use crate::broadcast::Broadcaster;
 use crate::events::EventBus;
+use crate::hidden_heights::HiddenList;
 use crate::queries::map_balances;
 use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 
@@ -154,7 +155,25 @@ const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
 /// connection (`full_block_probe --batch 16`, 1465775..=1466494,
 /// 2026-11-05): 0.7 MiB in 25.9 s — 45 connections instead of 720, ~28x
 /// faster — so the window comes back to 720 (a day of 10-minute blocks).
+///
+/// P6-X123: mainnet has no window (see [`HiddenList`]); every other chain
+/// keeps this one.
 const CATCHUP_FULL_BLOCKS: u64 = 720;
+
+/// P6-X123: the full-block catch-up's slice, in blocks: what one fetch holds
+/// in memory, and what a pass that is cut loses at most. The first slice
+/// takes every listed height, however many ([`HiddenCatchupPlan::first`]).
+const HIDDEN_SLICE: usize = 4_000;
+
+/// P6-X123: a closing app ends the full-block fetch within this time.
+const HIDDEN_STOP_POLL: Duration = Duration::from_millis(250);
+
+/// P6-X123: a plan this small (a new block or two) shows no step line.
+const HIDDEN_QUIET_PLAN: usize = 2;
+
+/// P6-X123: the wallet db's setting beside `catchup_unchecked_from`
+/// ([`SpvRuntime::hidden_through`], mainnet).
+const HIDDEN_THROUGH_KEY: &str = "hidden_through";
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -197,9 +216,17 @@ const FINALITY_PACER_KEY: &str = "finality";
 /// P4F-6 (finding 012): one overall deadline for the whole Electrum
 /// exchange — the tip check plus every history burst of every server
 /// tried must finish within 60 s (twice PLAN §2.3's 30 s target for the
-/// step). A slow or trickling server then loses: the scan phase falls
-/// back to the P2P scan with a warning naming the cause, instead of the
-/// restore hanging out the per-reply timeout per request.
+/// step), plus what the proofs earn. A slow or trickling server then
+/// loses: the scan phase falls back to the P2P scan with a warning naming
+/// the cause, instead of the restore hanging out the per-reply timeout
+/// per request.
+///
+/// P6-X113: this is the BASE. Every reply of the proof burst moves the
+/// deadline on ([`rl_electrum::PROOF_REPLY_CREDIT`], 20 ms): 60 s flat cut
+/// every key with more than about 3,200 payments (measured 11-29: 3,815
+/// payments = 10,872 replies in 70.8 s, about 155 replies/s). A server
+/// slower than 50 replies/s is still cut. Connects, the tip check and the
+/// history bursts earn nothing.
 const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// P6-X63b (the owner, 11-27, the GUI's quick fallback): the time ALL the
@@ -222,11 +249,31 @@ pub const ELECTRUM_CONNECT_BUDGET: Duration = Duration::from_secs(10);
 /// apart from a disagreement mid-exchange.
 pub const ELECTRUM_UNREACHABLE: &str = "no reachable electrum server";
 
+/// P6-X113: the start of the message a fast restore that failed for TIME
+/// carries (the exchange deadline or a reply's read timeout), so a display
+/// can say it in plain words; see [`ELECTRUM_UNREACHABLE`].
+pub const ELECTRUM_TOO_SLOW: &str = "the electrum servers were too slow";
+
+/// P6-X121: the same for one address with more history than a server (or our
+/// per-address cap, [`rl_electrum::MAX_HISTORY_PER_ADDRESS`]) takes.
+pub const HISTORY_TOO_LARGE: &str = "the history is too long";
+
+/// P6-X121: the same for an exchange that broke off mid-way. With
+/// [`ELECTRUM_CROSS_CHECK_DISAGREED`] right after it, the two servers
+/// contradicted each other instead.
+pub const ELECTRUM_EXCHANGE_FAILED: &str = "electrum exchange failed";
+
+/// P6-X121: see [`ELECTRUM_EXCHANGE_FAILED`].
+pub const ELECTRUM_CROSS_CHECK_DISAGREED: &str = "electrum completeness cross-check disagreed";
+
 /// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
 /// completeness cross-check's subscribe burst to the other server —
 /// the same small-reply shape as the exchange, so the same 20 s bound.
-/// The cross-check runs on the exchange's overall deadline; this only
+/// The cross-check runs on the exchange's overall deadline; this
 /// bounds a reply that never comes on an otherwise live connection.
+/// P6-X113: it is also the least time each side of the check gets after
+/// the exchange, however late that one ended (a check cut at once would
+/// keep every long restore unchecked).
 const ELECTRUM_CROSS_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The completeness cross-check's outcome (P4F-7, finding 010, layer
@@ -382,8 +429,8 @@ fn hidden_fetcher_slot() -> Option<Arc<dyn HiddenBlockFetcher>> {
 
 /// P6-F014b (finding 014 item 5): the SPV side's current long-step
 /// label — what the scan line should show while a full-block pass runs
-/// ("checking 1,720 withheld transactions", "verifying the last 720
-/// blocks") instead of a finished-looking `scanning N/N eta 0s`. The
+/// ("checking 1,720 withheld transactions", "reading 2,638 blocks for
+/// futures and assets") instead of a finished-looking `scanning N/N eta 0s`. The
 /// CLI and GUI read it when they build their lines; the passes
 /// set/clear it around their fetch. A process-global slot like
 /// [`HIDDEN_FETCHER`]: one SPV pass runs at a time (the driver's plain
@@ -498,6 +545,49 @@ fn set_fast_restore_status(status: Option<FastRestoreStatus>) {
     FAST_RESTORE_STATUS.store(n, Ordering::Release);
 }
 
+/// P6-X113: how far the running fast restore's proofs are: payments
+/// proven (high 32 bits) of the payments the server listed (low 32 bits);
+/// 0 while nothing is listed yet. Process-global like
+/// [`FAST_RESTORE_STATUS`], one slot so a reader never sees the count of
+/// one update with the total of another.
+static FAST_RESTORE_PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+/// P6-X113: the fast restore's `(payments proven, payments listed)`,
+/// `None` while no server has listed one in this startup. Every further
+/// look at a grown address window adds its own payments to both.
+pub fn spv_fast_restore_progress() -> Option<(u64, u64)> {
+    unpack_progress(FAST_RESTORE_PROGRESS.load(Ordering::Acquire))
+}
+
+fn set_fast_restore_progress(done: usize, total: usize) {
+    FAST_RESTORE_PROGRESS.store(pack_progress(done, total), Ordering::Release);
+}
+
+/// The slot's value; a count above the total is the total. (Both are far
+/// below u32 through the history caps, clamped all the same.)
+fn pack_progress(done: usize, total: usize) -> u64 {
+    let cap = |n: usize| u64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    (cap(done.min(total)) << 32) | cap(total)
+}
+
+fn unpack_progress(slot: u64) -> Option<(u64, u64)> {
+    let (done, total) = (slot >> 32, slot & u64::from(u32::MAX));
+    (total > 0).then_some((done, total))
+}
+
+/// P6-X113: the proof counter re-emits the sync line at most this often.
+const PROGRESS_NUDGE_GAP: Duration = Duration::from_millis(250);
+
+/// P6-X113: whether the proof counter's change at `now` is shown: the
+/// first one, then one per [`PROGRESS_NUDGE_GAP`].
+fn progress_nudge_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = last.is_none_or(|t| now.saturating_duration_since(t) >= PROGRESS_NUDGE_GAP);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 /// P6-X60: the pass slot for pass index `pass` of a pass loop (0-based),
 /// or clear it (`None`).
 fn set_scan_pass(pass: Option<u64>) {
@@ -547,6 +637,12 @@ pub const ONE_PEER_HINT: &str = "Unverified payment: seen by one peer; waiting f
 /// `SyncProgress.last_error` while the spell lasts.
 pub const ATTACH_FAILED_WARNING: &str = "Could not open this wallet's history — retrying. \
                                          Balance and activity may be incomplete until it opens.";
+
+/// P6-X136: the notice a fresh wallet (no watched addresses yet) gets once it
+/// reaches the scan pass — with nothing to watch the scan and mempool phases
+/// are skipped. The CLI prints it; the GUI shows nothing.
+pub const NO_WATCHED_ADDRESSES_WARNING: &str =
+    "no watched addresses: scan and mempool phases skipped";
 
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
@@ -735,11 +831,25 @@ pub enum ScanState {
     Settled,
 }
 
-static SCAN_STATE: AtomicU32 = AtomicU32::new(0);
+#[cfg(not(test))]
+fn scan_state_slot<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
+    static SCAN_STATE: AtomicU32 = AtomicU32::new(0);
+    f(&SCAN_STATE)
+}
+
+/// In the lib's own tests one per thread (each test runs on its own): the
+/// round of a test beside it must not answer for it.
+#[cfg(test)]
+fn scan_state_slot<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
+    thread_local! {
+        static SCAN_STATE: AtomicU32 = const { AtomicU32::new(0) };
+    }
+    SCAN_STATE.with(f)
+}
 
 /// P6-X69: the scan's state, or `None` before any scan phase has run.
 pub fn spv_scan_state() -> Option<ScanState> {
-    match SCAN_STATE.load(Ordering::Acquire) {
+    match scan_state_slot(|s| s.load(Ordering::Acquire)) {
         1 => Some(ScanState::Initial),
         2 => Some(ScanState::Recheck),
         3 => Some(ScanState::CatchUp),
@@ -755,7 +865,7 @@ pub(crate) fn set_scan_state(state: ScanState) {
         ScanState::CatchUp => 3,
         ScanState::Settled => 4,
     };
-    SCAN_STATE.store(n, Ordering::Release);
+    scan_state_slot(|s| s.store(n, Ordering::Release));
 }
 
 /// The lowest withheld height of a list.
@@ -1195,9 +1305,95 @@ enum FastRestoreError {
     TipMismatch(String),
     /// A reply failed verification against what we hold.
     Unproven(rl_electrum::Unproven),
-    /// A transport, JSON or decode failure mid-exchange.
+    /// The other server's statuses differ (the completeness cross-check).
+    Disagreed(String),
+    /// P6-X113: out of time — the exchange's deadline or a reply's read
+    /// timeout ([`ELECTRUM_TOO_SLOW`]).
+    TooSlow(String),
+    /// P6-X121: a history refused as too long ([`HISTORY_TOO_LARGE`]): our own
+    /// cap or the server's "history too large" reply.
+    HistoryTooLarge(String),
+    /// Another transport, JSON or decode failure mid-exchange.
     Exchange(String),
 }
+
+impl FastRestoreError {
+    /// The class of a client failure at `what`.
+    fn from_client(what: &str, e: rl_electrum::ElectrumError) -> Self {
+        match e {
+            rl_electrum::ElectrumError::Unproven(u) => Self::Unproven(u),
+            e @ rl_electrum::ElectrumError::Timeout => Self::TooSlow(format!("{what}: {e}")),
+            // P6-X121: our cap, or the server's own reply saying it.
+            e @ rl_electrum::ElectrumError::HistoryTooLarge { .. } => {
+                Self::HistoryTooLarge(format!("{what}: {e}"))
+            }
+            rl_electrum::ElectrumError::Rpc { code, message }
+                if message.to_ascii_lowercase().contains("history too large") =>
+            {
+                Self::HistoryTooLarge(format!("{what}: {message} (code {code})"))
+            }
+            e => Self::Exchange(format!("{what}: {e}")),
+        }
+    }
+
+    /// How much the class says: a server that told something else than we hold
+    /// (or than the other server) is never hidden behind a later server's
+    /// failure, nor (P6-X121) a too long history behind a slow or broken one.
+    fn weight(&self) -> u8 {
+        match self {
+            Self::TipMismatch(_) | Self::Unproven(_) | Self::Disagreed(_) => 2,
+            Self::HistoryTooLarge(_) => 1,
+            Self::TooSlow(_) | Self::Exchange(_) | Self::Unreachable(_) => 0,
+        }
+    }
+
+    /// The reported error after `next`: the latest one, unless the one before
+    /// it says more.
+    fn after(last: Option<Self>, next: Self) -> Self {
+        match last {
+            Some(last) if last.weight() > next.weight() => last,
+            _ => next,
+        }
+    }
+
+    /// P6-X113: the log's line for one failed try of `server`. The text a
+    /// server or a proof check wrote can name a txid or a scripthash (or
+    /// the cut-off start of one): every long word and every longer mix of
+    /// letters and digits is masked, anything but plain ASCII dropped, and
+    /// the line is capped.
+    fn log_line(&self, server: &str) -> String {
+        let mut reason = String::new();
+        let text = self.to_string();
+        for word in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+            let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            let digit = letters.bytes().any(|b| b.is_ascii_digit());
+            let alpha = letters.bytes().any(|b| b.is_ascii_alphabetic());
+            if letters.len() >= LOG_WORD_MAX || (letters.len() >= LOG_MIXED_MAX && digit && alpha) {
+                reason.push_str("<...>");
+                reason.push_str(&word[letters.len()..]);
+            } else {
+                reason.push_str(word);
+            }
+        }
+        let reason: String = reason
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .take(LOG_REASON_MAX)
+            .collect();
+        format!("spv: electrum fast restore from {server} failed: {reason}")
+    }
+}
+
+/// Where a logged reason's words are masked: an address is 34 characters,
+/// a hash 64 ([`FastRestoreError::log_line`]).
+const LOG_WORD_MAX: usize = 20;
+
+/// The same for a word that mixes letters and digits (the cut-off start of
+/// a hash in a quoted reply).
+const LOG_MIXED_MAX: usize = 8;
+
+/// The longest logged reason.
+const LOG_REASON_MAX: usize = 300;
 
 impl std::fmt::Display for FastRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1205,7 +1401,13 @@ impl std::fmt::Display for FastRestoreError {
             Self::Unreachable(d) => write!(f, "{ELECTRUM_UNREACHABLE}: {d}"),
             Self::TipMismatch(d) => write!(f, "electrum tip disagreement: {d}"),
             Self::Unproven(u) => write!(f, "{u}"),
-            Self::Exchange(d) => write!(f, "electrum exchange failed: {d}"),
+            Self::Disagreed(d) => write!(
+                f,
+                "{ELECTRUM_EXCHANGE_FAILED}: {ELECTRUM_CROSS_CHECK_DISAGREED}: {d}"
+            ),
+            Self::TooSlow(d) => write!(f, "{ELECTRUM_TOO_SLOW}: {d}"),
+            Self::HistoryTooLarge(d) => write!(f, "{HISTORY_TOO_LARGE}: {d}"),
+            Self::Exchange(d) => write!(f, "{ELECTRUM_EXCHANGE_FAILED}: {d}"),
         }
     }
 }
@@ -1315,11 +1517,14 @@ pub struct SpvRuntime {
     /// the P2P fallback as 016b designed it without re-running the
     /// exchange on every coverage-gate retry (a persistent disagreement
     /// or outage would otherwise delay the fallback by the whole
-    /// exchange deadline each round; the live side keeps extending the
-    /// store in its background header passes, and the gate admits the
+    /// exchange deadline each round; every retry's header phase asks for
+    /// the full cover and extends the store, and the gate admits the
     /// scan once the store covers the start). A fresh process starts
     /// `false`: there the accelerator gets one more best-effort try.
     fast_restore_failed: bool,
+    /// P6-X113: the exchange's base budget, [`ELECTRUM_EXCHANGE_DEADLINE`]
+    /// outside the tests.
+    electrum_exchange_base: Duration,
     /// P6-X69e: the fast restore succeeded in this process: the history
     /// below the resume point is proven and booked, not scanned by a pass
     /// that was cut (see [`Self::widened_floor`]).
@@ -1357,6 +1562,13 @@ pub struct SpvRuntime {
     /// and are read once more when no floor stands. Until then they are not
     /// asked for again.
     hidden_reread_from: Option<u64>,
+    /// P6-X123: the mainnet heights whose blocks hold a hidden tx, up to the
+    /// list's end; `None` on a chain without a list.
+    hidden_list: Option<Arc<HiddenList>>,
+    /// P6-X123: every tail height at or below this one is checked
+    /// ([`Self::hidden_checked`]), so no pass walks a long tail twice. Only
+    /// ever too low, never too high: whatever unchecks a height lowers it.
+    tail_checked: u64,
     /// Fable F18 (P4-A4-2): the stored tip's ancestry snapshot — the
     /// last [`TIP_ANCESTRY_WINDOW`] `(height, hash)` pairs of the stored
     /// chain, taken from the header store when the tip was last applied.
@@ -1528,6 +1740,11 @@ pub struct HiddenCatchupPlan {
     /// the waiting txs' ranges and in the full-block catch-up tail, minus
     /// the ones already fetched this session (one height, one fetch).
     pub heights: Vec<(u64, Hash256)>,
+    /// P6-X123: how many of them the first slice takes: every listed height
+    /// and what follows, `HIDDEN_SLICE` in all. The listed part stays in
+    /// one slice because each find leaves a growth floor and the tail above it
+    /// waits for that floor's re-check: one slice, one re-check.
+    pub first: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1606,6 +1823,7 @@ impl SpvRuntime {
             electrum_pins: Arc::new(crate::electrum_pins::ElectrumPins::in_memory()),
             cert_refusals_warned: std::sync::Mutex::new(BTreeSet::new()),
             fast_restore_failed: false,
+            electrum_exchange_base: ELECTRUM_EXCHANGE_DEADLINE,
             fast_restored: false,
             scan_covered: false,
             assets_resolved: 0,
@@ -1615,6 +1833,11 @@ impl SpvRuntime {
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
             hidden_reread_from: None,
+            hidden_list: match chain {
+                Chain::Mainnet => Some(HiddenList::mainnet()),
+                Chain::Regtest => None,
+            },
+            tail_checked: 0,
             tip_window: Vec::new(),
             reorg_fork: None,
             pending_rewind: None,
@@ -1710,6 +1933,15 @@ impl SpvRuntime {
         self
     }
 
+    /// P6-X113: a short base budget for the fast restore's exchange, so a
+    /// test can outlast it without a minute's wait.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_electrum_exchange_base(mut self, base: Duration) -> Self {
+        self.electrum_exchange_base = base;
+        self
+    }
+
     /// P6-V31: the TLS key pin policy for this runtime's Electrum
     /// connections (`ensure_spv` passes the data dir's pin file; the
     /// default is the same rule in memory).
@@ -1748,7 +1980,21 @@ impl SpvRuntime {
             .map(|key| floor.min(key.saturating_sub(1)))
             .unwrap_or(floor);
         self.catchup_range = Some((floor, tip));
+        self.tail_checked = floor;
         self.persist_catchup_unchecked();
+        self
+    }
+
+    /// P6-X123, unit-test seam: the list of heights with a hidden tx, in place
+    /// of the chain's own (`None`: a chain without one, which keeps the
+    /// window).
+    #[must_use]
+    pub fn with_hidden_list(mut self, list: Option<HiddenList>) -> Self {
+        self.hidden_list = list.map(Arc::new);
+        if let Some((floor, _)) = self.catchup_range {
+            self.tail_checked = floor;
+            self.persist_catchup_unchecked();
+        }
         self
     }
 
@@ -1864,7 +2110,15 @@ impl SpvRuntime {
     /// depth alone.
     ///
     /// Resumable: a failing REQUIRED phase is remembered and the next
-    /// call retries from there (the caller loops until `Ok`).
+    /// call retries from there (the caller loops until `Ok`). The one
+    /// exception (P6-X113): a scan start (or re-check) below the stored
+    /// headers is refused in the scan phase but fixed in the header phase,
+    /// so the next call starts at the headers again — only a header pass
+    /// extends the store down, and before `started` the startup's own is
+    /// the only one there is. Headers, SML, sporks and ChainLock may
+    /// therefore run more than once per startup: a repeated header pass
+    /// follows forks and re-applies the tip like the first one, and the
+    /// finality state is that of the latest run.
     /// `Event::Sync` transitions are emitted as phases change. With an
     /// empty watch set the scan and mempool phases are skipped (nothing
     /// to filter, nothing to observe) and a warning is emitted — a
@@ -1873,6 +2127,7 @@ impl SpvRuntime {
         // P6-X63b: a new startup has not tried the fast path yet (a
         // restart after an earlier attempt must not show its outcome).
         set_fast_restore_status(None);
+        set_fast_restore_progress(0, 0);
         // P5-FX-011 (the owner's D8): a fresh process has an empty
         // rebroadcast registry — the ledger's unmined `OwnBroadcast`
         // rows are the persistent record of what is still owed. Reload
@@ -2000,6 +2255,10 @@ impl SpvRuntime {
                         chainlocked_height: None,
                         agreed: h.agreed,
                     };
+                    // P6-X113: a repeated header phase starts the finality
+                    // chain over, so the live flag an earlier run set goes
+                    // with its pin (the Chainlock phase sets both again).
+                    self.cl_live = false;
                     // P4-B1-F7 decision 1: by the time `headers()` returns
                     // the side has stored the tip header — note its verified
                     // time (the same hash check as the `Tip` arm) BEFORE the
@@ -2058,6 +2317,14 @@ impl SpvRuntime {
                     self.publish_peers_startup();
                     let cl = self.side.chainlock(self.tip.height);
                     match cl {
+                        // P6-X113: a refused scan start runs this chain a
+                        // second time; success ends an outage the first
+                        // run left (the steady round would ignore `Locked`
+                        // events and fetch the chain again).
+                        Ok(cl) if self.finality_down => {
+                            self.finality_recovered(cl)?;
+                            self.next_phase = Phase::Scan;
+                        }
                         Ok(cl) => {
                             self.tip.chainlocked_height = cl.chainlocked_height;
                             self.cl_live = cl.live;
@@ -2101,7 +2368,7 @@ impl SpvRuntime {
                     self.set_watch(watch.clone());
                     if watch.is_empty() {
                         self.emit(Event::Warning(CoreWarning::Message(
-                            "no watched addresses: scan and mempool phases skipped".into(),
+                            NO_WATCHED_ADDRESSES_WARNING.into(),
                         )));
                         // Still report steady state: the CLI poll decides
                         // exit on `SteadyState`, and a wallet-less `sync`
@@ -2150,6 +2417,14 @@ impl SpvRuntime {
                     // the first batch moves the marker; a present key is
                     // never touched.
                     self.backfill_first_scan_flag();
+                    // P6-X123 (mainnet): known from here on, so no report of
+                    // this start (a wallet at the tip, the re-check below)
+                    // reads as done while a tail is unread. The freeze below
+                    // is the range's own.
+                    if self.hidden_list.is_some() {
+                        let start = self.scan_start();
+                        self.freeze_catchup(start);
+                    }
                     // P6-X19: an earlier pass was cut (killed, paused, failed
                     // or capped) after a batch grew the gap window, so the
                     // blocks it had stored up to the resume point were never
@@ -2162,12 +2437,10 @@ impl SpvRuntime {
                     if let Recheck::ScanFailed(e) = rechecked {
                         return Err(e);
                     }
+                    // P6-X113: the refused start goes back to the header
+                    // phase. Only a header pass extends the store, and the
+                    // pump's rounds (the other ones) run after `started`.
                     // P6-X45b (X52a review C1): not while the scan is paused.
-                    // A failed startup cannot extend the store (the retry
-                    // resumes at this phase, and the header passes that
-                    // extend it are the Headers phase and the pump's
-                    // rounds), so a paused start with a floor below the
-                    // base sat "incomplete" with no tip until a restart.
                     // Paused, the start finishes as it did before P6-X52a;
                     // the pump's first round holds the re-check, says
                     // "incomplete" and asks for the headers.
@@ -2178,6 +2451,7 @@ impl SpvRuntime {
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
                         self.publish_peers_startup();
+                        self.next_phase = Phase::Headers;
                         return Err(CoreError::Other(format!(
                             "scan re-check start {from} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
                         )));
@@ -2224,6 +2498,12 @@ impl SpvRuntime {
                         set_fast_restore_status(Some(FastRestoreStatus::Asking));
                         nudge_sync_progress();
                         let outcome = self.electrum_fast_restore(wallet, &watch, start);
+                        // P6-X113: the app is closing (the exchange was cut
+                        // for it): nothing failed, nothing is said.
+                        if outcome.is_err() && rl_spv::scan::scanner::stop_requested() {
+                            set_fast_restore_status(None);
+                            return Err(CoreError::Other("scan stopped".into()));
+                        }
                         set_fast_restore_status(Some(match &outcome {
                             Ok(_) => FastRestoreStatus::Done,
                             Err(FastRestoreError::Unreachable(_)) => FastRestoreStatus::Unreachable,
@@ -2233,6 +2513,10 @@ impl SpvRuntime {
                         match outcome {
                             Ok(r) => Some(r),
                             Err(e) => {
+                                // The exchanges wrote their own lines.
+                                if matches!(e, FastRestoreError::Unreachable(_)) {
+                                    eprintln!("{}", e.log_line("any server"));
+                                }
                                 self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
                                     e.to_string(),
                                 )));
@@ -2253,10 +2537,12 @@ impl SpvRuntime {
                     // run and to persist `scanned_height`: it surfaces
                     // `uncovered_below` (the CLI line and the GUI pill
                     // then say "incomplete: history below N not scanned
-                    // yet") and fails this startup — the driver retries
-                    // (in production the live side's background header
-                    // passes extend the store down — P5-FX-016a), until
-                    // the start is covered. Nothing reports synced while
+                    // yet") and fails this startup — the driver retries,
+                    // each time from the header phase (P6-X113), whose pass
+                    // extends the store down (P5-FX-016a), until the start
+                    // is covered. Before P6-X113 the retry resumed here: no
+                    // header pass ran again and the store stayed where it
+                    // was (measured 11-29). Nothing reports synced while
                     // it stands; the pre-Fable-016 behaviour clamped the
                     // start up and silently lost coins below the base. A
                     // resume PAST the tip (scanned_height == tip: the
@@ -2268,9 +2554,9 @@ impl SpvRuntime {
                         // restore's own cover. When armed, the header
                         // pass asked the side for the new-wallet base
                         // only, so ask for the full 016b cover now
-                        // (birthday checkpoint / genesis); the live
-                        // side's background header passes extend the
-                        // store down to it while the gate keeps refusing.
+                        // (birthday checkpoint / genesis). The retry's
+                        // header phase asks for it too (the exchange has
+                        // failed by then) and its pass extends the store.
                         if self.fast_restore_armed()
                             && let Some(cover) = self.cover_height()
                         {
@@ -2290,32 +2576,13 @@ impl SpvRuntime {
                             self.tip.height,
                             None,
                         );
+                        self.next_phase = Phase::Headers;
                         return Err(CoreError::Other(format!(
                             "scan start {start} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
                         )));
                     }
                     self.uncovered_below = None;
-                    // P4-B1-F6 decision 1: freeze this session's scan range
-                    // `(scanned_height, tip]` — the full-block catch-up
-                    // fetches its tail (capped at the window). The tip keeps
-                    // growing after this point; those blocks' hidden txs
-                    // arrive through the mempool (F5's waiting path).
-                    // P4-B1-F11 decision 2: extend the floor down to the
-                    // previous session's unfetched tail — a deadline-cut or
-                    // killed pass left `catchup_unchecked_from` below the
-                    // persisted `scanned_height`. The window cap and the
-                    // over-window warning are unchanged: they work off the
-                    // extended floor.
-                    let floor = start.saturating_sub(1);
-                    let floor = self
-                        .catchup_unchecked_from()
-                        .map(|key| floor.min(key.saturating_sub(1)))
-                        .unwrap_or(floor);
-                    self.catchup_range = Some((floor, self.tip.height));
-                    // P4-B1-F11 decision 2: persist the lowest planned
-                    // tail height, so a process killed before its first
-                    // pass leaves the tail set for the next session.
-                    self.persist_catchup_unchecked();
+                    self.freeze_catchup(start);
                     // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
                     // never marks its payee used, so the gap window can
                     // only grow by *observing* a payment to an own
@@ -2352,6 +2619,7 @@ impl SpvRuntime {
                             // when the next session's scan resumes from
                             // `scanned_height` = the server's tip.
                             self.catchup_range = Some((resume, self.tip.height));
+                            self.tail_checked = resume;
                         } else {
                             // P4-B1-F6: the server proved every watched
                             // scripthash's full history up to (or beyond)
@@ -2364,6 +2632,7 @@ impl SpvRuntime {
                         // set; an equal-or-ahead restore clears it
                         // (nothing is left unchecked).
                         self.persist_catchup_unchecked();
+                        self.persist_hidden_through(self.tip.height);
                         // P6-X69f (X93 review F1): the exchange stopped at its
                         // pass cap with addresses it never asked: the range is
                         // owed to them, before anything is booked (the tail's
@@ -2814,8 +3083,15 @@ impl SpvRuntime {
                         // P6-X98 (X69f review C2): the prune drops the headers
                         // a birthday resolves against.
                         self.scan_covered = true;
-                        let floor = wallet.min_tx_height();
-                        self.side.prune_after_scan(floor);
+                        // P6-X123: the full-block tail is proved against the
+                        // headers below; the prune waits for it
+                        // ([`Self::prune_after_pump_scan`]).
+                        if self.tail_owed() {
+                            self.prune_owed = true;
+                        } else {
+                            let floor = wallet.min_tx_height();
+                            self.side.prune_after_scan(floor);
+                        }
                     }
                     self.next_phase = Phase::Mempool;
                 }
@@ -3064,7 +3340,7 @@ impl SpvRuntime {
     fn cover_height(&self) -> Option<u64> {
         let db_path = self.wallet_db.as_deref()?;
         // P6-V41a: one visit, the ledger's connection when it is this file.
-        let [scanned, birthday, scan_from, growth_floor] = self
+        let [scanned, birthday, scan_from, growth_floor, tail, through] = self
             .with_settings(db_path, |c| {
                 let get = |key: &str| settings_get_on(c, key).ok().flatten();
                 Ok([
@@ -3072,6 +3348,8 @@ impl SpvRuntime {
                     get("birthday"),
                     get("scan_from"),
                     get(GROWTH_FLOOR_KEY),
+                    get("catchup_unchecked_from"),
+                    get(HIDDEN_THROUGH_KEY),
                 ])
             })
             .ok()?;
@@ -3082,6 +3360,15 @@ impl SpvRuntime {
             let from = match growth_floor.as_deref().and_then(parse_growth_floor) {
                 Some(f) if f < h => f,
                 _ => h,
+            };
+            // P6-X123: or an unread full-block tail, whose blocks are proved
+            // against their stored headers.
+            let from = match self.reads_hidden_list() {
+                true => [num(tail).map(|t| t.saturating_sub(1)), num(through)]
+                    .into_iter()
+                    .flatten()
+                    .fold(from, u64::min),
+                false => from,
             };
             return Some(from + 1);
         }
@@ -4610,6 +4897,146 @@ impl SpvRuntime {
             .and_then(|value| value.parse::<u64>().ok())
     }
 
+    /// P6-X123: the height up to which the full-block tail is read, or on the
+    /// record as unread (`catchup_unchecked_from`). Absent or unparseable =
+    /// unset.
+    fn hidden_through(&self) -> Option<u64> {
+        let path = self.catchup_db_path()?;
+        self.read_setting(path, HIDDEN_THROUGH_KEY)
+            .and_then(|value| value.parse::<u64>().ok())
+    }
+
+    /// Persist [`Self::hidden_through`] (mainnet); best-effort, like the tail's
+    /// key (a failed write only makes the next session read more). Written
+    /// after that key, never before.
+    fn persist_hidden_through(&self, height: u64) {
+        if self.hidden_list.is_none() {
+            return;
+        }
+        let Some(path) = self.catchup_db_path() else {
+            return;
+        };
+        if let Err(e) = self.write_setting(path, HIDDEN_THROUGH_KEY, &height.to_string()) {
+            eprintln!("spv: persisting {HIDDEN_THROUGH_KEY} failed: {e} (read again = safe)");
+        }
+    }
+
+    /// P4-B1-F6 decision 1: freeze the range `(floor, tip]` of a scan that
+    /// begins at `start` — the full-block catch-up reads its tail
+    /// ([`Self::tail_heights`]). The tip keeps growing after this point; those
+    /// blocks' hidden txs arrive through the mempool (F5's waiting path), and
+    /// on mainnet the range grows with the marker too (P6-X123,
+    /// [`Self::extend_catchup`]).
+    ///
+    /// P4-B1-F11 decision 2: the floor goes down to a previous session's
+    /// unread tail — a deadline-cut or killed pass left
+    /// `catchup_unchecked_from` below the persisted `scanned_height` — and the
+    /// lowest planned tail height is persisted, so a process killed before its
+    /// first pass leaves the tail set for the next session.
+    ///
+    /// P6-X123 (mainnet): and down to [`Self::hidden_through`], for a block a
+    /// session scanned but was closed before reading.
+    fn freeze_catchup(&mut self, start: u64) {
+        let mut floor = start.saturating_sub(1);
+        if let Some(key) = self.catchup_unchecked_from() {
+            floor = floor.min(key.saturating_sub(1));
+        }
+        if self.hidden_list.is_some()
+            && let Some(through) = self.hidden_through()
+        {
+            floor = floor.min(through);
+        }
+        self.catchup_range = Some((floor, self.tip.height));
+        self.tail_checked = floor;
+        self.persist_catchup_unchecked();
+    }
+
+    /// P6-X123 (mainnet): the blocks scanned since the range was frozen belong
+    /// to it too: a hidden tx that was mined while the app had no peer, slept
+    /// or was still in its first scan never came through the mempool. Not in a
+    /// fast-restored session, which keeps its lag span: the next start reads
+    /// them ([`Self::hidden_through`]).
+    fn extend_catchup(&mut self) {
+        if self.hidden_list.is_none() || self.fast_restored {
+            return;
+        }
+        let Some((floor, top)) = self.catchup_range else {
+            return;
+        };
+        let Some(marker) = self.stored_marker().map(|m| m.min(self.tip.height)) else {
+            return;
+        };
+        // Stored with the pass that reads them: until then the next start
+        // begins at the stored height.
+        self.catchup_range = Some((floor, top.max(marker)));
+    }
+
+    /// The heights of the full-block tail of `(floor, tip]` above `after`,
+    /// ascending. P6-X123: on mainnet the listed heights (a block of a future
+    /// or an asset transaction, up to the list's end) and then every height;
+    /// on any other chain the last `catchup_window` heights (P4-B1-F6).
+    fn tail_heights(&self, floor: u64, tip: u64, after: u64) -> impl Iterator<Item = u64> + '_ {
+        let after = after.max(floor);
+        let (listed, dense): (&[u64], u64) = match &self.hidden_list {
+            Some(list) => (list.listed(after, tip), list.end()),
+            None => {
+                let take = tip.saturating_sub(floor).min(self.catchup_window);
+                (&[], tip.saturating_sub(take))
+            }
+        };
+        listed
+            .iter()
+            .copied()
+            .chain(dense.max(after).saturating_add(1)..=tip)
+    }
+
+    /// The lowest tail height that is not checked.
+    fn first_unread(&self) -> Option<u64> {
+        let (floor, tip) = self.catchup_range?;
+        self.tail_heights(floor, tip, self.tail_checked)
+            .find(|height| !self.hidden_checked(*height))
+    }
+
+    /// P6-X123 (mainnet): this runtime has a list and can read blocks.
+    fn reads_hidden_list(&self) -> bool {
+        self.hidden_list.is_some() && self.hidden_fetcher.is_some() && self.chain_dir.is_some()
+    }
+
+    /// P6-X123 (mainnet): blocks of the tail are unread: the wallet may hold a
+    /// coin a future spent, or miss one, so the scan is not settled. A paused
+    /// scan, a runtime that cannot read blocks and a fast restore (the server
+    /// proved the history) owe nothing here.
+    fn tail_owed(&self) -> bool {
+        self.reads_hidden_list()
+            && !self.fast_restored
+            && !rl_spv::scan::scanner::scan_paused()
+            && self.first_unread().is_some()
+    }
+
+    /// The tail heights from `from` up may be unchecked again.
+    fn uncheck_tail(&mut self, from: u64) {
+        self.tail_checked = self.tail_checked.min(from.saturating_sub(1));
+    }
+
+    /// A reorg replaced the blocks above `fork`: their full blocks are unread
+    /// (P6-X98). P6-X123 (mainnet): the new ones are read whether or not this
+    /// session's range held the old ones, and the next session knows.
+    fn hidden_reorged(&mut self, fork: u64) {
+        self.hidden_fetched.retain(|h| *h <= fork);
+        self.uncheck_tail(fork.saturating_add(1));
+        if self.hidden_list.is_none() {
+            return;
+        }
+        if self.fast_restored {
+            if self.hidden_through().is_some_and(|t| t > fork) {
+                self.persist_hidden_through(fork);
+            }
+        } else if let Some((floor, top)) = self.catchup_range {
+            self.catchup_range = Some((floor.min(fork), top));
+            self.persist_catchup_unchecked();
+        }
+    }
+
     /// P4-B1-F11 decision 2: persist (or clear) `catchup_unchecked_from`,
     /// the lowest tail height of the frozen catch-up range not yet in
     /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
@@ -4621,19 +5048,16 @@ impl SpvRuntime {
     /// whole tail is fetched, or with the range itself (a fast restore).
     /// Best-effort, like `persist_scanned_height`: a write failure only
     /// makes the tail re-fetch (safe), never skip.
-    fn persist_catchup_unchecked(&self) {
+    fn persist_catchup_unchecked(&mut self) {
+        let unchecked = self.first_unread();
+        if let Some((floor, tip)) = self.catchup_range {
+            // Everything below is checked: the next walk begins here.
+            let checked = unchecked.map_or(tip, |h| h.saturating_sub(1));
+            self.tail_checked = self.tail_checked.max(checked.max(floor));
+        }
         let Some(path) = self.catchup_db_path() else {
             return;
         };
-        let mut unchecked: Option<u64> = None;
-        if let Some((floor, tip)) = self.catchup_range {
-            let gap = tip.saturating_sub(floor);
-            if gap > 0 {
-                let take = gap.min(self.catchup_window);
-                let lowest = tip - take + 1;
-                unchecked = (lowest..=tip).find(|height| !self.hidden_checked(*height));
-            }
-        }
         let value = unchecked
             .map(|height| height.to_string())
             .unwrap_or_default();
@@ -4641,6 +5065,13 @@ impl SpvRuntime {
             eprintln!(
                 "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
             );
+            return;
+        }
+        // A fast-restored session does not read the blocks that come later.
+        if let Some((_, top)) = self.catchup_range
+            && !self.fast_restored
+        {
+            self.persist_hidden_through(top);
         }
     }
 
@@ -4717,13 +5148,17 @@ impl SpvRuntime {
     /// table, so its store always starts at base 0).
     fn electrum_anchor(chain: Chain) -> Option<CheckpointAnchor> {
         match chain {
-            Chain::Mainnet => rl_spv::store::checkpoints::MAINNET
-                .iter()
-                .max_by_key(|c| c.height)
-                .map(|cp| CheckpointAnchor {
+            // P6-X128: the newest row of the table the header store starts
+            // from, never Core's own list (its newest is 1,352,257): a server
+            // refuses a proof whose block is above the anchor, so every
+            // payment between that height and the store's base failed the
+            // whole Fast import.
+            Chain::Mainnet => {
+                rl_spv::live::LiveNet::newest_mainnet_checkpoint().map(|cp| CheckpointAnchor {
                     height: cp.height,
                     root: cp.merkle_root,
-                }),
+                })
+            }
             Chain::Regtest => Some(CheckpointAnchor {
                 height: 0,
                 root: Params::REGTEST.genesis_hash,
@@ -4810,11 +5245,9 @@ impl SpvRuntime {
     ///    newest block answers `block.header(our tip)` with a JSON-RPC
     ///    error, but it always knows its own tip. The subscription is
     ///    only used to read the tip; [`ElectrumClient::headers_unsubscribe`]
-    ///    ends it so the pushed `new_block` lines cannot land between
-    ///    the replies of a later pipelined burst (an unsolicited line
-    ///    would fail the burst as malformed). An unsubscribe failure is
-    ///    tolerated: at worst a push lands later and fails the burst
-    ///    with a typed error — the next server is tried then.
+    ///    ends it on servers that know the method (protocol 1.4 does
+    ///    not); the client skips a new-block push that still lands
+    ///    between the replies of a later burst (P6-X128).
     /// 2. A server 3 or more blocks behind us is a disagreement
     ///    (`TipMismatch`): it cannot prove any entry at or above its
     ///    height, and the lag exceeds the accepted 2-block window
@@ -4841,7 +5274,7 @@ impl SpvRuntime {
         let (server_tip, server_tip_hash) = client
             .headers_subscribe()
             .await
-            .map_err(|e| FastRestoreError::Exchange(format!("headers.subscribe: {e}")))?;
+            .map_err(|e| FastRestoreError::from_client("headers.subscribe", e))?;
         // Best effort: end the subscription (see the doc above).
         let _ = client.headers_unsubscribe().await;
 
@@ -4899,9 +5332,7 @@ impl SpvRuntime {
                 let proof = client
                     .block_header_proof(self.tip.height, 0)
                     .await
-                    .map_err(|e| {
-                        FastRestoreError::Exchange(format!("block.header at our tip: {e}"))
-                    })?;
+                    .map_err(|e| FastRestoreError::from_client("block.header at our tip", e))?;
                 let hex = proof.header_hex.ok_or_else(|| {
                     FastRestoreError::Exchange("tip header proof carried no header".into())
                 })?;
@@ -4997,6 +5428,10 @@ impl SpvRuntime {
         // below the store's base (the checkpoint-proven headers' time).
         let mut header_times: Vec<(u64, i64)> = Vec::new();
         let mut queried: HashSet<String> = HashSet::new();
+        // P6-X113: payments the earlier passes proved, and when the counter
+        // was last shown.
+        let mut checked = 0usize;
+        let mut nudged: Option<Instant> = None;
         for pass in 0..SCAN_GROWTH_MAX_PASSES {
             // This pass's newly-marked scripthashes, in watch order.
             let fresh: Vec<String> = Self::electrum_scripthashes(&watch)
@@ -5010,20 +5445,49 @@ impl SpvRuntime {
             // ceil(N / window)). Any error or timeout fails the whole
             // exchange; the scan phase falls back to P2P as before.
             let sh_refs: Vec<&str> = fresh.iter().map(String::as_str).collect();
-            let histories = client
+            let mut histories = client
                 .scripthash_get_histories(&sh_refs)
                 .await
-                .map_err(|e| FastRestoreError::Exchange(format!("history burst: {e}")))?;
+                .map_err(|e| FastRestoreError::from_client("history burst", e))?;
+            // P6-X122: the server may be ahead of us (a block arrived
+            // while our finality checks ran) — an entry above our tip
+            // has no held header and would fail the whole burst. Drop
+            // those before it: the resume point below is
+            // `server_tip.min(self.tip.height)`, so the normal
+            // catch-up reads every block above it anyway. Mempool
+            // entries (height <= 0) stay; `prove_many_with` skips them.
+            for hist in &mut histories {
+                hist.retain(|e| e.height <= self.tip.height as i64);
+            }
             // P4F-7 (finding 014): ONE proof burst over every fresh
             // history's mined entries — same proofs, same window —
             // instead of one round trip per paid scripthash.
             let hist_slices: Vec<_> = histories.iter().map(Vec::as_slice).collect();
-            let vhs = VerifiedHistory::prove_many(client, &held, &anchor, &hist_slices)
-                .await
-                .map_err(|e| match e {
-                    rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
-                    other => FastRestoreError::Exchange(format!("prove burst: {other}")),
-                })?;
+            let vhs = VerifiedHistory::prove_many_with(
+                client,
+                &held,
+                &anchor,
+                &hist_slices,
+                // P6-X113: the counter the screens show; and a closing app
+                // does not wait out a long burst.
+                |done, total| {
+                    if rl_spv::scan::scanner::stop_requested() {
+                        return Err(rl_electrum::ElectrumError::Stopped);
+                    }
+                    set_fast_restore_progress(checked + done, checked + total);
+                    if progress_nudge_due(&mut nudged, Instant::now()) {
+                        nudge_sync_progress();
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| FastRestoreError::from_client("prove burst", e))?;
+            checked += vhs.iter().map(|vh| vh.entries().len()).sum::<usize>();
+            // The burst's last count, shown while the cross-check runs.
+            if checked > 0 {
+                nudge_sync_progress();
+            }
             for vh in &vhs {
                 for entry in vh.entries() {
                     if entry.height >= start
@@ -5141,10 +5605,10 @@ impl SpvRuntime {
     /// plain thread; the broadcaster side builds its own runtimes).
     ///
     /// P4F-6 (findings 012+013): the whole exchange — every server
-    /// tried — runs under one [`ELECTRUM_EXCHANGE_DEADLINE`] budget, and
-    /// each client's reply reads are additionally bounded by the
-    /// remaining time (plus a 20 s per-reply timeout,
-    /// [`ELECTRUM_FAST_READ_TIMEOUT`]). No failure class aborts the
+    /// tried — runs under one [`ELECTRUM_EXCHANGE_DEADLINE`] budget (plus
+    /// what the proofs earn, P6-X113), and each client's reply reads are
+    /// additionally bounded by the remaining time (plus a 20 s per-reply
+    /// timeout, [`ELECTRUM_FAST_READ_TIMEOUT`]). No failure class aborts the
     /// restore: unreachable, tip disagreement, exchange and unproven
     /// errors all move on to the next server, and only when every
     /// server has failed is the last error returned (named "the
@@ -5174,10 +5638,15 @@ impl SpvRuntime {
             // client's reply reads are shortened by the remaining time —
             // neither a stalled socket nor a trickling server can hold
             // the restore out the per-reply timeout per request.
-            let deadline = Instant::now() + ELECTRUM_EXCHANGE_DEADLINE;
+            // P6-X113: the proofs a server answers move it on; `deadline`
+            // follows the client's after each exchange, so the next
+            // server and the cross-check run on the moved one.
+            let base = self.electrum_exchange_base;
+            let mut deadline = Instant::now() + base;
             let deadline_err = || {
-                FastRestoreError::Exchange(format!(
-                    "electrum exchange deadline ({ELECTRUM_EXCHANGE_DEADLINE:?}) exceeded: a server was too slow or trickled"
+                FastRestoreError::TooSlow(format!(
+                    "electrum exchange deadline ({base:?} and {:?} per proof reply) exceeded: a server was too slow or trickled",
+                    rl_electrum::PROOF_REPLY_CREDIT
                 ))
             };
             let mut last_error: Option<FastRestoreError> = None;
@@ -5186,8 +5655,12 @@ impl SpvRuntime {
             let connect_deadline = Instant::now() + ELECTRUM_CONNECT_BUDGET;
             let mut connected_once = false;
             for (idx, server) in cfg.servers.iter().enumerate() {
+                // P6-X113: the app is closing: no further server.
+                if rl_spv::scan::scanner::stop_requested() {
+                    break;
+                }
                 if Instant::now() >= deadline {
-                    last_error = Some(deadline_err());
+                    last_error = Some(FastRestoreError::after(last_error, deadline_err()));
                     break;
                 }
                 let connect_left = connect_deadline.saturating_duration_since(Instant::now());
@@ -5255,10 +5728,14 @@ impl SpvRuntime {
                 }
                 .with_read_timeout(ELECTRUM_FAST_READ_TIMEOUT)
                 .with_read_deadline(deadline);
-                match self
+                // P6-X113: each server's proofs are counted from 0.
+                set_fast_restore_progress(0, 0);
+                let outcome = self
                     .electrum_exchange_one(&mut client, wallet, initial_watch, start)
-                    .await
-                {
+                    .await;
+                // P6-X113: with the time this server's proofs earned.
+                deadline = client.read_deadline().unwrap_or(deadline);
+                match outcome {
                     Ok(r) => {
                         // P4F-7 (finding 010, layer 1): cross-check
                         // completeness with the OTHER curated server.
@@ -5292,9 +5769,9 @@ impl SpvRuntime {
                                 // server has failed the scan phase warns
                                 // `ElectrumDisagreement` and the P2P
                                 // fallback runs.
-                                last_error = Some(FastRestoreError::Exchange(format!(
-                                    "electrum completeness cross-check disagreed: {detail}"
-                                )));
+                                let e = FastRestoreError::Disagreed(detail);
+                                eprintln!("{}", e.log_line(server));
+                                last_error = Some(e);
                                 continue;
                             }
                         }
@@ -5303,9 +5780,11 @@ impl SpvRuntime {
                         // are applied (they feed the futures trigger).
                         self.note_proven_header_times(&r.3)
                             .map_err(|e| {
-                                FastRestoreError::Exchange(format!(
+                                let e = FastRestoreError::Exchange(format!(
                                     "note proven header times: {e}"
-                                ))
+                                ));
+                                eprintln!("{}", e.log_line(server));
+                                e
                             })?;
                         return Ok((r.0, r.1, r.2, r.4));
                     }
@@ -5315,11 +5794,17 @@ impl SpvRuntime {
                     // returned. (Buffered events are discarded on any
                     // failure, so nothing unproven is kept.)
                     Err(e) => {
-                        if Instant::now() >= deadline {
-                            last_error = Some(deadline_err());
+                        // P6-X113: past the deadline the reason is the time,
+                        // unless the server contradicted us in it.
+                        let e = if Instant::now() >= deadline {
+                            FastRestoreError::after(Some(e), deadline_err())
                         } else {
-                            last_error = Some(e);
+                            e
+                        };
+                        if !rl_spv::scan::scanner::stop_requested() {
+                            eprintln!("{}", e.log_line(server));
                         }
+                        last_error = Some(FastRestoreError::after(last_error, e));
                     }
                 }
             }
@@ -5379,6 +5864,8 @@ impl SpvRuntime {
             .map(|sh| ("blockchain.scripthash.subscribe", json!([sh])))
             .collect();
 
+        // P6-X113: an exchange that ended late leaves the check its time.
+        primary.set_read_deadline(deadline.max(Instant::now() + ELECTRUM_CROSS_READ_TIMEOUT));
         // The primary's own statuses, on its live connection (one
         // burst). A transport failure here is a check that could not
         // run, not a disagreement — the exchange already proved
@@ -5395,6 +5882,8 @@ impl SpvRuntime {
         }
         let primary_status: Vec<CrossStatus> = primary_results.iter().map(cross_status).collect();
 
+        // P6-X113: and the other servers theirs.
+        let deadline = deadline.max(Instant::now() + ELECTRUM_CROSS_READ_TIMEOUT);
         let mut any_checked = false;
         for other in other_servers {
             if Instant::now() >= deadline {
@@ -6115,6 +6604,14 @@ impl SpvRuntime {
                     // is paused leaves a marker for the side's scan step
                     // to resume from. P6-X15 (X03-R): NOT best-effort; a
                     // failed write is held in `pending_rewind`.
+                    if self.hidden_list.is_some() {
+                        // P6-X123: an import into the running app scans HERE,
+                        // not in the startup phase: its range is frozen as
+                        // there, or nothing of it is read in full. The blocks
+                        // read before were matched against no wallet.
+                        self.hidden_fetched.clear();
+                        self.freeze_catchup(start);
+                    }
                     self.rollback_scanned_height(start.saturating_sub(1))?;
                     self.appear_scan(wallet, start, grown)?;
                 } else {
@@ -6151,7 +6648,9 @@ impl SpvRuntime {
         // `steady_owed_at_round_end`). One line for both.
         let recheck_ran = std::mem::take(&mut self.recheck_ran);
         let step_moved = std::mem::take(&mut self.steady_owed_at_round_end);
-        if recheck_ran || step_moved {
+        // P6-X123: or an appeared wallet's scan ended and its blocks are still
+        // to be read in full: the pass that reads them owes the report.
+        if recheck_ran || step_moved || (appear_start.is_some() && self.tail_owed()) {
             self.emit_steady(self.tip.height);
         }
         // P6-X77-f1: a round that owes no report can still be the one that
@@ -6162,6 +6661,7 @@ impl SpvRuntime {
         // P4F-5 decision 1: each steady round re-runs the asset-metadata
         // resolution step (throttled per asset inside).
         self.resolve_held_assets();
+        self.note_scan_covered();
         // P6-X52b (X34 review C6): the scan a pump-path header extension
         // was fetched for is done — hand the header space back.
         self.prune_after_pump_scan(wallet);
@@ -6333,6 +6833,8 @@ impl SpvRuntime {
     ///   paused;
     /// - a growth floor is set or cannot be read (its re-check reads the
     ///   blocks from the floor up);
+    /// - blocks of the full-block tail are unread ([`Self::tail_owed`], P6-X123:
+    ///   each is proved against its stored header);
     /// - the stored marker is unset, unreadable or below the tip (a failed
     ///   or withheld batch, a rewind, an appeared wallet's unfinished
     ///   scan), or no tip is known.
@@ -6352,6 +6854,7 @@ impl SpvRuntime {
     /// prunes (P6-X45b, X52b review C1).
     fn prune_after_pump_scan(&mut self, wallet: &impl WalletWatch) {
         if !self.prune_owed
+            || self.tail_owed()
             || self.pump_uncovered
             || self.pending_rewind.is_some()
             || self.pending_growth_floor.is_some()
@@ -6376,6 +6879,26 @@ impl SpvRuntime {
         }
         self.prune_owed = false;
         self.side.prune_after_scan(wallet.min_tx_height());
+    }
+
+    /// P6-X123 (mainnet): [`Self::scan_covered`] for a scan that ended in a
+    /// round (an import into the running app), as the startup phase sets it.
+    /// The first-scan flag now stands until the tail is read too, and a find
+    /// there would otherwise widen its floor to the wallet's start.
+    fn note_scan_covered(&mut self) {
+        if self.hidden_list.is_some()
+            && !self.scan_covered
+            && !self.pump_uncovered
+            && self.pending_rewind.is_none()
+            && self.pending_growth_floor.is_none()
+            && !self.watch.is_empty()
+            && !rl_spv::scan::scanner::scan_paused()
+            && self.tip.height > 0
+            && self.stored_marker().is_some_and(|m| m >= self.tip.height)
+            && matches!(self.growth_floor(), Ok(None))
+        {
+            self.scan_covered = true;
+        }
     }
 
     /// P4F-13 (Fable F017): the own addresses a delivered tx pays — its
@@ -7023,6 +7546,7 @@ impl SpvRuntime {
     /// P6-X98: the full blocks from `height` up are owed a second read.
     fn owe_hidden_reread(&mut self, height: u64) {
         self.hidden_reread_from = min_height(self.hidden_reread_from, Some(height));
+        self.uncheck_tail(height);
     }
 
     /// P6-X98: the growth floor that stands or waits to be written: the
@@ -7089,13 +7613,18 @@ impl SpvRuntime {
     /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: plan the heights to
     /// fetch this session — the union of the waiting hidden txs' ranges
     /// (`[start ..= tip]`, `start` the tip at first sight this session or
-    /// the wallet floor) and the full-block catch-up tail: the last
-    /// `min(gap, window)` heights of this session's scan range
-    /// `(scanned_height, tip]` (decision 1). Each height is fetched at
+    /// the wallet floor) and the full-block catch-up tail of this session's
+    /// scan range `(scanned_height, tip]` (decision 1,
+    /// `tail_heights`). Each height is fetched at
     /// most once per session through the one shared cursor; a height
     /// without a stored header (never synced) is skipped — the pass must
-    /// never abort sync (F5 decision 3). A gap longer than the window
-    /// warns once that the older remainder stays unchecked.
+    /// never abort sync (F5 decision 3). On a chain with a window, a gap
+    /// longer than it warns once that the older remainder stays unchecked.
+    ///
+    /// P6-X123 (mainnet): the tail follows the scan: a hidden tx that spends a
+    /// coin the scan has not found yet looks like a stranger's, so only
+    /// heights up to the stored marker are planned, and none while the scan is
+    /// paused.
     ///
     /// P6-X98 (X69f review C1): while a growth floor stands, the tail above it
     /// waits for the re-check, which may find coins its blocks spend. A waiting
@@ -7107,7 +7636,9 @@ impl SpvRuntime {
             && let Some(from) = self.hidden_reread_from.take()
         {
             self.hidden_fetched.retain(|h| *h < from);
+            self.uncheck_tail(from);
         }
+        self.extend_catchup();
         let waiting = self.waiting_hidden()?;
         let mut heights: BTreeSet<u64> = BTreeSet::new();
         if !waiting.is_empty() {
@@ -7132,27 +7663,32 @@ impl SpvRuntime {
             }
         }
         // P4-B1-F6 decision 1: the full-block tail of the scan range —
-        // frozen at this session's scan start, capped at the window.
+        // frozen at this session's scan start.
         if let Some((floor, base_tip)) = self.catchup_range {
+            let mut last = owed.map_or(base_tip, |floor| floor.min(base_tip));
+            if self.hidden_list.is_some() && !self.fast_restored {
+                if rl_spv::scan::scanner::scan_paused() {
+                    last = 0;
+                } else if self.wallet_db.is_some() {
+                    last = last.min(self.stored_marker().unwrap_or(0));
+                }
+            }
+            heights.extend(
+                self.tail_heights(floor, base_tip, self.tail_checked)
+                    .take_while(|h| *h <= last),
+            );
             let gap = base_tip.saturating_sub(floor);
-            if gap > 0 {
-                let take = gap.min(self.catchup_window);
-                let last = owed.map_or(base_tip, |floor| floor.min(base_tip));
-                for h in (base_tip - take + 1)..=last {
-                    heights.insert(h);
-                }
-                if gap > self.catchup_window && !self.catchup_warned {
-                    self.catchup_warned = true;
-                    self.emit(Event::Warning(CoreWarning::Message(format!(
-                        "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
-                         full-block window of {} blocks; hidden payments in heights \
-                         {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
-                         covers them",
-                        self.catchup_window,
-                        floor + 1,
-                        base_tip - self.catchup_window
-                    ))));
-                }
+            if self.hidden_list.is_none() && gap > self.catchup_window && !self.catchup_warned {
+                self.catchup_warned = true;
+                self.emit(Event::Warning(CoreWarning::Message(format!(
+                    "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
+                     full-block window of {} blocks; hidden payments in heights \
+                     {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
+                     covers them",
+                    self.catchup_window,
+                    floor + 1,
+                    base_tip - self.catchup_window
+                ))));
             }
         }
         // P4F-15 (finding 031): the round's shared store — read-only
@@ -7182,7 +7718,17 @@ impl SpvRuntime {
             None => None,
         };
         let out = out.unwrap_or_default();
-        Ok(HiddenCatchupPlan { heights: out })
+        let first = match &self.hidden_list {
+            Some(list) => out
+                .partition_point(|(h, _)| *h <= list.end())
+                .min(list.len().saturating_add(HIDDEN_SLICE))
+                .max(HIDDEN_SLICE),
+            None => HIDDEN_SLICE,
+        };
+        Ok(HiddenCatchupPlan {
+            heights: out,
+            first,
+        })
     }
 
     /// P4-B1-F5 decision 3 + P4-B1-F6 decision 3: prove the fetched
@@ -7296,6 +7842,7 @@ impl SpvRuntime {
             let here: HashSet<u64> = proven.iter().map(|(h, _, _)| *h).collect();
             self.hidden_fetched
                 .retain(|h| *h < from || here.contains(h));
+            self.uncheck_tail(from);
         }
         let confirmed = self.book_hidden(&proven, &members)?;
         // Not settled until that re-check ran: the next round says so again.
@@ -7303,6 +7850,34 @@ impl SpvRuntime {
             self.emit_steady(0);
         }
         Ok(confirmed)
+    }
+
+    /// P6-X123: one slice of a pass ([`run_hidden_slices`]):
+    /// [`Self::catch_up_hidden_batch`], and whether a growth floor stands now
+    /// (the tail above it waits for the re-check: the pass ends).
+    pub fn catch_up_hidden_slice(
+        &mut self,
+        wallet: &impl WalletWatch,
+        fetched: &[(u64, Hash256, Option<Block>)],
+    ) -> Result<(usize, bool), CoreError> {
+        let confirmed = self.catch_up_hidden_batch(wallet, fetched)?;
+        Ok((confirmed, self.owed_floor()?.is_some()))
+    }
+
+    /// The end of a pass. P4-B1-F11 decision 2: persist what it left unfetched
+    /// (the per-batch writes already track it; this covers a pass whose
+    /// batches all failed and never applied). P6-X123 (mainnet): the pass that
+    /// read the last unread blocks settles what the rounds had to leave owed,
+    /// without waiting for the next one.
+    pub fn end_hidden_pass(&mut self) {
+        self.persist_catchup_unchecked();
+        if self.hidden_list.is_none() || self.pump_uncovered || self.tail_owed() {
+            return;
+        }
+        if self.scan_sync_owed {
+            self.emit_steady(self.tip.height);
+        }
+        self.note_settled();
     }
 
     /// The fetched blocks that their STORED headers prove, in the order
@@ -7430,7 +8005,17 @@ impl SpvRuntime {
         for (height, block_hash, block) in proven {
             self.hidden_fetched.insert(*height);
             // F2 invariant: the verified header time lands before `Mined`.
-            self.note_verified_header_time(*height, *block_hash)?;
+            // P6-X123: a block with nothing to book needs none (each is a
+            // write of its own, and the list is thousands of blocks).
+            if relevant.iter().any(|(h, _, _)| h == height)
+                || (!waiting.is_empty()
+                    && block
+                        .transactions
+                        .iter()
+                        .any(|t| waiting_ids.contains(&t.txid())))
+            {
+                self.note_verified_header_time(*height, *block_hash)?;
+            }
             for (id, tx) in &waiting {
                 if block.transactions.iter().any(|t| t.txid() == *id) {
                     self.apply_ledger(&LedgerEvent::Mined {
@@ -7497,6 +8082,10 @@ impl SpvRuntime {
     /// the original (capped) state in place. Never runs while the scan
     /// is paused.
     ///
+    /// P6-X120: at most `SLICE` blocks are held at a time. A pause or a
+    /// closing app ends it between two slices; the heights not looked at
+    /// keep their cap.
+    ///
     /// P6-X19 (X19-R finding 2): `floor` is the scanning pass's growth
     /// floor (`start - 1`): a booked payment's mark that grows the window
     /// stores it ([`Self::mark_payees`]). The re-check passes its own floor
@@ -7554,36 +8143,18 @@ impl SpvRuntime {
         // the same shape as the catch-up pass' `block_on`.
         let rt = crate::driver::small_runtime()
             .map_err(|e| CoreError::Other(format!("scan-resolve: {e}")))?;
-        // P6-F014b: the whole plan in ONE fetch — `fetch_full_blocks`
+        // P6-F014b: a whole slice in ONE fetch — `fetch_full_blocks`
         // spreads the 16-block chunks across the wired peers
         // concurrently (one kept-open connection per peer), so the
         // scan-resolve pass no longer pays one handshake per chunk. The
         // step slot keeps the scan line honest while it runs
         // (finding 014 item 5).
+        // P6-X120: 2,900 blocks in one fetch held 1.3 GB.
+        const SLICE: usize = 128;
         let step = format!(
             "checking {} withheld transactions",
             group_digits(withheld.len() as u64)
         );
-        set_sync_step(Some(step));
-        nudge_sync_progress();
-        let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
-            let hashes: Vec<Hash256> = plan.iter().map(|(_, h)| *h).collect();
-            let results = fetcher.fetch_many(&hashes, None).await;
-            let mut out = Vec::with_capacity(plan.len());
-            for ((height, hash), result) in plan.iter().zip(results) {
-                match result {
-                    Ok(block) => out.push((*height, *hash, Some(block))),
-                    Err(e) => {
-                        // endpoint + height only (rule 8): the height
-                        // stays unresolved — the cap stands for it.
-                        eprintln!("scan-resolve: {e} (height {height})");
-                    }
-                }
-            }
-            out
-        });
-        set_sync_step(None);
-        nudge_sync_progress();
         let mut survivors: Vec<(Hash256, u64)> = withheld
             .iter()
             .filter(|(_, h)| unplanned.contains(h))
@@ -7591,89 +8162,121 @@ impl SpvRuntime {
             .collect();
         let mut dropped = 0usize;
         let mut booked = 0usize;
-        for (height, block_hash) in plan.iter() {
-            let Some(block) = fetched
-                .iter()
-                .find(|(h, _, _)| h == height)
-                .and_then(|(_, _, b)| b.as_ref())
-            else {
-                // No endpoint served the block: the safe default — every
-                // withheld entry at this height stays under the cap.
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
-            };
-            // Decoded INSIDE the pool's handle (a `raw_at` byte slice
-            // cannot outlive the call).
-            let Some(root) = pool
-                .with_store(|st| {
-                    let raw = st.dat.raw_at(*height)?;
-                    let hdr = BlockHeader::decode(&mut Decoder::new(&raw)).ok()?;
-                    Some(hdr.merkle_root)
-                })
-                .ok()
-                .flatten()
-            else {
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
-            };
-            if let Err(e) = verify_full_block(block, root) {
-                eprintln!(
-                    "scan-resolve: height {height}: block failed verification ({e:?}); the cap stands"
+        for slice in plan.chunks(SLICE) {
+            if rl_spv::scan::scanner::scan_paused() || rl_spv::scan::scanner::stop_requested() {
+                let low = slice.first().map_or(u64::MAX, |(h, _)| *h);
+                survivors.extend(
+                    withheld
+                        .iter()
+                        .filter(|(_, h)| *h >= low && !unplanned.contains(h))
+                        .cloned(),
                 );
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
+                break;
             }
-            for (txid, h) in withheld.iter().filter(|(_, hh)| hh == height).cloned() {
-                let Some(tx) = block.transactions.iter().find(|t| t.txid() == txid) else {
-                    // PMT-verified yet absent from its own verified block
-                    // (the stored header no longer matches the chain):
-                    // treat it as unserved — the cap stands.
-                    survivors.push((txid, h));
-                    continue;
-                };
-                if !self.watches(tx) {
-                    // Served and unrelated: the bloom false positive the
-                    // filter is designed for (2 % by default) — drop it;
-                    // it caps nothing.
-                    dropped += 1;
-                    continue;
-                }
-                // A genuine withheld payment: the bytes arrived. Book it
-                // exactly like a hidden-catch-up find (P4-B1-F6 decision
-                // 3) and keep it withheld — the cap and the warning stand
-                // (F20 intact), and the next sync re-asks it.
-                self.note_verified_header_time(h, *block_hash)?;
-                // The batch loop's order: the paid-address rows persist
-                // BEFORE the booking (P5-A0-F3).
-                let mut seen: Vec<Hash160> = Vec::new();
-                for out in &tx.outputs {
-                    if let Some(hh) = Self::payout_hash160(&out.script)
-                        && self.watch_members.contains(&hh)
-                        && !seen.contains(&hh)
-                    {
-                        seen.push(hh);
+            set_sync_step(Some(step.clone()));
+            nudge_sync_progress();
+            let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
+                let hashes: Vec<Hash256> = slice.iter().map(|(_, h)| *h).collect();
+                let results = fetcher.fetch_many(&hashes, None).await;
+                let mut out = Vec::with_capacity(slice.len());
+                for ((height, hash), result) in slice.iter().zip(results) {
+                    match result {
+                        Ok(block) => out.push((*height, *hash, Some(block))),
+                        Err(e) => {
+                            // endpoint + height only (rule 8): the height
+                            // stays unresolved — the cap stands for it.
+                            eprintln!("scan-resolve: {e} (height {height})");
+                        }
                     }
                 }
-                self.mark_payees(wallet, &seen, floor)?;
-                let already = self
-                    .ledger
-                    .as_ref()
-                    .and_then(|l| l.status_of(&tx.txid()).ok())
-                    .flatten();
-                if !matches!(already, Some(TxStatus::Confirmed) | Some(TxStatus::Final)) {
-                    self.apply_ledger(&LedgerEvent::Mined {
-                        tx: tx.clone(),
-                        height: h,
-                        block_hash: *block_hash,
-                    })?;
-                    booked += 1;
+                out
+            });
+            set_sync_step(None);
+            nudge_sync_progress();
+            for (height, block_hash) in slice {
+                let Some(block) = fetched
+                    .iter()
+                    .find(|(h, _, _)| h == height)
+                    .and_then(|(_, _, b)| b.as_ref())
+                else {
+                    // No endpoint served the block: the safe default — every
+                    // withheld entry at this height stays under the cap.
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
+                };
+                // Decoded INSIDE the pool's handle (a `raw_at` byte slice
+                // cannot outlive the call).
+                let Some(root) = pool
+                    .with_store(|st| {
+                        let raw = st.dat.raw_at(*height)?;
+                        let hdr = BlockHeader::decode(&mut Decoder::new(&raw)).ok()?;
+                        Some(hdr.merkle_root)
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
+                };
+                if let Err(e) = verify_full_block(block, root) {
+                    eprintln!(
+                        "scan-resolve: height {height}: block failed verification ({e:?}); the cap stands"
+                    );
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
                 }
-                // P6-X69 (the cap rule): read from its merkle-verified
-                // full block and booked (or Confirmed/Final already), the
-                // entry is settled and caps nothing. The marker means
-                // "everything at or below is scanned and booked", and it
-                // is. Before, one such payment made every round and every
-                // start scan again from its height, for good.
+                for (txid, h) in withheld.iter().filter(|(_, hh)| hh == height).cloned() {
+                    let Some(tx) = block.transactions.iter().find(|t| t.txid() == txid) else {
+                        // PMT-verified yet absent from its own verified block
+                        // (the stored header no longer matches the chain):
+                        // treat it as unserved — the cap stands.
+                        survivors.push((txid, h));
+                        continue;
+                    };
+                    if !self.watches(tx) {
+                        // Served and unrelated: the bloom false positive the
+                        // filter is designed for (2 % by default) — drop it;
+                        // it caps nothing.
+                        dropped += 1;
+                        continue;
+                    }
+                    // A genuine withheld payment: the bytes arrived. Book it
+                    // exactly like a hidden-catch-up find (P4-B1-F6 decision
+                    // 3) and keep it withheld — the cap and the warning stand
+                    // (F20 intact), and the next sync re-asks it.
+                    self.note_verified_header_time(h, *block_hash)?;
+                    // The batch loop's order: the paid-address rows persist
+                    // BEFORE the booking (P5-A0-F3).
+                    let mut seen: Vec<Hash160> = Vec::new();
+                    for out in &tx.outputs {
+                        if let Some(hh) = Self::payout_hash160(&out.script)
+                            && self.watch_members.contains(&hh)
+                            && !seen.contains(&hh)
+                        {
+                            seen.push(hh);
+                        }
+                    }
+                    self.mark_payees(wallet, &seen, floor)?;
+                    let already = self
+                        .ledger
+                        .as_ref()
+                        .and_then(|l| l.status_of(&tx.txid()).ok())
+                        .flatten();
+                    if !matches!(already, Some(TxStatus::Confirmed) | Some(TxStatus::Final)) {
+                        self.apply_ledger(&LedgerEvent::Mined {
+                            tx: tx.clone(),
+                            height: h,
+                            block_hash: *block_hash,
+                        })?;
+                        booked += 1;
+                    }
+                    // P6-X69 (the cap rule): read from its merkle-verified
+                    // full block and booked (or Confirmed/Final already), the
+                    // entry is settled and caps nothing. The marker means
+                    // "everything at or below is scanned and booked", and it
+                    // is. Before, one such payment made every round and every
+                    // start scan again from its height, for good.
+                }
             }
         }
         // P6-X69: a coin booked here is a watch gain no batch saw: its
@@ -7821,7 +8424,7 @@ impl SpvRuntime {
                 if reorg {
                     self.reorg_fork = Some(fork_height);
                     // P6-X98: the blocks that replace these are unread.
-                    self.hidden_fetched.retain(|h| *h <= fork_height);
+                    self.hidden_reorged(fork_height);
                     self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                     self.emit_rolled(&rolled, &|_| true);
                 }
@@ -7873,7 +8476,7 @@ impl SpvRuntime {
                 // hand-over's `.min` in `hand_tip_to_attached_ledger` stays,
                 // harmless: it also covers a tip state set any other way.)
                 self.tip.pow_verified_through = self.tip.pow_verified_through.min(fork_height);
-                self.hidden_fetched.retain(|h| *h <= fork_height);
+                self.hidden_reorged(fork_height);
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                 self.emit_rolled(&rolled, &|_| true);
             }
@@ -8543,8 +9146,10 @@ impl SpvRuntime {
     /// wallet and a settled scan, as the `(height, target)` of a `Scanning`
     /// report; `None` when nothing does. Owed: a growth floor (its re-check
     /// has not finished; the height is the re-check's cursor), a floor or a
-    /// marker rewind that waits to be written, and a stored marker below
-    /// `behind`. A paused scan owes nothing here (P5-FX-004a: the pause has
+    /// marker rewind that waits to be written, a stored marker below
+    /// `behind`, and (P6-X123, mainnet) unread blocks of the full-block tail
+    /// ([`Self::tail_owed`]; the height stays below the tip for them, so
+    /// nothing reads it as done). A paused scan owes nothing here (P5-FX-004a: the pause has
     /// its own fact, and the phase ends steady as before). No wallet, or
     /// no watch: nothing to scan.
     fn scan_owes(&mut self, behind: u64) -> Option<(u64, u64)> {
@@ -8574,6 +9179,7 @@ impl SpvRuntime {
         }
         match marker {
             Some(m) if m < behind => Some((m, tip)),
+            _ if self.tail_owed() => Some((at.min(tip.saturating_sub(1)), tip)),
             _ => None,
         }
     }
@@ -8704,7 +9310,9 @@ impl SpvRuntime {
             self.read_setting(path, crate::send::FIRST_SCAN_PENDING_KEY)
                 .is_some_and(|v| v != "0")
         });
-        match first && self.stored_marker().is_none_or(|m| m < tip) {
+        // P6-X123: nor is it over while its blocks are still read in full.
+        let short = self.stored_marker().is_none_or(|m| m < tip) || self.tail_owed();
+        match first && short {
             true => ScanState::Initial,
             false => ScanState::CatchUp,
         }
@@ -8771,6 +9379,14 @@ impl SpvRuntime {
             (SyncPhase::Scanning, 0)
         } else {
             (phase, height)
+        };
+        // P6-X123: a scan at the tip reads as done (the first-scan screens
+        // settle on it), so no report puts it there while blocks of the
+        // full-block tail are unread.
+        let height = if phase == SyncPhase::Scanning && height >= target && self.tail_owed() {
+            target.saturating_sub(1)
+        } else {
+            height
         };
         self.emit(Event::Sync(SyncProgress {
             phase,
@@ -9499,7 +10115,10 @@ pub(crate) fn publish_round_tokens() -> RoundTokens {
 /// slot and steady). The pump thread's start condition beside the cached
 /// `SteadyState`: a start that ends with a re-check still owed reports
 /// `Scanning`, and the rounds are what finish that re-check.
-pub(crate) fn spv_startup_done() -> bool {
+///
+/// P6-X123: or with full blocks still unread. The CLI's sync loop runs its
+/// rounds on the same condition.
+pub fn spv_startup_done() -> bool {
     crate::core::with_runtime(|rt| Ok(rt.spv.as_ref().is_some_and(|s| s.started))).unwrap_or(false)
 }
 
@@ -9526,7 +10145,7 @@ pub(crate) fn test_reset() {
     }
     *SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SCAN_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    SCAN_STATE.store(0, Ordering::Release);
+    scan_state_slot(|s| s.store(0, Ordering::Release));
 }
 
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
@@ -10206,13 +10825,14 @@ pub async fn fetch_hidden_blocks(
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch the
-/// whole plan in ONE call (P6-F014b — `fetch_full_blocks` spreads the
-/// the 16-block chunks across the wired peers concurrently, one
+/// tail of the scan range), then runs [`run_hidden_slices`]: fetch one slice
+/// of the plan in ONE call (P6-F014b — `fetch_full_blocks` spreads the
+/// 16-block chunks across the wired peers concurrently, one
 /// kept-open connection per peer; the default trait implementation
 /// degrades to one-by-one fetches), prove every block against the
-/// STORED header's root (`verify_full_block`, F4) and book the result
-/// ([`SpvRuntime::catch_up_hidden_batch`]) — a pass cut short keeps what
+/// STORED header's root (`verify_full_block`, F4), book the result
+/// ([`SpvRuntime::catch_up_hidden_batch`]) and go on to the next slice
+/// (P6-X123) — a pass cut short keeps what
 /// it proved, and an own tx is booked the moment its block lands (P4-B1-F10
 /// decision 2). A failed check or a silent peer leaves that height
 /// unfetched — the next pass retries it on another endpoint; the pass
@@ -10220,59 +10840,122 @@ pub async fn fetch_hidden_blocks(
 /// sync, including the catch-up: once it passes the pass stops fetching
 /// (what booked stays booked) and lets the sync exit as before. `None`
 /// (no `--timeout`, also `restore --fast`) fetches the whole plan exactly
-/// as before. Returns how many txids were confirmed on this pass.
+/// as before. P6-X123: a slice that leaves a growth floor ends the pass (the
+/// tail above it waits for the re-check; the next round plans again), and a
+/// closing app ends it between slices and inside a fetch. Returns how many
+/// txids were confirmed on this pass.
 pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
-    let (heights, fetcher) = crate::core::with_runtime(|rt| {
+    let (plan, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
             .as_mut()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        Ok((
-            spv.plan_hidden_catchup()?.heights,
-            spv.hidden_fetcher.clone(),
-        ))
+        Ok((spv.plan_hidden_catchup()?, spv.hidden_fetcher.clone()))
     })?;
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
+    // An empty plan fetched nothing: the stored tail is already current.
+    if plan.heights.is_empty() {
+        return Ok(0);
+    }
     // P6-F014b (finding 014 item 5): while the full-block pass runs, the
-    // scan line names what is happening ("verifying the last 720
-    // blocks") instead of a finished-looking `scanning N/N eta 0s`.
+    // scan line names what is happening ("reading 2,638 blocks for futures
+    // and assets") instead of a finished-looking `scanning N/N eta 0s`.
     // The step lives in a process slot the CLI and GUI read; the nudge
     // re-emits the progress so both refresh it mid-pass.
-    let has_work = !heights.is_empty();
-    if has_work {
-        set_sync_step(Some(format!(
-            "verifying the last {} blocks",
-            group_digits(heights.len() as u64)
-        )));
-        nudge_sync_progress();
-    }
-    let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
-        crate::core::with_runtime(|rt| {
-            catch_up_held(rt, |spv, held| spv.catch_up_hidden_batch(held, fetched))
-        })
-    })
-    .await;
+    let named = plan.heights.len() > HIDDEN_QUIET_PLAN;
+    let pass = run_hidden_slices(
+        &*fetcher,
+        &plan,
+        deadline,
+        |left| {
+            if named {
+                set_sync_step(Some(hidden_step_line(left)));
+                nudge_sync_progress();
+            }
+        },
+        |fetched| {
+            crate::core::with_runtime(|rt| {
+                catch_up_held(rt, |spv, held| spv.catch_up_hidden_slice(held, fetched))
+            })
+        },
+    );
+    let confirmed = or_stopped(pass, rl_spv::scan::scanner::stop_requested)
+        .await
+        .unwrap_or(Ok(0));
     // P6-X60: cleared on the error path too — the first-scan screens hold
     // their settle while a step shows, so a leaked label would hold them.
-    if has_work {
+    if named {
         set_sync_step(None);
         nudge_sync_progress();
     }
     let confirmed = confirmed?;
-    // P4-B1-F11 decision 2: persist what the pass left unfetched after
-    // the pass (the per-batch writes already track it; this covers a pass
-    // whose batches all failed and never applied). An empty plan fetched
-    // nothing — the stored value is already current.
-    if !heights.is_empty() {
-        crate::core::with_runtime(|rt| {
-            if let Some(spv) = rt.spv.as_ref() {
-                spv.persist_catchup_unchecked();
-            }
-            Ok(())
-        })?;
+    crate::core::with_runtime(|rt| {
+        if let Some(spv) = rt.spv.as_mut() {
+            spv.end_hidden_pass();
+        }
+        Ok(())
+    })?;
+    Ok(confirmed)
+}
+
+/// P6-X123: the step line of the full-block pass, `left` blocks before its
+/// end.
+fn hidden_step_line(left: usize) -> String {
+    let blocks = if left == 1 { "block" } else { "blocks" };
+    format!(
+        "reading {} {blocks} for futures and assets",
+        group_digits(left as u64)
+    )
+}
+
+/// `work`, or `None` when the app is closing before it ends (a full-block
+/// fetch can take minutes on slow peers; what is dropped is asked again).
+async fn or_stopped<T>(work: impl Future<Output = T>, closing: impl Fn() -> bool) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        match tokio::time::timeout(HIDDEN_STOP_POLL, work.as_mut()).await {
+            Ok(done) => return Some(done),
+            Err(_) if closing() => return None,
+            Err(_) => {}
+        }
+    }
+}
+
+/// P6-X123: the plan, one slice after the other ([`run_hidden_catchup`] each:
+/// fetch, prove, book): the first takes [`HiddenCatchupPlan::first`] heights,
+/// every other `HIDDEN_SLICE`. `show` is told before each slice how many
+/// blocks are left. `apply` books a slice and returns how many txids it
+/// confirmed and whether a growth floor stands now. The pass ends early on
+/// such a floor, on a slice that brought no block at all, past the `deadline`
+/// and while the app closes; the next round plans what is left.
+pub async fn run_hidden_slices(
+    fetcher: &dyn HiddenBlockFetcher,
+    plan: &HiddenCatchupPlan,
+    deadline: Option<Instant>,
+    mut show: impl FnMut(usize),
+    mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<(usize, bool), CoreError>,
+) -> Result<usize, CoreError> {
+    let mut left = plan.heights.as_slice();
+    let mut take = plan.first.max(1);
+    let mut confirmed = 0usize;
+    while !left.is_empty() && !rl_spv::scan::scanner::stop_requested() {
+        let (slice, rest) = left.split_at(take.min(left.len()));
+        show(left.len());
+        let mut go_on = false;
+        confirmed += run_hidden_catchup(fetcher, slice, deadline, |fetched| {
+            let (booked, floor) = apply(fetched)?;
+            go_on = !floor;
+            Ok(booked)
+        })
+        .await?;
+        if !go_on {
+            break;
+        }
+        left = rest;
+        take = HIDDEN_SLICE;
     }
     Ok(confirmed)
 }
@@ -11156,6 +11839,36 @@ pub(crate) mod tests {
     /// gap windows 0..250 — max_used 200 + gap 50 per chain) is identical
     /// to a from-scratch derivation — same hashes, same order (external
     /// ascending, then internal ascending), no outpoints without a db.
+    /// P6-X128: the Electrum proofs below a mainnet store's base anchor at
+    /// the newest row of the table that store starts from. With Core's own
+    /// list (its newest row is 1,352,257) a server refused every payment
+    /// between that height and the base, and no Fast import of a key with
+    /// one ever finished.
+    #[test]
+    fn x128_the_mainnet_proof_anchor_is_the_newest_table_row() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../rl-spv/checkpoints_mainnet.json"))
+                .expect("the committed table parses");
+        let rows = table["checkpoints"].as_array().expect("rows");
+        let newest = rows.last().expect("a newest row");
+        let warm = table["headers"].as_array().expect("warm window").len() as u64;
+        let anchor = SpvRuntime::electrum_anchor(Chain::Mainnet).expect("an anchor");
+        assert_eq!(Some(anchor.height), newest["height"].as_u64());
+        assert_eq!(
+            Some(anchor.root.to_display_hex().as_str()),
+            newest["merkleRoot"].as_str()
+        );
+        // Every block below the lowest header a fresh store keeps is below
+        // the anchor, so each has a proof to it.
+        let core_newest = rl_spv::store::checkpoints::MAINNET
+            .iter()
+            .map(|c| c.height)
+            .max()
+            .expect("Core's list");
+        let base = anchor.height - warm;
+        assert!(core_newest < base, "the case this test is about");
+    }
+
     #[test]
     fn p6_f016_watch_set_matches_scratch_for_500_address_wallet() {
         let dir = std::env::temp_dir().join(format!("p6f016-rt-{}", std::process::id()));
@@ -17952,6 +18665,110 @@ mod v41a_tests {
         assert!(rt.spv.is_some(), "the runtime was put back");
     }
 
+    /// P6-X123: the step says what the full-block pass reads while it reads
+    /// it, and is gone when the pass ends (the first-scan screens wait for
+    /// that).
+    #[test]
+    fn the_step_line_names_the_blocks() {
+        let line = "reading 2,638 blocks for futures and assets";
+        assert_eq!(hidden_step_line(2_638), line);
+        assert_eq!(
+            hidden_step_line(1),
+            "reading 1 block for futures and assets"
+        );
+
+        struct Steps(Mutex<Vec<Option<String>>>);
+        impl HiddenBlockFetcher for Steps {
+            fn fetch<'a>(
+                &'a self,
+                _hash: Hash256,
+            ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    self.0.lock().expect("steps lock").push(spv_sync_step());
+                    Err(HiddenFetchError {
+                        endpoint: "none".to_owned(),
+                        reason: "not served".to_owned(),
+                    })
+                })
+            }
+        }
+        let _guard = crate::core::test_guard();
+        let fx = Fixture::new("x123-step");
+        let chain = x52a_store(&fx, "chain", 0, 100);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let steps = Arc::new(Steps(Mutex::new(Vec::new())));
+        let (spv, _rx) = x52a_spv(&fx, side, Some(&chain));
+        let mut spv = spv.with_hidden_fetcher(Some(steps.clone()));
+        spv.startup(&RtWatch::new(fx.rt.clone(), false))
+            .expect("the startup completes");
+        let cfg = fx.rt.lock().expect("runtime lock").cfg.clone();
+        let core = crate::api::Core::start(cfg).expect("the core starts");
+        crate::core::with_runtime(|rt| {
+            rt.spv = Some(spv);
+            Ok(())
+        })
+        .expect("the runtime is in the slot");
+        let confirmed = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime")
+            .block_on(spv_catch_up_hidden(None))
+            .expect("the pass ends");
+        assert_eq!(confirmed, 0);
+        let steps = steps.0.lock().expect("steps lock").clone();
+        assert_eq!(steps.len(), 100);
+        let line = "reading 100 blocks for futures and assets";
+        // The slot is process-wide: a test beside this one may write it too.
+        assert!(
+            steps.iter().any(|s| s.as_deref() == Some(line)),
+            "{steps:?}"
+        );
+        assert_ne!(spv_sync_step().as_deref(), Some(line));
+        drop(core);
+    }
+
+    /// P6-X123: an import into the running app scans in a round. Its end is
+    /// the scan phase's: a find in the full blocks, made while the first-scan
+    /// flag still stands for them, is checked from its own block, not from
+    /// the wallet's start again.
+    #[test]
+    fn a_first_scan_that_ends_in_a_round_is_covered() {
+        let fx = Fixture::new("x123-covered");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let wallet = X52aLateWallet::new(&fx);
+        let (spv, _rx) = x52a_spv(&fx, side, None);
+        let list = crate::hidden_heights::HiddenList::default();
+        let mut spv = spv.with_hidden_list(Some(list));
+        spv.startup(&wallet).expect("the startup completes");
+        // As the attach of the imported wallet leaves it.
+        spv.scan_covered = false;
+        fx.db()
+            .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1")
+            .expect("write");
+        wallet.open.store(true, Ordering::SeqCst);
+        spv.pump(&wallet).expect("the appear round completes");
+        fx.db()
+            .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1")
+            .expect("write");
+        assert_eq!(spv.widened_floor(50).ok(), Some(50));
+    }
+
+    /// P6-X123: a closing app ends a fetch that would go on for minutes.
+    #[test]
+    fn a_closing_app_ends_the_fetch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let asked = AtomicU32::new(0);
+        let closing = || asked.fetch_add(1, Ordering::SeqCst) == 1;
+        let cut = rt.block_on(or_stopped(std::future::pending::<u8>(), closing));
+        assert_eq!((cut, asked.load(Ordering::SeqCst)), (None, 2));
+        let whole = rt.block_on(or_stopped(async { 5u8 }, || true));
+        assert_eq!(whole, Some(5));
+    }
+
     /// Item 7b, the other side: an appear scan that reaches its end in the
     /// `Tip`'s own round has reported it itself, and owes no Sync (a later
     /// round would send a second `SteadyState`).
@@ -18957,5 +19774,200 @@ mod x80_tests {
         for bad in ["ask", "ask x", "keep -1", "later 5", "1781000000"] {
             assert_eq!(parse_sends_hold(Some(bad)), SendsHold::All, "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod x113_tests {
+    use super::*;
+
+    fn slow(d: &str) -> FastRestoreError {
+        FastRestoreError::TooSlow(d.into())
+    }
+
+    /// A read timeout anywhere in the exchange is "too slow"; a failure
+    /// that is not about time, and a contradiction, keep their own words.
+    #[test]
+    fn a_timeout_is_too_slow_and_nothing_else_is() {
+        use rl_electrum::ElectrumError as E;
+        let text = |e: E| FastRestoreError::from_client("history burst", e).to_string();
+        assert_eq!(
+            text(E::Timeout),
+            format!(
+                "{ELECTRUM_TOO_SLOW}: history burst: electrum read timeout while waiting for a reply"
+            )
+        );
+        for e in [E::Disconnected, E::Stopped, E::Malformed("x".into())] {
+            let t = text(e);
+            assert!(
+                t.starts_with("electrum exchange failed: history burst: "),
+                "{t}"
+            );
+        }
+        assert_eq!(
+            FastRestoreError::Disagreed("status differs".into()).to_string(),
+            "electrum exchange failed: electrum completeness cross-check disagreed: status differs"
+        );
+    }
+
+    /// The last error is the one told, but a slow server does not hide an
+    /// earlier contradiction.
+    #[test]
+    fn a_slow_server_does_not_hide_a_contradiction() {
+        let tip = || FastRestoreError::TipMismatch("t".into());
+        let gone = || FastRestoreError::Exchange("g".into());
+        let is = |e: FastRestoreError, want: &FastRestoreError| {
+            assert_eq!(e.to_string(), want.to_string());
+        };
+        is(FastRestoreError::after(None, slow("a")), &slow("a"));
+        is(FastRestoreError::after(Some(gone()), slow("a")), &slow("a"));
+        is(FastRestoreError::after(Some(tip()), slow("a")), &tip());
+        is(
+            FastRestoreError::after(Some(FastRestoreError::Disagreed("d".into())), slow("a")),
+            &FastRestoreError::Disagreed("d".into()),
+        );
+        is(FastRestoreError::after(Some(slow("a")), tip()), &tip());
+        // P6-X121: nor does a broken exchange (a passing toast since then).
+        is(FastRestoreError::after(Some(tip()), gone()), &tip());
+    }
+
+    /// The log's line says the reason without naming a tx, a scripthash or
+    /// an address, whatever text the server sent.
+    #[test]
+    fn the_log_line_names_no_hash_and_no_address() {
+        let sh = "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161";
+        let addr = "RMrpKvgkVFcuJXFTdKnGiLKNvGEPTZWmvg";
+        let line = FastRestoreError::Disagreed(format!(
+            "scripthash {sh} status differs: primary reports Hash(\"{sh}\"),\n{addr} 1459940 {}",
+            &sh[..10]
+        ))
+        .log_line("x1.example.org:50002");
+        for secret in [sh, addr, &sh[..10]] {
+            assert!(!line.contains(secret), "{line}");
+        }
+        assert!(
+            line.starts_with("spv: electrum fast restore from x1.example.org:50002 failed: "),
+            "{line}"
+        );
+        assert!(line.contains("cross-check disagreed: scripthash <...> status differs"));
+        assert!(line.contains("1459940"), "a height is said: {line}");
+        assert!(!line.contains('\n'), "{line}");
+        let long = FastRestoreError::Exchange("word ".repeat(500)).log_line("s:1");
+        assert!(long.len() < 400, "{}", long.len());
+    }
+
+    /// The counter's slot: nothing listed is `None`, and a count above the
+    /// total is never handed out.
+    #[test]
+    fn the_counter_slot_never_passes_its_total() {
+        let slot = |done, total| unpack_progress(pack_progress(done, total));
+        assert_eq!(slot(0, 0), None);
+        assert_eq!(slot(0, 3_815), Some((0, 3_815)));
+        assert_eq!(slot(1_200, 3_815), Some((1_200, 3_815)));
+        assert_eq!(slot(4_000, 3_815), Some((3_815, 3_815)));
+        let top = usize::try_from(u32::MAX).unwrap();
+        assert_eq!(
+            slot(top, top),
+            Some((u64::from(u32::MAX), u64::from(u32::MAX)))
+        );
+    }
+
+    /// The counter is shown at once, then at most every 250 ms.
+    #[test]
+    fn the_counter_is_shown_at_most_every_quarter_second() {
+        let t0 = Instant::now();
+        let mut last = None;
+        let shown: Vec<u64> = (0..1_000u64)
+            .step_by(10)
+            .filter(|ms| progress_nudge_due(&mut last, t0 + Duration::from_millis(*ms)))
+            .collect();
+        assert_eq!(shown, vec![0, 250, 500, 750]);
+    }
+}
+
+// P6-X121: the history a server refuses as too long.
+#[cfg(test)]
+mod x121_tests {
+    use super::*;
+
+    /// Both forms of the refusal — our per-address cap and the server's
+    /// own JSON-RPC reply — are the class's own; neither is "too slow"
+    /// and a JSON-RPC error that does not say it stays an exchange
+    /// failure.
+    #[test]
+    fn both_forms_of_a_too_long_history_are_their_own_class() {
+        use rl_electrum::ElectrumError as E;
+        let cap = FastRestoreError::from_client(
+            "history burst",
+            E::HistoryTooLarge {
+                cap: 10_000,
+                detail: "one address over the cap".into(),
+            },
+        );
+        let cap_text = cap.to_string();
+        assert!(cap_text.starts_with(HISTORY_TOO_LARGE), "{cap_text}");
+        assert!(cap_text.contains("10000"), "{cap_text}");
+
+        let rpc = FastRestoreError::from_client(
+            "history.burst",
+            E::Rpc {
+                code: -8,
+                message: "History too large".into(),
+            },
+        );
+        let rpc_text = rpc.to_string();
+        assert!(rpc_text.starts_with(HISTORY_TOO_LARGE), "{rpc_text}");
+
+        let other = FastRestoreError::from_client(
+            "block.headers",
+            E::Rpc {
+                code: -32600,
+                message: "Invalid Request".into(),
+            },
+        );
+        let other_text = other.to_string();
+        assert!(
+            other_text.starts_with("electrum exchange failed: "),
+            "{other_text}"
+        );
+    }
+
+    /// The refusal is about our data: a later slow server never hides it, and it
+    /// hides no contradiction.
+    #[test]
+    fn a_slow_server_does_not_hide_a_too_long_history() {
+        let big = || FastRestoreError::HistoryTooLarge("one address over the cap".into());
+        let slow = || FastRestoreError::TooSlow("a".into());
+        let tip = || FastRestoreError::TipMismatch("t".into());
+        let is = |e: FastRestoreError, want: &FastRestoreError| {
+            assert_eq!(e.to_string(), want.to_string());
+        };
+        is(FastRestoreError::after(None, big()), &big());
+        is(FastRestoreError::after(Some(big()), slow()), &big());
+        is(FastRestoreError::after(Some(slow()), big()), &big());
+        is(FastRestoreError::after(Some(big()), tip()), &tip());
+        is(FastRestoreError::after(Some(tip()), big()), &tip());
+    }
+
+    /// The log's line for the class never names an address, whatever the
+    /// server's reply said.
+    #[test]
+    fn the_log_line_masks_a_too_long_history() {
+        let addr = "RMrpKvgkVFcuJXFTdKnGiLKNvGEPTZWmvg";
+        let e = FastRestoreError::from_client(
+            "history burst",
+            rl_electrum::ElectrumError::Rpc {
+                code: -8,
+                message: format!("history too large for {addr}"),
+            },
+        );
+        let line = e.log_line("x1.example.org:50002");
+        assert!(!line.contains(addr), "{line}");
+        assert!(
+            line.starts_with("spv: electrum fast restore from x1.example.org:50002 failed: "),
+            "{line}"
+        );
+        assert!(line.contains(HISTORY_TOO_LARGE), "{line}");
+        assert!(!line.contains('\n'), "{line}");
     }
 }

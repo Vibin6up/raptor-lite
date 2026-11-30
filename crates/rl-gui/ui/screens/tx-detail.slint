@@ -166,7 +166,7 @@ export global TxDetail {
     in property<[ScriptRow]> inputs;
     in property<[ScriptRow]> outputs;
     // P6-V13 (finding 017): the inputs heading with the total ("Inputs (11)").
-    in property<string> inputs-title: "Inputs";
+    in property<string> inputs-title: @tr("Inputs");
     // P6-V13 (finding 019): the txid and the addresses render as explorer
     // links (the setting is on and the network is mainnet — the VM decides).
     in property<bool> explorer-links: false;
@@ -264,7 +264,7 @@ export component TxDetailScreen inherits Rectangle {
                 // back step; the task screens have no rail, so Back is the way
                 // out beside Escape) + the title (P6-UI2a's task-screen pattern).
                 detail-header := KitPageHeader {
-                    title: "Transaction detail";
+                    title: @tr("Transaction detail");
                 }
 
                 // The status word — "Unconfirmed n/6" / "Confirmed" (P6-BADGE-2
@@ -311,7 +311,7 @@ export component TxDetailScreen inherits Rectangle {
                         font-size: Theme.t-body;
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Transaction id " + self.text;
+                        accessible-label: @tr("Transaction id ") + self.text;
                     }
 
                     // P6-V13 (finding 019): with explorer links on, the id
@@ -319,7 +319,7 @@ export component TxDetailScreen inherits Rectangle {
                     if TxDetail.explorer-links:
                     txid-link := ExplorerLink {
                         text: TxDetail.txid-short;
-                        link-label: "Open transaction in the explorer";
+                        link-label: @tr("Open transaction in the explorer");
                         notice-open: TxDetail.explorer-notice-open;
                         clicked => {
                             TxDetail.open-tx-in-explorer();
@@ -328,7 +328,7 @@ export component TxDetailScreen inherits Rectangle {
 
                     copy-txid-b := KitIconButton {
                         icon: "⧉";
-                        accessible-text: "Copy transaction id";
+                        accessible-text: @tr("Copy transaction id");
                         clicked => {
                             TxDetail.copy-txid-requested();
                         }
@@ -337,7 +337,7 @@ export component TxDetailScreen inherits Rectangle {
 
                 // The net amount + when the tx happened (format::absolute_time).
                 amount-card := KitCard {
-                    title: "Amount";
+                    title: @tr("Amount");
                     value: TxDetail.amount;
                 }
 
@@ -357,7 +357,7 @@ export component TxDetailScreen inherits Rectangle {
                         font-size: Theme.t-caption;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Transaction time " + self.text;
+                        accessible-label: @tr("Transaction time ") + self.text;
                     }
 
                     if TxDetail.block-info != "": block-info-t := Text {
@@ -385,7 +385,7 @@ export component TxDetailScreen inherits Rectangle {
 
                     if TxDetail.future-text != "": future-text-t := Text {
                         text: TxDetail.future-text;
-                        color: TxDetail.future-text == "Spendable" ? Theme.success : Theme.accent-text;
+                        color: TxDetail.future-text == @tr("Spendable") ? Theme.success : Theme.accent-text;
                         font-size: Theme.t-caption;
                         font-weight: 500;
                         accessible-role: AccessibleRole.content-info;
@@ -404,7 +404,7 @@ export component TxDetailScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Fee breakdown";
+                    accessible-label: @tr("Fee breakdown");
 
                     VerticalLayout {
                         width: parent.width;
@@ -412,7 +412,7 @@ export component TxDetailScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         Text {
-                            text: "Fee";
+                            text: @tr("Fee");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                         }
@@ -422,7 +422,7 @@ export component TxDetailScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             Text {
-                                text: "Miner fee";
+                                text: @tr("Miner fee");
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                             }
@@ -438,7 +438,7 @@ export component TxDetailScreen inherits Rectangle {
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                                 accessible-role: AccessibleRole.content-info;
-                                accessible-label: "Miner fee " + self.text;
+                                accessible-label: @tr("Miner fee ") + self.text;
                             }
                         }
 
@@ -447,7 +447,7 @@ export component TxDetailScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             Text {
-                                text: "Special fee";
+                                text: @tr("Special fee");
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                             }
@@ -463,7 +463,7 @@ export component TxDetailScreen inherits Rectangle {
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                                 accessible-role: AccessibleRole.content-info;
-                                accessible-label: "Special fee " + self.text;
+                                accessible-label: @tr("Special fee ") + self.text;
                             }
                         }
                     }
@@ -489,14 +489,14 @@ export component TxDetailScreen inherits Rectangle {
                         spacing: Theme.s3;
 
                         label-caption-t := Text {
-                            text: "Label";
+                            text: @tr("Label");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             // Shrink-wrapped (the pair's packing is explained on
                             // the value below).
                             horizontal-stretch: 0;
                             accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Label caption";
+                            accessible-label: @tr("Label caption");
                         }
 
                         // Fable 031 (B5), fixed P5-FX-031c: the pair packs from the
@@ -522,7 +522,7 @@ export component TxDetailScreen inherits Rectangle {
                             // minimum window.
                             wrap: word-wrap;
                             accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Transaction label " + self.text;
+                            accessible-label: @tr("Transaction label ") + self.text;
                         }
                     }
 
@@ -532,7 +532,7 @@ export component TxDetailScreen inherits Rectangle {
                     // the explorer link already wears the secondary look).
                     if TxDetail.label-editable:
                     edit-label-b := KitButton {
-                        text: "Edit label";
+                        text: @tr("Edit label");
                         secondary: true;
                         clicked => {
                             TxDetail.edit-label-requested();
@@ -554,7 +554,7 @@ export component TxDetailScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Edit transaction label";
+                    accessible-label: @tr("Edit transaction label");
 
                     VerticalLayout {
                         width: parent.width;
@@ -562,13 +562,13 @@ export component TxDetailScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         Text {
-                            text: "Label";
+                            text: @tr("Label");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                         }
 
                         label-f := KitAddressInput {
-                            label: "Name this address";
+                            label: @tr("Name this address");
                             value <=> TxDetail.label-edit-value;
                             text-edited(t) => {
                                 // Mirror the live text into the VM's draft (the
@@ -582,7 +582,7 @@ export component TxDetailScreen inherits Rectangle {
                             cross-axis-alignment: center;
 
                             save-label-b := KitButton {
-                                text: "Save";
+                                text: @tr("Save");
                                 clicked => {
                                     TxDetail.save-label-clicked();
                                 }
@@ -592,7 +592,7 @@ export component TxDetailScreen inherits Rectangle {
                             // to the Save primary — surface fill + border, so it
                             // does not read as a second accent call-to-action.
                             cancel-label-b := KitButton {
-                                text: "Cancel";
+                                text: @tr("Cancel");
                                 secondary: true;
                                 clicked => {
                                     TxDetail.cancel-label-clicked();
@@ -628,8 +628,9 @@ export component TxDetailScreen inherits Rectangle {
                         accessible-role: AccessibleRole.content-info;
                         // P6-V13: a grouped row reads "<address>, 11 inputs".
                         accessible-label: inp.count > 1
-                            ? inp.address + ", " + inp.count + " inputs"
-                            : inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
+                            ? inp.address + ", " + inp.count + @tr(" inputs")
+                            : (inp.ours ? @tr("{} (yours) {}", inp.address, inp.value)
+                                        : @tr("{} {}", inp.address, inp.value));
 
                         HorizontalLayout {
                             width: parent.width;
@@ -661,7 +662,7 @@ export component TxDetailScreen inherits Rectangle {
                             if TxDetail.explorer-links && inp.copy-address != "":
                             in-link := ExplorerLink {
                                 text: inp.address;
-                                link-label: "Open address " + inp.copy-address + " in the explorer";
+                                link-label: @tr("Open address {} in the explorer", inp.copy-address);
                                 notice-open: TxDetail.explorer-notice-open;
                                 clicked => {
                                     TxDetail.open-address-in-explorer(inp.copy-address);
@@ -674,7 +675,7 @@ export component TxDetailScreen inherits Rectangle {
                             if inp.copy-address != "":
                             copy-in-b := KitIconButton {
                                 icon: "⧉";
-                                accessible-text: "Copy input address";
+                                accessible-text: @tr("Copy input address");
                                 clicked => {
                                     TxDetail.copy-address-requested(inp.copy-address);
                                 }
@@ -693,7 +694,7 @@ export component TxDetailScreen inherits Rectangle {
                                 // sizes to the label (before: a fixed 24 px box
                                 // "Yours" doesn't fit in).
                                 width: ours-t.preferred-width + Theme.s2;
-                                height: Theme.s3;
+                                height: Theme.s4;
                                 // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
                                 background: transparent;
                                 border-color: Theme.muted;
@@ -705,7 +706,7 @@ export component TxDetailScreen inherits Rectangle {
                                     height: parent.height;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
-                                    text: "Yours";
+                                    text: @tr("Yours");
                                     color: Theme.muted;
                                     font-size: Theme.t-caption;
                                 }
@@ -735,7 +736,7 @@ export component TxDetailScreen inherits Rectangle {
 
                     // P6-UI2b: a section heading — the label token (was 12 px).
                     Text {
-                        text: "Outputs";
+                        text: @tr("Outputs");
                         color: Theme.muted;
                         font-size: Theme.t-label;
                         font-weight: 600;
@@ -750,7 +751,9 @@ export component TxDetailScreen inherits Rectangle {
                         border-width: 1px;
                         border-color: Theme.border;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: out.address + (out.ours ? " (yours)" : "") + " " + out.value;
+                        accessible-label: out.ours
+                            ? @tr("{} (yours) {}", out.address, out.value)
+                            : @tr("{} {}", out.address, out.value);
 
                         HorizontalLayout {
                             width: parent.width;
@@ -779,7 +782,7 @@ export component TxDetailScreen inherits Rectangle {
                             if TxDetail.explorer-links && out.copy-address != "":
                             out-link := ExplorerLink {
                                 text: out.address;
-                                link-label: "Open address " + out.copy-address + " in the explorer";
+                                link-label: @tr("Open address {} in the explorer", out.copy-address);
                                 notice-open: TxDetail.explorer-notice-open;
                                 clicked => {
                                     TxDetail.open-address-in-explorer(out.copy-address);
@@ -790,7 +793,7 @@ export component TxDetailScreen inherits Rectangle {
                             if out.copy-address != "":
                             copy-out-b := KitIconButton {
                                 icon: "⧉";
-                                accessible-text: "Copy output address";
+                                accessible-text: @tr("Copy output address");
                                 clicked => {
                                     TxDetail.copy-address-requested(out.copy-address);
                                 }
@@ -809,7 +812,7 @@ export component TxDetailScreen inherits Rectangle {
                                 // sizes to the label (before: a fixed 24 px box
                                 // "Yours" doesn't fit in).
                                 width: out-ours-t.preferred-width + Theme.s2;
-                                height: Theme.s3;
+                                height: Theme.s4;
                                 // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
                                 background: transparent;
                                 border-color: Theme.muted;
@@ -821,7 +824,7 @@ export component TxDetailScreen inherits Rectangle {
                                     height: parent.height;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
-                                    text: "Yours";
+                                    text: @tr("Yours");
                                     color: Theme.muted;
                                     font-size: Theme.t-caption;
                                 }
@@ -858,15 +861,15 @@ export component TxDetailScreen inherits Rectangle {
                 // P6-UI2b: the header on every state column (the Back control
                 // must stand while the fetch is in flight — it is the way out).
                 loading-header := KitPageHeader {
-                    title: "Transaction detail";
+                    title: @tr("Transaction detail");
                 }
 
                 loading-t := Text {
-                    text: "Loading…";
+                    text: @tr("Loading…");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Loading transaction";
+                    accessible-label: @tr("Loading transaction");
                 }
             }
             if !TxDetail.loading && !TxDetail.found:
@@ -878,15 +881,15 @@ export component TxDetailScreen inherits Rectangle {
 
                 // P6-UI2b: the header on every state column.
                 notfound-header := KitPageHeader {
-                    title: "Transaction detail";
+                    title: @tr("Transaction detail");
                 }
 
                 notfound-t := Text {
-                    text: "Not found";
+                    text: @tr("Not found");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Transaction not found";
+                    accessible-label: @tr("Transaction not found");
                 }
             }
         }
@@ -942,7 +945,7 @@ export component TxDetailScreen inherits Rectangle {
             border-width: 1px;
             border-color: Theme.border;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Explorer notice";
+            accessible-label: @tr("Explorer notice");
 
             notice-col := VerticalLayout {
                 width: parent.width;
@@ -950,12 +953,12 @@ export component TxDetailScreen inherits Rectangle {
                 spacing: Theme.s3;
 
                 notice-t := Text {
-                    text: "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser.";
+                    text: @tr("This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser.");
                     wrap: word-wrap;
                     color: Theme.text;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Explorer notice text";
+                    accessible-label: @tr("Explorer notice text");
                 }
 
                 notice-actions := HorizontalLayout {
@@ -963,7 +966,7 @@ export component TxDetailScreen inherits Rectangle {
                     alignment: end;
 
                     notice-cancel-b := KitButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         secondary: true;
                         clicked => {
                             TxDetail.explorer-notice-cancelled();
@@ -971,7 +974,7 @@ export component TxDetailScreen inherits Rectangle {
                     }
 
                     notice-open-b := KitButton {
-                        text: "Open";
+                        text: @tr("Open");
                         clicked => {
                             TxDetail.explorer-notice-confirmed();
                         }

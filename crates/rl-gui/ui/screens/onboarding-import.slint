@@ -6,7 +6,7 @@
 //           xpub (watch-only: the UI says it can't send) + the restore
 //           screen's Private / Fast cards (P6-X63b, Fast by default)
 //   step 1  importing: the restore screen's progress block (P6-X60; the
-//           steps + total bar, P6-X63b) + Cancel
+//           steps, P6-X63b) up to the block scan (P6-X118) + Cancel
 //   done    the services screen (P5-A2-3 decision 2)
 //
 // The WIF / passphrase / vault password never leave the SecretString lane:
@@ -44,6 +44,10 @@ export global OnboardingImport {
     // false (masked) whenever it clears the WIF (cancel / leave / lock).
     in-out property<bool> wif-revealed: false;
     in property<string> source-error: ""; // the SELECTED source's field error
+    // P6-X135: bumped by the VM when the key's sentence lands (the pre-check
+    // or a Core refusal about the source): the form scrolls the field into
+    // view and focuses it (P6-X121's first-field-in-error path).
+    in property<int> source-focus-seq: 0;
     in property<bool> import-in-flight: false;
     in property<string> error: "";
     in property<string> progress: "";
@@ -56,10 +60,9 @@ export global OnboardingImport {
     in property<string> eta-line: "";
     in property<string> peers-line: "";
     // P6-X63b: the restore screen's Private / Fast choice (Fast by default)
-    // and its step list, total bar and P2P fallback line.
+    // and its step list and P2P fallback line.
     in property<int> mode-sel: 1; // 0 = Private, 1 = Fast
     in property<[ScanStep]> steps;
-    in property<float> total-fraction: 0.0;
     in property<string> note-line: "";
     in property<bool> created: false;
     // P5-FX-021: the xpub field's placeholder, derived from the chain by the
@@ -71,6 +74,13 @@ export global OnboardingImport {
     callback import-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
+    // P6-X121: the repeat field lost the focus.
+    callback confirm-blurred(password: string, confirm: string);
+    callback confirm-edited;
+    callback source-edited;
+    // P6-X135: the key field (1 = WIF, 2 = xpub) lost focus while not empty:
+    // judged like the submit pre-check.
+    callback source-blurred(kind: int, text: string);
 }
 
 export component OnboardingImportScreen inherits FocusScope {
@@ -82,8 +92,52 @@ export component OnboardingImportScreen inherits FocusScope {
     // focus() still forwards to the first control.
     focus-on-tab-navigation: false;
 
-    // Test mirror (PLAN §7): did focus land in the name field.
-    out property<bool> name-focused: name-field.has-focus;
+    // Test mirror (PLAN §7).
+    out property<bool> name-focused: name-field.focus-ring-shown;
+    // P6-X121: any field error stands: the line beside the button shows.
+    property<bool> fields-in-error: OnboardingImport.name-error != ""
+        || OnboardingImport.password-error != ""
+        || OnboardingImport.confirm-error != ""
+        || OnboardingImport.source-error != "";
+
+    // The source fields sit in `if` blocks (no ids out here): each binds
+    // its `focus-seq` straight to the global (the VM's own bumps — the
+    // pre-check, a blur and a Core refusal about the source — arrive
+    // through it; 1.18.1's `changed` takes a plain local property, not a
+    // global reference, so there is no mirror here).
+    // P6-X121: the form's one submit (the button, Return). A refused form gives its
+    // first field with an error the keyboard focus, in view.
+    function submit() {
+        if (OnboardingImport.step != 0) {
+            return;
+        }
+        OnboardingImport.import-requested();
+        // A refused form gives its first field with an error the keyboard
+        // focus, in view. The SOURCE field needs no local bump: every path
+        // that should take the focus (the pre-check, begin_import, a Core
+        // refusal) bumps the global `source-focus-seq`, which the fields'
+        // bindings watch.
+        if (OnboardingImport.name-error != "") {
+            name-field.focus();
+            root.reveal(name-field.absolute-position.y, name-field.height);
+        } else if (OnboardingImport.password-error != "") {
+            pw-field.focus();
+            root.reveal(pw-field.absolute-position.y, pw-field.height);
+        } else if (OnboardingImport.confirm-error != "") {
+            cf-field.focus();
+            root.reveal(cf-field.absolute-position.y, cf-field.height);
+        }
+    }
+    // The whole field in view, its label and error line too (focus() alone scrolls to
+    // the input's line). `top` is in the window, like `absolute-position`.
+    function reveal(top: length, height: length) {
+        if (top < steps-scroll.absolute-position.y) {
+            steps-scroll.content-y += steps-scroll.absolute-position.y - top;
+        } else if (top + height > steps-scroll.absolute-position.y + steps-scroll.height) {
+            steps-scroll.content-y -=
+                top + height - steps-scroll.absolute-position.y - steps-scroll.height;
+        }
+    }
 
     background := Rectangle {
         width: parent.width;
@@ -95,9 +149,7 @@ export component OnboardingImportScreen inherits FocusScope {
     KeyBinding {
         keys: @keys(Return);
         activated => {
-            if OnboardingImport.step == 0 {
-                OnboardingImport.import-requested();
-            }
+            root.submit();
         }
     }
 
@@ -110,13 +162,13 @@ export component OnboardingImportScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Import a wallet";
+            text: @tr("Import a wallet");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Import a wallet";
+            accessible-label: @tr("Import a wallet");
         }
 
         // The steps scroll in a small window (min 480×360): the Flickable's
@@ -145,7 +197,7 @@ export component OnboardingImportScreen inherits FocusScope {
                 // Collapses to 0 height when inactive but stays DECLARED, so
                 // `name-field` below always exists for the forward-focus binding.
                 form := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingImport.step == 0;
                     height: OnboardingImport.step == 0 ? self.preferred-height : 0;
 
@@ -155,15 +207,16 @@ export component OnboardingImportScreen inherits FocusScope {
                         cross-axis-alignment: center;
 
                         name-field := KitField {
-                            label: "Wallet name";
+                            label: @tr("Wallet name");
                             value <=> OnboardingImport.name;
                             error: OnboardingImport.name-error;
-                            placeholder: "e.g. main";
+                            placeholder: @tr("e.g. main");
                             width: parent.width;
                             // P6-V20: the name matters to the rule.
                             changed value => {
                                 OnboardingImport.password-edited(OnboardingImport.password, self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -173,26 +226,41 @@ export component OnboardingImportScreen inherits FocusScope {
                             cross-axis-alignment: center;
 
                             pw-field := KitField {
-                                label: "Vault password";
+                                label: @tr("Vault password");
                                 password: true;
                                 value <=> OnboardingImport.password;
                                 error: OnboardingImport.password-error;
-                                placeholder: "Choose a strong password";
+                                placeholder: @tr("Choose a strong password");
                                 width: (parent.width - Theme.s2) / 2;
                                 reveal-toggle: true;
                                 // P6-V20: the live checklist.
                                 changed value => {
                                     OnboardingImport.password-edited(self.value, OnboardingImport.name);
                                 }
+                                // P6-X121: a mismatch can be mended here too.
+                                edited => {
+                                    if (OnboardingImport.confirm-error != "") {
+                                        OnboardingImport.confirm-edited();
+                                    }
+                                }
+                                submitted => { root.submit(); }
                             }
 
                             cf-field := KitField {
-                                label: "Repeat the password";
+                                label: @tr("Repeat the password");
                                 password: true;
                                 value <=> OnboardingImport.confirm-password;
                                 error: OnboardingImport.confirm-error;
-                                placeholder: "Type it again";
+                                placeholder: @tr("Type it again");
                                 width: (parent.width - Theme.s2) / 2;
+                                // P6-X121: a stale mismatch line goes while the user fixes it.
+                                edited => {
+                                    OnboardingImport.confirm-edited();
+                                }
+                                left-field => {
+                                    OnboardingImport.confirm-blurred(OnboardingImport.password, OnboardingImport.confirm-password);
+                                }
+                                submitted => { root.submit(); }
                             }
                         }
 
@@ -204,7 +272,7 @@ export component OnboardingImportScreen inherits FocusScope {
                         // P6-V20 (finding 064 item 8): an imported wallet has no
                         // recovery words — the password is the only way back in.
                         no-words-t := Text {
-                            text: "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file.";
+                            text: @tr("This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file.");
                             color: Theme.text;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
@@ -216,8 +284,8 @@ export component OnboardingImportScreen inherits FocusScope {
                         // Which source the keys come from (decision 1): three
                         // rows, the matching field below shows for the picked one.
                         source-dump := KitListRow {
-                            title: "Dump file";
-                            subtitle: "Raptoreum Core dumpwallet output";
+                            title: @tr("Dump file");
+                            subtitle: @tr("Raptoreum Core dumpwallet output");
                             selected: OnboardingImport.source-sel == 0;
                             width: parent.width;
                             clicked => {
@@ -227,7 +295,7 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         source-wif := KitListRow {
                             title: "WIF";
-                            subtitle: "a private key from another wallet";
+                            subtitle: @tr("a private key from another wallet");
                             selected: OnboardingImport.source-sel == 1;
                             width: parent.width;
                             clicked => {
@@ -237,7 +305,7 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         source-xpub := KitListRow {
                             title: "xpub";
-                            subtitle: "watch-only — can see balances, cannot send";
+                            subtitle: @tr("watch-only — can see balances, cannot send");
                             selected: OnboardingImport.source-sel == 2;
                             width: parent.width;
                             clicked => {
@@ -256,11 +324,18 @@ export component OnboardingImportScreen inherits FocusScope {
                         // the err-t pattern below. The ids stay (the tests
                         // look the fields up while their row is picked).
                         if OnboardingImport.source-sel == 0 : dump-field := KitField {
-                            label: "dumpwallet file path";
+                            label: @tr("dumpwallet file path");
                             value <=> OnboardingImport.dump-path;
                             error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
                             placeholder: "/path/to/dump.txt";
                             width: parent.width;
+                            property<int> focus-seq: OnboardingImport.source-focus-seq;
+                            changed focus-seq => {
+                                dump-field.focus();
+                                root.reveal(dump-field.absolute-position.y, dump-field.height);
+                            }
+                            edited => { OnboardingImport.source-edited(); }
+                            submitted => { root.submit(); }
                         }
 
                         // P5-FX-014 (Fable 014): the WIF is masked by default
@@ -274,18 +349,28 @@ export component OnboardingImportScreen inherits FocusScope {
                             cross-axis-alignment: center;
 
                             wif-field := KitField {
-                                label: "WIF private key";
+                                label: @tr("WIF private key");
                                 value <=> OnboardingImport.wif;
                                 password: !OnboardingImport.wif-revealed;
                                 error: OnboardingImport.source-error;
-                                placeholder: "K… (compressed)";
+                                placeholder: @tr("K… (compressed)");
+                                property<int> focus-seq: OnboardingImport.source-focus-seq;
+                                changed focus-seq => {
+                                    wif-field.focus();
+                                    root.reveal(wif-field.absolute-position.y, wif-field.height);
+                                }
+                                edited => { OnboardingImport.source-edited(); }
+                                // P6-X135: judged while not empty (the same
+                                // sentence a failed import shows).
+                                left-field => { OnboardingImport.source-blurred(1, OnboardingImport.wif); }
+                                submitted => { root.submit(); }
                             }
 
                             // P6-V28 (finding 031): a KitTextButton — a tab stop that
                             // Space/Return press (the bare Text + TouchArea was not).
                             wif-toggle := KitTextButton {
-                                text: OnboardingImport.wif-revealed ? "Hide WIF" : "Show WIF";
-                                accessible-text: "Toggle WIF visibility";
+                                text: OnboardingImport.wif-revealed ? @tr("Hide WIF") : @tr("Show WIF");
+                                accessible-text: @tr("Toggle WIF visibility");
                                 font-size: Theme.t-caption;
                                 font-weight: 600;
                                 clicked => {
@@ -295,23 +380,33 @@ export component OnboardingImportScreen inherits FocusScope {
                         }
 
                         if OnboardingImport.source-sel == 2 : xpub-field := KitField {
-                            label: "Account xpub (watch-only)";
-                            value <=> OnboardingImport.xpub;
-                            error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
-                            // P5-FX-021: the path is chain-correct (the VM
-                            // derives it — mainnet 200', regtest 1').
-                            placeholder: "xpub… / tpub… (depth " + OnboardingImport.xpub-hint + ")";
-                            width: parent.width;
-                        }
+                                label: @tr("Account xpub (watch-only)");
+                                value <=> OnboardingImport.xpub;
+                                error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
+                                // P5-FX-021: the path is chain-correct (the VM
+                                // derives it — mainnet 200', regtest 1').
+                                placeholder: @tr("xpub… / tpub… (depth {})", OnboardingImport.xpub-hint);
+                                width: parent.width;
+                                property<int> focus-seq: OnboardingImport.source-focus-seq;
+                                changed focus-seq => {
+                                    xpub-field.focus();
+                                    root.reveal(xpub-field.absolute-position.y, xpub-field.height);
+                                }
+                                edited => { OnboardingImport.source-edited(); }
+                                // P6-X135: judged while not empty (the same
+                                // sentence a failed import shows).
+                                left-field => { OnboardingImport.source-blurred(2, OnboardingImport.xpub); }
+                                submitted => { root.submit(); }
+                            }
 
                         // The watch-only caveat, once it matters.
                         if OnboardingImport.source-sel == 2 : watch-only-t := Text {
-                            text: "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are.";
+                            text: @tr("Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are.");
                             color: Theme.warning;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
                             width: parent.width;
-                            accessible-label: "Watch-only notice";
+                            accessible-label: @tr("Watch-only notice");
                         }
 
                         // P6-X63b (the owner, 11-27): the restore screen's Private /
@@ -324,30 +419,16 @@ export component OnboardingImportScreen inherits FocusScope {
                             }
                         }
 
-                        // Only present with an error — `if`, not `visible:`, so the
-                        // clean form keeps its compact height (no phantom row).
-                        if OnboardingImport.error != "" : err-t := Text {
-                            text: OnboardingImport.error;
-                            color: Theme.danger;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                        }
-
-                        import-btn := KitButton {
-                            text: "Import wallet";
-                            // P6-V20: enabled only when Core's rule passes.
-                            disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
-                            clicked => {
-                                OnboardingImport.import-requested();
-                            }
-                        }
+                        // P6-X135: the Import wallet button and the form's
+                        // error line moved to the fixed footer below the
+                        // scroll (the restore screen's bar): a wrong key
+                        // can no longer scroll the reason out of sight.
                     }
                 }
 
                 // ── Step 1: importing ──────────────────────────────────────────────
                 importing := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingImport.step == 1;
                     // The column's preferred height (a plain Rectangle's own
                     // is 0 — the restore screen's P6-UI2g note).
@@ -362,17 +443,16 @@ export component OnboardingImportScreen inherits FocusScope {
                         height: self.preferred-height;
                         x: (parent.width - self.width) / 2;
                         title: OnboardingImport.progress-title;
-                        title-label: "Import progress";
-                        bar-label: "Import progress bar";
+                        title-label: @tr("Import progress");
+                        bar-label: @tr("Import progress bar");
                         bar-visible: OnboardingImport.bar-visible;
                         bar-fraction: OnboardingImport.bar-fraction;
                         blocks-line: OnboardingImport.blocks-line;
                         eta-line: OnboardingImport.eta-line;
                         peers-line: OnboardingImport.peers-line;
                         steps: OnboardingImport.steps;
-                        total-fraction: OnboardingImport.total-fraction;
                         note-line: OnboardingImport.note-line;
-                        close-note: "You can close the window. The import picks up where it left off when you open the wallet again.";
+                        close-note: @tr("Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off.");
                         cancel => {
                             OnboardingImport.cancel-requested();
                         }
@@ -380,12 +460,84 @@ export component OnboardingImportScreen inherits FocusScope {
                 }
             }
         }
-    }
 
-    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
-    // the steps Flickable — at the screen's right edge (the Flickable spans
-    // the screen's width), level with the viewport, shown while the form is
-    // taller than it.
+        // ── P6-X135: the fixed bar (the restore screen's footer shape,
+        // onboarding-restore.slint P6-UI2f): a hairline above, Cancel (the
+        // kit's secondary variant), Import wallet and the form's red error
+        // line below. The bar never scrolls — the fields scroll above it —
+        // so a wrong key's reason stays in view at every window size
+        // (480x360 included). Present while the form is up (`step == 0`);
+        // while importing, the progress step owns its own buttons, so the
+        // bar collapses to zero height. `visible:` + a 0 height (the form /
+        // importing pattern on this screen), not `if`: the step 0 → 1 → 0
+        // cycle must keep the buttons DECLARED, or a test's ElementHandle
+        // captured before the first submit goes stale across it.
+        footer-rule := Rectangle {
+            width: parent.width;
+            visible: OnboardingImport.step == 0;
+            height: OnboardingImport.step == 0 ? Theme.s1 / 4 : 0;
+            background: Theme.border;
+        }
+
+        footer := VerticalLayout {
+            // As wide as the form's content column (capped at
+            // `content-max-sheet`), centred, so the buttons sit under the
+            // fields, not under the window edge.
+            width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
+            visible: OnboardingImport.step == 0;
+            height: OnboardingImport.step == 0 ? self.preferred-height : 0;
+            padding-bottom: Theme.s4;
+            padding-top: Theme.s2;
+            spacing: Theme.s2;
+
+            actions := HorizontalLayout {
+                height: Theme.control-h;
+                cross-axis-alignment: center;
+                spacing: Theme.s3;
+
+                footer-cancel := KitButton {
+                    text: @tr("Cancel");
+                    secondary: true;
+                    disabled: OnboardingImport.import-in-flight;
+                    clicked => {
+                        OnboardingImport.cancel-requested();
+                    }
+                }
+
+                footer-import := KitButton {
+                    text: @tr("Import wallet");
+                    // P6-V20: enabled only when Core's rule passes.
+                    disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
+                    clicked => {
+                        root.submit();
+                    }
+                }
+
+                // P6-X121: after the buttons, which keep their place (a
+                // press that also blurs a field must not miss it).
+                if root.fields-in-error : Text {
+                    text: @tr("Check the fields marked in red.");
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                }
+            }
+
+            // The form's error line — the red sentence, pinned with the bar
+            // (it was in the scroll before; a long form scrolled it out of
+            // sight below the folded button).
+            if OnboardingImport.error != "" : Text {
+                text: OnboardingImport.error;
+                color: Theme.danger;
+                font-size: Theme.t-caption;
+                wrap: TextWrap.word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
     steps-bar := KitScrollbar {
         x: parent.width - self.width;
         y: steps-scroll.y;

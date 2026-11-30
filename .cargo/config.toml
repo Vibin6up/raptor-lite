@@ -8,3 +8,9 @@ rustc-wrapper = "sccache"
 # `cargo xtask …` == `cargo run --package xtask -- …`
 [alias]
 xtask = "run --package xtask --"
+
+# P6-L0: a debug `App::new()` (the whole window) needs a little over the 2 MB
+# Rust gives a test's thread. Only what cargo starts sees this; the shipped
+# program builds its window on the main thread (8 MB).
+[env]
+RUST_MIN_STACK = "8388608"

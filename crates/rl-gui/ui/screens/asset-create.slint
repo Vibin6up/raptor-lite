@@ -103,7 +103,7 @@ export global AssetCreate {
 // the sentence for a screen reader).
 component InfoDot inherits KitHoverZone {
     in property<string> field;
-    accessible-label: "Info: " + root.field;
+    accessible-label: @tr("Info: {}", root.field);
     width: 16px;
     height: 16px;
     ring-gap: 1px;
@@ -237,7 +237,7 @@ export component AssetCreateScreen inherits Rectangle {
             padding-right: Theme.s4;
 
             header := KitPageHeader {
-                title: "Create asset";
+                title: @tr("Create asset");
             }
         }
 
@@ -262,8 +262,8 @@ export component AssetCreateScreen inherits Rectangle {
                     changed asked => {
                         self.focus();
                     }
-                    label: "Name";
-                    placeholder: "3 to 128 characters: A-Z, 0-9, dot, underscore";
+                    label: @tr("Name");
+                    placeholder: @tr("3 to 128 characters: A-Z, 0-9, dot, underscore");
                     value <=> AssetCreate.name-text;
                     error: AssetCreate.name-error;
                     max-width: Theme.content-max-form;
@@ -281,8 +281,8 @@ export component AssetCreateScreen inherits Rectangle {
                 }
 
                 dec-field := KitField {
-                    label: "Decimals";
-                    placeholder: "0 to 8";
+                    label: @tr("Decimals");
+                    placeholder: @tr("0 to 8");
                     value <=> AssetCreate.decimals-text;
                     error: AssetCreate.decimals-error;
                     max-width: Theme.content-max-form;
@@ -296,21 +296,21 @@ export component AssetCreateScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     Text {
-                        text: "Amount per mint";
+                        text: @tr("Amount per mint");
                         color: Theme.muted;
                         // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
                         font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     amount-info := InfoDot {
-                        field: "Amount per mint";
-                        tip: "Each mint creates exactly this many tokens. It is fixed when the asset is created.";
+                        field: @tr("Amount per mint");
+                        tip: @tr("Each mint creates exactly this many tokens. It is fixed when the asset is created.");
                     }
                 }
                 amount-field := KitField {
                     label: "";
-                    accessible-name: "Amount per mint";
-                    placeholder: "Whole number. Every mint makes exactly this many.";
+                    accessible-name: @tr("Amount per mint");
+                    placeholder: @tr("Whole number. Every mint makes exactly this many.");
                     value <=> AssetCreate.amount-text;
                     error: AssetCreate.amount-error;
                     max-width: Theme.content-max-form;
@@ -324,21 +324,21 @@ export component AssetCreateScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     Text {
-                        text: "Number of mints";
+                        text: @tr("Number of mints");
                         color: Theme.muted;
                         // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
                         font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     mints-info := InfoDot {
-                        field: "Number of mints";
-                        tip: "How many times the owner can mint. Maximum supply = amount per mint × number of mints.";
+                        field: @tr("Number of mints");
+                        tip: @tr("How many times the owner can mint. Maximum supply = amount per mint × number of mints.");
                     }
                 }
                 mints-field := KitField {
                     label: "";
-                    accessible-name: "Number of mints";
-                    placeholder: "1 to 65535. This cannot be raised later.";
+                    accessible-name: @tr("Number of mints");
+                    placeholder: @tr("1 to 65535. This cannot be raised later.");
                     value <=> AssetCreate.mints-text;
                     error: AssetCreate.mints-error;
                     max-width: Theme.content-max-form;
@@ -363,19 +363,19 @@ export component AssetCreateScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     Text {
-                        text: "Owner address";
+                        text: @tr("Owner address");
                         color: Theme.muted;
                         // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
                         font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     owner-info := InfoDot {
-                        field: "Owner address";
-                        tip: "This address controls the asset and signs every mint, so it must stay in this wallet.";
+                        field: @tr("Owner address");
+                        tip: @tr("This address controls the asset and signs every mint, so it must stay in this wallet.");
                     }
                 }
                 owner-box := PickerBox {
-                    name: "Owner address";
+                    name: @tr("Owner address");
                     title: AssetCreate.owner-title;
                     short: AssetCreate.owner-short;
                     open: AssetCreate.owner-open;
@@ -402,7 +402,7 @@ export component AssetCreateScreen inherits Rectangle {
                     alignment: start;
 
                     new-addr-btn := KitButton {
-                        text: "New address";
+                        text: @tr("New address");
                         secondary: true;
                         clicked => {
                             AssetCreate.new-address-pressed();
@@ -425,19 +425,19 @@ export component AssetCreateScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     Text {
-                        text: "Mint to";
+                        text: @tr("Mint to");
                         color: Theme.muted;
                         // P6-X101: the same size as `Name` and `Decimals` (the KitField label).
                         font-size: Theme.t-label;
                         accessible-role: none;
                     }
                     target-info := InfoDot {
-                        field: "Mint to";
-                        tip: "Where each mint's tokens are sent.";
+                        field: @tr("Mint to");
+                        tip: @tr("Where each mint's tokens are sent.");
                     }
                 }
                 target-box := PickerBox {
-                    name: "Mint to";
+                    name: @tr("Mint to");
                     title: AssetCreate.target-title;
                     short: AssetCreate.target-short;
                     open: AssetCreate.target-open;
@@ -457,7 +457,7 @@ export component AssetCreateScreen inherits Rectangle {
                 }
                 // The outside-address field, when that row was picked.
                 if AssetCreate.outside-shown: outside-field := KitField {
-                    label: "Address outside this wallet";
+                    label: @tr("Address outside this wallet");
                     value <=> AssetCreate.outside-text;
                     error: AssetCreate.outside-error;
                     max-width: Theme.content-max-form;
@@ -466,33 +466,33 @@ export component AssetCreateScreen inherits Rectangle {
                     }
                 }
                 if AssetCreate.outside-done: outside-done-t := Text {
-                    text: "Outside this wallet";
+                    text: @tr("Outside this wallet");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Outside this wallet";
+                    accessible-label: @tr("Outside this wallet");
                 }
 
                 // Allow changes later (default off, one help line).
                 updatable-toggle := KitToggle {
-                    label: "Allow changes later";
+                    label: @tr("Allow changes later");
                     checked <=> AssetCreate.updatable;
                     changed => {
                         AssetCreate.updatable-changed(AssetCreate.updatable);
                     }
                 }
                 updatable-hint-t := Text {
-                    text: "Lets the owner change these settings in a later version of Raptor Lite.";
+                    text: @tr("Lets the owner change these settings in a later version of Raptor Lite.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Lets the owner change these settings in a later version of Raptor Lite.";
+                    accessible-label: @tr("Lets the owner change these settings in a later version of Raptor Lite.");
                 }
 
                 hash-field := KitField {
-                    label: "IPFS hash (optional)";
-                    placeholder: "Up to 128 characters";
+                    label: @tr("IPFS hash (optional)");
+                    placeholder: @tr("Up to 128 characters");
                     value <=> AssetCreate.reference-hash-text;
                     error: AssetCreate.ref-hash-error;
                     max-width: Theme.content-max-form;
@@ -528,7 +528,7 @@ export component AssetCreateScreen inherits Rectangle {
 
                     // Never off: the name check can take its ten seconds.
                     cancel := KitButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         secondary: true;
                         clicked => {
                             Nav.back();
@@ -536,7 +536,7 @@ export component AssetCreateScreen inherits Rectangle {
                     }
 
                     review := KitButton {
-                        text: "Review";
+                        text: @tr("Review");
                         disabled: !AssetCreate.review-enabled || AssetCreate.in-flight;
                         clicked => {
                             AssetCreate.review-requested();
@@ -610,16 +610,16 @@ export component AssetCreateScreen inherits Rectangle {
                     cross-axis-alignment: center;
 
                     popup-title-t := Text {
-                        text: "Mint to another wallet?";
+                        text: @tr("Mint to another wallet?");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Mint to another wallet?";
+                        accessible-label: @tr("Mint to another wallet?");
                     }
 
                     popup-body-t := Text {
-                        text: "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them.";
+                        text: @tr("Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: TextWrap.word-wrap;
@@ -634,14 +634,14 @@ export component AssetCreateScreen inherits Rectangle {
 
                         popup-cancel-b := KitButton {
                             secondary: true;
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             clicked => {
                                 AssetCreate.popup-cancel();
                             }
                         }
 
                         popup-confirm-b := KitButton {
-                            text: "Use this address";
+                            text: @tr("Use this address");
                             clicked => {
                                 AssetCreate.popup-confirm();
                             }

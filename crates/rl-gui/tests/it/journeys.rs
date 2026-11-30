@@ -635,7 +635,7 @@ fn journey_restore_cancel_keeps_the_wallet_and_pauses_the_scan() {
         assert!(!v.onboarding_restore().restore_in_flight());
         assert_eq!(
             v.onboarding_restore().error(),
-            "restore cancelled — your words were cleared"
+            "Restore cancelled — your words were cleared"
         );
         assert!(
             !v.onboarding_restore().created(),

@@ -533,7 +533,7 @@ impl ToolsVm {
         self.threshold_error = if self.threshold_sats().is_some() {
             String::new()
         } else {
-            THRESHOLD_ERROR.to_owned()
+            crate::i18n::tr(THRESHOLD_ERROR).into_owned()
         };
         self.input_changed();
     }
@@ -570,7 +570,7 @@ impl ToolsVm {
             }
             _ => {
                 self.custom_rate = None;
-                self.custom_error = CUSTOM_ERROR.to_owned();
+                self.custom_error = crate::i18n::tr(CUSTOM_ERROR).into_owned();
             }
         }
         self.input_changed();
@@ -647,7 +647,8 @@ impl ToolsVm {
             }
             Err(e) => {
                 tracing::warn!("tools: current_receive_address failed: {e}");
-                self.notice = "Couldn't get an unused address. Try again".to_owned();
+                self.notice =
+                    crate::i18n::tr("Couldn't get an unused address. Try again").into_owned();
             }
         }
     }
@@ -1141,7 +1142,7 @@ impl ToolsVm {
     fn destination_lines(&self) -> (String, String) {
         match &self.destination {
             Destination::First => (
-                FIRST_ADDRESS.to_owned(),
+                crate::i18n::tr(FIRST_ADDRESS).into_owned(),
                 self.first_short().unwrap_or_default(),
             ),
             Destination::Own { address, label } => {
@@ -1152,7 +1153,7 @@ impl ToolsVm {
                 }
             }
             Destination::Unused(a) => (
-                UNUSED_ADDRESS.to_owned(),
+                crate::i18n::tr(UNUSED_ADDRESS).into_owned(),
                 short_address(&self.show_address(a)),
             ),
         }
@@ -1172,7 +1173,7 @@ impl ToolsVm {
 
     fn destination_rows(&self) -> Vec<String> {
         let mut rows = vec![join_line(
-            FIRST_ADDRESS,
+            crate::i18n::tr(FIRST_ADDRESS).as_ref(),
             &self.first_short().unwrap_or_default(),
         )];
         rows.extend(
@@ -1248,12 +1249,14 @@ impl ToolsVm {
                     c.address.as_str().to_owned(),
                     amount_string(c.amount_sat),
                     match c.status {
-                        TxStatus::Unverified | TxStatus::Unconfirmed => "Unconfirmed".to_owned(),
-                        TxStatus::Instant => "Instant".to_owned(),
-                        TxStatus::Confirmed => "Confirmed".to_owned(),
-                        TxStatus::Final => "Final".to_owned(),
-                        TxStatus::Conflicted => "Conflicted".to_owned(),
-                        TxStatus::Dropped => "Dropped".to_owned(),
+                        TxStatus::Unverified | TxStatus::Unconfirmed => {
+                            crate::i18n::tr("Unconfirmed").into_owned()
+                        }
+                        TxStatus::Instant => crate::i18n::tr("Instant").into_owned(),
+                        TxStatus::Confirmed => crate::i18n::tr("Confirmed").into_owned(),
+                        TxStatus::Final => crate::i18n::tr("Final").into_owned(),
+                        TxStatus::Conflicted => crate::i18n::tr("Conflicted").into_owned(),
+                        TxStatus::Dropped => crate::i18n::tr("Dropped").into_owned(),
                     },
                 )
             })
@@ -1284,13 +1287,14 @@ impl ToolsVm {
             return String::new();
         };
         if run.lost {
-            return "The run ended. Activity shows what was sent".to_owned();
+            return crate::i18n::tr("The run ended. Activity shows what was sent").into_owned();
         }
         let Some(s) = &run.status else {
             return if run.planned_txs > 0 {
-                format!("Sending 1 of {}…", run.planned_txs)
+                let p = run.planned_txs.to_string();
+                crate::i18n::tr_args("Sending 1 of {}…", &[&p])
             } else {
-                "Sending…".to_owned()
+                crate::i18n::tr("Sending…").into_owned()
             };
         };
         let p = &s.progress;
@@ -1305,10 +1309,12 @@ impl ToolsVm {
             };
         }
         if run.stop_requested {
-            return "Stopping after this transaction…".to_owned();
+            return crate::i18n::tr("Stopping after this transaction…").into_owned();
         }
         let at = (p.sent + p.not_accepted + 1).min(p.total.max(1));
-        format!("Sending {at} of {}…", p.total)
+        let at = at.to_string();
+        let total = p.total.to_string();
+        crate::i18n::tr_args("Sending {} of {}…", &[&at, &total])
     }
 
     fn tx_rows(&self) -> Vec<(String, String, String)> {
@@ -1321,7 +1327,7 @@ impl ToolsVm {
                 let word = state_word(t.state);
                 let id = t.txid.to_string();
                 // P6-X44: a run is one round, so the rows carry no round.
-                (word.to_owned(), short_id(&id), format!("{word}, {id}"))
+                (word.clone(), short_id(&id), format!("{word}, {id}"))
             })
             .collect()
     }
@@ -1338,14 +1344,20 @@ impl ToolsVm {
     fn peer_text(&self) -> String {
         match self.run.as_ref().map_or(0, |r| r.one_peer) {
             0 => String::new(),
-            1 => ONE_PEER_WARNING.to_owned(),
-            n => format!("{ONE_PEER_WARNING} ({n} times)"),
+            1 => crate::i18n::tr(ONE_PEER_WARNING).into_owned(),
+            n => {
+                let t = n.to_string();
+                crate::i18n::tr_args(
+                    "{} ({} times)",
+                    &[crate::i18n::tr(ONE_PEER_WARNING).as_ref(), &t],
+                )
+            }
         }
     }
 
     /// P6-X44: a run is one round, so the text names no round.
     fn close_warning_text(&self) -> String {
-        "Some transactions have not been sent yet. Close anyway?".to_owned()
+        crate::i18n::tr("Some transactions have not been sent yet. Close anyway?").into_owned()
     }
 }
 
@@ -1380,11 +1392,11 @@ pub(crate) fn short_address(s: &str) -> String {
 }
 
 /// "1 input" / "2,431 inputs".
-fn count(n: u32, one: &str, many: &str) -> String {
+fn count(n: u32) -> String {
     if n == 1 {
-        format!("1 {one}")
+        crate::i18n::tr("1 input").into_owned()
     } else {
-        format!("{} {many}", group_digits(u64::from(n)))
+        crate::i18n::tr_args("{} inputs", &[&group_digits(u64::from(n))])
     }
 }
 
@@ -1427,30 +1439,32 @@ const UNECONOMIC_NOTE: (&str, &str) = (
 pub fn summary_line(p: &ConsolidationPlan) -> String {
     let under = rtm_display(p.threshold_sats);
     let mut s = if p.id.is_none() || p.empty.is_some() {
-        format!("Nothing to consolidate under {under} RTM.")
+        crate::i18n::tr_args("Nothing to consolidate under {} RTM.", &[&under])
     } else {
         let (txs, fee) = round_one(p);
         let inputs = p.rounds.first().map_or(0, |r| r.inputs);
         let what = if txs <= 1 {
-            format!(
+            crate::i18n::tr_args(
                 "This run: 1 transaction, combining {} into one output.",
-                count(inputs, "input", "inputs")
+                &[&count(inputs)],
             )
         } else {
             // The biggest per-transaction share (the round's inputs spread
             // over its transactions): ceil(inputs / txs).
             let n = inputs.div_ceil(txs);
-            format!(
+            crate::i18n::tr_args(
                 "This run: {} transactions, each combining up to {} into one output.",
-                group_digits(u64::from(txs)),
-                count(n, "input", "inputs")
+                &[&group_digits(u64::from(txs)), &count(n)],
             )
         };
         let mut s = what;
         if p.rounds.len() > 1 {
-            s.push_str(" Run again after they confirm to combine those.");
+            s.push_str(crate::i18n::tr(" Run again after they confirm to combine those.").as_ref());
         }
-        s.push_str(&format!(" Fee Estimate: {}.", amount_string(fee)));
+        s.push_str(&crate::i18n::tr_args(
+            " Fee Estimate: {}.",
+            &[&amount_string(fee)],
+        ));
         s
     };
     for (n, (one, many)) in [
@@ -1463,7 +1477,12 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
     ] {
         if n > 0 {
             let what = if n == 1 { one } else { many };
-            s.push_str(&format!(" {} {what}.", count(n, "input", "inputs")));
+            let c = count(n);
+            s.push(' ');
+            s.push_str(&c);
+            s.push(' ');
+            s.push_str(crate::i18n::tr(what).as_ref());
+            s.push('.');
         }
     }
     s
@@ -1486,7 +1505,7 @@ pub fn rounds_warning(p: &ConsolidationPlan) -> String {
     if p.rounds.len() < 2 {
         String::new()
     } else {
-        ONE_RUN_NOTE.to_owned()
+        crate::i18n::tr(ONE_RUN_NOTE).into_owned()
     }
 }
 
@@ -1495,44 +1514,64 @@ pub fn rounds_warning(p: &ConsolidationPlan) -> String {
 /// network: the reason line's caution says to check Activity) the texts
 /// make no "unchanged" claim.
 fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) -> String {
+    let sent_s = sent.to_string();
+    let total_s = total.to_string();
     match end {
         ConsolidationEnd::Completed => after_text(sent),
         ConsolidationEnd::Partial if coins_unchanged == 0 => {
             let k = total.saturating_sub(sent);
             if k == 1 {
-                format!("{sent} of {total} combined; 1 transaction was not accepted")
+                crate::i18n::tr_args(
+                    "{} of {} combined; 1 transaction was not accepted",
+                    &[&sent_s, &total_s],
+                )
             } else {
-                format!("{sent} of {total} combined; {k} transactions were not accepted")
+                crate::i18n::tr_args(
+                    "{} of {} combined; {} transactions were not accepted",
+                    &[&sent_s, &total_s, &k.to_string()],
+                )
             }
         }
         // 039: "4 of 5 combined; 1 transaction was not accepted: its 600
         // inputs are unchanged".
         ConsolidationEnd::Partial => {
             let k = total.saturating_sub(sent);
-            let coins = count(coins_unchanged, "input", "inputs");
-            if k == 1 {
-                let verb = if coins_unchanged == 1 { "is" } else { "are" };
-                format!(
-                    "{sent} of {total} combined; 1 transaction was not accepted: its {coins} {verb} unchanged"
-                )
-            } else {
-                let verb = if coins_unchanged == 1 { "is" } else { "are" };
-                format!(
-                    "{sent} of {total} combined; {k} transactions were not accepted: their {coins} {verb} unchanged"
-                )
+            let coins = count(coins_unchanged);
+            let k_s = k.to_string();
+            match (k == 1, coins_unchanged == 1) {
+                (true, true) => crate::i18n::tr_args(
+                    "{} of {} combined; 1 transaction was not accepted: its {} is unchanged",
+                    &[&sent_s, &total_s, &coins],
+                ),
+                (true, false) => crate::i18n::tr_args(
+                    "{} of {} combined; 1 transaction was not accepted: its {} are unchanged",
+                    &[&sent_s, &total_s, &coins],
+                ),
+                (false, true) => crate::i18n::tr_args(
+                    "{} of {} combined; {} transactions were not accepted: their {} is unchanged",
+                    &[&sent_s, &total_s, &k_s, &coins],
+                ),
+                (false, false) => crate::i18n::tr_args(
+                    "{} of {} combined; {} transactions were not accepted: their {} are unchanged",
+                    &[&sent_s, &total_s, &k_s, &coins],
+                ),
             }
         }
-        ConsolidationEnd::Stopped if coins_unchanged == 0 => {
-            format!("Stopped: {sent} of {total} transactions went out. The rest were not sent")
-        }
-        ConsolidationEnd::Stopped => format!(
-            "Stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
+        ConsolidationEnd::Stopped if coins_unchanged == 0 => crate::i18n::tr_args(
+            "Stopped: {} of {} transactions went out. The rest were not sent",
+            &[&sent_s, &total_s],
         ),
-        ConsolidationEnd::Failed if coins_unchanged == 0 => format!(
-            "The run stopped: {sent} of {total} transactions went out. The rest were not sent"
+        ConsolidationEnd::Stopped => crate::i18n::tr_args(
+            "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged",
+            &[&sent_s, &total_s],
         ),
-        ConsolidationEnd::Failed => format!(
-            "The run stopped: {sent} of {total} transactions went out. The rest were not sent; their inputs are unchanged"
+        ConsolidationEnd::Failed if coins_unchanged == 0 => crate::i18n::tr_args(
+            "The run stopped: {} of {} transactions went out. The rest were not sent",
+            &[&sent_s, &total_s],
+        ),
+        ConsolidationEnd::Failed => crate::i18n::tr_args(
+            "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged",
+            &[&sent_s, &total_s],
         ),
     }
 }
@@ -1546,10 +1585,10 @@ const LEFT_NOTE: (&str, &str) = ("is left for the next run", "are left for the n
 /// cap.
 fn left_note(n: u32) -> String {
     let (one, many) = LEFT_NOTE;
+    let c = count(n);
     format!(
-        "{} {}.",
-        count(n, "input", "inputs"),
-        if n == 1 { one } else { many }
+        "{c} {}.",
+        crate::i18n::tr(if n == 1 { one } else { many }).as_ref()
     )
 }
 
@@ -1558,23 +1597,24 @@ fn left_note(n: u32) -> String {
 #[must_use]
 pub fn after_text(sent: u32) -> String {
     if sent == 1 {
-        "1 transaction sent. It appears in Activity as a transfer to yourself.".to_owned()
+        crate::i18n::tr("1 transaction sent. It appears in Activity as a transfer to yourself.")
+            .into_owned()
     } else {
-        format!(
+        crate::i18n::tr_args(
             "{} transactions sent. They appear in Activity as transfers to yourself.",
-            group_digits(u64::from(sent))
+            &[&group_digits(u64::from(sent))],
         )
     }
 }
 
-fn state_word(s: ConsolidationTxState) -> &'static str {
+fn state_word(s: ConsolidationTxState) -> String {
     match s {
-        ConsolidationTxState::Queued => "Waiting",
-        ConsolidationTxState::Sent => "Sent",
-        ConsolidationTxState::Confirmed => "Confirmed",
-        ConsolidationTxState::TimedOut => "Not confirmed in time",
-        ConsolidationTxState::NotAccepted => "Not accepted",
-        ConsolidationTxState::NotSent => "Not sent",
+        ConsolidationTxState::Queued => crate::i18n::tr("Waiting").into_owned(),
+        ConsolidationTxState::Sent => crate::i18n::tr("Sent").into_owned(),
+        ConsolidationTxState::Confirmed => crate::i18n::tr("Confirmed").into_owned(),
+        ConsolidationTxState::TimedOut => crate::i18n::tr("Not confirmed in time").into_owned(),
+        ConsolidationTxState::NotAccepted => crate::i18n::tr("Not accepted").into_owned(),
+        ConsolidationTxState::NotSent => crate::i18n::tr("Not sent").into_owned(),
     }
 }
 
@@ -1591,6 +1631,7 @@ pub fn cap_reason(s: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Core's own (English) sentence: it is looked for in Core's text.
     let caution = format!(" {}.", rl_core::broadcast::MAY_STILL_GO_THROUGH);
     if let Some(head) = line.strip_suffix(caution.as_str())
         && line.chars().count() > REASON_CAP
@@ -1612,23 +1653,23 @@ pub fn cap_reason(s: &str) -> String {
 fn plan_error_text(e: &CoreError) -> String {
     match e {
         CoreError::Other(m) if m.starts_with("Enter an amount above zero") => {
-            THRESHOLD_ERROR.to_owned()
+            crate::i18n::tr(THRESHOLD_ERROR).into_owned()
         }
         CoreError::Other(m) if m.starts_with("Choose one of this wallet's own addresses") => {
-            "Choose one of this wallet's own addresses".to_owned()
+            crate::i18n::tr("Choose one of this wallet's own addresses").into_owned()
         }
         CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
-            "An input consolidation is already running".to_owned()
+            crate::i18n::tr("An input consolidation is already running").into_owned()
         }
-        CoreError::WalletLocked => {
-            "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
-                .to_owned()
-        }
+        CoreError::WalletLocked => crate::i18n::tr(
+            "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs",
+        )
+        .into_owned(),
         CoreError::FeeTooLow => {
-            "The fee is too low for the network. Choose a higher fee".to_owned()
+            crate::i18n::tr("The fee is too low for the network. Choose a higher fee").into_owned()
         }
-        CoreError::StillSyncing => STILL_SYNCING.to_owned(),
-        _ => "Couldn't plan the consolidation. Try again".to_owned(),
+        CoreError::StillSyncing => crate::i18n::tr(STILL_SYNCING).into_owned(),
+        _ => crate::i18n::tr("Couldn't plan the consolidation. Try again").into_owned(),
     }
 }
 
@@ -1637,23 +1678,30 @@ fn plan_error_text(e: &CoreError) -> String {
 fn confirm_refusal_text(e: &CoreError) -> String {
     match e {
         CoreError::Other(m) if m.starts_with("The coins changed since this plan was made") => {
-            "The inputs changed since this plan was made. Nothing was sent. Review it again"
-                .to_owned()
+            crate::i18n::tr(
+                "The inputs changed since this plan was made. Nothing was sent. Review it again",
+            )
+            .into_owned()
         }
         CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
-            "An input consolidation is already running. Nothing was sent".to_owned()
+            crate::i18n::tr("An input consolidation is already running. Nothing was sent")
+                .into_owned()
         }
         // P6-X88c C2: a refused CONSOLIDATION confirm (a round-1 coin locked
         // after the plan) gets its own line; Send's refusal keeps its own
         // text (that one is a draft error, shown elsewhere).
-        CoreError::CollateralLocked { .. } => {
-            "A coin in this plan is a locked smartnode collateral. Nothing was sent.".to_owned()
-        }
+        CoreError::CollateralLocked { .. } => crate::i18n::tr(
+            "A coin in this plan is a locked smartnode collateral. Nothing was sent.",
+        )
+        .into_owned(),
         CoreError::UnknownDraft => {
-            "This plan expired or was replaced. Nothing was sent. Review it again".to_owned()
+            crate::i18n::tr("This plan expired or was replaced. Nothing was sent. Review it again")
+                .into_owned()
         }
-        CoreError::WalletLocked => "The wallet locked. Nothing was sent".to_owned(),
-        _ => "Nothing was sent. Review the plan and try again".to_owned(),
+        CoreError::WalletLocked => {
+            crate::i18n::tr("The wallet locked. Nothing was sent").into_owned()
+        }
+        _ => crate::i18n::tr("Nothing was sent. Review the plan and try again").into_owned(),
     }
 }
 
@@ -1680,7 +1728,7 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
     });
     let custom = vm.custom_rate.unwrap_or(0);
     g.set_rate_text(match (vm.preset, vm.custom_rate) {
-        (FeePreset::Custom, None) => SharedString::from("Custom"),
+        (FeePreset::Custom, None) => SharedString::from(crate::i18n::tr("Custom").into_owned()),
         (p, _) => p.rate_text(custom).into(),
     });
     g.set_custom_error(vm.custom_error.as_str().into());
@@ -1714,7 +1762,7 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
     if let Some(p) = vm.plan.as_ref().filter(|_| vm.review_open) {
         // P6-X44: the sheet describes this run (round 1 of the plan).
         let (txs, fee) = round_one(p);
-        g.set_review_coins(count(p.coins, "input", "inputs").into());
+        g.set_review_coins(count(p.coins).into());
         g.set_review_total_in(amount_string(p.total_in_sats).into());
         g.set_review_txs(group_digits(u64::from(txs)).into());
         g.set_review_fee(amount_string(fee).into());
@@ -1723,16 +1771,16 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
         // (P6-X35); an unlabelled own address has none (no empty line).
         let label = match (&vm.destination, &p.destination_label) {
             (_, Some(l)) if !l.is_empty() => l.clone(),
-            (Destination::Unused(_), _) => UNUSED_ADDRESS.to_owned(),
-            (Destination::First, _) => FIRST_ADDRESS.to_owned(),
+            (Destination::Unused(_), _) => crate::i18n::tr(UNUSED_ADDRESS).into_owned(),
+            (Destination::First, _) => crate::i18n::tr(FIRST_ADDRESS).into_owned(),
             _ => String::new(),
         };
         g.set_review_label(label.into());
         g.set_review_rounds(rounds_warning(p).into());
         g.set_review_total(
-            format!(
+            crate::i18n::tr_args(
                 "Total leaving your wallet: {} (fees only)",
-                amount_string(fee)
+                &[&amount_string(fee)],
             )
             .into(),
         );
@@ -1783,7 +1831,7 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm) {
 
     // P6-X44: the "run again" notice.
     g.set_run_notice_shown(vm.run_notice_shown());
-    g.set_run_notice_text(RUN_AGAIN_WARNING.into());
+    g.set_run_notice_text(crate::i18n::tr(RUN_AGAIN_WARNING).into_owned().into());
 
     // The close warning.
     g.set_close_warning_shown(vm.close_warning);

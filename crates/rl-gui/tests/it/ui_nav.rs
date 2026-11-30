@@ -212,16 +212,24 @@ fn welcome_screen_opens_create_restore_import() {
     // A wallet-less start routes to the welcome screen (bootstrap's first
     // route) — its three choices are forward navigation; Escape pops back.
     let (app, _vm) = setup_at(Screen::OnboardingWelcome, 1024, 700);
-    let choices: [(&str, Screen); 3] = [
+    let choices: [(&str, Screen); 4] = [
         ("Create a new wallet", Screen::OnboardingCreate),
         ("Restore from words", Screen::OnboardingRestore),
         ("Import a private key", Screen::OnboardingImport),
+        ("Import a dump file", Screen::OnboardingImport),
     ];
     for (label, screen) in choices {
         by_label(app.as_ref(), label, AccessibleRole::Button)
             .mock_single_click(PointerEventButton::Left);
         pump();
         assert_eq!(app.get_route_mirror(), screen.discriminant(), "{label}");
+        // P6-X139: each import choice opens the form on its own source row.
+        let source = app.global::<rl_gui::OnboardingImport>().get_source_sel();
+        match label {
+            "Import a private key" => assert_eq!(source, 1, "the key field shows"),
+            "Import a dump file" => assert_eq!(source, 0, "the file field shows"),
+            _ => {}
+        }
         assert!(
             app.get_can_go_back_mirror(),
             "{screen:?}: under the welcome"
@@ -234,6 +242,41 @@ fn welcome_screen_opens_create_restore_import() {
             "{screen:?}: Escape back to the welcome screen"
         );
     }
+}
+
+/// P6-R14 F1: the other import button starts a fresh form; the same one
+/// again keeps what was typed.
+#[test]
+fn the_other_import_button_starts_its_own_form() {
+    let (app, vm) = setup_at(Screen::OnboardingWelcome, 1024, 1200);
+    let g = app.global::<rl_gui::OnboardingImport>();
+    let pick = |label: &str| {
+        by_label(app.as_ref(), label, AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        pump();
+    };
+    let back = || {
+        escape(&app);
+        pump();
+    };
+    pick("Import a dump file");
+    for (label, text) in [
+        ("Wallet name", "main"),
+        ("dumpwallet file path", "/tmp/dump.txt"),
+    ] {
+        by_label(app.as_ref(), label, AccessibleRole::TextInput).set_accessible_value(text);
+    }
+    pump();
+    vm.lock().unwrap().onboarding_import_mut().mode_selected(0);
+    back();
+    pick("Import a dump file");
+    assert_eq!(g.get_dump_path(), "/tmp/dump.txt");
+    assert_eq!(g.get_mode_sel(), 0);
+    back();
+    pick("Import a private key");
+    assert_eq!(g.get_mode_sel(), 1, "Fast again");
+    assert_eq!(g.get_dump_path(), "");
+    assert_eq!(g.get_name(), "main", "the name stays");
 }
 
 // ── Item 4: the Settings root links to its three pages ────────────────────

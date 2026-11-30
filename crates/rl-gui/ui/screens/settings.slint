@@ -56,6 +56,15 @@ export global Settings {
     // The colour scheme: 0 = Raptoreum Classic, 1 = Blue, 2 = Ink (applied at once,
     // P6-THEMES).
     in-out property<int> scheme-choice: 0;
+    // The interface language (P6-L0; the Welcome screen shows the same list):
+    // applied at once, `gui.toml` keeps it. The list is filtered by the search
+    // line (the VM writes both), `language-picked` is a row of the shown list.
+    in property<string> language-text: "English";
+    in property<[string]> language-options: [];
+    in property<int> language-current: -1;
+    in-out property<string> language-search: "";
+    callback language-search-edited;
+    callback language-picked(index: int);
     // The services section (P5-B3-1b: onboarding's shared VM) — the VM
     // writes these; the section reads them.
     in property<int> services-load-state: 0; // 0 = loading, 1 = loaded, 2 = error
@@ -139,12 +148,12 @@ export component SettingsScreen inherits Rectangle {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Settings";
+            text: @tr("Settings");
             color: Theme.text;
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Settings";
+            accessible-label: @tr("Settings");
         }
 
         // The form scrolls (home.slint's rows pattern): the column carries
@@ -195,8 +204,8 @@ export component SettingsScreen inherits Rectangle {
                         height: self.preferred-height;
 
                         page-network := KitListRow {
-                            title: "Network and peers";
-                            subtitle: "Nodes, Electrum and the proxy";
+                            title: @tr("Network and peers");
+                            subtitle: @tr("Nodes, Electrum and the proxy");
                             trailing: "→";
                             clicked => {
                                 Settings.page-selected(0);
@@ -210,8 +219,8 @@ export component SettingsScreen inherits Rectangle {
                         }
 
                         page-security := KitListRow {
-                            title: "Security";
-                            subtitle: "Password, words and auto-lock";
+                            title: @tr("Security");
+                            subtitle: @tr("Password, words and auto-lock");
                             trailing: "→";
                             clicked => {
                                 Settings.page-selected(1);
@@ -225,8 +234,8 @@ export component SettingsScreen inherits Rectangle {
                         }
 
                         page-about := KitListRow {
-                            title: "About";
-                            subtitle: "Version and update check";
+                            title: @tr("About");
+                            subtitle: @tr("Version and update check");
                             trailing: "→";
                             clicked => {
                                 Settings.page-selected(2);
@@ -245,12 +254,12 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-currency := Text {
-                        text: "Currency";
+                        text: @tr("Currency");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Currency";
+                        accessible-label: @tr("Currency");
                     }
                 }
 
@@ -300,17 +309,17 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-general := Text {
-                        text: "General";
+                        text: @tr("General");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "General";
+                        accessible-label: @tr("General");
                     }
                 }
 
                 explorer-toggle := KitToggle {
-                    label: "Explorer links";
+                    label: @tr("Explorer links");
                     checked <=> Settings.explorer-links;
                 }
 
@@ -324,17 +333,17 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-theme := Text {
-                        text: "Theme";
+                        text: @tr("Theme");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Theme";
+                        accessible-label: @tr("Theme");
                     }
                 }
 
                 theme-row := KitChipRow {
-                    options: ["Light", "Dark", "System"];
+                    options: [@tr("Light"), @tr("Dark"), @tr("System")];
                     selected-index: Settings.theme-choice;
                     changed(idx) => {
                         Settings.theme-choice = idx;
@@ -352,21 +361,52 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-scheme := Text {
-                        text: "Colour scheme";
+                        text: @tr("Colour scheme");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Colour scheme";
+                        accessible-label: @tr("Colour scheme");
                     }
                 }
 
                 scheme-row := KitChipRow {
-                    options: ["Raptoreum Classic", "Blue", "Ink"];
+                    options: [@tr("Raptoreum Classic"), @tr("Blue"), @tr("Ink")];
                     selected-index: Settings.scheme-choice;
                     changed(idx) => {
                         Settings.scheme-choice = idx;
                         Settings.scheme-selected();
+                    }
+                }
+
+                // ── Language (P6-L0: applied at once) ────────────────────────
+                // The same list the Welcome screen carries.
+                head-language := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-language := Text {
+                        text: @tr("Language");
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: @tr("Language");
+                    }
+                }
+
+                language-select := KitSelect {
+                    label: @tr("Language");
+                    text: Settings.language-text;
+                    options: Settings.language-options;
+                    current-index: Settings.language-current;
+                    search-text <=> Settings.language-search;
+                    search-edited(text) => {
+                        Settings.language-search-edited();
+                    }
+                    picked(i) => {
+                        Settings.language-picked(i);
                     }
                 }
 
@@ -381,19 +421,19 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-time := Text {
-                        text: "Time";
+                        text: @tr("Time");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Time";
+                        accessible-label: @tr("Time");
                     }
                 }
 
                 time-format-row := KitChipRow {
                     accessible-role: AccessibleRole.groupbox;
-                    accessible-label: "Time format";
-                    options: ["12-hour", "24-hour"];
+                    accessible-label: @tr("Time format");
+                    options: [@tr("12-hour"), @tr("24-hour")];
                     selected-index: Settings.time-format-choice;
                     changed(idx) => {
                         Settings.time-format-choice = idx;
@@ -402,7 +442,7 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 time-zone-toggle := KitToggle {
-                    label: "Manually adjust time zone";
+                    label: @tr("Manually adjust time zone");
                     checked <=> Settings.time-zone-manual;
                     changed => {
                         Settings.time-zone-manual-changed();
@@ -410,8 +450,8 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 time-zone-select := KitSelect {
-                    label: "Time zone";
-                    search-placeholder: "Type to search time zones";
+                    label: @tr("Time zone");
+                    search-placeholder: @tr("Type to search time zones");
                     text: Settings.time-zone-text;
                     disabled: !Settings.time-zone-manual;
                     options: Settings.time-zone-options;
@@ -436,21 +476,21 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-decimals := Text {
-                        text: "Decimal places";
+                        text: @tr("Decimal places");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Decimal places";
+                        accessible-label: @tr("Decimal places");
                     }
                 }
 
                 decimals-row-1 := KitChipRow {
                     accessible-role: AccessibleRole.groupbox;
-                    accessible-label: "RTM decimal places";
+                    accessible-label: @tr("RTM decimal places");
                     options: ["0", "1", "2", "3", "4"];
-                    label-suffix: " decimal places";
-                    label-suffix-one: " decimal place";
+                    label-suffix: @tr(" decimal places");
+                    label-suffix-one: @tr(" decimal place");
                     selected-index: Settings.rtm-decimals-choice;
                     changed(idx) => {
                         Settings.rtm-decimals-choice = idx;
@@ -460,9 +500,9 @@ export component SettingsScreen inherits Rectangle {
 
                 decimals-row-2 := KitChipRow {
                     accessible-role: AccessibleRole.groupbox;
-                    accessible-label: "More RTM decimal places";
+                    accessible-label: @tr("More RTM decimal places");
                     options: ["5", "6", "7", "8"];
-                    label-suffix: " decimal places";
+                    label-suffix: @tr(" decimal places");
                     selected-index: Settings.rtm-decimals-choice - 5;
                     changed(idx) => {
                         Settings.rtm-decimals-choice = idx + 5;
@@ -481,7 +521,7 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 decimals-exact := Text {
-                    text: "Send reviews, fees and transaction details always show the exact amount.";
+                    text: @tr("Send reviews, fees and transaction details always show the exact amount.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
@@ -503,12 +543,12 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-services := Text {
-                        text: "Services";
+                        text: @tr("Services");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Services";
+                        accessible-label: @tr("Services");
                     }
                 }
 
@@ -529,16 +569,21 @@ export component SettingsScreen inherits Rectangle {
                         // The toggle's own label is the card's title (the
                         // explorer row's pattern) — a second title Text
                         // beside it read as a duplicated label.
-                        price-toggle := KitToggle {
-                            label: "Show RTM prices";
-                            checked <=> Settings.services-fiat-price;
-                            changed => {
-                                Settings.services-fiat-changed(self.checked);
+                        // The row keeps the card as wide as the others (a toggle's own width caps its column).
+                        HorizontalLayout {
+                            alignment: start;
+
+                            price-toggle := KitToggle {
+                                label: @tr("Show RTM prices");
+                                checked <=> Settings.services-fiat-price;
+                                changed => {
+                                    Settings.services-fiat-changed(self.checked);
+                                }
                             }
                         }
 
                         price-note-t := Text {
-                            text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
+                            text: @tr("Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
@@ -561,16 +606,20 @@ export component SettingsScreen inherits Rectangle {
                         spacing: Theme.s1;
                         padding: Theme.s3;
 
-                        update-toggle := KitToggle {
-                            label: "Check for updates";
-                            checked <=> Settings.services-update-check;
-                            changed => {
-                                Settings.services-update-changed(self.checked);
+                        HorizontalLayout {
+                            alignment: start;
+
+                            update-toggle := KitToggle {
+                                label: @tr("Check for updates");
+                                checked <=> Settings.services-update-check;
+                                changed => {
+                                    Settings.services-update-changed(self.checked);
+                                }
                             }
                         }
 
                         update-note-t := Text {
-                            text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                            text: @tr("Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
@@ -593,16 +642,20 @@ export component SettingsScreen inherits Rectangle {
                         spacing: Theme.s1;
                         padding: Theme.s3;
 
-                        name-check-toggle := KitToggle {
-                            label: "Check asset names with the Raptoreum explorer";
-                            checked <=> Settings.services-name-check;
-                            changed => {
-                                Settings.services-name-check-changed(self.checked);
+                        HorizontalLayout {
+                            alignment: start;
+
+                            name-check-toggle := KitToggle {
+                                label: @tr("Check asset names with the Raptoreum explorer");
+                                checked <=> Settings.services-name-check;
+                                changed => {
+                                    Settings.services-name-check-changed(self.checked);
+                                }
                             }
                         }
 
                         name-check-note-t := Text {
-                            text: "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.";
+                            text: @tr("Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
@@ -625,24 +678,24 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-ipfs := Text {
-                        text: "IPFS asset previews";
+                        text: @tr("IPFS asset previews");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "IPFS asset previews";
+                        accessible-label: @tr("IPFS asset previews");
                     }
                 }
 
                 ipfs-note-t := Text {
-                    text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                    text: @tr("Downloads a preview image from the IPFS gateway only when you open an asset.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                 }
 
                 ipfs-chips := KitChipRow {
-                    options: ["Ask first", "Always on", "Off"];
+                    options: [@tr("Ask first"), @tr("Always on"), @tr("Off")];
                     selected-index: Settings.services-ipfs-sel;
                     changed(idx) => {
                         Settings.services-ipfs-selected(idx);
@@ -651,10 +704,10 @@ export component SettingsScreen inherits Rectangle {
 
                 ipfs-caption-t := Text {
                     text: Settings.services-ipfs-sel == 0
-                        ? "a consent sheet on the first preview"
+                        ? @tr("a consent sheet on the first preview")
                         : Settings.services-ipfs-sel == 1
-                            ? "fetch previews without asking"
-                            : "never fetch previews";
+                            ? @tr("fetch previews without asking")
+                            : @tr("never fetch previews");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     accessible-role: AccessibleRole.text;
@@ -662,10 +715,10 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 if Settings.services-load-state == 0 : services-loading-t := Text {
-                    text: "Loading your settings…";
+                    text: @tr("Loading your settings…");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
-                    accessible-label: "Loading services settings";
+                    accessible-label: @tr("Loading services settings");
                 }
 
                 if Settings.services-error != "" : services-error-t := Text {
@@ -676,7 +729,7 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 save-services-btn := KitButton {
-                    text: "Save services";
+                    text: @tr("Save services");
                     disabled: Settings.services-save-in-flight
                               || Settings.services-load-state != 1;
                     clicked => {

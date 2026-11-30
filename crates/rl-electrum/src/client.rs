@@ -6,8 +6,11 @@
 //! sequential — one outstanding request at a time — so a reply line that
 //! is not the one requested (wrong `id`, an unsolicited notification
 //! while a request is pending) is a malformed response, never silently
-//! consumed. Pipelined bursts ([`ElectrumClient::request_many`] and the
-//! typed [`ElectrumClient::scripthash_get_histories`]) keep up to the
+//! consumed. The one exception is the new-block push of a headers
+//! subscription, which a protocol 1.4 server cannot be asked to stop
+//! (P6-X128): it is skipped wherever a reply is awaited. Pipelined bursts
+//! ([`ElectrumClient::request_many`] and the typed
+//! [`ElectrumClient::scripthash_get_histories`]) keep up to the
 //! 32-reply window (`PIPELINE_WINDOW`) in flight on the same connection
 //! and match each reply by its id, in any arrival order. The typed bursts
 //! stream (finding 041, P6-V40a): each reply is checked as it arrives and
@@ -65,6 +68,20 @@ pub const MAX_HISTORY_PER_ADDRESS: usize = 10_000;
 /// the histories one `VerifiedHistory::prove_many` call proves. Beyond
 /// it the server is refused like an over-long single history.
 pub const MAX_HISTORY_PER_BURST: usize = 50_000;
+
+/// P6-X113: what one reply of the proof burst adds to the read deadline
+/// ([`ElectrumClient::with_read_deadline`]), so the budget follows the
+/// work instead of cutting every long history. Measured 11-29 against a
+/// live server: 3,815 payments (3 requests each below the header base) =
+/// 10,872 replies in 70.8 s, steady at about 155 replies/s; a fixed 60 s
+/// deadline therefore cut every key with more than about 3,200 payments.
+/// 20 ms a reply is a third of that speed: a server that keeps answering
+/// faster than 50 replies/s is never cut, a slower one (the trickler of
+/// finding 012) still is, once the base budget and what it earned are
+/// spent. The work itself is capped ([`MAX_HISTORY_PER_ADDRESS`],
+/// [`MAX_HISTORY_PER_BURST`]). History replies earn nothing: a server
+/// cannot buy time with lines that prove nothing.
+pub const PROOF_REPLY_CREDIT: Duration = Duration::from_millis(20);
 
 /// The reply-line cap for one method (finding 041): most methods answer
 /// in a few hundred bytes, so the blanket [`MAX_REPLY_BYTES`] (8 MiB) is
@@ -349,11 +366,26 @@ impl ElectrumClient {
     /// expired deadline fails the read immediately as a timeout. The
     /// fast-restore exchange shares one deadline across the whole
     /// exchange, so a slow or trickling server hits it instead of
-    /// holding the restore out the per-reply timeout per request.
+    /// holding the restore out the per-reply timeout per request. The
+    /// replies of a proof burst move it on ([`PROOF_REPLY_CREDIT`]).
     #[must_use]
     pub fn with_read_deadline(mut self, deadline: Instant) -> Self {
         self.read_deadline = Some(deadline);
         self
+    }
+
+    /// The overall read deadline, `None` without one: where
+    /// [`Self::with_read_deadline`] put it, plus what the replies of a
+    /// proof burst earned since ([`PROOF_REPLY_CREDIT`], P6-X113).
+    #[must_use]
+    pub fn read_deadline(&self) -> Option<Instant> {
+        self.read_deadline
+    }
+
+    /// Move the overall read deadline of a live connection (see
+    /// [`Self::with_read_deadline`]).
+    pub fn set_read_deadline(&mut self, deadline: Instant) {
+        self.read_deadline = Some(deadline);
     }
 
     /// Provenance of this connection (version once fetched, fingerprint
@@ -600,9 +632,9 @@ impl ElectrumClient {
     }
 
     /// `blockchain.headers.unsubscribe` — end the subscription started
-    /// by [`Self::headers_subscribe`], so the `new_block` pushes cannot
-    /// land between the replies of a later pipelined burst (where an
-    /// unsolicited line would fail the burst as malformed).
+    /// by [`Self::headers_subscribe`]. Protocol 1.4 does not have the
+    /// method (the curated servers answer with an RPC error): a push that
+    /// arrives later is skipped (P6-X128).
     pub async fn headers_unsubscribe(&mut self) -> Result<bool, ElectrumError> {
         let id = self.next_id();
         self.write_line(&json!({
@@ -629,7 +661,7 @@ impl ElectrumClient {
     ///
     /// One JSON-RPC error object (any id), a malformed line, a reply for
     /// an id this burst did not assign (including a pushed
-    /// notification), a timeout or an EOF fails the whole burst — nothing
+    /// notification other than a new block's), a timeout or an EOF fails the whole burst — nothing
     /// is returned partial. Returns one `result` value per request, in
     /// request order. The typed bursts stream instead (finding 041,
     /// P6-V40a): they check each reply as it arrives and keep only the
@@ -651,6 +683,7 @@ impl ElectrumClient {
             reqs.len(),
             cap,
             LineCheck::Plain,
+            Duration::ZERO,
             |i| (reqs[i].0, reqs[i].1.clone()),
             |pos, result| {
                 out[pos] = result;
@@ -671,12 +704,16 @@ impl ElectrumClient {
     /// `request_many`; an error from `on_reply` also ends the burst. After
     /// any error the connection is mid-burst: the caller drops it, as
     /// after a failed `request_many`. `cap` bounds each reply line;
-    /// `check` adds the history pre-parse check ([`LineCheck::History`]).
+    /// `check` adds the history pre-parse check ([`LineCheck::History`]);
+    /// `credit` is what each matched reply adds to the read deadline
+    /// (P6-X113: [`PROOF_REPLY_CREDIT`] for the proof burst, nothing for
+    /// every other one).
     pub(crate) async fn request_stream<'m, M, F>(
         &mut self,
         n: usize,
         cap: usize,
         check: LineCheck,
+        credit: Duration,
         mut make: M,
         mut on_reply: F,
     ) -> Result<(), ElectrumError>
@@ -687,15 +724,20 @@ impl ElectrumClient {
         // Finding 041: when the caller has not set a read deadline, bound
         // the whole burst with one — a base of 120 s plus 2 s per request —
         // so a server that answers with blank lines (or stalls) cannot
-        // hold the exchange open indefinitely. The prior deadline is
-        // restored on every exit (the inner burst completes either way).
-        let prev = self.read_deadline;
-        if prev.is_none() {
+        // hold the exchange open indefinitely. It is dropped again on every
+        // exit (the inner burst completes either way). The caller's own
+        // deadline stays, with what the burst earned (P6-X113).
+        let own = self.read_deadline.is_none();
+        if own {
             // 120 s base + 2 s per request, in one addition.
             self.read_deadline = Some(Instant::now() + Duration::from_secs(120 + 2 * n as u64));
         }
-        let result = self.burst(n, cap, check, &mut make, &mut on_reply).await;
-        self.read_deadline = prev;
+        let result = self
+            .burst(n, cap, check, credit, &mut make, &mut on_reply)
+            .await;
+        if own {
+            self.read_deadline = None;
+        }
         result
     }
 
@@ -707,6 +749,7 @@ impl ElectrumClient {
         n: usize,
         cap: usize,
         check: LineCheck,
+        credit: Duration,
         make: &mut M,
         on_reply: &mut F,
     ) -> Result<(), ElectrumError>
@@ -719,6 +762,7 @@ impl ElectrumClient {
         for i in 0..n {
             while pending.len() == PIPELINE_WINDOW {
                 let (pos, result) = self.take_reply(&pending, cap, check).await?;
+                self.earn(credit);
                 pending.retain(|&p| p.1 != pos);
                 on_reply(pos, result)?;
             }
@@ -734,10 +778,18 @@ impl ElectrumClient {
         }
         while !pending.is_empty() {
             let (pos, result) = self.take_reply(&pending, cap, check).await?;
+            self.earn(credit);
             pending.retain(|&p| p.1 != pos);
             on_reply(pos, result)?;
         }
         Ok(())
+    }
+
+    /// A matched reply moves the read deadline on by `credit` (P6-X113).
+    fn earn(&mut self, credit: Duration) {
+        if let Some(deadline) = self.read_deadline.as_mut() {
+            *deadline += credit;
+        }
     }
 
     /// The typed history burst: every `scripthash`'s full history in one
@@ -762,6 +814,7 @@ impl ElectrumClient {
             scripthashes.len(),
             reply_cap(GET_HISTORY),
             LineCheck::History,
+            Duration::ZERO,
             |i| (GET_HISTORY, json!([scripthashes[i]])),
             |i, result| {
                 let history = decode_history_result(&result)
@@ -799,20 +852,11 @@ impl ElectrumClient {
         cap: usize,
         check: LineCheck,
     ) -> Result<(usize, Value), ElectrumError> {
-        let line = self
-            .read_line(cap)
-            .await
-            .map_err(|e| read_end_error_for(e, check))?;
-        if check == LineCheck::History {
-            history_line_check(&line)?;
-        }
-        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
-            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
-        })?;
+        let mut v = self.read_reply(cap, check).await?;
         let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
             ElectrumError::Malformed(format!(
                 "reply without an unsigned-integer id in {}",
-                truncate(&line, 120)
+                truncate(&v.to_string(), 120)
             ))
         })?;
         let pos = pending
@@ -942,6 +986,38 @@ impl ElectrumClient {
         }
     }
 
+    /// Read the next reply line and parse it, skipping the new-block pushes
+    /// of a headers subscription (P6-X128). With [`LineCheck::History`] a
+    /// line that cannot hold a history within the caps is refused before it
+    /// is parsed (finding 041, P6-V40a).
+    ///
+    /// Protocol 1.4 has no `headers.unsubscribe`, so once the tip was read
+    /// ([`Self::headers_subscribe`]) the server pushes a line at every new
+    /// block for as long as the connection lives. Before, such a line failed
+    /// the whole exchange: every Fast import that ran into a new block.
+    /// Each push starts a new read bound (the read deadline stays), so one
+    /// wait takes at most [`MAX_HEADER_PUSHES`] of them.
+    async fn read_reply(&mut self, cap: usize, check: LineCheck) -> Result<Value, ElectrumError> {
+        for _ in 0..=MAX_HEADER_PUSHES {
+            let line = self
+                .read_line(cap)
+                .await
+                .map_err(|e| read_end_error_for(e, check))?;
+            if check == LineCheck::History {
+                history_line_check(&line)?;
+            }
+            let v: Value = serde_json::from_str(&line).map_err(|e| {
+                ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
+            })?;
+            if !is_header_push(&v) {
+                return Ok(v);
+            }
+        }
+        Err(ElectrumError::Malformed(
+            "new-block announcements instead of a reply".into(),
+        ))
+    }
+
     /// Read the single-object reply for `id` and hand back its `result`
     /// value; a JSON-RPC error object becomes [`ElectrumError::Rpc`].
     /// The reply line is bounded by the method's cap (`cap`).
@@ -959,16 +1035,7 @@ impl ElectrumClient {
         cap: usize,
         check: LineCheck,
     ) -> Result<Value, ElectrumError> {
-        let line = self
-            .read_line(cap)
-            .await
-            .map_err(|e| read_end_error_for(e, check))?;
-        if check == LineCheck::History {
-            history_line_check(&line)?;
-        }
-        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
-            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
-        })?;
+        let mut v = self.read_reply(cap, check).await?;
         let got = v.get("id").and_then(Value::as_u64).unwrap_or(u64::MAX);
         if got != id {
             return Err(ElectrumError::Malformed(format!(
@@ -989,6 +1056,17 @@ impl ElectrumClient {
             .map(Value::take)
             .ok_or_else(|| ElectrumError::Malformed(format!("id {id}: neither result nor error")))
     }
+}
+
+/// The new-block pushes one wait for a reply skips at most (P6-X128): a
+/// mainnet block takes two minutes, a wait for one reply seconds.
+const MAX_HEADER_PUSHES: usize = 8;
+
+/// Whether `v` is the push of a headers subscription: that method, and no
+/// request id (absent as ElectrumX sends it, or null).
+fn is_header_push(v: &Value) -> bool {
+    v.get("id").is_none_or(Value::is_null)
+        && v.get("method").and_then(Value::as_str) == Some("blockchain.headers.subscribe")
 }
 
 /// Why [`ElectrumClient::read_line`] ended without a line.

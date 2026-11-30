@@ -1,0 +1,4103 @@
+# Raptor Lite GUI texts, ms. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ms\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (kira-kira {} jika disahkan sekarang)"
+
+msgid " Fee Estimate: {}."
+msgstr " Anggaran yuran: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM untuk yuran."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, melebihi had 255 RTM untuk dompet ini. Tiada apa yang dihantar."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Jalankan semula penyatuan selepas transaksi ini disahkan untuk menggabungkan output tersebut."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " Fail ini menetapkan proksi (socks5). Tetapan lalai menyambung tanpa proksi."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " sudah wujud dalam rangkaian. Tiada apa yang dibelanjakan. Pilih nama lain dan cuba lagi."
+
+msgid " are already used. Nothing was spent."
+msgstr " telah habis digunakan. Tiada apa yang dibelanjakan."
+
+msgid " decimal place"
+msgstr " tempat perpuluhan"
+
+msgid " decimal places"
+msgstr " tempat perpuluhan"
+
+msgid " filter"
+msgstr " penapis"
+
+msgid " inputs"
+msgstr " input"
+
+msgid " mints are used."
+msgstr " penempaan yang diperuntukkan telah digunakan."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" bukan mata wang yang disokong (senarai tetap)"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" bukan entri pelayan host:port yang sah"
+
+msgid "#{} is listed twice"
+msgstr "#{} disenaraikan dua kali"
+
+msgid "#{} is not held"
+msgstr "#{} tiada dalam pegangan"
+
+msgid "(unknown)"
+msgstr "(tidak diketahui)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", dan percubaan untuk bermula semula dengan tetapan sebelumnya juga gagal ({})"
+
+msgid ", ready {}"
+msgstr ", sedia {}"
+
+msgid ", whichever comes first"
+msgstr ", mengikut mana-mana yang lebih awal"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} mula (masa unix {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke hanya berjalan pada regtest (rangkaian ialah {})"
+
+msgid "0 to 8"
+msgstr "0 hingga 8"
+
+msgid "1 block"
+msgstr "1 blok"
+
+msgid "1 day"
+msgstr "1 hari"
+
+msgid "1 hour"
+msgstr "1 jam"
+
+msgid "1 minute"
+msgstr "1 minit"
+
+msgid "1 peer"
+msgstr "1 rakan setara"
+
+msgid "1 second"
+msgstr "1 saat"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 hingga 65535. Had ini tidak boleh dinaikkan kemudian."
+
+msgid "1 transaction"
+msgstr "1 transaksi"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1 transaksi dihantar. Ia muncul dalam Aktiviti sebagai pemindahan kepada diri sendiri."
+
+msgid "12 characters"
+msgstr "12 aksara"
+
+msgid "12 words"
+msgstr "12 perkataan"
+
+msgid "12-hour"
+msgstr "12 jam"
+
+msgid "24 words"
+msgstr "24 perkataan"
+
+msgid "24-hour"
+msgstr "24 jam"
+
+msgid "2FA code"
+msgstr "Kod 2FA"
+
+msgid "2FA is off."
+msgstr "2FA dimatikan."
+
+msgid "2FA is on."
+msgstr "2FA dihidupkan."
+
+msgid "2FA is still on."
+msgstr "2FA masih aktif."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA tidak dihidupkan. Kembali dan mulakan semula persediaan."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "2FA dimatikan dengan {} pada {}"
+
+msgid "3 peers"
+msgstr "3 rakan setara"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 hingga 128 aksara: A-Z, 0-9, titik, garis bawah"
+
+msgid "6 peers"
+msgstr "6 rakan setara"
+
+msgid "6-digit code"
+msgstr "Kod 6 digit"
+
+msgid "<current month>"
+msgstr "<bulan semasa>"
+
+msgid "<genesis month>"
+msgstr "<bulan genesis>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Future ialah RTM yang dihantar sekarang. Penerima hanya boleh membelanjakannya setelah bilangan blok atau tempoh yang ditetapkan berlalu sejak transaksi disahkan."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Satu syiling dalam rancangan ini ialah cagaran nod pintar yang dikunci. Tiada apa yang dihantar."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Syiling yang jumlahnya tepat sama dengan cagaran nod pintar dikunci agar tidak dibelanjakan melalui penghantaran, sapuan atau penyatuan."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Fail dengan nama itu sudah ada. Pilih nama lain."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Fail dengan nama ini sudah wujud. Pilih nama atau folder lain."
+
+msgid "A lower-case letter"
+msgstr "Huruf kecil"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Ganjaran perlombongan dan ganjaran nod pintar."
+
+msgid "A mining reward."
+msgstr "Ganjaran perlombongan."
+
+msgid "A mint is waiting for a block."
+msgstr "Penempaan sedang menunggu blok."
+
+msgid "A number"
+msgstr "Nombor"
+
+msgid "A smartnode reward."
+msgstr "Ganjaran nod pintar."
+
+msgid "A special character"
+msgstr "Aksara khas"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "Dompet sudah wujud dalam folder ini. Mulakan semula Raptor Lite untuk membukanya"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "Dompet sudah wujud dalam folder ini. Mulakan semula Raptor Lite untuk membukanya."
+
+msgid "A wallet with this name"
+msgstr "Dompet dengan nama ini"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Dompet dengan nama ini sudah ada di sini. Pilih nama lain."
+
+msgid "About"
+msgstr "Perihal"
+
+msgid "About the time zone"
+msgstr "Tentang zon waktu"
+
+msgid "About {} left"
+msgstr "Kira-kira {} berbaki"
+
+msgid "Account xpub (watch-only)"
+msgstr "xpub akaun (pantau sahaja)"
+
+msgid "Activity"
+msgstr "Aktiviti"
+
+msgid "Add"
+msgstr "Tambah"
+
+msgid "Address"
+msgstr "Alamat"
+
+msgid "Address book"
+msgstr "Buku alamat"
+
+msgid "Address copied"
+msgstr "Alamat disalin"
+
+msgid "Address is required"
+msgstr "Alamat diperlukan"
+
+msgid "Address outside this wallet"
+msgstr "Alamat di luar dompet ini"
+
+msgid "Addresses I send to"
+msgstr "Alamat penerima"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Alamat yang anda simpan untuk membuat bayaran. Syiling yang dihantar ke alamat ini keluar daripada dompet ini."
+
+msgid "All"
+msgstr "Semua"
+
+msgid "All "
+msgstr "Semua "
+
+msgid "All 3 mints are used."
+msgstr "Kesemua 3 penempaan telah digunakan."
+
+msgid "All files"
+msgstr "Semua fail"
+
+msgid "All mints of "
+msgstr "Kuota penempaan bagi "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Kuota penempaan bagi GOLD telah habis digunakan. Tiada apa yang dibelanjakan."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Kuota penempaan bagi {} telah habis digunakan. Tiada apa yang dibelanjakan."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Semua sambungan dompet (rakan setara, Electrum, harga, kemas kini, IPFS) melalui proksi. Jika proksi tidak berfungsi, dompet tidak akan membuat sebarang sambungan."
+
+msgid "All {} mints are used."
+msgstr "Kesemua {} penempaan yang diperuntukkan telah digunakan."
+
+msgid "All {} words valid"
+msgstr "Semua {} perkataan sah"
+
+msgid "Allow changes later"
+msgstr "Benarkan perubahan kemudian"
+
+msgid "Allow previews"
+msgstr "Benarkan pratonton"
+
+msgid "Allowed"
+msgstr "Dibenarkan"
+
+msgid "Always on"
+msgstr "Sentiasa aktif"
+
+msgid "Amount"
+msgstr "Jumlah"
+
+msgid "Amount (RTM)"
+msgstr "Jumlah (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Jumlah (fiat)"
+
+msgid "Amount ({})"
+msgstr "Jumlah ({})"
+
+msgid "Amount copied"
+msgstr "Jumlah disalin"
+
+msgid "Amount is too large"
+msgstr "Jumlah terlalu besar"
+
+msgid "Amount must be more than zero"
+msgstr "Jumlah mesti lebih daripada sifar"
+
+msgid "Amount per mint"
+msgstr "Jumlah setiap penempaan"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Jumlah sentiasa dibundarkan ke bawah: {} dipaparkan sebagai {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Jumlah dipaparkan sepenuhnya: {}."
+
+msgid "An ID is too large"
+msgstr "Satu ID terlalu besar"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Aset ialah token pada Raptoreum dalam bentuk sejumlah unit yang boleh saling menggantikan atau satu set ID unik (NFT). Setiap aset dijejak secara berasingan."
+
+msgid "An input consolidation is already running"
+msgstr "Penyatuan input sedang berjalan"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Penyatuan input sedang berjalan. Tiada apa yang dihantar"
+
+msgid "An upper-case letter"
+msgstr "Huruf besar"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Transaksi lain sedang membelanjakan syiling yang sama, jadi bayaran ini mungkin tidak berjaya. Semak Aktiviti sebelum menghantar semula. Syiling kekal diperuntukkan sehingga salah satu transaksi disahkan (maksimum 48 jam)"
+
+msgid "Another wallet's address…"
+msgstr "Alamat dompet lain…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Sesiapa yang menggunakan komputer ini boleh menghantar semasa dompet tidak dikunci."
+
+msgid "Ask again before sending"
+msgstr "Tanya semula sebelum menghantar"
+
+msgid "Ask first"
+msgstr "Tanya dahulu"
+
+msgid "Ask the Electrum servers"
+msgstr "Minta maklumat daripada pelayan Electrum"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Minta metadata aset ini daripada {}? Pelayan akan mengetahui bahawa anda berminat dengan aset ini."
+
+msgid "Asking the Electrum servers"
+msgstr "Meminta maklumat daripada pelayan Electrum"
+
+msgid "Asking the server…"
+msgstr "Sedang meminta metadata daripada pelayan…"
+
+msgid "Asking {}…"
+msgstr "Sedang meminta metadata daripada {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Menghantar pertanyaan kepada pelayan Electrum. Pelayan dapat melihat alamat IP anda dan alamat yang anda semak (VPN menyembunyikan alamat IP anda)."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Menyemak dengan GitHub sekali sehari sama ada versi Raptor Lite yang lebih baharu tersedia. Tiada apa-apa yang dimuat turun secara automatik."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Aplikasi meminta kod daripada aplikasi pengesah anda apabila anda membuka kunci dompet. Ini melindungi aplikasi pada komputer ini. Sesiapa yang mempunyai salinan fail dompet dan kata laluan anda masih boleh membuka dompet itu, jadi gunakan kata laluan yang kukuh."
+
+msgid "Asset ID"
+msgstr "ID aset"
+
+msgid "Asset amount"
+msgstr "Jumlah aset"
+
+msgid "Asset caption"
+msgstr "Kapsyen aset"
+
+msgid "Asset decimals"
+msgstr "Tempat perpuluhan aset"
+
+msgid "Asset detail"
+msgstr "Butiran aset"
+
+msgid "Asset name"
+msgstr "Nama aset"
+
+msgid "Asset preview"
+msgstr "Pratonton aset"
+
+msgid "Asset unique IDs"
+msgstr "ID unik aset"
+
+msgid "Asset unit"
+msgstr "Unit aset"
+
+msgid "Asset · confirmed"
+msgstr "Aset · disahkan"
+
+msgid "Assets"
+msgstr "Aset"
+
+msgid "Aug"
+msgstr "Ogo"
+
+msgid "August"
+msgstr "Ogos"
+
+msgid "Authenticator code"
+msgstr "Kod pengesah"
+
+msgid "Auto-lock"
+msgstr "Kunci automatik"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Kunci automatik · penghantaran · kata laluan · papar perkataan pemulihan (salinan sandaran)"
+
+msgid "Available"
+msgstr "Tersedia"
+
+msgid "Available "
+msgstr "Tersedia "
+
+msgid "Available: {} RTM"
+msgstr "Tersedia: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Tersedia: … RTM"
+
+msgid "Back"
+msgstr "Kembali"
+
+msgid "Back up first:"
+msgstr "Buat salinan sandaran dahulu:"
+
+msgid "Back up the wallet file"
+msgstr "Sandarkan fail dompet"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Sandarkan fail dompet (disulitkan)"
+
+msgid "Backup file"
+msgstr "Fail salinan sandaran"
+
+msgid "Backup password"
+msgstr "Kata laluan salinan sandaran"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Salinan sandaran telah dipulihkan. Buka kunci dompet dengan kata laluannya. Dompet akan meneruskan penyegerakan dari masa salinan sandaran dibuat."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Salinan sandaran disimpan ({}) sebagai {}"
+
+msgid "Backup(ok: {})"
+msgstr "Salinan sandaran(ok: {})"
+
+msgid "Balance"
+msgstr "Baki"
+
+msgid "Base32 in fours"
+msgstr "Base32 dalam empat"
+
+msgid "Before you make a new address"
+msgstr "Sebelum anda menjana alamat baharu"
+
+msgid "Begin"
+msgstr "Mula"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Mula(Ok(dihapus))"
+
+msgid "Block height: {}"
+msgstr "Ketinggian blok: {}"
+
+msgid "Block {}"
+msgstr "Blok {}"
+
+msgid "Block {} of {}"
+msgstr "Blok {} daripada {}"
+
+msgid "Blocks"
+msgstr "Blok"
+
+msgid "Blocks line"
+msgstr "Baris blok"
+
+msgid "Blue"
+msgstr "Biru"
+
+msgid "Build future send"
+msgstr "Bina transaksi Future"
+
+msgid "Building…"
+msgstr "Membina…"
+
+msgid "Button"
+msgstr "Butang"
+
+msgid "CSV file"
+msgstr "fail CSV"
+
+msgid "Cancel"
+msgstr "Batal"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Tidak dapat menyalin kerana terdapat lebih daripada satu alamat"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Tidak dapat menyalin kerana terdapat lebih daripada satu output"
+
+msgid "Catching up 1 new block"
+msgstr "Menyegerakkan 1 blok baharu"
+
+msgid "Catching up {} new blocks"
+msgstr "Menyegerakkan {} blok baharu"
+
+msgid "Certificate question"
+msgstr "Soalan sijil"
+
+msgid "Change password"
+msgstr "Tukar kata laluan"
+
+msgid "Change — back to your wallet"
+msgstr "Baki pulangan — kembali ke dompet anda"
+
+msgid "Changes later"
+msgstr "Perubahan kemudian"
+
+msgid "Changing the switch failed — try again"
+msgstr "Gagal menukar tetapan suis — cuba lagi"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Semak nama aset melalui penjelajah blok Raptoreum"
+
+msgid "Check for updates"
+msgstr "Semak kemas kini"
+
+msgid "Check the fields marked in red."
+msgstr "Semak medan yang ditanda merah."
+
+msgid "Check this computer's date and time."
+msgstr "Semak tarikh dan masa komputer ini."
+
+msgid "Checking a few blocks once more"
+msgstr "Menyemak beberapa blok sekali lagi"
+
+msgid "Checking for spent coins"
+msgstr "Menyemak syiling yang telah dibelanjakan"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Menyemak syiling yang telah dibelanjakan, {} daripada {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Menyemak bayaran {} daripada {}"
+
+msgid "Chip"
+msgstr "Cip"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Pilih fail salinan sandaran yang dibuat dengan Raptor Lite, beri nama kepada dompet dan masukkan kata laluan yang digunakan untuk membuat salinan itu."
+
+msgid "Choose a file name"
+msgstr "Pilih nama fail"
+
+msgid "Choose a file name for the backup."
+msgstr "Pilih nama fail untuk salinan sandaran."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Pilih folder di luar folder data Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Pilih kata laluan baharu"
+
+msgid "Choose a password"
+msgstr "Pilih kata laluan"
+
+msgid "Choose a strong password"
+msgstr "Kata laluan kuat"
+
+msgid "Choose a wallet name"
+msgstr "Pilih nama dompet"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Pilih salah satu alamat milik dompet ini"
+
+msgid "Choose the backup file."
+msgstr "Pilih fail salinan sandaran."
+
+msgid "Choose wallet file…"
+msgstr "Pilih fail dompet…"
+
+msgid "Clear end date"
+msgstr "Kosongkan tarikh akhir"
+
+msgid "Clear start date"
+msgstr "Kosongkan tarikh mula"
+
+msgid "Close"
+msgstr "Tutup"
+
+msgid "Close anyway"
+msgstr "Tutup juga"
+
+msgid "Close menu"
+msgstr "Tutup menu"
+
+msgid "Close the status legend"
+msgstr "Tutup petunjuk status"
+
+msgid "Close window note"
+msgstr "Nota penutupan tetingkap"
+
+msgid "Code"
+msgstr "Kod"
+
+msgid "Code from your app"
+msgstr "Kod daripada aplikasi anda"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Syiling dalam Future yang dibuka kuncinya selepas bilangan blok atau tempoh yang ditetapkan berlalu."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Syiling yang dikunci dalam Future kekal dalam dompet ini."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Syiling yang belum boleh dibelanjakan kekal dalam dompet ini."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Syiling yang terlalu kecil nilainya untuk dipindahkan secara berbaloi dibekukan apabila diterima. Nyahbekukan satu syiling untuk membelanjakannya bersama syiling anda yang lain."
+
+msgid "Coins you can spend now."
+msgstr "Syiling yang boleh anda belanjakan sekarang."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Syiling yang boleh anda belanjakan sekarang. Baris ≈ ialah anggaran dalam mata wang pilihan anda."
+
+msgid "Colour scheme"
+msgstr "Skema warna"
+
+msgid "Combine inputs smaller than"
+msgstr "Gabungkan input yang lebih kecil daripada"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Menggabungkan banyak input kecil menjadi beberapa yang besar, supaya pembayaran besar muat dalam satu transaksi."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Penyatuan input mengaitkan alamat input tersebut pada rantaian blok. Alamat yang belum digunakan memastikan hasil penyatuan kekal berasingan daripada alamat yang telah anda kongsi."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Kunci dompet ini diperlukan untuk menggabungkan input. Dompet pantau sahaja tidak boleh menggabungkan input"
+
+msgid "Confirm"
+msgstr "Sahkan"
+
+msgid "Confirm and send"
+msgstr "Sahkan dan hantar"
+
+msgid "Confirmation question"
+msgstr "Soalan pengesahan"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Pengesahan: {} · Ketinggian blok: {}"
+
+msgid "Confirmed"
+msgstr "Disahkan"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Disahkan — 6 blok, atau 1 blok untuk bayaran yang dikunci oleh InstantSend."
+
+msgid "Conflicted"
+msgstr "Bercanggah"
+
+msgid "Connect to the network"
+msgstr "Sambung ke rangkaian"
+
+msgid "Connecting"
+msgstr "Menyambung"
+
+msgid "Connecting to peers"
+msgstr "Menyambung ke rakan setara"
+
+msgid "Connecting…"
+msgstr "Menyambung…"
+
+msgid "Connections"
+msgstr "Sambungan"
+
+msgid "Contact"
+msgstr "Kenalan"
+
+msgid "Contact address"
+msgstr "Alamat kenalan"
+
+msgid "Contact address copied"
+msgstr "Alamat kenalan disalin"
+
+msgid "Contact name"
+msgstr "Nama kenalan"
+
+msgid "Continue"
+msgstr "Teruskan"
+
+msgid "Copied"
+msgstr "Disalin"
+
+msgid "Copy address"
+msgstr "Salin alamat"
+
+msgid "Copy amount"
+msgstr "Salin jumlah"
+
+msgid "Copy contact address"
+msgstr "Salin alamat kenalan"
+
+msgid "Copy contact address {}"
+msgstr "Salin alamat kenalan {}"
+
+msgid "Copy failed"
+msgstr "Gagal menyalin"
+
+msgid "Copy input address"
+msgstr "Salin alamat input"
+
+msgid "Copy my address"
+msgstr "Salin alamat saya"
+
+msgid "Copy my address {}"
+msgstr "Salin alamat saya {}"
+
+msgid "Copy output address"
+msgstr "Salin alamat output"
+
+msgid "Copy payment link"
+msgstr "Salin pautan bayaran"
+
+msgid "Copy transaction ID"
+msgstr "Salin ID transaksi"
+
+msgid "Copy transaction id"
+msgstr "Salin ID transaksi"
+
+msgid "Copy {}"
+msgstr "Salin {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Tidak dapat membuka penjelajah blok: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Tidak dapat membuka pautan: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Tidak dapat membuka sejarah dompet ini — percubaan akan diulang. Baki dan aktiviti mungkin tidak lengkap sehingga sejarah dapat dibuka."
+
+msgid "Could not save the contact"
+msgstr "Tidak dapat menyimpan kenalan"
+
+msgid "Could not save the label"
+msgstr "Gagal menyimpan label"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Gagal mengesahkan metadata untuk aset {}… — akan cuba lagi"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Gagal membuat salinan sandaran dompet. Cuba lagi."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Gagal menukar status kunci cagaran. Cuba lagi"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Gagal menyemak nama ini buat masa ini. Rangkaian akan menyemaknya apabila anda mencipta aset. Jika nama itu sudah digunakan, tiada yuran dikenakan."
+
+msgid "Couldn't count the transactions."
+msgstr "Gagal mengira transaksi."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Gagal mencipta dompet. Cuba lagi"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Gagal mendapatkan alamat yang belum digunakan. Cuba lagi"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Gagal mengimport dompet. Semak maklumat yang anda masukkan dan cuba lagi"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Gagal memuatkan aktiviti. Buka semula halaman Aktiviti untuk mencuba lagi."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Gagal memuatkan tetapan anda. Mencuba lagi"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Gagal merancang penyatuan. Cuba lagi"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Tidak dapat menghubungi pelayan Electrum. Kini menggunakan rangkaian rakan setara (lebih perlahan, tetapi lebih menjaga privasi)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Gagal menghubungi rangkaian, jadi tiada apa yang dihantar. Semak sambungan internet anda dan cuba lagi"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Gagal membaca atau menyimpan fail dompet. Semak folder dan ruang kosong pada cakera, kemudian cuba lagi"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Gagal membaca fail itu. Cuba lagi atau pilih fail lain."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Gagal membaca transaksi dompet. Cuba lagi."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Gagal memulihkan salinan sandaran. Cuba lagi."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Gagal memulihkan dompet. Semak maklumat yang anda masukkan dan cuba lagi"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Gagal menyimpan salinan sandaran di situ. Semak folder dan cuba lagi."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Gagal menyimpan fail di situ. Semak folder dan cuba lagi."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Gagal menyimpan tetapan anda. Cuba lagi"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Tidak dapat menghidupkan pratonton. Cuba lagi"
+
+msgid "Counting…"
+msgstr "Mengira…"
+
+msgid "Create a new wallet"
+msgstr "Cipta dompet baharu"
+
+msgid "Create a wallet"
+msgstr "Cipta dompet"
+
+msgid "Create asset"
+msgstr "Cipta aset"
+
+msgid "Create wallet"
+msgstr "Cipta dompet"
+
+msgid "Create {}"
+msgstr "Cipta {}"
+
+msgid "Created asset {}"
+msgstr "Aset {} dicipta"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Yuran penciptaan ialah {} RTM. Setiap penempaan dikenakan yuran tambahan sebanyak {} RTM. Rangkaian menetapkan yuran ini. Nama diberikan kepada yang mendaftar dahulu."
+
+msgid "Creation fee"
+msgstr "Yuran penciptaan"
+
+msgid "Currency"
+msgstr "Mata wang"
+
+msgid "Current password"
+msgstr "Kata laluan semasa"
+
+msgid "Custom"
+msgstr "Tersuai"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Yuran tersuai (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Tersuai · {} sat/vB"
+
+msgid "Dark"
+msgstr "Gelap"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Tarikh dalam fail menggunakan zon waktu ini. Untuk mengubahnya, buka Tetapan → Masa, hidupkan Laraskan zon waktu secara manual, dan pilih satu zon."
+
+msgid "Day"
+msgstr "Hari"
+
+msgid "Days"
+msgstr "Hari"
+
+msgid "Dec"
+msgstr "Dis"
+
+msgid "December"
+msgstr "Disember"
+
+msgid "Decimal places"
+msgstr "Tempat perpuluhan"
+
+msgid "Decimals"
+msgstr "Tempat perpuluhan"
+
+msgid "Decimals: {}"
+msgstr "Tempat perpuluhan: {}"
+
+msgid "Delete"
+msgstr "Padam"
+
+msgid "Delete {}"
+msgstr "Padam {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Padam {}? Nama itu juga akan hilang daripada entri sejarah transaksi."
+
+msgid "Details"
+msgstr "Butiran"
+
+msgid "Digits only"
+msgstr "Angka sahaja"
+
+msgid "Dismiss"
+msgstr "Tutup"
+
+msgid "Dismiss the 2FA line"
+msgstr "Sembunyikan baris 2FA"
+
+msgid "Don't send"
+msgstr "Jangan hantar"
+
+msgid "Done"
+msgstr "Selesai"
+
+msgid "Download block headers"
+msgstr "Muat turun pengepala blok"
+
+msgid "Downloading headers"
+msgstr "Memuat turun pengepala"
+
+msgid "Downloading headers, {}"
+msgstr "Memuat turun pengepala, {}"
+
+msgid "Downloading older headers"
+msgstr "Memuat turun pengepala lama"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Memuat turun imej pratonton daripada get laluan IPFS hanya apabila anda membuka aset."
+
+msgid "Dropped"
+msgstr "Digugurkan"
+
+msgid "Dump file"
+msgstr "Fail eksport"
+
+msgid "Duration is too large"
+msgstr "Tempoh terlalu panjang"
+
+msgid "Dust"
+msgstr "Habuk"
+
+msgid "ETA line"
+msgstr "Baris ETA"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Setiap penempaan menghasilkan tepat jumlah token yang ditetapkan di sini. Jumlah ini ditetapkan ketika aset dicipta."
+
+msgid "Economy"
+msgstr "Ekonomi"
+
+msgid "Edit contact"
+msgstr "Sunting kenalan"
+
+msgid "Edit label"
+msgstr "Sunting label"
+
+msgid "Edit label of {}"
+msgstr "Sunting label {}"
+
+msgid "Edit transaction label"
+msgstr "Sunting label transaksi"
+
+msgid "Edit {}"
+msgstr "Sunting {}"
+
+msgid "Electrum servers"
+msgstr "Pelayan Electrum"
+
+msgid "Electrum, verified"
+msgstr "Electrum, data disemak"
+
+msgid "Empty script"
+msgstr "Skrip kosong"
+
+msgid "Empty: use the curated servers"
+msgstr "Biarkan kosong untuk menggunakan pelayan terpilih"
+
+msgid "Enable Electrum"
+msgstr "Aktifkan Electrum"
+
+msgid "End date"
+msgstr "Tarikh akhir"
+
+msgid "Enter 0 to 8."
+msgstr "Masukkan 0 hingga 8."
+
+msgid "Enter a duration"
+msgstr "Masukkan tempoh"
+
+msgid "Enter a file name for the backup."
+msgstr "Masukkan nama fail untuk salinan sandaran."
+
+msgid "Enter a file name for the export."
+msgstr "Masukkan nama fail untuk eksport."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Masukkan nombor dari 1 hingga 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Masukkan nombor seperti 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Masukkan bilangan minit"
+
+msgid "Enter a password."
+msgstr "Masukkan kata laluan."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Masukkan frasa sah yang mengandungi 12 atau 24 perkataan"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Masukkan alamat RTM yang sah untuk menerima unit yang ditempa."
+
+msgid "Enter a whole number"
+msgstr "Masukkan nombor bulat"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Masukkan nombor bulat dari 1 hingga 21,000,000,000."
+
+msgid "Enter an amount"
+msgstr "Masukkan jumlah"
+
+msgid "Enter an amount above zero"
+msgstr "Masukkan jumlah melebihi sifar"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Masukkan tempoh 1 hingga 60 minit"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Masukkan kod daripada aplikasi pengesah anda."
+
+msgid "Enter the password the backup was made with."
+msgstr "Masukkan kata laluan yang digunakan untuk membuat salinan sandaran."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Masukkan laluan ke fail eksport anda yang dihasilkan oleh dumpwallet"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Masukkan kod set semula yang anda simpan semasa menghidupkan Pengesahan Dua Faktor (2FA), serta kata laluan anda. Tindakan ini mematikan 2FA. Dompet kekal terkunci."
+
+msgid "Enter the reset code."
+msgstr "Masukkan kod set semula."
+
+msgid "Enter the wallet password."
+msgstr "Masukkan kata laluan dompet."
+
+msgid "Enter your WIF private key"
+msgstr "Masukkan kunci peribadi WIF anda"
+
+msgid "Enter your account xpub"
+msgstr "Masukkan xpub akaun anda"
+
+msgid "Enter your current password"
+msgstr "Masukkan kata laluan semasa anda"
+
+msgid "Enter your password"
+msgstr "Masukkan kata laluan anda"
+
+msgid "Enter your password first"
+msgstr "Masukkan kata laluan anda dahulu"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Masukkan perkataan pemulihan dan kata laluan anda. Tindakan ini mematikan Pengesahan Dua Faktor (2FA). Dompet kekal terkunci."
+
+msgid "Enter your recovery words."
+msgstr "Masukkan perkataan pemulihan anda."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Menganggar masa berbaki"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Melebihi jumlah yang dipegang ({})"
+
+msgid "Explorer links"
+msgstr "Pautan penjelajah blok"
+
+msgid "Explorer notice"
+msgstr "Notis penjelajah blok"
+
+msgid "Explorer notice text"
+msgstr "Teks notis penjelajah blok"
+
+msgid "Export"
+msgstr "Eksport"
+
+msgid "Export transactions"
+msgstr "Eksport transaksi"
+
+msgid "Export transactions…"
+msgstr "Eksport transaksi…"
+
+msgid "Exported {} to {}"
+msgstr "{} dieksport ke {}"
+
+msgid "Failed to get a receive address"
+msgstr "Gagal mendapatkan alamat penerimaan"
+
+msgid "Failed to load activity history"
+msgstr "Gagal memuatkan sejarah aktiviti"
+
+msgid "Failed to load assets"
+msgstr "Gagal memuatkan aset"
+
+msgid "Failed to load futures locks"
+msgstr "Gagal memuatkan kunci Future"
+
+msgid "Failed to load the address book"
+msgstr "Gagal memuatkan buku alamat"
+
+msgid "Failed to load your addresses"
+msgstr "Gagal memuatkan alamat anda"
+
+msgid "Failed to save the label"
+msgstr "Gagal menyimpan label"
+
+msgid "Fallback note"
+msgstr "Nota kaedah alternatif"
+
+msgid "Fast"
+msgstr "Cepat"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Mod cepat mungkin gagal mengesan token yang dihantar oleh orang lain kepada anda. Mod peribadi dapat mengesan token tersebut."
+
+msgid "Fast mode privacy note"
+msgstr "Nota privasi mod cepat"
+
+msgid "Fast mode tokens note"
+msgstr "Nota token mod cepat"
+
+msgid "February"
+msgstr "Februari"
+
+msgid "Fee"
+msgstr "Yuran"
+
+msgid "Fee breakdown"
+msgstr "Pecahan yuran"
+
+msgid "Fee included"
+msgstr "Termasuk yuran"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Kadar yuran mestilah 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Kadar yuran mestilah {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Yuran {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Mendapatkan harga semasa RTM daripada CoinGecko. Permintaan itu mendedahkan alamat IP anda kepada CoinGecko."
+
+msgid "Few peers connected ({})"
+msgstr "Hanya beberapa rakan setara bersambung ({})"
+
+msgid "Final"
+msgstr "Muktamad"
+
+msgid "Finish up"
+msgstr "Selesaikan"
+
+msgid "Finishing up"
+msgstr "Hampir selesai"
+
+msgid "First transaction"
+msgstr "Transaksi pertama"
+
+msgid "From"
+msgstr "Dari"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "Syiling beku kekal dalam dompet ini."
+
+msgid "Full history cost"
+msgstr "Kos mengimbas seluruh sejarah"
+
+msgid "Fully synchronized"
+msgstr "Disegerakkan sepenuhnya"
+
+msgid "Future locked"
+msgstr "Future dikunci"
+
+msgid "Future unlocked"
+msgstr "Kunci Future dibuka"
+
+msgid "Futures"
+msgstr "Future"
+
+msgid "Futures history"
+msgstr "Sejarah Future"
+
+msgid "General"
+msgstr "Am"
+
+msgid "Header {} of {}"
+msgstr "Pengepala {} daripada {}"
+
+msgid "Hide"
+msgstr "Sembunyikan"
+
+msgid "Hide WIF"
+msgstr "Sembunyikan WIF"
+
+msgid "Hide password"
+msgstr "Sembunyikan kata laluan"
+
+msgid "Hide words"
+msgstr "Sembunyikan perkataan pemulihan"
+
+msgid "Hides in {}:{}"
+msgstr "Akan disembunyikan dalam {}:{}"
+
+msgid "History"
+msgstr "Sejarah"
+
+msgid "Home"
+msgstr "Utama"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} baris)"
+
+msgid "Hours"
+msgstr "Jam"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Bilangan kali pemilik boleh menempa token. Bekalan maksimum = jumlah setiap penempaan × bilangan penempaan."
+
+msgid "How to change the time zone"
+msgstr "Cara mengubah zon waktu"
+
+msgid "I don't know"
+msgstr "Saya tidak tahu"
+
+msgid "I have saved this"
+msgstr "Saya telah menyimpan ini"
+
+msgid "I understand — locked over one year"
+msgstr "Saya faham — dikunci lebih setahun"
+
+msgid "I understand — locked over ten years"
+msgstr "Saya faham — dikunci lebih sepuluh tahun"
+
+msgid "I understand, make a new address"
+msgstr "Saya faham, jana alamat baharu"
+
+msgid "I wrote them down"
+msgstr "Saya telah mencatatnya"
+
+msgid "IPFS asset previews"
+msgstr "Pratonton aset IPFS"
+
+msgid "IPFS hash"
+msgstr "Hash IPFS"
+
+msgid "IPFS hash (optional)"
+msgstr "Hash IPFS (tidak wajib)"
+
+msgid "Idle minutes"
+msgstr "Minit tidak aktif"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Jika anda kehilangan fail dompet ini dan tiada salinan sandarannya, semua syiling yang dihantar ke alamat baharu akan hilang."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Jika anda mematikan tetapan ini, sesiapa yang menggunakan komputer ini boleh menghantar semasa dompet tidak dikunci."
+
+msgid "Import a dump file"
+msgstr "Import fail eksport"
+
+msgid "Import a private key"
+msgstr "Import kunci peribadi"
+
+msgid "Import a wallet"
+msgstr "Import dompet"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Import dibatalkan — medan kunci peribadi WIF telah dikosongkan"
+
+msgid "Import progress"
+msgstr "Kemajuan import"
+
+msgid "Import progress bar"
+msgstr "Bar kemajuan import"
+
+msgid "Import wallet"
+msgstr "Import dompet"
+
+msgid "Import warnings heading"
+msgstr "Tajuk amaran import"
+
+msgid "Include dust in consolidation"
+msgstr "Sertakan habuk dalam penyatuan"
+
+msgid "Incoming"
+msgstr "Masuk"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Syiling masuk dalam transaksi yang belum berada dalam blok."
+
+msgid "Incoming locks"
+msgstr "Future masuk yang dikunci"
+
+msgid "Info: {}"
+msgstr "Maklumat: {}"
+
+msgid "Ink"
+msgstr "Tinta"
+
+msgid "Input Consolidation"
+msgstr "Penyatuan input"
+
+msgid "Input consolidation"
+msgstr "Penyatuan input"
+
+msgid "Inputs"
+msgstr "Input"
+
+msgid "Inputs ({})"
+msgstr "Input ({})"
+
+msgid "Instant"
+msgstr "Serta-merta"
+
+msgid "Instant Send"
+msgstr "InstantSend"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Semakan status Serta-merta dan ChainLock tidak tersedia buat masa ini. Bayaran masih sampai."
+
+msgid "InstantSend locked"
+msgstr "Dikunci oleh InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Dikunci oleh InstantSend — rangkaian telah mengunci bayaran ini."
+
+msgid "Internal"
+msgstr "Dalaman"
+
+msgid "January"
+msgstr "Januari"
+
+msgid "July"
+msgstr "Julai"
+
+msgid "June"
+msgstr "Jun"
+
+msgid "Keep it locked"
+msgstr "Biarkan terkunci"
+
+msgid "Keep it on"
+msgstr "Kekalkan 2FA aktif"
+
+msgid "Keep open"
+msgstr "Biarkan terbuka"
+
+msgid "K… (compressed)"
+msgstr "K… (mampat)"
+
+msgid "Label caption"
+msgstr "Kapsyen label"
+
+msgid "Label saved"
+msgstr "Label disimpan"
+
+msgid "Language"
+msgstr "Bahasa"
+
+msgid "Later"
+msgstr "Kemudian"
+
+msgid "Latest release: {}"
+msgstr "Keluaran terkini: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Keluaran terkini: {}  ·  kemas kini tersedia"
+
+msgid "Leave"
+msgstr "Keluar"
+
+msgid "Leave onboarding?"
+msgstr "Keluar daripada persediaan?"
+
+msgid "Less than a minute left"
+msgstr "Kurang daripada satu minit berbaki"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Membolehkan pemilik mengubah tetapan ini dalam versi Raptor Lite yang akan datang."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Lesen: Raptor Lite berlesen MIT (lihat LICENSE). Dibina menggunakan kit alat Slint dan pakej Rust secp256k1 serta zeroize."
+
+msgid "Light"
+msgstr "Cerah"
+
+msgid "Link"
+msgstr "Pautan"
+
+msgid "Load preview"
+msgstr "Muat pratonton"
+
+msgid "Load preview?"
+msgstr "Muat pratonton?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Muatkan pratonton daripada {}? Gerbang itu akan mengetahui alamat IP anda dan aset yang anda buka."
+
+msgid "Loading activity…"
+msgstr "Memuatkan aktiviti…"
+
+msgid "Loading addresses…"
+msgstr "Memuatkan alamat…"
+
+msgid "Loading older activity…"
+msgstr "Memuatkan aktiviti lama…"
+
+msgid "Loading preview"
+msgstr "Memuatkan pratonton"
+
+msgid "Loading preview…"
+msgstr "Memuatkan pratonton…"
+
+msgid "Loading services settings"
+msgstr "Memuatkan tetapan perkhidmatan"
+
+msgid "Loading settings"
+msgstr "Memuatkan tetapan"
+
+msgid "Loading transaction"
+msgstr "Memuatkan transaksi"
+
+msgid "Loading your settings…"
+msgstr "Memuatkan tetapan anda…"
+
+msgid "Loading…"
+msgstr "Memuatkan…"
+
+msgid "Lock"
+msgstr "Kunci"
+
+msgid "Lock amount "
+msgstr "Jumlah dikunci "
+
+msgid "Lock countdown "
+msgstr "Kiraan undur buka kunci "
+
+msgid "Lock now"
+msgstr "Kunci sekarang"
+
+msgid "Lock wallet"
+msgstr "Kunci dompet"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Kunci — Future: dikunci sehingga blok atau masa yang ditetapkan tercapai, kemudian kunci dibuka."
+
+msgid "Locked"
+msgstr "Dikunci"
+
+msgid "Locked (futures)"
+msgstr "Dikunci (Future)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Dikunci (tiada peraturan buka kunci)"
+
+msgid "Locked futures balance "
+msgstr "Baki Future yang dikunci "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Dikunci lebih setahun — anda belum memberikan pengesahan \"Saya faham\""
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Dikunci lebih sepuluh tahun — kedua-dua pengesahan \"Saya faham\" mesti dilengkapkan"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Dikunci sehingga {} selepas transaksi disahkan{}{}. Tidak boleh dibelanjakan sebelum itu."
+
+msgid "Locked: {}"
+msgstr "Dikunci: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Dikunci: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Akan dikunci dalam {}"
+
+msgid "Lost your authenticator"
+msgstr "Kehilangan akses kepada aplikasi pengesah"
+
+msgid "Lost your authenticator?"
+msgstr "Kehilangan akses kepada aplikasi pengesah?"
+
+msgid "Make this a Future"
+msgstr "Jadikan transaksi ini Future"
+
+msgid "Manually adjust time zone"
+msgstr "Laraskan zon waktu secara manual"
+
+msgid "Mar"
+msgstr "Mac"
+
+msgid "March"
+msgstr "Mac"
+
+msgid "Maturing"
+msgstr "Belum matang"
+
+msgid "Maturing balance "
+msgstr "Baki belum matang "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Syiling yang belum matang kekal dalam dompet ini."
+
+msgid "Max 0.01 RTM"
+msgstr "Maks 0.01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Jumlah maksimum belum boleh digunakan untuk Future. Masukkan jumlah tetap"
+
+msgid "Maximize"
+msgstr "Maksimumkan"
+
+msgid "Maximum supply"
+msgstr "Bekalan maksimum"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Bekalan maksimum: {} × {} penempaan = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Bekalan maksimum: {} × {} penempaan = {} {}"
+
+msgid "May"
+msgstr "Mei"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Metadata belum disemak — penghantaran dilumpuhkan."
+
+msgid "Mine"
+msgstr "Milik saya"
+
+msgid "Mined"
+msgstr "Dilombong"
+
+msgid "Miner fee"
+msgstr "Yuran pelombong"
+
+msgid "Miner fee "
+msgstr "Yuran pelombong "
+
+msgid "Miner fee {}"
+msgstr "Yuran pelombong {}"
+
+msgid "Minimize"
+msgstr "Minimumkan"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (lalai dompet)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Ganjaran perlombongan atau nod pintar. Ganjaran ini boleh dibelanjakan selepas 101 pengesahan."
+
+msgid "Mining reward"
+msgstr "Ganjaran perlombongan"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Ganjaran perlombongan + Ganjaran nod pintar"
+
+msgid "Mint"
+msgstr "Tempa"
+
+msgid "Mint fee"
+msgstr "Yuran penempaan"
+
+msgid "Mint to"
+msgstr "Tempa ke"
+
+msgid "Mint to another wallet?"
+msgstr "Tempa ke dompet lain?"
+
+msgid "Mint to {}"
+msgstr "Tempa ke {}"
+
+msgid "Mint {}"
+msgstr "Tempa {}"
+
+msgid "Mint {} {}"
+msgstr "Tempa {} {}"
+
+msgid "Minted asset"
+msgstr "Aset ditempa"
+
+msgid "Minted to"
+msgstr "Alamat penerima penempaan"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Ditempa ke {} · di luar dompet ini"
+
+msgid "Minted {}"
+msgstr "{} ditempa"
+
+msgid "Minted {} {}"
+msgstr "{} {} ditempa"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Ditempa: {} daripada {} penempaan ({} {} daripada {} {})"
+
+msgid "Minutes"
+msgstr "Minit"
+
+msgid "Month"
+msgstr "Bulan"
+
+msgid "More RTM decimal places"
+msgstr "Lebih banyak tempat perpuluhan RTM"
+
+msgid "Must be more than zero"
+msgstr "Mesti lebih daripada sifar"
+
+msgid "My address"
+msgstr "Alamat saya"
+
+msgid "My address copied"
+msgstr "Alamat saya disalin"
+
+msgid "My addresses"
+msgstr "Alamat saya"
+
+msgid "Name"
+msgstr "Nama"
+
+msgid "Name is required"
+msgstr "Nama diperlukan"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Nama terlalu panjang (maksimum 200 bait)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Nama terlalu panjang (maksimum 64 aksara)"
+
+msgid "Name looks free."
+msgstr "Nama ini nampaknya masih tersedia."
+
+msgid "Name or address"
+msgstr "Nama atau alamat"
+
+msgid "Name this address"
+msgstr "Namakan alamat ini"
+
+msgid "Names are at most 64 characters"
+msgstr "Nama maksimum 64 aksara"
+
+msgid "Names must not contain control characters"
+msgstr "Nama tidak boleh mengandungi aksara kawalan"
+
+msgid "Network"
+msgstr "Rangkaian"
+
+msgid "Network and peers"
+msgstr "Rangkaian dan rakan setara"
+
+msgid "Network error"
+msgstr "Ralat rangkaian"
+
+msgid "Network fee"
+msgstr "Yuran rangkaian"
+
+msgid "New address"
+msgstr "Alamat baharu"
+
+msgid "New address error {}"
+msgstr "Ralat semasa menjana alamat baharu: {}"
+
+msgid "New contact"
+msgstr "Kenalan baharu"
+
+msgid "New key"
+msgstr "Kunci baharu"
+
+msgid "New key: "
+msgstr "Kunci baharu: "
+
+msgid "New password"
+msgstr "Kata laluan baharu"
+
+msgid "Next"
+msgstr "Seterusnya"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Tiada pelayan Electrum yang dikonfigurasi. Tambah pelayan dalam Tetapan dahulu."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Tiada pelayan Electrum ditetapkan. Tambah satu dalam Tetapan, kemudian cuba lagi"
+
+msgid "No activity yet"
+msgstr "Belum ada aktiviti"
+
+msgid "No address yet"
+msgstr "Belum ada alamat"
+
+msgid "No addresses yet"
+msgstr "Belum ada alamat"
+
+msgid "No asset selected"
+msgstr "Tiada aset dipilih"
+
+msgid "No assets yet"
+msgstr "Belum ada aset"
+
+msgid "No file chosen yet."
+msgstr "Tiada fail dipilih lagi."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Dialog fail tidak tersedia. Pasang xdg-desktop-portal atau zenity, kemudian cuba lagi."
+
+msgid "No frozen dust"
+msgstr "Tiada habuk beku"
+
+msgid "No futures yet"
+msgstr "Belum ada Future"
+
+msgid "No incoming locks"
+msgstr "Tiada Future masuk yang dikunci"
+
+msgid "No label"
+msgstr "Tiada label"
+
+msgid "No matches"
+msgstr "Tiada padanan"
+
+msgid "No outgoing locks"
+msgstr "Tiada Future keluar yang dikunci"
+
+msgid "No peers"
+msgstr "Tiada rakan setara"
+
+msgid "No peers connected"
+msgstr "Tiada rakan setara yang bersambung"
+
+msgid "No preview"
+msgstr "Tiada pratonton"
+
+msgid "No preview."
+msgstr "Tiada pratonton."
+
+msgid "No price available"
+msgstr "Tiada harga tersedia"
+
+msgid "No saved addresses yet"
+msgstr "Belum ada alamat yang disimpan"
+
+msgid "No transactions in this range"
+msgstr "Tiada transaksi dalam julat ini"
+
+msgid "No transactions match this search"
+msgstr "Tiada transaksi sepadan dengan carian ini"
+
+msgid "No unique IDs"
+msgstr "Tiada ID unik"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Belum ada dompet — cipta atau pulihkan dompet dahulu"
+
+msgid "Node reward"
+msgstr "Ganjaran nod"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Nod, Electrum dan proksi"
+
+msgid "Normal"
+msgstr "Biasa"
+
+msgid "Not a valid address"
+msgstr "Alamat tidak sah"
+
+msgid "Not accepted"
+msgstr "Tidak diterima"
+
+msgid "Not allowed"
+msgstr "Tidak dibenarkan"
+
+msgid "Not confirmed in time"
+msgstr "Tempoh pengesahan tamat"
+
+msgid "Not enough RTM. You need "
+msgstr "RTM tidak mencukupi. Anda memerlukan "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "RTM tidak mencukupi. Anda memerlukan {} RTM untuk yuran."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Dana tidak mencukupi: penghantaran memerlukan {} RTM tetapi hanya {} RTM boleh dibelanjakan"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Dana tidak mencukupi. Penghantaran ini memerlukan cagaran nod pintar yang dikunci. Buka kuncinya dalam Alat hanya jika anda mahu menamatkan nod pintar itu."
+
+msgid "Not found"
+msgstr "Tidak ditemui"
+
+msgid "Not now"
+msgstr "Bukan sekarang"
+
+msgid "Not sent"
+msgstr "Tidak dihantar"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Tiada input bernilai kurang daripada {} RTM untuk disatukan."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Tiada yang direkodkan; anda boleh menghantar lagi"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Tiada apa yang dihantar. Semak rancangan dan cuba lagi"
+
+msgid "Number is too large"
+msgstr "Nombor terlalu besar"
+
+msgid "Number of mints"
+msgstr "Bilangan penempaan"
+
+msgid "Oct"
+msgstr "Okt"
+
+msgid "October"
+msgstr "Oktober"
+
+msgid "Off"
+msgstr "Tidak aktif"
+
+msgid "Old key"
+msgstr "Kunci lama"
+
+msgid "Old key: "
+msgstr "Kunci lama: "
+
+msgid "One"
+msgstr "Satu"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Satu pusingan tidak mencukupi untuk menyelesaikan penyatuan. Beberapa output baharu masih di bawah ambang. Selepas pusingan ini, tunggu sehingga transaksinya disahkan (biasanya 1 blok), kemudian jalankan semula alat penyatuan."
+
+msgid "Only if the wallet has one"
+msgstr "Hanya jika dompet mempunyai frasa laluan"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Percayai sijil baharu {} hanya jika anda tahu bahawa pelayan itu telah menukar kuncinya. Jika anda tidak pasti, batalkan. Dompet akan terus menggunakan pelayan lain"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Hanya apabila anda mencipta aset. Menghantar nama yang anda pilih ke explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Buka"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Buka 6uplabs.com dalam pelayar anda"
+
+msgid "Open Input Consolidation"
+msgstr "Buka Penyatuan Input"
+
+msgid "Open address {} in the explorer"
+msgstr "Buka alamat {} dalam penjelajah blok"
+
+msgid "Open asset details"
+msgstr "Buka butiran aset"
+
+msgid "Open settings"
+msgstr "Buka tetapan"
+
+msgid "Open sheet"
+msgstr "Buka panel"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Buka kod sumber dan keluaran Raptor Lite di GitHub"
+
+msgid "Open transaction details"
+msgstr "Buka butiran transaksi"
+
+msgid "Open transaction in the explorer"
+msgstr "Buka transaksi dalam penjelajah blok"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Buka aplikasi pengesah anda dan imbas kod QR ini atau taip kunci persediaan."
+
+msgid "Optional"
+msgstr "Tidak wajib"
+
+msgid "Other"
+msgstr "Lain-lain"
+
+msgid "Outbound services"
+msgstr "Perkhidmatan luaran"
+
+msgid "Outgoing"
+msgstr "Keluar"
+
+msgid "Outgoing locks"
+msgstr "Future keluar yang dikunci"
+
+msgid "Outputs"
+msgstr "Output"
+
+msgid "Outside this wallet"
+msgstr "Di luar dompet ini"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Lebih setahun — tandakan kotak \"Saya faham\" untuk meneruskan"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Lebih sepuluh tahun — tandakan kedua-dua kotak \"Saya faham\" untuk meneruskan"
+
+msgid "Owner"
+msgstr "Pemilik"
+
+msgid "Owner address"
+msgstr "Alamat pemilik"
+
+msgid "Owner of "
+msgstr "Pemilik "
+
+msgid "Owner of GOLD"
+msgstr "Pemilik GOLD"
+
+msgid "Owner {}"
+msgstr "Pemilik {}"
+
+msgid "P2P only, slower"
+msgstr "Hanya P2P, lebih perlahan"
+
+msgid "P2PKH test address"
+msgstr "Alamat ujian P2PKH"
+
+msgid "Page"
+msgstr "Halaman"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Pusingan {} · Menyemak semula syiling yang telah dibelanjakan dan alamat baharu"
+
+msgid "Passphrase (optional)"
+msgstr "Frasa laluan (tidak wajib)"
+
+msgid "Password"
+msgstr "Kata laluan"
+
+msgid "Password changed"
+msgstr "Kata laluan diubah"
+
+msgid "Password note"
+msgstr "Nota kata laluan"
+
+msgid "Password tip"
+msgstr "Petua kata laluan"
+
+msgid "Password, words and auto-lock"
+msgstr "Kata laluan, perkataan pemulihan dan kunci automatik"
+
+msgid "Passwords do not match"
+msgstr "Kata laluan tidak sepadan"
+
+msgid "Payment link copied"
+msgstr "Pautan bayaran disalin"
+
+msgid "Peers line"
+msgstr "Baris rakan setara"
+
+msgid "Pending"
+msgstr "Menunggu"
+
+msgid "Pending balance "
+msgstr "Baki menunggu "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Beliung — ganjaran perlombongan."
+
+msgid "Plan again at Priority"
+msgstr "Rancang semula pada kadar Keutamaan"
+
+msgid "Preparing the setup…"
+msgstr "Memulakan persediaan…"
+
+msgid "Preview consent"
+msgstr "Persetujuan untuk pratonton"
+
+msgid "Preview error"
+msgstr "Ralat pratonton"
+
+msgid "Preview failed"
+msgstr "Pratonton gagal"
+
+msgid "Preview failed."
+msgstr "Pratonton gagal."
+
+msgid "Previews are off"
+msgstr "Pratonton dimatikan"
+
+msgid "Previews are off."
+msgstr "Pratonton dimatikan."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Harga tidak tersedia buat masa ini. Mencuba lagi dalam beberapa minit."
+
+msgid "Priority"
+msgstr "Keutamaan"
+
+msgid "Priority · {} sat/vB"
+msgstr "Keutamaan · {} sat/vB"
+
+msgid "Private"
+msgstr "Peribadi"
+
+msgid "Private mode note"
+msgstr "Nota mod peribadi"
+
+msgid "Quit"
+msgstr "Keluar"
+
+msgid "RTM decimal places"
+msgstr "Tempat perpuluhan RTM"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "Input RTM {} != output {} + yuran pelombong {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "Lebihan RTM sebanyak {} sats dimasukkan ke dalam yuran kerana tiada baki pulangan"
+
+msgid "RTM wallet by {}"
+msgstr "Dompet RTM oleh {}"
+
+msgid "Raptor Lite backup"
+msgstr "Salinan sandaran Raptor Lite"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite tidak dapat membaca fail tetapan (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite sudah berjalan dengan folder dompet ini"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite sudah berjalan dengan folder dompet ini."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite menghantar permintaan ini kepada perkhidmatan luaran bagi pihak anda. Semua perkhidmatan ini tidak wajib dan boleh dimatikan."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — kit komponen 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — kit komponen 2"
+
+msgid "Raptoreum Classic"
+msgstr "Raptoreum Klasik"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Hasil arahan dumpwallet Raptoreum Core"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Hanya menggunakan rakan setara Raptoreum. Pengimbasan kunci atau dompet dengan sejarah transaksi yang panjang boleh mengambil masa sejam atau lebih."
+
+msgid "Receive"
+msgstr "Terima"
+
+msgid "Received"
+msgstr "Diterima"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Dana yang diterima boleh dibelanjakan selepas 1 blok, sebelum statusnya bertukar kepada Disahkan."
+
+msgid "Received {}"
+msgstr "Diterima {}"
+
+msgid "Receiving address {}"
+msgstr "Alamat penerimaan {}"
+
+msgid "Recent activity"
+msgstr "Aktiviti terkini"
+
+msgid "Recipient"
+msgstr "Penerima"
+
+msgid "Recipient gets"
+msgstr "Penerima dapat"
+
+msgid "Recipient gets {}"
+msgstr "Penerima mendapat {}"
+
+msgid "Reconnecting"
+msgstr "Menyambung semula"
+
+msgid "Reconnecting…"
+msgstr "Menyambung semula…"
+
+msgid "Recovery words"
+msgstr "Perkataan pemulihan"
+
+msgid "Refused server certificate"
+msgstr "Sijil pelayan ditolak"
+
+msgid "Repeat the new password"
+msgstr "Ulang kata laluan baharu"
+
+msgid "Repeat the password"
+msgstr "Ulangi kata laluan"
+
+msgid "Replace"
+msgstr "Ganti"
+
+msgid "Requesting address…"
+msgstr "Meminta alamat…"
+
+msgid "Requests {} RTM"
+msgstr "Meminta {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Meminta {} RTM untuk {}"
+
+msgid "Reset code"
+msgstr "Kod set semula"
+
+msgid "Reset code "
+msgstr "Kod set semula "
+
+msgid "Reset network settings"
+msgstr "Set semula tetapan rangkaian"
+
+msgid "Restore"
+msgstr "Pulihkan"
+
+msgid "Restore a wallet"
+msgstr "Pulihkan dompet"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Pemulihan dibatalkan — medan perkataan pemulihan telah dikosongkan"
+
+msgid "Restore from a backup file"
+msgstr "Pulihkan daripada fail salinan sandaran"
+
+msgid "Restore from words"
+msgstr "Pulihkan daripada perkataan pemulihan"
+
+msgid "Restore progress"
+msgstr "Kemajuan pemulihan"
+
+msgid "Restore progress bar"
+msgstr "Bar kemajuan pemulihan"
+
+msgid "Restore wallet"
+msgstr "Pulihkan dompet"
+
+msgid "Restore(ok: {})"
+msgstr "Pulih(ok: {})"
+
+msgid "Resume"
+msgstr "Sambung"
+
+msgid "Retrying in {} s"
+msgstr "Akan cuba lagi dalam {} s"
+
+msgid "Return"
+msgstr "Enter"
+
+msgid "Review"
+msgstr "Semak"
+
+msgid "Review asset send"
+msgstr "Semak penghantaran aset"
+
+msgid "Review future send"
+msgstr "Semak penghantaran Future"
+
+msgid "Review input consolidation"
+msgstr "Semak penyatuan input"
+
+msgid "Review send"
+msgstr "Semak penghantaran"
+
+msgid "SOCKS5 proxy"
+msgstr "Proksi SOCKS5"
+
+msgid "SOCKS5 proxy help"
+msgstr "Bantuan proksi SOCKS5"
+
+msgid "SOCKS5 proxy note"
+msgstr "Nota proksi SOCKS5"
+
+msgid "SVG must be refused"
+msgstr "SVG mesti ditolak"
+
+msgid "Same as owner"
+msgstr "Sama seperti pemilik"
+
+msgid "Save"
+msgstr "Simpan"
+
+msgid "Save services"
+msgstr "Simpan tetapan perkhidmatan"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Simpan kod set semula, kemudian hidupkan pilihan \"Saya telah menyimpan ini\"."
+
+msgid "Save wallet file…"
+msgstr "Simpan fail dompet…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Menyimpan salinan dompet ini yang dikunci dengan kata laluan anda. Rahsiakan fail ini kerana sesiapa yang memilikinya dapat melihat alamat dan sejarah transaksi anda."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Menyimpan transaksi anda dalam julat tarikh yang dipilih sebagai fail CSV untuk hamparan atau rekod anda."
+
+msgid "Saving reconnects the network"
+msgstr "Rangkaian akan disambung semula apabila tetapan disimpan"
+
+msgid "Saving reconnects the network."
+msgstr "Rangkaian akan disambung semula apabila tetapan disimpan."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Gagal menyimpan tetapan kunci automatik: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Imbas blok untuk dompet ini"
+
+msgid "Scan paused"
+msgstr "Imbasan dijeda"
+
+msgid "Scanned {} blocks"
+msgstr "{} blok telah diimbas"
+
+msgid "Scanning blocks"
+msgstr "Mengimbas blok"
+
+msgid "Scanning the blockchain"
+msgstr "Mengimbas rantaian blok"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Imbasan dari blok pertama melibatkan kira-kira 118 MB pengepala dan mengambil masa sekitar 40 minit."
+
+msgid "Search"
+msgstr "Cari"
+
+msgid "Search "
+msgstr "Cari "
+
+msgid "Search labels"
+msgstr "Cari label"
+
+msgid "Search label…"
+msgstr "Cari label…"
+
+msgid "Security"
+msgstr "Keselamatan"
+
+msgid "See all"
+msgstr "Lihat semua"
+
+msgid "Send"
+msgstr "Hantar"
+
+msgid "Send a future"
+msgstr "Hantar Future"
+
+msgid "Send again"
+msgstr "Hantar semula"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Hantar semula dengan pilihan {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Hantar semua"
+
+msgid "Send all instead"
+msgstr "Hantar semua sebagai ganti"
+
+msgid "Send failed: "
+msgstr "Penghantaran gagal: "
+
+msgid "Send failed: {}"
+msgstr "Penghantaran gagal: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Semakan penghantaran, yuran dan butiran transaksi sentiasa memaparkan jumlah yang tepat."
+
+msgid "Send the combined inputs to"
+msgstr "Hantar input gabungan ke"
+
+msgid "Send wiring missing"
+msgstr "Sambungan penghantaran tiada"
+
+msgid "Sending"
+msgstr "Penghantaran"
+
+msgid "Sending 1 of {}…"
+msgstr "Menghantar 1 daripada {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Penghantaran semula dengan pilihan Keutamaan menggunakan syiling yang sama. Hanya satu daripada dua transaksi itu boleh berjaya."
+
+msgid "Sending disabled"
+msgstr "Penghantaran dilumpuhkan"
+
+msgid "Sending needs your code"
+msgstr "Penghantaran memerlukan kod anda"
+
+msgid "Sending needs your code (or password)."
+msgstr "Penghantaran memerlukan kod (atau kata laluan) anda."
+
+msgid "Sending needs your password"
+msgstr "Penghantaran memerlukan kata laluan anda"
+
+msgid "Sending open for {}"
+msgstr "Penghantaran dibenarkan selama {}"
+
+msgid "Sending {} of {}…"
+msgstr "Menghantar {} daripada {}…"
+
+msgid "Sending…"
+msgstr "Menghantar…"
+
+msgid "Sent"
+msgstr "Dihantar"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Dihantar kepada satu rakan setara sahaja — rakan setara kedua tidak menerimanya"
+
+msgid "Sent {}"
+msgstr "Dihantar {}"
+
+msgid "Sent {}…{}"
+msgstr "Dihantar {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Dihantar — menunggu pengesahan daripada rangkaian"
+
+msgid "Server — a smartnode reward."
+msgstr "Pelayan — ganjaran nod pintar."
+
+msgid "Service"
+msgstr "Perkhidmatan"
+
+msgid "Services"
+msgstr "Perkhidmatan"
+
+msgid "Services saved"
+msgstr "Perkhidmatan disimpan"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Tetapkan bilangan blok, tempoh masa atau kedua-duanya. Jika kedua-duanya ditetapkan, kunci dibuka sebaik sahaja salah satu syarat dipenuhi."
+
+msgid "Set it up"
+msgstr "Sediakan"
+
+msgid "Set up now"
+msgstr "Sediakan sekarang"
+
+msgid "Settings"
+msgstr "Tetapan"
+
+msgid "Settings error"
+msgstr "Ralat tetapan"
+
+msgid "Setup QR code"
+msgstr "Kod QR persediaan"
+
+msgid "Setup key "
+msgstr "Kunci persediaan "
+
+msgid "Sheet content"
+msgstr "Kandungan panel"
+
+msgid "Show"
+msgstr "Papar"
+
+msgid "Show "
+msgstr "Papar "
+
+msgid "Show RTM prices"
+msgstr "Papar harga RTM"
+
+msgid "Show WIF"
+msgstr "Papar WIF"
+
+msgid "Show details"
+msgstr "Papar butiran"
+
+msgid "Show more"
+msgstr "Papar lagi"
+
+msgid "Show password"
+msgstr "Papar kata laluan"
+
+msgid "Show peers on Home"
+msgstr "Papar rakan setara di Utama"
+
+msgid "Show the words again"
+msgstr "Papar semula perkataan pemulihan"
+
+msgid "Show words"
+msgstr "Papar perkataan pemulihan"
+
+msgid "Show words (the backup)"
+msgstr "Papar perkataan pemulihan (salinan sandaran)"
+
+msgid "Show {}"
+msgstr "Papar {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Gagal memaparkan perkataan pemulihan — cuba lagi"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Perkataan pemulihan hanya dipaparkan di sini selama 5 minit. Rahsiakan perkataan ini kerana inilah salinan sandaran anda. Bahagian Alat juga boleh menyimpan fail dompet yang disulitkan."
+
+msgid "Signing…"
+msgstr "Menandatangani…"
+
+msgid "Smartnode collateral"
+msgstr "Cagaran nod pintar"
+
+msgid "Smartnode reward"
+msgstr "Ganjaran nod pintar"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Beberapa transaksi belum dihantar lagi. Tutup juga?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Kod sumber dan keluaran: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Yuran khas (aset)"
+
+msgid "Special (asset) fee {}"
+msgstr "Yuran khas (aset) {}"
+
+msgid "Special (future) fee"
+msgstr "Yuran khas (Future)"
+
+msgid "Special (future) fee {}"
+msgstr "Yuran khas (Future) {}"
+
+msgid "Special fee"
+msgstr "Yuran khas"
+
+msgid "Special fee "
+msgstr "Yuran khas "
+
+msgid "Spendable"
+msgstr "Boleh dibelanjakan"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Membelanjakan habuk bersama syiling biasa membolehkan pemerhati mengaitkan alamat anda (serangan habuk). Tetapan ini dimatikan secara lalai."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Membelanjakan syiling ini menyebabkan nod pintar yang berkaitan berhenti beroperasi dan tidak lagi memperoleh ganjaran. Buka kunci hanya jika anda memang mahu menamatkan operasi nod pintar itu."
+
+msgid "Start date"
+msgstr "Tarikh mula"
+
+msgid "Start the setup again."
+msgstr "Mulakan persediaan sekali lagi."
+
+msgid "Start with default settings"
+msgstr "Mula dengan tetapan lalai"
+
+msgid "Starting"
+msgstr "Bermula"
+
+msgid "Stay"
+msgstr "Kekal di sini"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Langkah 1 daripada 3 — nama dompet dan kata laluan peti simpanan."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Langkah 2 daripada 3 — catat perkataan pemulihan."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Langkah 3 daripada 3 — sahkan tiga perkataan."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Masih mengimbas. Baki ini belum muktamad. Penghantaran dimatikan sehingga imbasan selesai."
+
+msgid "Stop"
+msgstr "Berhenti"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Dihentikan. {} daripada {} transaksi telah dihantar. Transaksi selebihnya tidak dihantar"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Dihentikan. {} daripada {} transaksi telah dihantar. Transaksi selebihnya tidak dihantar dan inputnya tidak berubah"
+
+msgid "Stopping after this transaction…"
+msgstr "Berhenti selepas transaksi ini…"
+
+msgid "Subnet"
+msgstr "Subrangkaian"
+
+msgid "Subnets"
+msgstr "Subrangkaian"
+
+msgid "Sync progress"
+msgstr "Kemajuan penyegerakan"
+
+msgid "Synced"
+msgstr "Disegerakkan"
+
+msgid "Synced · #1,458,817"
+msgstr "Disegerakkan · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "Selesai disegerakkan · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Penyegerakan 0 %"
+
+msgid "Syncing {} %"
+msgstr "Sedang menyegerak · {}%"
+
+msgid "System"
+msgstr "Sistem"
+
+msgid "System time zone"
+msgstr "Zon waktu sistem"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Alamat itu untuk rangkaian Raptoreum yang berbeza. Semak dan cuba lagi"
+
+msgid "That code is not right. Try again."
+msgstr "Kod itu tidak betul. Cuba lagi."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Syiling itu bukan lagi cagaran nod pintar dalam dompet ini."
+
+msgid "That did not match this wallet."
+msgstr "Maklumat itu tidak sepadan dengan dompet ini."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Kunci lanjutan itu tidak boleh dibaca. Tampal semula, lengkap dan tanpa perubahan"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Fail itu tidak boleh dibaca sebagai fail eksport Raptoreum Core. Pilih fail yang dihasilkan oleh dumpwallet"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Bukan alamat Raptoreum. Semak dan cuba lagi"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Kunci peribadi itu tidak boleh dibaca. Tampal semula, lengkap dan tanpa perubahan"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Pelayan Electrum mengetahui alamat dompet ini. Pelayan juga mengetahui alamat IP anda jika proksi tidak diaktifkan. Raptor Lite membandingkan maklumat daripada pelayan dengan pengepala blok yang telah disemaknya sendiri."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Pelayan Electrum tidak dapat menyelesaikan permintaan. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Pelayan Electrum terlalu perlahan. Kini menggunakan rangkaian rakan setara (lebih perlahan, tetapi lebih menjaga privasi)."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "Hash IPFS terlalu panjang (maksimum 128 aksara)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Persediaan Pengesahan Dua Faktor (2FA) ditutup selepas 5 minit. Mulakan semula melalui Tetapan → Keselamatan."
+
+msgid "The amount must be greater than 0"
+msgstr "Jumlah mesti lebih besar daripada 0"
+
+msgid "The amount must be more than zero"
+msgstr "Jumlah mesti lebih daripada sifar"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Aset tidak dapat disahkan sekarang. Cuba lagi kemudian"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Yuran aset berubah semasa anda menyemak. Tiada apa yang dihantar. Semak semula."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Bilangan penempaan aset berubah semasa anda menyemak. Tiada apa yang dihantar. Semak semula."
+
+msgid "The certificate of "
+msgstr "Sijil bagi "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Sijil {} tidak dapat disemak kerana fail sijil tersimpan ({} dalam folder data) rosak, jadi dompet tidak menggunakan pelayan ini: alihkan fail itu untuk bermula semula"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Sijil {} tidak dapat direkodkan kerana fail sijil tersimpan ({} dalam folder data) tidak boleh ditulis, jadi dompet tidak menggunakan pelayan ini: semak bahawa folder data boleh ditulis dan tidak penuh"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Sijil {} telah berubah, jadi dompet tidak menggunakan pelayan ini: pelayan mungkin mempunyai kunci baharu, atau seseorang mungkin sedang memintas sambungan"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Penukaran kata laluan tidak dapat disahkan. Buka kunci dengan kata laluan baharu anda. Jika kata laluan baharu ditolak, kata laluan lama anda masih boleh digunakan."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Jumlah semak tidak sepadan — semak semula perkataan"
+
+msgid "The code you saved"
+msgstr "Kod yang anda simpan"
+
+msgid "The coins changed since this plan was made"
+msgstr "Syiling berubah sejak rancangan ini dibuat"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Syiling kekal diperuntukkan untuk bayaran ini sehingga bayaran disahkan (maksimum 48 jam)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Yuran penciptaan tidak boleh dikembalikan. Nama dan bilangan tempat perpuluhan tidak boleh diubah sama sekali."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Folder data tidak dapat dibuka atau digunakan untuk menyimpan data. Semak ruang kosong pada cakera dan keizinan folder, kemudian mulakan semula Raptor Lite."
+
+msgid "The draft expired — go back and send again"
+msgstr "Draf tamat tempoh — kembali dan hantar semula"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Yuran ditolak daripada jumlah ini. Jumlah ini ialah keseluruhan amaun yang keluar daripada dompet anda"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Yuran terlalu rendah untuk rangkaian. Pilih yuran yang lebih tinggi"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Fail ini mengandungi sejarah transaksi anda dalam teks biasa."
+
+msgid "The future lock is too long"
+msgstr "Tempoh kunci Future terlalu panjang"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Pengepala blok telah diterima. Syiling anda akan muncul semasa dompet mengimbas blok. Sementara itu, anda boleh meneroka aplikasi dan mengubah tetapan. Fungsi penghantaran, penempaan dan penyatuan kekal dinyahaktifkan sehingga imbasan selesai."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Input berubah sejak rancangan ini dibuat. Tiada apa yang dihantar. Semak semula"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Cagaran nod pintar yang dikunci (1,800,000 RTM) tidak disertakan dan kekal dalam dompet."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Cagaran nod pintar yang dikunci ({} RTM) tidak disertakan dalam penyatuan dan kekal dalam dompet."
+
+msgid "The name "
+msgstr "Nama "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nama GOLD sudah wujud dalam rangkaian. Tiada apa yang dibelanjakan. Pilih nama lain dan cuba lagi."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Nama tidak boleh mengandungi aksara < > : \" / ? *, garis miring songsang atau palang menegak"
+
+msgid "The name cannot end with '.'"
+msgstr "Nama tidak boleh berakhir dengan '.'"
+
+msgid "The name cannot end with a space"
+msgstr "Nama tidak boleh berakhir dengan aksara ruang"
+
+msgid "The name cannot start with '.'"
+msgstr "Nama tidak boleh bermula dengan '.'"
+
+msgid "The name contains a control character"
+msgstr "Nama mengandungi aksara kawalan"
+
+msgid "The name is reserved on Windows"
+msgstr "Nama ini dikhaskan dalam Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nama {} sudah wujud dalam rangkaian. Tiada apa yang dibelanjakan. Pilih nama lain dan cuba lagi."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Rangkaian tidak menerima penempaan itu. Tiada apa yang dibelanjakan. Tunggu sehingga dompet selesai disegerakkan, kemudian cuba lagi."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Rangkaian tidak menerima ini. Tiada apa yang dibelanjakan. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Rangkaian tidak menerima ini. Tiada apa yang dibelanjakan. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Rangkaian tidak menerima ini. Tiada apa yang dibelanjakan. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Rangkaian tidak menerima transaksi ini. Tiada apa-apa yang dibelanjakan. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Aset ini belum dimasukkan ke dalam mana-mana blok pada rangkaian. Tiada apa yang dibelanjakan. Cuba lagi selepas blok seterusnya."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Penciptaan aset dinyahaktifkan pada rangkaian buat masa ini. Cuba lagi nanti."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Rangkaian menolak penghantaran ini kerana yurannya terlalu rendah. Hantar semula dengan pilihan Keutamaan."
+
+msgid "The network's asset fee is "
+msgstr "Yuran aset rangkaian ialah "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Yuran aset rangkaian ialah 256 RTM, melebihi had 255 RTM untuk dompet ini. Tiada apa yang dihantar."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Yuran aset rangkaian ialah {} RTM, melebihi had {} RTM untuk dompet ini. Tiada apa yang dihantar."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Yuran aset rangkaian baru sahaja berubah. Tiada apa yang dibelanjakan. Cuba lagi dalam satu minit."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Sijil baharu tidak disimpan: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Alamat pemilik mestilah salah satu alamat milik dompet ini."
+
+msgid "The password can have at most 256 characters."
+msgstr "Kata laluan boleh mempunyai maksimum 256 aksara."
+
+msgid "The password cannot be only spaces."
+msgstr "Kata laluan tidak boleh terdiri daripada aksara ruang sahaja."
+
+msgid "The password needs a lower-case letter."
+msgstr "Kata laluan mesti mengandungi huruf kecil."
+
+msgid "The password needs a number."
+msgstr "Kata laluan mesti mengandungi angka."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Kata laluan mesti mengandungi aksara khas, seperti ! atau #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Kata laluan mesti mengandungi huruf besar."
+
+msgid "The password needs at least 12 characters."
+msgstr "Kata laluan mesti mengandungi sekurang-kurangnya 12 aksara."
+
+msgid "The password you use now"
+msgstr "Kata laluan yang anda gunakan sekarang"
+
+msgid "The passwords don't match"
+msgstr "Kata laluan tidak sepadan"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Frasa ini mesti mengandungi 12 atau 24 perkataan"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Pratonton tidak dapat dimuatkan. Cuba lagi kemudian"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Pusingan penyatuan telah tamat. Transaksi yang dihantar dipaparkan dalam Aktiviti"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Pusingan dihentikan. {} daripada {} transaksi telah dihantar. Transaksi selebihnya tidak dihantar"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Pusingan dihentikan. {} daripada {} transaksi telah dihantar. Transaksi selebihnya tidak dihantar dan inputnya tidak berubah"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Fail sijil pelayan yang disimpan (electrum-pins.txt dalam folder data) rosak. Dompet hanya menggunakan pelayan yang sijilnya disertakan bersama Raptor Lite. Alihkan fail itu keluar daripada folder data untuk bermula semula"
+
+msgid "The sending window closed."
+msgstr "Tempoh kebenaran menghantar telah tamat."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Pelayan tidak dapat mengesahkan aset ini. Penghantaran kekal dimatikan sehingga ia disahkan"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Persediaan tidak dapat dimulakan. Kembali dan cuba lagi."
+
+msgid "The setup timed out. Start it again."
+msgstr "Persediaan tamat masa. Mulakan semula."
+
+msgid "The start date is after the end date."
+msgstr "Tarikh mula lebih lewat daripada tarikh akhir."
+
+msgid "The switch was not changed."
+msgstr "Suis tidak ditukar."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Dompet ini sudah wujud. Anda boleh melihat semula perkataan pemulihannya dalam Tetapan → Keselamatan dengan memasukkan kata laluan anda."
+
+msgid "The wallet could not be started"
+msgstr "Dompet tidak dapat dimulakan"
+
+msgid "The wallet could not be started."
+msgstr "Dompet tidak dapat dimulakan."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Dompet tidak dapat mengesahkan bahawa kunci pemilik ada padanya. Tiada apa yang dihantar."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Dompet tidak dapat memulakan penciptaan aset. Tiada apa yang dihantar. Cuba lagi"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Yuran aset yang ditetapkan oleh rangkaian belum diketahui oleh dompet. Tunggu sehingga penyegerakan selesai, kemudian cuba lagi."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Fail dompet telah diubah di luar Raptor Lite dan tidak lagi sepadan. Pulihkan dompet menggunakan perkataan pemulihannya atau salinan sandaran."
+
+msgid "The wallet is locked"
+msgstr "Dompet dikunci"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Dompet dikunci — buka kuncinya dahulu"
+
+msgid "The wallet is still locked"
+msgstr "Dompet masih dikunci"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Dompet masih disegerakkan. Penyatuan boleh bermula selepas penyegerakan selesai"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Dompet masih disegerakkan. Penyatuan boleh bermula selepas penyegerakan selesai."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Dompet masih disegerakkan. Tunggu sehingga penyegerakan selesai, kemudian tempa aset."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Dompet masih disegerakkan. Anda boleh menempa aset selepas penyegerakan selesai."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Dompet masih disegerakkan. Anda boleh menghantar selepas penyegerakan selesai."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Dompet terkunci semasa dialog Simpan masih terbuka. Tiada apa yang disimpan."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Dompet telah terkunci. Tiada apa yang dihantar"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Dompet akan dikunci secara automatik selepas tidak digunakan selama bilangan minit ini."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Dompet dibuka dalam keadaan terkunci, kemudian menyambung penyegerakan dari kedudukannya ketika salinan sandaran dibuat."
+
+msgid "The wallet runtime is not available"
+msgstr "Komponen yang menjalankan dompet tidak tersedia"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Perkhidmatan dompet tidak berjalan. Mulakan semula Raptor Lite dan cuba lagi"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Dompet telah dicipta, tetapi perkataan pemulihan tidak diterima — mulakan semula aplikasi"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Syiling dalam dompet berubah semasa anda menyemak. Tiada apa yang dihantar. Semak semula."
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Alamat ini mengawal aset dan digunakan untuk menandatangani setiap penempaan. Alamat ini mesti kekal dalam dompet ini."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Alamat ini sudah disimpan sebagai {}. Gantikan entri itu?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Alamat ini diimport, jadi frasa pemulihan anda tidak dapat memulihkan alamat ini. Simpan kunci peribadi yang anda import. Tanpa kunci itu, tiada sesiapa boleh menempa aset ini."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Salinan sandaran ini mengandungi 1 bayaran belum disahkan dari {}. Bayaran itu mungkin sudah digugurkan dan anda mungkin sudah membuat bayaran sekali lagi sejak itu. Hantar semula bayaran itu?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Salinan sandaran ini mengandungi {} bayaran belum disahkan dari {}. Bayaran tersebut mungkin sudah digugurkan dan anda mungkin sudah membuat bayaran sekali lagi sejak itu. Hantar semula bayaran tersebut?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Salinan sandaran ini dibuat dengan versi Raptor Lite yang lebih baharu. Kemas kini aplikasi dahulu."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Salinan sandaran ini dibuat dengan versi Raptor Lite yang lebih baharu. Kemas kini Raptor Lite, kemudian pulihkan salinan sandaran itu."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Salinan sandaran ini dibuat dengan versi ujian awal Raptor Lite dan tidak boleh dipulihkan. Buka dompet dalam Raptor Lite dan buat salinan sandaran baharu."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Syiling ini terlibat dalam penyatuan yang sedang dihantar. Kunci syiling ini selepas penghantaran selesai."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Draf ini masih Future. Untuk menghantarnya, hidupkan semula suis. Untuk penghantaran biasa, pilih Batal dan tekan Seterusnya."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Fail ini bukan salinan sandaran Raptor Lite, atau ia rosak."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Fail ini bukan salinan sandaran Raptor Lite, atau ia rosak."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Ini dompet pantau sahaja. Dompet ini tidak boleh mencipta atau menempa aset."
+
+msgid "This is your own address"
+msgstr "Ini alamat anda sendiri"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Bukan pautan bayaran Raptoreum"
+
+msgid "This name is reserved."
+msgstr "Nama ini dikhaskan."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Nama ini sudah digunakan. Memeriksa nama tidak menelan kos."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Ini membuka penjelajah blok dalam pelayar anda. Laman itu dapat melihat transaksi atau alamat ini serta alamat IP anda. Tetapan proksi anda tidak terpakai pada pelayar."
+
+msgid "This password is too common. Choose another."
+msgstr "Kata laluan ini terlalu biasa. Pilih yang lain."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Pautan bayaran ini meminta jumlah sifar"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Pautan bayaran ini meminta sesuatu yang tidak disokong oleh dompet ini"
+
+msgid "This payment link has an invalid address"
+msgstr "Pautan bayaran ini mempunyai alamat tidak sah"
+
+msgid "This payment link has an invalid amount"
+msgstr "Pautan bayaran ini mempunyai jumlah yang tidak sah"
+
+msgid "This payment link has more than one amount"
+msgstr "Pautan bayaran ini mempunyai lebih daripada satu jumlah"
+
+msgid "This payment link has no address"
+msgstr "Pautan bayaran ini tiada alamat"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Pautan bayaran ini untuk rangkaian Raptoreum yang berbeza"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Bayaran ini mungkin masih berjaya. Semak Aktiviti sebelum menghantar semula"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Bayaran ini masih boleh berjaya. Semak Aktiviti sebelum menghantar semula."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Rancangan ini tamat tempoh atau digantikan. Tiada apa yang dihantar. Semak semula"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Pratonton ini bukan imej yang boleh dipaparkan oleh dompet"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Pemulihan ini memerlukan {} perkataan — anda telah menaip {}"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Pusingan ini melibatkan 1 transaksi yang menggabungkan {} menjadi satu output."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Pusingan ini melibatkan {} transaksi. Setiap transaksi menggabungkan sehingga {} menjadi satu output."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Ini ialah penghantaran Future. Selepas memilih Seterusnya, pilih bila kunci akan dibuka."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Penghantaran ini menggunakan satu syiling yang turut digunakan dalam transaksi yang ditolak oleh rangkaian. Hanya satu daripada dua transaksi itu boleh berjaya"
+
+msgid "This wallet can't make new addresses"
+msgstr "Dompet ini tidak boleh menjana alamat baharu"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Dompet ini tidak memiliki ID unik #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Dompet ini tidak memiliki ID unik #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Dompet ini tidak memiliki {} unik {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Dompet ini tidak memiliki aset ini dan tidak boleh menempanya."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Dompet ini tiada syiling yang boleh dihantar sekarang."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Dompet ini tiada perkataan pemulihan. Jika anda terlupa kata laluan ini, kunci dalam dompet tidak dapat dipulihkan. Simpan kunci atau fail asal anda."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Dompet ini hanya menyimpan kunci yang diimport, jadi tiada alamat baharu. Pilih salah satu alamat dompet ini."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Dompet ini mempunyai terlalu banyak bayaran untuk diimport dalam mod cepat. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Dompet ini mempunyai terlalu banyak syiling kecil untuk dihantar dalam satu transaksi."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Dompet ini menyimpan kunci peribadi yang anda import. Alamat baharu dijana daripada kunci dompet ini sendiri. Kunci yang diimport itu tidak boleh digunakan untuk memulihkan alamat baharu tersebut."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Dompet ini hanya menyimpan kunci peribadi yang diimport. Dompet ini tiada kunci sendiri untuk menjana alamat baharu. Anda masih boleh menerima syiling di alamat di atas."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Dompet ini tidak menyimpan perkataan pemulihan — dompet ini dipulihkan menggunakan kunci"
+
+msgid "This wallet is already on this computer."
+msgstr "Dompet ini sudah ada di komputer ini."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Alamat penerimaan dompet ini. Syiling yang dihantar ke alamat ini akan anda terima."
+
+msgid "Time"
+msgstr "Masa"
+
+msgid "Time format"
+msgstr "Format masa"
+
+msgid "Time zone"
+msgstr "Zon waktu"
+
+msgid "Time zone: "
+msgstr "Zon waktu: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Petua: Gunakan beberapa perkataan rawak bersama huruf besar, nombor dan simbol untuk menghasilkan kata laluan yang kukuh dan mudah ditaip."
+
+msgid "To"
+msgstr "Hingga"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Untuk mematikan 2FA, masukkan kata laluan dan kod daripada aplikasi pengesah anda."
+
+msgid "To turn this back on, enter your password."
+msgstr "Untuk menghidupkannya semula, masukkan kata laluan anda."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Untuk mematikannya, masukkan kata laluan anda dan kod daripada aplikasi pengesah anda."
+
+msgid "To turn this off, enter your password."
+msgstr "Untuk mematikannya, masukkan kata laluan anda."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Untuk menggunakan alamat baharu bagi setiap bayaran, cipta dompet baharu dengan perkataan pemulihan dan hantar syiling anda ke dompet tersebut."
+
+msgid "To your own wallet"
+msgstr "Ke dompet anda sendiri"
+
+msgid "Today"
+msgstr "Hari ini"
+
+msgid "Toggle WIF visibility"
+msgstr "Papar atau sembunyikan WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Token yang ditempa ke alamat di luar dompet ini menjadi milik pihak yang mengawal alamat itu. Dompet ini tidak dapat melihat atau memindahkan token tersebut."
+
+msgid "Tools"
+msgstr "Alat"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Tetapan lalai Tor ialah 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Jumlah"
+
+msgid "Total fee"
+msgstr "Jumlah yuran"
+
+msgid "Total in"
+msgstr "Jumlah masuk"
+
+msgid "Total leaving your wallet"
+msgstr "Jumlah yang keluar daripada dompet anda"
+
+msgid "Total leaving your wallet {}"
+msgstr "Jumlah yang keluar daripada dompet anda {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Jumlah yang keluar daripada dompet anda: {} (yuran sahaja)"
+
+msgid "Total sent"
+msgstr "Jumlah dihantar"
+
+msgid "Total sent {}"
+msgstr "Jumlah dihantar {}"
+
+msgid "Total {}"
+msgstr "Jumlah {}"
+
+msgid "Transaction detail"
+msgstr "Butiran transaksi"
+
+msgid "Transaction id "
+msgstr "ID transaksi "
+
+msgid "Transaction id copied"
+msgstr "ID transaksi disalin"
+
+msgid "Transaction label "
+msgstr "Label transaksi "
+
+msgid "Transaction not found"
+msgstr "Transaksi tidak ditemui"
+
+msgid "Transaction time "
+msgstr "Masa transaksi "
+
+msgid "Transactions"
+msgstr "Transaksi"
+
+msgid "Trust"
+msgstr "Percayai"
+
+msgid "Trust the new certificate"
+msgstr "Percayai sijil baharu"
+
+msgid "Trust the new certificate?"
+msgstr "Percayai sijil baharu?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Elakkan menutup Raptor Lite semasa proses import. Jika anda menutupnya, proses import akan disambung dari titik terakhir."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Elakkan menutup Raptor Lite semasa proses pemulihan. Jika anda menutupnya, proses pemulihan akan disambung dari titik terakhir."
+
+msgid "Turn 2FA OFF"
+msgstr "Matikan 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "Hidupkan 2FA"
+
+msgid "Turn off"
+msgstr "Matikan"
+
+msgid "Turn on"
+msgstr "Hidupkan"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Hidupkan Pengesahan Dua Faktor (2FA)? Kod pengesah menghalang seseorang yang mengetahui kata laluan anda daripada membuka Raptor Lite pada komputer ini."
+
+msgid "Turning it off failed — try again"
+msgstr "Gagal mematikannya — cuba lagi"
+
+msgid "Two"
+msgstr "Dua"
+
+msgid "Two network peers refused the send"
+msgstr "Dua rakan setara dalam rangkaian menolak penghantaran"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Dua rakan setara dalam rangkaian menolak penghantaran kerana yurannya terlalu rendah"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Pengesahan Dua Faktor (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Pengesahan Dua Faktor (2FA) dimatikan."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Pengesahan Dua Faktor (2FA) dimatikan. Buka kunci dengan kata laluan anda."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Pengesahan Dua Faktor (2FA) dihidupkan. Anda kini perlu memasukkan kod setiap kali membuka kunci."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Persediaan Pengesahan Dua Faktor (2FA)"
+
+msgid "Type it again"
+msgstr "Taipkan sekali lagi"
+
+msgid "Type the word"
+msgstr "Taipkan perkataan"
+
+msgid "Type to search"
+msgstr "Taip untuk mencari"
+
+msgid "Type to search time zones"
+msgstr "Taip untuk mencari zon waktu"
+
+msgid "Unconfirmed"
+msgstr "Belum disahkan"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Belum disahkan 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Belum disahkan ialah kejayaan"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Belum disahkan n/6 — transaksi sudah berada dalam rangkaian dan menunggu pengesahan daripada 6 blok."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Belum disahkan {}/{}"
+
+msgid "Unfreeze"
+msgstr "Nyahbeku"
+
+msgid "Unique IDs"
+msgstr "ID unik"
+
+msgid "Unique IDs: {}"
+msgstr "ID unik: {}"
+
+msgid "Unknown script"
+msgstr "Skrip tidak diketahui"
+
+msgid "Unlock"
+msgstr "Buka kunci"
+
+msgid "Unlock after (blocks)"
+msgstr "Buka kunci selepas (blok)"
+
+msgid "Unlock failed: {}"
+msgstr "Pembukaan kunci gagal: {}"
+
+msgid "Unlock rule "
+msgstr "Syarat buka kunci "
+
+msgid "Unlock the wallet to export."
+msgstr "Buka kunci dompet untuk mengeksport."
+
+msgid "Unlock this coin"
+msgstr "Buka kunci syiling ini"
+
+msgid "Unlocked"
+msgstr "Dibuka kunci"
+
+msgid "Unlocked {}"
+msgstr "Kunci dibuka {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Kunci dibuka · Boleh dibelanjakan dalam transaksi penghantaran"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Kunci akan dibuka {} selepas pengesahan"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Kunci akan dibuka {} atau {} selepas pengesahan, mengikut mana-mana yang lebih awal"
+
+msgid "Unused"
+msgstr "Belum digunakan"
+
+msgid "Unused address"
+msgstr "Alamat yang belum digunakan"
+
+msgid "Unverified"
+msgstr "Belum disemak"
+
+msgid "Unverified asset"
+msgstr "Aset belum disemak"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Bayaran belum disahkan · Dikesan oleh satu rakan setara dan sedang menunggu blok."
+
+msgid "Up to 128 characters"
+msgstr "Hingga 128 aksara"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Gunakan 3 hingga 128 aksara daripada A-Z, 0-9, titik atau garis bawah (_)."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Gunakan ID seperti 5 atau 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Guna proksi SOCKS5"
+
+msgid "Use at most 1 decimal place"
+msgstr "Gunakan maksimum 1 tempat perpuluhan"
+
+msgid "Use at most {} decimal places"
+msgstr "Gunakan maksimum {} tempat perpuluhan"
+
+msgid "Use this address"
+msgstr "Guna alamat ini"
+
+msgid "Used"
+msgstr "Digunakan"
+
+msgid "Used · 1 payment"
+msgstr "Digunakan · 1 bayaran"
+
+msgid "Used · {} payments"
+msgstr "Digunakan · {} bayaran"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Menggunakan alamat baharu bagi setiap bayaran menyukarkan orang lain mengaitkan bayaran anda antara satu sama lain."
+
+msgid "Vault password"
+msgstr "Kata laluan peti simpanan"
+
+msgid "Verified"
+msgstr "Disahkan"
+
+msgid "Verify"
+msgstr "Semak kesahihan"
+
+msgid "Verify consent"
+msgstr "Persetujuan untuk semakan"
+
+msgid "Verify failed"
+msgstr "Semakan gagal"
+
+msgid "Verify sheet title"
+msgstr "Tajuk panel semakan"
+
+msgid "Verify this asset"
+msgstr "Semak kesahihan aset ini"
+
+msgid "Verifying"
+msgstr "Menyemak kesahihan"
+
+msgid "Version and update check"
+msgstr "Versi dan semakan kemas kini"
+
+msgid "Version {}"
+msgstr "Versi {}"
+
+msgid "View in explorer"
+msgstr "Lihat dalam penjelajah blok"
+
+msgid "WIF private key"
+msgstr "Kunci peribadi WIF"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Tunggu {} {}, kemudian masukkan kod baharu."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Tunggu {}, kemudian masukkan kod baharu."
+
+msgid "Wait {}, then try again."
+msgstr "Tunggu {}, kemudian cuba lagi."
+
+msgid "Waiting"
+msgstr "Menunggu"
+
+msgid "Waiting for peers"
+msgstr "Menunggu rakan setara"
+
+msgid "Waiting for the asset's first block."
+msgstr "Menunggu blok pertama aset."
+
+msgid "Waiting for the first block"
+msgstr "Menunggu blok pertama"
+
+msgid "Wallet locked"
+msgstr "Dompet dikunci"
+
+msgid "Wallet name"
+msgstr "Nama dompet"
+
+msgid "Wallet password"
+msgstr "Kata laluan dompet"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Dompet tidak dikunci — klik untuk menguncinya"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Amaran: Beberapa output bernilai kurang daripada ambang penyatuan yang anda pilih. Untuk melengkapkan penyatuan, tunggu sehingga transaksi ini disahkan (biasanya 1 blok), kemudian jalankan semula penyatuan."
+
+msgid "Warning: {}"
+msgstr "Amaran: {}"
+
+msgid "Watch-only notice"
+msgstr "Notis pantau sahaja"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Pantau sahaja: dompet ini boleh menerima syiling dan memantau baki, tetapi tidak boleh membelanjakan syiling. Kunci peribadi kekal di tempat asalnya."
+
+msgid "Welcome"
+msgstr "Selamat datang"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Selamat datang ke Raptor Lite"
+
+msgid "What a future is"
+msgstr "Apakah itu Future?"
+
+msgid "What an asset is"
+msgstr "Apakah itu aset?"
+
+msgid "What the statuses mean"
+msgstr "Makna status"
+
+msgid "When was it created?"
+msgstr "Bilakah dompet itu dicipta?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Alamat tujuan bagi token daripada setiap penempaan."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Nombor bulat. Setiap penempaan menghasilkan tepat jumlah ini."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Tanpa kod ini, anda memerlukan kunci atau fail asal anda untuk mematikan 2FA jika anda kehilangan akses kepada aplikasi pengesah."
+
+msgid "Word 1"
+msgstr "Perkataan 1"
+
+msgid "Word 2"
+msgstr "Perkataan 2"
+
+msgid "Word 3"
+msgstr "Perkataan 3"
+
+msgid "Word {}"
+msgstr "Perkataan {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Perkataan {} salah — semak nota anda"
+
+msgid "Word {} isn't in the list"
+msgstr "Perkataan {} tiada dalam senarai"
+
+msgid "Words hide in 1 minute"
+msgstr "Perkataan pemulihan akan disembunyikan dalam 1 minit"
+
+msgid "Words hide in less than a minute"
+msgstr "Perkataan pemulihan akan disembunyikan dalam kurang daripada satu minit"
+
+msgid "Words hide in {} minutes"
+msgstr "Perkataan pemulihan akan disembunyikan dalam {} minit"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} perkataan))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Tulis setiap julat mengikut tertib menaik, seperti 7-9"
+
+msgid "Write the words down"
+msgstr "Catat perkataan pemulihan"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Catat perkataan pemulihan ini sekarang. Anda boleh melihatnya semula dalam Tetapan → Keselamatan dengan memasukkan kata laluan anda."
+
+msgid "Wrong password"
+msgstr "Kata laluan salah"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Kata laluan salah, atau fail salinan sandaran rosak."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Kata laluan salah. Cuba lagi dalam {}."
+
+msgid "Year"
+msgstr "Tahun"
+
+msgid "Yesterday"
+msgstr "Semalam"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Anda sudah mempunyai 20 alamat yang belum digunakan. Kongsikan salah satu alamat itu atau tunggu sehingga bayaran diterima."
+
+msgid "You own this asset"
+msgstr "Anda memiliki aset ini"
+
+msgid "You receive"
+msgstr "Anda menerima"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Anda telah menaip 12 perkataan — tukar kepada 12 di atas (atau teruskan menaip)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Anda telah menaip 24 perkataan — tukar kepada 24 di atas"
+
+msgid "Your 12 or 24 words"
+msgstr "12 atau 24 perkataan pemulihan anda"
+
+msgid "Your addresses"
+msgstr "Alamat anda"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Jawapan anda tidak disimpan. Cuba lagi."
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Aset anda kekal dalam dompet ini. Untuk memindahkannya juga, hantar aset tersebut sebelum menghantar RTM anda kerana yuran penghantaran aset perlu dibayar dalam RTM."
+
+msgid "Your code"
+msgstr "Kod anda"
+
+msgid "Your first address"
+msgstr "Alamat pertama anda"
+
+msgid "Your import left some items behind"
+msgstr "Sesetengah item tidak diimport"
+
+msgid "Your password"
+msgstr "Kata laluan anda"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Kata laluan anda lebih pendek daripada yang disyorkan Raptor Lite sekarang. Tukar di bawah."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Kata laluan anda lebih pendek daripada yang disyorkan Raptor Lite sekarang. Tukar dalam Tetapan → Keselamatan."
+
+msgid "Your payment is still being sent"
+msgstr "Bayaran anda masih dalam proses penghantaran"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Anda masih boleh membuka kunci dompet ini dengan perkataan pemulihan tanpa kod. Simpan perkataan itu dengan selamat."
+
+msgid "Your wallet password"
+msgstr "Kata laluan dompet anda"
+
+msgid "Your words, separated by spaces"
+msgstr "Pisahkan perkataan anda dengan ruang"
+
+msgid "Yours"
+msgstr "Milik anda"
+
+msgid "a consent sheet on the first preview"
+msgstr "panel persetujuan ketika pratonton dibuka buat kali pertama"
+
+msgid "a private key from another wallet"
+msgstr "kunci peribadi daripada dompet lain"
+
+msgid "a wallet already exists"
+msgstr "dompet sudah wujud"
+
+msgid "add item"
+msgstr "tambah item"
+
+msgid "are left for the next run"
+msgstr "disimpan untuk pusingan seterusnya"
+
+msgid "are not confirmed yet"
+msgstr "belum disahkan"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "bernilai kurang daripada yuran pemindahan, jadi tidak dipindahkan"
+
+msgid "around {}"
+msgstr "sekitar {}"
+
+msgid "around {} {}, {}"
+msgstr "sekitar {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "Ralat kunci automatik"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes mestilah integer"
+
+msgid "available {} RTM"
+msgstr "tersedia {} RTM"
+
+msgid "bottom sheet"
+msgstr "panel bawah"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "Tidak dapat menentukan lokasi folder data: {}"
+
+msgid "change error"
+msgstr "Ralat menukar kata laluan"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "menyemak blok terdahulu untuk alamat yang baru termasuk dalam imbasan"
+
+msgid "checking {} withheld transactions"
+msgstr "menyemak {} transaksi yang ditahan"
+
+msgid "clipboard unavailable or no address"
+msgstr "papan klip tidak tersedia atau tiada alamat"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "entri connect mestilah rentetan \"host:port\""
+
+msgid "connect entry {} has an empty host"
+msgstr "hos bagi entri connect {} kosong"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "entri connect {} mesti \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "entri connect {}: port bukan nombor 16-bit"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect mestilah tatasusunan rentetan \"host:port\""
+
+msgid "could not save the currency — kept the previous value"
+msgstr "tidak dapat menyimpan mata wang — nilai sebelumnya dikekalkan"
+
+msgid "countdown progress"
+msgstr "Kemajuan kiraan undur"
+
+msgid "creating this asset costs "
+msgstr "kos penciptaan aset ini ialah "
+
+msgid "dismiss sheet"
+msgstr "tutup panel"
+
+msgid "draft is stale"
+msgstr "draf sudah lapuk"
+
+msgid "dumpwallet file path"
+msgstr "laluan fail dumpwallet"
+
+msgid "e.g. main"
+msgstr "cth. utama"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "pemulihan mod cepat Electrum: kelengkapan hasil pemulihan tidak disemak silang (pelayan kedua tidak dapat dicapai) — hasil pemulihan dikekalkan"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled mestilah nilai Boolean"
+
+msgid "electrum.servers entries must be strings"
+msgstr "entri electrum.servers mestilah rentetan"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "ketidaksepakatan sejarah electrum/p2p: {}"
+
+msgid "empty if none"
+msgstr "kosong jika tiada"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "Gunakan format socks5://host:port (port 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links mestilah nilai Boolean"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen mestilah nilai Boolean"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "gagal membina masa laluan tokio core: {}"
+
+msgid "failed to show the window: {}"
+msgstr "gagal memaparkan tetingkap: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "gagal melancarkan benang core-commands: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "gagal melancarkan pekerja core-lane-{}: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "gagal melancarkan benang core-restart: {}"
+
+msgid "fee included: total "
+msgstr "termasuk yuran · jumlah "
+
+msgid "fetch previews without asking"
+msgstr "ambil pratonton tanpa bertanya"
+
+msgid "few peers: {}"
+msgstr "bilangan rakan setara rendah: {}"
+
+msgid "field"
+msgstr "medan"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml kosong; memuatkan salinan sandaran (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml bukan TOML yang sah: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: tidak dapat menulis fail: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: rangkaian {} tidak dikenali. Gunakan \"mainnet\", \"main\" atau \"regtest\"."
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: time_zone tidak diketahui; menggunakan zon waktu yang dikesan"
+
+msgid "history re-fetched: {}"
+msgstr "sejarah diambil semula: {}"
+
+msgid "import warning {}: {}"
+msgstr "Amaran import {}: {}"
+
+msgid "import warnings card"
+msgstr "kad amaran import"
+
+msgid "in {} d {} h"
+msgstr "dalam {} hari {} jam"
+
+msgid "in {} h {} min"
+msgstr "dalam {} jam {} min"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "tidak lengkap: sejarah di bawah {} belum diimbas"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "Semakan InstantSend dan ChainLock tidak tersedia ({}). Bayaran masih diterima."
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "entri SOCKS5 tidak sah: \"{}\" (gunakan format socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "kad IPFS"
+
+msgid "is left for the next run"
+msgstr "disimpan untuk pusingan seterusnya"
+
+msgid "is not confirmed yet"
+msgstr "belum disahkan"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "bernilai kurang daripada yuran pemindahan, jadi tidak dipindahkan"
+
+msgid "just now"
+msgstr "baru sahaja"
+
+msgid "kit — address input"
+msgstr "kit — input alamat"
+
+msgid "kit — amount input"
+msgstr "kit — input jumlah"
+
+msgid "kit — amount text"
+msgstr "kit — teks jumlah"
+
+msgid "kit — countdown"
+msgstr "kit — kiraan undur"
+
+msgid "kit — date picker"
+msgstr "kit — pemilih tarikh"
+
+msgid "kit — lock button"
+msgstr "kit — butang kunci"
+
+msgid "kit — page header"
+msgstr "kit — tajuk halaman"
+
+msgid "kit — qr view"
+msgstr "kit — paparan QR"
+
+msgid "kit — sheet"
+msgstr "kit — panel"
+
+msgid "kit — skeleton"
+msgstr "kit — rangka"
+
+msgid "kit — tooltip"
+msgstr "kit — petua alat"
+
+msgid "latest release"
+msgstr "keluaran terkini"
+
+msgid "locked"
+msgstr "dikunci"
+
+msgid "looking for fast peers"
+msgstr "mencari rakan setara yang pantas"
+
+msgid "name check card"
+msgstr "kad semakan nama"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Pertukaran rangkaian gagal ({}). Dompet dimulakan semula dengan tetapan rangkaian sebelumnya."
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Pertukaran rangkaian gagal ({}){} · Core dompet tidak berjalan"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network mestilah rentetan (\"mainnet\", \"main\" atau \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "pratonton tidak akan diambil"
+
+msgid "no address to copy"
+msgstr "tiada alamat untuk disalin"
+
+msgid "no balance yet"
+msgstr "belum ada baki"
+
+msgid "no broadcaster wired"
+msgstr "tiada penyiar disambungkan"
+
+msgid "no gui.toml loaded"
+msgstr "tiada gui.toml dimuatkan"
+
+msgid "no peers reported yet"
+msgstr "belum ada rakan setara yang dilaporkan"
+
+msgid "no resolve door is wired"
+msgstr "tiada pintu resolusi yang disambungkan"
+
+msgid "no transaction selected"
+msgstr "tiada transaksi dipilih"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "belum ada dompet — cipta, pulihkan atau import dompet dahulu"
+
+msgid "nothing to copy"
+msgstr "tiada apa-apa untuk disalin"
+
+msgid "nothing was sent"
+msgstr "tiada apa-apa yang dihantar"
+
+msgid "panicked (no message)"
+msgstr "panik (tiada mesej)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit mestilah integer positif"
+
+msgid "prices card"
+msgstr "kad harga"
+
+msgid "qr code"
+msgstr "kod QR"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: tidak dapat memulakan benang pemadaman; keluar tanpa berhenti bersih"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: pemadaman melebihi 5 s; keluar dengan amaran"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… atau tampal"
+
+msgid "reading 1 block for futures and assets"
+msgstr "membaca 1 blok untuk mengesan Future dan aset"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "membaca {} blok untuk mengesan Future dan aset"
+
+msgid "reconnect failed: {}"
+msgstr "penyambungan semula gagal: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "pautan di luar penjelajah blok ditolak: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "menolak pautan About bukan-https: {}"
+
+msgid "release notes"
+msgstr "nota keluaran"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "skema mestilah \"classic\", \"blue\" atau \"ink\" (nilai semasa: {})"
+
+msgid "scroll position"
+msgstr "kedudukan skrol"
+
+msgid "second"
+msgstr "saat"
+
+msgid "seconds"
+msgstr "saat"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "set $RL_DATA_DIR atau $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "set $RL_DATA_DIR, $XDG_DATA_HOME atau $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home mestilah nilai Boolean"
+
+msgid "skeleton content"
+msgstr "kandungan rangka"
+
+msgid "skeleton row"
+msgstr "baris rangka"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: cipta gagal: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: direktori data sudah mempunyai dompet (laluan Lock); ujian langsung mesti menggunakan direktori baharu"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 mestilah rentetan (URL \"socks5://host:port\" atau \"\" jika tiada proksi)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled ditetapkan kepada true tetapi socks5 kosong (tetapkan alamat \"socks5://host:port\" atau matikan proksi)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled mestilah nilai Boolean"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "Baki pulangan RTM sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada yuran"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "Baki pulangan sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada yuran"
+
+msgid "subnet"
+msgstr "subrangkaian"
+
+msgid "subnets"
+msgstr "subrangkaian"
+
+msgid "the name contains a control character"
+msgstr "nama mengandungi aksara kawalan"
+
+msgid "the name is empty"
+msgstr "nama kosong"
+
+msgid "the name is longer than 64 characters"
+msgstr "nama melebihi 64 aksara"
+
+msgid "the recovery words"
+msgstr "perkataan pemulihan"
+
+msgid "the reset code"
+msgstr "kod set semula"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "tema mestilah \"light\", \"dark\" atau \"system\" (nilai semasa: {})"
+
+msgid "this future costs "
+msgstr "kos Future ini ialah "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "Future ini dikenakan yuran rangkaian sebanyak {} RTM sebagai tambahan kepada yuran pelombong"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format mestilah \"12h\" atau \"24h\" (nilai semasa: {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone mestilah nama zon waktu IANA seperti \"America/New_York\" (nilai semasa: {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual mestilah nilai Boolean"
+
+msgid "toggle"
+msgstr "togol"
+
+msgid "tomorrow around {}"
+msgstr "esok sekitar {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge mesti \"later\" atau \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "kunci akan dibuka dalam ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "kunci akan dibuka dalam ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "kunci akan dibuka {} selepas pengesahan"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "kunci akan dibuka {} atau {} selepas pengesahan, mengikut mana-mana yang lebih awal"
+
+msgid "updates card"
+msgstr "kad kemas kini"
+
+msgid "waiting for confirmation"
+msgstr "menunggu pengesahan"
+
+msgid "waiting for confirmation time"
+msgstr "menunggu masa pengesahan"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "pantau sahaja — boleh melihat baki, tidak boleh menghantar"
+
+msgid "word {}"
+msgstr "perkataan {}"
+
+msgid "word {}: {}"
+msgstr "perkataan {}: {}"
+
+msgid "words error"
+msgstr "Ralat perkataan pemulihan"
+
+msgid "words warning"
+msgstr "Amaran perkataan pemulihan"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (kedalaman {})"
+
+msgid "your IPFS gateway"
+msgstr "get laluan IPFS anda"
+
+msgid "{} (yours) {}"
+msgstr "{} (milik anda) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} kali)"
+
+msgid "{} blocks"
+msgstr "{} blok"
+
+msgid "{} bytes"
+msgstr "{} bait"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} berubah: pengawal mesti menolak"
+
+msgid "{} coins too small to move were left"
+msgstr "{} syiling tidak dipindahkan kerana nilainya terlalu kecil"
+
+msgid "{} d ago"
+msgstr "{} hari lalu"
+
+msgid "{} days"
+msgstr "{} hari"
+
+msgid "{} h ago"
+msgstr "{} jam lalu"
+
+msgid "{} h {} min"
+msgstr "{} jam {} min"
+
+msgid "{} hours"
+msgstr "{} jam"
+
+msgid "{} inputs"
+msgstr "{} input"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} cagaran nod pintar yang dikunci ({} RTM) tidak disertakan dalam penyatuan dan kekal dalam dompet."
+
+msgid "{} min ago"
+msgstr "{} min lalu"
+
+msgid "{} minutes"
+msgstr "{} minit"
+
+msgid "{} must be a positive integer"
+msgstr "{} mestilah integer positif"
+
+msgid "{} of {}"
+msgstr "{} daripada {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima. {} bagi transaksi itu tidak berubah"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima. {} bagi transaksi itu tidak berubah"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima. {} bagi transaksi tersebut tidak berubah"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima. {} bagi transaksi tersebut tidak berubah"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} daripada {} rakan setara bersambung, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} daripada {} perkataan"
+
+msgid "{} or {}"
+msgstr "{} atau {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} output manakala draf menunjukkan {}"
+
+msgid "{} peers"
+msgstr "{} rakan setara"
+
+msgid "{} seconds"
+msgstr "{} saat"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} syiling dibelanjakan untuk {} input"
+
+msgid "{} transactions"
+msgstr "{} transaksi"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} transaksi dihantar. Transaksi ini dipaparkan dalam Aktiviti sebagai pemindahan kepada diri sendiri."
+
+msgid "{} units"
+msgstr "{} unit"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} pangkalan data dompet di bawah {} (v0 menjalankan satu dompet per direktori data)"
+
+msgid "{} words"
+msgstr "{} perkataan"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} akan menghasilkan output di bawah ambang minimum. Selepas ditolak yuran pelombong sebanyak {} sat, baki {} sats kurang daripada ambang {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · metadata belum disemak — penghantaran dilumpuhkan"
+
+msgid "{} · outside this wallet"
+msgstr "{} · di luar dompet ini"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} penempaan = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Satu rakan setara menolaknya ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} rakan setara · {} {}"
+
+msgid "{}: met"
+msgstr "{}: dipenuhi"
+
+msgid "{}: not met"
+msgstr "{}: tidak dipenuhi"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} tidak dapat disemak kerana fail sijil yang disimpan ({} dalam folder data) rosak. Dompet tidak menggunakan pelayan ini. Alihkan fail itu keluar daripada folder data untuk bermula semula"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} tidak dapat direkodkan kerana fail sijil yang disimpan ({} dalam folder data) tidak boleh ditulis. Dompet tidak menggunakan pelayan ini. Pastikan folder data boleh ditulis dan masih mempunyai ruang kosong"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} berubah. Dompet tidak menggunakan pelayan ini kerana pelayan itu mungkin mempunyai kunci baharu atau pihak lain mungkin sedang memintas komunikasi pada sambungan itu"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Ke"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Pulihkan saiz"

@@ -1,0 +1,4133 @@
+# Raptor Lite GUI texts, ja. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ja\n"
+
+msgid " (about {} if confirmed now)"
+msgstr "（現在確定した場合、約{}）"
+
+msgid " Fee Estimate: {}."
+msgstr " 手数料の見積もり：{}。"
+
+msgid " RTM for the fee."
+msgstr " RTMが必要です。"
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTMで、このウォレットの上限255 RTMを超えています。送信されていません。"
+
+msgid " Run again after they confirm to combine those."
+msgstr " それらの取引が確定してから、もう一度実行して統合してください。"
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " このファイルではプロキシ（socks5）が設定されていました。既定の設定ではプロキシを使わずに接続します。"
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " 」はネットワーク上ですでに使われています。資金は使われていません。別の名前を選んで再試行してください。"
+
+msgid " are already used. Nothing was spent."
+msgstr " 」は発行可能回数の上限に達しています。資金は使われていません。"
+
+msgid " decimal place"
+msgstr " 桁"
+
+msgid " decimal places"
+msgstr " 桁"
+
+msgid " filter"
+msgstr " フィルター"
+
+msgid " inputs"
+msgstr " 件の入力"
+
+msgid " mints are used."
+msgstr " 回に達しています。"
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" はサポートされていない通貨です（リストは固定されています）"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "「{}」は有効なサーバー指定ではありません。host:port 形式で入力してください"
+
+msgid "#{} is listed twice"
+msgstr "#{} が2回指定されています"
+
+msgid "#{} is not held"
+msgstr "#{} は保有していません"
+
+msgid "(unknown)"
+msgstr "(不明)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr "、フォールバック再起動も失敗しました({})"
+
+msgid ", ready {}"
+msgstr "、準備完了予定 {}"
+
+msgid ", whichever comes first"
+msgstr "、先に達した方"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} 開始 (unix time {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke は regtest のみで実行されます (ネットワークは {})"
+
+msgid "0 to 8"
+msgstr "0〜8"
+
+msgid "1 block"
+msgstr "1 ブロック"
+
+msgid "1 day"
+msgstr "1 日"
+
+msgid "1 hour"
+msgstr "1 時間"
+
+msgid "1 input"
+msgstr "入力1件"
+
+msgid "1 minute"
+msgstr "1 分"
+
+msgid "1 peer"
+msgstr "ピア 1"
+
+msgid "1 second"
+msgstr "1 秒"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1〜65535。後から増やすことはできません。"
+
+msgid "1 transaction"
+msgstr "1件の取引"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1件の取引を送信しました。アクティビティには自分宛ての送金として表示されます。"
+
+msgid "12 characters"
+msgstr "12文字"
+
+msgid "12 words"
+msgstr "12語"
+
+msgid "12-hour"
+msgstr "12時間制"
+
+msgid "24 words"
+msgstr "24語"
+
+msgid "24-hour"
+msgstr "24時間制"
+
+msgid "2FA code"
+msgstr "2FAコード"
+
+msgid "2FA is off."
+msgstr "2FA はオフです。"
+
+msgid "2FA is on."
+msgstr "2FA はオンです。"
+
+msgid "2FA is still on."
+msgstr "2FA はまだオンです。"
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FAはオンになりませんでした。戻って設定を再度開始してください。"
+
+msgid "2FA was turned off with {} on {}"
+msgstr "{} を使って 2FA をオフにしました（{}）"
+
+msgid "3 peers"
+msgstr "ピア 3"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3〜128文字: A-Z, 0-9, ドット, アンダースコア"
+
+msgid "6 peers"
+msgstr "ピア 6"
+
+msgid "6-digit code"
+msgstr "6桁のコード"
+
+msgid "<current month>"
+msgstr "<今月>"
+
+msgid "<genesis month>"
+msgstr "<創世月>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "フューチャーは、今送金するRTMにロックをかける仕組みです。受取人が使えるのは、取引の確定後に所定の数のブロックが追加されるか、所定の時間が経過してからです。"
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "この計画に含まれるコインはロックされたスマートノードの担保金です。何も送信されませんでした。"
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "スマートノードの担保額とぴったり一致するコインがロックされます。送金、全額移動、入力の統合では使用されません。"
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "その名前のファイルは既に存在します。別の名前を選んでください。"
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "この名前のファイルが既に存在します。別の名前またはフォルダを選択してください。"
+
+msgid "A lower-case letter"
+msgstr "小文字のアルファベット"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "マイニング報酬とスマートノード報酬です。"
+
+msgid "A mining reward."
+msgstr "マイニング報酬です。"
+
+msgid "A mint is waiting for a block."
+msgstr "ブロックへの取り込みを待っている発行取引があります。"
+
+msgid "A number"
+msgstr "数字"
+
+msgid "A smartnode reward."
+msgstr "スマートノード報酬です。"
+
+msgid "A special character"
+msgstr "特殊文字"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "このフォルダにウォレットが既に存在します。開くにはRaptor Liteを再起動してください"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "このフォルダにウォレットが既に存在します。Raptor Lite を再起動して開いてください。"
+
+msgid "A wallet with this name"
+msgstr "この名前のウォレット"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "この名前のウォレットは既に存在します。別の名前を選んでください。"
+
+msgid "About"
+msgstr "このアプリについて"
+
+msgid "About the time zone"
+msgstr "タイムゾーンについて"
+
+msgid "About {} left"
+msgstr "残り約 {}"
+
+msgid "Account xpub (watch-only)"
+msgstr "アカウント xpub（監視専用）"
+
+msgid "Activity"
+msgstr "アクティビティ"
+
+msgid "Add"
+msgstr "追加"
+
+msgid "Address"
+msgstr "アドレス"
+
+msgid "Address book"
+msgstr "アドレス帳"
+
+msgid "Address copied"
+msgstr "アドレスをコピーしました"
+
+msgid "Address is required"
+msgstr "アドレスは必須です"
+
+msgid "Address outside this wallet"
+msgstr "このウォレット外のアドレス"
+
+msgid "Addresses I send to"
+msgstr "送金先アドレス"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "支払い先として保存したアドレスです。これらのアドレスに送金したコインは、このウォレットから差し引かれます。"
+
+msgid "All"
+msgstr "すべて"
+
+msgid "All "
+msgstr "発行上限の "
+
+msgid "All 3 mints are used."
+msgstr "発行上限の 3 回に達しています。"
+
+msgid "All files"
+msgstr "すべてのファイル"
+
+msgid "All mints of "
+msgstr "アセット「 "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "アセット「GOLD」は発行可能回数の上限に達しています。資金は使われていません。"
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "アセット「{}」は発行可能回数の上限に達しています。資金は使われていません。"
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "すべてのウォレット接続（ピア、Electrum、価格、更新、IPFS）はプロキシを経由します。プロキシがダウンしている場合、ウォレットは接続できません。"
+
+msgid "All {} mints are used."
+msgstr "発行上限の {} 回に達しています。"
+
+msgid "All {} words valid"
+msgstr "入力した{}語はすべて有効です"
+
+msgid "Allow changes later"
+msgstr "後からの変更を許可"
+
+msgid "Allow previews"
+msgstr "プレビューを許可"
+
+msgid "Allowed"
+msgstr "許可"
+
+msgid "Always on"
+msgstr "常にオン"
+
+msgid "Amount"
+msgstr "金額"
+
+msgid "Amount (RTM)"
+msgstr "金額 (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "金額 (法定通貨)"
+
+msgid "Amount ({})"
+msgstr "金額 ({})"
+
+msgid "Amount copied"
+msgstr "金額をコピーしました"
+
+msgid "Amount is too large"
+msgstr "金額が大きすぎます"
+
+msgid "Amount must be more than zero"
+msgstr "ゼロより大きい金額を入力してください"
+
+msgid "Amount per mint"
+msgstr "1回あたりの発行数量"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "金額は表示上、常に切り捨てられます（{} → {}）。"
+
+msgid "Amounts show in full: {}."
+msgstr "金額を丸めずに表示します（{}）。"
+
+msgid "An ID is too large"
+msgstr "ID が大きすぎます"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "アセットは Raptoreum 上のトークンです。代替可能なトークンは数量で、NFT はユニークIDの集合で表され、いずれもアセットごとに管理されます。"
+
+msgid "An input consolidation is already running"
+msgstr "入力の統合が既に実行中です"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "入力の統合が既に実行中です。何も送信されませんでした"
+
+msgid "An upper-case letter"
+msgstr "大文字のアルファベット"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "別の取引が同じコインを使っているため、この支払いが成立する見込みは低いです。再送する前にアクティビティを確認してください。コインはどちらかの取引が確定するまで確保されます（最長48時間）"
+
+msgid "Another wallet's address…"
+msgstr "他のウォレットのアドレス…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "このコンピューターを使える人なら誰でも、ウォレットのロックが解除されている間は送金できます。"
+
+msgid "Apr"
+msgstr "4月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "Ask again before sending"
+msgstr "送金前に再確認する"
+
+msgid "Ask first"
+msgstr "最初に確認"
+
+msgid "Ask the Electrum servers"
+msgstr "Electrumサーバーに問い合わせ"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "このアセットのメタデータを取得するため、{} に問い合わせますか？サーバーには、このアセットに関心があることが伝わります。"
+
+msgid "Asking the Electrum servers"
+msgstr "Electrumサーバーに問い合わせ中"
+
+msgid "Asking the server…"
+msgstr "サーバーに問い合わせ中…"
+
+msgid "Asking {}…"
+msgstr "{} に問い合わせ中…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Electrumサーバーに問い合わせます。サーバーにはあなたのIPアドレスと、照会するアドレスが伝わります（VPNで送信元のIPアドレスを隠せます）。"
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Raptor Liteの新しいバージョンがあるか、GitHubに1日1回問い合わせます。自動ダウンロードは行われません。"
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "ロック解除時に認証アプリのコードを求めることで、このコンピューター上のアプリを保護します。ウォレットファイルのコピーとパスワードの両方を持つ人は、2FAが有効でもウォレットを開けます。強固なパスワードを使ってください。"
+
+msgid "Asset ID"
+msgstr "アセットID"
+
+msgid "Asset amount"
+msgstr "アセット数量"
+
+msgid "Asset caption"
+msgstr "アセットのキャプション"
+
+msgid "Asset decimals"
+msgstr "アセットの小数点以下の桁数"
+
+msgid "Asset detail"
+msgstr "アセット詳細"
+
+msgid "Asset name"
+msgstr "アセット名"
+
+msgid "Asset preview"
+msgstr "アセットのプレビュー"
+
+msgid "Asset unique IDs"
+msgstr "アセットユニークID"
+
+msgid "Asset unit"
+msgstr "アセット単位"
+
+msgid "Asset · confirmed"
+msgstr "アセット · 確定済み"
+
+msgid "Assets"
+msgstr "アセット"
+
+msgid "Aug"
+msgstr "8月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "Authenticator code"
+msgstr "認証アプリのコード"
+
+msgid "Auto-lock"
+msgstr "自動ロック"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "自動ロック・送金・パスワード・リカバリーワードの表示（バックアップ）"
+
+msgid "Available"
+msgstr "利用可能"
+
+msgid "Available "
+msgstr "利用可能 "
+
+msgid "Available: {} RTM"
+msgstr "利用可能: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "利用可能: … RTM"
+
+msgid "Back"
+msgstr "戻る"
+
+msgid "Back up first:"
+msgstr "まずバックアップしてください："
+
+msgid "Back up the wallet file"
+msgstr "ウォレットファイルをバックアップ"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "ウォレットファイルをバックアップ（暗号化）"
+
+msgid "Backup file"
+msgstr "バックアップファイル"
+
+msgid "Backup password"
+msgstr "バックアップパスワード"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "バックアップを復元しました。ウォレットのパスワードでロックを解除すると、バックアップを作成した時点から同期を再開します。"
+
+msgid "Backup saved ({}) as {}"
+msgstr "バックアップ（{}）を {} として保存しました"
+
+msgid "Balance"
+msgstr "残高"
+
+msgid "Base32 in fours"
+msgstr "Base32 4文字単位"
+
+msgid "Before you make a new address"
+msgstr "新しいアドレスを作成する前に"
+
+msgid "Begin"
+msgstr "開始"
+
+msgid "Begin(Ok(redacted))"
+msgstr "開始(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "ブロック高: {}"
+
+msgid "Block {}"
+msgstr "ブロック {}"
+
+msgid "Block {} of {}"
+msgstr "ブロック {} / {}"
+
+msgid "Blocks"
+msgstr "ブロック"
+
+msgid "Blocks line"
+msgstr "ブロック行"
+
+msgid "Blue"
+msgstr "青"
+
+msgid "Build future send"
+msgstr "フューチャー送金を作成"
+
+msgid "Building…"
+msgstr "作成中…"
+
+msgid "Button"
+msgstr "ボタン"
+
+msgid "CSV file"
+msgstr "CSV ファイル"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "複数のアドレスがあるためコピーできません"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "複数の出力があるためコピーできません"
+
+msgid "Catching up 1 new block"
+msgstr "新しいブロック 1 個を処理中"
+
+msgid "Catching up {} new blocks"
+msgstr "新しいブロック {} 個を処理中"
+
+msgid "Certificate question"
+msgstr "証明書を信頼するか確認"
+
+msgid "Change password"
+msgstr "パスワード変更"
+
+msgid "Change — back to your wallet"
+msgstr "おつり（ウォレットに戻る分）"
+
+msgid "Changes later"
+msgstr "後からの変更"
+
+msgid "Changing the switch failed — try again"
+msgstr "スイッチの変更に失敗しました — 再試行してください"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Raptoreumエクスプローラーでアセット名を確認"
+
+msgid "Check for updates"
+msgstr "更新を確認"
+
+msgid "Check the fields marked in red."
+msgstr "赤でマークされたフィールドを確認してください。"
+
+msgid "Check this computer's date and time."
+msgstr "このコンピューターの日付と時刻を確認してください。"
+
+msgid "Checking a few blocks once more"
+msgstr "数ブロックをもう一度確認しています"
+
+msgid "Checking for spent coins"
+msgstr "使用済みコインを確認中"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "使用済みコインを確認中、{}/{}"
+
+msgid "Checking payment {} of {}"
+msgstr "支払い {} / {} を確認中"
+
+msgid "Chip"
+msgstr "チップ"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Raptor Liteで作成したバックアップファイルを選び、ウォレット名とバックアップ作成時に使ったパスワードを入力してください。"
+
+msgid "Choose a file name"
+msgstr "ファイル名を選択"
+
+msgid "Choose a file name for the backup."
+msgstr "バックアップのファイル名を選択してください。"
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Raptor Lite のデータフォルダとその配下以外のフォルダを選択してください。"
+
+msgid "Choose a new password"
+msgstr "新しいパスワードを設定してください"
+
+msgid "Choose a password"
+msgstr "パスワードを設定"
+
+msgid "Choose a strong password"
+msgstr "強固なパスワードを設定"
+
+msgid "Choose a wallet name"
+msgstr "ウォレット名を選択してください"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "このウォレットのアドレスを1つ選択してください"
+
+msgid "Choose the backup file."
+msgstr "バックアップファイルを選択してください。"
+
+msgid "Choose wallet file…"
+msgstr "ウォレットファイルを選択…"
+
+msgid "Clear end date"
+msgstr "終了日をクリア"
+
+msgid "Clear start date"
+msgstr "開始日をクリア"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Close anyway"
+msgstr "それでも閉じる"
+
+msgid "Close menu"
+msgstr "メニューを閉じる"
+
+msgid "Close the status legend"
+msgstr "ステータスの説明を閉じる"
+
+msgid "Close window note"
+msgstr "ウィンドウ閉じる注記"
+
+msgid "Code"
+msgstr "コード"
+
+msgid "Code from your app"
+msgstr "認証アプリのコード"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "所定の数のブロックが追加されるか、所定の時間が経過するとロックが解除されるフューチャーのコインです。"
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "フューチャーでロックされたコインはこのウォレットに留まります。"
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "まだ使用できないコインはこのウォレットに留まります。"
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "手数料に見合わないほど少額のコインは、受け取った時点で凍結されます。他のコインと一緒に使うには、そのコインの凍結を解除してください。"
+
+msgid "Coins you can spend now."
+msgstr "現在使用できるコイン。"
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "現在使用できるコイン。≈の付いた行には、選択した通貨での概算額が表示されます。"
+
+msgid "Colour scheme"
+msgstr "配色"
+
+msgid "Combine inputs smaller than"
+msgstr "この金額未満の入力を統合"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "多数の少額の入力を少数の高額の入力にまとめ、高額の支払いを1件の取引で処理できるようにします。"
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "入力を統合すると、それぞれのアドレスがブロックチェーン上で関連付けられます。未使用のアドレスを使うと、統合した資金を、すでに共有したアドレスとは別のアドレスで受け取れます。"
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "入力の統合には、このウォレットの鍵が必要です。監視専用ウォレットでは入力を統合できません"
+
+msgid "Confirm"
+msgstr "確認"
+
+msgid "Confirm and send"
+msgstr "確認して送金"
+
+msgid "Confirmation question"
+msgstr "確認"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "承認数：{} · ブロック高：{}"
+
+msgid "Confirmed"
+msgstr "確定済み"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "確定済み ― 6ブロックで確定します。InstantSendでロック済みの支払いは1ブロックで確定します。"
+
+msgid "Conflicted"
+msgstr "競合"
+
+msgid "Connect to the network"
+msgstr "ネットワークに接続"
+
+msgid "Connecting"
+msgstr "接続中"
+
+msgid "Connecting to peers"
+msgstr "ピアに接続中"
+
+msgid "Connecting…"
+msgstr "接続中…"
+
+msgid "Connections"
+msgstr "接続"
+
+msgid "Contact"
+msgstr "連絡先"
+
+msgid "Contact address"
+msgstr "連絡先アドレス"
+
+msgid "Contact address copied"
+msgstr "連絡先アドレスをコピーしました"
+
+msgid "Contact name"
+msgstr "連絡先名"
+
+msgid "Continue"
+msgstr "続行"
+
+msgid "Copied"
+msgstr "コピーしました"
+
+msgid "Copy address"
+msgstr "アドレスをコピー"
+
+msgid "Copy amount"
+msgstr "金額をコピー"
+
+msgid "Copy contact address"
+msgstr "連絡先アドレスをコピー"
+
+msgid "Copy contact address {}"
+msgstr "連絡先アドレス {} をコピー"
+
+msgid "Copy failed"
+msgstr "コピーに失敗しました"
+
+msgid "Copy input address"
+msgstr "入力アドレスをコピー"
+
+msgid "Copy my address"
+msgstr "自分のアドレスをコピー"
+
+msgid "Copy my address {}"
+msgstr "自分のアドレス {} をコピー"
+
+msgid "Copy output address"
+msgstr "出力アドレスをコピー"
+
+msgid "Copy payment link"
+msgstr "支払いリンクをコピー"
+
+msgid "Copy transaction ID"
+msgstr "取引IDをコピー"
+
+msgid "Copy transaction id"
+msgstr "取引IDをコピー"
+
+msgid "Copy {}"
+msgstr "{}をコピー"
+
+msgid "Could not open the explorer: {}"
+msgstr "エクスプローラーを開けませんでした: {}"
+
+msgid "Could not open the link: {}"
+msgstr "リンクを開けませんでした: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "このウォレットの履歴を開けませんでした。再試行しています。履歴を開けるまでは、残高とアクティビティ履歴が一部しか表示されない可能性があります。"
+
+msgid "Could not save the contact"
+msgstr "連絡先を保存できませんでした"
+
+msgid "Could not save the label"
+msgstr "ラベルを保存できませんでした"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "アセット {} のメタデータを検証できません… — 再試行します"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "ウォレットをバックアップできません。再試行してください。"
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "担保金のロックを変更できませんでした。もう一度お試しください"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "現在、この名前は確認できません。作成時にネットワークが名前を確認します。すでに使われている名前で作成を試みても、手数料はかかりません。"
+
+msgid "Couldn't count the transactions."
+msgstr "取引件数を確認できませんでした。"
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "ウォレットを作成できません。再試行してください"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "未使用のアドレスを取得できませんでした。もう一度お試しください"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "ウォレットをインポートできません。入力内容を確認して、再試行してください"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "アクティビティを読み込めませんでした。「アクティビティ」を開き直して、再試行してください。"
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "設定を読み込めませんでした。再試行しています"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "統合の計画を作成できませんでした。もう一度お試しください"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum サーバーに接続できなかったため、ピアツーピアネットワークを使用します（時間はかかりますが、プライバシー保護が強まります）。"
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "ネットワークに接続できなかったため、何も送信されませんでした。インターネット接続を確認して、もう一度お試しください"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "ウォレットファイルを読み取ったり保存したりできません。フォルダと空きディスク容量を確認して、再試行してください"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "そのファイルを読み取れません。再試行するか、別のファイルを選択してください。"
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "ウォレットの取引を読み取れませんでした。もう一度お試しください。"
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "バックアップを復元できません。再試行してください。"
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "ウォレットを復元できません。入力内容を確認して、再試行してください"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "指定した場所にバックアップを保存できませんでした。フォルダを確認して再試行してください。"
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "指定した場所にファイルを保存できませんでした。フォルダを確認して、もう一度お試しください。"
+
+msgid "Couldn't save your settings. Try again"
+msgstr "設定を保存できません。再試行してください"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "プレビューを有効にできませんでした。もう一度お試しください"
+
+msgid "Counting…"
+msgstr "件数を確認中…"
+
+msgid "Create a new wallet"
+msgstr "新しいウォレットを作成"
+
+msgid "Create a wallet"
+msgstr "ウォレットを作成"
+
+msgid "Create asset"
+msgstr "アセットを作成"
+
+msgid "Create wallet"
+msgstr "ウォレットを作成"
+
+msgid "Create {}"
+msgstr "{}を作成"
+
+msgid "Created asset {}"
+msgstr "アセット {} を作成しました"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "作成には {} RTM かかります。発行ごとにさらに {} RTM かかります。この手数料はネットワークが設定します。名前は先着順です。"
+
+msgid "Creation fee"
+msgstr "作成手数料"
+
+msgid "Currency"
+msgstr "通貨"
+
+msgid "Current password"
+msgstr "現在のパスワード"
+
+msgid "Custom"
+msgstr "カスタム"
+
+msgid "Custom fee (sat/vB)"
+msgstr "カスタム手数料 (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "カスタム · {} sat/vB"
+
+msgid "Dark"
+msgstr "ダーク"
+
+msgid "Data (OP_RETURN)"
+msgstr "データ (OP_RETURN)"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "ファイル内の日付はこのタイムゾーンで記録されます。変更するには、設定 → 時刻を開き、「タイムゾーンを手動で調整」をオンにして、タイムゾーンを選択してください。"
+
+msgid "Day"
+msgstr "日"
+
+msgid "Days"
+msgstr "日"
+
+msgid "Dec"
+msgstr "12月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "Decimal places"
+msgstr "小数点以下の桁数"
+
+msgid "Decimals"
+msgstr "小数点以下の桁数"
+
+msgid "Decimals: {}"
+msgstr "小数点以下の桁数：{}"
+
+msgid "Delete"
+msgstr "削除"
+
+msgid "Delete {}"
+msgstr "{}を削除"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "{} を削除しますか？この連絡先の名前は取引履歴にも表示されなくなります。"
+
+msgid "Details"
+msgstr "詳細"
+
+msgid "Digits only"
+msgstr "数字のみ"
+
+msgid "Dismiss"
+msgstr "閉じる"
+
+msgid "Dismiss the 2FA line"
+msgstr "2FAの案内を非表示にする"
+
+msgid "Don't send"
+msgstr "送金しない"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Download block headers"
+msgstr "ブロックヘッダーをダウンロード"
+
+msgid "Downloading headers"
+msgstr "ヘッダーをダウンロード中"
+
+msgid "Downloading headers, {}"
+msgstr "ヘッダーをダウンロード中、{}"
+
+msgid "Downloading older headers"
+msgstr "古いヘッダーをダウンロード中"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "アセットを開いたときのみ、IPFSゲートウェイからプレビュー画像をダウンロードします。"
+
+msgid "Dropped"
+msgstr "破棄"
+
+msgid "Dump file"
+msgstr "ダンプファイル"
+
+msgid "Duration is too large"
+msgstr "期間が長すぎます"
+
+msgid "Dust"
+msgstr "ダスト"
+
+msgid "ETA line"
+msgstr "ETA行"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "1回の発行で、この数だけトークンが作られます。発行数量はアセットの作成時に固定されます。"
+
+msgid "Economy"
+msgstr "エコノミー"
+
+msgid "Edit contact"
+msgstr "連絡先を編集"
+
+msgid "Edit label"
+msgstr "ラベルを編集"
+
+msgid "Edit label of {}"
+msgstr "{}のラベルを編集"
+
+msgid "Edit transaction label"
+msgstr "取引ラベルを編集"
+
+msgid "Edit {}"
+msgstr "{}を編集"
+
+msgid "Electrum servers"
+msgstr "Electrumサーバー"
+
+msgid "Electrum, verified"
+msgstr "Electrum（検証あり）"
+
+msgid "Empty script"
+msgstr "空のスクリプト"
+
+msgid "Empty: use the curated servers"
+msgstr "空欄の場合は選定済みのサーバーを使用"
+
+msgid "Enable Electrum"
+msgstr "Electrumを有効にする"
+
+msgid "End date"
+msgstr "終了日"
+
+msgid "Enter 0 to 8."
+msgstr "0～8の値を入力してください。"
+
+msgid "Enter a duration"
+msgstr "期間を入力してください"
+
+msgid "Enter a file name for the backup."
+msgstr "バックアップのファイル名を入力してください。"
+
+msgid "Enter a file name for the export."
+msgstr "エクスポート用のファイル名を入力してください。"
+
+msgid "Enter a number from 1 to 65535."
+msgstr "1から65535までの数値を入力してください。"
+
+msgid "Enter a number like 1.5"
+msgstr "1.5 のような数値を入力してください"
+
+msgid "Enter a number of minutes"
+msgstr "分単位で時間を入力してください"
+
+msgid "Enter a password."
+msgstr "パスワードを入力してください。"
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "12語または24語の有効なリカバリーワードを入力してください"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "発行分の受取先として、有効な RTM アドレスを入力してください。"
+
+msgid "Enter a whole number"
+msgstr "整数を入力してください"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "1から21,000,000,000までの整数を入力してください。"
+
+msgid "Enter an amount"
+msgstr "金額を入力してください"
+
+msgid "Enter an amount above zero"
+msgstr "ゼロより大きい金額を入力してください"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "1分から60分までの数値を入力してください"
+
+msgid "Enter the code from your authenticator app."
+msgstr "認証アプリのコードを入力してください。"
+
+msgid "Enter the password the backup was made with."
+msgstr "バックアップ作成時に使用したパスワードを入力してください。"
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "dumpwalletで作成したファイルのパスを入力してください"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "二段階認証（2FA）を有効にした際に保存したリセットコードとパスワードを入力してください。これにより2FAは無効になりますが、ウォレットはロックされたままです。"
+
+msgid "Enter the reset code."
+msgstr "リセットコードを入力してください。"
+
+msgid "Enter the wallet password."
+msgstr "ウォレットのパスワードを入力してください。"
+
+msgid "Enter your WIF private key"
+msgstr "WIF 秘密鍵を入力してください"
+
+msgid "Enter your account xpub"
+msgstr "アカウントの xpub を入力してください"
+
+msgid "Enter your current password"
+msgstr "現在のパスワードを入力してください"
+
+msgid "Enter your password"
+msgstr "パスワードを入力してください"
+
+msgid "Enter your password first"
+msgstr "先にパスワードを入力してください"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "リカバリーワードとパスワードを入力してください。これにより二段階認証（2FA）は無効になりますが、ウォレットはロックされたままです。"
+
+msgid "Enter your recovery words."
+msgstr "リカバリーワードを入力してください。"
+
+msgid "Escape"
+msgstr "エスケープ"
+
+msgid "Estimating time left"
+msgstr "残り時間を推定中"
+
+msgid "Exceeds the held amount ({})"
+msgstr "保有量 ({}) を超えています"
+
+msgid "Explorer links"
+msgstr "エクスプローラーリンク"
+
+msgid "Explorer notice"
+msgstr "エクスプローラーの通知"
+
+msgid "Explorer notice text"
+msgstr "エクスプローラーの通知テキスト"
+
+msgid "Export"
+msgstr "エクスポート"
+
+msgid "Export transactions"
+msgstr "取引のエクスポート"
+
+msgid "Export transactions…"
+msgstr "取引のエクスポート…"
+
+msgid "Exported {} to {}"
+msgstr "{} を {} にエクスポートしました"
+
+msgid "Failed to get a receive address"
+msgstr "受取アドレスを取得できませんでした"
+
+msgid "Failed to load activity history"
+msgstr "アクティビティ履歴の読み込みに失敗しました"
+
+msgid "Failed to load assets"
+msgstr "アセットを読み込めませんでした"
+
+msgid "Failed to load futures locks"
+msgstr "フューチャーのロック情報を読み込めませんでした"
+
+msgid "Failed to load the address book"
+msgstr "アドレス帳を読み込めませんでした"
+
+msgid "Failed to load your addresses"
+msgstr "このウォレットのアドレスを読み込めませんでした"
+
+msgid "Failed to save the label"
+msgstr "ラベルの保存に失敗しました"
+
+msgid "Fallback note"
+msgstr "フォールバック注記"
+
+msgid "Fast"
+msgstr "高速"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "高速モードでは、他の人から送られたトークンを検出できない場合があります。プライベートモードではそれらも検出できます。"
+
+msgid "Fast mode privacy note"
+msgstr "高速モードのプライバシーに関する注意"
+
+msgid "Fast mode tokens note"
+msgstr "高速モードのトークンに関する注意"
+
+msgid "Feb"
+msgstr "2月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "Fee"
+msgstr "手数料"
+
+msgid "Fee breakdown"
+msgstr "手数料内訳"
+
+msgid "Fee included"
+msgstr "手数料込み"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "手数料率は 1～1000 sat/vB の範囲で指定してください"
+
+msgid "Fee must be {} sat/vB"
+msgstr "手数料率を {} sat/vB にしてください"
+
+msgid "Fee {}"
+msgstr "手数料 {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "CoinGeckoからRTMのリアルタイム価格を取得します。このリクエストにより、CoinGeckoにあなたのIPアドレスが伝わります。"
+
+msgid "Few peers connected ({})"
+msgstr "接続しているピアが少数です（{}）"
+
+msgid "Fiat"
+msgstr "法定通貨"
+
+msgid "Final"
+msgstr "確定"
+
+msgid "Finish up"
+msgstr "完了"
+
+msgid "Finishing up"
+msgstr "完了処理中"
+
+msgid "First transaction"
+msgstr "最初の取引"
+
+msgid "From"
+msgstr "開始日"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "凍結されたコインはこのウォレットに留まります。"
+
+msgid "Full history cost"
+msgstr "履歴全体のスキャン目安"
+
+msgid "Fully synchronized"
+msgstr "完全同期済み"
+
+msgid "Future locked"
+msgstr "フューチャー：ロック済み"
+
+msgid "Future unlocked"
+msgstr "フューチャー：ロック解除済み"
+
+msgid "Futures"
+msgstr "フューチャー"
+
+msgid "Futures history"
+msgstr "フューチャーの履歴"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Header {} of {}"
+msgstr "ヘッダー {} / {}"
+
+msgid "Hide"
+msgstr "非表示"
+
+msgid "Hide WIF"
+msgstr "WIF を非表示"
+
+msgid "Hide password"
+msgstr "パスワードを非表示"
+
+msgid "Hide words"
+msgstr "リカバリーワードを非表示"
+
+msgid "Hides in {}:{}"
+msgstr "非表示まで {}:{}"
+
+msgid "History"
+msgstr "履歴"
+
+msgid "Home"
+msgstr "ホーム"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} 行)"
+
+msgid "Hours"
+msgstr "時間"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "所有者が発行できる回数です。最大供給量＝1回あたりの発行数量×発行回数。"
+
+msgid "How to change the time zone"
+msgstr "タイムゾーンの変更方法"
+
+msgid "I don't know"
+msgstr "わかりません"
+
+msgid "I have saved this"
+msgstr "保存しました"
+
+msgid "I understand — locked over one year"
+msgstr "1年を超えるロックを了承"
+
+msgid "I understand — locked over ten years"
+msgstr "10年を超えるロックを了承"
+
+msgid "I understand, make a new address"
+msgstr "理解して新しいアドレスを作成"
+
+msgid "I wrote them down"
+msgstr "書き留めました"
+
+msgid "IPFS asset previews"
+msgstr "IPFSアセットプレビュー"
+
+msgid "IPFS hash"
+msgstr "IPFSハッシュ"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFSハッシュ（任意）"
+
+msgid "Idle minutes"
+msgstr "アイドル時間（分）"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "このウォレットファイルを失い、バックアップがない場合、新しいアドレスに送られたコインは失われます。"
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "この設定を無効にすると、ウォレットのロックが解除されている間は、このコンピューターを使える人なら誰でも送金できます。"
+
+msgid "Import a dump file"
+msgstr "ダンプファイルをインポート"
+
+msgid "Import a private key"
+msgstr "秘密鍵をインポート"
+
+msgid "Import a wallet"
+msgstr "ウォレットをインポート"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "インポートはキャンセルされました。入力された WIF 秘密鍵を消去しました"
+
+msgid "Import progress"
+msgstr "インポートの進捗"
+
+msgid "Import progress bar"
+msgstr "インポート進捗バー"
+
+msgid "Import wallet"
+msgstr "ウォレットをインポート"
+
+msgid "Import warnings heading"
+msgstr "インポート警告の見出し"
+
+msgid "Include dust in consolidation"
+msgstr "ダストを統合に含める"
+
+msgid "Incoming"
+msgstr "受取"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "まだブロックに取り込まれていない取引で受け取る予定のコインです。"
+
+msgid "Incoming locks"
+msgstr "受取分のロック"
+
+msgid "Info: {}"
+msgstr "情報: {}"
+
+msgid "Ink"
+msgstr "インク"
+
+msgid "Input Consolidation"
+msgstr "入力の統合"
+
+msgid "Input consolidation"
+msgstr "入力の統合"
+
+msgid "Inputs"
+msgstr "入力"
+
+msgid "Inputs ({})"
+msgstr "入力 ({})"
+
+msgid "Instant"
+msgstr "即時"
+
+msgid "Instant Send"
+msgstr "即時送信"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "現在、InstantSend と ChainLock の確認はできませんが、支払いは引き続き受け取れます。"
+
+msgid "InstantSend locked"
+msgstr "InstantSendでロック済み"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "InstantSendでロック済み ― ネットワークがこの支払いをロックしました。"
+
+msgid "Internal"
+msgstr "内部"
+
+msgid "Jan"
+msgstr "1月"
+
+msgid "January"
+msgstr "1月"
+
+msgid "Jul"
+msgstr "7月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "Jun"
+msgstr "6月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "Keep it locked"
+msgstr "ロックを維持"
+
+msgid "Keep it on"
+msgstr "有効のままにする"
+
+msgid "Keep open"
+msgstr "開いたままにする"
+
+msgid "K… (compressed)"
+msgstr "K… (圧縮)"
+
+msgid "Label"
+msgstr "ラベル"
+
+msgid "Label caption"
+msgstr "ラベルキャプション"
+
+msgid "Label saved"
+msgstr "ラベルを保存しました"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Later"
+msgstr "後で"
+
+msgid "Latest release: {}"
+msgstr "最新リリース: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "最新リリース: {} · アップデートあり"
+
+msgid "Leave"
+msgstr "終了"
+
+msgid "Leave onboarding?"
+msgstr "初期設定を終了しますか？"
+
+msgid "Less than a minute left"
+msgstr "残り1分未満"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "許可すると、所有者は将来のバージョンのRaptor Liteでこれらの設定を変更できます。"
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "ライセンス：Raptor LiteはMITライセンスで提供されています（LICENSEを参照）。Slintツールキットと、secp256k1およびzeroizeのクレートを使用しています。"
+
+msgid "Light"
+msgstr "ライト"
+
+msgid "Link"
+msgstr "リンク"
+
+msgid "Load preview"
+msgstr "プレビューを読み込む"
+
+msgid "Load preview?"
+msgstr "プレビューを読み込みますか？"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "{} からプレビューを読み込みますか？ゲートウェイには、接続元のIPアドレスと、どのアセットを開いたかが伝わります。"
+
+msgid "Loading activity…"
+msgstr "アクティビティを読み込み中…"
+
+msgid "Loading addresses…"
+msgstr "アドレスを読み込み中…"
+
+msgid "Loading older activity…"
+msgstr "古いアクティビティを読み込み中…"
+
+msgid "Loading preview"
+msgstr "プレビューを読み込み中"
+
+msgid "Loading preview…"
+msgstr "プレビューを読み込み中…"
+
+msgid "Loading services settings"
+msgstr "サービス設定を読み込み中"
+
+msgid "Loading settings"
+msgstr "設定を読み込み中"
+
+msgid "Loading transaction"
+msgstr "取引を読み込み中"
+
+msgid "Loading your settings…"
+msgstr "設定を読み込み中…"
+
+msgid "Loading…"
+msgstr "読み込み中…"
+
+msgid "Lock"
+msgstr "ロック"
+
+msgid "Lock amount "
+msgstr "ロック額 "
+
+msgid "Lock countdown "
+msgstr "ロック解除まで "
+
+msgid "Lock now"
+msgstr "今すぐロック"
+
+msgid "Lock wallet"
+msgstr "ウォレットをロック"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "ロック ― フューチャーは、所定のブロック数または時間に達するまでロックされ、その時点で解除されます。"
+
+msgid "Locked"
+msgstr "ロック済み"
+
+msgid "Locked (futures)"
+msgstr "ロック中（フューチャー）"
+
+msgid "Locked (no unlock rule)"
+msgstr "ロック中（ロック解除ルールなし）"
+
+msgid "Locked futures balance "
+msgstr "フューチャーでロック中の残高 "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "ロック期間が1年を超えます。「1年を超えるロックを了承」にチェックを入れてください"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "ロック期間が10年を超えます。続行には了承のチェックボックス両方にチェックが必要です"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "取引が確定してから{}後までロックされます{}{}。それ以前は使用できません。"
+
+msgid "Locked: {}"
+msgstr "ロック中: {}"
+
+msgid "Locked: {} / {}"
+msgstr "ロック中: {} / {}"
+
+msgid "Locks in {}"
+msgstr "あと {} でロック"
+
+msgid "Lost your authenticator"
+msgstr "認証アプリが使えない場合"
+
+msgid "Lost your authenticator?"
+msgstr "認証アプリを使えなくなりましたか？"
+
+msgid "Make this a Future"
+msgstr "フューチャーにする"
+
+msgid "Manually adjust time zone"
+msgstr "タイムゾーンを手動で調整"
+
+msgid "Mar"
+msgstr "3月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "Maturing"
+msgstr "報酬の解禁待ち"
+
+msgid "Maturing balance "
+msgstr "解禁待ちの報酬残高 "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "解禁待ちの報酬コインはこのウォレットに留まります。"
+
+msgid "Max 0.01 RTM"
+msgstr "最大 0.01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "フューチャーの送金では、まだ最大額を指定できません。固定額を入力してください"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Maximum supply"
+msgstr "最大供給量"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "最大供給量：{} × {}回 = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "最大供給量：{} × {}回 = {} {}"
+
+msgid "May"
+msgstr "5月"
+
+msgid "Menu"
+msgstr "メニュー"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "メタデータが未検証のため、送金できません。"
+
+msgid "Mine"
+msgstr "自分"
+
+msgid "Mined"
+msgstr "マイニング済み"
+
+msgid "Miner fee"
+msgstr "マイナー手数料"
+
+msgid "Miner fee "
+msgstr "マイナー手数料 "
+
+msgid "Miner fee {}"
+msgstr "マイナー手数料 {}"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Minimum"
+msgstr "最小"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "最低 · {} sat/vB（ウォレットの既定値）"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "マイニングまたはスマートノードの報酬です。承認数が101に達すると使えるようになります。"
+
+msgid "Mining reward"
+msgstr "マイニング報酬"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "マイニング報酬 + スマートノード報酬"
+
+msgid "Mint"
+msgstr "発行"
+
+msgid "Mint fee"
+msgstr "発行手数料"
+
+msgid "Mint to"
+msgstr "発行先"
+
+msgid "Mint to another wallet?"
+msgstr "他のウォレットに発行しますか？"
+
+msgid "Mint to {}"
+msgstr "発行先：{}"
+
+msgid "Mint {}"
+msgstr "{} を発行"
+
+msgid "Mint {} {}"
+msgstr "{} {} を発行"
+
+msgid "Minted asset"
+msgstr "アセットを発行しました"
+
+msgid "Minted to"
+msgstr "発行先"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "このウォレット外のアドレス {} に発行済み"
+
+msgid "Minted {}"
+msgstr "{} を発行しました"
+
+msgid "Minted {} {}"
+msgstr "{} {} を発行しました"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "発行済み：{} / {} 回（{} {} / {} {}）"
+
+msgid "Minutes"
+msgstr "分"
+
+msgid "Month"
+msgstr "月"
+
+msgid "More RTM decimal places"
+msgstr "RTMの小数点以下の桁数を増やす"
+
+msgid "Must be more than zero"
+msgstr "ゼロより大きくする必要があります"
+
+msgid "My address"
+msgstr "自分のアドレス"
+
+msgid "My address copied"
+msgstr "自分のアドレスをコピーしました"
+
+msgid "My addresses"
+msgstr "自分のアドレス"
+
+msgid "Name"
+msgstr "名前"
+
+msgid "Name is required"
+msgstr "名前は必須です"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "名前が長すぎます（最大200バイト）"
+
+msgid "Name is too long (64 characters max)"
+msgstr "名前が長すぎます（最大64文字）"
+
+msgid "Name looks free."
+msgstr "この名前は使用できるようです。"
+
+msgid "Name or address"
+msgstr "名前またはアドレス"
+
+msgid "Name this address"
+msgstr "このアドレスに名前を付ける"
+
+msgid "Names are at most 64 characters"
+msgstr "名前は最大64文字です"
+
+msgid "Names must not contain control characters"
+msgstr "名前に制御文字を含めることはできません"
+
+msgid "Network"
+msgstr "ネットワーク"
+
+msgid "Network and peers"
+msgstr "ネットワークとピア"
+
+msgid "Network error"
+msgstr "ネットワークエラー"
+
+msgid "Network fee"
+msgstr "ネットワーク手数料"
+
+msgid "New address"
+msgstr "新しいアドレス"
+
+msgid "New address error {}"
+msgstr "新しいアドレスを作成できませんでした：{}"
+
+msgid "New contact"
+msgstr "新しい連絡先"
+
+msgid "New key"
+msgstr "新しい鍵"
+
+msgid "New key: "
+msgstr "新しい鍵: "
+
+msgid "New password"
+msgstr "新しいパスワード"
+
+msgid "Next"
+msgstr "次へ"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Electrumサーバーが設定されていません。先に設定で追加してください。"
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Electrum サーバーが設定されていません。設定で追加してから、もう一度お試しください"
+
+msgid "No activity yet"
+msgstr "まだアクティビティはありません"
+
+msgid "No address yet"
+msgstr "アドレスなし"
+
+msgid "No addresses yet"
+msgstr "まだアドレスがありません"
+
+msgid "No asset selected"
+msgstr "アセットが選択されていません"
+
+msgid "No assets yet"
+msgstr "まだアセットはありません"
+
+msgid "No file chosen yet."
+msgstr "まだファイルが選択されていません。"
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "ファイルダイアログが利用できません。xdg-desktop-portal または zenity をインストールしてから、もう一度お試しください。"
+
+msgid "No frozen dust"
+msgstr "凍結されたダストはありません"
+
+msgid "No futures yet"
+msgstr "フューチャーはまだありません"
+
+msgid "No incoming locks"
+msgstr "受取分のロックはありません"
+
+msgid "No label"
+msgstr "ラベルなし"
+
+msgid "No matches"
+msgstr "該当なし"
+
+msgid "No outgoing locks"
+msgstr "送金分のロックはありません"
+
+msgid "No peers"
+msgstr "ピアなし"
+
+msgid "No peers connected"
+msgstr "ピアが接続されていません"
+
+msgid "No preview"
+msgstr "プレビューなし"
+
+msgid "No preview."
+msgstr "プレビューなし。"
+
+msgid "No price available"
+msgstr "価格情報を取得できません"
+
+msgid "No saved addresses yet"
+msgstr "保存されたアドレスはありません"
+
+msgid "No transactions in this range"
+msgstr "この範囲に取引はありません"
+
+msgid "No transactions match this search"
+msgstr "この検索に一致する取引はありません"
+
+msgid "No unique IDs"
+msgstr "ユニークIDなし"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "ウォレットがありません — まず作成または復元してください"
+
+msgid "Node reward"
+msgstr "ノード報酬"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "ノード、Electrum、プロキシ"
+
+msgid "Normal"
+msgstr "通常"
+
+msgid "Not a valid address"
+msgstr "有効なアドレスではありません"
+
+msgid "Not accepted"
+msgstr "受理されませんでした"
+
+msgid "Not allowed"
+msgstr "不許可"
+
+msgid "Not confirmed in time"
+msgstr "期限内に確定されませんでした"
+
+msgid "Not enough RTM. You need "
+msgstr "RTMが不足しています。手数料に "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "RTMが不足しています。手数料に {} RTM 必要です。"
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "資金が不足しています: 送金には {} RTM 必要ですが、使用可能なのは {} RTM のみです"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "資金が不足しています。この送金には、ロック中のスマートノードの担保金を使う必要があります。そのスマートノードの運用を終了する場合に限り、ツールで担保金のロックを解除してください。"
+
+msgid "Not found"
+msgstr "見つかりません"
+
+msgid "Not now"
+msgstr "今はしない"
+
+msgid "Not sent"
+msgstr "送信されませんでした"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "{} RTM 未満で統合できるものはありません。"
+
+msgid "Nothing was recorded; you can send again"
+msgstr "何も記録されていません。再送できます"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "何も送信されませんでした。計画を確認して、もう一度お試しください"
+
+msgid "Nov"
+msgstr "11月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "Number is too large"
+msgstr "数値が大きすぎます"
+
+msgid "Number of mints"
+msgstr "発行回数"
+
+msgid "Oct"
+msgstr "10月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "Off"
+msgstr "オフ"
+
+msgid "Old key"
+msgstr "古い鍵"
+
+msgid "Old key: "
+msgstr "古い鍵: "
+
+msgid "One"
+msgstr "1"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "1回の実行では統合が完了しません。新しい出力の一部が統合の基準額を下回ります。今回送信した取引が確定するまで待ってから、統合ツールをもう一度実行してください。通常は1ブロックで確定します。"
+
+msgid "Only if the wallet has one"
+msgstr "ウォレットにパスフレーズを設定している場合のみ"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "サーバーの鍵が変わったことを確認できている場合に限り、{} の新しい証明書を信頼してください。確かめられない場合はキャンセルしてください。ウォレットは引き続きほかのサーバーを使用します"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "アセット作成時のみ。選択した名前をexplorer.raptoreum.comに送信します。"
+
+msgid "Open"
+msgstr "開く"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "ブラウザで 6uplabs.com を開く"
+
+msgid "Open Input Consolidation"
+msgstr "入力の統合を開く"
+
+msgid "Open address {} in the explorer"
+msgstr "ブロックエクスプローラーでアドレス {} を開く"
+
+msgid "Open asset details"
+msgstr "アセット詳細を開く"
+
+msgid "Open settings"
+msgstr "設定を開く"
+
+msgid "Open sheet"
+msgstr "シートを開く"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "GitHub で Raptor Lite のソースとリリースを開く"
+
+msgid "Open transaction details"
+msgstr "取引詳細を開く"
+
+msgid "Open transaction in the explorer"
+msgstr "エクスプローラーで取引を開く"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "認証アプリを開き、このQRコードを読み取るか、セットアップキーを入力してください。"
+
+msgid "Optional"
+msgstr "任意"
+
+msgid "Other"
+msgstr "その他"
+
+msgid "Outbound services"
+msgstr "外部サービス"
+
+msgid "Outgoing"
+msgstr "送金"
+
+msgid "Outgoing locks"
+msgstr "送金分のロック"
+
+msgid "Outputs"
+msgstr "出力"
+
+msgid "Outside this wallet"
+msgstr "このウォレット外"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "1年を超えます。「1年を超えるロックを了承」にチェックを入れて続行してください"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "10年を超えます。了承のチェックボックス両方にチェックを入れて続行してください"
+
+msgid "Owner"
+msgstr "所有者"
+
+msgid "Owner address"
+msgstr "所有者アドレス"
+
+msgid "Owner of "
+msgstr "所有対象： "
+
+msgid "Owner of GOLD"
+msgstr "GOLD の所有者"
+
+msgid "Owner {}"
+msgstr "所有者 {}"
+
+msgid "P2P only, slower"
+msgstr "P2Pのみ、低速"
+
+msgid "P2PKH test address"
+msgstr "P2PKH テストアドレス"
+
+msgid "Page"
+msgstr "ページ"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "{} 回目：使用済みコインと新しいアドレスを再確認中"
+
+msgid "Passphrase (optional)"
+msgstr "パスフレーズ（任意）"
+
+msgid "Password"
+msgstr "パスワード"
+
+msgid "Password changed"
+msgstr "パスワードを変更しました"
+
+msgid "Password note"
+msgstr "パスワードに関する注意"
+
+msgid "Password tip"
+msgstr "パスワードのヒント"
+
+msgid "Password, words and auto-lock"
+msgstr "パスワード、リカバリーワード、自動ロック"
+
+msgid "Passwords do not match"
+msgstr "パスワードが一致しません"
+
+msgid "Payment link copied"
+msgstr "支払いリンクをコピーしました"
+
+msgid "Peers line"
+msgstr "ピア行"
+
+msgid "Pending"
+msgstr "保留中"
+
+msgid "Pending balance "
+msgstr "保留中の残高 "
+
+msgid "Pickaxe — a mining reward."
+msgstr "つるはし ― マイニング報酬。"
+
+msgid "Plan again at Priority"
+msgstr "「優先」で再計画"
+
+msgid "Preparing the setup…"
+msgstr "セットアップを準備中…"
+
+msgid "Preview consent"
+msgstr "プレビューの読み込み許可"
+
+msgid "Preview error"
+msgstr "プレビューエラー"
+
+msgid "Preview failed"
+msgstr "プレビューを表示できませんでした"
+
+msgid "Preview failed."
+msgstr "プレビューを表示できませんでした。"
+
+msgid "Previews are off"
+msgstr "プレビューはオフです"
+
+msgid "Previews are off."
+msgstr "プレビューはオフです。"
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "現在、価格を取得できません。数分後に再試行します。"
+
+msgid "Priority"
+msgstr "優先"
+
+msgid "Priority · {} sat/vB"
+msgstr "優先 · {} sat/vB"
+
+msgid "Private"
+msgstr "プライベート"
+
+msgid "Private mode note"
+msgstr "プライベートモードの注意"
+
+msgid "Quit"
+msgstr "終了"
+
+msgid "RTM decimal places"
+msgstr "RTMの小数点以下の桁数"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM 入力 {} != 出力 {} + マイナー手数料 {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM の余り {} sats は手数料に加算されました。おつりはありません"
+
+msgid "RTM wallet by {}"
+msgstr "{} による RTM ウォレット"
+
+msgid "Raptor Lite backup"
+msgstr "Raptor Lite バックアップ"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite は設定ファイル (gui.toml) を読み取れませんでした：{}。"
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "このウォレットフォルダを使って Raptor Lite が既に起動しています"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "このウォレットフォルダを使って Raptor Lite が既に起動しています。"
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Liteは以下の外部サービスにリクエストを送信します。各サービスは任意で、個別に無効にできます。"
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — コンポーネントキット 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — コンポーネントキット 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Raptoreum Core dumpwallet 出力"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "接続先はRaptoreumのピアに限られます。鍵やウォレットの取引履歴が長い場合、処理に1時間以上かかることがあります。"
+
+msgid "Receive"
+msgstr "受取"
+
+msgid "Received"
+msgstr "受取"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "「確定済み」と表示される前でも、1ブロック後から受け取った資金を使えます。"
+
+msgid "Received {}"
+msgstr "{} を受け取りました"
+
+msgid "Receiving address {}"
+msgstr "受取アドレス {}"
+
+msgid "Recent activity"
+msgstr "最近のアクティビティ"
+
+msgid "Recipient"
+msgstr "受取人"
+
+msgid "Recipient gets"
+msgstr "受取額"
+
+msgid "Recipient gets {}"
+msgstr "受取人が受け取る金額 {}"
+
+msgid "Reconnecting"
+msgstr "再接続中"
+
+msgid "Reconnecting…"
+msgstr "再接続中…"
+
+msgid "Recovery words"
+msgstr "リカバリーワード"
+
+msgid "Refused server certificate"
+msgstr "サーバー証明書が拒否されました"
+
+msgid "Repeat the new password"
+msgstr "新しいパスワードを再入力"
+
+msgid "Repeat the password"
+msgstr "パスワードを再入力してください"
+
+msgid "Replace"
+msgstr "上書き"
+
+msgid "Requesting address…"
+msgstr "アドレスを取得中…"
+
+msgid "Requests {} RTM"
+msgstr "支払い依頼額：{} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "受取リクエスト：{} RTM（{}）"
+
+msgid "Reset code"
+msgstr "リセットコード"
+
+msgid "Reset code "
+msgstr "リセットコード "
+
+msgid "Reset network settings"
+msgstr "ネットワーク設定をリセット"
+
+msgid "Restore"
+msgstr "復元"
+
+msgid "Restore a wallet"
+msgstr "ウォレットを復元"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "復元はキャンセルされました。入力されたリカバリーワードを消去しました"
+
+msgid "Restore from a backup file"
+msgstr "バックアップファイルから復元"
+
+msgid "Restore from words"
+msgstr "リカバリーワードから復元"
+
+msgid "Restore progress"
+msgstr "復元の進捗"
+
+msgid "Restore progress bar"
+msgstr "復元進捗バー"
+
+msgid "Restore wallet"
+msgstr "ウォレットを復元"
+
+msgid "Resume"
+msgstr "再開"
+
+msgid "Retrying in {} s"
+msgstr "{} 秒後に再試行します"
+
+msgid "Return"
+msgstr "リターン"
+
+msgid "Review"
+msgstr "確認"
+
+msgid "Review asset send"
+msgstr "アセット送金を確認"
+
+msgid "Review future send"
+msgstr "フューチャー送金を確認"
+
+msgid "Review input consolidation"
+msgstr "入力の統合を確認"
+
+msgid "Review send"
+msgstr "送金を確認"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5プロキシ"
+
+msgid "SOCKS5 proxy help"
+msgstr "SOCKS5プロキシヘルプ"
+
+msgid "SOCKS5 proxy note"
+msgstr "SOCKS5プロキシに関する注意"
+
+msgid "SVG must be refused"
+msgstr "SVGは拒否する必要があります"
+
+msgid "Same as owner"
+msgstr "所有者と同じ"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save services"
+msgstr "サービス設定を保存"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "リセットコードを保存してから、「保存しました」をオンにしてください。"
+
+msgid "Save wallet file…"
+msgstr "ウォレットファイルを保存…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "このウォレットのコピーをパスワードでロックして保存します。ファイルを入手した人は誰でもアドレスと取引履歴を確認できるため、他人の手に渡らないようにしてください。"
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "指定した期間の取引をCSVファイルに保存します。表計算ソフトで開いたり、記録として保管したりできます。"
+
+msgid "Saving reconnects the network"
+msgstr "保存するとネットワークに再接続します"
+
+msgid "Saving reconnects the network."
+msgstr "保存するとネットワークに再接続します。"
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "自動ロック設定を保存できませんでした（{}）"
+
+msgid "Scan blocks for this wallet"
+msgstr "ブロックをスキャンして、このウォレットの取引を探す"
+
+msgid "Scan paused"
+msgstr "スキャン一時停止"
+
+msgid "Scanned {} blocks"
+msgstr "{} ブロックをスキャンしました"
+
+msgid "Scanning blocks"
+msgstr "ブロックをスキャン中"
+
+msgid "Scanning the blockchain"
+msgstr "ブロックチェーンをスキャン中"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "最初のブロックからスキャンします：ヘッダー約 118 MB、約 40 分かかります。"
+
+msgid "Search"
+msgstr "検索"
+
+msgid "Search "
+msgstr "検索 "
+
+msgid "Search labels"
+msgstr "ラベルを検索"
+
+msgid "Search label…"
+msgstr "ラベルを検索…"
+
+msgid "Security"
+msgstr "セキュリティ"
+
+msgid "See all"
+msgstr "すべて表示"
+
+msgid "Send"
+msgstr "送金"
+
+msgid "Send a future"
+msgstr "フューチャーで送金"
+
+msgid "Send again"
+msgstr "再送金"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "{} ({} sat/vB) で再送金"
+
+msgid "Send all"
+msgstr "全額送金"
+
+msgid "Send all instead"
+msgstr "代わりに全額送金"
+
+msgid "Send failed: "
+msgstr "送信失敗: "
+
+msgid "Send failed: {}"
+msgstr "送信に失敗しました: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "送金の確認画面、手数料、取引詳細では、常に正確な金額を表示します。"
+
+msgid "Send the combined inputs to"
+msgstr "統合後の送金先"
+
+msgid "Send wiring missing"
+msgstr "送金機能を利用できません"
+
+msgid "Sending"
+msgstr "送金"
+
+msgid "Sending 1 of {}…"
+msgstr "全 {} 件のうち1件目を送信中…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "「優先」で再送金すると同じコインを使うため、成立し得るのはどちらか一方だけです。"
+
+msgid "Sending disabled"
+msgstr "送金不可"
+
+msgid "Sending needs your code"
+msgstr "送金にはコードが必要です"
+
+msgid "Sending needs your code (or password)."
+msgstr "送金にはコード（またはパスワード）が必要です。"
+
+msgid "Sending needs your password"
+msgstr "送金にはパスワードが必要です"
+
+msgid "Sending open for {}"
+msgstr "あと {} は送金可能"
+
+msgid "Sending {} of {}…"
+msgstr "{} 件目を送信中（全 {} 件）…"
+
+msgid "Sending…"
+msgstr "送金中…"
+
+msgid "Sent"
+msgstr "送金"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "送信先は1つのピアのみです。2つ目のピアは取引を受理しませんでした"
+
+msgid "Sent {}"
+msgstr "送金済み {}"
+
+msgid "Sent {}…{}"
+msgstr "送信済み {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "送信済み — ネットワークによる確定を待っています"
+
+msgid "Sep"
+msgstr "9月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "Server — a smartnode reward."
+msgstr "サーバー — スマートノード報酬。"
+
+msgid "Service"
+msgstr "サービス"
+
+msgid "Services"
+msgstr "サービス"
+
+msgid "Services saved"
+msgstr "サービス設定を保存しました"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "ブロック数、時間、または両方を設定します。両方を設定すると、先に満たされた条件でロックが解除されます。"
+
+msgid "Set it up"
+msgstr "セットアップする"
+
+msgid "Set up now"
+msgstr "今すぐセットアップ"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Settings error"
+msgstr "設定エラー"
+
+msgid "Setup QR code"
+msgstr "セットアップQRコード"
+
+msgid "Setup key "
+msgstr "セットアップキー "
+
+msgid "Sheet content"
+msgstr "シート内容"
+
+msgid "Show"
+msgstr "表示"
+
+msgid "Show "
+msgstr "表示 "
+
+msgid "Show RTM prices"
+msgstr "RTM価格を表示"
+
+msgid "Show WIF"
+msgstr "WIF を表示"
+
+msgid "Show details"
+msgstr "詳細を表示"
+
+msgid "Show more"
+msgstr "もっと見る"
+
+msgid "Show password"
+msgstr "パスワードを表示"
+
+msgid "Show peers on Home"
+msgstr "ホームにピアを表示"
+
+msgid "Show the words again"
+msgstr "リカバリーワードを再表示"
+
+msgid "Show words"
+msgstr "リカバリーワードを表示"
+
+msgid "Show words (the backup)"
+msgstr "リカバリーワードを表示（バックアップ）"
+
+msgid "Show {}"
+msgstr "{} を表示"
+
+msgid "Showing the words failed — try again"
+msgstr "リカバリーワードを表示できませんでした。再試行してください"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "リカバリーワードはこの画面でのみ、5分間だけ表示されます。リカバリーワード自体がバックアップなので、他人に知られないようにしてください。「ツール」では暗号化したウォレットファイルも保存できます。"
+
+msgid "Signing…"
+msgstr "署名中…"
+
+msgid "Smartnode collateral"
+msgstr "スマートノード担保金"
+
+msgid "Smartnode reward"
+msgstr "スマートノード報酬"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "一部の取引がまだ送信されていません。それでも閉じますか？"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "ソースとリリース: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "特別手数料（アセット）"
+
+msgid "Special (asset) fee {}"
+msgstr "特別手数料（アセット）{}"
+
+msgid "Special (future) fee"
+msgstr "特別手数料（フューチャー）"
+
+msgid "Special (future) fee {}"
+msgstr "特別手数料（フューチャー）{}"
+
+msgid "Special fee"
+msgstr "特別手数料"
+
+msgid "Special fee "
+msgstr "特別手数料 "
+
+msgid "Spendable"
+msgstr "利用可能"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "ダストを通常のコインと一緒に使うと、第三者があなたのアドレス同士を関連付けられるようになります（ダスト攻撃）。この設定はデフォルトで無効です。"
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "このコインを使うと、対応するスマートノードが停止し、以後の報酬は得られません。そのスマートノードの運用を終了する場合にのみ、ロックを解除してください。"
+
+msgid "Start date"
+msgstr "開始日"
+
+msgid "Start the setup again."
+msgstr "設定を最初からやり直してください。"
+
+msgid "Start with default settings"
+msgstr "デフォルト設定で起動"
+
+msgid "Starting"
+msgstr "開始"
+
+msgid "Stay"
+msgstr "続ける"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "ステップ 1/3 — ウォレット名とパスワードを設定してください。"
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "ステップ 2/3 — リカバリーワードを書き留めてください。"
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "ステップ 3/3 — リカバリーワードのうち3語を照合してください。"
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "スキャン中です。この残高はまだ確定していません。スキャン完了まで送信は無効です。"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "停止: {} / {} 件の取引が送信されました。残りは送信されませんでした"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "停止しました。{} / {} 件の取引が送信されました。残りは送信されず、それらの取引の入力に変更はありません"
+
+msgid "Stopping after this transaction…"
+msgstr "この取引後に停止します…"
+
+msgid "Subnet"
+msgstr "サブネット"
+
+msgid "Subnets"
+msgstr "サブネット"
+
+msgid "Sync progress"
+msgstr "同期の進捗"
+
+msgid "Synced"
+msgstr "同期済み"
+
+msgid "Synced · #1,458,817"
+msgstr "同期済み · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "同期済み · #{}"
+
+msgid "Syncing 0 %"
+msgstr "同期中 0 %"
+
+msgid "Syncing {} %"
+msgstr "同期中 {} %"
+
+msgid "System"
+msgstr "システム"
+
+msgid "System time zone"
+msgstr "システムタイムゾーン"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "別の Raptoreum ネットワーク用のアドレスです。確認して再試行してください"
+
+msgid "That code is not right. Try again."
+msgstr "そのコードは正しくありません。もう一度お試しください。"
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "そのコインは、このウォレットではもうスマートノードの担保金として使われていません。"
+
+msgid "That did not match this wallet."
+msgstr "このウォレットと一致しませんでした。"
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "その拡張鍵は読み取れません。省略や変更をせずに、全体を貼り付け直してください"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "そのファイルは Raptoreum Core のダンプファイルとして読み取れません。dumpwallet が作成したファイルを選択してください"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Raptoreum アドレスではありません。確認して再試行してください"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "その秘密鍵は読み取れません。省略や変更をせずに、全体を貼り付け直してください"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Electrumサーバーには、このウォレットのアドレスが伝わります。プロキシが無効の場合は、あなたのIPアドレスも伝わります。Raptor Liteはサーバーからの情報を、自ら検証したブロックヘッダーと照合します。"
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrumサーバーがリクエストを完了できませんでした。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum サーバーの応答が遅いため、ピアツーピアネットワークを使用します（時間はかかりますが、プライバシー保護が強まります）。"
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "IPFSハッシュが長すぎます（最大128文字）。"
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "二段階認証 (2FA) の設定は5分でタイムアウトしました。設定 → セキュリティからやり直してください。"
+
+msgid "The amount must be greater than 0"
+msgstr "数量は 0 より大きくする必要があります"
+
+msgid "The amount must be more than zero"
+msgstr "ゼロより大きい金額を入力してください"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "現在、アセットを検証できません。後でもう一度お試しください"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "確認中にアセット手数料が変更されました。送信されていません。再確認してください。"
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "確認中にこのアセットの発行状況が変わりました。何も送信されていません。もう一度確認してください。"
+
+msgid "The certificate of "
+msgstr "証明書（ "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{} の証明書を照合できません。保存された証明書ファイル（データフォルダ内の {}）が破損しているため、ウォレットはこのサーバーを使用しません。ファイルを移動してやり直してください"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{} の証明書を記録できません。保存された証明書ファイル（データフォルダ内の {}）に書き込めないため、ウォレットはこのサーバーを使用しません。データフォルダに書き込めることと、空き容量があることを確認してください"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{} の証明書が変更されたため、ウォレットはこのサーバーを使用しません。サーバーに新しい鍵があるか、誰かが接続を傍受している可能性があります"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "変更を確認できませんでした。新しいパスワードでロックを解除してください。受け付けられない場合は、以前のパスワードでロックを解除できます。"
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "チェックサムが一致しません — リカバリーワードを再確認してください"
+
+msgid "The code you saved"
+msgstr "保存したコード"
+
+msgid "The coins changed since this plan was made"
+msgstr "この計画を作成した時点から、対象のコインが変わっています"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "コインは取引が確定するまで確保されます（最長48時間）"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "作成手数料は返金されません。名前と小数点以下の桁数は後から変更できません。"
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "データフォルダを開いたり書き込んだりできません。空きディスク容量とフォルダの権限を確認してから、Raptor Lite を再起動してください。"
+
+msgid "The draft expired — go back and send again"
+msgstr "送金の下書きの有効期限が切れました。戻って送金し直してください"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "この金額がウォレットから出る総額です。手数料はこの金額から差し引かれます。"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "手数料がネットワークに対して低すぎます。より高い手数料を選択してください"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "ファイルには取引履歴がプレーンテキストで保存されます。"
+
+msgid "The future lock is too long"
+msgstr "フューチャーのロック期間が長すぎます"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "ブロックヘッダーの取得が完了しました。ウォレットがブロックをスキャンするにつれて、コインが表示されます。スキャン中も他の画面を開いたり、設定を変更したりできます。スキャンが完了するまで、送金、発行、入力の統合はできません。"
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "この計画を作成した時点から、取引の入力が変わっています。何も送信されていません。もう一度確認してください"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "ロックされたスマートノード担保金（1,800,000 RTM）は除外され、ウォレットに残ります。"
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "ロックされたスマートノード担保金（{} RTM）は除外され、ウォレットに残ります。"
+
+msgid "The name "
+msgstr "名前「 "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "名前「GOLD」はネットワーク上ですでに使われています。資金は使われていません。別の名前を選んで再試行してください。"
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "名前に「<」「>」「:」「\"」「/」「?」「*」、バックスラッシュ、縦棒は使用できません"
+
+msgid "The name cannot end with '.'"
+msgstr "名前の末尾に '.' を付けることはできません"
+
+msgid "The name cannot end with a space"
+msgstr "名前の末尾にスペースを付けることはできません"
+
+msgid "The name cannot start with '.'"
+msgstr "名前の先頭に '.' を付けることはできません"
+
+msgid "The name contains a control character"
+msgstr "名前に制御文字が含まれています"
+
+msgid "The name is reserved on Windows"
+msgstr "この名前は Windows で予約されています"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "名前「{}」はネットワーク上ですでに使われています。資金は使われていません。別の名前を選んで再試行してください。"
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "発行取引はネットワークに受理されませんでした。資金は使われていません。ウォレットの同期が完了してから再試行してください。"
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "ネットワークに受理されませんでした。資金は使われていません。 ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "ネットワークに受理されませんでした。資金は使われていません。(bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "ネットワークに受理されませんでした。資金は使われていません。(bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "ネットワークはこの取引を受理しませんでした。資金は差し引かれていません。（{}）"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "このアセットはまだブロックに記録されていません。資金は使われていません。次のブロックが追加されてから再試行してください。"
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "現在、ネットワークではアセット作成が無効になっています。後で再試行してください。"
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "手数料が低すぎるため、ネットワークがこの送金を拒否しました。「優先」で再送金してください。"
+
+msgid "The network's asset fee is "
+msgstr "ネットワークのアセット手数料は "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "ネットワークのアセット手数料は 256 RTM で、このウォレットの上限 255 RTM を超えています。送信されませんでした。"
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "ネットワークのアセット手数料は {} RTM で、このウォレットの上限 {} RTM を超えています。送信されませんでした。"
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "ネットワークのアセット手数料が変更されたばかりです。資金は使われていません。1分ほど待ってから再試行してください。"
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "新しい証明書が保存されませんでした: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "所有者に指定するアドレスは、このウォレット自身のアドレスから選んでください。"
+
+msgid "The password can have at most 256 characters."
+msgstr "パスワードは最大256文字までです。"
+
+msgid "The password cannot be only spaces."
+msgstr "パスワードはスペースのみではいけません。"
+
+msgid "The password needs a lower-case letter."
+msgstr "パスワードには小文字が必要です。"
+
+msgid "The password needs a number."
+msgstr "パスワードには数字が必要です。"
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "パスワードには!や#などの特殊文字が必要です。"
+
+msgid "The password needs an upper-case letter."
+msgstr "パスワードには大文字が必要です。"
+
+msgid "The password needs at least 12 characters."
+msgstr "パスワードは少なくとも12文字必要です。"
+
+msgid "The password you use now"
+msgstr "現在使用しているパスワード"
+
+msgid "The passwords don't match"
+msgstr "パスワードが一致しません"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "リカバリーワードは12語または24語である必要があります"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "プレビューを読み込めませんでした。後でもう一度お試しください"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "実行が終了しました。アクティビティに送信内容が表示されます"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "処理が停止しました。{} / {} 件の取引が送信されました。残りは送信されませんでした"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "処理が停止しました。{} / {} 件の取引が送信されました。残りは送信されず、それらの取引の入力に変更はありません"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "保存済みのサーバー証明書ファイル（データフォルダ内の electrum-pins.txt）が破損しているため、ウォレットは Raptor Lite に証明書が同梱されているサーバーだけを使用します。そのファイルを別の場所に移動してから、やり直してください"
+
+msgid "The sending window closed."
+msgstr "送金可能時間が終了しました。"
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "サーバーはこのアセットを検証できませんでした。検証されるまで送信は無効のままです"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "設定を開始できませんでした。戻って再試行してください。"
+
+msgid "The setup timed out. Start it again."
+msgstr "設定がタイムアウトしました。最初からやり直してください。"
+
+msgid "The start date is after the end date."
+msgstr "開始日が終了日より後です。"
+
+msgid "The switch was not changed."
+msgstr "スイッチは変更されませんでした。"
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "ウォレットは作成済みです。「設定 → セキュリティ」でパスワードを入力すると、リカバリーワードを再表示できます。"
+
+msgid "The wallet could not be started"
+msgstr "ウォレットを起動できませんでした"
+
+msgid "The wallet could not be started."
+msgstr "ウォレットを起動できませんでした。"
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "ウォレットは、このアセットの所有者の鍵を保持しているか確認できませんでした。何も送信されていません。"
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "ウォレットが作成を開始できませんでした。送信は行われませんでした。再試行してください"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "ウォレットはまだネットワークのアセット手数料を把握していません。同期完了後、再試行してください。"
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "ウォレットファイルがRaptor Lite外部で変更され、一致しなくなりました。リカバリーワードまたはバックアップからウォレットを復元してください。"
+
+msgid "The wallet is locked"
+msgstr "ウォレットはロックされています"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "ウォレットがロックされています — まず解除してください"
+
+msgid "The wallet is still locked"
+msgstr "ウォレットはまだロックされています"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "ウォレットは同期中です。同期が完了すると統合を開始できます"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "ウォレットはまだ同期中です。同期が完了すると統合を開始できます。"
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "ウォレットは同期中です。同期完了後、発行してください。"
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "ウォレットはまだ同期中です。同期が完了すると発行できます。"
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "ウォレットは同期中です。同期が完了すると送信できます。"
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "保存ダイアログが開いている間にウォレットがロックされました。何も保存されませんでした。"
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "ウォレットがロックされました。何も送信されませんでした"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "操作のない状態が指定の時間（分）続くと、ウォレットが自動的にロックされます。"
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "ウォレットはロックされた状態で開き、バックアップ作成時点から同期します。"
+
+msgid "The wallet runtime is not available"
+msgstr "ウォレットランタイムが利用できません"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "ウォレットサービスが動作していません。Raptor Lite を再起動して再試行してください"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "ウォレットは作成されましたが、リカバリーワードを取得できませんでした。アプリを再起動してください。"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "確認中にウォレットで使用できるコインが変わりました。何も送信されていません。もう一度確認してください。"
+
+msgid "Theme"
+msgstr "テーマ"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "アセットの管理と、発行のたびに行う署名に使うアドレスです。必ずこのウォレットに残してください。"
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "このアドレスは、すでに「{}」という名前で保存されています。上書きしますか？"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "このアドレスはインポートされたため、リカバリーワードでは復元できません。インポートした秘密鍵を保管してください。それがないと、誰もこのアセットを発行できません。"
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "このバックアップには、{} に行った未確定の支払いが1件含まれています。その支払いはすでにネットワークに残っていない可能性があり、その後、同じ支払いを済ませている可能性もあります。再送信しますか？"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "このバックアップには、未確定の支払いが {} 件含まれています（{} 時点）。それらの支払いはすでにネットワークに残っていない可能性があり、その後、同じ支払いを済ませている可能性もあります。再送信しますか？"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "このバックアップは、お使いのものより新しいバージョンの Raptor Lite で作成されています。先にアプリを更新してください。"
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "このバックアップは、お使いのものより新しいバージョンの Raptor Lite で作成されています。Raptor Lite を更新してから復元してください。"
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "このバックアップは Raptor Lite の初期テストバージョンで作成されたものであり、復元できません。Raptor Lite でウォレットを開いて、新しいバックアップを作成してください。"
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "このコインは、送信中の統合取引に含まれています。送信が完了してからロックしてください。"
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "この下書きはまだフューチャーです。そのまま送金するにはスイッチをオンに戻してください。通常の送金にするには「キャンセル」を選び、「次へ」を押してください。"
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "このファイルは Raptor Lite のバックアップではないか、破損しています。"
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "このファイルは Raptor Lite のバックアップではないか、破損しています。"
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "これは監視専用ウォレットのため、アセットの作成や発行はできません。"
+
+msgid "This is your own address"
+msgstr "これはあなたのアドレスです"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Raptoreum の支払いリンクではありません"
+
+msgid "This name is reserved."
+msgstr "この名前は予約済みです。"
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "この名前はすでに使われています。名前の確認に手数料はかかりません。"
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "ブラウザでブロックエクスプローラーを開きます。サイトには、この取引またはアドレスと、あなたのIPアドレスが伝わります。ウォレットのプロキシ設定はブラウザには適用されません。"
+
+msgid "This password is too common. Choose another."
+msgstr "このパスワードはよく使われています。別のパスワードを設定してください。"
+
+msgid "This payment link asks for an amount of zero"
+msgstr "この支払いリンクでは金額にゼロが指定されています"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "この支払いリンクには、このウォレットが対応していない指定が含まれています"
+
+msgid "This payment link has an invalid address"
+msgstr "この支払いリンクのアドレスが無効です"
+
+msgid "This payment link has an invalid amount"
+msgstr "この支払いリンクには無効な金額が含まれています"
+
+msgid "This payment link has more than one amount"
+msgstr "この支払いリンクには複数の金額が含まれています"
+
+msgid "This payment link has no address"
+msgstr "この支払いリンクにはアドレスがありません"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "この支払いリンクは別の Raptoreum ネットワーク用です"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "この支払いはまだ成立する可能性があります。再送する前にアクティビティを確認してください"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "この支払いはまだ成立する可能性があります。再度送金する前に、アクティビティを確認してください。"
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "この計画は期限切れまたは差し替えられました。何も送信されませんでした。もう一度確認してください"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "このプレビューは、ウォレットが表示できる画像ではありません"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "この復元には{}語必要です。現在の入力は{}語です"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "今回の実行: 1 件の取引で、{} を 1 つの出力に統合します。"
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "今回の実行: {} 件の取引で、各取引が最大 {} を 1 つの出力に統合します。"
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "この送金はフューチャーです。「次へ」を押した後、ロック解除のタイミングを設定します。"
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "この送金は、ネットワークが拒否した送金と同じコインを使うため、成立し得るのはどちらか一方だけです"
+
+msgid "This wallet can't make new addresses"
+msgstr "このウォレットは新しいアドレスを作成できません"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "このウォレットはユニーク ID #99 を保持していません。"
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "このウォレットにはユニークID #3、#17がありません。"
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "このウォレットはユニーク {} {} を保有していません。"
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "このウォレットはこのアセットの所有者ではないため、発行できません。"
+
+msgid "This wallet has no coins it can send right now."
+msgstr "このウォレットには、現在送金できるコインがありません。"
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "このウォレットにはリカバリーワードがありません。このパスワードを忘れると、このウォレットに保存した鍵は復元できません。元の鍵またはファイルを保管してください。"
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "このウォレットにはインポートした鍵しかないため、新しいアドレスはありません。このウォレットにあるアドレスから選んでください。"
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "支払い件数が多すぎるため、このウォレットは高速モードでインポートできません。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "このウォレットには少額のコインが多すぎるため、1件の取引では送金できません。"
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "このウォレットにはインポートした秘密鍵が保存されています。新しいアドレスは、このウォレット独自の鍵から生成されます。インポートした秘密鍵では新しいアドレスを復元できません。"
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "このウォレットにはインポートした秘密鍵しかないため、新しいアドレスの生成に使える独自の鍵がありません。上のアドレスでは引き続きコインを受け取れます。"
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "このウォレットは鍵から復元されたため、リカバリーワードがありません"
+
+msgid "This wallet is already on this computer."
+msgstr "このウォレットは既にこのコンピューターにあります。"
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "このウォレットの受取アドレスです。これらのアドレスに送られたコインは、このウォレットに入ります。"
+
+msgid "Time"
+msgstr "時刻"
+
+msgid "Time format"
+msgstr "時刻形式"
+
+msgid "Time zone"
+msgstr "タイムゾーン"
+
+msgid "Time zone: "
+msgstr "タイムゾーン: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "無作為に選んだ単語をいくつか組み合わせ、大文字、数字、記号を加えると、強固で入力しやすいパスワードになります。"
+
+msgid "To"
+msgstr "終了日"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "2FAを無効にするには、パスワードと認証アプリのコードを入力してください。"
+
+msgid "To turn this back on, enter your password."
+msgstr "これを再度オンにするには、パスワードを入力してください。"
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "これをオフにするには、パスワードと認証アプリのコードを入力してください。"
+
+msgid "To turn this off, enter your password."
+msgstr "これをオフにするには、パスワードを入力してください。"
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "支払いごとに新しいアドレスを使うには、リカバリーワード付きのウォレットを新規作成し、そのウォレットにコインを送金してください。"
+
+msgid "To your own wallet"
+msgstr "ご自身のウォレットへ"
+
+msgid "Today"
+msgstr "今日"
+
+msgid "Toggle WIF visibility"
+msgstr "WIF の表示切替"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "ウォレット外のアドレスに発行したトークンは、そのアドレスを管理する人のものになります。このウォレットでは、それらのトークンの表示も移動もできません。"
+
+msgid "Tools"
+msgstr "ツール"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Torのデフォルトは127.0.0.1:9050です（Tor Browser: 9150）。"
+
+msgid "Total"
+msgstr "合計"
+
+msgid "Total fee"
+msgstr "手数料合計"
+
+msgid "Total in"
+msgstr "入力額の合計"
+
+msgid "Total leaving your wallet"
+msgstr "ウォレットから差し引かれる総額"
+
+msgid "Total leaving your wallet {}"
+msgstr "ウォレットから差し引かれる合計額 {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "ウォレットから出る合計額：{}（手数料のみ）"
+
+msgid "Total sent"
+msgstr "送金額の合計"
+
+msgid "Total sent {}"
+msgstr "送金合計額 {}"
+
+msgid "Total {}"
+msgstr "合計 {}"
+
+msgid "Transaction detail"
+msgstr "取引詳細"
+
+msgid "Transaction id "
+msgstr "取引ID "
+
+msgid "Transaction id copied"
+msgstr "取引 ID をコピーしました"
+
+msgid "Transaction label "
+msgstr "取引ラベル "
+
+msgid "Transaction not found"
+msgstr "取引が見つかりません"
+
+msgid "Transaction time "
+msgstr "取引時刻 "
+
+msgid "Transactions"
+msgstr "取引"
+
+msgid "Trust"
+msgstr "信頼する"
+
+msgid "Trust the new certificate"
+msgstr "新しい証明書を信頼する"
+
+msgid "Trust the new certificate?"
+msgstr "新しい証明書を信頼しますか？"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "インポート中は、なるべくRaptor Liteを閉じずにお待ちください。閉じた場合は、中断したところから再開します。"
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "復元中は、なるべくRaptor Liteを閉じずにお待ちください。閉じた場合は、中断したところから再開します。"
+
+msgid "Turn 2FA OFF"
+msgstr "2FAを無効にする"
+
+msgid "Turn 2FA ON"
+msgstr "2FAを有効にする"
+
+msgid "Turn off"
+msgstr "無効にする"
+
+msgid "Turn on"
+msgstr "オンにする"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "二段階認証（2FA）を有効にしますか？ 認証アプリのコードを求めることで、パスワードを知られても、このコンピューターでRaptor Liteを開かれるのを防ぎます。"
+
+msgid "Turning it off failed — try again"
+msgstr "オフにするのに失敗しました — 再試行してください"
+
+msgid "Two"
+msgstr "2"
+
+msgid "Two network peers refused the send"
+msgstr "2つのネットワークピアが送信を拒否しました"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "2つのネットワークピアが送信を拒否しました：手数料が低すぎました"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "二段階認証 (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "二段階認証（2FA）は無効です。"
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "二段階認証 (2FA) はオフです。パスワードでロックを解除してください。"
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "二段階認証 (2FA) はオンです。今後はロックを解除するたびにコードが必要です。"
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "二段階認証（2FA）の設定"
+
+msgid "Type it again"
+msgstr "もう一度入力してください"
+
+msgid "Type the word"
+msgstr "単語を入力してください"
+
+msgid "Type to search"
+msgstr "検索"
+
+msgid "Type to search time zones"
+msgstr "タイムゾーンを検索"
+
+msgid "Unconfirmed"
+msgstr "未確定"
+
+msgid "Unconfirmed 0/{}"
+msgstr "未確定 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "未確定でも成功です"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "未確定 n/6 ― 取引はネットワークに伝わっています。確定には合計6ブロックが必要です。"
+
+msgid "Unconfirmed {}/{}"
+msgstr "未確定 {}/{}"
+
+msgid "Unfreeze"
+msgstr "凍結解除"
+
+msgid "Unique IDs"
+msgstr "ユニークID"
+
+msgid "Unique IDs: {}"
+msgstr "ユニーク ID: {}"
+
+msgid "Unknown script"
+msgstr "不明なスクリプト"
+
+msgid "Unlock"
+msgstr "ロック解除"
+
+msgid "Unlock after (blocks)"
+msgstr "ロック解除までのブロック数"
+
+msgid "Unlock failed: {}"
+msgstr "ロック解除に失敗しました: {}"
+
+msgid "Unlock rule "
+msgstr "ロック解除条件 "
+
+msgid "Unlock the wallet to export."
+msgstr "エクスポートするにはウォレットのロックを解除してください。"
+
+msgid "Unlock this coin"
+msgstr "このコインのロックを解除"
+
+msgid "Unlocked"
+msgstr "ロック解除済み"
+
+msgid "Unlocked {}"
+msgstr "ロック解除済み {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "ロック解除済み：送金に使用できます"
+
+msgid "Unlocks {} after confirmation"
+msgstr "確定後、{} でロック解除されます"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "確定後、{} または {} のいずれか早い時点でロック解除されます"
+
+msgid "Unused"
+msgstr "未使用"
+
+msgid "Unused address"
+msgstr "未使用のアドレス"
+
+msgid "Unverified"
+msgstr "未検証"
+
+msgid "Unverified asset"
+msgstr "未検証のアセット"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "未検証の支払い：1つのピアが検知しました。ブロックへの取り込みを待っています。"
+
+msgid "Up to 128 characters"
+msgstr "最大128文字"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "3～128文字で入力してください。使用できるのは A-Z、0-9、ピリオド、アンダースコアです。"
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "5 や 7-9 のような ID を使用してください"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "SOCKS5プロキシを使用"
+
+msgid "Use at most 1 decimal place"
+msgstr "小数点以下は1桁までにしてください"
+
+msgid "Use at most {} decimal places"
+msgstr "小数点以下は {} 桁までにしてください"
+
+msgid "Use this address"
+msgstr "このアドレスを使用"
+
+msgid "Used"
+msgstr "使用済み"
+
+msgid "Used · 1 payment"
+msgstr "使用済み · 支払い1件"
+
+msgid "Used · {} payments"
+msgstr "使用済み · 支払い {} 件"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "支払いごとに新しいアドレスを使用すると、支払いの関連付けが困難になります。"
+
+msgid "Vault password"
+msgstr "保管庫のパスワード"
+
+msgid "Verified"
+msgstr "検証済み"
+
+msgid "Verify"
+msgstr "検証"
+
+msgid "Verify consent"
+msgstr "アセットの検証に関する同意"
+
+msgid "Verify failed"
+msgstr "検証に失敗しました"
+
+msgid "Verify sheet title"
+msgstr "検証シートのタイトル"
+
+msgid "Verify this asset"
+msgstr "このアセットを検証"
+
+msgid "Verifying"
+msgstr "検証中"
+
+msgid "Version and update check"
+msgstr "バージョンと更新チェック"
+
+msgid "Version {}"
+msgstr "バージョン {}"
+
+msgid "View in explorer"
+msgstr "ブロックエクスプローラーで表示"
+
+msgid "WIF private key"
+msgstr "WIF 秘密鍵"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "{} {} 待ってから、新しいコードを入力してください。"
+
+msgid "Wait {}, then enter a new code."
+msgstr "{} 待ってから、新しいコードを入力してください。"
+
+msgid "Wait {}, then try again."
+msgstr "{} 待ってから、もう一度お試しください。"
+
+msgid "Waiting"
+msgstr "待機中"
+
+msgid "Waiting for peers"
+msgstr "ピアへの接続待ち"
+
+msgid "Waiting for the asset's first block."
+msgstr "アセットの最初のブロックを待っています。"
+
+msgid "Waiting for the first block"
+msgstr "最初のブロックを待っています"
+
+msgid "Wallet locked"
+msgstr "ウォレットがロックされています"
+
+msgid "Wallet name"
+msgstr "ウォレット名"
+
+msgid "Wallet password"
+msgstr "ウォレットのパスワード"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "ウォレットがロック解除されています — クリックしてロック"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "一部の出力が、指定した統合の基準額を下回っています。統合を完了するには、これらの取引が確定するまで待ってから、統合ツールを再度実行してください。通常は1ブロックで確定します。"
+
+msgid "Warning: {}"
+msgstr "警告: {}"
+
+msgid "Watch-only notice"
+msgstr "監視専用のお知らせ"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "監視専用：このウォレットでは受取と残高の確認ができますが、コインは使えません。秘密鍵は元の場所に残ります。"
+
+msgid "Welcome"
+msgstr "ようこそ"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Raptor Liteへようこそ"
+
+msgid "What a future is"
+msgstr "フューチャーとは"
+
+msgid "What an asset is"
+msgstr "アセットとは"
+
+msgid "What the statuses mean"
+msgstr "ステータスの意味"
+
+msgid "When was it created?"
+msgstr "ウォレットはいつ作成されましたか？"
+
+msgid "Where each mint's tokens are sent."
+msgstr "発行のたびにトークンが送られるアドレスです。"
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "整数で指定してください。1回の発行で、この数だけトークンが作られます。"
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "リセットコードがない状態で認証アプリを使えなくなった場合、2FAを無効にするには元の鍵またはファイルが必要です。"
+
+msgid "Word 1"
+msgstr "単語 1"
+
+msgid "Word 2"
+msgstr "単語 2"
+
+msgid "Word 3"
+msgstr "単語 3"
+
+msgid "Word {}"
+msgstr "{} 番目の単語"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "{} 番目の単語が違います。書き留めたリカバリーワードを確認してください。"
+
+msgid "Word {} isn't in the list"
+msgstr "{}番目の単語はリストにありません"
+
+msgid "Words hide in 1 minute"
+msgstr "リカバリーワードはあと1分で非表示になります"
+
+msgid "Words hide in less than a minute"
+msgstr "リカバリーワードは1分未満で非表示になります"
+
+msgid "Words hide in {} minutes"
+msgstr "リカバリーワードはあと {} 分で非表示になります"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "各範囲は 7-9 のように、小さい値を先に入力してください"
+
+msgid "Write the words down"
+msgstr "リカバリーワードを書き留める"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "今すぐ書き留めてください。後で設定 → セキュリティでパスワードを入力して再表示できます。"
+
+msgid "Wrong password"
+msgstr "パスワードが違います"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "パスワードが正しくないか、バックアップファイルが破損しています。"
+
+msgid "Wrong password. Try again in {}."
+msgstr "パスワードが違います。{} 後に再試行してください。"
+
+msgid "Year"
+msgstr "年"
+
+msgid "Yesterday"
+msgstr "昨日"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "未使用のアドレスが20個あります。そのうちの1つを共有するか、支払いを待ってください。"
+
+msgid "You own this asset"
+msgstr "このアセットの所有者です"
+
+msgid "You receive"
+msgstr "受取"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "12語が入力されています。上の設定を12語に切り替えるか、そのまま入力を続けてください。"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "24語が入力されています。上の設定を24語に切り替えてください。"
+
+msgid "Your 12 or 24 words"
+msgstr "12語または24語のリカバリーワード"
+
+msgid "Your addresses"
+msgstr "あなたのアドレス"
+
+msgid "Your answer was not saved. Try again."
+msgstr "回答が保存されませんでした。もう一度お試しください。"
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "アセットはこのウォレットに留まります。アセットも移動する場合は、RTM より先にアセットを送金してください。アセットの送金には手数料として RTM が必要です。"
+
+msgid "Your code"
+msgstr "コード"
+
+msgid "Your first address"
+msgstr "最初のアドレス"
+
+msgid "Your import left some items behind"
+msgstr "インポートされなかった項目があります"
+
+msgid "Your password"
+msgstr "パスワード"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "パスワードが Raptor Lite の現在の推奨文字数に達していません。下の欄で変更してください。"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "パスワードが Raptor Lite の現在の推奨文字数に達していません。設定 → セキュリティで変更してください。"
+
+msgid "Your payment is still being sent"
+msgstr "支払いはまだ送信中です"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "リカバリーワードがあれば、引き続きコードなしでこのウォレットを開けます。安全に保管してください。"
+
+msgid "Your wallet password"
+msgstr "ウォレットのパスワード"
+
+msgid "Your words, separated by spaces"
+msgstr "スペース区切りのリカバリーワード"
+
+msgid "Yours"
+msgstr "自分"
+
+msgid "a consent sheet on the first preview"
+msgstr "最初のプレビュー時に同意画面を表示"
+
+msgid "a private key from another wallet"
+msgstr "別のウォレットの秘密鍵"
+
+msgid "a wallet already exists"
+msgstr "ウォレットが既に存在します"
+
+msgid "add item"
+msgstr "項目を追加"
+
+msgid "are left for the next run"
+msgstr "次回の実行に持ち越されます"
+
+msgid "are not confirmed yet"
+msgstr "はまだ確定していません"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "は移動手数料より価値が低いため、そのまま残ります"
+
+msgid "around {}"
+msgstr "約 {}"
+
+msgid "around {} {}, {}"
+msgstr "約 {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "自動ロックエラー"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes は整数である必要があります"
+
+msgid "available {} RTM"
+msgstr "利用可能 {} RTM"
+
+msgid "bottom sheet"
+msgstr "ボトムシート"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "データディレクトリを解決できません：{}"
+
+msgid "change error"
+msgstr "変更エラー"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "新たにスキャン対象となったアドレスについて、過去のブロックを確認中"
+
+msgid "checking {} withheld transactions"
+msgstr "保留された{}件の取引を確認中"
+
+msgid "clipboard unavailable or no address"
+msgstr "クリップボードが利用できないか、アドレスがありません"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "connect のエントリは \"host:port\" 文字列である必要があります"
+
+msgid "connect entry {} has an empty host"
+msgstr "connect エントリ {} のホストが空です"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "connect エントリ {} は \"host:port\" である必要があります"
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "connect エントリ {}：ポート番号が16ビットの範囲外です"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect は \"host:port\" 文字列の配列である必要があります"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "通貨を保存できませんでした — 以前の値が保持されました"
+
+msgid "countdown progress"
+msgstr "カウントダウンの進捗"
+
+msgid "creating this asset costs "
+msgstr "このアセットの作成費用： "
+
+msgid "dismiss sheet"
+msgstr "シートを閉じる"
+
+msgid "draft is stale"
+msgstr "下書きが古くなっています"
+
+msgid "dumpwallet file path"
+msgstr "dumpwallet ファイルのパス"
+
+msgid "e.g. main"
+msgstr "例: main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Electrum を使った高速モードでの復元：照合に使う別のサーバーに接続できなかったため、復元結果に漏れがないか確認できませんでした。復元結果は保持されます"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled はブール値である必要があります"
+
+msgid "electrum.servers entries must be strings"
+msgstr "electrum.servers のエントリは文字列である必要があります"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p履歴の不一致: {}"
+
+msgid "empty if none"
+msgstr "なければ空欄"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "socks5://host:port の形式で入力してください（ポートは1～65535）"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links はブール値である必要があります"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen はブール値である必要があります"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "Core の tokio ランタイムの構築に失敗しました: {}"
+
+msgid "failed to show the window: {}"
+msgstr "ウィンドウの表示に失敗しました：{}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "core-commands スレッドの生成に失敗しました: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "core-lane-{} ワーカーの生成に失敗しました: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "core-restart スレッドの生成に失敗しました: {}"
+
+msgid "fee included: total "
+msgstr "手数料込み: 合計 "
+
+msgid "fetch previews without asking"
+msgstr "確認せずにプレビューを取得"
+
+msgid "few peers: {}"
+msgstr "ピアが少ない：{}"
+
+msgid "field"
+msgstr "フィールド"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml が空です。バックアップ (gui.toml.bak) を読み込みます"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml が有効な TOML ではありません：{}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: ファイルに書き込めません：{}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: 不明なネットワーク {}（\"mainnet\"、\"main\" または \"regtest\" を指定してください）"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: 不明な time_zone です。検出されたタイムゾーンを使用します"
+
+msgid "history re-fetched: {}"
+msgstr "履歴を再取得しました: {}"
+
+msgid "import warning {}: {}"
+msgstr "インポート警告 {}: {}"
+
+msgid "import warnings card"
+msgstr "インポート警告カード"
+
+msgid "in {} d {} h"
+msgstr "あと {} 日 {} 時間"
+
+msgid "in {} h {} min"
+msgstr "あと {} 時間 {} 分"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "履歴が不完全です：{} 未満はまだスキャンされていません"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlockチェックが利用できません({}); 支払いは引き続き届きます"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "SOCKS5 の設定「{}」は無効です。socks5://host:port 形式で入力してください"
+
+msgid "ipfs card"
+msgstr "IPFSカード"
+
+msgid "is left for the next run"
+msgstr "次回の実行に持ち越されます"
+
+msgid "is not confirmed yet"
+msgstr "はまだ確定していません"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "は移動手数料より価値が低いため、そのまま残ります"
+
+msgid "just now"
+msgstr "たった今"
+
+msgid "kit — address input"
+msgstr "kit — アドレス入力"
+
+msgid "kit — amount input"
+msgstr "kit — 金額入力"
+
+msgid "kit — amount text"
+msgstr "kit — 金額テキスト"
+
+msgid "kit — date picker"
+msgstr "kit — 日付ピッカー"
+
+msgid "kit — page header"
+msgstr "キット — ページヘッダー"
+
+msgid "kit — qr view"
+msgstr "kit — QR表示"
+
+msgid "kit — sheet"
+msgstr "kit — シート"
+
+msgid "kit — toast"
+msgstr "kit — トースト"
+
+msgid "latest release"
+msgstr "最新リリース"
+
+msgid "locked"
+msgstr "ロック済み"
+
+msgid "looking for fast peers"
+msgstr "高速なピアを検索中"
+
+msgid "name check card"
+msgstr "名前チェックカード"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "ネットワーク変更に失敗しました({})。ウォレットは以前のネットワーク設定で再起動しました"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "ネットワーク変更に失敗しました({}){}: ウォレットに実行中の Core がありません"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network は文字列である必要があります（\"mainnet\"、\"main\" または \"regtest\"）"
+
+msgid "never fetch previews"
+msgstr "プレビューを取得しない"
+
+msgid "no address to copy"
+msgstr "コピーするアドレスがありません"
+
+msgid "no balance yet"
+msgstr "残高はまだありません"
+
+msgid "no broadcaster wired"
+msgstr "ブロードキャスターが接続されていません"
+
+msgid "no gui.toml loaded"
+msgstr "gui.toml が読み込まれていません"
+
+msgid "no peers reported yet"
+msgstr "ピアがまだ報告されていません"
+
+msgid "no resolve door is wired"
+msgstr "解決ドアが配線されていません"
+
+msgid "no transaction selected"
+msgstr "取引が選択されていません"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "ウォレットがありません — まず作成、復元、またはインポートしてください"
+
+msgid "nothing to copy"
+msgstr "コピーするものはありません"
+
+msgid "nothing was sent"
+msgstr "何も送信されませんでした"
+
+msgid "panicked (no message)"
+msgstr "パニック発生（メッセージなし）"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit は正の整数である必要があります"
+
+msgid "prices card"
+msgstr "価格カード"
+
+msgid "qr code"
+msgstr "QRコード"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: シャットダウンスレッドを開始できません。クリーンな停止なしで終了します"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: シャットダウンが 5 秒を超えました。警告付きで終了します"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… または貼り付け"
+
+msgid "reading 1 block for futures and assets"
+msgstr "フューチャーとアセットを確認するために、1ブロックを読み込み中"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "フューチャーとアセットを確認するために、{}ブロックを読み込み中"
+
+msgid "reconnect failed: {}"
+msgstr "再接続に失敗しました: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "エクスプローラー外のリンクを拒否しました: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "非HTTPSのAboutリンクを拒否しました: {}"
+
+msgid "release notes"
+msgstr "リリースノート"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme は \"classic\"、\"blue\" または \"ink\" である必要があります（現在: {}）"
+
+msgid "scroll position"
+msgstr "スクロール位置"
+
+msgid "second"
+msgstr "秒"
+
+msgid "seconds"
+msgstr "秒"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "$RL_DATA_DIR または $APPDATA を設定してください"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "$RL_DATA_DIR、$XDG_DATA_HOME または $HOME を設定してください"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home はブール値である必要があります"
+
+msgid "skeleton content"
+msgstr "スケルトンコンテンツ"
+
+msgid "skeleton row"
+msgstr "スケルトン行"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: 作成に失敗しました: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: データディレクトリにウォレットが既に存在します (Lock ルート); ライブテストには新しいディレクトリを使用する必要があります"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 は文字列である必要があります（\"socks5://host:port\" URL またはプロキシなしの場合は \"\"）"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled が true ですが socks5 が空です（\"socks5://host:port\" アドレスを設定するか、プロキシを無効にしてください）"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled はブール値である必要があります"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "ダストしきい値を下回るRTMのお釣り（{} sats）は手数料に加算されました"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "ダストしきい値を下回るお釣り（{} sats）は手数料に加算されました"
+
+msgid "subnet"
+msgstr "サブネット"
+
+msgid "subnets"
+msgstr "サブネット"
+
+msgid "the name contains a control character"
+msgstr "名前に制御文字が含まれています"
+
+msgid "the name is empty"
+msgstr "名前が空です"
+
+msgid "the name is longer than 64 characters"
+msgstr "名前の長さが64文字を超えています"
+
+msgid "the recovery words"
+msgstr "リカバリーワード"
+
+msgid "the reset code"
+msgstr "リセットコード"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme は \"light\"、\"dark\" または \"system\" である必要があります（現在: {}）"
+
+msgid "this future costs "
+msgstr "このフューチャーの費用： "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "このフューチャーには、マイナー手数料に加えてネットワーク手数料が {} RTM かかります"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format は \"12h\" または \"24h\" である必要があります（現在: {}）"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone は \"America/New_York\" のような IANA タイムゾーン名である必要があります（現在: {}）"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual はブール値である必要があります"
+
+msgid "toggle"
+msgstr "切り替え"
+
+msgid "tomorrow around {}"
+msgstr "明日 {} 頃"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge は \"later\" または \"dismissed\" である必要があります"
+
+msgid "unlocks in ~{}"
+msgstr "約{}後にロック解除"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "約{}（約{}）後にロック解除"
+
+msgid "unlocks {} after confirmation"
+msgstr "確定後 {} でロック解除"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "確定後 {} または {} でロック解除（先に達した方）"
+
+msgid "updates card"
+msgstr "更新カード"
+
+msgid "waiting for confirmation"
+msgstr "確定を待っています"
+
+msgid "waiting for confirmation time"
+msgstr "確定時刻の取得待ち"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "監視専用：残高は確認できますが、送金はできません"
+
+msgid "word {}"
+msgstr "単語 {}"
+
+msgid "word {}: {}"
+msgstr "単語 {}：{}"
+
+msgid "words error"
+msgstr "リカバリーワードのエラー"
+
+msgid "words warning"
+msgstr "リカバリーワードの警告"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (深さ {})"
+
+msgid "your IPFS gateway"
+msgstr "設定した IPFS ゲートウェイ"
+
+msgid "{} (yours) {}"
+msgstr "{}（自分のアドレス）{}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} 回)"
+
+msgid "{} blocks"
+msgstr "{} ブロック"
+
+msgid "{} bytes"
+msgstr "{} バイト"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} が変更されました：ガードは拒否する必要があります"
+
+msgid "{} coins too small to move were left"
+msgstr "少額すぎて移動できないコインが {} 件残りました"
+
+msgid "{} d ago"
+msgstr "{} 日前"
+
+msgid "{} days"
+msgstr "{}日"
+
+msgid "{} h ago"
+msgstr "{} 時間前"
+
+msgid "{} h {} min"
+msgstr "{} 時間 {} 分"
+
+msgid "{} hours"
+msgstr "{}時間"
+
+msgid "{} inputs"
+msgstr "入力{}件"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "ロック中のスマートノードの担保金 {} 件（{} RTM）は統合の対象外となり、ウォレットに残ります。"
+
+msgid "{} min"
+msgstr "{} 分"
+
+msgid "{} min ago"
+msgstr "{} 分前"
+
+msgid "{} minutes"
+msgstr "{}分"
+
+msgid "{} must be a positive integer"
+msgstr "{} は正の整数である必要があります"
+
+msgid "{} of {}"
+msgstr "{} / {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} / {} を統合しました。1件の取引が受理されませんでした"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{}件（全{}件中）を統合しました。1件の取引は受理されず、その取引の{}は変更されていません。"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{}件（全{}件中）を統合しました。1件の取引は受理されず、その取引の{}は変更されていません。"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} / {} を統合しました。{} 件の取引が受理されませんでした"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{}件（全{}件中）を統合しました。{}件の取引は受理されず、該当する取引の{}は変更されていません。"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{}件（全{}件中）を統合しました。{}件の取引は受理されず、該当する取引の{}は変更されていません。"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "接続中のピア {}/{} · {} {}"
+
+msgid "{} of {} words"
+msgstr "{} / {} 語"
+
+msgid "{} or {}"
+msgstr "{}または{}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} 件の出力（下書きでは {} 件）"
+
+msgid "{} peers"
+msgstr "{} ピア"
+
+msgid "{} seconds"
+msgstr "{} 秒"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} 枚の使用済みコイン（{} 件の入力に対して）"
+
+msgid "{} transactions"
+msgstr "{} 件の取引"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} 件の取引を送信しました。アクティビティには自分宛ての送金として表示されます。"
+
+msgid "{} units"
+msgstr "{} ユニット"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} 個のウォレットデータベースが {} の配下にあります（v0 ではデータディレクトリごとに 1 つのウォレットを実行します）"
+
+msgid "{} words"
+msgstr "{} 語"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} への送金では、マイニング手数料 {} sat を差し引くと出力額は {} sats となり、ダストの下限 {} sat を下回ります"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {}（{} NFT）"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · メタデータ未検証 — 送信は無効です"
+
+msgid "{} · outside this wallet"
+msgstr "{} · このウォレット外"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × 発行{}回 = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}。ピアが拒否しました（{}）。{}。{}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} ピア - {} {}"
+
+msgid "{}: met"
+msgstr "{}：条件を満たしています"
+
+msgid "{}: not met"
+msgstr "{}：条件を満たしていません"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{}）は、保存済みの証明書ファイル（データフォルダ内の {}）が破損しているため確認できません。ウォレットはこのサーバーを使用しません。そのファイルを別の場所に移動してから、やり直してください"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{}）は、保存済みの証明書ファイル（データフォルダ内の {}）に書き込めないため記録できません。ウォレットはこのサーバーを使用しません。データフォルダへの書き込み権限とディスクの空き容量を確認してください"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{}）が変更されたため、ウォレットはこのサーバーを使用しません。サーバーの鍵が更新されたか、誰かが接続を傍受している可能性があります"
+
+msgctxt "destination"
+msgid "To"
+msgstr "送金先"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "元のサイズに戻す"

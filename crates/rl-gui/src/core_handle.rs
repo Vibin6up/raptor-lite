@@ -279,8 +279,10 @@ impl CoreHandle {
                     }
                 });
             let Ok(handle) = spawn else {
-                return Err(CoreError::Other(format!(
-                    "failed to spawn the core-lane-{i} worker: {spawn:?}"
+                let lane = i.to_string();
+                return Err(CoreError::Other(crate::i18n::tr_args(
+                    "failed to spawn the core-lane-{} worker: {}",
+                    &[&lane, &format!("{spawn:?}")],
                 )));
             };
             lane_handles.push(handle);
@@ -350,8 +352,9 @@ impl CoreHandle {
                 }
             });
         let Ok(handle) = spawn else {
-            return Err(CoreError::Other(format!(
-                "failed to spawn the core-commands thread: {spawn:?}"
+            return Err(CoreError::Other(crate::i18n::tr_args(
+                "failed to spawn the core-commands thread: {}",
+                &[&format!("{spawn:?}")],
             )));
         };
         *inner.cmd_thread.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
@@ -626,10 +629,14 @@ impl CoreHandle {
                                 driver.spawn_pump(PUMP_EVERY);
                                 *core_slot = Some(core);
                                 *driver_slot = Some(driver);
+                                let message = error.to_string();
                                 (
-                                    Err(CoreError::Other(format!(
-                                        "network change failed ({error}); the wallet restarted on the previous network settings"
-                                    ))),
+                                    Err(CoreError::Other(
+                                        crate::i18n::tr_args(
+                                            "network change failed ({}); the wallet restarted on the previous network settings",
+                                            &[&message],
+                                        ),
+                                    )),
                                     true,
                                 )
                             }
@@ -638,15 +645,23 @@ impl CoreHandle {
                                 // every later call reports NotStarted; the
                                 // UI quits from here).
                                 let old_part = match old {
-                                    Some(o) => format!(
-                                        ", and the fallback restart failed too ({o})"
-                                    ),
+                                    Some(o) => {
+                                        let message = o.to_string();
+                                        crate::i18n::tr_args(
+                                            ", and the fallback restart failed too ({})",
+                                            &[&message],
+                                        )
+                                    }
                                     None => String::new(),
                                 };
+                                let message = new.to_string();
                                 (
-                                    Err(CoreError::Other(format!(
-                                        "network change failed ({new}){old_part}: the wallet has no running core"
-                                    ))),
+                                    Err(CoreError::Other(
+                                        crate::i18n::tr_args(
+                                            "network change failed ({}){}: the wallet has no running core",
+                                            &[&message, &old_part],
+                                        ),
+                                    )),
                                     false,
                                 )
                             }
@@ -682,8 +697,10 @@ impl CoreHandle {
         if let Err(e) = spawn
             && let Some(cb) = report.lock().unwrap_or_else(|p| p.into_inner()).take()
         {
-            cb(Err(CoreError::Other(format!(
-                "failed to spawn the core-restart thread: {e}"
+            let message = e.to_string();
+            cb(Err(CoreError::Other(crate::i18n::tr_args(
+                "failed to spawn the core-restart thread: {}",
+                &[&message],
             ))));
         }
     }
@@ -877,7 +894,13 @@ fn small_runtime() -> Result<Runtime, CoreError> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .map_err(|e| CoreError::Other(format!("failed to build the core tokio runtime: {e}")))
+        .map_err(|e| {
+            let message = e.to_string();
+            CoreError::Other(crate::i18n::tr_args(
+                "failed to build the core tokio runtime: {}",
+                &[&message],
+            ))
+        })
 }
 
 /// A dead event receiver (the no-`Core` fallback of [`CoreHandle::subscribe`]):

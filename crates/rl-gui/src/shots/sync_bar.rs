@@ -1,5 +1,6 @@
 //! The sync-bar scenes (P6-X110): Home's sync progress bar early in a first
-//! scan, 60 % through a catch-up, and at "Fully synchronized".
+//! scan, 60 % through a catch-up, and at "Fully synchronized"; and the notice
+//! over the first one, as it comes after a restore or an import (P6-X118).
 //!
 //! No live scan: on a real mesh none of these states can be held still. The
 //! scenes run on the OFFLINE mainnet world (like `home-error`) and feed the
@@ -29,6 +30,8 @@ struct Scene {
     lines: &'static [(i64, SyncPhase, u32)],
     percent: u8,
     done: bool,
+    /// P6-X118: with the scan notice over it.
+    notice: bool,
 }
 
 /// A first scan, 25 s in: about 24 minutes left.
@@ -41,6 +44,13 @@ const FIRST: Scene = Scene {
     ],
     percent: 26,
     done: false,
+    notice: false,
+};
+
+/// The same, come from a restore or an import (P6-X118).
+const NOTICE: Scene = Scene {
+    notice: true,
+    ..FIRST
 };
 
 /// A catch-up, 60 % through: less than two minutes left.
@@ -53,6 +63,7 @@ const CATCH_UP: Scene = Scene {
     ],
     percent: 60,
     done: false,
+    notice: false,
 };
 
 /// The end of that catch-up.
@@ -65,6 +76,7 @@ const DONE: Scene = Scene {
     ],
     percent: 100,
     done: true,
+    notice: false,
 };
 
 fn render(
@@ -77,6 +89,11 @@ fn render(
     ctx.use_mainnet()?;
     ctx.stage_home()?;
     ctx.reset_bar()?;
+    if scene.notice {
+        let handle = ctx.active_world().vm()?;
+        let mut g = handle.lock().unwrap_or_else(|p| p.into_inner());
+        g.home_mut().arm_scan_notice();
+    }
     for &(at, phase, height) in scene.lines {
         let sync = SyncProgress {
             phase,
@@ -91,16 +108,17 @@ fn render(
         ctx.feed_sync(sync, scene.state, T0 + at)?;
     }
     // A wrong frame is worse than a loud failure.
-    let (space, done, percent) = {
+    let (space, done, percent, notice) = {
         let handle = ctx.active_world().vm()?;
         let g = handle.lock().unwrap_or_else(|p| p.into_inner());
         let bar = g.home().bar();
-        (bar.space(), bar.done(), bar.percent())
+        let notice = g.home().scan_notice_shown();
+        (bar.space(), bar.done(), bar.percent(), notice)
     };
-    if !space || done != scene.done || percent != Some(scene.percent) {
+    if !space || done != scene.done || percent != Some(scene.percent) || notice != scene.notice {
         return Err(format!(
-            "sync bar: space {space}, done {done}, percent {percent:?}; expected {} (done {})",
-            scene.percent, scene.done
+            "sync bar: space {space}, done {done}, percent {percent:?}, notice {notice}; expected {} (done {}, notice {})",
+            scene.percent, scene.done, scene.notice
         )
         .into());
     }
@@ -114,6 +132,11 @@ fn render(
         }
         app.global::<rl_gui::SecondFactor>().set_nudge_shown(false);
         frame = ctx.draw(window, dark, width, height);
+    }
+    if scene.notice {
+        let handle = ctx.active_world().vm()?;
+        let mut g = handle.lock().unwrap_or_else(|p| p.into_inner());
+        g.close_scan_notice();
     }
     ctx.reset_bar()?;
     frame
@@ -150,4 +173,15 @@ pub fn render_done(
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     render(ctx, window, dark, (width, height), &DONE)
+}
+
+/// Render the scan notice over the first scan (P6-X118).
+pub fn render_notice(
+    ctx: &mut super::ShotCtx,
+    window: &Rc<MinimalSoftwareWindow>,
+    dark: bool,
+    width: u32,
+    height: u32,
+) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    render(ctx, window, dark, (width, height), &NOTICE)
 }

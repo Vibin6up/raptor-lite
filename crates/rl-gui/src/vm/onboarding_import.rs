@@ -36,13 +36,15 @@ use super::onboarding_restore::{
     RestoreLines, ScanContext, first_scan_settled, idle_lines, scan_lines,
 };
 use super::password_checklist::{self, PasswordChecklist};
-use super::scan_steps::{ScanSteps, StepRow};
+use super::scan_steps::{FirstSync, StepRow};
 use rl_core::Chain;
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
+    import_source_reads,
 };
 use std::fmt;
 use std::path::PathBuf;
+use zeroize::Zeroize;
 
 use super::onboarding_create::name_error_for;
 
@@ -175,16 +177,22 @@ pub struct OnboardingImportVm {
     source_sel: Source,
     /// P6-X63b: Private / Fast (Fast by default, as on the restore screen).
     mode: Mode,
-    /// P6-X63b: the importing step's step list and total bar.
-    steps: ScanSteps,
+    /// The importing step's step list, bar and time left (P6-X63b, P6-X118).
+    first: FirstSync,
     /// Field error for the SELECTED source ("" = none).
     source_error: String,
+    /// P6-X135: the source field's focus sequence — bumped when a source
+    /// error lands from a RESULT (the submit's own rejection is driven by
+    /// the screen's `submit()`); the screen focuses + scrolls the field on
+    /// every bump.
+    source_focus_seq: i32,
     /// Step-level error (import failure / cancel note).
     error: String,
     import_in_flight: bool,
-    /// The first scan is running (the result landed, the screen stays up
-    /// with the real progress line + Cancel — P5-FX-004b item 2; cleared
-    /// when the scan settles or a cancel leaves the screen).
+    /// The wallet's first sync is on this screen (the result landed, the
+    /// screen stays up with the real progress line + Cancel — P5-FX-004b
+    /// item 2; cleared when the block scan begins (P6-X118) or a cancel
+    /// leaves the screen).
     scan_in_progress: bool,
     /// The importing step's lines (P6-X60: the restore screen's line-set,
     /// mapped by `onboarding_restore::scan_lines` from `Sync` events);
@@ -215,8 +223,9 @@ impl OnboardingImportVm {
             confirm_error: String::new(),
             source_sel: Source::DumpFile,
             mode: Mode::Fast,
-            steps: ScanSteps::new(true),
+            first: FirstSync::new(true),
             source_error: String::new(),
+            source_focus_seq: 0,
             error: String::new(),
             import_in_flight: false,
             scan_in_progress: false,
@@ -268,6 +277,13 @@ impl OnboardingImportVm {
         &self.source_error
     }
 
+    /// P6-X135: the source field's focus sequence (the screen focuses +
+    /// scrolls the field on every bump; bumped from a RESULT landing).
+    #[must_use]
+    pub const fn source_focus_seq(&self) -> i32 {
+        self.source_focus_seq
+    }
+
     /// The step-level error line ("" = none).
     #[must_use]
     pub fn error(&self) -> &str {
@@ -311,10 +327,14 @@ impl OnboardingImportVm {
         self.lines.as_ref().map_or("", |l| l.blocks.as_str())
     }
 
-    /// The ETA line ("in 50 min"; "" while Core has no rate).
+    /// The header download's time left ("" = hidden; P6-X118).
     #[must_use]
-    pub fn eta_line(&self) -> &str {
-        self.lines.as_ref().map_or("", |l| l.eta.as_str())
+    pub fn eta_line(&self) -> String {
+        if self.lines.is_some() {
+            self.first.time_line()
+        } else {
+            String::new()
+        }
     }
 
     /// "3 peers" / "1 peer".
@@ -333,19 +353,9 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn step_rows(&self) -> Vec<StepRow> {
         if self.lines.is_some() {
-            self.steps.rows()
+            self.first.rows()
         } else {
             Vec::new()
-        }
-    }
-
-    /// P6-X63b: the total bar's fill, 0..=1.
-    #[must_use]
-    pub fn total_fraction(&self) -> f64 {
-        if self.lines.is_some() {
-            self.steps.total()
-        } else {
-            0.0
         }
     }
 
@@ -353,7 +363,7 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn note_line(&self) -> &'static str {
         if self.lines.is_some() {
-            self.steps.note_line()
+            self.first.note_line()
         } else {
             ""
         }
@@ -364,7 +374,7 @@ impl OnboardingImportVm {
     /// check after the scan settled still reads it).
     #[must_use]
     pub const fn fell_back_unreachable(&self) -> bool {
-        self.steps.unreachable()
+        self.first.unreachable()
     }
 
     /// P6-X63b: the Private / Fast picker (0 = Private, 1 = Fast).
@@ -379,7 +389,12 @@ impl OnboardingImportVm {
     /// P6-X63b: the import runs P2P only after all (a Fast pick with no
     /// startup config to restart on): the step list is the Private one.
     pub fn scan_as_private(&mut self) {
-        self.steps = ScanSteps::new(false);
+        self.first = FirstSync::new(false);
+    }
+
+    /// Test seam: the clock of the time left (`None` = the real one).
+    pub fn set_time_ms(&mut self, ms: Option<i64>) {
+        self.first.set_time_ms(ms);
     }
 
     /// The import succeeded (the route has moved on).
@@ -440,11 +455,113 @@ impl OnboardingImportVm {
     /// with rl-core's rule (P6-V20).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            crate::i18n::tr("The passwords don't match").into_owned()
+        };
+    }
+
+    /// P6-X121: the password or the repeat field was edited: a stale
+    /// mismatch goes (the next blur or submit says it again).
+    pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
+    }
+
+    /// P6-X121: the source field was edited: its error goes.
+    pub fn source_edited(&mut self) {
+        self.source_error.clear();
+    }
+
+    /// P6-X135: a pasted key (or xpub) that Core's own parser cannot read
+    /// is refused **before anything is cleared** — called by the AppVm
+    /// where `import-requested` is wired, before `begin_import` and before
+    /// the password is read out. An unreadable key sets the field's error
+    /// (the same sentence a failed import shows for that kind) and the
+    /// answer is `false`: the passwords and the key stay as typed. Empty
+    /// fields (and the dump-file row — the file itself is judged by Core)
+    /// pass to `begin_import`, which says them.
+    #[must_use]
+    pub fn source_precheck(&mut self, wif: &str, xpub: &str) -> bool {
+        let source = match self.source_sel {
+            Source::DumpFile => return true,
+            Source::Wif if wif.trim().is_empty() => return true,
+            Source::Xpub if xpub.trim().is_empty() => return true,
+            Source::Wif => RestoreSource::Wif(wif.trim().to_string()),
+            Source::Xpub => RestoreSource::Xpub(xpub.trim().to_string()),
+        };
+        let reads = self.judge_source(source);
+        if !reads {
+            // The form scrolls the field into view and focuses it.
+            self.source_focus_seq += 1;
+        }
+        reads
+    }
+
+    /// Reads `source` with Core's parser; an unreadable one sets the field's
+    /// sentence. The copy of a private key is wiped.
+    fn judge_source(&mut self, mut source: RestoreSource) -> bool {
+        let reads = import_source_reads(&source, self.chain);
+        if !reads {
+            self.source_error = messages::unreadable_source_sentence(&source).into_owned();
+        }
+        if let RestoreSource::Wif(w) = &mut source {
+            w.zeroize();
+        }
+        reads
+    }
+
+    /// P6-X135: the WIF / xpub field lost focus while not empty — judged
+    /// like the submit pre-check (`kind` is the row index; a blur from a
+    /// non-selected row — the row changed before it landed — is ignored).
+    /// An empty field has nothing to say yet; the dump path is judged by
+    /// Core at the import, like the file itself. No focus bump: the user is
+    /// on the way to another field (a bump would pull them back for good).
+    pub fn source_blurred(&mut self, kind: i32, text: &str) {
+        let sel = Source::from_discriminant(kind);
+        if self.source_sel != sel {
+            return;
+        }
+        let t = text.trim();
+        if t.is_empty() {
+            return;
+        }
+        let source = match sel {
+            Source::Wif => RestoreSource::Wif(t.to_string()),
+            Source::Xpub => RestoreSource::Xpub(t.to_string()),
+            // The dump path is judged by Core at the import, like the
+            // file itself.
+            Source::DumpFile => return,
+        };
+        self.judge_source(source);
     }
 
     /// The password field was cleared (leaving the screen, a result).
     pub fn clear_checklist(&mut self) {
         self.checklist.clear();
+        // P6-X121: errors about the emptied fields go with them.
+        self.name_error.clear();
+        self.password_error.clear();
+        self.confirm_error.clear();
+        self.source_error.clear();
     }
 
     /// Validate the form and capture the submit (mirrors
@@ -469,39 +586,45 @@ impl OnboardingImportVm {
         let name_err = name_error_for(name);
         self.name_error = name_err.map(ToOwned::to_owned).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "choose a password".to_string();
+            self.password_error = crate::i18n::tr("Choose a password").to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if password != confirm {
-            self.confirm_error = "the passwords don't match".to_string();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
+        // P6-X121: judged again on every submit (a form refused once for an empty
+        // source stayed refused after the field was filled).
+        self.source_error.clear();
         let source = match self.source_sel {
             Source::DumpFile if dump_path.trim().is_empty() => {
-                self.source_error = "enter the path to your dumpwallet file".to_string();
+                self.source_error =
+                    crate::i18n::tr("Enter the path to your dumpwallet file").to_string();
                 None
             }
             Source::Wif if wif.trim().is_empty() => {
-                self.source_error = "enter your WIF private key".to_string();
+                self.source_error = crate::i18n::tr("Enter your WIF private key").to_string();
                 None
             }
             Source::Xpub if xpub.trim().is_empty() => {
-                self.source_error = "enter your account xpub".to_string();
+                self.source_error = crate::i18n::tr("Enter your account xpub").to_string();
                 None
             }
             Source::DumpFile => Some(RestoreSource::DumpFile(PathBuf::from(dump_path.trim()))),
             Source::Wif => Some(RestoreSource::Wif(wif.trim().to_string())),
             Source::Xpub => Some(RestoreSource::Xpub(xpub.trim().to_string())),
         };
-        let ready = self.name_error.is_empty()
+        let others_ok = self.name_error.is_empty()
             && self.password_error.is_empty()
-            && self.confirm_error.is_empty()
-            && self.source_error.is_empty()
-            && source.is_some();
+            && self.confirm_error.is_empty();
+        if others_ok && !self.source_error.is_empty() {
+            // P6-X135: the sentence landed (the empty-field case, judged
+            // again on every submit) — the form scrolls the field into view
+            // and focuses it (the screen drives this from the global seq).
+            // An earlier field in error keeps the focus (`submit()`).
+            self.source_focus_seq += 1;
+        }
+        let ready = others_ok && self.source_error.is_empty() && source.is_some();
         let source = source?;
         if !ready {
             return None;
@@ -513,7 +636,7 @@ impl OnboardingImportVm {
         // A fresh submit: the previous import's warnings no longer apply.
         self.import_warnings.clear();
         self.lines = Some(idle_lines());
-        self.steps = ScanSteps::new(self.mode == Mode::Fast);
+        self.first = FirstSync::new(self.mode == Mode::Fast);
         self.step = Step::Importing;
         self.import_in_flight = true;
         Some(ImportRequest {
@@ -526,26 +649,27 @@ impl OnboardingImportVm {
 
     /// A `Sync` event reached the app (AppVm forwards the flush): drives
     /// the importing step's lines with the real numbers while the import
-    /// (or its first scan) runs — the restore screen's mapping (P6-X60:
-    /// headers, a header extension, then scanning X of Y with the ETA).
-    /// Returns `true` when the FIRST SCAN SETTLED (the screen routes on to
-    /// services; P5-FX-004b item 2) — the settle gate is the restore
-    /// screen's, `onboarding_restore::first_scan_settled`.
+    /// runs — the restore screen's mapping (P6-X60: headers, then a header
+    /// extension). Returns `true` when the block scan begins, or has already
+    /// settled (P6-X118: the screen routes on to services) — the restore
+    /// screen's rule.
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         self.sync_progress_in(p, &ScanContext::read())
     }
 
     /// [`Self::sync_progress`] with what Core is doing beside the numbers
     /// given (P6-X60; the seam for tests — the live path reads rl-core's
-    /// slots). Never settles during a growth rescan pass, a step or a
-    /// header extension.
+    /// slots). The screen is over when the block scan has begun (P6-X118),
+    /// or (a wallet with nothing to scan) on [`first_scan_settled`].
     pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Importing {
             return false;
         }
-        self.lines = Some(scan_lines(p, ctx));
-        self.steps.update(p, ctx);
-        if self.scan_in_progress && first_scan_settled(p, ctx) {
+        self.first.update(p, ctx);
+        let mut lines = scan_lines(p, ctx);
+        (lines.bar_visible, lines.bar_fraction) = self.first.bar(&lines);
+        self.lines = Some(lines);
+        if self.scan_in_progress && (self.first.began() || first_scan_settled(p, ctx)) {
             self.scan_in_progress = false;
             self.step = Step::Done;
             self.lines = None;
@@ -582,7 +706,7 @@ impl OnboardingImportVm {
         // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
         // path / xpub / password stay for the retry — only the secret key
         // material wipes; the AppVm wipes the LineEdit itself).
-        self.error = "import cancelled — the WIF was cleared".to_string();
+        self.error = crate::i18n::tr("Import cancelled — the WIF was cleared").to_string();
         CancelImportOutcome::PreVault
     }
 
@@ -615,10 +739,11 @@ impl OnboardingImportVm {
                 self.created = true;
                 self.error.clear();
                 if in_flight {
-                    // The screen is still up: keep it through the first
-                    // scan (P5-FX-004b item 2).
+                    // The screen is still up: keep it until the block scan
+                    // begins (P5-FX-004b item 2, P6-X118).
                     self.step = Step::Importing;
                     self.scan_in_progress = true;
+                    self.first.wallet_exists();
                     if self.lines.is_none() {
                         self.lines = Some(idle_lines());
                     }
@@ -635,8 +760,25 @@ impl OnboardingImportVm {
             Err(e) => {
                 self.step = Step::Form;
                 self.lines = None;
-                // Kind-only log: an import error must never carry key text.
-                self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                match messages::import_source_rejection(&e) {
+                    // P6-X135: the refusal is about the source (a key, an
+                    // xpub, a file unreadable or not a dump): the same
+                    // fixed sentence goes to the source's own field — red,
+                    // scrolled to, focused — not the bar. (The passwords
+                    // were cleared above on the send; that stays.)
+                    // Kind-only log: an import error must never carry key
+                    // text.
+                    Some(s) => {
+                        tracing::warn!(kind = messages::kind(&e), "import refused at the source");
+                        self.error.clear();
+                        self.source_error = s.into_owned();
+                        self.source_focus_seq += 1;
+                    }
+                    None => {
+                        // Anything else keeps the form's red line.
+                        self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                    }
+                }
                 ImportOutcome::None
             }
         }
@@ -775,7 +917,7 @@ mod tests {
             vm.begin_import("imp", "", "", "", "Kabc", "").is_none(),
             "empty password"
         );
-        assert_eq!(vm.password_error(), "choose a password");
+        assert_eq!(vm.password_error(), "Choose a password");
 
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
@@ -784,7 +926,7 @@ mod tests {
                 .is_none(),
             "mismatched confirm"
         );
-        assert_eq!(vm.confirm_error(), "the passwords don't match");
+        assert_eq!(vm.confirm_error(), "The passwords don't match");
         assert_eq!(vm.step(), Step::Form, "no request was fired");
     }
 
@@ -792,9 +934,9 @@ mod tests {
     fn begin_import_empty_selected_source_is_a_field_error() {
         // Each row's own empty-field message (decision 3's error paths).
         for (sel, dp, w, x, msg) in [
-            (0_i32, "", "", "", "enter the path to your dumpwallet file"),
-            (1, "", "", "", "enter your WIF private key"),
-            (2, "", "", "", "enter your account xpub"),
+            (0_i32, "", "", "", "Enter the path to your dumpwallet file"),
+            (1, "", "", "", "Enter your WIF private key"),
+            (2, "", "", "", "Enter your account xpub"),
         ] {
             let mut vm = OnboardingImportVm::new();
             vm.source_selected(sel);
@@ -813,7 +955,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "");
-        assert_eq!(vm.source_error(), "enter your WIF private key");
+        assert_eq!(vm.source_error(), "Enter your WIF private key");
         vm.source_selected(2);
         assert_eq!(
             vm.source_error(),
@@ -898,7 +1040,7 @@ mod tests {
         assert!(vm.progress().is_empty() && vm.blocks_line().is_empty());
         // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
         // the VM itself holds no WIF copy).
-        assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
+        assert_eq!(vm.error(), "Import cancelled — the WIF was cleared");
         assert!(!vm.created());
         // Cancel at the form is a no-op.
         assert_eq!(vm.cancel_import(), CancelImportOutcome::None);
@@ -949,6 +1091,176 @@ mod tests {
         assert!(vm.progress().is_empty(), "no progress line at the form");
     }
 
+    /// P6-X135: a pasted key the parser cannot read is refused BEFORE
+    /// anything is cleared (the AppVm calls this where `import-requested`
+    /// is wired, before `begin_import` and before the password is read
+    /// out): the field says it there — the same fixed sentence a failed
+    /// import shows — nothing is sent, and the passwords and the key stay
+    /// as typed.
+    #[test]
+    fn x135_a_wrong_key_is_caught_before_anything_is_cleared() {
+        // The WIF row.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(!vm.source_precheck("Kabc123", ""));
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(vm.step(), Step::Form, "nothing is sent");
+        assert!(!vm.import_in_flight());
+        assert!(
+            vm.password.as_str().is_empty(),
+            "the password stays as typed"
+        );
+        // The xpub row: the account xpub gets its own sentence.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(2);
+        assert!(!vm.source_precheck("", "tpubABC"));
+        assert_eq!(
+            vm.source_error(),
+            "That extended key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(vm.step(), Step::Form, "nothing is sent");
+        assert!(!vm.import_in_flight());
+        // Empty fields are not judged here — begin_import says them.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(vm.source_precheck("", ""));
+        assert!(vm.source_error().is_empty());
+        // The dump-file row passes to Core (the file itself is judged there).
+        let mut vm = OnboardingImportVm::new();
+        assert!(vm.source_precheck("", ""));
+        assert!(vm.source_error().is_empty());
+    }
+
+    /// P6-X135: a good WIF (throwaway, generated in the test) passes the
+    /// pre-check and goes on to be sent.
+    #[test]
+    fn x135_a_good_wif_passes_the_precheck() {
+        let mut vm = OnboardingImportVm::new(); // the production default chain
+        vm.source_selected(1);
+        // A valid mainnet WIF for a throwaway key (the all-0x07 key the
+        // rl-core vector uses; test data, not a secret).
+        let wif = "KwTNVQ9B4wXUfnTF6e1EQkTHJwbzeFGYyK7NdopxuJjQYvQkAxtA";
+        assert!(vm.source_precheck(wif, ""), "a readable key passes");
+        assert!(vm.source_error().is_empty());
+        let req = vm
+            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", wif, "")
+            .expect("ready");
+        assert!(matches!(req.source, RestoreSource::Wif(_)));
+    }
+
+    /// P6-X135: a Core refusal about the source lands in the source's own
+    /// field (red, scrolled to, focused — the seq bump); a refusal about
+    /// something else stays in the bar's red line.
+    #[test]
+    fn x135_a_core_refusal_is_routed_to_the_source_field() {
+        // A key Core cannot read: the field gets the same fixed sentence.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .expect("ready");
+        assert!(vm.import_in_flight());
+        let out = vm.apply_import(Err(CoreError::Other(
+            "WIF at line 0: base58 check failed".to_string(),
+        )));
+        assert_eq!(out, ImportOutcome::None);
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert!(vm.error().is_empty(), "the bar line stays quiet");
+        assert_eq!(
+            vm.source_focus_seq(),
+            1,
+            "the form scrolls to the field and focuses it"
+        );
+        // A file Core cannot read as a dump: the same routing.
+        let mut vm = OnboardingImportVm::new();
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "/tmp/dump.txt", "", "")
+            .expect("ready");
+        let out = vm.apply_import(Err(CoreError::Io(
+            "failed to read dump file /tmp/dump.txt: No such file".to_string(),
+        )));
+        assert_eq!(out, ImportOutcome::None);
+        assert_eq!(
+            vm.source_error(),
+            "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+        );
+        assert!(vm.error().is_empty());
+        // Anything else (not about the source) stays in the bar.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .expect("ready");
+        let out = vm.apply_import(Err(CoreError::AlreadyRunning));
+        assert_eq!(out, ImportOutcome::None);
+        assert!(vm.source_error().is_empty());
+        assert!(!vm.error().is_empty());
+        assert_eq!(vm.source_focus_seq(), 0);
+    }
+
+    /// P6-X135: the WIF / xpub field blurred while not empty is judged
+    /// like the submit pre-check (P6-X121-f1's blur path); an empty blur
+    /// says nothing; a blur from a non-selected row (the row changed
+    /// before it landed) is ignored.
+    #[test]
+    fn x135_blurring_a_key_field_judges_it() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.source_blurred(1, "   ");
+        assert!(
+            vm.source_error().is_empty(),
+            "an empty field says nothing yet"
+        );
+        vm.source_blurred(1, "Kabc123");
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        // The row switched to xpub before the WIF blur landed: the
+        // selection cleared the field's error, and the stale blur changes
+        // nothing (it is from the row that is no longer selected).
+        vm.source_selected(2);
+        assert!(vm.source_error().is_empty());
+        vm.source_blurred(1, "Kabc123");
+        assert!(
+            vm.source_error().is_empty(),
+            "the stale blur changes nothing"
+        );
+        // An edited field clears its error (P6-X121).
+        vm.source_edited();
+        assert!(vm.source_error().is_empty());
+        // The xpub field, while not empty.
+        vm.source_blurred(2, "tpubABC");
+        assert_eq!(
+            vm.source_error(),
+            "That extended key can't be read. Paste it again, complete and without changes"
+        );
+        // A blur never takes the focus back: the user is on the way out.
+        assert_eq!(vm.source_focus_seq(), 0);
+    }
+
+    /// P6-X135: the focus goes to the source field only when it is the first
+    /// field in error.
+    #[test]
+    fn x135_an_earlier_field_in_error_keeps_the_focus() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(
+            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+                .is_none()
+        );
+        assert!(!vm.name_error().is_empty() && !vm.source_error().is_empty());
+        assert_eq!(vm.source_focus_seq(), 0, "the name field is first");
+        assert!(
+            vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+                .is_none()
+        );
+        assert_eq!(vm.source_focus_seq(), 1);
+    }
+
     /// An importing VM whose import result has landed (the first scan
     /// runs).
     fn x60_importing() -> OnboardingImportVm {
@@ -970,19 +1282,25 @@ mod tests {
         }
     }
 
-    /// P6-X60: the import screen shows the phase and the real numbers the
-    /// whole way, with the restore screen's line-set — headers, a header
-    /// extension below the store's base (a key import, an old birthday),
-    /// then scanning X of Y with the ETA. Before, the line was one
-    /// "Importing… <phase>" string and never reached the screen.
+    /// P6-X60: the import screen shows the phase and the real numbers with
+    /// the restore screen's line-set — headers, then a header extension below
+    /// the store's base (a key import, an old birthday). Before, the line was
+    /// one "Importing… <phase>" string and never reached the screen. P6-X118:
+    /// the scan's lines are Home's; a scan line from before the scan runs
+    /// shows no scan estimate here.
     #[test]
-    fn x60_import_lines_follow_headers_extension_then_scanning() {
+    fn x60_import_lines_follow_headers_then_the_extension() {
         let mut vm = x60_importing();
         let none = ScanContext::default();
         assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none));
         assert_eq!(vm.progress(), "Downloading headers");
         assert!(!vm.bar_visible(), "no bar before the target is known");
-        assert_eq!(vm.blocks_line(), "Block 0");
+        assert_eq!(
+            vm.blocks_line(),
+            "",
+            "the done height is 0 — the line is not shown (P6-X135)"
+        );
+        assert_eq!(vm.eta_line(), "");
         assert_eq!(
             vm.step(),
             Step::Importing,
@@ -998,18 +1316,38 @@ mod tests {
         assert!(vm.bar_visible());
         assert!((vm.bar_fraction() - 0.03).abs() < 1e-9);
         assert_eq!(vm.blocks_line(), "Header 12,000 of 400,000");
-        assert_eq!(vm.eta_line(), "", "no scan ETA during the extension");
+        assert_eq!(vm.eta_line(), "Estimating time left");
+        assert_eq!(vm.peers_line(), "3 peers");
 
         assert!(!vm.sync_progress_in(&scan_mid(), &none));
-        assert_eq!(vm.progress(), "Scanning blocks");
         assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000");
-        assert_eq!(vm.eta_line(), "in 50 min");
-        assert_eq!(vm.peers_line(), "3 peers");
+        assert_eq!(vm.eta_line(), "", "Core's scan estimate is Home's");
+    }
+
+    /// P6-X118: the header download's time left, from a clock.
+    #[test]
+    fn x118_import_shows_the_time_left_of_the_headers() {
+        let mut vm = x60_importing();
+        for i in 0..=30_u64 {
+            vm.set_time_ms(Some(i64::try_from(i).expect("small") * 2_000));
+            let ext = ScanContext {
+                extension: Some((i * 10_000, 1_000_000)),
+                ..ScanContext::default()
+            };
+            vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 1_500_000, 1_500_000), &ext);
+        }
+        assert!(
+            vm.eta_line().starts_with("About 2 min left, ready "),
+            "{}",
+            vm.eta_line()
+        );
+        let _ = vm.cancel_import();
+        assert_eq!(vm.eta_line(), "", "gone with the step");
     }
 
     /// P6-X60: the bar follows the phase — down while the target is
-    /// unknown, height/target while scanning, fetched/total during a
-    /// header extension, and gone once the screen leaves.
+    /// unknown, the header bar (P6-X118) during the headers and a header
+    /// extension, and gone once the screen leaves.
     #[test]
     fn x60_bar_state_follows_the_phase() {
         let mut vm = x60_importing();
@@ -1017,60 +1355,53 @@ mod tests {
         assert!(!vm.bar_visible(), "the placeholder has no bar");
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none);
         assert!(!vm.bar_visible());
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 30_000, 120_000), &none);
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 30_000, 120_000), &none);
         assert!(vm.bar_visible());
-        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        assert_eq!(vm.bar_fraction(), 0.0, "counted from the first height seen");
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 75_000, 120_000), &none);
+        assert!((vm.bar_fraction() - 0.05).abs() < 1e-9);
         let ext = ScanContext {
             extension: Some((1, 4)),
             ..ScanContext::default()
         };
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &ext);
-        assert!(vm.bar_visible(), "the extension has its own bar");
-        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        assert!(vm.bar_visible(), "the extension has the rest of the bar");
+        assert!((vm.bar_fraction() - (0.05 + 0.95 * 0.25)).abs() < 1e-9);
         assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &none));
         assert!(!vm.bar_visible(), "the screen has left");
         assert_eq!(vm.bar_fraction(), 0.0);
     }
 
-    /// P6-X60 (the owner: "we don't want them to get messed up from a
-    /// secondary scan they don't know is going on"). The scan's window
-    /// grew mid-pass, so Core rescans the range: while the pass slot says
-    /// pass 2 the line says so and nothing settles, even at the target;
-    /// the import finishes only on the line after the rescan ends. A step
-    /// (a withheld check) holds the settle the same way.
+    /// P6-X118 (owner decision 11-29): the screen is over when the block scan
+    /// begins, not when it settles: what follows (the growth rescan's pass, a
+    /// withheld check) is Home's to say. The end is reported once.
     #[test]
-    fn x60_import_finishes_only_after_the_growth_rescan() {
-        let mut vm = x60_importing();
-        let pass2 = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &pass2));
-        assert_eq!(
-            vm.progress(),
-            "Pass 2: checking again for spent coins and new addresses"
-        );
-        assert_eq!(
-            vm.blocks_line(),
-            "Block 0 of 120,000",
-            "the second pass's own X of Y"
-        );
-        assert!(
-            !vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &pass2),
-            "at the target, but the rescan still runs"
-        );
+    fn x118_the_import_screen_ends_when_the_scan_begins() {
+        let mut vm = OnboardingImportVm::new();
+        vm.mode_selected(0);
+        vm.source_selected(1);
+        let _ = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        let none = ScanContext::default();
+        // Before the vault exists nothing ends the screen.
+        for height in [1_000, 2_000, 3_000] {
+            assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, height, 120_000), &none));
+        }
+        assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &none));
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1_000, 120_000), &none));
         assert_eq!(vm.step(), Step::Importing);
-        let step = ScanContext {
-            step: Some("checking 3 withheld transactions".to_string()),
-            ..ScanContext::default()
-        };
-        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &step));
-        assert_eq!(vm.progress(), "Checking 3 withheld transactions");
-        assert!(vm.sync_progress_in(
-            &x60_sync(SyncPhase::Scanning, 120_000, 120_000),
-            &ScanContext::default()
-        ));
-        assert_eq!(vm.step(), Step::Done, "services come after the rescan");
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 5_000, 120_000), &none));
+        assert_eq!(vm.step(), Step::Done);
+        assert!(!vm.scan_in_progress());
+        assert!(vm.progress().is_empty() && vm.step_rows().is_empty());
+        for height in [9_000, 120_000] {
+            assert!(
+                !vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, height, 120_000), &none),
+                "once"
+            );
+        }
     }
 
     #[test]
@@ -1217,25 +1548,14 @@ mod tests {
     }
 
     /// P6-X63b: a Fast import's steps follow the phases (connect, headers,
-    /// the Electrum exchange, the scan, the finish), the step bar is the
-    /// existing bar with its "X of Y", and the total bar never drops.
+    /// the Electrum exchange), and the one bar is the running step's. P6-X118:
+    /// the scan above what the servers proved ends the screen.
     #[test]
-    fn x63b_fast_import_steps_follow_the_phases_and_the_total_never_drops() {
+    fn x63b_fast_import_steps_follow_the_phases() {
         use rl_core::spv::FastRestoreStatus;
         let mut vm = x60_importing();
-        assert_eq!(x63b_rows(&vm).len(), 5, "the Fast list");
+        assert_eq!(x63b_rows(&vm).len(), 3, "the Fast list, up to the scan");
         assert_eq!(x63b_now(&vm), Some("Connect to the network"));
-        let mut last = vm.total_fraction();
-        let mut feed = |vm: &mut OnboardingImportVm, p: SyncProgress, ctx: ScanContext| {
-            let settled = vm.sync_progress_in(&p, &ctx);
-            assert!(
-                vm.total_fraction() >= last || settled,
-                "the total dropped: {} < {last}",
-                vm.total_fraction()
-            );
-            last = vm.total_fraction();
-            settled
-        };
         let none = ScanContext::default();
         let asking = ScanContext {
             fast: Some(FastRestoreStatus::Asking),
@@ -1245,58 +1565,42 @@ mod tests {
             fast: Some(FastRestoreStatus::Done),
             ..ScanContext::default()
         };
-        feed(&mut vm, x60_sync(SyncPhase::Idle, 0, 0), none.clone());
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Idle, 0, 0), &none));
         assert_eq!(x63b_now(&vm), Some("Connect to the network"));
-        feed(&mut vm, x60_sync(SyncPhase::Headers, 60_000, 120_000), none);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 60_000, 120_000), &none));
         assert_eq!(x63b_now(&vm), Some("Download block headers"));
-        feed(&mut vm, x60_sync(SyncPhase::Scanning, 1, 120_000), asking);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &asking));
         assert_eq!(x63b_now(&vm), Some("Ask the Electrum servers"));
         assert_eq!(vm.progress(), "Asking the Electrum servers");
         assert!(
             !vm.bar_visible(),
             "no scan numbers while the servers answer"
         );
-        feed(
-            &mut vm,
-            x60_sync(SyncPhase::Scanning, 119_000, 120_000),
-            done.clone(),
-        );
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        assert_eq!(
-            vm.blocks_line(),
-            "Block 119,000 of 120,000",
-            "the step's X of Y"
-        );
+        let counted = ScanContext {
+            payments: Some((1, 4)),
+            ..asking
+        };
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &counted));
         assert!(vm.bar_visible());
-        // A new block's header round mid-scan: still the scan, total holds.
-        feed(
-            &mut vm,
-            x60_sync(SyncPhase::Headers, 120_000, 120_001),
-            done.clone(),
-        );
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9, "the payments");
+        // The line sent again when the servers are done: still this screen.
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &done));
         assert_eq!(
-            x63b_rows(&vm)[..3],
+            x63b_rows(&vm),
             [
                 ("Connect to the network", StepState::Done),
                 ("Download block headers", StepState::Done),
-                ("Ask the Electrum servers", StepState::Done),
+                ("Ask the Electrum servers", StepState::Now),
             ]
         );
         assert_eq!(vm.note_line(), "", "the servers answered: no fallback line");
-        let settled = feed(
-            &mut vm,
-            x60_sync(SyncPhase::Scanning, 120_001, 120_001),
-            done,
-        );
-        assert!(settled, "the first scan settles");
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 119_000, 120_000), &done));
         assert!(vm.step_rows().is_empty(), "the rows leave with the step");
     }
 
-    /// P6-X63b: Private lists no Electrum step and its scan carries the bar;
-    /// the total never drops through a pass-2 rescan.
+    /// P6-X63b: Private lists no Electrum step; P6-X118: nor the scan.
     #[test]
-    fn x63b_private_import_steps_and_total() {
+    fn x63b_private_import_steps() {
         let mut vm = OnboardingImportVm::new();
         vm.mode_selected(0);
         vm.source_selected(1);
@@ -1305,62 +1609,36 @@ mod tests {
             .expect("submit");
         assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
         let names: Vec<_> = x63b_rows(&vm).iter().map(|(n, _)| *n).collect();
-        assert_eq!(
-            names,
-            [
-                "Connect to the network",
-                "Download block headers",
-                "Scan blocks for this wallet",
-                "Finish up"
-            ]
-        );
-        let none = ScanContext::default();
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 100_000), &none);
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 50_000, 100_000), &none);
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        let mid = vm.total_fraction();
-        assert!(
-            (mid - 0.60).abs() < 1e-9,
-            "headers done + half the scan: {mid}"
-        );
-        let pass2 = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 10, 100_000), &pass2);
-        assert!(
-            vm.total_fraction() >= mid,
-            "pass 2 never moves the total back"
-        );
+        assert_eq!(names, ["Connect to the network", "Download block headers"]);
     }
 
     /// P6-X63b: Fast with no reachable server falls back to the P2P scan:
-    /// the plain line shows, the list becomes the Private one, the total
-    /// holds; a Fast pick run as Private never shows the line.
+    /// the plain line shows and the list becomes the Private one; a Fast pick
+    /// run as Private never shows the line.
     #[test]
     fn x63b_fast_unreachable_shows_the_fallback_line() {
         use rl_core::spv::FastRestoreStatus;
         let mut vm = x60_importing();
         let none = ScanContext::default();
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 120_000, 120_000), &none);
-        let before = vm.total_fraction();
         let unreachable = ScanContext {
             fast: Some(FastRestoreStatus::Unreachable),
             ..ScanContext::default()
         };
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable));
         assert_eq!(
             vm.note_line(),
             "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
         );
-        assert_eq!(x63b_rows(&vm).len(), 4, "the Private list");
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        assert!(vm.total_fraction() >= before);
+        assert_eq!(x63b_rows(&vm).len(), 2, "the Private list");
+        assert_eq!(x63b_now(&vm), Some("Download block headers"));
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 4_001, 120_000), &unreachable));
+        assert!(vm.fell_back_unreachable(), "it outlives the screen");
         // A Fast pick that runs Private after all (no startup config).
         let mut p = x60_importing();
         p.scan_as_private();
         p.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
         assert_eq!(p.note_line(), "");
-        assert_eq!(x63b_rows(&p).len(), 4);
+        assert_eq!(x63b_rows(&p).len(), 2);
     }
 }

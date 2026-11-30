@@ -164,6 +164,9 @@ fn pick_positions(word_count: usize) -> [usize; VERIFY_SLOTS] {
         filled.push(candidate);
         *p = candidate;
     }
+    // P6-X136 item 2: the three words are asked in ascending grid order; which
+    // three were picked stays random.
+    positions.sort_unstable();
     positions
 }
 
@@ -204,12 +207,12 @@ impl OnboardingCreateVm {
 
     /// The subtitle line under the title (one per step).
     #[must_use]
-    pub fn step_subtitle(&self) -> &'static str {
+    pub fn step_subtitle(&self) -> std::borrow::Cow<'static, str> {
         match self.step {
-            Step::NamePassword => "Step 1 of 3 — name and vault password.",
-            Step::Words => "Step 2 of 3 — write down the words.",
-            Step::Verify => "Step 3 of 3 — verify three words.",
-            Step::Done => "",
+            Step::NamePassword => crate::i18n::tr("Step 1 of 3 — name and vault password."),
+            Step::Words => crate::i18n::tr("Step 2 of 3 — write down the words."),
+            Step::Verify => crate::i18n::tr("Step 3 of 3 — verify three words."),
+            Step::Done => "".into(),
         }
     }
 
@@ -219,7 +222,7 @@ impl OnboardingCreateVm {
     pub fn verify_labels(&self) -> [String; VERIFY_SLOTS] {
         let mut out = std::array::from_fn(|_| String::new());
         for (slot, pos) in out.iter_mut().zip(self.verify_positions.iter()) {
-            *slot = format!("Word {}", pos + 1);
+            *slot = crate::i18n::tr_args("Word {}", &[&(pos + 1).to_string()]);
         }
         out
     }
@@ -231,15 +234,57 @@ impl OnboardingCreateVm {
         &self.checklist
     }
 
+    /// P6-X136 item 2: Cancel (and Escape) leave step 1 — the name the VM
+    /// learned and the password it holds for the flight are wiped with the
+    /// route (the slint fields are cleared by the caller, which owns them).
+    pub fn cancel_identity(&mut self) {
+        self.name.clear();
+        self.password.clear();
+        self.error.clear();
+        self.clear_checklist();
+    }
+
     /// The password or the name field was edited: judge the password again
     /// with rl-core's rule (P6-V20; the name matters: a password containing
     /// the wallet's name is refused).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
     }
 
     /// The confirm field was edited: a stale mismatch error is invalid.
     pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            crate::i18n::tr("Passwords do not match").into_owned()
+        };
+    }
+
+    /// P6-X121: the screen was left, its password boxes emptied: the checklist
+    /// and the fields' errors go with them.
+    pub fn clear_checklist(&mut self) {
+        self.checklist.clear();
+        self.name_error.clear();
+        self.password_error.clear();
         self.confirm_error.clear();
     }
 
@@ -253,18 +298,14 @@ impl OnboardingCreateVm {
         }
         self.name_error = name_error_for(name).unwrap_or_default().to_owned();
         if password.is_empty() {
-            self.password_error = "Choose a password".to_owned();
+            self.password_error = crate::i18n::tr("Choose a password").into_owned();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes;
             // Return still reaches here).
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if confirm != password {
-            self.confirm_error = "Passwords do not match".to_owned();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
         if self.name_error.is_empty()
             && self.password_error.is_empty()
             && self.confirm_error.is_empty()
@@ -311,9 +352,11 @@ impl OnboardingCreateVm {
                     // Core returns the words on create (PLAN §4.7); a missing
                     // list is surfaced, not swallowed.
                     None => {
-                        self.error = "The wallet was created but no words were \
-                                      returned — restart the app"
-                            .to_owned();
+                        self.error = crate::i18n::tr(
+                            "The wallet was created but no words were \
+                                                  returned — restart the app",
+                        )
+                        .into_owned();
                         false
                     }
                 }
@@ -418,10 +461,16 @@ impl OnboardingCreateVm {
         }
         for (slot, answer) in answers.iter().enumerate() {
             let want = &self.words[self.verify_positions[slot]];
-            if answer != want.as_str() {
+            // P6-X126: the check trims and ignores ASCII case — a word
+            // typed with capital letters or stray spaces is still the
+            // right word; an empty or wrong word is refused as before.
+            if !answer.trim().eq_ignore_ascii_case(want.as_str()) {
                 self.wrong_slot = Some(slot);
                 let pos = self.verify_positions[slot] + 1;
-                self.error = format!("Word {pos} is wrong — check your notes");
+                self.error = crate::i18n::tr_args(
+                    "Word {} is wrong — check your notes",
+                    &[&pos.to_string()],
+                );
                 return false;
             }
         }
@@ -451,6 +500,10 @@ impl OnboardingCreateVm {
     pub fn escape_request(&mut self) -> EscapeOutcome {
         if self.leave_ask {
             self.leave_ask = false;
+            return EscapeOutcome::Stay;
+        }
+        // P6-X136: a wallet that is being created has words to show.
+        if self.create_in_flight {
             return EscapeOutcome::Stay;
         }
         if self.step == Step::NamePassword || self.step == Step::Done {
@@ -604,6 +657,17 @@ mod tests {
         let mut vm = OnboardingCreateVm::new();
         assert!(vm.apply_create(Ok(info_with_words(V12))));
         vm
+    }
+
+    /// P6-X136: the three verify words are asked in ascending grid order
+    /// (the positions stay random; only the order of the questions changes).
+    #[test]
+    fn verify_positions_are_asked_in_ascending_order() {
+        for _ in 0..10 {
+            let vm = vm_with_words();
+            let p = vm.verify_positions();
+            assert!(p[0] < p[1] && p[1] < p[2], "ascending: {p:?}");
+        }
     }
 
     #[test]
@@ -790,6 +854,46 @@ mod tests {
         assert!(vm.submit_verify(&answers));
         assert_eq!(vm.step(), Step::Done);
         assert!(vm.wrong_slot().is_none());
+    }
+
+    /// P6-X126: the check trims and ignores ASCII case — capital letters
+    /// and trailing spaces still pass; a wrong word is still refused with
+    /// the same text.
+    #[test]
+    fn verify_trims_and_ignores_ascii_case() {
+        let mut vm = vm_with_words();
+        vm.i_wrote_them_down();
+        assert_eq!(vm.step(), Step::Verify);
+        let pos = vm.verify_positions();
+        // Capital letters and trailing spaces: still the right words.
+        let answers = [
+            vm.words()[pos[0]].to_uppercase(),
+            format!("{}  ", vm.words()[pos[1]]),
+            vm.words()[pos[2]].to_uppercase(),
+        ];
+        assert!(vm.submit_verify(&answers));
+        assert_eq!(vm.step(), Step::Done);
+
+        // A wrong word is still refused, with the same text.
+        let mut vm = vm_with_words();
+        vm.i_wrote_them_down();
+        let pos = vm.verify_positions();
+        let wrong = if vm.words()[pos[1]] == "about" {
+            "abandon"
+        } else {
+            "about"
+        };
+        let answers = [
+            vm.words()[pos[0]].to_string(),
+            wrong.to_string(),
+            vm.words()[pos[2]].to_string(),
+        ];
+        assert!(!vm.submit_verify(&answers));
+        assert_eq!(vm.wrong_slot(), Some(1));
+        assert_eq!(
+            vm.error(),
+            &format!("Word {} is wrong — check your notes", pos[1] + 1)
+        );
     }
 
     #[test]

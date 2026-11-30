@@ -27,7 +27,7 @@ export component SendReviewFutureScreen inherits Rectangle {
     out property<bool> auth-focused: sheet.auth-focused;
 
     sheet := SendReviewSheet {
-        screen-title: "Review future send";
+        screen-title: @tr("Review future send");
         shown: root.visible; // P6-V01: the focus rule (send-review.slint)
         root-focused: root.root-focused;
         width: parent.width;

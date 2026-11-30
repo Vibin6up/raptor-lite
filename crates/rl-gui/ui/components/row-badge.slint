@@ -37,6 +37,14 @@ export component KitRowBadge inherits Rectangle {
     out property<color> badge-color:
         root.kind == "future" ? (root.unlocked ? Theme.success : Theme.accent-text)
         : Theme.muted;
+    // P6-X111-f1: the pointer is on the pill (reported on every move over it), or no
+    // longer (it left, or the pill moved away under a pointer that stands still), and a
+    // click. The pill only reports: the row passes the click on, the screen draws the
+    // sentence.
+    callback pointer-on();
+    callback pointer-off();
+    callback clicked();
+
     // Test mirrors.
     out property<bool> shows-icon: root.kind != "" && icon.has-shape;
     out property<bool> shows-word: root.kind != "" && !root.narrow && root.word != "";
@@ -56,9 +64,9 @@ export component KitRowBadge inherits Rectangle {
     accessible-role: AccessibleRole.content-info;
     accessible-label: root.word != ""
         ? root.word
-        : (root.kind == "mined" ? "Mined"
-           : root.kind == "node" ? "Node reward"
-           : root.unlocked ? "Unlocked" : "Locked");
+        : (root.kind == "mined" ? @tr("Mined")
+           : root.kind == "node" ? @tr("Node reward")
+           : root.unlocked ? @tr("Unlocked") : @tr("Locked"));
 
     icon := KitIcon {
         key: root.kind == "future"
@@ -79,5 +87,34 @@ export component KitRowBadge inherits Rectangle {
         font-size: Theme.t-caption;
         font-weight: 500;
         accessible-role: none;
+    }
+
+    // No focus stop, and the wheel goes on to the list (no scroll-event handler).
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        // The pill's top at the last move, and (under the pointer only) now.
+        property<length> seen-y: 0px;
+        property<length> now-y: self.has-hover ? root.absolute-position.y : 0px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) {
+                self.seen-y = root.absolute-position.y;
+                root.pointer-on();
+            }
+        }
+        changed now-y => {
+            if (self.has-hover && self.now-y != self.seen-y) {
+                root.pointer-off();
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.pointer-off();
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
     }
 }

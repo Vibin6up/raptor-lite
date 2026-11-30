@@ -53,6 +53,14 @@ pub const REFUSED_BY_TWO_PEERS: &str = "Two network peers refused the send";
 /// record and freed the coins.
 pub const NOTHING_RECORDED: &str = "Nothing was recorded; you can send again";
 
+/// How a send that never left starts (P6-R13 F1): fewer peers than a send
+/// needs could be reached. A [`CoreError::Io`] like a file failure, so the
+/// GUI tells the two apart by these words.
+pub const NETWORK_NOT_REACHED: &str = "the network could not be reached";
+
+/// How every other failed broadcast starts (P6-R13 F1): not a file failure.
+pub const BROADCAST_FAILED: &str = "the broadcast failed";
+
 /// What the user is told when two network peers refused the send for its
 /// fee (P6-V06 finding 004, the owner, 11-22; P6-X28 Q1 = A) — in plain words,
 /// followed by [`NOTHING_RECORDED`] and the GUI's Priority offer.
@@ -248,14 +256,18 @@ impl Broadcaster for P2pBroadcaster {
 /// whether it was a fee refusal is rl-spv's typed flag (every vote had the
 /// fee code), carried as it is; nothing reads it from the text.
 fn core_error(e: rl_spv::broadcast::BroadcastError) -> CoreError {
+    use rl_spv::broadcast::BroadcastError as E;
     match e {
-        rl_spv::broadcast::BroadcastError::Rejected { reason, fee, .. } => {
-            CoreError::BroadcastRejected {
-                reason: shown_reason(&reason),
-                fee,
-            }
-        }
-        other => CoreError::Io(other.to_string()),
+        E::Rejected { reason, fee, .. } => CoreError::BroadcastRejected {
+            reason: shown_reason(&reason),
+            fee,
+        },
+        // Nothing was sent: no peer had it yet.
+        E::TooFewEndpoints { .. }
+        | E::NotEnoughOpen { .. }
+        | E::Connect { .. }
+        | E::Handshake { .. } => CoreError::Io(format!("{NETWORK_NOT_REACHED}: {e}")),
+        other => CoreError::Io(format!("{BROADCAST_FAILED}: {other}")),
     }
 }
 
@@ -275,6 +287,23 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
             let id = tx.txid();
             Box::pin(async move { Ok(id) })
+        }
+    }
+
+    /// P6-R13 F1: a broadcast that reached too few peers and one that failed
+    /// later start with their own words: neither is a file problem.
+    #[test]
+    fn a_failed_broadcast_is_not_a_file_problem() {
+        use rl_spv::broadcast::BroadcastError as E;
+        for (e, starts) in [
+            (E::NotEnoughOpen { n: 1 }, NETWORK_NOT_REACHED),
+            (E::TooFewEndpoints { n: 0 }, NETWORK_NOT_REACHED),
+            (E::NoEcho { secs: 30 }, BROADCAST_FAILED),
+        ] {
+            let CoreError::Io(m) = core_error(e) else {
+                panic!("Io");
+            };
+            assert!(m.starts_with(starts), "{m}");
         }
     }
 

@@ -24,6 +24,7 @@ pub mod driver;
 // 11-22): `<data_dir>/electrum-pins.txt`. Additive.
 pub mod electrum_pins;
 pub mod events;
+pub mod hidden_heights;
 pub mod live;
 mod lock_state;
 #[cfg(test)]

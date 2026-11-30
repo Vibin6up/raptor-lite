@@ -45,6 +45,8 @@ export global Nav {
 /// (the button.slint key-pressed pattern).
 component NavRow inherits FocusScope {
     in property<string> label: "";
+    // The label's natural width: the rail grows to its longest one (P6-L8).
+    out property<length> label-width: label-t.preferred-width;
     // The `Screen` discriminant the pick carries (src/vm/router.rs).
     in property<int> route: 0;
     in property<bool> selected: false;
@@ -97,6 +99,8 @@ component NavRow inherits FocusScope {
         accessible-role: none;
         x: Theme.s4;
         y: (root.height - self.height) / 2;
+        width: root.width - Theme.s4;
+        overflow: elide;
         text: root.label;
         color: root.selected ? Theme.on-accent : Theme.text;
         font-size: Theme.t-body;
@@ -135,8 +139,9 @@ export component NavRail inherits Rectangle {
     out property<color> home-ring-color: nav-home.ring-color;
     out property<color> home-fill-color: nav-home.fill-color;
     // The rail width: "Address book" at t-body + s4 margins fits in
-    // Theme.s8 * 3 (144 px); app.slint offsets the screens by it.
-    width: Theme.s8 * 3;
+    // Theme.s8 * 3 (144 px), which is the least; another language's longer
+    // words widen it, up to 216 px (P6-L8). app.slint offsets the screens by it.
+    width: clamp(max(nav-home.label-width, nav-activity.label-width, nav-assets.label-width, nav-futures.label-width, nav-address-book.label-width, nav-tools.label-width, nav-settings.label-width) + 2 * Theme.s3 + Theme.s4 + Theme.s2, Theme.s8 * 3, Theme.s8 * 4.5);
     background: Theme.surface;
 
     // The 1 px right edge separates the rail from the screen (every card's
@@ -167,31 +172,31 @@ export component NavRail inherits Rectangle {
         }
 
         nav-home := NavRow {
-            label: "Home";
+            label: @tr("Home");
             route: 5; // Screen::Home
             selected: root.selected-route == 5;
         }
 
         nav-activity := NavRow {
-            label: "Activity";
+            label: @tr("Activity");
             route: 6; // Screen::Activity
             selected: root.selected-route == 6;
         }
 
         nav-assets := NavRow {
-            label: "Assets";
+            label: @tr("Assets");
             route: 12; // Screen::Assets
             selected: root.selected-route == 12;
         }
 
         nav-futures := NavRow {
-            label: "Futures";
+            label: @tr("Futures");
             route: 8; // Screen::Futures
             selected: root.selected-route == 8;
         }
 
         nav-address-book := NavRow {
-            label: "Address book";
+            label: @tr("Address book");
             route: 15; // Screen::AddressBook
             selected: root.selected-route == 15;
         }
@@ -199,13 +204,13 @@ export component NavRail inherits Rectangle {
         // P6-V26 (finding 039): Tools, the seventh row, above Settings — the
         // Input consolidation card lives there.
         nav-tools := NavRow {
-            label: "Tools";
+            label: @tr("Tools");
             route: 21; // Screen::Tools
             selected: root.selected-route == 21;
         }
 
         nav-settings := NavRow {
-            label: "Settings";
+            label: @tr("Settings");
             route: 16; // Screen::Settings
             // The settings pages (Network 17, Security 18, About 19) keep
             // the Settings row lit.
@@ -289,7 +294,7 @@ export component KitMenuButton inherits FocusScope {
         height: parent.height;
         enabled: !root.disabled;
         accessible-role: button;
-        accessible-label: "Menu";
+        accessible-label: @tr("Menu");
         accessible-enabled: !root.disabled;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {

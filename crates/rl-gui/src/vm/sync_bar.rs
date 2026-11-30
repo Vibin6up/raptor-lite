@@ -3,9 +3,9 @@
 //!
 //! One [`SyncBar`] lives in the home VM. It is fed on every flush and, while
 //! it is up, on the app's 200 ms tick; a hidden bar costs nothing (the tick
-//! skips it, and there is no timer of its own). Its fill is the restore
-//! screen's weighted total (`vm/scan_steps.rs`), and the sync pill reads the
-//! same number. A round ends when the wallet is synced: the next one starts
+//! skips it, and there is no timer of its own). Its fill is the first sync's
+//! weighted total (`vm/scan_steps.rs`), and the sync pill reads the same
+//! number. A round ends when the wallet is synced: the next one starts
 //! with fresh steps, so an old round's 95 % never shows on a new scan.
 //!
 //! No I/O here: the caller hands in the sync line, Core's process slots and
@@ -99,15 +99,23 @@ pub fn time_left_text(
     hour24: bool,
 ) -> (String, String) {
     match secs.filter(|s| *s <= MAX_LEFT_SECS) {
-        None => ("Estimating time left".to_owned(), String::new()),
-        Some(s) if s < 60 => ("Less than a minute left".to_owned(), String::new()),
-        Some(s) => (
-            format!("About {} left", format::duration_phrase(s)),
-            format!(
-                ", ready {}",
-                format::ready_clock(now_unix.saturating_add_unsigned(s), now_unix, zone, hour24)
-            ),
+        None => (
+            crate::i18n::tr("Estimating time left").into_owned(),
+            String::new(),
         ),
+        Some(s) if s < 60 => (
+            crate::i18n::tr("Less than a minute left").into_owned(),
+            String::new(),
+        ),
+        Some(s) => {
+            let d = format::duration_phrase(s);
+            let c =
+                format::ready_clock(now_unix.saturating_add_unsigned(s), now_unix, zone, hour24);
+            (
+                crate::i18n::tr_args("About {} left", &[d.as_str()]),
+                crate::i18n::tr_args(", ready {}", &[c.as_str()]),
+            )
+        }
     }
 }
 
@@ -140,8 +148,8 @@ pub struct SyncBar {
     /// The fraction the estimate is fed: the total, or the re-check's own
     /// (the total stands still during a re-check).
     eta_fraction: f64,
-    /// The first height this re-check reported.
-    recheck_from: Option<u32>,
+    /// The height this re-check's estimate starts at, and its last one.
+    recheck_span: Option<(u32, u32)>,
     /// The last line's numbers and when they last changed.
     moved: Option<(i64, (SyncPhase, u32, u32))>,
     /// Core's process slots at the last update.
@@ -304,14 +312,27 @@ impl SyncBar {
         if self.eta_key != Some(key) {
             self.eta_key = Some(key);
             self.eta.reset();
-            self.recheck_from = None;
+            self.recheck_span = None;
         }
         let numbers = (sync.phase, sync.height, sync.target_height);
         if self.moved.is_none_or(|(_, n)| n != numbers) {
             self.moved = Some((now, numbers));
         }
         self.eta_fraction = if recheck && sync.phase == SyncPhase::Scanning {
-            let from = *self.recheck_from.get_or_insert(sync.height);
+            // P6-X129: a lower height starts the estimate over. The re-check
+            // is announced before its first line, so the line at hand here
+            // may still be the main scan's last one (its top: no span, no
+            // pace for the whole pass); a grown window repeats the range.
+            let (from, last) = self
+                .recheck_span
+                .filter(|&(_, last)| sync.height >= last)
+                .unwrap_or_else(|| {
+                    if self.recheck_span.is_some() {
+                        self.eta.reset();
+                    }
+                    (sync.height, sync.height)
+                });
+            self.recheck_span = Some((from, last.max(sync.height)));
             let span = sync.target_height.saturating_sub(from);
             if span == 0 {
                 0.0
@@ -345,6 +366,12 @@ impl SyncBar {
     #[must_use]
     pub const fn done(&self) -> bool {
         matches!(self.stage, BarStage::Done | BarStage::Fading)
+    }
+
+    /// The scan pass (2 and up) that ran at the last update.
+    #[must_use]
+    pub const fn pass(&self) -> Option<u32> {
+        self.ctx.pass
     }
 
     /// The fade runs.
@@ -382,35 +409,43 @@ impl SyncBar {
             return String::new();
         };
         let of = |done: u64, total: u64| {
-            format!(
+            crate::i18n::tr_args(
                 "{} of {}",
-                format::group_digits(done),
-                format::group_digits(total)
+                &[
+                    format::group_digits(done).as_str(),
+                    format::group_digits(total).as_str(),
+                ],
             )
         };
         let (height, target) = (u64::from(sync.height), u64::from(sync.target_height));
         if self.offline(sync) {
-            return "Waiting for peers".to_owned();
+            return crate::i18n::tr("Waiting for peers").into_owned();
         }
         if self.ctx.fast == Some(FastRestoreStatus::Asking) {
-            return "Asking the Electrum servers".to_owned();
+            // P6-X113: with the payments counted, once they are listed.
+            return self
+                .ctx
+                .checking_line()
+                .unwrap_or_else(|| crate::i18n::tr("Asking the Electrum servers").into_owned());
         }
         if let Some((done, total)) = self.ctx.extension.filter(|&(_, t)| t > 0) {
-            return format!("Downloading headers, {}", of(done, total));
+            return crate::i18n::tr_args("Downloading headers, {}", &[of(done, total).as_str()]);
         }
         if !recheck.is_empty() {
             return recheck.to_owned();
         }
-        if let Some(step) = self.ctx.step.as_deref().filter(|s| !s.is_empty()) {
-            return capitalize_first(step);
+        if let Some(words) = self.ctx.step_words(sync) {
+            return words;
         }
         match sync.phase {
-            SyncPhase::Idle => "Connecting".to_owned(),
-            SyncPhase::Headers => "Downloading headers".to_owned(),
-            SyncPhase::Scanning if target == 0 => "Scanning blocks".to_owned(),
-            SyncPhase::SteadyState if target <= height => "Finishing up".to_owned(),
+            SyncPhase::Idle => crate::i18n::tr("Connecting").into_owned(),
+            SyncPhase::Headers => crate::i18n::tr("Downloading headers").into_owned(),
+            SyncPhase::Scanning if target == 0 => crate::i18n::tr("Scanning blocks").into_owned(),
+            SyncPhase::SteadyState if target <= height => {
+                crate::i18n::tr("Finishing up").into_owned()
+            }
             SyncPhase::Scanning | SyncPhase::SteadyState => {
-                format!("Scanned {} blocks", of(height, target))
+                crate::i18n::tr_args("Scanned {} blocks", &[of(height, target).as_str()])
             }
         }
     }
@@ -457,4 +492,58 @@ pub fn unix_now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(height: u32, target: u32) -> SyncProgress {
+        SyncProgress {
+            phase: SyncPhase::Scanning,
+            height,
+            target_height: target,
+            peers: 4,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }
+    }
+
+    /// One line at `t` ms, as the VM feeds it.
+    fn at(bar: &mut SyncBar, t: i64, height: u32, state: ScanState) {
+        let l = line(height, 1_400_000);
+        bar.set_time_ms(Some(t));
+        bar.note(Some(&l), None);
+        bar.update(Some(&l), &ScanContext::default(), Some(state), false);
+    }
+
+    fn right(bar: &SyncBar, height: u32) -> String {
+        bar.right(Some(&line(height, 1_400_000))).0
+    }
+
+    /// P6-X129: the spent-coin pass is announced while the bar still holds
+    /// the main scan's last line. Its estimate must follow the pass itself
+    /// (it read "Estimating time left" to the end), and again when a grown
+    /// window makes the pass repeat its range.
+    #[test]
+    fn x129_the_recheck_has_a_time_left() {
+        let mut bar = SyncBar::default();
+        let mut t = 0;
+        for h in [0, 400_000, 800_000, 1_399_000] {
+            at(&mut bar, t, h, ScanState::Initial);
+            t += 5_000;
+        }
+        for _pass in 0..2 {
+            // The old line under the new state.
+            at(&mut bar, t, 1_399_000, ScanState::Recheck);
+            for i in 1..=40 {
+                t += 1_000;
+                at(&mut bar, t, i * 10_000, ScanState::Recheck);
+            }
+            // 400,000 of 1,400,000 at 10,000 a second: 100 s are left.
+            assert_eq!(right(&bar, 400_000), "About 2 min left");
+        }
+    }
 }

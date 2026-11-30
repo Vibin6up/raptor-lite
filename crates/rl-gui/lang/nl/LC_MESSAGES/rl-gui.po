@@ -1,0 +1,4049 @@
+# Raptor Lite GUI texts, nl. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: nl\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (ongeveer {} als de transactie nu wordt bevestigd)"
+
+msgid " Fee Estimate: {}."
+msgstr " Geschatte kosten: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM nodig voor de kosten."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM en overschrijden daarmee de limiet van 255 RTM voor deze wallet. Er is niets verzonden."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Start na bevestiging opnieuw een ronde om die outputs samen te voegen."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " In dit bestand was een proxy ingesteld (socks5). Met de standaardinstellingen maakt Raptor Lite zonder proxy verbinding."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " bestaat al op het netwerk. Er is niets uitgegeven. Kies een andere naam en probeer het opnieuw."
+
+msgid " are already used. Nothing was spent."
+msgstr " zijn al gebruikt. Er is niets uitgegeven."
+
+msgid " decimal place"
+msgstr " decimaal"
+
+msgid " decimal places"
+msgstr " decimalen"
+
+msgid " filter"
+msgstr " (filter)"
+
+msgid " mints are used."
+msgstr " mints zijn gebruikt."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" is geen ondersteunde munteenheid (de lijst is vast)"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" is geen geldige serververmelding in de vorm host:port"
+
+msgid "#{} is listed twice"
+msgstr "#{} staat twee keer vermeld"
+
+msgid "#{} is not held"
+msgstr "Deze wallet bevat #{} niet"
+
+msgid "(unknown)"
+msgstr "(onbekend)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", en ook opnieuw opstarten met de vorige instellingen is mislukt ({})"
+
+msgid ", ready {}"
+msgstr ", {} klaar"
+
+msgid ", whichever comes first"
+msgstr ", afhankelijk van wat het eerst gebeurt"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} start (unix tijd {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke werkt alleen op regtest (netwerk is {})"
+
+msgid "0 to 8"
+msgstr "0 t/m 8"
+
+msgid "1 block"
+msgstr "1 blok"
+
+msgid "1 day"
+msgstr "1 dag"
+
+msgid "1 hour"
+msgstr "1 uur"
+
+msgid "1 minute"
+msgstr "1 minuut"
+
+msgid "1 second"
+msgstr "1 seconde"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 t/m 65.535. U kunt dit aantal later niet verhogen."
+
+msgid "1 transaction"
+msgstr "1 transactie"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1 transactie verzonden. Deze verschijnt in Activiteit als een overboeking naar uzelf."
+
+msgid "12 characters"
+msgstr "12 tekens"
+
+msgid "12 words"
+msgstr "12 woorden"
+
+msgid "12-hour"
+msgstr "12-uursnotatie"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 woorden"
+
+msgid "24-hour"
+msgstr "24-uursnotatie"
+
+msgid "2FA code"
+msgstr "2FA-code"
+
+msgid "2FA is off."
+msgstr "2FA is uit."
+
+msgid "2FA is on."
+msgstr "2FA is aan."
+
+msgid "2FA is still on."
+msgstr "2FA is nog steeds aan."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA is niet ingeschakeld. Ga terug en begin opnieuw met instellen."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "2FA is uitgeschakeld met {} op {}"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 t/m 128 tekens: A-Z, 0-9, punt, liggend streepje"
+
+msgid "6-digit code"
+msgstr "6-cijferige code"
+
+msgid "<current month>"
+msgstr "<huidige maand>"
+
+msgid "<genesis month>"
+msgstr "<genesis-maand>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Een future is een betaling in RTM die nu wordt verzonden. De ontvanger kan het bedrag pas besteden zodra na bevestiging het ingestelde aantal blokken is toegevoegd of de ingestelde tijd is verstreken."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Een munt in dit plan dient als vergrendeld smartnode-onderpand. Er is niets verzonden."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Een munt die precies het bedrag van het smartnode-onderpand waard is, wordt vergrendeld. Daardoor kan deze munt niet worden besteed bij een verzending, een sweep of een consolidatie."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Er is al een bestand met die naam. Kies een andere naam."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Er is al een bestand met deze naam. Kies een andere naam of map."
+
+msgid "A lower-case letter"
+msgstr "Een kleine letter"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Een miningbeloning en een smartnodebeloning."
+
+msgid "A mining reward."
+msgstr "Een miningbeloning."
+
+msgid "A mint is waiting for a block."
+msgstr "Een mint wacht op een blok."
+
+msgid "A number"
+msgstr "Een cijfer"
+
+msgid "A smartnode reward."
+msgstr "Een smartnodebeloning."
+
+msgid "A special character"
+msgstr "Een speciaal teken"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "Er bestaat al een wallet in deze map. Herstart Raptor Lite om deze te openen"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "Er bestaat al een wallet in deze map. Herstart Raptor Lite om deze te openen."
+
+msgid "A wallet with this name"
+msgstr "Een wallet met deze naam"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Er is al een wallet met deze naam. Kies een andere naam."
+
+msgid "About"
+msgstr "Over"
+
+msgid "About the time zone"
+msgstr "Over de tijdzone"
+
+msgid "About {} left"
+msgstr "Ongeveer {} resterend"
+
+msgid "Account xpub (watch-only)"
+msgstr "xpub van account (alleen-lezen)"
+
+msgid "Activity"
+msgstr "Activiteit"
+
+msgid "Add"
+msgstr "Toevoegen"
+
+msgid "Address"
+msgstr "Adres"
+
+msgid "Address book"
+msgstr "Adresboek"
+
+msgid "Address copied"
+msgstr "Adres gekopieerd"
+
+msgid "Address is required"
+msgstr "Adres is verplicht"
+
+msgid "Address outside this wallet"
+msgstr "Adres buiten deze wallet"
+
+msgid "AddressBook(Ok({} rows))"
+msgstr "AddressBook(Ok({} rijen))"
+
+msgid "Addresses I send to"
+msgstr "Adressen waarnaar ik betalingen verzend"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Opgeslagen adressen waarnaar u betalingen kunt verzenden. Munten die u naar deze adressen verzendt, verlaten deze wallet."
+
+msgid "All"
+msgstr "Alle"
+
+msgid "All "
+msgstr "Alle "
+
+msgid "All 3 mints are used."
+msgstr "Alle 3 mints zijn gebruikt."
+
+msgid "All files"
+msgstr "Alle bestanden"
+
+msgid "All mints of "
+msgstr "Alle mints van "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Alle mints van GOLD zijn al gebruikt. Er is niets uitgegeven."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Alle mints van {} zijn al gebruikt. Er is niets uitgegeven."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Alle walletverbindingen (peers, Electrum, prijzen, updates, IPFS) lopen via de proxy. Valt de proxy uit, dan maakt de wallet geen verbinding."
+
+msgid "All {} mints are used."
+msgstr "Alle {} mints zijn gebruikt."
+
+msgid "All {} words valid"
+msgstr "Alle {} woorden geldig"
+
+msgid "Allow changes later"
+msgstr "Wijzigingen later toestaan"
+
+msgid "Allow previews"
+msgstr "Voorbeelden toestaan"
+
+msgid "Allowed"
+msgstr "Toegestaan"
+
+msgid "Always on"
+msgstr "Altijd aan"
+
+msgid "Amount"
+msgstr "Bedrag"
+
+msgid "Amount (RTM)"
+msgstr "Bedrag (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Bedrag (fiat)"
+
+msgid "Amount ({})"
+msgstr "Bedrag ({})"
+
+msgid "Amount copied"
+msgstr "Bedrag gekopieerd"
+
+msgid "Amount is too large"
+msgstr "Bedrag is te groot"
+
+msgid "Amount must be more than zero"
+msgstr "Bedrag moet groter zijn dan nul"
+
+msgid "Amount per mint"
+msgstr "Aantal per mint"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Bedragen worden altijd naar beneden afgerond. {} wordt weergegeven als {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Bedragen worden volledig weergegeven: {}."
+
+msgid "An ID is too large"
+msgstr "Een ID is te groot"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Een asset is een token op Raptoreum met een hoeveelheid onderling uitwisselbare eenheden of een verzameling unieke ID's (NFT's). Dit wordt per asset bijgehouden."
+
+msgid "An input consolidation is already running"
+msgstr "Een consolidatie van inputs is al bezig"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Er loopt al een consolidatie van inputs. Er is niets verzonden"
+
+msgid "An upper-case letter"
+msgstr "Een hoofdletter"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Een andere transactie gebruikt dezelfde munten, dus deze betaling gaat waarschijnlijk niet door. Controleer Activiteit voordat u opnieuw verzendt. De munten blijven gereserveerd tot een van beide transacties is bevestigd (max. 48 u)"
+
+msgid "Another wallet's address…"
+msgstr "Adres van een andere wallet…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Iedereen die deze computer gebruikt, kan munten verzenden zolang de wallet ontgrendeld is."
+
+msgid "Apr"
+msgstr "apr"
+
+msgid "April"
+msgstr "april"
+
+msgid "Ask again before sending"
+msgstr "Opnieuw vragen vóór verzenden"
+
+msgid "Ask first"
+msgstr "Eerst vragen"
+
+msgid "Ask the Electrum servers"
+msgstr "Electrum-servers raadplegen"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Bij {} de metagegevens van deze asset opvragen? De server komt te weten dat u geïnteresseerd bent in deze asset."
+
+msgid "Asking the Electrum servers"
+msgstr "Electrum-servers raadplegen"
+
+msgid "Asking the server…"
+msgstr "Gegevens opvragen bij de server…"
+
+msgid "Asking {}…"
+msgstr "Gegevens opvragen bij {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Raadpleegt Electrum-servers. Die zien uw IP-adres en voor welke adressen u gegevens opvraagt. Met een VPN zien ze uw eigen IP-adres niet."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Vraagt GitHub eenmaal per dag of er een nieuwere versie van Raptor Lite is. Er wordt niets automatisch gedownload."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Bij het ontgrendelen vraagt de app om een code uit uw authenticator-app. Dat beschermt de app op deze computer. Wie een kopie van uw walletbestand én uw wachtwoord heeft, kan het bestand nog steeds openen. Gebruik daarom een sterk wachtwoord."
+
+msgid "Asset ID"
+msgstr "Asset-ID"
+
+msgid "Asset amount"
+msgstr "Aantal eenheden"
+
+msgid "Asset caption"
+msgstr "Assetbijschrift"
+
+msgid "Asset decimals"
+msgstr "Assetdecimalen"
+
+msgid "Asset detail"
+msgstr "Assetdetails"
+
+msgid "Asset name"
+msgstr "Assetnaam"
+
+msgid "Asset preview"
+msgstr "Assetvoorbeeld"
+
+msgid "Asset unique IDs"
+msgstr "Unieke asset-ID's"
+
+msgid "Asset unit"
+msgstr "Asseteenheid"
+
+msgid "Asset · confirmed"
+msgstr "Asset · bevestigd"
+
+msgid "Aug"
+msgstr "aug"
+
+msgid "August"
+msgstr "augustus"
+
+msgid "Authenticator code"
+msgstr "Authenticatorcode"
+
+msgid "Auto-lock"
+msgstr "Automatisch vergrendelen"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Automatisch vergrendelen · verzenden · wachtwoord · woorden tonen (de back-up)"
+
+msgid "Available"
+msgstr "Beschikbaar"
+
+msgid "Available "
+msgstr "Beschikbaar "
+
+msgid "Available: {} RTM"
+msgstr "Beschikbaar: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Beschikbaar: … RTM"
+
+msgid "Back"
+msgstr "Terug"
+
+msgid "Back up first:"
+msgstr "Maak eerst een back-up:"
+
+msgid "Back up the wallet file"
+msgstr "Back-up van walletbestand maken"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Back-up van walletbestand maken (versleuteld)"
+
+msgid "Backup file"
+msgstr "Back-upbestand"
+
+msgid "Backup password"
+msgstr "Back-upwachtwoord"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Back-up hersteld. Ontgrendel de wallet met het bijbehorende wachtwoord. De wallet synchroniseert verder vanaf het moment waarop de back-up is gemaakt."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Back-up opgeslagen ({}) als {}"
+
+msgid "Balance"
+msgstr "Saldo"
+
+msgid "Base32 in fours"
+msgstr "Base32 in groepjes van vier"
+
+msgid "Before you make a new address"
+msgstr "Voor u een nieuw adres maakt"
+
+msgid "Begin"
+msgstr "Start"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Start(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "Blokhoogte: {}"
+
+msgid "Block {}"
+msgstr "Blok {}"
+
+msgid "Block {} of {}"
+msgstr "Blok {} van {}"
+
+msgid "Blocks"
+msgstr "Blokken"
+
+msgid "Blocks line"
+msgstr "Regel met het aantal blokken"
+
+msgid "Blue"
+msgstr "Blauw"
+
+msgid "Build future send"
+msgstr "Futuretransactie voorbereiden"
+
+msgid "Building…"
+msgstr "Voorbereiden…"
+
+msgid "Button"
+msgstr "Knop"
+
+msgid "CSV file"
+msgstr "CSV-bestand"
+
+msgid "Cancel"
+msgstr "Annuleren"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Kopiëren kan niet omdat er meerdere adressen zijn"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Kopiëren kan niet omdat er meerdere outputs zijn"
+
+msgid "Catching up 1 new block"
+msgstr "1 nieuw blok verwerken"
+
+msgid "Catching up {} new blocks"
+msgstr "{} nieuwe blokken verwerken"
+
+msgid "Certificate question"
+msgstr "Vraag over het certificaat"
+
+msgid "Change password"
+msgstr "Wachtwoord wijzigen"
+
+msgid "Change — back to your wallet"
+msgstr "Wisselgeld — terug naar uw wallet"
+
+msgid "Changes later"
+msgstr "Latere wijzigingen"
+
+msgid "Changing the switch failed — try again"
+msgstr "Het wijzigen van de schakelaar is mislukt — probeer het opnieuw"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Assetnamen controleren met de Raptoreum-explorer"
+
+msgid "Check for updates"
+msgstr "Controleer op updates"
+
+msgid "Check the fields marked in red."
+msgstr "Controleer de rood gemarkeerde velden."
+
+msgid "Check this computer's date and time."
+msgstr "Controleer de datum en tijd van deze computer."
+
+msgid "Checking a few blocks once more"
+msgstr "Een paar blokken nogmaals controleren"
+
+msgid "Checking for spent coins"
+msgstr "Controleren op uitgegeven munten"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Controleren op uitgegeven munten, {} van {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Betaling {} van {} controleren"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Kies een back-upbestand dat met Raptor Lite is gemaakt, geef de wallet een naam en voer het wachtwoord in waarmee de back-up is gemaakt."
+
+msgid "Choose a file name"
+msgstr "Kies een bestandsnaam"
+
+msgid "Choose a file name for the backup."
+msgstr "Kies een bestandsnaam voor de back-up."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Kies een map buiten de datamap van Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Kies een nieuw wachtwoord"
+
+msgid "Choose a password"
+msgstr "Kies een wachtwoord"
+
+msgid "Choose a strong password"
+msgstr "Sterk wachtwoord"
+
+msgid "Choose a wallet name"
+msgstr "Kies een walletnaam"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Kies een van de eigen adressen van deze wallet"
+
+msgid "Choose the backup file."
+msgstr "Kies het back-upbestand."
+
+msgid "Choose wallet file…"
+msgstr "Walletbestand kiezen…"
+
+msgid "Clear end date"
+msgstr "Einddatum wissen"
+
+msgid "Clear start date"
+msgstr "Startdatum wissen"
+
+msgid "Close"
+msgstr "Sluiten"
+
+msgid "Close anyway"
+msgstr "Toch sluiten"
+
+msgid "Close menu"
+msgstr "Menu sluiten"
+
+msgid "Close the status legend"
+msgstr "Statuslegenda sluiten"
+
+msgid "Close window note"
+msgstr "Melding over het sluiten van het venster"
+
+msgid "Code from your app"
+msgstr "Code uit uw app"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Munten in futures die na een vast aantal blokken of na een vaste tijd worden ontgrendeld."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Munten die in futures zijn vergrendeld, blijven in deze wallet."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Munten die nog niet kunnen worden besteed, blijven in deze wallet."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Munten die te klein zijn om tegen redelijke kosten te verzenden, worden bij ontvangst bevroren. Geef een munt vrij om die samen met uw andere munten te besteden."
+
+msgid "Coins you can spend now."
+msgstr "Munten die u nu kunt besteden."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Munten die u nu kunt besteden. Op de regel met ≈ staat een schatting in de valuta die u hebt gekozen."
+
+msgid "Colour scheme"
+msgstr "Kleurenschema"
+
+msgid "Combine inputs smaller than"
+msgstr "Inputs combineren kleiner dan"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Bundelt veel kleine inputs tot enkele grote, zodat grote betalingen in één transactie passen."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Door inputs te combineren koppelt u hun adressen aan elkaar op de blockchain. Met een ongebruikt adres houdt u het resultaat gescheiden van adressen die u al hebt gedeeld."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Voor het samenvoegen van inputs zijn de sleutels van deze wallet nodig. Met een alleen-lezenwallet kunt u geen inputs samenvoegen"
+
+msgid "Confirm"
+msgstr "Bevestigen"
+
+msgid "Confirm and send"
+msgstr "Bevestigen en verzenden"
+
+msgid "Confirmation question"
+msgstr "Bevestigingsvraag"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Bevestigingen: {} · Blokhoogte: {}"
+
+msgid "Confirmed"
+msgstr "Bevestigd"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Bevestigd — na 6 blokken, of na 1 blok bij een betaling die via InstantSend is vergrendeld."
+
+msgid "Conflicted"
+msgstr "In conflict"
+
+msgid "Connect to the network"
+msgstr "Verbinden met het netwerk"
+
+msgid "Connecting"
+msgstr "Verbinden"
+
+msgid "Connecting to peers"
+msgstr "Verbinden met peers"
+
+msgid "Connecting…"
+msgstr "Verbinden…"
+
+msgid "Connections"
+msgstr "Verbindingen"
+
+msgid "Contact address"
+msgstr "Contactadres"
+
+msgid "Contact address copied"
+msgstr "Contactadres gekopieerd"
+
+msgid "Contact name"
+msgstr "Contactnaam"
+
+msgid "Continue"
+msgstr "Doorgaan"
+
+msgid "Copied"
+msgstr "Gekopieerd"
+
+msgid "Copy address"
+msgstr "Adres kopiëren"
+
+msgid "Copy amount"
+msgstr "Bedrag kopiëren"
+
+msgid "Copy contact address"
+msgstr "Contactadres kopiëren"
+
+msgid "Copy contact address {}"
+msgstr "Contactadres {} kopiëren"
+
+msgid "Copy failed"
+msgstr "Kopiëren mislukt"
+
+msgid "Copy input address"
+msgstr "Inputadres kopiëren"
+
+msgid "Copy my address"
+msgstr "Mijn adres kopiëren"
+
+msgid "Copy my address {}"
+msgstr "Mijn adres {} kopiëren"
+
+msgid "Copy output address"
+msgstr "Outputadres kopiëren"
+
+msgid "Copy payment link"
+msgstr "Betaallink kopiëren"
+
+msgid "Copy transaction ID"
+msgstr "Transactie-ID kopiëren"
+
+msgid "Copy transaction id"
+msgstr "Transactie-ID kopiëren"
+
+msgid "Copy {}"
+msgstr "{} kopiëren"
+
+msgid "Could not open the explorer: {}"
+msgstr "Explorer kon niet worden geopend: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Link kon niet worden geopend: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "De geschiedenis van deze wallet kon niet worden geopend. De wallet probeert het opnieuw. Het saldo en de activiteit kunnen onvolledig zijn totdat de geschiedenis is geladen."
+
+msgid "Could not save the contact"
+msgstr "Contact kon niet worden opgeslagen"
+
+msgid "Could not save the label"
+msgstr "Kon het label niet opslaan"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Kon metadata voor asset {}… niet verifiëren — opnieuw proberen"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Er kon geen back-up van de wallet worden gemaakt. Probeer het opnieuw."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "De vergrendeling van het onderpand kon niet worden gewijzigd. Probeer het opnieuw"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Deze naam kon nu niet worden gecontroleerd. Het netwerk controleert de naam bij het aanmaken van de asset. Als de naam al bezet is, betaalt u niets."
+
+msgid "Couldn't count the transactions."
+msgstr "De transacties konden niet geteld worden."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "De wallet kon niet worden aangemaakt. Probeer het opnieuw"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Kon geen ongebruikt adres ophalen. Probeer het opnieuw"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Kon de wallet niet importeren. Controleer wat u hebt ingevoerd en probeer het opnieuw"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Activiteit kon niet worden geladen. Open de pagina Activiteit opnieuw om het nog eens te proberen."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Uw instellingen konden niet worden geladen. De app probeert het opnieuw"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "De consolidatie kon niet worden gepland. Probeer het opnieuw"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "De Electrum-servers konden niet worden bereikt. De wallet gebruikt nu het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Het netwerk kon niet worden bereikt, dus er is niets verzonden. Controleer uw internetverbinding en probeer het opnieuw"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Een walletbestand kon niet worden gelezen of opgeslagen. Controleer de map en de vrije schijfruimte en probeer het opnieuw"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Kon dat bestand niet lezen. Probeer het opnieuw of kies een ander bestand."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "De transacties van de wallet konden niet worden gelezen. Probeer het opnieuw."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "De back-up kon niet worden hersteld. Probeer het opnieuw."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Kon de wallet niet herstellen. Controleer wat u hebt ingevoerd en probeer het opnieuw"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "De back-up kon daar niet worden opgeslagen. Controleer de map en probeer het opnieuw."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Het bestand kon daar niet worden opgeslagen. Controleer de map en probeer het opnieuw."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Kon uw instellingen niet opslaan. Probeer het opnieuw"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Voorbeeldweergaven konden niet worden ingeschakeld. Probeer het opnieuw"
+
+msgid "Counting…"
+msgstr "Tellen…"
+
+msgid "Create a new wallet"
+msgstr "Nieuwe wallet maken"
+
+msgid "Create a wallet"
+msgstr "Een wallet maken"
+
+msgid "Create asset"
+msgstr "Asset maken"
+
+msgid "Create wallet"
+msgstr "Wallet maken"
+
+msgid "Create {}"
+msgstr "{} aanmaken"
+
+msgid "Created asset {}"
+msgstr "Asset {} aangemaakt"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Aanmaken kost {} RTM. Elke mint kost nog eens {} RTM. Het netwerk bepaalt deze kosten. Wie een naam het eerst registreert, krijgt die naam."
+
+msgid "Creation fee"
+msgstr "Aanmaakkosten"
+
+msgid "Currency"
+msgstr "Valuta"
+
+msgid "Current password"
+msgstr "Huidig wachtwoord"
+
+msgid "Custom"
+msgstr "Aangepast"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Aangepaste kosten (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Aangepast · {} sat/vB"
+
+msgid "Dark"
+msgstr "Donker"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "De datums in het bestand gebruiken deze tijdzone. Ga naar Instellingen → Tijd om de tijdzone te wijzigen. Schakel Tijdzone handmatig aanpassen in en kies een tijdzone."
+
+msgid "Day"
+msgstr "Dag"
+
+msgid "Days"
+msgstr "Dagen"
+
+msgid "Dec"
+msgstr "dec"
+
+msgid "December"
+msgstr "december"
+
+msgid "Decimal places"
+msgstr "Decimalen"
+
+msgid "Decimals"
+msgstr "Decimalen"
+
+msgid "Decimals: {}"
+msgstr "Decimalen: {}"
+
+msgid "Delete"
+msgstr "Verwijderen"
+
+msgid "Delete {}"
+msgstr "{} verwijderen"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "{} verwijderen? De naam verdwijnt ook uit de transactiegeschiedenis."
+
+msgid "Digits only"
+msgstr "Alleen cijfers"
+
+msgid "Dismiss"
+msgstr "Sluiten"
+
+msgid "Dismiss the 2FA line"
+msgstr "2FA-melding verbergen"
+
+msgid "Don't send"
+msgstr "Niet verzenden"
+
+msgid "Done"
+msgstr "Klaar"
+
+msgid "Download block headers"
+msgstr "Blokheaders downloaden"
+
+msgid "Downloading headers"
+msgstr "Headers downloaden"
+
+msgid "Downloading headers, {}"
+msgstr "Headers downloaden, {}"
+
+msgid "Downloading older headers"
+msgstr "Oudere headers downloaden"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Pas wanneer u een asset opent, wordt een voorbeeldafbeelding gedownload van de IPFS-gateway."
+
+msgid "Dropped"
+msgstr "Weggevallen"
+
+msgid "Dump file"
+msgstr "Dumpbestand"
+
+msgid "Duration is too large"
+msgstr "De tijdsduur is te lang"
+
+msgid "ETA line"
+msgstr "ETA-regel"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Elke mint levert precies dit aantal tokens op. Dit aantal komt vast te staan zodra de asset is gemaakt."
+
+msgid "Economy"
+msgstr "Zuinig"
+
+msgid "Edit contact"
+msgstr "Contact bewerken"
+
+msgid "Edit label"
+msgstr "Label bewerken"
+
+msgid "Edit label of {}"
+msgstr "Label van {} bewerken"
+
+msgid "Edit transaction label"
+msgstr "Transactielabel bewerken"
+
+msgid "Edit {}"
+msgstr "{} bewerken"
+
+msgid "Electrum servers"
+msgstr "Electrum-servers"
+
+msgid "Electrum, verified"
+msgstr "Electrum, geverifieerd"
+
+msgid "Empty script"
+msgstr "Leeg script"
+
+msgid "Empty: use the curated servers"
+msgstr "Laat leeg om de geselecteerde servers te gebruiken"
+
+msgid "Enable Electrum"
+msgstr "Electrum inschakelen"
+
+msgid "End date"
+msgstr "Einddatum"
+
+msgid "Enter 0 to 8."
+msgstr "Voer een getal van 0 tot en met 8 in."
+
+msgid "Enter a duration"
+msgstr "Geef een tijdsduur op"
+
+msgid "Enter a file name for the backup."
+msgstr "Voer een bestandsnaam in voor de back-up."
+
+msgid "Enter a file name for the export."
+msgstr "Voer een bestandsnaam in voor de export."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Voer een getal in van 1 tot 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Voer een getal in zoals 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Voer een aantal minuten in"
+
+msgid "Enter a password."
+msgstr "Voer een wachtwoord in."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Voer een geldige herstelzin van 12 of 24 woorden in"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Voer een geldig RTM-adres in om de geminte eenheden te ontvangen."
+
+msgid "Enter a whole number"
+msgstr "Voer een geheel getal in"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Voer een geheel getal in van 1 tot 21.000.000.000."
+
+msgid "Enter an amount"
+msgstr "Voer een bedrag in"
+
+msgid "Enter an amount above zero"
+msgstr "Voer een bedrag in dat groter is dan nul"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Voer een waarde in tussen 1 en 60 minuten"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Voer de code uit uw authenticator-app in."
+
+msgid "Enter the password the backup was made with."
+msgstr "Voer het wachtwoord in waarmee de back-up is gemaakt."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Voer het pad in naar het dumpbestand dat dumpwallet heeft aangemaakt"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Voer uw wachtwoord in, samen met de resetcode die u hebt bewaard toen u tweefactorauthenticatie (2FA) inschakelde. Hiermee schakelt u 2FA uit. De wallet blijft vergrendeld."
+
+msgid "Enter the reset code."
+msgstr "Voer de resetcode in."
+
+msgid "Enter the wallet password."
+msgstr "Voer het walletwachtwoord in."
+
+msgid "Enter your WIF private key"
+msgstr "Voer uw WIF-privésleutel in"
+
+msgid "Enter your account xpub"
+msgstr "Voer de xpub van uw account in"
+
+msgid "Enter your current password"
+msgstr "Voer uw huidige wachtwoord in"
+
+msgid "Enter your password"
+msgstr "Voer uw wachtwoord in"
+
+msgid "Enter your password first"
+msgstr "Voer eerst uw wachtwoord in"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Voer uw herstelwoorden en uw wachtwoord in. Hiermee schakelt u tweefactorauthenticatie (2FA) uit. De wallet blijft vergrendeld."
+
+msgid "Enter your recovery words."
+msgstr "Voer uw herstelwoorden in."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Resterende tijd inschatten"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Hoger dan het beschikbare bedrag ({})"
+
+msgid "Explorer links"
+msgstr "Explorerlinks"
+
+msgid "Explorer notice"
+msgstr "Explorermelding"
+
+msgid "Explorer notice text"
+msgstr "Tekst van de explorermelding"
+
+msgid "Export"
+msgstr "Exporteren"
+
+msgid "Export transactions"
+msgstr "Transacties exporteren"
+
+msgid "Export transactions…"
+msgstr "Transacties exporteren…"
+
+msgid "Exported {} to {}"
+msgstr "{} geëxporteerd naar {}"
+
+msgid "Factory"
+msgstr "Fabrieksinstellingen"
+
+msgid "Failed to get a receive address"
+msgstr "Ontvangstadres ophalen mislukt"
+
+msgid "Failed to load activity history"
+msgstr "De transactiegeschiedenis kon niet worden geladen"
+
+msgid "Failed to load assets"
+msgstr "De assets konden niet worden geladen"
+
+msgid "Failed to load futures locks"
+msgstr "Future-vergrendelingen konden niet worden geladen"
+
+msgid "Failed to load the address book"
+msgstr "Het adresboek kon niet worden geladen"
+
+msgid "Failed to load your addresses"
+msgstr "Uw adressen konden niet worden geladen"
+
+msgid "Failed to save the label"
+msgstr "Label opslaan mislukt"
+
+msgid "Fallback note"
+msgstr "Melding over de terugvaloptie"
+
+msgid "Fast"
+msgstr "Snel"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "De modus Snel kan tokens missen die anderen u hebben verzonden. De modus Privé vindt die tokens wel."
+
+msgid "Fast mode privacy note"
+msgstr "Privacy in de modus Snel"
+
+msgid "Fast mode tokens note"
+msgstr "Tokens in de modus Snel"
+
+msgid "Feb"
+msgstr "feb"
+
+msgid "February"
+msgstr "februari"
+
+msgid "Fee"
+msgstr "Kosten"
+
+msgid "Fee breakdown"
+msgstr "Kostenoverzicht"
+
+msgid "Fee included"
+msgstr "Inclusief kosten"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "De kosten moeten tussen 1 en 1000 sat/vB liggen"
+
+msgid "Fee must be {} sat/vB"
+msgstr "De kosten moeten {} sat/vB bedragen"
+
+msgid "Fee {}"
+msgstr "Kosten {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Haalt de actuele RTM-prijs op bij CoinGecko. Bij dit verzoek krijgt CoinGecko uw IP-adres te zien."
+
+msgid "Few peers connected ({})"
+msgstr "Weinig peers verbonden ({})"
+
+msgid "Final"
+msgstr "Definitief"
+
+msgid "Finish up"
+msgstr "Afronden"
+
+msgid "Finishing up"
+msgstr "Afronden"
+
+msgid "First transaction"
+msgstr "Eerste transactie"
+
+msgid "From"
+msgstr "Van"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "Bevroren munten blijven in deze wallet."
+
+msgid "Full history cost"
+msgstr "Kosten van een volledige geschiedenisscan"
+
+msgid "Fully synchronized"
+msgstr "Volledig gesynchroniseerd"
+
+msgid "Future locked"
+msgstr "Future vergrendeld"
+
+msgid "Future unlocked"
+msgstr "Future ontgrendeld"
+
+msgid "Futures history"
+msgstr "Geschiedenis van futures"
+
+msgid "General"
+msgstr "Algemeen"
+
+msgid "Header {} of {}"
+msgstr "Header {} van {}"
+
+msgid "Hide"
+msgstr "Verbergen"
+
+msgid "Hide WIF"
+msgstr "WIF verbergen"
+
+msgid "Hide password"
+msgstr "Wachtwoord verbergen"
+
+msgid "Hide words"
+msgstr "Woorden verbergen"
+
+msgid "Hides in {}:{}"
+msgstr "Verdwijnt over {}:{}"
+
+msgid "History"
+msgstr "Geschiedenis"
+
+msgid "Home"
+msgstr "Start"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} rijen)"
+
+msgid "Hours"
+msgstr "Uren"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Hoe vaak de eigenaar kan minten. Maximale voorraad = aantal per mint × aantal mints."
+
+msgid "How to change the time zone"
+msgstr "Hoe u de tijdzone wijzigt"
+
+msgid "I don't know"
+msgstr "Ik weet het niet"
+
+msgid "I have saved this"
+msgstr "Ik heb de resetcode bewaard"
+
+msgid "I understand — locked over one year"
+msgstr "Ik begrijp het — langer dan een jaar vergrendeld"
+
+msgid "I understand — locked over ten years"
+msgstr "Ik begrijp het — langer dan tien jaar vergrendeld"
+
+msgid "I understand, make a new address"
+msgstr "Begrepen, maak een nieuw adres"
+
+msgid "I wrote them down"
+msgstr "Ik heb ze opgeschreven"
+
+msgid "IPFS asset previews"
+msgstr "IPFS-assetvoorbeelden"
+
+msgid "IPFS hash"
+msgstr "IPFS-hash"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS-hash (optioneel)"
+
+msgid "Idle minutes"
+msgstr "Minuten inactief"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Als u dit walletbestand kwijtraakt en er geen back-up van hebt, gaan alle munten verloren die naar een nieuw adres zijn verzonden."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Als u dit uitschakelt, kan iedereen die deze computer gebruikt munten verzenden zolang de wallet ontgrendeld is."
+
+msgid "Import a dump file"
+msgstr "Dumpbestand importeren"
+
+msgid "Import a private key"
+msgstr "Privésleutel importeren"
+
+msgid "Import a wallet"
+msgstr "Wallet importeren"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Import geannuleerd — de WIF-privésleutel is uit het invoerveld gewist"
+
+msgid "Import progress"
+msgstr "Importvoortgang"
+
+msgid "Import progress bar"
+msgstr "Importvoortgangsbalk"
+
+msgid "Import wallet"
+msgstr "Wallet importeren"
+
+msgid "Import warnings heading"
+msgstr "Kop voor importwaarschuwingen"
+
+msgid "Include dust in consolidation"
+msgstr "Dust meenemen bij consolidatie"
+
+msgid "Incoming"
+msgstr "Inkomend"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Inkomende munten in transacties die nog niet in een blok staan."
+
+msgid "Incoming locks"
+msgstr "Inkomende vergrendelingen"
+
+msgid "Input Consolidation"
+msgstr "Inputconsolidatie"
+
+msgid "Input consolidation"
+msgstr "Consolidatie van inputs"
+
+msgid "Instant"
+msgstr "Direct"
+
+msgid "Instant Send"
+msgstr "InstantSend"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Controles op InstantSend en ChainLock zijn tijdelijk niet beschikbaar. Betalingen komen nog steeds aan."
+
+msgid "InstantSend locked"
+msgstr "Vergrendeld via InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Vergrendeld via InstantSend — het netwerk heeft deze betaling vergrendeld."
+
+msgid "Internal"
+msgstr "Intern"
+
+msgid "Jan"
+msgstr "jan"
+
+msgid "January"
+msgstr "januari"
+
+msgid "Jul"
+msgstr "jul"
+
+msgid "July"
+msgstr "juli"
+
+msgid "Jun"
+msgstr "jun"
+
+msgid "June"
+msgstr "juni"
+
+msgid "Keep it locked"
+msgstr "Vergrendeld houden"
+
+msgid "Keep it on"
+msgstr "Aan laten"
+
+msgid "Keep open"
+msgstr "Open houden"
+
+msgid "K… (compressed)"
+msgstr "K… (gecomprimeerd)"
+
+msgid "Label caption"
+msgstr "Labeltekst"
+
+msgid "Label saved"
+msgstr "Label opgeslagen"
+
+msgid "Language"
+msgstr "Taal"
+
+msgid "Latest release: {}"
+msgstr "Nieuwste release: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Nieuwste release: {}  ·  update beschikbaar"
+
+msgid "Leave"
+msgstr "Verlaten"
+
+msgid "Leave onboarding?"
+msgstr "Configuratie verlaten?"
+
+msgid "Less than a minute left"
+msgstr "Minder dan een minuut resterend"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Hiermee kan de eigenaar deze instellingen in een latere versie van Raptor Lite wijzigen."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Licenties: Raptor Lite valt onder de MIT-licentie (zie LICENSE). Gebouwd met de Slint-toolkit en de crates secp256k1 en zeroize."
+
+msgid "Light"
+msgstr "Licht"
+
+msgid "Link"
+msgstr "Koppeling"
+
+msgid "Load preview"
+msgstr "Voorbeeld laden"
+
+msgid "Load preview?"
+msgstr "Voorbeeld laden?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "De preview van {} laden? De gateway komt uw IP-adres te weten en ziet welke asset u hebt geopend."
+
+msgid "Loading activity…"
+msgstr "Activiteit laden…"
+
+msgid "Loading addresses…"
+msgstr "Adressen laden…"
+
+msgid "Loading older activity…"
+msgstr "Oudere activiteit laden…"
+
+msgid "Loading preview"
+msgstr "Voorbeeld laden"
+
+msgid "Loading preview…"
+msgstr "Voorbeeld laden…"
+
+msgid "Loading services settings"
+msgstr "Instellingen voor diensten laden"
+
+msgid "Loading settings"
+msgstr "Instellingen laden"
+
+msgid "Loading transaction"
+msgstr "Transactie laden"
+
+msgid "Loading your settings…"
+msgstr "Uw instellingen worden geladen…"
+
+msgid "Loading…"
+msgstr "Laden…"
+
+msgid "Lock"
+msgstr "Vergrendelen"
+
+msgid "Lock amount "
+msgstr "Vergrendelbedrag "
+
+msgid "Lock countdown "
+msgstr "Tijd tot ontgrendeling "
+
+msgid "Lock now"
+msgstr "Nu vergrendelen"
+
+msgid "Lock wallet"
+msgstr "Wallet vergrendelen"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Slot — een future: vergrendeld tot het ingestelde blok of tijdstip, daarna ontgrendeld."
+
+msgid "Locked"
+msgstr "Vergrendeld"
+
+msgid "Locked (futures)"
+msgstr "Vergrendeld (futures)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Vergrendeld (geen ontgrendelingsregel)"
+
+msgid "Locked futures balance "
+msgstr "Saldo van vergrendelde futures "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Vergrendeling langer dan een jaar — de bevestiging met \"Ik begrijp het\" ontbreekt"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Vergrendeling langer dan tien jaar — de bevestigingen met \"Ik begrijp het\" ontbreken"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Vergrendeld tot {} na bevestiging van de transactie{}{}. Kan niet worden uitgegeven vóór die tijd."
+
+msgid "Locked: {}"
+msgstr "Vergrendeld: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Vergrendeld: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Vergrendeling over {}"
+
+msgid "Lost your authenticator"
+msgstr "Authenticator kwijt?"
+
+msgid "Lost your authenticator?"
+msgstr "Authenticator kwijt?"
+
+msgid "Make this a Future"
+msgstr "Verzenden als future"
+
+msgid "Manually adjust time zone"
+msgstr "Tijdzone handmatig aanpassen"
+
+msgid "Mar"
+msgstr "mrt"
+
+msgid "March"
+msgstr "maart"
+
+msgid "Maturing"
+msgstr "In rijping"
+
+msgid "Maturing balance "
+msgstr "Saldo in rijping "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Munten in rijping blijven in deze wallet."
+
+msgid "Max 0.01 RTM"
+msgstr "Max 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Het maximumbedrag kan nog niet worden gebruikt voor een Future-transactie. Geef een vast bedrag op"
+
+msgid "Maximize"
+msgstr "Maximaliseren"
+
+msgid "Maximum supply"
+msgstr "Maximale voorraad"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Maximale voorraad: {} × {} mints = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Maximale voorraad: {} × {} mints = {} {}"
+
+msgid "May"
+msgstr "mei"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Metadata niet geverifieerd — verzenden uitgeschakeld."
+
+msgid "Mine"
+msgstr "Van mij"
+
+msgid "Mined"
+msgstr "Gemined"
+
+msgid "Miner fee"
+msgstr "Miningkosten"
+
+msgid "Miner fee "
+msgstr "Miningkosten "
+
+msgid "Miner fee {}"
+msgstr "Miningkosten {}"
+
+msgid "Minimize"
+msgstr "Minimaliseren"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (standaard voor deze wallet)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Mining- of smartnodebeloningen. Ze kunnen worden besteed na 101 bevestigingen."
+
+msgid "Mining reward"
+msgstr "Miningbeloning"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Miningbeloning + Smartnodebeloning"
+
+msgid "Mint fee"
+msgstr "Mintkosten"
+
+msgid "Mint to"
+msgstr "Minten naar"
+
+msgid "Mint to another wallet?"
+msgstr "Minten naar een andere wallet?"
+
+msgid "Mint to {}"
+msgstr "Minten naar {}"
+
+msgid "Minted asset"
+msgstr "Asset gemint"
+
+msgid "Minted to"
+msgstr "Gemint op adres"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Gemint naar {} · buiten deze wallet"
+
+msgid "Minted {}"
+msgstr "{} gemint"
+
+msgid "Minted {} {}"
+msgstr "{} {} gemint"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Gemint: {} van {} mints ({} {} van {} {})"
+
+msgid "Minutes"
+msgstr "Minuten"
+
+msgid "Month"
+msgstr "Maand"
+
+msgid "More RTM decimal places"
+msgstr "Meer RTM-decimalen"
+
+msgid "Must be more than zero"
+msgstr "Moet groter zijn dan nul"
+
+msgid "My address"
+msgstr "Mijn adres"
+
+msgid "My address copied"
+msgstr "Mijn adres gekopieerd"
+
+msgid "My addresses"
+msgstr "Mijn adressen"
+
+msgid "Name"
+msgstr "Naam"
+
+msgid "Name is required"
+msgstr "Naam is verplicht"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Naam is te lang (max. 200 bytes)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Naam is te lang (max. 64 tekens)"
+
+msgid "Name looks free."
+msgstr "Naam lijkt vrij."
+
+msgid "Name or address"
+msgstr "Naam of adres"
+
+msgid "Name this address"
+msgstr "Dit adres een naam geven"
+
+msgid "Names are at most 64 characters"
+msgstr "Namen zijn maximaal 64 tekens"
+
+msgid "Names must not contain control characters"
+msgstr "Namen mogen geen controletekens bevatten"
+
+msgid "Network"
+msgstr "Netwerk"
+
+msgid "Network and peers"
+msgstr "Netwerk en peers"
+
+msgid "Network error"
+msgstr "Netwerkfout"
+
+msgid "Network fee"
+msgstr "Netwerkkosten"
+
+msgid "New address"
+msgstr "Nieuw adres"
+
+msgid "New address error {}"
+msgstr "Nieuw adres aanmaken mislukt: {}"
+
+msgid "New contact"
+msgstr "Nieuw contact"
+
+msgid "New key"
+msgstr "Nieuwe sleutel"
+
+msgid "New key: "
+msgstr "Nieuwe sleutel: "
+
+msgid "New password"
+msgstr "Nieuw wachtwoord"
+
+msgid "Next"
+msgstr "Volgende"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Er is geen Electrum-server geconfigureerd. Voeg er eerst een toe in Instellingen."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Er is geen Electrum-server ingesteld. Voeg er een toe in Instellingen en probeer het opnieuw"
+
+msgid "No activity yet"
+msgstr "Nog geen activiteit"
+
+msgid "No address yet"
+msgstr "Nog geen adres"
+
+msgid "No addresses yet"
+msgstr "Nog geen adressen"
+
+msgid "No asset selected"
+msgstr "Geen asset geselecteerd"
+
+msgid "No assets yet"
+msgstr "Nog geen assets"
+
+msgid "No file chosen yet."
+msgstr "Nog geen bestand gekozen."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Er is geen dialoogvenster voor bestanden beschikbaar. Installeer xdg-desktop-portal of zenity en probeer het opnieuw."
+
+msgid "No frozen dust"
+msgstr "Geen bevroren dust"
+
+msgid "No futures yet"
+msgstr "Nog geen futures"
+
+msgid "No incoming locks"
+msgstr "Geen inkomende vergrendelingen"
+
+msgid "No label"
+msgstr "Geen label"
+
+msgid "No matches"
+msgstr "Geen resultaten"
+
+msgid "No outgoing locks"
+msgstr "Geen uitgaande vergrendelingen"
+
+msgid "No peers"
+msgstr "Geen peers"
+
+msgid "No peers connected"
+msgstr "Geen peers verbonden"
+
+msgid "No preview"
+msgstr "Geen voorbeeld"
+
+msgid "No preview."
+msgstr "Geen voorbeeld."
+
+msgid "No price available"
+msgstr "Geen prijs beschikbaar"
+
+msgid "No saved addresses yet"
+msgstr "Nog geen opgeslagen adressen"
+
+msgid "No transactions in this range"
+msgstr "Geen transacties in deze periode"
+
+msgid "No transactions match this search"
+msgstr "Geen transacties gevonden voor deze zoekopdracht"
+
+msgid "No unique IDs"
+msgstr "Geen unieke ID's"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Nog geen wallet — maak er eerst een aan of herstel er een"
+
+msgid "Node reward"
+msgstr "Nodebeloning"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Nodes, Electrum en de proxy"
+
+msgid "Normal"
+msgstr "Normaal"
+
+msgid "Not a valid address"
+msgstr "Geen geldig adres"
+
+msgid "Not accepted"
+msgstr "Niet geaccepteerd"
+
+msgid "Not allowed"
+msgstr "Niet toegestaan"
+
+msgid "Not confirmed in time"
+msgstr "Niet op tijd bevestigd"
+
+msgid "Not enough RTM. You need "
+msgstr "Niet genoeg RTM. U heeft "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Niet genoeg RTM. U heeft {} RTM nodig voor de kosten."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Onvoldoende saldo. Voor deze transactie is {} RTM nodig. U kunt slechts {} RTM uitgeven"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Onvoldoende saldo. Voor deze transactie is het vergrendelde smartnode-onderpand nodig. Ontgrendel het alleen via Hulpmiddelen als u die smartnode wilt stopzetten."
+
+msgid "Not found"
+msgstr "Niet gevonden"
+
+msgid "Not now"
+msgstr "Niet nu"
+
+msgid "Not sent"
+msgstr "Niet verzonden"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Niets om te consolideren onder {} RTM."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Er is niets geregistreerd; u kunt opnieuw verzenden"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Er is niets verzonden. Controleer het plan en probeer het opnieuw"
+
+msgid "Nov"
+msgstr "nov"
+
+msgid "November"
+msgstr "november"
+
+msgid "Number is too large"
+msgstr "Getal is te groot"
+
+msgid "Number of mints"
+msgstr "Aantal mints"
+
+msgid "Oct"
+msgstr "okt"
+
+msgid "October"
+msgstr "oktober"
+
+msgid "Off"
+msgstr "Uit"
+
+msgid "Old key"
+msgstr "Oude sleutel"
+
+msgid "Old key: "
+msgstr "Oude sleutel: "
+
+msgid "One"
+msgstr "Eén"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Eén ronde volstaat niet. Sommige nieuwe outputs blijven onder de consolidatiedrempel. Wacht na deze ronde tot de transacties zijn bevestigd (meestal na 1 blok). Start daarna opnieuw een consolidatieronde."
+
+msgid "Only if the wallet has one"
+msgstr "Alleen als de wallet er een heeft"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Vertrouw het nieuwe certificaat van {} alleen als u weet dat de server zijn sleutel heeft gewijzigd. Annuleer bij twijfel. De wallet blijft de andere servers gebruiken"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Alleen wanneer u een asset maakt. Stuurt de gekozen naam naar explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Openen"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Open 6uplabs.com in uw browser"
+
+msgid "Open Input Consolidation"
+msgstr "Inputconsolidatie openen"
+
+msgid "Open address {} in the explorer"
+msgstr "Adres {} openen in de explorer"
+
+msgid "Open asset details"
+msgstr "Assetdetails openen"
+
+msgid "Open settings"
+msgstr "Instellingen openen"
+
+msgid "Open sheet"
+msgstr "Venster openen"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Open de broncode en releases van Raptor Lite op GitHub"
+
+msgid "Open transaction details"
+msgstr "Transactiedetails openen"
+
+msgid "Open transaction in the explorer"
+msgstr "Transactie openen in de explorer"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Open uw authenticator-app en scan de QR-code of voer de sleutel in."
+
+msgid "Optional"
+msgstr "Optioneel"
+
+msgid "Other"
+msgstr "Overig"
+
+msgid "Outbound services"
+msgstr "Diensten met uitgaand verkeer"
+
+msgid "Outgoing"
+msgstr "Uitgaand"
+
+msgid "Outgoing locks"
+msgstr "Uitgaande vergrendelingen"
+
+msgid "Outside this wallet"
+msgstr "Buiten deze wallet"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Langer dan een jaar — vink \"Ik begrijp het\" aan om door te gaan"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Langer dan tien jaar — vink beide \"Ik begrijp het\"-vakjes aan om door te gaan"
+
+msgid "Owner"
+msgstr "Eigenaar"
+
+msgid "Owner address"
+msgstr "Adres van de eigenaar"
+
+msgid "Owner of "
+msgstr "Eigenaar van "
+
+msgid "Owner of GOLD"
+msgstr "Eigenaar van GOLD"
+
+msgid "Owner {}"
+msgstr "Eigenaar {}"
+
+msgid "P2P only, slower"
+msgstr "Alleen P2P, trager"
+
+msgid "P2PKH test address"
+msgstr "P2PKH testadres"
+
+msgid "Page"
+msgstr "Pagina"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Ronde {} — opnieuw controleren op uitgegeven munten en nieuwe adressen"
+
+msgid "Passphrase (optional)"
+msgstr "Wachtzin (optioneel)"
+
+msgid "Password"
+msgstr "Wachtwoord"
+
+msgid "Password changed"
+msgstr "Wachtwoord gewijzigd"
+
+msgid "Password note"
+msgstr "Toelichting bij het wachtwoord"
+
+msgid "Password tip"
+msgstr "Wachtwoordtip"
+
+msgid "Password, words and auto-lock"
+msgstr "Wachtwoord, woorden en automatisch vergrendelen"
+
+msgid "Passwords do not match"
+msgstr "Wachtwoorden komen niet overeen"
+
+msgid "Payment link copied"
+msgstr "Betaallink gekopieerd"
+
+msgid "Peers line"
+msgstr "Regel met peers"
+
+msgid "Pending"
+msgstr "In afwachting"
+
+msgid "Pending balance "
+msgstr "Saldo in afwachting "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Houweel — een beloning voor mining."
+
+msgid "Plan again at Priority"
+msgstr "Opnieuw plannen met Prioriteit"
+
+msgid "Preparing the setup…"
+msgstr "Configuratie voorbereiden…"
+
+msgid "Preview consent"
+msgstr "Toestemming voor voorbeelden"
+
+msgid "Preview error"
+msgstr "Fout bij de voorbeeldweergave"
+
+msgid "Preview failed"
+msgstr "Voorbeeld laden mislukt"
+
+msgid "Preview failed."
+msgstr "Voorbeeld laden mislukt."
+
+msgid "Previews are off"
+msgstr "Voorbeelden zijn uitgeschakeld"
+
+msgid "Previews are off."
+msgstr "Voorbeelden zijn uitgeschakeld."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Prijs is momenteel niet beschikbaar. Opnieuw proberen over enkele minuten."
+
+msgid "Priority"
+msgstr "Prioriteit"
+
+msgid "Priority · {} sat/vB"
+msgstr "Prioriteit · {} sat/vB"
+
+msgid "Private"
+msgstr "Privé"
+
+msgid "Private mode note"
+msgstr "Opmerking privémodus"
+
+msgid "Quit"
+msgstr "Afsluiten"
+
+msgid "RTM decimal places"
+msgstr "RTM-decimalen"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM-inputs {} != outputs {} + miningkosten {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM-overschot van {} sats opgenomen in de kosten (zonder wisselgeld)"
+
+msgid "RTM wallet by {}"
+msgstr "RTM-wallet gemaakt door {}"
+
+msgid "Raptor Lite backup"
+msgstr "Raptor Lite-back-up"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite kon het instellingenbestand (gui.toml) niet lezen: {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite draait al met deze walletmap"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite draait al met deze walletmap."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite verstuurt deze verzoeken namens u. Alle diensten zijn optioneel. U kunt elke dienst afzonderlijk uitschakelen."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — componentenkit 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — componentenkit 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Raptoreum Core dumpwallet-uitvoer"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Alleen Raptoreum-peers. Bij een sleutel of wallet met een lange transactiegeschiedenis kan de scan een uur of langer duren."
+
+msgid "Receive"
+msgstr "Ontvangen"
+
+msgid "Received"
+msgstr "Ontvangen"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Ontvangen munten kunnen na 1 blok worden besteed, al voordat de status Bevestigd verschijnt."
+
+msgid "Received {}"
+msgstr "Ontvangen {}"
+
+msgid "Receiving address {}"
+msgstr "Ontvangstadres {}"
+
+msgid "Recent activity"
+msgstr "Recente activiteit"
+
+msgid "Recipient"
+msgstr "Ontvanger"
+
+msgid "Recipient gets"
+msgstr "Ontvanger krijgt"
+
+msgid "Recipient gets {}"
+msgstr "Ontvanger krijgt {}"
+
+msgid "Reconnecting"
+msgstr "Opnieuw verbinden"
+
+msgid "Reconnecting…"
+msgstr "Opnieuw verbinden…"
+
+msgid "Recovery words"
+msgstr "Herstelwoorden"
+
+msgid "Refused server certificate"
+msgstr "Servercertificaat geweigerd"
+
+msgid "Repeat the new password"
+msgstr "Herhaal het nieuwe wachtwoord"
+
+msgid "Repeat the password"
+msgstr "Herhaal het wachtwoord"
+
+msgid "Replace"
+msgstr "Vervangen"
+
+msgid "Requesting address…"
+msgstr "Adres aanvragen…"
+
+msgid "Requests {} RTM"
+msgstr "Vraagt {} RTM aan"
+
+msgid "Requests {} RTM for {}"
+msgstr "Vraagt {} RTM voor {}"
+
+msgid "Reset code"
+msgstr "Resetcode"
+
+msgid "Reset code "
+msgstr "Resetcode "
+
+msgid "Reset network settings"
+msgstr "Netwerkinstellingen resetten"
+
+msgid "Restore"
+msgstr "Herstellen"
+
+msgid "Restore a wallet"
+msgstr "Wallet herstellen"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Herstel geannuleerd — de ingevoerde herstelwoorden zijn gewist"
+
+msgid "Restore from a backup file"
+msgstr "Herstellen uit een back-upbestand"
+
+msgid "Restore from words"
+msgstr "Wallet herstellen met herstelwoorden"
+
+msgid "Restore progress"
+msgstr "Herstelvoortgang"
+
+msgid "Restore progress bar"
+msgstr "Voortgangsbalk voor herstel"
+
+msgid "Restore wallet"
+msgstr "Wallet herstellen"
+
+msgid "Resume"
+msgstr "Hervatten"
+
+msgid "Retrying in {} s"
+msgstr "Opnieuw proberen over {} s"
+
+msgid "Return"
+msgstr "Enter"
+
+msgid "Review"
+msgstr "Controle"
+
+msgid "Review asset send"
+msgstr "Assettransactie controleren"
+
+msgid "Review future send"
+msgstr "Futuretransactie controleren"
+
+msgid "Review input consolidation"
+msgstr "Inputconsolidatie controleren"
+
+msgid "Review send"
+msgstr "Transactie controleren"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5-proxy"
+
+msgid "SOCKS5 proxy help"
+msgstr "Hulp bij de SOCKS5-proxy"
+
+msgid "SOCKS5 proxy note"
+msgstr "Toelichting bij de SOCKS5-proxy"
+
+msgid "SVG must be refused"
+msgstr "SVG moet worden geweigerd"
+
+msgid "Same as owner"
+msgstr "Zelfde als de eigenaar"
+
+msgid "Save"
+msgstr "Opslaan"
+
+msgid "Save services"
+msgstr "Instellingen voor diensten opslaan"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Sla de resetcode op en schakel daarna \"Ik heb de resetcode bewaard\" in."
+
+msgid "Save wallet file…"
+msgstr "Walletbestand opslaan…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Slaat een kopie van deze wallet op die met uw wachtwoord is vergrendeld. Houd het back-upbestand voor uzelf. Iedereen die het bestand heeft, kan uw adressen en transactiegeschiedenis zien."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Slaat uw transacties uit de gekozen periode op als CSV-bestand voor een spreadsheet of uw administratie."
+
+msgid "Saving reconnects the network"
+msgstr "Na het opslaan maakt de wallet opnieuw verbinding met het netwerk"
+
+msgid "Saving reconnects the network."
+msgstr "Na het opslaan maakt de wallet opnieuw verbinding met het netwerk."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Automatisch vergrendelen kon niet worden opgeslagen: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Blokken scannen voor deze wallet"
+
+msgid "Scan paused"
+msgstr "Scan gepauzeerd"
+
+msgid "Scanned {} blocks"
+msgstr "{} blokken gescand"
+
+msgid "Scanning blocks"
+msgstr "Blokken scannen"
+
+msgid "Scanning the blockchain"
+msgstr "Blockchain scannen"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Scant vanaf het eerste blok: ongeveer 118 MB aan headers en circa 40 minuten."
+
+msgid "Search"
+msgstr "Zoeken"
+
+msgid "Search "
+msgstr "Zoeken "
+
+msgid "Search labels"
+msgstr "Zoeken op label"
+
+msgid "Search label…"
+msgstr "Zoeken op label…"
+
+msgid "Security"
+msgstr "Beveiliging"
+
+msgid "See all"
+msgstr "Alles bekijken"
+
+msgid "Send"
+msgstr "Verzenden"
+
+msgid "Send a future"
+msgstr "Een future verzenden"
+
+msgid "Send again"
+msgstr "Opnieuw verzenden"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Opnieuw verzenden met {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Alles verzenden"
+
+msgid "Send all instead"
+msgstr "Toch alles verzenden"
+
+msgid "Send failed: "
+msgstr "Verzenden mislukt: "
+
+msgid "Send failed: {}"
+msgstr "Verzenden mislukt: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Bij de transactiecontrole, bij de kosten en in de transactiedetails ziet u altijd het exacte bedrag."
+
+msgid "Send the combined inputs to"
+msgstr "Gecombineerde inputs verzenden naar"
+
+msgid "Send wiring missing"
+msgstr "Verzendkoppeling ontbreekt"
+
+msgid "Sending"
+msgstr "Verzenden"
+
+msgid "Sending 1 of {}…"
+msgstr "Verzenden 1 van {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Bij opnieuw verzenden met Prioriteit worden dezelfde munten gebruikt. Hoogstens één van beide transacties kan doorgaan."
+
+msgid "Sending disabled"
+msgstr "Verzenden uitgeschakeld"
+
+msgid "Sending needs your code"
+msgstr "Verzenden vereist uw code"
+
+msgid "Sending needs your code (or password)."
+msgstr "Verzenden vereist uw code (of wachtwoord)."
+
+msgid "Sending needs your password"
+msgstr "Verzenden vereist uw wachtwoord"
+
+msgid "Sending open for {}"
+msgstr "U kunt nog {} lang verzenden"
+
+msgid "Sending {} of {}…"
+msgstr "Verzenden {} van {}…"
+
+msgid "Sending…"
+msgstr "Verzenden…"
+
+msgid "Sent"
+msgstr "Verzonden"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Slechts naar één peer verzonden — de tweede peer heeft de transactie niet geaccepteerd"
+
+msgid "Sent {}"
+msgstr "Verzonden {}"
+
+msgid "Sent {}…{}"
+msgstr "Verzonden {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Verzonden — wacht op bevestiging door het netwerk"
+
+msgid "Sep"
+msgstr "sep"
+
+msgid "September"
+msgstr "september"
+
+msgid "Server — a smartnode reward."
+msgstr "Server — een smartnodebeloning."
+
+msgid "Services"
+msgstr "Diensten"
+
+msgid "Services saved"
+msgstr "Instellingen voor diensten opgeslagen"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Stel een aantal blokken, een tijdsduur of beide in. Stelt u beide in, dan wordt het bedrag ontgrendeld zodra de eerste van de twee voorwaarden is bereikt."
+
+msgid "Set it up"
+msgstr "Instellen"
+
+msgid "Set up now"
+msgstr "Nu instellen"
+
+msgid "Settings"
+msgstr "Instellingen"
+
+msgid "Settings error"
+msgstr "Fout in instellingen"
+
+msgid "Setup QR code"
+msgstr "QR-code voor 2FA"
+
+msgid "Setup key "
+msgstr "Instelsleutel voor 2FA "
+
+msgid "Sheet content"
+msgstr "Vensterinhoud"
+
+msgid "Show"
+msgstr "Tonen"
+
+msgid "Show "
+msgstr "Tonen "
+
+msgid "Show RTM prices"
+msgstr "RTM-prijzen tonen"
+
+msgid "Show WIF"
+msgstr "WIF tonen"
+
+msgid "Show details"
+msgstr "Details tonen"
+
+msgid "Show more"
+msgstr "Meer tonen"
+
+msgid "Show password"
+msgstr "Wachtwoord tonen"
+
+msgid "Show peers on Home"
+msgstr "Peers tonen op Start"
+
+msgid "Show the words again"
+msgstr "Toon de woorden opnieuw"
+
+msgid "Show words"
+msgstr "Woorden tonen"
+
+msgid "Show words (the backup)"
+msgstr "Woorden tonen (de back-up)"
+
+msgid "Show {}"
+msgstr "{} tonen"
+
+msgid "Showing the words failed — try again"
+msgstr "De herstelwoorden konden niet worden getoond. Probeer het opnieuw"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Uw herstelwoorden zijn alleen hier te zien, gedurende 5 minuten. Houd ze geheim. Ze ZIJN de back-up. Via Hulpmiddelen kunt u ook een versleuteld walletbestand opslaan."
+
+msgid "Signing…"
+msgstr "Ondertekenen…"
+
+msgid "Smartnode collateral"
+msgstr "Onderpand voor smartnode"
+
+msgid "Smartnode reward"
+msgstr "Smartnodebeloning"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Sommige transacties zijn nog niet verzonden. Toch sluiten?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Broncode en releases: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Speciale kosten (asset)"
+
+msgid "Special (asset) fee {}"
+msgstr "Speciale assetkosten {}"
+
+msgid "Special (future) fee"
+msgstr "Speciale kosten (future)"
+
+msgid "Special (future) fee {}"
+msgstr "Speciale futurekosten {}"
+
+msgid "Special fee"
+msgstr "Speciale kosten"
+
+msgid "Special fee "
+msgstr "Speciale kosten "
+
+msgid "Spendable"
+msgstr "Besteedbaar"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Als u dust samen met uw andere munten besteedt, kan iemand die de blockchain volgt uw adressen aan elkaar koppelen (een dustaanval). Deze optie staat standaard uit."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Als u deze munt besteedt, stopt de bijbehorende smartnode en levert die geen beloningen meer op. Ontgrendel de munt alleen als u die smartnode wilt beëindigen."
+
+msgid "Start date"
+msgstr "Startdatum"
+
+msgid "Start the setup again."
+msgstr "Begin opnieuw met instellen."
+
+msgid "Start with default settings"
+msgstr "Starten met standaardinstellingen"
+
+msgid "Starting"
+msgstr "Starten"
+
+msgid "Stay"
+msgstr "Blijven"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Stap 1 van 3 — naam en kluiswachtwoord."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Stap 2 van 3 — schrijf de woorden op."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Stap 3 van 3 — controleer drie woorden."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "De wallet scant nog. Dit saldo is nog niet definitief. U kunt pas verzenden als de scan klaar is."
+
+msgid "Stop"
+msgstr "Stoppen"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Gestopt: {} van {} transacties zijn verzonden. De rest is niet verzonden"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Gestopt: {} van {} transacties zijn verzonden. De rest is niet verzonden; hun inputs zijn ongewijzigd"
+
+msgid "Stopping after this transaction…"
+msgstr "Stoppen na deze transactie…"
+
+msgid "Subnets"
+msgstr "Subnetten"
+
+msgid "Sync progress"
+msgstr "Synchronisatievoortgang"
+
+msgid "Synced"
+msgstr "Gesynchroniseerd"
+
+msgid "Synced · #1,458,817"
+msgstr "Gesynchroniseerd · #1.458.817"
+
+msgid "Synced · #{}"
+msgstr "Gesynchroniseerd · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Synchroniseren: 0 %"
+
+msgid "Syncing {} %"
+msgstr "Synchroniseren {} %"
+
+msgid "System"
+msgstr "Systeem"
+
+msgid "System time zone"
+msgstr "Systeemtijdzone"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Dat adres is voor een ander Raptoreum-netwerk. Controleer het en probeer het opnieuw"
+
+msgid "That code is not right. Try again."
+msgstr "Die code is niet juist. Probeer het opnieuw."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Die munt dient in deze wallet niet langer als smartnode-onderpand."
+
+msgid "That did not match this wallet."
+msgstr "Dat kwam niet overeen met deze wallet."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Die uitgebreide sleutel kan niet worden gelezen. Plak hem opnieuw, volledig en zonder wijzigingen"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Dit bestand kan niet worden gelezen als dumpbestand van Raptoreum Core. Kies het bestand dat dumpwallet heeft weggeschreven"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Dat is geen Raptoreum-adres. Controleer het en probeer het opnieuw"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Die privésleutel kan niet worden gelezen. Plak hem opnieuw, volledig en zonder wijzigingen"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "De Electrum-server krijgt de adressen van deze wallet te zien. De server ziet ook uw IP-adres als u geen proxy gebruikt. Raptor Lite controleert de gegevens van de server aan de hand van blokheaders die het zelf heeft geverifieerd."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "De Electrum-servers konden het verzoek niet afhandelen. De wallet schakelt over op het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "De Electrum-servers waren te traag. De wallet gebruikt nu het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "De IPFS-hash is te lang (maximaal 128 tekens)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Het instellen van tweefactorauthenticatie (2FA) is na 5 minuten afgebroken. Begin opnieuw via Instellingen → Beveiliging."
+
+msgid "The amount must be greater than 0"
+msgstr "Het bedrag moet groter zijn dan 0"
+
+msgid "The amount must be more than zero"
+msgstr "Het bedrag moet groter zijn dan nul"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "De asset kon nu niet worden geverifieerd. Probeer het later opnieuw"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "De assetkosten zijn gewijzigd terwijl u de gegevens controleerde. Er is niets verzonden. Controleer de gegevens opnieuw."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "De mints van de asset zijn gewijzigd terwijl u de gegevens controleerde. Er is niets verzonden. Controleer de gegevens opnieuw."
+
+msgid "The certificate of "
+msgstr "Het certificaat van "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Het certificaat van {} kan niet worden gecontroleerd omdat het opgeslagen certificatenbestand ({} in de datamap) beschadigd is, dus de wallet gebruikt deze server niet: verplaats dat bestand naar een andere map om opnieuw te beginnen"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Het certificaat van {} kan niet worden opgeslagen omdat de wallet niet naar het opgeslagen certificatenbestand ({} in de datamap) kan schrijven, dus de wallet gebruikt deze server niet: controleer of de datamap schrijfbaar is en voldoende vrije schijfruimte heeft"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Het certificaat van {} is gewijzigd, dus de wallet gebruikt deze server niet: de server heeft mogelijk een nieuwe sleutel, of iemand onderschept mogelijk de verbinding"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "De wijziging kon niet worden bevestigd. Ontgrendel met uw nieuwe wachtwoord; als dit wordt geweigerd, werkt uw oude wachtwoord nog steeds."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "De checksum komt niet overeen — controleer de woorden opnieuw"
+
+msgid "The code you saved"
+msgstr "De code die u heeft bewaard"
+
+msgid "The coins changed since this plan was made"
+msgstr "De munten zijn gewijzigd sinds dit plan is gemaakt"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "De munten blijven gereserveerd tot de betaling is bevestigd (max. 48 u)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "U krijgt de aanmaakkosten niet terug. De naam en het aantal decimalen kunnen nooit worden gewijzigd."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "De datamap kan niet worden geopend of beschreven. Controleer de vrije schijfruimte en de toegangsrechten van de map. Start daarna Raptor Lite opnieuw."
+
+msgid "The draft expired — go back and send again"
+msgstr "Het concept is verlopen — ga terug en verzend opnieuw"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "De kosten worden van dit bedrag afgetrokken. Dit bedrag is het totaal dat uit uw wallet gaat"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "De kosten zijn te laag voor het netwerk. Kies hogere kosten"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Het bestand bevat uw transactiegeschiedenis in platte tekst."
+
+msgid "The future lock is too long"
+msgstr "De Future-vergrendeling duurt te lang"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "De blokheaders zijn opgehaald. Uw munten verschijnen terwijl de wallet de blokken scant. U kunt ondertussen rondkijken en instellingen wijzigen. U kunt pas verzenden, minten en consolideren als de scan klaar is."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "De inputs zijn gewijzigd sinds dit plan is gemaakt. Er is niets verzonden. Controleer het plan opnieuw"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Het vergrendelde smartnode-onderpand (1.800.000 RTM) wordt buiten de consolidatie gehouden en blijft in de wallet."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Het vergrendelde smartnode-onderpand ({} RTM) wordt buiten de consolidatie gehouden en blijft in de wallet."
+
+msgid "The name "
+msgstr "De naam "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "De naam GOLD bestaat al op het netwerk. Er is niets uitgegeven. Kies een andere naam en probeer het opnieuw."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "De naam mag geen punthaken, dubbele punt, dubbel aanhalingsteken, slash, backslash, verticale streep, vraagteken of sterretje bevatten"
+
+msgid "The name cannot end with '.'"
+msgstr "De naam kan niet eindigen met '.'"
+
+msgid "The name cannot end with a space"
+msgstr "De naam kan niet eindigen met een spatie"
+
+msgid "The name cannot start with '.'"
+msgstr "De naam kan niet beginnen met '.'"
+
+msgid "The name contains a control character"
+msgstr "De naam bevat een controleteken"
+
+msgid "The name is reserved on Windows"
+msgstr "De naam is gereserveerd in Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "De naam {} bestaat al op het netwerk. Er is niets uitgegeven. Kies een andere naam en probeer het opnieuw."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Het netwerk heeft de mint niet geaccepteerd. Er is niets uitgegeven. Wacht tot de wallet klaar is met synchroniseren en probeer het opnieuw."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Het netwerk heeft dit niet geaccepteerd. Er is niets uitgegeven. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Het netwerk heeft dit niet geaccepteerd. Er is niets uitgegeven. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Het netwerk heeft dit niet geaccepteerd. Er is niets uitgegeven. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Het netwerk heeft dit niet geaccepteerd. Er is niets besteed. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Het netwerk heeft deze asset nog niet in een blok opgenomen. Er is niets uitgegeven. Probeer het na het volgende blok opnieuw."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Het netwerk heeft het aanmaken van assets momenteel uitgeschakeld. Probeer het later opnieuw."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Het netwerk heeft deze transactie geweigerd omdat de kosten te laag zijn. Verzend opnieuw met Prioriteit."
+
+msgid "The network's asset fee is "
+msgstr "De assetkosten van het netwerk bedragen "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "De assetkosten van het netwerk bedragen 256 RTM en overschrijden daarmee de limiet van 255 RTM voor deze wallet. Er is niets verzonden."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "De assetkosten van het netwerk bedragen {} RTM en overschrijden daarmee de limiet van {} RTM voor deze wallet. Er is niets verzonden."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "De assetkosten van het netwerk zijn zojuist gewijzigd. Er is niets uitgegeven. Probeer het over een minuut opnieuw."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Nieuw certificaat niet opgeslagen: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "De eigenaar moet een van de eigen adressen van deze wallet zijn."
+
+msgid "The password can have at most 256 characters."
+msgstr "Het wachtwoord mag maximaal 256 tekens hebben."
+
+msgid "The password cannot be only spaces."
+msgstr "Het wachtwoord mag niet alleen spaties bevatten."
+
+msgid "The password needs a lower-case letter."
+msgstr "Het wachtwoord moet een kleine letter bevatten."
+
+msgid "The password needs a number."
+msgstr "Het wachtwoord moet een cijfer bevatten."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Het wachtwoord moet een speciaal teken bevatten, zoals ! of #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Het wachtwoord moet een hoofdletter bevatten."
+
+msgid "The password needs at least 12 characters."
+msgstr "Het wachtwoord moet minimaal 12 tekens hebben."
+
+msgid "The password you use now"
+msgstr "Het wachtwoord dat u nu gebruikt"
+
+msgid "The passwords don't match"
+msgstr "De wachtwoorden komen niet overeen"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "De herstelzin moet uit 12 of 24 woorden bestaan"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "De voorbeeldweergave kon niet worden geladen. Probeer het later opnieuw"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "De consolidatieronde is afgelopen. In Activiteit ziet u wat is verzonden"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "De consolidatieronde is gestopt. {} van {} transacties zijn verzonden. De rest is niet verzonden"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "De consolidatieronde is gestopt. {} van {} transacties zijn verzonden. De rest is niet verzonden. De inputs van die transacties zijn ongewijzigd"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Het bestand met opgeslagen servercertificaten (electrum-pins.txt in de datamap) is beschadigd. Daarom gebruikt de wallet alleen servers waarvan de certificaten met Raptor Lite zijn meegeleverd. Verplaats het bestand om opnieuw te beginnen"
+
+msgid "The sending window closed."
+msgstr "Het verzendvenster is gesloten."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "De server kon deze asset niet verifiëren. U kunt deze pas verzenden nadat deze is geverifieerd"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Het instellen kon niet worden gestart. Ga terug en probeer het opnieuw."
+
+msgid "The setup timed out. Start it again."
+msgstr "De tijd om dit in te stellen is verstreken. Begin opnieuw."
+
+msgid "The start date is after the end date."
+msgstr "De startdatum is na de einddatum."
+
+msgid "The switch was not changed."
+msgstr "De schakelaar is niet gewijzigd."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "De wallet bestaat al. U kunt de herstelwoorden met uw wachtwoord opnieuw bekijken via Instellingen → Beveiliging."
+
+msgid "The wallet could not be started"
+msgstr "De wallet kon niet worden gestart"
+
+msgid "The wallet could not be started."
+msgstr "De wallet kon niet worden gestart."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "De wallet kon niet bevestigen dat de eigenaarsleutel erin is opgeslagen. Er is niets verzonden."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "De wallet kon het aanmaken niet starten. Er is niets verzonden. Probeer het opnieuw"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "De wallet weet nog niet welke assetkosten het netwerk rekent. Wacht tot de synchronisatie klaar is en probeer het opnieuw."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Het walletbestand is buiten Raptor Lite gewijzigd en komt niet meer overeen. Herstel de wallet met de herstelwoorden of een back-up."
+
+msgid "The wallet is locked"
+msgstr "De wallet is vergrendeld"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "De wallet is vergrendeld — ontgrendel de wallet eerst"
+
+msgid "The wallet is still locked"
+msgstr "De wallet is nog steeds vergrendeld"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar is, kan de consolidatie beginnen"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar is, kan de consolidatie beginnen."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "De wallet is nog bezig met synchroniseren. Wacht tot de synchronisatie klaar is en mint daarna."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. U kunt minten zodra deze is gesynchroniseerd."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. U kunt verzenden zodra deze is gesynchroniseerd."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "De wallet werd vergrendeld terwijl het venster Opslaan openstond. Er is niets opgeslagen."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "De wallet is vergrendeld. Er is niets verzonden"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "De wallet vergrendelt zichzelf na dit aantal minuten inactiviteit."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "De wallet wordt vergrendeld geopend en synchroniseert daarna vanaf het moment waarop de back-up is gemaakt."
+
+msgid "The wallet runtime is not available"
+msgstr "De wallet-runtime is niet beschikbaar"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "De walletservice draait niet. Herstart Raptor Lite en probeer het opnieuw"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "De wallet is aangemaakt, maar de app heeft geen herstelwoorden ontvangen. Start de app opnieuw"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "De munten in de wallet zijn gewijzigd terwijl u de gegevens controleerde. Er is niets verzonden. Controleer de gegevens opnieuw."
+
+msgid "Theme"
+msgstr "Thema"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Dit adres beheert de asset en ondertekent elke mint. Het moet daarom in deze wallet blijven."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Dit adres is al opgeslagen als {}. Vervangen?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Dit adres is geïmporteerd, dus uw herstelwoorden kunnen het niet herstellen. Bewaar de privésleutel die u hebt geïmporteerd: zonder deze kan niemand deze asset minten."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Deze back-up bevat 1 onbevestigde betaling van {}. Die is mogelijk al uit de wachtrij verwijderd en misschien hebt u inmiddels opnieuw betaald. Opnieuw verzenden?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Deze back-up bevat {} onbevestigde betalingen van {}. Die zijn mogelijk al uit de wachtrij verwijderd en misschien hebt u inmiddels opnieuw betaald. Opnieuw verzenden?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Deze back-up is gemaakt met een nieuwere versie van Raptor Lite. Werk de app eerst bij."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Deze back-up is gemaakt met een nieuwere versie van Raptor Lite. Werk Raptor Lite bij en herstel daarna de back-up."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Deze back-up is gemaakt met een vroege testversie van Raptor Lite en kan niet worden hersteld. Open de wallet in Raptor Lite en maak een nieuwe back-up."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Deze munt zit in een consolidatietransactie die wordt verzonden. Vergrendel de munt zodra de transactie is verzonden."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Dit concept is nog een Future-transactie. Zet de schakelaar weer aan om het te verzenden. Voor een gewone transactie klikt u op Annuleren en daarna op Volgende."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Dit bestand is geen Raptor Lite-back-up of is beschadigd."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Dit bestand is geen Raptor Lite-back-up of is beschadigd."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Dit is een alleen-lezenwallet. U kunt hiermee geen assets aanmaken of minten."
+
+msgid "This is your own address"
+msgstr "Dit is uw eigen adres"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Dit is geen Raptoreum-betaallink"
+
+msgid "This name is reserved."
+msgstr "Deze naam is gereserveerd."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Deze naam is bezet. Namen controleren kost niets."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Hiermee opent u de blokexplorer in uw browser. De site krijgt deze transactie of dit adres te zien, evenals uw IP-adres. De proxy-instelling van de wallet geldt niet voor uw browser."
+
+msgid "This password is too common. Choose another."
+msgstr "Dit wachtwoord komt te vaak voor. Kies een ander."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Deze betaallink vraagt om een bedrag van nul"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Deze betaallink vraagt om iets wat deze wallet niet ondersteunt"
+
+msgid "This payment link has an invalid address"
+msgstr "Deze betaallink heeft een ongeldig adres"
+
+msgid "This payment link has an invalid amount"
+msgstr "Deze betaallink heeft een ongeldig bedrag"
+
+msgid "This payment link has more than one amount"
+msgstr "Deze betaallink bevat meer dan één bedrag"
+
+msgid "This payment link has no address"
+msgstr "Deze betaallink heeft geen adres"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Deze betaallink is voor een ander Raptoreum-netwerk"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Deze betaling kan alsnog doorgaan. Controleer Activiteit voordat u opnieuw verzendt"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Deze betaling kan alsnog doorgaan. Kijk bij Activiteit voordat u de betaling opnieuw verzendt."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Dit plan is verlopen of vervangen. Er is niets verzonden. Controleer het plan opnieuw"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "De voorbeeldweergave is geen afbeelding die de wallet kan tonen"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Voor dit herstel zijn {} woorden nodig — u hebt er {} ingevoerd"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Deze ronde omvat 1 transactie die {} samenvoegt tot één output."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Deze ronde omvat {} transacties die elk maximaal {} samenvoegen tot één output."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "U verzendt als future. Klik op Volgende om te kiezen wanneer het bedrag wordt ontgrendeld."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Deze transactie geeft een munt uit die ook wordt gebruikt in een door het netwerk geweigerde transactie. Hoogstens één van beide transacties kan doorgaan"
+
+msgid "This wallet can't make new addresses"
+msgstr "Deze wallet kan geen nieuwe adressen maken"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Deze wallet bevat uniek id #99 niet."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Deze wallet bevat geen unieke ids #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Deze wallet bevat geen unieke {} {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Deze wallet is geen eigenaar van deze asset en kan deze daarom niet minten."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Deze wallet heeft geen munten die nu kunnen worden verzonden."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Deze wallet heeft geen herstelwoorden. Als u dit wachtwoord vergeet, kunnen de sleutels erin niet worden hersteld. Bewaar uw oorspronkelijke sleutel of bestand."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Deze wallet bevat alleen geïmporteerde sleutels. Daardoor is er geen nieuw adres beschikbaar. Kies een bestaand adres van deze wallet."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Deze wallet bevat te veel betalingen voor de importmodus ‘Snel’. De wallet schakelt over op het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Deze wallet heeft te veel kleine munten om in één transactie te verzenden."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Deze wallet bevat een privésleutel die u hebt geïmporteerd. De wallet leidt nieuwe adressen af van zijn eigen sleutels. Met de geïmporteerde sleutel kunt u die adressen niet afleiden of herstellen."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Deze wallet bevat alleen geïmporteerde privésleutels en heeft daarom geen eigen sleutels om nieuwe adressen af te leiden. U kunt betalingen blijven ontvangen op het adres hierboven."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Deze wallet bevat geen herstelwoorden. De wallet is hersteld met een sleutel"
+
+msgid "This wallet is already on this computer."
+msgstr "Deze wallet staat al op deze computer."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Ontvangstadressen van deze wallet. Munten die naar deze adressen worden verzonden, komen bij u terecht."
+
+msgid "Time"
+msgstr "Tijd"
+
+msgid "Time format"
+msgstr "Tijdformaat"
+
+msgid "Time zone"
+msgstr "Tijdzone"
+
+msgid "Time zone: "
+msgstr "Tijdzone: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Tip: een wachtwoord met een paar willekeurige woorden, een hoofdletter, een cijfer en een symbool is sterk en makkelijk te typen."
+
+msgid "To"
+msgstr "Tot"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Om 2FA uit te schakelen, voert u uw wachtwoord en de code uit uw authenticator-app in."
+
+msgid "To turn this back on, enter your password."
+msgstr "Schakel dit weer in door uw wachtwoord in te voeren."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Schakel dit uit door uw wachtwoord en de code uit uw authenticator-app in te voeren."
+
+msgid "To turn this off, enter your password."
+msgstr "Schakel dit uit door uw wachtwoord in te voeren."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Wilt u voor elke betaling een nieuw adres gebruiken, maak dan een nieuwe wallet met herstelwoorden en verzend uw munten naar die wallet."
+
+msgid "To your own wallet"
+msgstr "Naar uw eigen wallet"
+
+msgid "Today"
+msgstr "Vandaag"
+
+msgid "Toggle WIF visibility"
+msgstr "WIF tonen of verbergen"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Tokens die naar een adres buiten deze wallet worden gemint, behoren tot de houder van dat adres. Deze wallet kan ze niet zien of verplaatsen."
+
+msgid "Tools"
+msgstr "Hulpmiddelen"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Tor gebruikt standaard 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Totaal"
+
+msgid "Total fee"
+msgstr "Totale kosten"
+
+msgid "Total in"
+msgstr "Totaal aan inputs"
+
+msgid "Total leaving your wallet"
+msgstr "Totaal uit uw wallet"
+
+msgid "Total leaving your wallet {}"
+msgstr "Totaal dat uw wallet verlaat {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Totaalbedrag dat uit uw wallet gaat: {} (alleen kosten)"
+
+msgid "Total sent"
+msgstr "Totaal verzonden"
+
+msgid "Total sent {}"
+msgstr "Totaal verzonden {}"
+
+msgid "Total {}"
+msgstr "Totaal {}"
+
+msgid "Transaction detail"
+msgstr "Transactiedetails"
+
+msgid "Transaction id "
+msgstr "Transactie-ID "
+
+msgid "Transaction id copied"
+msgstr "Transactie-ID gekopieerd"
+
+msgid "Transaction label "
+msgstr "Transactielabel "
+
+msgid "Transaction not found"
+msgstr "Transactie niet gevonden"
+
+msgid "Transaction time "
+msgstr "Transactietijd "
+
+msgid "Transactions"
+msgstr "Transacties"
+
+msgid "Trust"
+msgstr "Vertrouwen"
+
+msgid "Trust the new certificate"
+msgstr "Nieuw certificaat vertrouwen"
+
+msgid "Trust the new certificate?"
+msgstr "Nieuw certificaat vertrouwen?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Laat Raptor Lite indien mogelijk open tijdens het importeren. Als u de app toch sluit, gaat het importeren verder waar het was onderbroken."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Laat Raptor Lite indien mogelijk open tijdens het herstellen. Als u de app toch sluit, gaat het herstellen verder waar het was onderbroken."
+
+msgid "Turn 2FA OFF"
+msgstr "2FA uitschakelen"
+
+msgid "Turn 2FA ON"
+msgstr "2FA inschakelen"
+
+msgid "Turn off"
+msgstr "Uitschakelen"
+
+msgid "Turn on"
+msgstr "Inschakelen"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Tweefactorauthenticatie (2FA) inschakelen? Een authenticatorcode voorkomt dat iemand die uw wachtwoord kent Raptor Lite op deze computer opent."
+
+msgid "Turning it off failed — try again"
+msgstr "Het uitschakelen is mislukt — probeer het opnieuw"
+
+msgid "Two"
+msgstr "Twee"
+
+msgid "Two network peers refused the send"
+msgstr "Twee netwerkpeers weigerden de verzending"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Twee netwerkpeers hebben de transactie geweigerd omdat de kosten te laag waren"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Tweefactorauthenticatie (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Tweefactorauthenticatie (2FA) is uit."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Tweefactorauthenticatie (2FA) staat uit. Ontgrendel met uw wachtwoord."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Tweefactorauthenticatie (2FA) staat aan. Bij elke ontgrendeling wordt nu om een code gevraagd."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Tweefactorauthenticatie (2FA) instellen"
+
+msgid "Type it again"
+msgstr "Typ het opnieuw"
+
+msgid "Type the word"
+msgstr "Typ het woord"
+
+msgid "Type to search"
+msgstr "Typ om te zoeken"
+
+msgid "Type to search time zones"
+msgstr "Typ om tijdzones te zoeken"
+
+msgid "Unconfirmed"
+msgstr "Niet bevestigd"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Niet bevestigd 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Niet bevestigd is een succes"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Niet bevestigd n/6 — bekend bij het netwerk, wacht op 6 bevestigingen."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Niet bevestigd {}/{}"
+
+msgid "Unfreeze"
+msgstr "Vrijgeven"
+
+msgid "Unique IDs"
+msgstr "Unieke ID's"
+
+msgid "Unique IDs: {}"
+msgstr "Unieke ID's: {}"
+
+msgid "Unknown script"
+msgstr "Onbekend script"
+
+msgid "Unlock"
+msgstr "Ontgrendelen"
+
+msgid "Unlock after (blocks)"
+msgstr "Blokken tot ontgrendeling"
+
+msgid "Unlock failed: {}"
+msgstr "Ontgrendelen mislukt: {}"
+
+msgid "Unlock rule "
+msgstr "Ontgrendelregel "
+
+msgid "Unlock the wallet to export."
+msgstr "Ontgrendel de wallet om te exporteren."
+
+msgid "Unlock this coin"
+msgstr "Deze munt ontgrendelen"
+
+msgid "Unlocked"
+msgstr "Ontgrendeld"
+
+msgid "Unlocked {}"
+msgstr "Ontgrendeld {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Ontgrendeld — dit onderpand kan bij het verzenden worden uitgegeven"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Wordt ontgrendeld {} na bevestiging"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Wordt ontgrendeld {} of {} na bevestiging, afhankelijk van wat het eerst gebeurt"
+
+msgid "Unused"
+msgstr "Ongebruikt"
+
+msgid "Unused address"
+msgstr "Ongebruikt adres"
+
+msgid "Unverified"
+msgstr "Niet geverifieerd"
+
+msgid "Unverified asset"
+msgstr "Ongeverifieerde asset"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Ongeverifieerde betaling — waargenomen door één peer. Wacht op opname in een blok."
+
+msgid "Up to 128 characters"
+msgstr "Max. 128 tekens"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Gebruik 3 tot 128 tekens. Toegestaan zijn A-Z, 0-9, punten en lage streepjes (_)."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Gebruik ID's zoals 5 of 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "SOCKS5-proxy gebruiken"
+
+msgid "Use at most 1 decimal place"
+msgstr "Gebruik maximaal 1 decimaal"
+
+msgid "Use at most {} decimal places"
+msgstr "Gebruik maximaal {} decimalen"
+
+msgid "Use this address"
+msgstr "Dit adres gebruiken"
+
+msgid "Used"
+msgstr "Gebruikt"
+
+msgid "Used · 1 payment"
+msgstr "Gebruikt · 1 betaling"
+
+msgid "Used · {} payments"
+msgstr "Gebruikt · {} betalingen"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Een nieuw adres per betaling maakt het moeilijker om uw betalingen aan elkaar te koppelen."
+
+msgid "Vault password"
+msgstr "Kluiswachtwoord"
+
+msgid "Verified"
+msgstr "Geverifieerd"
+
+msgid "Verify"
+msgstr "Verifiëren"
+
+msgid "Verify consent"
+msgstr "Toestemming voor verificatie"
+
+msgid "Verify failed"
+msgstr "Verificatie mislukt"
+
+msgid "Verify sheet title"
+msgstr "Titel van het verificatievenster"
+
+msgid "Verify this asset"
+msgstr "Deze asset verifiëren"
+
+msgid "Verifying"
+msgstr "Verifiëren"
+
+msgid "Version and update check"
+msgstr "Versie en updatecontrole"
+
+msgid "Version {}"
+msgstr "Versie {}"
+
+msgid "View in explorer"
+msgstr "In de explorer bekijken"
+
+msgid "WIF private key"
+msgstr "WIF-privésleutel"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Wacht {} {} en voer dan een nieuwe code in."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Wacht {} en voer dan een nieuwe code in."
+
+msgid "Wait {}, then try again."
+msgstr "Wacht {} en probeer het dan opnieuw."
+
+msgid "Waiting"
+msgstr "Wachten"
+
+msgid "Waiting for peers"
+msgstr "Wachten op peers"
+
+msgid "Waiting for the asset's first block."
+msgstr "Wachten op het eerste blok van de asset."
+
+msgid "Waiting for the first block"
+msgstr "Wachten op het eerste blok"
+
+msgid "Wallet locked"
+msgstr "Wallet vergrendeld"
+
+msgid "Wallet name"
+msgstr "Walletnaam"
+
+msgid "Wallet password"
+msgstr "Walletwachtwoord"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Wallet ontgrendeld — klik om te vergrendelen"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Sommige outputs lagen onder de gekozen consolidatiedrempel. Om de consolidatie te voltooien, wacht u tot deze transacties zijn bevestigd (meestal na 1 blok). Start daarna opnieuw een consolidatieronde."
+
+msgid "Warning: {}"
+msgstr "Waarschuwing: {}"
+
+msgid "Watch-only notice"
+msgstr "Melding over de alleen-lezenmodus"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Alleen-lezen: met deze wallet kunt u betalingen ontvangen en saldi volgen. U kunt geen munten besteden. De privésleutels blijven waar ze zijn."
+
+msgid "Welcome"
+msgstr "Welkom"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Welkom bij Raptor Lite"
+
+msgid "What a future is"
+msgstr "Wat een future is"
+
+msgid "What an asset is"
+msgstr "Wat een asset is"
+
+msgid "What the statuses mean"
+msgstr "Wat de statussen betekenen"
+
+msgid "When was it created?"
+msgstr "Wanneer is de wallet gemaakt?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Waar de tokens van elke mint naartoe gaan."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Geheel getal. Elke mint levert precies dit aantal tokens op."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Zonder deze resetcode hebt u uw oorspronkelijke sleutel of bestand nodig om 2FA uit te schakelen als u uw authenticator verliest."
+
+msgid "Word 1"
+msgstr "Woord 1"
+
+msgid "Word 2"
+msgstr "Woord 2"
+
+msgid "Word 3"
+msgstr "Woord 3"
+
+msgid "Word {}"
+msgstr "Woord {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Woord {} is onjuist — controleer uw notities"
+
+msgid "Word {} isn't in the list"
+msgstr "Woord {} staat niet in de lijst"
+
+msgid "Words hide in 1 minute"
+msgstr "Herstelwoorden verdwijnen over 1 minuut"
+
+msgid "Words hide in less than a minute"
+msgstr "Herstelwoorden verdwijnen over minder dan een minuut"
+
+msgid "Words hide in {} minutes"
+msgstr "Herstelwoorden verdwijnen over {} minuten"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} woorden))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Voer elk bereik in van het laagste naar het hoogste getal, bijvoorbeeld 7-9"
+
+msgid "Write the words down"
+msgstr "Schrijf de woorden op"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Schrijf ze nu op. U kunt ze later met uw wachtwoord terugzien via Instellingen → Beveiliging."
+
+msgid "Wrong password"
+msgstr "Verkeerd wachtwoord"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Het wachtwoord is onjuist of het back-upbestand is beschadigd."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Verkeerd wachtwoord. Probeer het opnieuw over {}."
+
+msgid "Year"
+msgstr "Jaar"
+
+msgid "Yesterday"
+msgstr "Gisteren"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "U heeft al 20 ongebruikte adressen: deel er een, of wacht op een betaling."
+
+msgid "You own this asset"
+msgstr "U bezit deze asset"
+
+msgid "You receive"
+msgstr "U ontvangt"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "U hebt 12 woorden ingevoerd — kies hierboven 12 (of typ verder)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "U hebt 24 woorden ingevoerd — kies hierboven 24"
+
+msgid "Your 12 or 24 words"
+msgstr "Uw 12 of 24 woorden"
+
+msgid "Your addresses"
+msgstr "Uw adressen"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Uw antwoord is niet opgeslagen. Probeer het opnieuw."
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Uw assets blijven in deze wallet. Wilt u ze ook verplaatsen, verzend ze dan voordat u uw RTM verzendt. U hebt RTM nodig om de verzendkosten voor uw assets te betalen."
+
+msgid "Your code"
+msgstr "Uw code"
+
+msgid "Your first address"
+msgstr "Uw eerste adres"
+
+msgid "Your import left some items behind"
+msgstr "Sommige items zijn niet geïmporteerd"
+
+msgid "Your password"
+msgstr "Uw wachtwoord"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Uw wachtwoord is korter dan Raptor Lite nu aanbeveelt. Wijzig het hieronder."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Uw wachtwoord is korter dan Raptor Lite nu aanbeveelt. Wijzig het in Instellingen → Beveiliging."
+
+msgid "Your payment is still being sent"
+msgstr "Uw betaling wordt nog steeds verzonden"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Met uw herstelwoorden kunt u deze wallet nog steeds zonder code openen. Bewaar de woorden op een veilige plek."
+
+msgid "Your wallet password"
+msgstr "Uw walletwachtwoord"
+
+msgid "Your words, separated by spaces"
+msgstr "Uw woorden, gescheiden door spaties"
+
+msgid "Yours"
+msgstr "Van u"
+
+msgid "a consent sheet on the first preview"
+msgstr "een toestemmingsvenster bij het eerste voorbeeld"
+
+msgid "a private key from another wallet"
+msgstr "een privésleutel uit een andere wallet"
+
+msgid "a wallet already exists"
+msgstr "bestaat al"
+
+msgid "add item"
+msgstr "item toevoegen"
+
+msgid "are left for the next run"
+msgstr "blijven over voor de volgende ronde"
+
+msgid "are not confirmed yet"
+msgstr "zijn nog niet bevestigd"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "zijn minder waard dan het kost om ze te verplaatsen en blijven daarom staan"
+
+msgid "around {}"
+msgstr "ongeveer {}"
+
+msgid "around {} {}, {}"
+msgstr "ongeveer {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "fout bij automatisch vergrendelen"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes moet een geheel getal zijn"
+
+msgid "available {} RTM"
+msgstr "beschikbaar {} RTM"
+
+msgid "bottom sheet"
+msgstr "venster onderaan het scherm"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "Kan het pad naar de datamap niet bepalen: {}"
+
+msgid "change error"
+msgstr "Fout bij wijzigen van het wachtwoord"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "eerdere blokken controleren op adressen die nu ook worden gevolgd"
+
+msgid "checking {} withheld transactions"
+msgstr "{} achtergehouden transacties controleren"
+
+msgid "clipboard unavailable or no address"
+msgstr "klembord niet beschikbaar of geen adres"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "De items in connect moeten \"host:port\"-tekenreeksen zijn"
+
+msgid "connect entry {} has an empty host"
+msgstr "Connect-item {} heeft een lege host"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "Connect-item {} moet \"host:port\" zijn"
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "Connect-item {}: de poort is geen 16-bits getal"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect moet een reeks van \"host:port\"-tekenreeksen zijn"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "de munteenheid kon niet worden opgeslagen — de vorige waarde is behouden"
+
+msgid "countdown progress"
+msgstr "voortgang van het aftellen"
+
+msgid "creating this asset costs "
+msgstr "deze asset aanmaken kost "
+
+msgid "dismiss sheet"
+msgstr "venster sluiten"
+
+msgid "draft is stale"
+msgstr "concept is verouderd"
+
+msgid "dumpwallet file path"
+msgstr "Pad naar het dumpwallet-bestand"
+
+msgid "e.g. main"
+msgstr "bijv. Hoofdwallet"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Herstellen via Electrum in de modus Snel: volledigheid niet onafhankelijk gecontroleerd (geen tweede server bereikbaar) — het herstel blijft behouden"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled moet een booleaanse waarde zijn"
+
+msgid "electrum.servers entries must be strings"
+msgstr "De items in electrum.servers moeten tekenreeksen zijn"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p geschiedenis-onenigheid: {}"
+
+msgid "empty if none"
+msgstr "leeg laten als er geen is"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "verwacht socks5://host:port (poort 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links moet een booleaanse waarde zijn"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen moet een booleaanse waarde zijn"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "het bouwen van de core tokio runtime is mislukt: {}"
+
+msgid "failed to show the window: {}"
+msgstr "venster tonen mislukt: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "het starten van de core-commands thread is mislukt: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "het starten van de core-lane-{} worker is mislukt: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "het starten van de core-restart thread is mislukt: {}"
+
+msgid "fee included: total "
+msgstr "inclusief kosten, totaal "
+
+msgid "fetch previews without asking"
+msgstr "voorbeelden ophalen zonder te vragen"
+
+msgid "few peers: {}"
+msgstr "weinig peers: {}"
+
+msgid "field"
+msgstr "veld"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml is leeg; de back-up (gui.toml.bak) wordt geladen"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml is geen geldige TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: kan het bestand niet schrijven: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: onbekend netwerk {} (verwacht \"mainnet\", \"main\" of \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: onbekende time_zone; de gedetecteerde tijdzone wordt gebruikt"
+
+msgid "history re-fetched: {}"
+msgstr "geschiedenis opnieuw opgehaald: {}"
+
+msgid "import warning {}: {}"
+msgstr "importwaarschuwing {}: {}"
+
+msgid "import warnings card"
+msgstr "Kaart met importwaarschuwingen"
+
+msgid "in {} d {} h"
+msgstr "over {} d {} u"
+
+msgid "in {} h {} min"
+msgstr "over {} u {} min"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "onvolledig: geschiedenis onder {} nog niet gescand"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "Controles voor InstantSend en ChainLock zijn niet beschikbaar ({}). Betalingen komen nog steeds aan."
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "ongeldige SOCKS5-vermelding: \"{}\" (verwacht socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "IPFS-kaart"
+
+msgid "is left for the next run"
+msgstr "blijft over voor de volgende ronde"
+
+msgid "is not confirmed yet"
+msgstr "is nog niet bevestigd"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "is minder waard dan het kost om deze te verplaatsen en blijft daarom staan"
+
+msgid "just now"
+msgstr "zojuist"
+
+msgid "kit — address input"
+msgstr "kit — adresinvoer"
+
+msgid "kit — amount input"
+msgstr "kit — bedraginvoer"
+
+msgid "kit — amount text"
+msgstr "kit — bedragweergave"
+
+msgid "kit — countdown"
+msgstr "kit — aftellen"
+
+msgid "kit — date picker"
+msgstr "kit — datumkiezer"
+
+msgid "kit — lock button"
+msgstr "kit — vergrendelknop"
+
+msgid "kit — page header"
+msgstr "kit — paginakop"
+
+msgid "kit — qr view"
+msgstr "kit — QR-weergave"
+
+msgid "kit — sheet"
+msgstr "kit — venster"
+
+msgid "kit — skeleton"
+msgstr "kit — skelet"
+
+msgid "latest release"
+msgstr "nieuwste release"
+
+msgid "locked"
+msgstr "vergrendeld"
+
+msgid "looking for fast peers"
+msgstr "snelle peers zoeken"
+
+msgid "name check card"
+msgstr "naamcontrolekaart"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Overschakelen naar een ander netwerk is mislukt ({}). De wallet is opnieuw gestart met de vorige netwerkinstellingen"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Overschakelen naar een ander netwerk is mislukt ({}){}. De walletservice draait niet"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network moet een tekenreeks zijn (\"mainnet\", \"main\" of \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "nooit voorbeelden ophalen"
+
+msgid "no address to copy"
+msgstr "geen adres om te kopiëren"
+
+msgid "no balance yet"
+msgstr "nog geen saldo"
+
+msgid "no broadcaster wired"
+msgstr "geen uitzender gekoppeld"
+
+msgid "no gui.toml loaded"
+msgstr "geen gui.toml geladen"
+
+msgid "no peers reported yet"
+msgstr "nog geen peers gemeld"
+
+msgid "no resolve door is wired"
+msgstr "geen resolve-deur is aangesloten"
+
+msgid "no transaction selected"
+msgstr "geen transactie geselecteerd"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "nog geen wallet — maak eerst een wallet aan of herstel of importeer er een"
+
+msgid "nothing to copy"
+msgstr "niets om te kopiëren"
+
+msgid "nothing was sent"
+msgstr "er is niets verzonden"
+
+msgid "panicked (no message)"
+msgstr "paniek (geen bericht)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit moet een positief geheel getal zijn"
+
+msgid "prices card"
+msgstr "Kaart voor prijzen"
+
+msgid "qr code"
+msgstr "QR-code"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: kan de afsluitthread niet starten; afsluiten zonder nette stop"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: afsluiten duurde langer dan 5 s; afsluiten met waarschuwing"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… of plak hier"
+
+msgid "reading 1 block for futures and assets"
+msgstr "1 blok scannen op futures en assets"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "{} blokken scannen op futures en assets"
+
+msgid "reconnect failed: {}"
+msgstr "herverbinden mislukt: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "weigerde een link buiten de explorer: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "niet-https Over-link geweigerd: {}"
+
+msgid "release notes"
+msgstr "releaseopmerkingen"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme moet \"classic\", \"blue\" of \"ink\" zijn (ontvangen: {})"
+
+msgid "scroll position"
+msgstr "scrollpositie"
+
+msgid "second"
+msgstr "seconde"
+
+msgid "seconds"
+msgstr "seconden"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "stel $RL_DATA_DIR of $APPDATA in"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "stel $RL_DATA_DIR, $XDG_DATA_HOME of $HOME in"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home moet een booleaanse waarde zijn"
+
+msgid "skeleton content"
+msgstr "inhoud wordt geladen"
+
+msgid "skeleton row"
+msgstr "rij wordt geladen"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: aanmaken mislukt: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: de datamap bevat al een wallet (route Lock); de live test moet een nieuwe map gebruiken"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 moet een tekenreeks zijn (een \"socks5://host:port\"-URL of \"\" voor geen proxy)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled is true, maar socks5 is leeg (geef een \"socks5://host:port\"-adres op of schakel de proxy uit)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled moet een booleaanse waarde zijn"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "RTM-wisselgeld onder de dustgrens ({} sats) wordt bij de kosten opgeteld"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "Wisselgeld onder de dustgrens ({} sats) wordt bij de kosten opgeteld"
+
+msgid "subnets"
+msgstr "subnetten"
+
+msgid "the name contains a control character"
+msgstr "de naam bevat een besturingsteken"
+
+msgid "the name is empty"
+msgstr "de naam is leeg"
+
+msgid "the name is longer than 64 characters"
+msgstr "de naam is langer dan 64 tekens"
+
+msgid "the recovery words"
+msgstr "de herstelwoorden"
+
+msgid "the reset code"
+msgstr "de resetcode"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme moet \"light\", \"dark\" of \"system\" zijn (ontvangen: {})"
+
+msgid "this future costs "
+msgstr "deze Future-transactie kost "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "deze Future-transactie kost {} RTM aan netwerkkosten boven op de miningkosten"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format moet \"12h\" of \"24h\" zijn (ontvangen: {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone moet een IANA-tijdzonenaam zijn, bijvoorbeeld \"America/New_York\" (ontvangen: {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual moet een booleaanse waarde zijn"
+
+msgid "toggle"
+msgstr "omschakelen"
+
+msgid "tomorrow around {}"
+msgstr "morgen rond {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge moet \"later\" of \"dismissed\" zijn"
+
+msgid "unlocks in ~{}"
+msgstr "wordt ontgrendeld over ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "wordt ontgrendeld over ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "wordt ontgrendeld {} na bevestiging"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "wordt ontgrendeld {} of {} na bevestiging, afhankelijk van wat het eerst gebeurt"
+
+msgid "updates card"
+msgstr "updateskaart"
+
+msgid "waiting for confirmation"
+msgstr "wacht op bevestiging"
+
+msgid "waiting for confirmation time"
+msgstr "Wacht tot het bevestigingstijdstip bekend is"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "alleen-lezen — kan saldi volgen, kan niet verzenden"
+
+msgid "word {}"
+msgstr "woord {}"
+
+msgid "word {}: {}"
+msgstr "woord {}: {}"
+
+msgid "words error"
+msgstr "Fout bij herstelwoorden"
+
+msgid "words warning"
+msgstr "Waarschuwing over herstelwoorden"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (diepte {})"
+
+msgid "your IPFS gateway"
+msgstr "uw IPFS-gateway"
+
+msgid "{} (yours) {}"
+msgstr "{} (van u) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} keer)"
+
+msgid "{} blocks"
+msgstr "{} blokken"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} gewijzigd: de bewaker moet weigeren"
+
+msgid "{} coins too small to move were left"
+msgstr "{} munten waren te klein om te verplaatsen en zijn in de wallet gebleven"
+
+msgid "{} d ago"
+msgstr "{} d geleden"
+
+msgid "{} days"
+msgstr "{} dagen"
+
+msgid "{} h ago"
+msgstr "{} u geleden"
+
+msgid "{} h {} min"
+msgstr "{} u {} min"
+
+msgid "{} hours"
+msgstr "{} uur"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} vergrendelde smartnode-onderpanden ({} RTM) worden buiten de consolidatie gehouden en blijven in de wallet."
+
+msgid "{} min ago"
+msgstr "{} min geleden"
+
+msgid "{} minutes"
+msgstr "{} minuten"
+
+msgid "{} must be a positive integer"
+msgstr "{} moet een positief geheel getal zijn"
+
+msgid "{} of {}"
+msgstr "{} van {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} van {} samengevoegd; 1 transactie werd niet geaccepteerd"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} van {} gecombineerd. 1 transactie is niet geaccepteerd. De bijbehorende {} blijven ongewijzigd."
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} van {} gecombineerd. 1 transactie is niet geaccepteerd. Bij die transactie blijft het volgende ongewijzigd: {}"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} van {} samengevoegd; {} transacties werden niet geaccepteerd"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} van {} gecombineerd. {} transacties zijn niet geaccepteerd. De bijbehorende {} blijven ongewijzigd."
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} van {} gecombineerd. {} transacties zijn niet geaccepteerd. Bij die transacties blijft het volgende ongewijzigd: {}"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} van {} peers verbonden, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} van {} woorden"
+
+msgid "{} or {}"
+msgstr "{} of {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} outputs terwijl het concept {} toont"
+
+msgid "{} seconds"
+msgstr "{} seconden"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} munten besteed voor {} inputs"
+
+msgid "{} transactions"
+msgstr "{} transacties"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} transacties verzonden. Deze verschijnen in Activiteit als overboekingen naar uzelf."
+
+msgid "{} units"
+msgstr "{} eenheden"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} wallet-databases onder {} (v0 gebruikt één wallet per datamap)"
+
+msgid "{} words"
+msgstr "{} woorden"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} zou een output onder de minimumgrens opleveren. Na aftrek van {} sat aan miningkosten blijft {} sat over, minder dan de minimumgrens van {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT's)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · metadata niet geverifieerd — verzenden uitgeschakeld"
+
+msgid "{} · outside this wallet"
+msgstr "{} · buiten deze wallet"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Een peer weigerde het ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} peers - {} {}"
+
+msgid "{}: met"
+msgstr "{}: voldaan"
+
+msgid "{}: not met"
+msgstr "{}: niet voldaan"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} kan niet worden gecontroleerd omdat het bestand met opgeslagen certificaten ({} in de datamap) beschadigd is. Daarom gebruikt de wallet deze server niet. Verplaats het bestand om opnieuw te beginnen"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} kan niet worden opgeslagen omdat het bestand met opgeslagen certificaten ({} in de datamap) niet kan worden beschreven. Daarom gebruikt de wallet deze server niet. Controleer of de datamap schrijfbaar is en of er voldoende schijfruimte beschikbaar is"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} is gewijzigd. Daarom gebruikt de wallet deze server niet. De server heeft mogelijk een nieuwe sleutel of iemand onderschept de verbinding"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Naar"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Vorig formaat"

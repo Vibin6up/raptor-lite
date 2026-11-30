@@ -26,9 +26,9 @@
 //! `theme.is_dark()`), no restart.
 
 use rl_core::api::{CoreConfig, CoreError, PeerSummary, Settings};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 
-use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Scheme, Theme, TimeFormat};
+use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Language, Scheme, Theme, TimeFormat};
 use crate::events::UiFlush;
 use crate::vm::format;
 use crate::vm::onboarding_services::OnboardingServicesVm;
@@ -214,6 +214,11 @@ pub struct SettingsVm {
     theme: Theme,
     /// The colour scheme (P6-THEMES: applies at once, like the theme).
     scheme: Scheme,
+    /// The interface language (P6-L0: applies at once — `crate::i18n` and
+    /// the bundled `@tr` tables follow; `gui.toml` persists the choice).
+    language: Language,
+    /// The language list's search line.
+    language_search: String,
     /// The auto-lock minutes (P5-B3-2 decision 3: seeded from `gui.toml`,
     /// 1–60; a valid edit persists at once and feeds the lock limit).
     auto_lock_minutes: u32,
@@ -250,6 +255,8 @@ impl Default for SettingsVm {
             explorer_links: true, // finding 019: on by default
             theme: Theme::Light,
             scheme: Scheme::Blue,
+            language: Language::English,
+            language_search: String::new(),
             auto_lock_minutes: 10,
             auto_lock_input: "10".to_owned(),
             auto_lock_error: String::new(),
@@ -295,6 +302,7 @@ impl SettingsVm {
         self.explorer_links = cfg.explorer_links;
         self.theme = cfg.theme;
         self.scheme = cfg.scheme;
+        self.language = cfg.language;
         self.auto_lock_minutes = cfg.auto_lock_minutes;
         self.auto_lock_input = cfg.auto_lock_minutes.to_string();
         self.auto_lock_error.clear();
@@ -456,7 +464,8 @@ impl SettingsVm {
             .iter()
             .find(|s| !electrum_server_is_valid(s))
         {
-            self.electrum_error = format!("\"{bad}\" is not a valid host:port server entry");
+            self.electrum_error =
+                crate::i18n::tr_args("\"{}\" is not a valid host:port server entry", &[bad]);
         } else {
             self.electrum_error.clear();
         }
@@ -474,8 +483,10 @@ impl SettingsVm {
             self.currency_error.clear();
             Some(prev)
         } else {
-            self.currency_error =
-                format!("\"{code}\" is not a supported currency (the list is fixed)");
+            self.currency_error = crate::i18n::tr_args(
+                "\"{}\" is not a supported currency (the list is fixed)",
+                &[code],
+            );
             None
         }
     }
@@ -556,6 +567,49 @@ impl SettingsVm {
         Ok(())
     }
 
+    /// The language list's search line (filters by the shown name or code).
+    pub fn set_language_search(&mut self, text: &str) {
+        text.clone_into(&mut self.language_search);
+    }
+
+    /// The languages the list shows: all, or those the search line matches.
+    #[must_use]
+    pub fn language_options(&self) -> Vec<Language> {
+        let want = self.language_search.trim().to_lowercase();
+        Language::ALL
+            .into_iter()
+            .filter(|l| {
+                l.label().to_lowercase().contains(&want)
+                    || l.english_name().to_lowercase().contains(&want)
+                    || l.as_str() == want
+            })
+            .collect()
+    }
+
+    /// A row of [`Self::language_options`] was picked; the search line empties.
+    pub fn pick_language(&mut self, index: i32) -> Result<(), SettingsSaveError> {
+        let picked = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.language_options().get(i).copied());
+        self.language_search.clear();
+        picked.map_or(Ok(()), |l| self.set_language(l))
+    }
+
+    /// The interface-language choice (P6-L0: applied at once — `crate::i18n`
+    /// parses the language's `.po` table on first use and
+    /// `slint::select_bundled_translation` re-renders every `@tr` text at
+    /// once; `gui.toml` persists the choice). English needs no table.
+    pub fn set_language(&mut self, language: Language) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        gui.language = language;
+        gui.save()?;
+        self.language = language;
+        crate::i18n::select(language.as_str());
+        Ok(())
+    }
+
     /// The auto-lock field edited (P5-B3-2 decision 3, live validation like
     /// the SOCKS5 entry: the error shows under the field as the user types).
     pub fn set_auto_lock(&mut self, text: &str) {
@@ -564,7 +618,7 @@ impl SettingsVm {
         self.auto_lock_error = match trimmed.parse::<u32>() {
             Ok(n) => auto_lock_range_error(n).unwrap_or_default().to_owned(),
             Err(_) if trimmed.is_empty() => String::new(),
-            Err(_) => "Enter a number of minutes".to_owned(),
+            Err(_) => crate::i18n::tr("Enter a number of minutes").into_owned(),
         };
     }
 
@@ -851,6 +905,12 @@ impl SettingsVm {
         self.scheme
     }
 
+    /// The interface language (P6-L0).
+    #[must_use]
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
     /// The auto-lock minutes (the last value that reached `gui.toml`).
     #[must_use]
     pub fn auto_lock_minutes(&self) -> u32 {
@@ -931,6 +991,19 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     // P6-THEMES: the scheme applies at once too.
     g.set_scheme_choice(vm.scheme().index());
     app.global::<crate::Theme>().set_scheme(vm.scheme().index());
+    // P6-L0: the interface language (each listed by its own name).
+    g.set_language_text(SharedString::from(vm.language().label()));
+    if vm.language_search.is_empty() && !g.get_language_search().is_empty() {
+        g.set_language_search(SharedString::new());
+    }
+    let options = vm.language_options();
+    let current = options.iter().position(|l| *l == vm.language());
+    let rows: Vec<SharedString> = options.iter().map(|l| l.label().into()).collect();
+    let shown = g.get_language_options();
+    if !shown.iter().eq(rows.iter().cloned()) {
+        g.set_language_options(slint::ModelRc::new(slint::VecModel::from(rows)));
+    }
+    g.set_language_current(current.map_or(-1, |i| i32::try_from(i).unwrap_or(-1)));
     // P6-V44: the Time section. The zone list (~600 lines) is rewritten
     // only when it moved.
     let t = vm.time();
@@ -978,15 +1051,15 @@ pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
     let g = app.global::<SettingsNetworkGlobal>();
     g.set_peers_text(SharedString::from(match vm.peers() {
         Some(p) => peers_line(p),
-        None => "no peers reported yet".to_owned(),
+        None => crate::i18n::tr("no peers reported yet").into_owned(),
     }));
     // P6-X47 (P6-X38 review C2): a screen reader hears Home's sentence
     // ("8 of 8 peers connected, 5 subnets"), not "8/8 Peers - 5 Subnets".
     g.set_peers_label(SharedString::from(match vm.peers() {
-        Some(p) => crate::vm::format::peers_pill(Some(p)).2,
-        None => "no peers reported yet".to_owned(),
+        Some(p) => crate::vm::format::peers_pill(Some(p), None).2,
+        None => crate::i18n::tr("no peers reported yet").into_owned(),
     }));
-    g.set_socks5_error(SharedString::from(vm.socks5_error()));
+    g.set_socks5_error(SharedString::from(crate::i18n::tr_dyn(vm.socks5_error())));
     // P6-V15: the two switches (the VM may have refused "on").
     g.set_socks5_enabled(vm.socks5_enabled());
     g.set_show_peers_on_home(vm.show_peers_on_home());

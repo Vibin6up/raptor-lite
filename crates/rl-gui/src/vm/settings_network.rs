@@ -87,16 +87,16 @@ impl CertPinVm {
     #[must_use]
     pub fn refused_text(&self) -> String {
         if self.damaged {
-            return electrum_pins::DAMAGED_SENTENCE.to_owned();
+            return crate::i18n::tr(electrum_pins::DAMAGED_SENTENCE).into_owned();
         }
         self.refusals
             .iter()
             .map(|r| {
-                electrum_pins::refusal_sentence(&CertRefused::Changed {
+                crate::i18n::tr_dyn(&electrum_pins::refusal_sentence(&CertRefused::Changed {
                     server: r.server.clone(),
                     pinned: r.old.clone(),
                     seen: r.new.clone(),
-                })
+                }))
             })
             .collect::<Vec<String>>()
             .join("\n")
@@ -155,9 +155,9 @@ impl CertPinVm {
     #[must_use]
     pub fn confirm_question(&self) -> String {
         self.confirming.as_ref().map_or_else(String::new, |r| {
-            format!(
+            crate::i18n::tr_args(
                 "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers",
-                r.server
+                &[&r.server.to_string()],
             )
         })
     }

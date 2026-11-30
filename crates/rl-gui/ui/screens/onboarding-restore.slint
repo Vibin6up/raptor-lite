@@ -55,9 +55,8 @@ export global OnboardingRestore {
     in property<string> blocks-line: "";
     in property<string> eta-line: "";
     in property<string> peers-line: "";
-    // P6-X63b: the step list, the total bar and the P2P fallback line.
+    // P6-X63b: the step list and the P2P fallback line.
     in property<[ScanStep]> steps;
-    in property<float> total-fraction: 0.0;
     in property<string> note-line: "";
     in property<bool> created: false;
     callback words-edited(t: string);
@@ -67,6 +66,13 @@ export global OnboardingRestore {
     callback restore-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
+    // P6-X121: the repeat field lost the focus.
+    callback confirm-blurred(password: string, confirm: string);
+    callback confirm-edited;
+    // P6-X136: the ui-shots scene renders the month list open — the software
+    // renderer cannot click the select button, so the scene sets this flag and
+    // the screen shows (or closes) the popup when it changes.
+    in-out property <bool> months-open: false;
 }
 
 // P6-X63b: the mode cards (and their keyboard stops) live in
@@ -81,8 +87,67 @@ export component OnboardingRestoreScreen inherits FocusScope {
     // focus() still forwards to the first control.
     focus-on-tab-navigation: false;
 
-    // Test mirror (PLAN §7): did focus land in the name field.
-    out property<bool> name-focused: name-field.has-focus;
+    // Test mirror (PLAN §7).
+    out property<bool> name-focused: name-field.focus-ring-shown;
+    // P6-X121: any field error stands: the line beside the button shows.
+    property<bool> fields-in-error: OnboardingRestore.name-error != ""
+        || OnboardingRestore.password-error != ""
+        || OnboardingRestore.confirm-error != ""
+        || OnboardingRestore.word-error != "";
+
+    // P6-X136: the words box's border colour (app.slint mirrors it; the
+    // red-state test reads it — the box is red while its counter line is an
+    // error).
+    out property<color> words-input-border: words-field.input-border;
+
+    // P6-X121: the form's one submit (the button, Return). A refused form gives its
+    // first field with an error the keyboard focus, in view.
+    function submit() {
+        if (OnboardingRestore.step != 0) {
+            return;
+        }
+        OnboardingRestore.restore-requested();
+        if (OnboardingRestore.name-error != "") {
+            name-field.focus();
+            root.reveal(name-field.absolute-position.y, name-field.height);
+        } else if (OnboardingRestore.password-error != "") {
+            pw-field.focus();
+            root.reveal(pw-field.absolute-position.y, pw-field.height);
+        } else if (OnboardingRestore.confirm-error != "") {
+            cf-field.focus();
+            root.reveal(cf-field.absolute-position.y, cf-field.height);
+        } else if (OnboardingRestore.word-error != "") {
+            words-field.focus();
+            // The words' error is the counter line.
+            root.reveal(words-field.absolute-position.y,
+                counter-row.absolute-position.y + counter-row.height
+                    - words-field.absolute-position.y);
+        }
+    }
+    // The whole field in view, its label and error line too (focus() alone scrolls to
+    // the input's line). `top` is in the window, like `absolute-position`.
+    function reveal(top: length, height: length) {
+        if (top < steps-scroll.absolute-position.y) {
+            steps-scroll.content-y += steps-scroll.absolute-position.y - top;
+        } else if (top + height > steps-scroll.absolute-position.y + steps-scroll.height) {
+            steps-scroll.content-y -=
+                top + height - steps-scroll.absolute-position.y - steps-scroll.height;
+        }
+    }
+
+    // P6-X136: the ui-shots scene renders the month list open. The software
+    // renderer cannot click bday-sel, so the scene sets the global flag;
+    // app.slint mirrors it into this local, and the list shows (or closes,
+    // after the draw) on its change. (A global cannot be a handler subject in
+    // 1.18.1, hence the mirror.)
+    in property <bool> months-open: false;
+    changed months-open => {
+        if (months-open) {
+            bday-popup.show();
+        } else {
+            bday-popup.close();
+        }
+    }
 
     background := Rectangle {
         width: parent.width;
@@ -94,9 +159,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
     KeyBinding {
         keys: @keys(Return);
         activated => {
-            if OnboardingRestore.step == 0 {
-                OnboardingRestore.restore-requested();
-            }
+            root.submit();
         }
     }
 
@@ -109,13 +172,13 @@ export component OnboardingRestoreScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Restore a wallet";
+            text: @tr("Restore a wallet");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Restore a wallet";
+            accessible-label: @tr("Restore a wallet");
         }
 
         // The steps scroll in a small window (min 480×360): the Flickable
@@ -158,7 +221,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                     // Inset by s8 (the content layout's padding does not apply to
                     // explicitly-sized children in 1.18.1): one margin for the whole
                     // step, inherited by its full-width children.
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingRestore.step == 0;
                     height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
 
@@ -168,15 +231,16 @@ export component OnboardingRestoreScreen inherits FocusScope {
                         cross-axis-alignment: center;
 
                         name-field := KitField {
-                            label: "Wallet name";
+                            label: @tr("Wallet name");
                             value <=> OnboardingRestore.name;
                             error: OnboardingRestore.name-error;
-                            placeholder: "e.g. main";
+                            placeholder: @tr("e.g. main");
                             width: parent.width;
                             // P6-V20: the name matters to the rule.
                             changed value => {
                                 OnboardingRestore.password-edited(OnboardingRestore.password, self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -186,26 +250,41 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             cross-axis-alignment: center;
 
                             pw-field := KitField {
-                                label: "Vault password";
+                                label: @tr("Vault password");
                                 password: true;
                                 value <=> OnboardingRestore.password;
                                 error: OnboardingRestore.password-error;
-                                placeholder: "Choose a strong password";
+                                placeholder: @tr("Choose a strong password");
                                 width: (parent.width - Theme.s2) / 2;
                                 reveal-toggle: true;
                                 // P6-V20: the live checklist.
                                 changed value => {
                                     OnboardingRestore.password-edited(self.value, OnboardingRestore.name);
                                 }
+                                // P6-X121: a mismatch can be mended here too.
+                                edited => {
+                                    if (OnboardingRestore.confirm-error != "") {
+                                        OnboardingRestore.confirm-edited();
+                                    }
+                                }
+                                submitted => { root.submit(); }
                             }
 
                             cf-field := KitField {
-                                label: "Repeat the password";
+                                label: @tr("Repeat the password");
                                 password: true;
                                 value <=> OnboardingRestore.confirm-password;
                                 error: OnboardingRestore.confirm-error;
-                                placeholder: "Type it again";
+                                placeholder: @tr("Type it again");
                                 width: (parent.width - Theme.s2) / 2;
+                                // P6-X121: a stale mismatch line goes while the user fixes it.
+                                edited => {
+                                    OnboardingRestore.confirm-edited();
+                                }
+                                left-field => {
+                                    OnboardingRestore.confirm-blurred(OnboardingRestore.password, OnboardingRestore.confirm-password);
+                                }
+                                submitted => { root.submit(); }
                             }
                         }
 
@@ -215,13 +294,18 @@ export component OnboardingRestoreScreen inherits FocusScope {
                         }
 
                         words-field := KitField {
-                            label: "Your 12 or 24 words";
+                            label: @tr("Your 12 or 24 words");
                             value <=> OnboardingRestore.words;
                             placeholder: "abandon ability able abscond ...";
                             width: parent.width;
+                            // P6-X136 item 3: the box goes red while its counter line
+                            // is an error (that line is the only one that says it).
+                            error: OnboardingRestore.word-error;
+                            show-error-line: false;
                             changed value => {
                                 OnboardingRestore.words-edited(self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Live counter line + the word-count choice (P6-UI2f): a
@@ -243,7 +327,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             }
 
                             count-chips := KitChipRow {
-                                options: ["12 words", "24 words"];
+                                options: [@tr("12 words"), @tr("24 words")];
                                 selected-index: OnboardingRestore.word-count-sel == 24 ? 1 : 0;
                                 changed(index) => {
                                     OnboardingRestore.count-selected(index == 1 ? 24 : 12);
@@ -258,11 +342,12 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             cross-axis-alignment: start;
 
                             passphrase-field := KitField {
-                                label: "Passphrase (optional)";
+                                label: @tr("Passphrase (optional)");
                                 password: true;
                                 value <=> OnboardingRestore.passphrase;
-                                placeholder: "empty if none";
+                                placeholder: @tr("empty if none");
                                 width: (parent.width - Theme.s2) / 2;
+                                submitted => { root.submit(); }
                             }
 
                             bday-col := VerticalLayout {
@@ -270,7 +355,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 spacing: Theme.s2;
 
                                 bday-label-t := Text {
-                                    text: "When was it created?";
+                                    text: @tr("When was it created?");
                                     color: Theme.muted;
                                     font-size: Theme.t-caption;
                                     width: parent.width;
@@ -311,10 +396,14 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     font-size: Theme.t-caption;
                                     width: parent.width;
                                     wrap: word-wrap;
-                                    visible: OnboardingRestore.birthday-sel == 0;
-                                    height: OnboardingRestore.birthday-sel == 0 ? self.preferred-height : 0;
+                                    // P6-X136 item 3: show only while the hint has text —
+                                    // it is a Private-mode fact, so it follows the mode
+                                    // choice (empty while Fast is selected), not just the
+                                    // "I don't know" row.
+                                    visible: OnboardingRestore.birthday-hint != "";
+                                    height: OnboardingRestore.birthday-hint != "" ? self.preferred-height : 0;
                                     accessible-role: AccessibleRole.text;
-                                    accessible-label: "Full history cost";
+                                    accessible-label: @tr("Full history cost");
                                 }
                             }
                         }
@@ -344,7 +433,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                 // ── Step 1: restoring ──────────────────────────────────────────────
                 restoring := Rectangle {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     visible: OnboardingRestore.step == 1;
                     // The COLUMN's preferred height (P6-UI2g): a plain
                     // Rectangle's own `preferred-height` is 0, so anchoring on
@@ -361,17 +450,16 @@ export component OnboardingRestoreScreen inherits FocusScope {
                         height: self.preferred-height;
                         x: (parent.width - self.width) / 2;
                         title: OnboardingRestore.progress-title;
-                        title-label: "Restore progress";
-                        bar-label: "Restore progress bar";
+                        title-label: @tr("Restore progress");
+                        bar-label: @tr("Restore progress bar");
                         bar-visible: OnboardingRestore.bar-visible;
                         bar-fraction: OnboardingRestore.bar-fraction;
                         blocks-line: OnboardingRestore.blocks-line;
                         eta-line: OnboardingRestore.eta-line;
                         peers-line: OnboardingRestore.peers-line;
                         steps: OnboardingRestore.steps;
-                        total-fraction: OnboardingRestore.total-fraction;
                         note-line: OnboardingRestore.note-line;
-                        close-note: "You can close the window. The restore picks up where it left off when you open the wallet again.";
+                        close-note: @tr("Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off.");
                         cancel => {
                             OnboardingRestore.cancel-requested();
                         }
@@ -403,23 +491,20 @@ export component OnboardingRestoreScreen inherits FocusScope {
             // As wide as the form's content column (capped at
             // `content-max-sheet`), centred, so the buttons sit under the
             // words box, not under the window edge.
-            width: Math.min(parent.width, Theme.content-max-sheet);
+            width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
             visible: OnboardingRestore.step == 0;
             height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
-            padding-left: Theme.s4;
-            padding-right: Theme.s4;
             padding-bottom: Theme.s4;
             padding-top: Theme.s2;
             spacing: Theme.s2;
 
             actions := HorizontalLayout {
-                width: parent.width;
                 height: Theme.control-h;
                 cross-axis-alignment: center;
                 spacing: Theme.s3;
 
                 footer-cancel := KitButton {
-                    text: "Cancel";
+                    text: @tr("Cancel");
                     secondary: true;
                     disabled: OnboardingRestore.restore-in-flight;
                     clicked => {
@@ -428,12 +513,23 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 }
 
                 footer-restore := KitButton {
-                    text: "Restore wallet";
+                    text: @tr("Restore wallet");
                     // P6-V20: enabled only when Core's rule passes.
                     disabled: OnboardingRestore.restore-in-flight || !OnboardingRestore.checks.ok;
                     clicked => {
-                        OnboardingRestore.restore-requested();
+                        root.submit();
                     }
+                }
+
+                // P6-X121: after the buttons, which keep their place.
+                if root.fields-in-error : Text {
+                    text: @tr("Check the fields marked in red.");
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
                 }
             }
         }
@@ -470,12 +566,19 @@ export component OnboardingRestoreScreen inherits FocusScope {
         x: (root.width - self.width) / 2;
         y: Math.max(Theme.s4, (root.height - self.height) / 2);
         width: bday-sel.width;
-        height: Theme.s6 * 3 + Theme.s1 / 2;
+        // P6-X136 item 3: up to nine rows, clamped to the window height — the
+        // three-row box read as a stray strip. Centring is unchanged; the clamp
+        // keeps it inside at 480x360 (smaller windows scroll as before). The
+        // height is exactly nine rows (no slack) so a tenth never peeks in.
+        height: Math.min(Theme.s6 * 9, root.height - Theme.s4 * 2);
 
         Rectangle {
             width: 100%;
             height: 100%;
             background: Theme.surface;
+            // P6-X136 item 3: a 1px border line like the app's other popups.
+            border-color: Theme.border;
+            border-width: 1px;
             border-radius: Theme.r-md;
 
             bday-fs := FocusScope {

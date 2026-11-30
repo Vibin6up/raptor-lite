@@ -1,0 +1,16 @@
+# P6-X113 (fast restore: the deadline follows the work, a refused start runs the header pass again, the payments are counted, a slow server is said in plain words)
+.cards/P6-X113.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/tests/it/ui_home.rs

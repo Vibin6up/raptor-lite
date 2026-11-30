@@ -2001,10 +2001,7 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
             ..Default::default()
         });
     }
-    assert_eq!(
-        home().get_scan_note_text().as_str(),
-        "Still scanning. This balance is not final yet."
-    );
+    assert_eq!(home().get_scan_note_text().as_str(), UNSETTLED_NOTE);
     assert!(
         home().get_scan_progress_text().is_empty(),
         "no progress words on Home while the first scan runs"
@@ -2029,22 +2026,16 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
             ..Default::default()
         });
     }
-    assert_eq!(
-        home().get_scan_note_text().as_str(),
-        "Still scanning. This balance is not final yet."
-    );
+    assert_eq!(home().get_scan_note_text().as_str(), UNSETTLED_NOTE);
     assert_eq!(
         home().get_scan_progress_text().as_str(),
         "Checking for spent coins, 12,345 of 31,000,000"
     );
     // The REAL Home renders both lines (the screen binds the global).
     assert!(
-        ElementHandle::find_by_accessible_label(
-            app.as_ref(),
-            "Still scanning. This balance is not final yet."
-        )
-        .next()
-        .is_some(),
+        ElementHandle::find_by_accessible_label(app.as_ref(), UNSETTLED_NOTE)
+            .next()
+            .is_some(),
         "the real Home renders the note"
     );
     assert!(
@@ -2129,6 +2120,72 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
     );
 }
 
+/// P6-X133 (the owner's rc3c note): the Available amount never runs off a
+/// narrow window, up to every coin there can be; a wide window and a small
+/// sum keep the full size, and the card keeps its height.
+#[test]
+fn x133_the_available_amount_fits_a_narrow_window() {
+    let (app, vm) = app_on_home();
+    let (mut heights, mut widths) = (Vec::new(), Vec::new());
+    for (w, sats) in [
+        (1024.0_f32, 2_100_000_000_000_000_000_u64),
+        (480.0, 1_250_000_000),
+        (480.0, 362_183_450_019_076),
+        (480.0, 2_100_000_000_000_000_000),
+    ] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: 700.0,
+            }));
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            balances: Some(Balances {
+                confirmed_sats: sats,
+                ..Balances::default()
+            }),
+            ..Default::default()
+        });
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+        let find = |id: &str| {
+            ElementHandle::find_by_element_id(app.as_ref(), id)
+                .next()
+                .unwrap_or_else(|| panic!("{w}: {id}"))
+        };
+        let (card, title, amount) = (
+            find("HomeScreen::available"),
+            find("AvailableCard::title-t"),
+            find("AvailableCard::amount-t"),
+        );
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let (ap, asz) = (amount.absolute_position(), amount.size());
+        assert!(
+            ap.x + asz.width <= cp.x + cs.width - 24.0 + 1.0,
+            "{w}, {sats}: the amount ends at {:.1}, the card's content at {:.1}",
+            ap.x + asz.width,
+            cp.x + cs.width - 24.0
+        );
+        assert!(
+            ap.x >= title.absolute_position().x + title.size().width,
+            "{w}, {sats}: the amount starts right of its title"
+        );
+        widths.push(asz.width);
+        heights.push((w, cs.height));
+    }
+    let narrow: Vec<f32> = heights
+        .iter()
+        .filter(|(w, _)| *w < 500.0)
+        .map(|(_, h)| *h)
+        .collect();
+    assert!(
+        narrow.iter().all(|h| (h - narrow[0]).abs() <= 1.0),
+        "the card keeps its height: {narrow:?}"
+    );
+    // The largest sum: its full size at 1024, smaller at 480.
+    assert!(widths[0] > widths[3] + 50.0, "{widths:?}");
+}
+
 /// P6-X69c (card test): the note and the worst-case words (a long-history
 /// re-check) fit the window at 1024x700 and at the 480x360 minimum — both
 /// lines sit in the FIXED section above the rows Flickable, so at the
@@ -2137,6 +2194,10 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
 /// clipped.
 #[test]
 fn home_scan_note_and_words_fit_at_1024_and_480() {
+    assert_eq!(
+        UNSETTLED_NOTE,
+        "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+    );
     let (app, vm) = app_on_home();
     let settle = || {
         for _ in 0..6 {
@@ -2304,7 +2365,7 @@ mod p6_x110_sync_bar {
     use rl_gui::events::{UiFlush, snapshot_to_flush};
     use rl_gui::vm::AppVm;
     use rl_gui::vm::format::TimeZone;
-    use rl_gui::vm::home::HomeVm;
+    use rl_gui::vm::home::{HomeVm, UNSETTLED_NOTE};
     use rl_gui::vm::onboarding_restore::ScanContext;
     use rl_gui::vm::router::Screen;
     use rl_gui::vm::sync_bar::{
@@ -2440,7 +2501,7 @@ mod p6_x110_sync_bar {
             (sp(Scanning, TIP - 5, TIP), none()),
             (
                 sp(Scanning, TIP, TIP),
-                with_step("verifying the last 720 blocks"),
+                with_step("reading 2,638 blocks for futures and assets"),
             ),
             (sp(SteadyState, TIP, TIP), none()),
         ];
@@ -2477,9 +2538,15 @@ mod p6_x110_sync_bar {
             fast: Some(FastRestoreStatus::Asking),
             ..ScanContext::default()
         };
+        // P6-X113: the payments, once a server has listed them.
+        let checking = ScanContext {
+            payments: Some((1_200, 3_815)),
+            ..electrum.clone()
+        };
         for (ctx, left) in [
             (headers, "Downloading headers, 12,000 of 400,000"),
             (electrum, "Asking the Electrum servers"),
+            (checking, "Checking payment 1,200 of 3,815"),
         ] {
             let mut vm = HomeVm::new();
             at(&mut vm, 0, &sp(Scanning, 0, TIP), &ctx);
@@ -2539,7 +2606,7 @@ mod p6_x110_sync_bar {
         assert_eq!(vm.sync_pill(None).0, "Syncing 95 %");
         let check = with_step("checking 3 withheld transactions");
         at(&mut vm, 15_000, &sp(Scanning, TIP, TIP), &check);
-        assert_eq!(vm.bar_left(), "Checking 3 withheld transactions");
+        assert_eq!(vm.bar_left(), "Checking a few blocks once more");
         assert!(!vm.bar().done());
         // Core's word comes through the slot, with no new line.
         vm.set_scan_state(Some(ScanState::Settled));
@@ -2547,6 +2614,52 @@ mod p6_x110_sync_bar {
         assert!(vm.bar().done());
         assert_eq!(vm.bar().percent(), Some(100));
         assert_eq!(vm.sync_pill(None).0, "Synced · #1,483,390");
+    }
+
+    /// P6-X118 (item 5): the catch-up checks withheld blocks between two
+    /// batches; its words took the bar's text and the pill for a second each
+    /// time. While blocks are being scanned they stay the scan's.
+    #[test]
+    fn x118_a_withheld_check_during_a_pass_is_not_shown() {
+        for (step, after) in [
+            (
+                "checking 3 withheld transactions",
+                "Checking a few blocks once more",
+            ),
+            (
+                "checking 1 withheld transaction",
+                "Checking a few blocks once more",
+            ),
+        ] {
+            let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
+            let mut t = SHOW;
+            for behind in [700, 650, 600, 40] {
+                let left = format!(
+                    "Scanned {} of 1,483,390 blocks",
+                    rl_gui::vm::futures::group_digits(TIP - behind)
+                );
+                let s = sp(Scanning, TIP - behind, TIP);
+                for ctx in [none(), with_step(step), none()] {
+                    t += 500;
+                    at(&mut vm, t, &s, &ctx);
+                    assert_eq!(vm.bar_left(), left, "{step}");
+                    let pill = vm.sync_pill(ctx.step.as_deref()).0;
+                    assert!(
+                        pill.starts_with("Syncing ") && pill.ends_with(" %"),
+                        "{pill}"
+                    );
+                }
+            }
+            // The last blocks are in: now the check is what goes on.
+            t += 500;
+            at(&mut vm, t, &sp(Scanning, TIP, TIP), &with_step(step));
+            assert_eq!(vm.bar_left(), after);
+            assert_eq!(vm.sync_pill(Some(step)).0, after);
+            assert!(
+                !vm.bar().done(),
+                "finding 014: not synced before Core says so"
+            );
+        }
     }
 
     #[test]
@@ -3078,9 +3191,26 @@ mod p6_x110_sync_bar {
         tick_at(&vm, SHOW);
         assert_eq!(app.global::<Home>().get_scan_progress_text(), "");
         assert_eq!(app.global::<Home>().get_bar_left(), words);
-        assert_eq!(
-            app.global::<Home>().get_scan_note_text(),
-            "Still scanning. This balance is not final yet."
+        assert_eq!(app.global::<Home>().get_scan_note_text(), UNSETTLED_NOTE);
+    }
+
+    /// P6-X118: the longer note in the smallest window, with the bar up.
+    #[test]
+    fn x118_the_note_fits_the_smallest_window_under_the_bar() {
+        let (app, vm) = app_on_home();
+        resize(&app, 480.0, 360.0);
+        vm.lock()
+            .expect("vm lock")
+            .home_mut()
+            .set_scan_state(Some(ScanState::Initial));
+        flush_at(&vm, 0, &sp(Scanning, 26_975, TIP));
+        flush_at(&vm, SHOW, &sp(Scanning, 26_975, TIP));
+        assert!(by_label(&app, "Sync progress").is_some(), "the bar is up");
+        let note = by_label(&app, UNSETTLED_NOTE).expect("the note");
+        let (p, z) = (note.absolute_position(), note.size());
+        assert!(
+            p.x >= 0.0 && p.x + z.width <= 480.0 && p.y + z.height <= 360.0,
+            "{p:?} {z:?}"
         );
     }
 
@@ -3133,6 +3263,264 @@ mod p6_x110_sync_bar {
             let v = vm.lock().expect("vm lock");
             assert_eq!(v.home().bar().percent(), Some(25));
             assert!(!v.home().bar().space(), "its second runs again");
+        }
+    }
+}
+
+/// P6-X118: a restore or an import comes to Home when its block scan begins.
+/// More than 20,000 blocks to go: one notice says what goes on.
+mod p6_x118_scan_notice {
+    use super::app_on_home;
+    use crate::support::input::{click, press_key};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use rl_core::api::{SyncPhase, SyncProgress};
+    use rl_core::spv::{FastRestoreStatus, ScanState};
+    use rl_gui::events::UiFlush;
+    use rl_gui::vm::AppVm;
+    use rl_gui::vm::onboarding_restore::ScanContext;
+    use rl_gui::vm::router::Screen;
+    use slint::ComponentHandle;
+    use slint::platform::Key;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+
+    const TIP: u32 = 1_483_390;
+    const TITLE: &str = "Scanning the blockchain";
+    const TEXT: &str = "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done.";
+
+    type Vm = Rc<Mutex<AppVm>>;
+
+    fn settle() {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
+    fn feed_in(vm: &Vm, phase: SyncPhase, height: u32, ctx: ScanContext) {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_scan_context(Some(ctx));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase,
+                height,
+                target_height: TIP,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+        drop(v);
+        settle();
+    }
+
+    fn scanning(vm: &Vm, left: u32) {
+        feed_in(vm, SyncPhase::Scanning, TIP - left, ScanContext::default());
+    }
+
+    /// The screen's end and the services screen's, as the app calls them.
+    fn to_home(vm: &Vm, end: fn(&mut AppVm)) {
+        let mut v = vm.lock().expect("vm lock");
+        end(&mut v);
+        assert_eq!(v.route(), Screen::OnboardingServices);
+        v.finish_services();
+        assert_eq!(v.route(), Screen::Home);
+        drop(v);
+        settle();
+    }
+
+    fn up(app: &Rc<rl_gui::App>) -> bool {
+        let has = |label| {
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_some()
+        };
+        assert_eq!(has(TITLE), has(TEXT), "the title and the text");
+        has(TITLE)
+    }
+
+    /// Home, come from an import with `left` blocks to scan.
+    fn imported(left: u32) -> (Rc<rl_gui::App>, Vm) {
+        let (app, vm) = app_on_home();
+        scanning(&vm, left);
+        to_home(&vm, AppVm::finish_import);
+        (app, vm)
+    }
+
+    fn ok(app: &Rc<rl_gui::App>) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "OK")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .expect("the OK button")
+    }
+
+    #[test]
+    fn more_than_twenty_thousand_blocks_left_show_it() {
+        for end in [AppVm::finish_import, AppVm::finish_restore] {
+            for (left, shown) in [(20_000, false), (20_001, true), (1_000_000, true)] {
+                let (app, vm) = app_on_home();
+                // The scan's first line comes before the move to Home …
+                scanning(&vm, left);
+                assert!(!up(&app), "an app on Home anyway: no notice");
+                to_home(&vm, end);
+                assert_eq!(up(&app), shown, "{left} left");
+                assert_eq!(app.get_scan_notice_ok_focused(), shown);
+                // … or after it. Once decided, a longer rest later asks nothing.
+                scanning(&vm, 400_000);
+                assert_eq!(up(&app), shown, "{left} left: decided");
+            }
+        }
+    }
+
+    #[test]
+    fn it_waits_for_the_line_that_knows_how_much_is_left() {
+        let (app, vm) = app_on_home();
+        to_home(&vm, AppVm::finish_restore);
+        assert!(!up(&app), "no line yet");
+        feed_in(
+            &vm,
+            SyncPhase::Headers,
+            TIP - 900_000,
+            ScanContext::default(),
+        );
+        feed_in(&vm, SyncPhase::Scanning, 0, ScanContext::default());
+        for ctx in [
+            ScanContext {
+                extension: Some((1, 100)),
+                ..ScanContext::default()
+            },
+            ScanContext {
+                fast: Some(FastRestoreStatus::Asking),
+                ..ScanContext::default()
+            },
+        ] {
+            feed_in(&vm, SyncPhase::Scanning, 100_000, ctx);
+            assert!(!up(&app), "not the scan yet");
+        }
+        scanning(&vm, 700_000);
+        assert!(up(&app));
+    }
+
+    #[test]
+    fn ok_return_and_escape_close_it_for_good() {
+        for how in ["click", "return", "space", "escape"] {
+            let (app, vm) = imported(700_000);
+            assert!(up(&app));
+            assert!(app.get_scan_notice_ok_focused(), "OK takes the keyboard");
+            press_key(app.as_ref(), Key::Tab);
+            assert!(app.get_scan_notice_ok_focused(), "Tab stays on OK");
+            match how {
+                "click" => click(app.as_ref(), &ok(&app)),
+                "return" => press_key(app.as_ref(), Key::Return),
+                "space" => press_key(app.as_ref(), " "),
+                _ => press_key(app.as_ref(), Key::Escape),
+            }
+            settle();
+            assert!(!up(&app), "{how}");
+            assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+            scanning(&vm, 650_000);
+            crate::support::route_to(&vm, Screen::Settings);
+            crate::support::route_to(&vm, Screen::Home);
+            scanning(&vm, 600_000);
+            assert!(!up(&app), "{how}: once");
+        }
+    }
+
+    #[test]
+    fn the_page_behind_it_takes_no_click() {
+        let (app, _vm) = imported(700_000);
+        let receive = ElementHandle::find_by_accessible_label(app.as_ref(), "Receive")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .expect("Home's Receive");
+        click(app.as_ref(), &receive);
+        settle();
+        assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+        assert!(up(&app));
+        press_key(app.as_ref(), Key::Return);
+        click(app.as_ref(), &receive);
+        settle();
+        assert_eq!(app.get_route_mirror(), Screen::Receive.discriminant());
+    }
+
+    /// A reopen in the middle of the scan lands on Home, as before: no notice.
+    #[test]
+    fn a_reopen_shows_none() {
+        let (app, vm) = app_on_home();
+        vm.lock()
+            .expect("vm lock")
+            .home_mut()
+            .set_scan_state(Some(ScanState::Initial));
+        for left in [700_000, 650_000] {
+            scanning(&vm, left);
+            assert!(!up(&app));
+        }
+    }
+
+    /// The lock screen hides it and keeps its focus; the unlock brings it back.
+    #[test]
+    fn a_lock_hides_it() {
+        let (app, vm) = imported(700_000);
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.lock_pressed();
+            let _ = v.pump_results();
+            assert_eq!(v.route(), Screen::Lock);
+            v.start();
+        }
+        settle();
+        assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+        assert!(!up(&app) && !app.get_scan_notice_ok_focused());
+        press_key(app.as_ref(), Key::Escape);
+        scanning(&vm, 690_000);
+        assert!(!up(&app), "not over the lock screen");
+        crate::support::route_to(&vm, Screen::Home);
+        settle();
+        assert!(up(&app), "Escape on the lock screen closed nothing");
+        assert!(app.get_scan_notice_ok_focused());
+    }
+
+    /// It talks about a running scan: it goes when that is over, or paused.
+    #[test]
+    fn it_goes_with_the_scan() {
+        let (app, vm) = imported(700_000);
+        vm.lock()
+            .expect("vm lock")
+            .home_mut()
+            .set_scan_state(Some(ScanState::Settled));
+        feed_in(&vm, SyncPhase::SteadyState, TIP, ScanContext::default());
+        assert!(!up(&app));
+
+        // Settled before Home came: nothing to say.
+        let (app, vm) = app_on_home();
+        feed_in(&vm, SyncPhase::SteadyState, TIP, ScanContext::default());
+        to_home(&vm, AppVm::finish_import);
+        scanning(&vm, 400_000);
+        assert!(!up(&app));
+    }
+
+    #[test]
+    fn it_fits_the_smallest_window() {
+        let (app, _vm) = imported(700_000);
+        for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+            app.window()
+                .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                    width: w,
+                    height: h,
+                }));
+            settle();
+            let text = |label| {
+                ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                    .next()
+                    .expect("shown")
+            };
+            let mut below = 0.0;
+            for e in [text(TITLE), text(TEXT), ok(&app)] {
+                let (p, z) = (e.absolute_position(), e.size());
+                assert!(p.x >= 0.0 && p.x + z.width <= w, "{w}x{h}: {p:?} {z:?}");
+                assert!(p.y >= below && p.y + z.height <= h, "{w}x{h}: {p:?} {z:?}");
+                below = p.y + z.height;
+            }
         }
     }
 }

@@ -1,0 +1,4154 @@
+# Raptor Lite GUI texts, fi. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: fi\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (noin {}, jos vahvistetaan nyt)"
+
+msgid " Fee Estimate: {}."
+msgstr " Kuluarvio: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM eli yli tämän lompakon 255 RTM:n rajan. Mitään ei lähetetty."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Yhdistä loput käynnistämällä työkalu uudelleen, kun tapahtumat ovat vahvistuneet."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " Tämä tiedosto määritti välityspalvelimen (socks5). Oletusasetuksilla yhteys muodostetaan ilman välityspalvelinta."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " on jo käytössä verkossa. Varoja ei käytetty. Valitse toinen nimi ja yritä uudelleen."
+
+msgid " are already used. Nothing was spent."
+msgstr " kaikki liikkeeseenlaskukerrat on jo käytetty. Varoja ei käytetty."
+
+msgid " decimal place"
+msgstr " desimaali"
+
+msgid " decimal places"
+msgstr " desimaalia"
+
+msgid " filter"
+msgstr " suodatin"
+
+msgid " inputs"
+msgstr " syötteitä"
+
+msgid " mints are used."
+msgstr " liikkeeseenlaskukertaa on käytetty."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" ei ole tuettu valuutta (lista on kiinteä)"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" ei ole kelvollinen host:port-palvelinmerkintä"
+
+msgid "#{} is listed twice"
+msgstr "#{} on listattu kahdesti"
+
+msgid "#{} is not held"
+msgstr "#{} ei ole hallussa"
+
+msgid "(unknown)"
+msgstr "(tuntematon)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", ja varakäynnistys epäonnistui myös ({})"
+
+msgid ", ready {}"
+msgstr ", valmis {}"
+
+msgid ", whichever comes first"
+msgstr ", sen mukaan, kumpi raja täyttyy ensin"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} käynnistys (unix-aika {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke toimii vain regtest-verkossa (verkko on {})"
+
+msgid "0 to 8"
+msgstr "0–8"
+
+msgid "1 block"
+msgstr "1 lohko"
+
+msgid "1 day"
+msgstr "1 päivä"
+
+msgid "1 hour"
+msgstr "1 tunti"
+
+msgid "1 input"
+msgstr "1 syöte"
+
+msgid "1 minute"
+msgstr "1 minuutti"
+
+msgid "1 peer"
+msgstr "1 vertainen"
+
+msgid "1 second"
+msgstr "1 sekunti"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1–65535. Tätä ei voi nostaa myöhemmin."
+
+msgid "1 transaction"
+msgstr "1 tapahtuma"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "Yksi tapahtuma lähetettiin. Se näkyy Toiminta-näkymässä siirtona itsellesi."
+
+msgid "12 characters"
+msgstr "12 merkkiä"
+
+msgid "12 words"
+msgstr "12 sanaa"
+
+msgid "12-hour"
+msgstr "12 tunnin kello"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 sanaa"
+
+msgid "24-hour"
+msgstr "24 tunnin kello"
+
+msgid "2FA code"
+msgstr "2FA-koodi"
+
+msgid "2FA is off."
+msgstr "2FA on poissa käytöstä."
+
+msgid "2FA is on."
+msgstr "2FA on käytössä."
+
+msgid "2FA is still on."
+msgstr "2FA on edelleen päällä."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA:ta ei otettu käyttöön. Palaa edelliseen näkymään ja aloita käyttöönotto uudelleen."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "2FA poistettiin käytöstä (palautustapa: {}, ajankohta: {})"
+
+msgid "3 peers"
+msgstr "3 vertaista"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3–128 merkkiä: A-Z, 0-9, piste, alaviiva"
+
+msgid "6 peers"
+msgstr "6 vertaista"
+
+msgid "6-digit code"
+msgstr "6-numeroinen koodi"
+
+msgid "<current month>"
+msgstr "<nykyinen kuukausi>"
+
+msgid "<genesis month>"
+msgstr "<genesis-kuukausi>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Future-maksussa RTM lähetetään heti. Vastaanottaja voi käyttää varat vasta, kun vahvistuksen jälkeen on kulunut määritetty aika tai kertynyt määritetty määrä lohkoja."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Tässä suunnitelmassa oleva kolikko on lukittu smartnode-vakuus. Mitään ei lähetetty."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Täsmälleen smartnode-vakuuden suuruinen kolikko lukitaan. Lukittua kolikkoa ei käytetä lähetyksissä, siirrettäessä kaikki varat avaimelta eikä syötteitä yhdistettäessä."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Tällä nimellä on jo tiedosto. Valitse toinen nimi."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Tämän niminen tiedosto on jo olemassa. Valitse toinen nimi tai kansio."
+
+msgid "A lower-case letter"
+msgstr "Pieni kirjain"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Louhintapalkkio ja smartnode-palkkio."
+
+msgid "A mining reward."
+msgstr "Louhintapalkkio."
+
+msgid "A mint is waiting for a block."
+msgstr "Liikkeeseenlasku odottaa lohkoa."
+
+msgid "A number"
+msgstr "Numero"
+
+msgid "A smartnode reward."
+msgstr "Smartnode-palkkio."
+
+msgid "A special character"
+msgstr "Erikoismerkki"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "Lompakko on jo olemassa tässä kansiossa. Käynnistä Raptor Lite uudelleen avataksesi se"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "Tässä kansiossa on jo lompakko. Käynnistä Raptor Lite uudelleen avataksesi sen."
+
+msgid "A wallet with this name"
+msgstr "Lompakko tällä nimellä"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Tällä nimellä on jo lompakko. Valitse toinen nimi."
+
+msgid "About"
+msgstr "Tietoja"
+
+msgid "About the time zone"
+msgstr "Tietoa aikavyöhykkeestä"
+
+msgid "About {} left"
+msgstr "Noin {} jäljellä"
+
+msgid "Account xpub (watch-only)"
+msgstr "Tilin xpub (vain seuranta)"
+
+msgid "Activity"
+msgstr "Toiminta"
+
+msgid "Add"
+msgstr "Lisää"
+
+msgid "Address"
+msgstr "Osoite"
+
+msgid "Address book"
+msgstr "Osoitekirja"
+
+msgid "Address copied"
+msgstr "Osoite kopioitu"
+
+msgid "Address is required"
+msgstr "Osoite on pakollinen"
+
+msgid "Address outside this wallet"
+msgstr "Tämän lompakon ulkopuolinen osoite"
+
+msgid "Addresses I send to"
+msgstr "Osoitteet, joihin lähetän"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Maksuja varten tallentamasi osoitteet. Niihin lähettämäsi kolikot lähtevät tästä lompakosta."
+
+msgid "All"
+msgstr "Kaikki"
+
+msgid "All "
+msgstr "Kaikki "
+
+msgid "All 3 mints are used."
+msgstr "Kaikki 3 liikkeeseenlaskukertaa on käytetty."
+
+msgid "All files"
+msgstr "Kaikki tiedostot"
+
+msgid "All mints of "
+msgstr "Omaisuuserän "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Omaisuuserän GOLD kaikki liikkeeseenlaskukerrat on jo käytetty. Varoja ei käytetty."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Omaisuuserän {} kaikki liikkeeseenlaskukerrat on jo käytetty. Varoja ei käytetty."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Kaikki lompakon yhteydet (vertaiset, Electrum, hinnat, päivitykset, IPFS) kulkevat välityspalvelimen kautta. Jos välityspalvelin ei toimi, lompakko ei muodosta yhteyksiä."
+
+msgid "All {} mints are used."
+msgstr "Kaikki {} liikkeeseenlaskukertaa on käytetty."
+
+msgid "All {} words valid"
+msgstr "Kaikki {} sanaa ovat kelvollisia"
+
+msgid "Allow changes later"
+msgstr "Salli muutokset myöhemmin"
+
+msgid "Allow previews"
+msgstr "Salli esikatselut"
+
+msgid "Allowed"
+msgstr "Sallittu"
+
+msgid "Always on"
+msgstr "Aina päällä"
+
+msgid "Amount"
+msgstr "Määrä"
+
+msgid "Amount (RTM)"
+msgstr "Määrä (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Määrä (fiat-valuutta)"
+
+msgid "Amount ({})"
+msgstr "Summa ({})"
+
+msgid "Amount copied"
+msgstr "Summa kopioitu"
+
+msgid "Amount is too large"
+msgstr "Summa on liian suuri"
+
+msgid "Amount must be more than zero"
+msgstr "Summan on oltava suurempi kuin nolla"
+
+msgid "Amount per mint"
+msgstr "Määrä liikkeeseenlaskua kohti"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Määrät pyöristetään aina alaspäin: {} näytetään muodossa {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Määrät näytetään täydellä tarkkuudella: {}."
+
+msgid "An ID is too large"
+msgstr "Tunniste on liian suuri"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Omaisuuserä on Raptoreum-verkon token, jota seurataan omaisuuserittäin joko keskenään vaihtokelpoisten yksiköiden määränä tai yksilöllisten tunnisteiden (NFT:t) joukkona."
+
+msgid "An input consolidation is already running"
+msgstr "Syötteiden yhdistäminen on jo käynnissä"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Syötteiden yhdistäminen on jo käynnissä. Mitään ei lähetetty"
+
+msgid "An upper-case letter"
+msgstr "Iso kirjain"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Toinen tapahtuma käyttää samoja kolikoita, joten tämä maksu ei todennäköisesti mene läpi. Tarkista Toiminta-näkymä ennen kuin lähetät uudelleen. Kolikot pysyvät varattuina, kunnes jompikumpi tapahtuma vahvistuu (enintään 48 h)"
+
+msgid "Another wallet's address…"
+msgstr "Toisen lompakon osoite…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Kuka tahansa tätä tietokonetta käyttävä voi lähettää varoja, kun lompakon lukitus on avattu."
+
+msgid "Apr"
+msgstr "Huhti"
+
+msgid "April"
+msgstr "Huhtikuu"
+
+msgid "Ask again before sending"
+msgstr "Kysy uudelleen ennen lähetystä"
+
+msgid "Ask first"
+msgstr "Kysy ensin"
+
+msgid "Ask the Electrum servers"
+msgstr "Kysy Electrum-palvelimilta"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Pyydetäänkö tämän omaisuuserän metatiedot palvelimelta {}? Palvelin saa tietää, että olet kiinnostunut tästä omaisuuserästä."
+
+msgid "Asking the Electrum servers"
+msgstr "Kysytään Electrum-palvelimilta"
+
+msgid "Asking the server…"
+msgstr "Kysytään palvelimelta…"
+
+msgid "Asking {}…"
+msgstr "Kysytään palvelimelta {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Tila kysyy tietoja Electrum-palvelimilta, jotka näkevät IP-osoitteesi ja ne osoitteet, joita kyselyt koskevat. VPN piilottaa IP-osoitteesi palvelimilta."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Tarkistaa GitHubista kerran päivässä, onko Raptor Lite -sovelluksesta saatavilla uudempi versio. Mitään ei ladata automaattisesti."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Sovellus pyytää todennussovelluksen koodia, kun avaat lompakon lukituksen. Tämä suojaa sovellusta tällä tietokoneella. Henkilö, jolla on kopio lompakkotiedostostasi ja salasanasi, voi silti avata lompakon. Käytä siksi vahvaa salasanaa."
+
+msgid "Asset ID"
+msgstr "Omaisuuserän tunnus"
+
+msgid "Asset amount"
+msgstr "Omaisuuserän määrä"
+
+msgid "Asset caption"
+msgstr "Omaisuuserän kuvateksti"
+
+msgid "Asset decimals"
+msgstr "Omaisuuserän desimaalit"
+
+msgid "Asset detail"
+msgstr "Omaisuuserän tiedot"
+
+msgid "Asset name"
+msgstr "Omaisuuserän nimi"
+
+msgid "Asset preview"
+msgstr "Omaisuuserän esikatselu"
+
+msgid "Asset unique IDs"
+msgstr "Omaisuuserän yksilölliset tunnukset"
+
+msgid "Asset unit"
+msgstr "Omaisuuserän yksikkö"
+
+msgid "Asset · confirmed"
+msgstr "Omaisuuserä · vahvistettu"
+
+msgid "Assets"
+msgstr "Omaisuuserät"
+
+msgid "Aug"
+msgstr "Elo"
+
+msgid "August"
+msgstr "Elokuu"
+
+msgid "Authenticator code"
+msgstr "Todennussovelluksen koodi"
+
+msgid "Auto-lock"
+msgstr "Automaattinen lukitus"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Automaattinen lukitus · lähettäminen · salasana · palautussanojen näyttäminen (varmuuskopio)"
+
+msgid "Available"
+msgstr "Käytettävissä"
+
+msgid "Available "
+msgstr "Käytettävissä "
+
+msgid "Available: {} RTM"
+msgstr "Käytettävissä: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Käytettävissä: … RTM"
+
+msgid "Back"
+msgstr "Takaisin"
+
+msgid "Back up first:"
+msgstr "Tee varmuuskopio ensin:"
+
+msgid "Back up the wallet file"
+msgstr "Varmuuskopioi lompakkotiedosto"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Varmuuskopioi lompakkotiedosto salattuna"
+
+msgid "Backup file"
+msgstr "Varmuuskopiotiedosto"
+
+msgid "Backup password"
+msgstr "Varmuuskopion salasana"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Varmuuskopio palautettu. Avaa lompakon lukitus sen salasanalla. Lompakko jatkaa synkronointia varmuuskopiointihetkestä."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Varmuuskopio tallennettu ({}) nimellä {}"
+
+msgid "Balance"
+msgstr "Saldo"
+
+msgid "Base32 in fours"
+msgstr "Base32 nelikoissa"
+
+msgid "Before you make a new address"
+msgstr "Ennen uuden osoitteen luomista"
+
+msgid "Begin"
+msgstr "Aloita"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Aloita (OK)"
+
+msgid "Block height: {}"
+msgstr "Lohkon korkeus: {}"
+
+msgid "Block {}"
+msgstr "Lohko {}"
+
+msgid "Block {} of {}"
+msgstr "Lohko {} / {}"
+
+msgid "Blocks"
+msgstr "Lohkot"
+
+msgid "Blocks line"
+msgstr "Lohkorivi"
+
+msgid "Blue"
+msgstr "Sininen"
+
+msgid "Build future send"
+msgstr "Luo Future-maksu"
+
+msgid "Building…"
+msgstr "Luodaan…"
+
+msgid "Button"
+msgstr "Painike"
+
+msgid "CSV file"
+msgstr "CSV-tiedosto"
+
+msgid "Cancel"
+msgstr "Peruuta"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Kopiointi ei onnistu, koska osoitteita on useita"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Kopiointi ei onnistu, koska tapahtumassa on useita lähtöjä"
+
+msgid "Catching up 1 new block"
+msgstr "Synkronoidaan 1 uusi lohko"
+
+msgid "Catching up {} new blocks"
+msgstr "Synkronoidaan {} uutta lohkoa"
+
+msgid "Certificate question"
+msgstr "Varmenteen luottamiskysely"
+
+msgid "Change password"
+msgstr "Vaihda salasana"
+
+msgid "Change — back to your wallet"
+msgstr "Vaihtoraha — takaisin lompakkoosi"
+
+msgid "Changes later"
+msgstr "Muutokset myöhemmin"
+
+msgid "Changing the switch failed — try again"
+msgstr "Kytkimen tilan muuttaminen epäonnistui — yritä uudelleen"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Tarkista omaisuuserien nimet Raptoreum-lohkoketjuselaimella"
+
+msgid "Check for updates"
+msgstr "Tarkista päivitykset"
+
+msgid "Check the fields marked in red."
+msgstr "Tarkista punaisella merkityt kentät."
+
+msgid "Check this computer's date and time."
+msgstr "Tarkista tämän tietokoneen päivämäärä ja aika."
+
+msgid "Checking a few blocks once more"
+msgstr "Tarkistetaan muutama lohko uudelleen"
+
+msgid "Checking for spent coins"
+msgstr "Tarkistetaan, mitkä kolikot on käytetty"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Tarkistetaan, mitkä kolikot on käytetty ({} / {})"
+
+msgid "Checking payment {} of {}"
+msgstr "Tarkistetaan maksu {} / {}"
+
+msgid "Chip"
+msgstr "Tunniste"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Valitse Raptor Lite -sovelluksella tehty varmuuskopiotiedosto, anna lompakolle nimi ja syötä varmuuskopiota luotaessa käytetty salasana."
+
+msgid "Choose a file name"
+msgstr "Valitse tiedostonimi"
+
+msgid "Choose a file name for the backup."
+msgstr "Valitse varmuuskopion tiedostonimi."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Valitse kansio Raptor Liten datakansion ulkopuolelta."
+
+msgid "Choose a new password"
+msgstr "Valitse uusi salasana"
+
+msgid "Choose a password"
+msgstr "Valitse salasana"
+
+msgid "Choose a strong password"
+msgstr "Valitse vahva salasana"
+
+msgid "Choose a wallet name"
+msgstr "Valitse lompakon nimi"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Valitse yksi tämän lompakon omista osoitteista"
+
+msgid "Choose the backup file."
+msgstr "Valitse varmuuskopiotiedosto."
+
+msgid "Choose wallet file…"
+msgstr "Valitse lompakkotiedosto…"
+
+msgid "Clear end date"
+msgstr "Tyhjennä loppupäivä"
+
+msgid "Clear start date"
+msgstr "Tyhjennä aloituspäivä"
+
+msgid "Close"
+msgstr "Sulje"
+
+msgid "Close anyway"
+msgstr "Sulje silti"
+
+msgid "Close menu"
+msgstr "Sulje valikko"
+
+msgid "Close the status legend"
+msgstr "Sulje tilaselite"
+
+msgid "Close window note"
+msgstr "Ikkunan sulkemista koskeva huomautus"
+
+msgid "Code"
+msgstr "Koodi"
+
+msgid "Code from your app"
+msgstr "Koodi sovelluksestasi"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Future-maksuihin lukitut kolikot vapautuvat tietyn lohkomäärän tai ajan kuluttua."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Future-maksuihin lukitut kolikot pysyvät tässä lompakossa."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Kolikot, joita ei voi vielä käyttää, pysyvät tässä lompakossa."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Kolikot, joiden siirtäminen ei ole kannattavaa, jäädytetään niiden saapuessa. Poista kolikon jäädytys, jos haluat käyttää sitä muiden kolikoidesi kanssa."
+
+msgid "Coins you can spend now."
+msgstr "Kolikot, joita voit käyttää nyt."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Kolikot, joita voit käyttää nyt. ≈-rivi näyttää niiden arvioidun arvon valitsemassasi valuutassa."
+
+msgid "Colour scheme"
+msgstr "Väriteema"
+
+msgid "Combine inputs smaller than"
+msgstr "Yhdistä syötteet, joiden arvo alittaa"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Yhdistää useita pieniä syötteitä muutamaksi suureksi, jotta suuret maksut mahtuvat yhteen tapahtumaan."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Syötteiden yhdistäminen linkittää niiden osoitteet toisiinsa lohkoketjussa. Käyttämätön osoite pitää tuloksen erillään osoitteista, jotka olet jo jakanut."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Syötteiden yhdistämiseen tarvitaan tämän lompakon avaimet. Seurantalompakko ei voi yhdistää syötteitä"
+
+msgid "Confirm"
+msgstr "Vahvista"
+
+msgid "Confirm and send"
+msgstr "Vahvista ja lähetä"
+
+msgid "Confirmation question"
+msgstr "Vahvistuskysymys"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Vahvistukset: {} · Lohkon korkeus: {}"
+
+msgid "Confirmed"
+msgstr "Vahvistettu"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Vahvistettu — 6 lohkovahvistusta tai InstantSend-lukitulle maksulle 1 lohkovahvistus."
+
+msgid "Conflicted"
+msgstr "Ristiriitainen"
+
+msgid "Connect to the network"
+msgstr "Yhdistä verkkoon"
+
+msgid "Connecting"
+msgstr "Yhdistetään"
+
+msgid "Connecting to peers"
+msgstr "Yhdistetään vertaisiin"
+
+msgid "Connecting…"
+msgstr "Yhdistetään…"
+
+msgid "Connections"
+msgstr "Yhteydet"
+
+msgid "Contact"
+msgstr "Yhteystieto"
+
+msgid "Contact address"
+msgstr "Yhteystiedon osoite"
+
+msgid "Contact address copied"
+msgstr "Yhteystiedon osoite kopioitu"
+
+msgid "Contact name"
+msgstr "Yhteystiedon nimi"
+
+msgid "Continue"
+msgstr "Jatka"
+
+msgid "Copied"
+msgstr "Kopioitu"
+
+msgid "Copy address"
+msgstr "Kopioi osoite"
+
+msgid "Copy amount"
+msgstr "Kopioi summa"
+
+msgid "Copy contact address"
+msgstr "Kopioi yhteystiedon osoite"
+
+msgid "Copy contact address {}"
+msgstr "Kopioi yhteystiedon osoite {}"
+
+msgid "Copy failed"
+msgstr "Kopiointi epäonnistui"
+
+msgid "Copy input address"
+msgstr "Kopioi syötteen osoite"
+
+msgid "Copy my address"
+msgstr "Kopioi oma osoite"
+
+msgid "Copy my address {}"
+msgstr "Kopioi oma osoite {}"
+
+msgid "Copy output address"
+msgstr "Kopioi lähdön osoite"
+
+msgid "Copy payment link"
+msgstr "Kopioi maksulinkki"
+
+msgid "Copy transaction ID"
+msgstr "Kopioi tapahtuman tunnus"
+
+msgid "Copy transaction id"
+msgstr "Kopioi tapahtuman tunnus"
+
+msgid "Copy {}"
+msgstr "Kopioi {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Lohkoketjuselainta ei voitu avata: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Linkkiä ei voitu avata: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Lompakon historiaa ei voitu avata. Yritetään uudelleen. Saldo ja Toiminta-näkymän tiedot voivat olla puutteellisia, kunnes historian avaaminen onnistuu."
+
+msgid "Could not save the contact"
+msgstr "Yhteystietoa ei voitu tallentaa"
+
+msgid "Could not save the label"
+msgstr "Tunnistetta ei voitu tallentaa"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Omaisuuserän {} metatietoja ei voitu varmentaa… — yritetään uudelleen"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Lompakkoa ei voitu varmuuskopioida. Yritä uudelleen."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Vakuuden lukitusta ei voitu muuttaa. Yritä uudelleen"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Tätä nimeä ei voitu tarkistaa nyt. Verkko tarkistaa nimen luonnin yhteydessä. Jos nimi on jo käytössä, kulua ei veloiteta."
+
+msgid "Couldn't count the transactions."
+msgstr "Tapahtumia ei voitu laskea."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Lompakkoa ei voitu luoda. Yritä uudelleen"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Ei saatu käyttämätöntä osoitetta. Yritä uudelleen"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Lompakkoa ei voitu tuoda. Tarkista syöttämäsi tiedot ja yritä uudelleen"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Toimintaa ei voitu ladata. Voit yrittää uudelleen avaamalla Toiminta-sivun uudestaan."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Asetuksia ei voitu ladata. Yritetään uudelleen"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Yhdistämistä ei voitu suunnitella. Yritä uudelleen"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum-palvelimiin ei saatu yhteyttä. Käytetään vertaisverkkoa (hitaampi, yksityisempi)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Yhteys verkkoon ei onnistunut, joten mitään ei lähetetty. Tarkista internet-yhteys ja yritä uudelleen"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Lompakkotiedostoa ei voitu lukea tai tallentaa. Tarkista kansio ja vapaa levytila ja yritä sitten uudelleen"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Tiedostoa ei voitu lukea. Yritä uudelleen tai valitse toinen tiedosto."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Lompakon tapahtumia ei voitu lukea. Yritä uudelleen."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Varmuuskopiota ei voitu palauttaa. Yritä uudelleen."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Lompakkoa ei voitu palauttaa. Tarkista syöttämäsi tiedot ja yritä uudelleen"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Varmuuskopiota ei voitu tallentaa sinne. Tarkista kansio ja yritä uudelleen."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Tiedostoa ei voitu tallentaa sinne. Tarkista kansio ja yritä uudelleen."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Asetuksia ei voitu tallentaa. Yritä uudelleen"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Esikatseluita ei voitu ottaa käyttöön. Yritä uudelleen"
+
+msgid "Counting…"
+msgstr "Lasketaan…"
+
+msgid "Create a new wallet"
+msgstr "Luo uusi lompakko"
+
+msgid "Create a wallet"
+msgstr "Luo lompakko"
+
+msgid "Create asset"
+msgstr "Luo omaisuuserä"
+
+msgid "Create wallet"
+msgstr "Luo lompakko"
+
+msgid "Create {}"
+msgstr "Luo {}"
+
+msgid "Created asset {}"
+msgstr "Omaisuuserä {} luotu"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Luonti maksaa {} RTM. Jokainen liikkeeseenlaskukerta maksaa lisäksi {} RTM. Verkko määrää tämän kulun. Nimen saa se, joka käyttää sitä ensimmäisenä omaisuuserän luonnissa."
+
+msgid "Creation fee"
+msgstr "Luontikulu"
+
+msgid "Currency"
+msgstr "Valuutta"
+
+msgid "Current password"
+msgstr "Nykyinen salasana"
+
+msgid "Custom"
+msgstr "Mukautettu"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Mukautettu kulu (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Mukautettu · {} sat/vB"
+
+msgid "Dark"
+msgstr "Tumma"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Tiedoston päivämäärät ovat tämän aikavyöhykkeen mukaisia. Voit vaihtaa aikavyöhykettä kohdassa Asetukset → Aika. Ota käyttöön Säädä aikavyöhyke manuaalisesti ja valitse aikavyöhyke."
+
+msgid "Day"
+msgstr "Päivä"
+
+msgid "Days"
+msgstr "Päivää"
+
+msgid "Dec"
+msgstr "Joulu"
+
+msgid "December"
+msgstr "Joulukuu"
+
+msgid "Decimal places"
+msgstr "Desimaalien määrä"
+
+msgid "Decimals"
+msgstr "Desimaalit"
+
+msgid "Decimals: {}"
+msgstr "Desimaalit: {}"
+
+msgid "Delete"
+msgstr "Poista"
+
+msgid "Delete {}"
+msgstr "Poista {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Poistetaanko {}? Nimi katoaa myös historiariveiltä."
+
+msgid "Details"
+msgstr "Yksityiskohdat"
+
+msgid "Digits only"
+msgstr "Vain numerot"
+
+msgid "Dismiss"
+msgstr "Sulje"
+
+msgid "Dismiss the 2FA line"
+msgstr "Piilota 2FA-ilmoitus"
+
+msgid "Don't send"
+msgstr "Älä lähetä"
+
+msgid "Done"
+msgstr "Valmis"
+
+msgid "Download block headers"
+msgstr "Lataa lohko-otsakkeet"
+
+msgid "Downloading headers"
+msgstr "Ladataan lohko-otsakkeita"
+
+msgid "Downloading headers, {}"
+msgstr "Ladataan lohko-otsakkeita, {}"
+
+msgid "Downloading older headers"
+msgstr "Ladataan vanhempia lohko-otsakkeita"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Lataa esikatselukuvan IPFS-yhdyskäytävästä vain, kun avaat omaisuuserän."
+
+msgid "Dropped"
+msgstr "Hylätty"
+
+msgid "Dump file"
+msgstr "Avainvientitiedosto"
+
+msgid "Duration is too large"
+msgstr "Kesto on liian pitkä"
+
+msgid "Dust"
+msgstr "Pöly"
+
+msgid "ETA line"
+msgstr "Jäljellä olevan ajan arvio"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Jokainen liikkeeseenlasku luo täsmälleen tämän määrän tokeneita. Määrä lukitaan omaisuuserää luotaessa."
+
+msgid "Economy"
+msgstr "Edullinen"
+
+msgid "Edit contact"
+msgstr "Muokkaa yhteystietoa"
+
+msgid "Edit label"
+msgstr "Muokkaa tunnistetta"
+
+msgid "Edit label of {}"
+msgstr "Muokkaa kohteen {} selitettä"
+
+msgid "Edit transaction label"
+msgstr "Muokkaa tapahtuman tunnistetta"
+
+msgid "Edit {}"
+msgstr "Muokkaa {}"
+
+msgid "Electrum servers"
+msgstr "Electrum-palvelimet"
+
+msgid "Electrum, verified"
+msgstr "Electrum, tiedot varmennetaan"
+
+msgid "Empty script"
+msgstr "Tyhjä skripti"
+
+msgid "Empty: use the curated servers"
+msgstr "Jätä tyhjäksi, jos haluat käyttää valmiiksi valittuja palvelimia"
+
+msgid "Enable Electrum"
+msgstr "Ota Electrum käyttöön"
+
+msgid "End date"
+msgstr "Loppupäivä"
+
+msgid "Enter 0 to 8."
+msgstr "Syötä 0–8."
+
+msgid "Enter a duration"
+msgstr "Syötä kesto"
+
+msgid "Enter a file name for the backup."
+msgstr "Syötä varmuuskopion tiedostonimi."
+
+msgid "Enter a file name for the export."
+msgstr "Anna tiedostonimi vientiä varten."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Syötä luku väliltä 1–65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Syötä luku kuten 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Syötä minuuttien määrä"
+
+msgid "Enter a password."
+msgstr "Syötä salasana."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Syötä kelvollinen palautussanojen sarja, jossa on 12 tai 24 sanaa"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Syötä kelvollinen RTM-osoite, johon liikkeeseen laskettavat yksiköt lähetetään."
+
+msgid "Enter a whole number"
+msgstr "Syötä kokonaisluku"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Syötä kokonaisluku väliltä 1–21 000 000 000."
+
+msgid "Enter an amount"
+msgstr "Syötä summa"
+
+msgid "Enter an amount above zero"
+msgstr "Syötä nollaa suurempi summa"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Syötä 1–60 minuuttia"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Syötä koodi todennussovelluksestasi."
+
+msgid "Enter the password the backup was made with."
+msgstr "Syötä salasana, jolla varmuuskopio tehtiin."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Syötä dumpwallet-komennolla luodun avainvientitiedoston polku"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Syötä nollauskoodi, jonka tallensit, kun otit kaksivaiheisen todennuksen (2FA) käyttöön, sekä salasanasi. Tämä poistaa 2FA:n käytöstä; lompakko pysyy lukittuna."
+
+msgid "Enter the reset code."
+msgstr "Syötä nollauskoodi."
+
+msgid "Enter the wallet password."
+msgstr "Syötä lompakon salasana."
+
+msgid "Enter your WIF private key"
+msgstr "Syötä yksityinen avaimesi WIF-muodossa"
+
+msgid "Enter your account xpub"
+msgstr "Syötä tilin xpub"
+
+msgid "Enter your current password"
+msgstr "Syötä nykyinen salasanasi"
+
+msgid "Enter your password"
+msgstr "Syötä salasanasi"
+
+msgid "Enter your password first"
+msgstr "Syötä ensin salasanasi"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Syötä palautussanat ja salasanasi. Tämä poistaa kaksivaiheisen todennuksen (2FA) käytöstä; lompakko pysyy lukittuna."
+
+msgid "Enter your recovery words."
+msgstr "Syötä palautussanat."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Arvioidaan jäljellä olevaa aikaa"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Ylittää hallussa olevan määrän ({})"
+
+msgid "Explorer links"
+msgstr "Lohkoketjuselaimen linkit"
+
+msgid "Explorer notice"
+msgstr "Lohkoketjuselaimen huomautus"
+
+msgid "Explorer notice text"
+msgstr "Lohkoketjuselaimen huomautuksen teksti"
+
+msgid "Export"
+msgstr "Vie"
+
+msgid "Export transactions"
+msgstr "Vie tapahtumat"
+
+msgid "Export transactions…"
+msgstr "Vie tapahtumat…"
+
+msgid "Exported {} to {}"
+msgstr "Vienti: {} → {}"
+
+msgid "Factory"
+msgstr "Tehdasasetukset"
+
+msgid "Failed to get a receive address"
+msgstr "Vastaanotto-osoitetta ei saatu"
+
+msgid "Failed to load activity history"
+msgstr "Toimintahistorian lataaminen epäonnistui"
+
+msgid "Failed to load assets"
+msgstr "Omaisuuserien lataaminen epäonnistui"
+
+msgid "Failed to load futures locks"
+msgstr "Future-lukituksia ei voitu ladata"
+
+msgid "Failed to load the address book"
+msgstr "Osoitekirjan lataaminen epäonnistui"
+
+msgid "Failed to load your addresses"
+msgstr "Omia osoitteita ei voitu ladata"
+
+msgid "Failed to save the label"
+msgstr "Tunnistetta ei voitu tallentaa"
+
+msgid "Fallback note"
+msgstr "Vaihtoehtoinen viesti"
+
+msgid "Fast"
+msgstr "Nopea"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Nopea tila voi jättää havaitsematta muiden sinulle lähettämiä tokeneita. Yksityinen tila löytää ne."
+
+msgid "Fast mode privacy note"
+msgstr "Nopean tilan tietosuojahuomautus"
+
+msgid "Fast mode tokens note"
+msgstr "Nopean tilan tokeneita koskeva huomautus"
+
+msgid "Feb"
+msgstr "Helmi"
+
+msgid "February"
+msgstr "Helmikuu"
+
+msgid "Fee"
+msgstr "Kulu"
+
+msgid "Fee breakdown"
+msgstr "Kulun erittely"
+
+msgid "Fee included"
+msgstr "Kulu sisältyy summaan"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Kulun on oltava 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Kulun on oltava {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Kulu {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Hakee ajantasaisen RTM-hinnan CoinGeckosta. Pyyntö paljastaa IP-osoitteesi CoinGeckolle."
+
+msgid "Few peers connected ({})"
+msgstr "Yhteys vain muutamaan vertaiseen ({})"
+
+msgid "Fiat"
+msgstr "Fiat-valuutta"
+
+msgid "Final"
+msgstr "Lopullinen"
+
+msgid "Finish up"
+msgstr "Viimeistele"
+
+msgid "Finishing up"
+msgstr "Viimeistellään"
+
+msgid "First transaction"
+msgstr "Ensimmäinen tapahtuma"
+
+msgid "From"
+msgstr "Alkaen"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "Jäädytetyt kolikot pysyvät tässä lompakossa."
+
+msgid "Full history cost"
+msgstr "Koko historian haun vaatima aika"
+
+msgid "Fully synchronized"
+msgstr "Täysin synkronoitu"
+
+msgid "Future locked"
+msgstr "Future-maksu lukittu"
+
+msgid "Future unlocked"
+msgstr "Future-maksu vapautunut"
+
+msgid "Futures"
+msgstr "Future-maksut"
+
+msgid "Futures history"
+msgstr "Future-maksujen historia"
+
+msgid "General"
+msgstr "Yleiset"
+
+msgid "Header {} of {}"
+msgstr "Lohko-otsake {} / {}"
+
+msgid "Hide"
+msgstr "Piilota"
+
+msgid "Hide WIF"
+msgstr "Piilota WIF"
+
+msgid "Hide password"
+msgstr "Piilota salasana"
+
+msgid "Hide words"
+msgstr "Piilota sanat"
+
+msgid "Hides in {}:{}"
+msgstr "Piilotetaan {}:{} kuluttua"
+
+msgid "History"
+msgstr "Historia"
+
+msgid "Home"
+msgstr "Etusivu"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} riviä)"
+
+msgid "Hours"
+msgstr "Tuntia"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Kuinka monta kertaa omistaja voi laskea tokeneita liikkeeseen. Enimmäismäärä = määrä liikkeeseenlaskua kohti × liikkeeseenlaskujen määrä."
+
+msgid "How to change the time zone"
+msgstr "Aikavyöhykkeen vaihtaminen"
+
+msgid "I don't know"
+msgstr "En tiedä"
+
+msgid "I have saved this"
+msgstr "Olen tallentanut tämän"
+
+msgid "I understand — locked over one year"
+msgstr "Ymmärrän — lukittu yli vuodeksi"
+
+msgid "I understand — locked over ten years"
+msgstr "Ymmärrän — lukittu yli kymmeneksi vuodeksi"
+
+msgid "I understand, make a new address"
+msgstr "Ymmärrän, luo uusi osoite"
+
+msgid "I wrote them down"
+msgstr "Kirjoitin ne ylös"
+
+msgid "IPFS asset previews"
+msgstr "Omaisuuserien IPFS-esikatselut"
+
+msgid "IPFS hash"
+msgstr "IPFS-tiiviste"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS-tiiviste (valinnainen)"
+
+msgid "Idle minutes"
+msgstr "Toimettomuusaika (min)"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Jos menetät tämän lompakkotiedoston ja sinulla ei ole varmuuskopiota, kaikki uuteen osoitteeseen lähetetyt kolikot menetetään."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Jos poistat tämän käytöstä, kuka tahansa tätä tietokonetta käyttävä voi lähettää varoja, kun lompakon lukitus on avattu."
+
+msgid "Import a dump file"
+msgstr "Tuo avainvientitiedosto"
+
+msgid "Import a private key"
+msgstr "Tuo yksityinen avain"
+
+msgid "Import a wallet"
+msgstr "Tuo lompakko"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Tuonti peruutettiin. WIF-kenttä tyhjennettiin."
+
+msgid "Import progress"
+msgstr "Tuonnin eteneminen"
+
+msgid "Import progress bar"
+msgstr "Tuonnin edistymispalkki"
+
+msgid "Import wallet"
+msgstr "Tuo lompakko"
+
+msgid "Import warnings heading"
+msgstr "Tuontivaroitusten otsikko"
+
+msgid "Include dust in consolidation"
+msgstr "Sisällytä pöly syötteiden yhdistämiseen"
+
+msgid "Incoming"
+msgstr "Saapuvat"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Saapuvat kolikot tapahtumista, joita ei vielä ole sisällytetty lohkoon."
+
+msgid "Incoming locks"
+msgstr "Saapuvat lukitukset"
+
+msgid "Info: {}"
+msgstr "Tietoja: {}"
+
+msgid "Ink"
+msgstr "Musta"
+
+msgid "Input Consolidation"
+msgstr "Syötteiden yhdistäminen"
+
+msgid "Input consolidation"
+msgstr "Syötteiden yhdistäminen"
+
+msgid "Inputs"
+msgstr "Syötteet"
+
+msgid "Inputs ({})"
+msgstr "Syötteet ({})"
+
+msgid "Instant"
+msgstr "Välitön"
+
+msgid "Instant Send"
+msgstr "Välitön lähetys"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "InstantSend- ja ChainLock-tarkistukset eivät ole tällä hetkellä käytettävissä; maksut saapuvat silti."
+
+msgid "InstantSend locked"
+msgstr "InstantSend-lukittu"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "InstantSend-lukittu — verkko on lukinnut tämän maksun."
+
+msgid "Internal"
+msgstr "Sisäinen"
+
+msgid "Jan"
+msgstr "Tammi"
+
+msgid "January"
+msgstr "Tammikuu"
+
+msgid "Jul"
+msgstr "Heinä"
+
+msgid "July"
+msgstr "Heinäkuu"
+
+msgid "Jun"
+msgstr "Kesä"
+
+msgid "June"
+msgstr "Kesäkuu"
+
+msgid "Keep it locked"
+msgstr "Pidä lukittuna"
+
+msgid "Keep it on"
+msgstr "Pidä käytössä"
+
+msgid "Keep open"
+msgstr "Pidä auki"
+
+msgid "K… (compressed)"
+msgstr "K… (pakattu)"
+
+msgid "Label"
+msgstr "Tunniste"
+
+msgid "Label caption"
+msgstr "Tunnisteen otsikko"
+
+msgid "Label saved"
+msgstr "Tunniste tallennettu"
+
+msgid "Language"
+msgstr "Kieli"
+
+msgid "Later"
+msgstr "Myöhemmin"
+
+msgid "Latest release: {}"
+msgstr "Uusin julkaisu: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Uusin julkaisu: {}  ·  päivitys saatavilla"
+
+msgid "Leave"
+msgstr "Poistu"
+
+msgid "Leave onboarding?"
+msgstr "Keskeytetäänkö käyttöönotto?"
+
+msgid "Less than a minute left"
+msgstr "Vähemmän kuin minuutti jäljellä"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Sallii omistajan muuttaa näitä asetuksia myöhemmässä Raptor Lite -versiossa."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Lisenssit: Raptor Lite on julkaistu MIT-lisenssillä (katso LICENSE). Toteutuksessa on käytetty Slint-työkalupakettia sekä secp256k1- ja zeroize-paketteja."
+
+msgid "Light"
+msgstr "Vaalea"
+
+msgid "Link"
+msgstr "Linkki"
+
+msgid "Load preview"
+msgstr "Lataa esikatselu"
+
+msgid "Load preview?"
+msgstr "Lataa esikatselu?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Ladataanko esikatselu osoitteesta {}? Yhdyskäytävä saa tietää IP-osoitteesi ja sen, minkä omaisuuserän avasit."
+
+msgid "Loading activity…"
+msgstr "Ladataan toimintaa…"
+
+msgid "Loading addresses…"
+msgstr "Ladataan osoitteita…"
+
+msgid "Loading older activity…"
+msgstr "Ladataan vanhempaa toimintaa…"
+
+msgid "Loading preview"
+msgstr "Ladataan esikatselua"
+
+msgid "Loading preview…"
+msgstr "Ladataan esikatselua…"
+
+msgid "Loading services settings"
+msgstr "Ladataan palveluiden asetuksia"
+
+msgid "Loading settings"
+msgstr "Ladataan asetuksia"
+
+msgid "Loading transaction"
+msgstr "Ladataan tapahtumaa"
+
+msgid "Loading your settings…"
+msgstr "Ladataan asetuksia…"
+
+msgid "Loading…"
+msgstr "Ladataan…"
+
+msgid "Lock"
+msgstr "Lukitse"
+
+msgid "Lock amount "
+msgstr "Lukittava summa "
+
+msgid "Lock countdown "
+msgstr "Lukitusta jäljellä "
+
+msgid "Lock now"
+msgstr "Lukitse nyt"
+
+msgid "Lock wallet"
+msgstr "Lukitse lompakko"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Lukko — Future-maksu: lukittu määritettyyn lohkoon tai ajankohtaan asti. Sen jälkeen lukitus avautuu."
+
+msgid "Locked"
+msgstr "Lukittu"
+
+msgid "Locked (futures)"
+msgstr "Lukittu (Future-maksut)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Lukittu (ei lukituksen avaamisehtoa)"
+
+msgid "Locked futures balance "
+msgstr "Lukittujen Future-maksujen saldo "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Yli vuoden lukitus — ”Ymmärrän”-vahvistus puuttuu"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Yli kymmenen vuoden lukitus — ”Ymmärrän”-vahvistukset puuttuvat"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Lukitus avautuu {} tapahtuman vahvistumisen jälkeen{}{}. Varoja ei voi käyttää ennen sitä."
+
+msgid "Locked: {}"
+msgstr "Lukittu: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Lukittu: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Lukittuu {} kuluttua"
+
+msgid "Lost your authenticator"
+msgstr "Etkö voi käyttää todennussovellusta?"
+
+msgid "Lost your authenticator?"
+msgstr "Menetitkö todentimen?"
+
+msgid "Make this a Future"
+msgstr "Tee tästä Future-maksu"
+
+msgid "Manually adjust time zone"
+msgstr "Säädä aikavyöhyke manuaalisesti"
+
+msgid "Mar"
+msgstr "Maalis"
+
+msgid "March"
+msgstr "Maaliskuu"
+
+msgid "Maturing"
+msgstr "Kypsymässä"
+
+msgid "Maturing balance "
+msgstr "Kypsyvä saldo "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Kypsyvät kolikot pysyvät tässä lompakossa."
+
+msgid "Max 0.01 RTM"
+msgstr "Enint. 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Enimmäissummaa ei voi vielä käyttää Future-maksuun. Syötä kiinteä summa."
+
+msgid "Maximize"
+msgstr "Suurenna"
+
+msgid "Maximum supply"
+msgstr "Enimmäismäärä"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Enimmäismäärä: {} × {} liikkeeseenlaskua = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Enimmäismäärä: {} × {} liikkeeseenlaskua = {} {}"
+
+msgid "May"
+msgstr "Touko"
+
+msgid "Menu"
+msgstr "Valikko"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Metatietoja ei ole varmennettu — lähettäminen on estetty."
+
+msgid "Mine"
+msgstr "Oma"
+
+msgid "Mined"
+msgstr "Louhittu"
+
+msgid "Miner fee"
+msgstr "Kulu louhijalle"
+
+msgid "Miner fee "
+msgstr "Kulu louhijalle "
+
+msgid "Miner fee {}"
+msgstr "Kulu louhijalle {}"
+
+msgid "Minimize"
+msgstr "Pienennä"
+
+msgid "Minimum"
+msgstr "Vähintään"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Väh. · {} sat/vB (lompakon oletus)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Louhinta- tai smartnode-palkkiot. Niitä voi käyttää 101 vahvistuksen jälkeen."
+
+msgid "Mining reward"
+msgstr "Louhintapalkkio"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Louhintapalkkio + smartnode-palkkio"
+
+msgid "Mint"
+msgstr "Laske liikkeeseen"
+
+msgid "Mint fee"
+msgstr "Liikkeeseenlaskukulu"
+
+msgid "Mint to"
+msgstr "Liikkeeseenlaskun kohde"
+
+msgid "Mint to another wallet?"
+msgstr "Lasketaanko tokenit liikkeeseen toiseen lompakkoon?"
+
+msgid "Mint to {}"
+msgstr "Laske liikkeeseen osoitteeseen {}"
+
+msgid "Mint {}"
+msgstr "Laske liikkeeseen {}"
+
+msgid "Mint {} {}"
+msgstr "Laske liikkeeseen {} {}"
+
+msgid "Minted asset"
+msgstr "Omaisuuserä laskettu liikkeeseen"
+
+msgid "Minted to"
+msgstr "Kohdeosoite"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Laskettu liikkeeseen osoitteeseen {} · tämän lompakon ulkopuolella"
+
+msgid "Minted {}"
+msgstr "Laskettu liikkeeseen {}"
+
+msgid "Minted {} {}"
+msgstr "Laskettu liikkeeseen {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Liikkeeseenlaskukertoja käytetty: {} / {} ({} {} / {} {})"
+
+msgid "Minutes"
+msgstr "Minuuttia"
+
+msgid "Month"
+msgstr "Kuukausi"
+
+msgid "More RTM decimal places"
+msgstr "Lisää RTM-määrän desimaaleja"
+
+msgid "Must be more than zero"
+msgstr "Täytyy olla suurempi kuin nolla"
+
+msgid "My address"
+msgstr "Oma osoite"
+
+msgid "My address copied"
+msgstr "Osoitteesi kopioitu"
+
+msgid "My addresses"
+msgstr "Omat osoitteeni"
+
+msgid "Name"
+msgstr "Nimi"
+
+msgid "Name is required"
+msgstr "Nimi on pakollinen"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Nimi on liian pitkä (enintään 200 tavua)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Nimi on liian pitkä (enintään 64 merkkiä)"
+
+msgid "Name looks free."
+msgstr "Nimi näyttää vapaalta."
+
+msgid "Name or address"
+msgstr "Nimi tai osoite"
+
+msgid "Name this address"
+msgstr "Nimeä tämä osoite"
+
+msgid "Names are at most 64 characters"
+msgstr "Nimet ovat enintään 64 merkkiä"
+
+msgid "Names must not contain control characters"
+msgstr "Nimet eivät saa sisältää ohjausmerkkejä"
+
+msgid "Network"
+msgstr "Verkko"
+
+msgid "Network and peers"
+msgstr "Verkko ja vertaiset"
+
+msgid "Network error"
+msgstr "Verkkovirhe"
+
+msgid "Network fee"
+msgstr "Verkkokulu"
+
+msgid "New address"
+msgstr "Uusi osoite"
+
+msgid "New address error {}"
+msgstr "Virhe uuden osoitteen luonnissa: {}"
+
+msgid "New contact"
+msgstr "Uusi yhteystieto"
+
+msgid "New key"
+msgstr "Uusi avain"
+
+msgid "New key: "
+msgstr "Uusi avain: "
+
+msgid "New password"
+msgstr "Uusi salasana"
+
+msgid "Next"
+msgstr "Seuraava"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Electrum-palvelinta ei ole määritetty. Lisää ensin palvelin asetuksissa."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Electrum-palvelinta ei ole määritetty. Lisää palvelin Asetukset-näkymässä ja yritä uudelleen"
+
+msgid "No activity yet"
+msgstr "Ei toimintaa vielä"
+
+msgid "No address yet"
+msgstr "Ei osoitetta vielä"
+
+msgid "No addresses yet"
+msgstr "Ei osoitteita vielä"
+
+msgid "No asset selected"
+msgstr "Omaisuuserää ei ole valittu"
+
+msgid "No assets yet"
+msgstr "Ei vielä omaisuuseriä"
+
+msgid "No file chosen yet."
+msgstr "Tiedostoa ei ole vielä valittu."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Tiedostonvalintaikkunaa ei ole käytettävissä. Asenna xdg-desktop-portal tai zenity ja yritä uudelleen."
+
+msgid "No frozen dust"
+msgstr "Ei jäädytettyä pölyä"
+
+msgid "No futures yet"
+msgstr "Ei vielä Future-maksuja"
+
+msgid "No incoming locks"
+msgstr "Ei saapuvia lukituksia"
+
+msgid "No label"
+msgstr "Ei tunnistetta"
+
+msgid "No matches"
+msgstr "Ei osumia"
+
+msgid "No outgoing locks"
+msgstr "Ei lähteviä lukituksia"
+
+msgid "No peers"
+msgstr "Ei vertaisia"
+
+msgid "No peers connected"
+msgstr "Ei yhteyksiä vertaisiin"
+
+msgid "No preview"
+msgstr "Ei esikatselua"
+
+msgid "No preview."
+msgstr "Ei esikatselua."
+
+msgid "No price available"
+msgstr "Hintaa ei ole saatavilla"
+
+msgid "No saved addresses yet"
+msgstr "Ei tallennettuja osoitteita"
+
+msgid "No transactions in this range"
+msgstr "Tällä aikavälillä ei ole tapahtumia"
+
+msgid "No transactions match this search"
+msgstr "Hakua vastaavia tapahtumia ei löytynyt"
+
+msgid "No unique IDs"
+msgstr "Ei yksilöllisiä tunnisteita"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Ei lompakkoa — luo tai palauta ensin"
+
+msgid "Node reward"
+msgstr "Node-palkkio"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Solmut, Electrum ja välityspalvelin"
+
+msgid "Normal"
+msgstr "Normaali"
+
+msgid "Not a valid address"
+msgstr "Osoite ei kelpaa"
+
+msgid "Not accepted"
+msgstr "Ei hyväksytty"
+
+msgid "Not allowed"
+msgstr "Ei sallittu"
+
+msgid "Not confirmed in time"
+msgstr "Ei vahvistunut ajoissa"
+
+msgid "Not enough RTM. You need "
+msgstr "RTM:ää ei ole tarpeeksi. Kulun kattamiseen tarvitaan "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "RTM:ää ei ole tarpeeksi. Kulun kattamiseen tarvitaan {} RTM."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Varat eivät riitä: lähetykseen tarvitaan {} RTM, mutta käytettävissä on vain {} RTM"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Varat eivät riitä: tähän lähetykseen tarvitaan lukittu smartnode-vakuus. Avaa vakuuden lukitus Työkaluissa vain, jos aiot lopettaa kyseisen smartnoden toiminnan."
+
+msgid "Not found"
+msgstr "Ei löytynyt"
+
+msgid "Not now"
+msgstr "Ei nyt"
+
+msgid "Not sent"
+msgstr "Ei lähetetty"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Ei yhdistettäviä syötteitä alle {} RTM:n rajan."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Mitään ei kirjattu; voit lähettää uudelleen"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Mitään ei lähetetty. Tarkista suunnitelma ja yritä uudelleen"
+
+msgid "Nov"
+msgstr "Marras"
+
+msgid "November"
+msgstr "Marraskuu"
+
+msgid "Number is too large"
+msgstr "Luku on liian suuri"
+
+msgid "Number of mints"
+msgstr "Liikkeeseenlaskujen määrä"
+
+msgid "Oct"
+msgstr "Loka"
+
+msgid "October"
+msgstr "Lokakuu"
+
+msgid "Off"
+msgstr "Pois"
+
+msgid "Old key"
+msgstr "Vanha avain"
+
+msgid "Old key: "
+msgstr "Vanha avain: "
+
+msgid "One"
+msgstr "Yksi"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Yksi ajokerta ei riitä, sillä osa uusista lähdöistä jää alle yhdistämisrajan. Odota ajon jälkeen tapahtumien vahvistumista (yleensä 1 lohko) ja käynnistä sitten yhdistämistyökalu uudelleen."
+
+msgid "Only if the wallet has one"
+msgstr "Vain jos lompakossa on sellainen"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Luota palvelimen {} uuteen varmenteeseen vain, jos tiedät, että palvelin on vaihtanut avaimensa. Jos et ole varma, peruuta. Lompakko jatkaa muiden palvelintensa käyttöä"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Vain kun luot omaisuuserän. Lähettää valitsemasi nimen osoitteeseen explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Avaa"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Avaa 6uplabs.com selaimessa"
+
+msgid "Open Input Consolidation"
+msgstr "Avaa syötteiden yhdistäminen"
+
+msgid "Open address {} in the explorer"
+msgstr "Avaa osoite {} lohkoketjuselaimessa"
+
+msgid "Open asset details"
+msgstr "Avaa omaisuuserän tiedot"
+
+msgid "Open settings"
+msgstr "Avaa asetukset"
+
+msgid "Open sheet"
+msgstr "Avaa paneeli"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Avaa Raptor Liten lähdekoodi ja julkaisut GitHubissa"
+
+msgid "Open transaction details"
+msgstr "Avaa tapahtuman tiedot"
+
+msgid "Open transaction in the explorer"
+msgstr "Avaa tapahtuma lohkoketjuselaimessa"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Avaa todennussovelluksesi ja skannaa QR-koodi tai syötä avain."
+
+msgid "Optional"
+msgstr "Valinnainen"
+
+msgid "Other"
+msgstr "Muu"
+
+msgid "Outbound services"
+msgstr "Ulkoiset palvelut"
+
+msgid "Outgoing"
+msgstr "Lähtevät"
+
+msgid "Outgoing locks"
+msgstr "Lähtevät lukitukset"
+
+msgid "Outputs"
+msgstr "Lähdöt"
+
+msgid "Outside this wallet"
+msgstr "Tämän lompakon ulkopuolella"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Yli vuoden lukitus — jatka valitsemalla ”Ymmärrän”-ruutu"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Yli kymmenen vuoden lukitus — jatka valitsemalla molemmat ”Ymmärrän”-ruudut"
+
+msgid "Owner"
+msgstr "Omistaja"
+
+msgid "Owner address"
+msgstr "Omistajan osoite"
+
+msgid "Owner of "
+msgstr "Omistaja: "
+
+msgid "Owner of GOLD"
+msgstr "GOLD:n omistaja"
+
+msgid "Owner {}"
+msgstr "Omistaja {}"
+
+msgid "P2P only, slower"
+msgstr "Vain P2P, hitaampi"
+
+msgid "P2PKH test address"
+msgstr "P2PKH-testiosoite"
+
+msgid "Page"
+msgstr "Sivu"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Kierros {}: tarkistetaan uudelleen, mitkä kolikot on käytetty ja onko uusia osoitteita"
+
+msgid "Passphrase (optional)"
+msgstr "Salalause (valinnainen)"
+
+msgid "Password"
+msgstr "Salasana"
+
+msgid "Password changed"
+msgstr "Salasana muutettu"
+
+msgid "Password note"
+msgstr "Salasanaa koskeva huomautus"
+
+msgid "Password tip"
+msgstr "Salasanavinkki"
+
+msgid "Password, words and auto-lock"
+msgstr "Salasana, palautussanat ja automaattinen lukitus"
+
+msgid "Passwords do not match"
+msgstr "Salasanat eivät täsmää"
+
+msgid "Payment link copied"
+msgstr "Maksulinkki kopioitu"
+
+msgid "Peers line"
+msgstr "Vertaisyhteyksien rivi"
+
+msgid "Pending"
+msgstr "Odottaa"
+
+msgid "Pending balance "
+msgstr "Odottava saldo "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Hakku — louhintapalkkio."
+
+msgid "Plan again at Priority"
+msgstr "Suunnittele uudelleen Kiireellinen-kulutasolla"
+
+msgid "Preparing the setup…"
+msgstr "Valmistellaan käyttöönottoa…"
+
+msgid "Preview consent"
+msgstr "Suostumus esikatseluun"
+
+msgid "Preview error"
+msgstr "Esikatseluvirhe"
+
+msgid "Preview failed"
+msgstr "Esikatselu epäonnistui"
+
+msgid "Preview failed."
+msgstr "Esikatselu epäonnistui."
+
+msgid "Previews are off"
+msgstr "Esikatselut ovat pois päältä"
+
+msgid "Previews are off."
+msgstr "Esikatselut ovat pois päältä."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Hinta ei ole tällä hetkellä saatavilla. Yritetään uudelleen muutaman minuutin kuluttua."
+
+msgid "Priority"
+msgstr "Kiireellinen"
+
+msgid "Priority · {} sat/vB"
+msgstr "Prioriteetti · {} sat/vB"
+
+msgid "Private"
+msgstr "Yksityinen"
+
+msgid "Private mode note"
+msgstr "Yksityistä tilaa koskeva huomautus"
+
+msgid "Quit"
+msgstr "Lopeta"
+
+msgid "RTM decimal places"
+msgstr "RTM-määrän desimaalit"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM-syötteet {} != lähdöt {} + louhijan kulu {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM-ylijäämä ({} sat) sisällytettiin kuluun (ei vaihtorahaa)"
+
+msgid "RTM wallet by {}"
+msgstr "RTM-lompakon tekijä on {}"
+
+msgid "Raptor Lite backup"
+msgstr "Raptor Lite -varmuuskopio"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite ei voinut lukea asetustiedostoaan (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite on jo käynnissä ja käyttää tätä lompakkokansiota"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite on jo käynnissä ja käyttää tätä lompakkokansiota."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite lähettää nämä pyynnöt puolestasi. Kaikki toiminnot ovat valinnaisia, ja voit poistaa ne käytöstä yksitellen."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — komponenttisarja 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — komponenttisarja 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Raptoreum Core -ohjelman dumpwallet-komennon tuloste"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Käyttää vain Raptoreum-vertaisia. Jos avaimella tai lompakolla on pitkä historia, sen haku voi kestää tunnin tai kauemmin."
+
+msgid "Receive"
+msgstr "Vastaanota"
+
+msgid "Received"
+msgstr "Vastaanotettu"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Vastaanotettuja varoja voi käyttää yhden lohkovahvistuksen jälkeen jo ennen kuin maksun tilaksi vaihtuu Vahvistettu."
+
+msgid "Received {}"
+msgstr "Vastaanotettu {}"
+
+msgid "Receiving address {}"
+msgstr "Vastaanotto-osoite {}"
+
+msgid "Recent activity"
+msgstr "Viimeaikainen toiminta"
+
+msgid "Recipient"
+msgstr "Vastaanottaja"
+
+msgid "Recipient gets"
+msgstr "Vastaanottaja saa"
+
+msgid "Recipient gets {}"
+msgstr "Vastaanottaja saa {}"
+
+msgid "Reconnecting"
+msgstr "Yhdistetään uudelleen"
+
+msgid "Reconnecting…"
+msgstr "Yhdistetään uudelleen…"
+
+msgid "Recovery words"
+msgstr "Palautussanat"
+
+msgid "Refused server certificate"
+msgstr "Palvelimen varmenne hylätty"
+
+msgid "Repeat the new password"
+msgstr "Toista uusi salasana"
+
+msgid "Repeat the password"
+msgstr "Toista salasana"
+
+msgid "Replace"
+msgstr "Korvaa"
+
+msgid "Requesting address…"
+msgstr "Pyydetään osoitetta…"
+
+msgid "Requests {} RTM"
+msgstr "Pyydetään {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Maksupyyntö: {} RTM osoitteeseen {}"
+
+msgid "Reset code"
+msgstr "Nollauskoodi"
+
+msgid "Reset code "
+msgstr "Nollauskoodi "
+
+msgid "Reset network settings"
+msgstr "Nollaa verkkoasetukset"
+
+msgid "Restore"
+msgstr "Palauta"
+
+msgid "Restore a wallet"
+msgstr "Palauta lompakko"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Palautus peruutettiin. Syötetyt palautussanat poistettiin lomakkeelta."
+
+msgid "Restore from a backup file"
+msgstr "Palauta varmuuskopiotiedostosta"
+
+msgid "Restore from words"
+msgstr "Palauta palautussanoista"
+
+msgid "Restore progress"
+msgstr "Palautuksen eteneminen"
+
+msgid "Restore progress bar"
+msgstr "Palautuksen edistymispalkki"
+
+msgid "Restore wallet"
+msgstr "Palauta lompakko"
+
+msgid "Resume"
+msgstr "Jatka"
+
+msgid "Retrying in {} s"
+msgstr "Yritetään uudelleen {} s kuluttua"
+
+msgid "Return"
+msgstr "Enter"
+
+msgid "Review"
+msgstr "Tarkista"
+
+msgid "Review asset send"
+msgstr "Tarkista omaisuuserän lähetys"
+
+msgid "Review future send"
+msgstr "Tarkista Future-maksu"
+
+msgid "Review input consolidation"
+msgstr "Tarkista syötteiden yhdistäminen"
+
+msgid "Review send"
+msgstr "Tarkista lähetys"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5-välityspalvelin"
+
+msgid "SOCKS5 proxy help"
+msgstr "SOCKS5-välityspalvelimen ohje"
+
+msgid "SOCKS5 proxy note"
+msgstr "SOCKS5-välityspalvelimen huomautus"
+
+msgid "SVG must be refused"
+msgstr "SVG:t on hylättävä"
+
+msgid "Same as owner"
+msgstr "Sama kuin omistaja"
+
+msgid "Save"
+msgstr "Tallenna"
+
+msgid "Save services"
+msgstr "Tallenna palveluasetukset"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Tallenna nollauskoodi ja kytke sitten päälle asetus ”Olen tallentanut tämän”."
+
+msgid "Save wallet file…"
+msgstr "Tallenna lompakkotiedosto…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Tallentaa lompakosta salasanallasi suojatun kopion. Pidä kopio salassa. Kuka tahansa, jolla on kopio, voi nähdä osoitteesi ja tapahtumahistoriasi."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Tallentaa valitun ajanjakson tapahtumat CSV-tiedostoon taulukkolaskentaa tai omaa arkistointia varten."
+
+msgid "Saving reconnects the network"
+msgstr "Tallentaminen muodostaa verkkoyhteydet uudelleen"
+
+msgid "Saving reconnects the network."
+msgstr "Tallentaminen muodostaa verkkoyhteydet uudelleen."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Automaattisen lukituksen tallentaminen epäonnistui: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Etsi lohkoista tämän lompakon tiedot"
+
+msgid "Scan paused"
+msgstr "Läpikäynti keskeytetty"
+
+msgid "Scanned {} blocks"
+msgstr "Tarkistettu {} lohkoa"
+
+msgid "Scanning blocks"
+msgstr "Tarkistetaan lohkoja"
+
+msgid "Scanning the blockchain"
+msgstr "Käydään läpi lohkoketjua"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Lohkojen tarkistus alkaa ensimmäisestä lohkosta. Lohko-otsakkeita ladataan noin 118 Mt, ja tarkistus kestää noin 40 minuuttia."
+
+msgid "Search"
+msgstr "Haku"
+
+msgid "Search "
+msgstr "Haku "
+
+msgid "Search labels"
+msgstr "Etsi tunnisteita"
+
+msgid "Search label…"
+msgstr "Etsi tunnistetta…"
+
+msgid "Security"
+msgstr "Turvallisuus"
+
+msgid "See all"
+msgstr "Näytä kaikki"
+
+msgid "Send"
+msgstr "Lähetä"
+
+msgid "Send a future"
+msgstr "Lähetä Future-maksu"
+
+msgid "Send again"
+msgstr "Lähetä uudelleen"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Lähetä uudelleen tasolla {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Lähetä kaikki"
+
+msgid "Send all instead"
+msgstr "Lähetä sittenkin kaikki"
+
+msgid "Send failed: "
+msgstr "Lähetys epäonnistui: "
+
+msgid "Send failed: {}"
+msgstr "Lähetys epäonnistui: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Lähetysten tarkistusnäkymissä, kuluissa ja tapahtumatiedoissa näytetään aina tarkka määrä."
+
+msgid "Send the combined inputs to"
+msgstr "Lähetä yhdistetyt syötteet osoitteeseen"
+
+msgid "Send wiring missing"
+msgstr "Lähetysliitäntä puuttuu"
+
+msgid "Sending"
+msgstr "Lähettäminen"
+
+msgid "Sending 1 of {}…"
+msgstr "Lähetetään 1 / {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Kun lähetät uudelleen Kiireellinen-tasolla, käytetään samoja kolikoita. Siksi vain toinen lähetys voi mennä läpi."
+
+msgid "Sending disabled"
+msgstr "Lähettäminen estetty"
+
+msgid "Sending needs your code"
+msgstr "Lähetykseen tarvitaan koodisi"
+
+msgid "Sending needs your code (or password)."
+msgstr "Lähettäminen vaatii koodisi (tai salasanasi)."
+
+msgid "Sending needs your password"
+msgstr "Lähetykseen tarvitaan salasanasi"
+
+msgid "Sending open for {}"
+msgstr "Lähettäminen on mahdollista vielä {}"
+
+msgid "Sending {} of {}…"
+msgstr "Lähetetään {} / {}…"
+
+msgid "Sending…"
+msgstr "Lähetetään…"
+
+msgid "Sent"
+msgstr "Lähetetty"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Lähetetty vain yhdelle vertaiselle — toinen vertainen ei vastaanottanut lähetystä"
+
+msgid "Sent {}"
+msgstr "Lähetetty {}"
+
+msgid "Sent {}…{}"
+msgstr "Lähetetty {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Lähetetty — odotetaan verkon vahvistusta"
+
+msgid "Sep"
+msgstr "Syys"
+
+msgid "September"
+msgstr "Syyskuu"
+
+msgid "Server — a smartnode reward."
+msgstr "Palvelin — smartnode-palkkio."
+
+msgid "Service"
+msgstr "Palvelu"
+
+msgid "Services"
+msgstr "Palvelut"
+
+msgid "Services saved"
+msgstr "Palveluasetukset tallennettu"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Määritä lohkomäärä, aika tai molemmat. Jos määrität molemmat, lukitus avautuu heti, kun jompikumpi ehto täyttyy."
+
+msgid "Set it up"
+msgstr "Ota käyttöön"
+
+msgid "Set up now"
+msgstr "Ota käyttöön nyt"
+
+msgid "Settings"
+msgstr "Asetukset"
+
+msgid "Settings error"
+msgstr "Asetusvirhe"
+
+msgid "Setup QR code"
+msgstr "Käyttöönoton QR-koodi"
+
+msgid "Setup key "
+msgstr "Käyttöönottoavain "
+
+msgid "Sheet content"
+msgstr "Paneelin sisältö"
+
+msgid "Show"
+msgstr "Näytä"
+
+msgid "Show "
+msgstr "Näytä "
+
+msgid "Show RTM prices"
+msgstr "Näytä RTM-hinnat"
+
+msgid "Show WIF"
+msgstr "Näytä WIF"
+
+msgid "Show details"
+msgstr "Näytä tiedot"
+
+msgid "Show more"
+msgstr "Näytä lisää"
+
+msgid "Show password"
+msgstr "Näytä salasana"
+
+msgid "Show peers on Home"
+msgstr "Näytä vertaiset etusivulla"
+
+msgid "Show the words again"
+msgstr "Näytä sanat uudelleen"
+
+msgid "Show words"
+msgstr "Näytä palautussanat"
+
+msgid "Show words (the backup)"
+msgstr "Näytä palautussanat (varmuuskopio)"
+
+msgid "Show {}"
+msgstr "Näytä {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Palautussanoja ei voitu näyttää — yritä uudelleen"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Palautussanat näytetään vain tässä ja vain 5 minuutin ajan. Pidä ne salassa. Sanat itsessään ovat varmuuskopio. Työkalut-osiossa voit myös tallentaa salatun lompakkotiedoston."
+
+msgid "Signing…"
+msgstr "Allekirjoitetaan…"
+
+msgid "Smartnode collateral"
+msgstr "Smartnode-vakuus"
+
+msgid "Smartnode reward"
+msgstr "Smartnode-palkkio"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Osa tapahtumista on vielä lähettämättä. Suljetaanko silti?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Lähdekoodi ja julkaisut: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Erikoiskulu (omaisuuserä)"
+
+msgid "Special (asset) fee {}"
+msgstr "Omaisuuserän lisäkulu {}"
+
+msgid "Special (future) fee"
+msgstr "Erikoiskulu (Future-maksu)"
+
+msgid "Special (future) fee {}"
+msgstr "Future-maksun lisäkulu {}"
+
+msgid "Special fee"
+msgstr "Erikoiskulu"
+
+msgid "Special fee "
+msgstr "Erikoiskulu "
+
+msgid "Spendable"
+msgstr "Käytettävissä"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Jos käytät pölyä muiden kolikoiden kanssa, ulkopuolinen tarkkailija voi yhdistää osoitteesi toisiinsa (pölyhyökkäys). Asetus on oletuksena pois käytöstä."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Kolikon käyttäminen pysäyttää siihen liittyvän smartnoden, eikä solmu enää ansaitse palkkioita. Avaa lukitus vain, jos haluat lopettaa kyseisen smartnoden toiminnan."
+
+msgid "Start date"
+msgstr "Aloituspäivä"
+
+msgid "Start the setup again."
+msgstr "Aloita käyttöönotto uudelleen."
+
+msgid "Start with default settings"
+msgstr "Käynnistä oletusasetuksilla"
+
+msgid "Starting"
+msgstr "Käynnistetään"
+
+msgid "Stay"
+msgstr "Pysy"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Vaihe 1/3 — nimi ja lompakon salasana."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Vaihe 2/3 — kirjoita sanat ylös."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Vaihe 3/3 — vahvista kolme sanaa."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Tarkistus jatkuu. Saldo ei ole vielä lopullinen. Lähettäminen on poissa käytöstä, kunnes tarkistus on valmis."
+
+msgid "Stop"
+msgstr "Pysäytä"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Keskeytetty: {} / {} tapahtumaa lähetettiin. Loppuja ei lähetetty"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Keskeytetty: {} / {} tapahtumaa lähetettiin. Loppuja ei lähetetty. Niiden syötteet säilyivät ennallaan"
+
+msgid "Stopping after this transaction…"
+msgstr "Pysäytetään tämän tapahtuman jälkeen…"
+
+msgid "Subnet"
+msgstr "Aliverkko"
+
+msgid "Subnets"
+msgstr "Aliverkot"
+
+msgid "Sync progress"
+msgstr "Synkronoinnin eteneminen"
+
+msgid "Synced"
+msgstr "Synkronoitu"
+
+msgid "Synced · #1,458,817"
+msgstr "Synkronoitu · #1 458 817"
+
+msgid "Synced · #{}"
+msgstr "Synkronoitu · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Synkronoidaan 0 %"
+
+msgid "Syncing {} %"
+msgstr "Synkronoidaan {} %"
+
+msgid "System"
+msgstr "Järjestelmä"
+
+msgid "System time zone"
+msgstr "Järjestelmän aikavyöhyke"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Osoite kuuluu toiseen Raptoreum-verkkoon. Tarkista osoite ja yritä uudelleen"
+
+msgid "That code is not right. Try again."
+msgstr "Koodi ei ole oikein. Yritä uudelleen."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Tämä kolikko ei enää ole smartnode-vakuus tässä lompakossa."
+
+msgid "That did not match this wallet."
+msgstr "Syöttämäsi tiedot eivät vastanneet tämän lompakon tietoja."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Laajennettua avainta ei voi lukea. Liitä se uudelleen kokonaisena ja muuttamattomana"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Tiedostoa ei voi lukea Raptoreum Core -avainvientitiedostona. Valitse dumpwallet-komennon luoma tiedosto"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Tämä ei ole Raptoreum-osoite. Tarkista ja yritä uudelleen"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Yksityistä avainta ei voi lukea. Liitä se uudelleen kokonaisena ja muuttamattomana"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Electrum-palvelin saa tietää lompakon osoitteet. Se näkee myös IP-osoitteesi, ellet käytä välityspalvelinta. Raptor Lite tarkistaa palvelimen tiedot vertaamalla niitä itse varmentamiinsa lohko-otsakkeisiin."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum-palvelimet eivät saaneet pyyntöä valmiiksi. Siirrytään vertaisverkkoon, joka on hitaampi ja suojaa yksityisyyttä paremmin."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum-palvelimet olivat liian hitaita. Käytetään vertaisverkkoa (hitaampi, yksityisempi)."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "IPFS-tiiviste on liian pitkä (enintään 128 merkkiä)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Kaksivaiheisen todennuksen (2FA) käyttöönotto sulkeutui 5 minuutin kuluttua. Aloita uudelleen kohdassa Asetukset → Turvallisuus."
+
+msgid "The amount must be greater than 0"
+msgstr "Määrän on oltava suurempi kuin 0"
+
+msgid "The amount must be more than zero"
+msgstr "Summan tulee olla suurempi kuin nolla"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Omaisuuserää ei voitu varmentaa nyt. Yritä myöhemmin uudelleen"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Omaisuuseräkulu muuttui tarkistuksen aikana. Mitään ei lähetetty. Tarkista uudelleen."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Omaisuuserän liikkeeseenlaskutilanne muuttui tarkistuksen aikana. Mitään ei lähetetty. Tarkista uudelleen."
+
+msgid "The certificate of "
+msgstr "Palvelimen "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Palvelimen {} varmennetta ei voi tarkistaa, koska tallennettujen varmenteiden tiedosto ({} datakansiossa) on vaurioitunut. Lompakko ei siksi käytä tätä palvelinta. Siirrä tiedosto sivuun, jotta voit aloittaa alusta"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Palvelimen {} varmennetta ei voi tallentaa, koska tallennettujen varmenteiden tiedostoon ({} datakansiossa) ei voi kirjoittaa. Lompakko ei siksi käytä tätä palvelinta. Tarkista, että datakansioon voi kirjoittaa ja että siellä on tilaa"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Palvelimen {} varmenne on muuttunut. Lompakko ei siksi käytä tätä palvelinta. Palvelimella saattaa olla uusi avain tai joku saattaa siepata yhteyden"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Salasanan vaihtoa ei voitu vahvistaa. Avaa lompakon lukitus uudella salasanallasi. Jos uutta salasanaa ei hyväksytä, vanha salasanasi toimii edelleen."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Tarkistussumma ei täsmää — tarkista palautussanat uudelleen"
+
+msgid "The code you saved"
+msgstr "Koodi, jonka tallensit"
+
+msgid "The coins changed since this plan was made"
+msgstr "Käytettävissä olevat kolikot ovat vaihtuneet suunnitelman laatimisen jälkeen"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Kolikot pysyvät varattuina, kunnes maksu vahvistuu (enintään 48 h)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Luontikulua ei palauteta. Nimeä ja desimaaleja ei voi koskaan muuttaa."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Datakansiota ei voi avata tai kansioon ei voi kirjoittaa. Tarkista vapaa levytila ja kansion käyttöoikeudet ja käynnistä sitten Raptor Lite uudelleen."
+
+msgid "The draft expired — go back and send again"
+msgstr "Luonnos vanhentui — palaa ja lähetä uudelleen"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Tämä summa on lompakostasi lähtevä kokonaissumma, josta kulu vähennetään"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Kulu on liian pieni verkon hyväksyttäväksi. Valitse suurempi kulu"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Tiedosto sisältää tapahtumahistoriasi salaamattomana tekstinä."
+
+msgid "The future lock is too long"
+msgstr "Future-lukitus on liian pitkä"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Lohko-otsakkeet on ladattu. Kolikkosi tulevat näkyviin sitä mukaa, kun lompakko käy lohkoja läpi. Sillä välin voit selailla näkymiä ja muuttaa asetuksia. Lähettäminen, liikkeeseenlasku ja syötteiden yhdistäminen ovat poissa käytöstä, kunnes läpikäynti on valmis."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Syötteet muuttuivat sen jälkeen, kun tämä suunnitelma tehtiin. Mitään ei lähetetty. Tarkista uudelleen"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Lukittu smartnode-vakuus (1 800 000 RTM) jätetään pois yhdistämisestä, ja se pysyy lompakossa."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Lukittu smartnode-vakuus ({} RTM) jätetään pois ja se pysyy lompakossa."
+
+msgid "The name "
+msgstr "Nimi "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nimi GOLD on jo verkon käytössä. Mitään ei kulutettu. Valitse toinen nimi ja yritä uudelleen."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Nimi ei saa sisältää merkkejä < > : \" / ? * eikä keno- tai pystyviivaa"
+
+msgid "The name cannot end with '.'"
+msgstr "Nimi ei voi päättyä merkkiin '.'"
+
+msgid "The name cannot end with a space"
+msgstr "Nimi ei voi päättyä välilyöntiin"
+
+msgid "The name cannot start with '.'"
+msgstr "Nimi ei voi alkaa merkillä '.'"
+
+msgid "The name contains a control character"
+msgstr "Nimi sisältää ohjausmerkin"
+
+msgid "The name is reserved on Windows"
+msgstr "Nimi on varattu Windowsissa"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nimi {} on jo käytössä verkossa. Varoja ei käytetty. Valitse toinen nimi ja yritä uudelleen."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Verkko ei hyväksynyt liikkeeseenlaskua. Varoja ei käytetty. Odota, että lompakon synkronointi valmistuu, ja yritä sitten uudelleen."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Verkko ei hyväksynyt tätä. Varoja ei käytetty. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Verkko ei hyväksynyt tätä. Mitään ei kulutettu. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Verkko ei hyväksynyt tätä. Mitään ei kulutettu. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Verkko ei hyväksynyt tätä. Varoja ei käytetty. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Omaisuuserää ei ole vielä lisätty yhteenkään verkon lohkoon. Varoja ei käytetty. Yritä uudelleen seuraavan lohkon jälkeen."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Verkossa omaisuuserien luonti on nyt poissa käytöstä. Yritä myöhemmin uudelleen."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Verkko hylkäsi lähetyksen, koska kulu oli liian pieni. Lähetä uudelleen Kiireellinen-tasolla."
+
+msgid "The network's asset fee is "
+msgstr "Verkon omaisuuseräkulu on "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Verkon omaisuuseräkulu on 256 RTM, joka ylittää tämän lompakon rajan 255 RTM. Mitään ei lähetetty."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Verkon omaisuuseräkulu on {} RTM eli yli tämän lompakon {} RTM:n rajan. Mitään ei lähetetty."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Verkon omaisuuseräkulu muuttui juuri. Varoja ei käytetty. Yritä minuutin kuluttua uudelleen."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Uutta varmennetta ei tallennettu: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Omistajan on oltava tämän lompakon oma osoite."
+
+msgid "The password can have at most 256 characters."
+msgstr "Salasanassa voi olla enintään 256 merkkiä."
+
+msgid "The password cannot be only spaces."
+msgstr "Salasana ei saa koostua pelkistä välilyönneistä."
+
+msgid "The password needs a lower-case letter."
+msgstr "Salasanassa on oltava pieni kirjain."
+
+msgid "The password needs a number."
+msgstr "Salasanassa on oltava numero."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Salasanassa on oltava erikoismerkki, kuten ! tai #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Salasanassa on oltava iso kirjain."
+
+msgid "The password needs at least 12 characters."
+msgstr "Salasanassa on oltava vähintään 12 merkkiä."
+
+msgid "The password you use now"
+msgstr "Salasana, jota käytät nyt"
+
+msgid "The passwords don't match"
+msgstr "Salasanat eivät täsmää"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Palautussanoja on oltava 12 tai 24"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Esikatselua ei voitu ladata. Yritä myöhemmin uudelleen"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Ajo päättyi. Toiminta-näkymästä näet, mitä lähetettiin"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Ajo keskeytyi: {} / {} tapahtumaa lähetettiin. Loppuja ei lähetetty"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Ajo keskeytyi: {} / {} tapahtumaa lähetettiin. Loppuja ei lähetetty. Niiden syötteet säilyivät ennallaan"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Tallennettujen palvelinvarmenteiden tiedosto (electrum-pins.txt datakansiossa) on vaurioitunut. Lompakko käyttää siksi vain palvelimia, joiden varmenteet toimitetaan lompakon mukana. Siirrä tiedosto syrjään, jotta varmenteiden tallennus alkaa alusta"
+
+msgid "The sending window closed."
+msgstr "Lähetysikkuna sulkeutui."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Palvelin ei voinut varmentaa tätä omaisuuserää. Lähettäminen on poissa käytöstä, kunnes omaisuuserä on varmennettu"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Käyttöönottoa ei voitu aloittaa. Palaa edelliseen näkymään ja yritä uudelleen."
+
+msgid "The setup timed out. Start it again."
+msgstr "Käyttöönotto aikakatkaistiin. Aloita se uudelleen."
+
+msgid "The start date is after the end date."
+msgstr "Aloituspäivä on päättymispäivän jälkeen."
+
+msgid "The switch was not changed."
+msgstr "Kytkimen tila ei muuttunut."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Lompakko on jo olemassa. Voit näyttää sen palautussanat uudelleen kohdassa Asetukset → Turvallisuus antamalla salasanasi."
+
+msgid "The wallet could not be started"
+msgstr "Lompakkoa ei voitu käynnistää"
+
+msgid "The wallet could not be started."
+msgstr "Lompakkoa ei voitu käynnistää."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Lompakko ei voinut vahvistaa, että sillä on omistajan avain. Mitään ei lähetetty."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Lompakko ei voinut aloittaa luontia. Mitään ei lähetetty. Yritä uudelleen"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Lompakko ei vielä tiedä verkon omaisuuseräkulua. Odota, että synkronointi valmistuu, ja yritä sitten uudelleen."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Lompakkotiedostoa on muutettu Raptor Lite -sovelluksen ulkopuolella, eikä tiedosto enää täsmää. Palauta lompakko palautussanoilla tai varmuuskopiosta."
+
+msgid "The wallet is locked"
+msgstr "Lompakko on lukittu"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Lompakko on lukittu — avaa ensin sen lukitus"
+
+msgid "The wallet is still locked"
+msgstr "Lompakko on edelleen lukittu"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi aloittaa, kun synkronointi on valmis"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi aloittaa, kun synkronointi on valmis."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Lompakon synkronointi on vielä kesken. Odota, että synkronointi valmistuu, ja laske sitten liikkeeseen."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Voit laskea liikkeeseen, kun synkronointi on valmis."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Voit lähettää, kun synkronointi on valmis."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Lompakko lukittui tallennusikkunan ollessa auki. Mitään ei tallennettu."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Lompakko lukittui. Mitään ei lähetetty"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Lompakko lukittuu, kun se on ollut käyttämättä näin monta minuuttia."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Lompakko avautuu lukittuna ja synkronoituu varmuuskopion tekohetkestä nykyhetkeen."
+
+msgid "The wallet runtime is not available"
+msgstr "Lompakon suoritusympäristö ei ole käytettävissä"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Lompakkopalvelu ei ole käynnissä. Käynnistä Raptor Lite uudelleen ja yritä uudelleen"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Lompakko luotiin, mutta palautussanoja ei saatu — käynnistä sovellus uudelleen"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Lompakon käytettävissä olevat kolikot vaihtuivat tarkistuksen aikana. Mitään ei lähetetty. Tarkista uudelleen."
+
+msgid "Theme"
+msgstr "Teema"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Tämä osoite ohjaa omaisuuserää ja allekirjoittaa jokaisen liikkeeseenlaskun, joten sen on oltava tässä lompakossa."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Tämä osoite on jo tallennettu nimellä {}. Korvataanko se?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Palautussanasi eivät palauta tätä osoitetta, koska osoite on tuotu lompakkoon. Säilytä tuomasi yksityinen avain. Ilman sitä kukaan ei voi laskea tätä omaisuuserää liikkeeseen."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Tässä varmuuskopiossa on yksi vahvistamaton maksu ({}). Maksu on voinut jo poistua verkon jonosta, ja olet ehkä maksanut sen jälkeen uudelleen. Lähetetäänkö maksu uudelleen?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Tässä varmuuskopiossa on {} vahvistamatonta maksua ({}). Maksut ovat voineet jo poistua verkon jonosta, ja olet ehkä maksanut sen jälkeen uudelleen. Lähetetäänkö maksut uudelleen?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Tämä varmuuskopio on uudemmasta Raptor Lite -versiosta. Päivitä sovellus ensin."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Tämä varmuuskopio on tehty uudemmalla Raptor Lite -versiolla. Päivitä Raptor Lite ja palauta sitten varmuuskopio."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Tämä varmuuskopio on tehty Raptor Lite -sovelluksen varhaisella testiversiolla, eikä sitä voi palauttaa. Avaa lompakko Raptor Lite -sovelluksessa ja tee uusi varmuuskopio."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Tämä kolikko on mukana parhaillaan lähetettävässä yhdistämisessä. Lukitse kolikko vasta, kun lähetys on valmis."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Tämä luonnos on edelleen Future-maksu. Lähetä se kytkemällä toiminto uudelleen päälle. Jos haluat tehdä tavallisen lähetyksen, valitse Peruuta ja sitten Seuraava."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Tämä tiedosto ei ole Raptor Lite -varmuuskopio tai se on vaurioitunut."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Tämä tiedosto ei ole Raptor Lite -varmuuskopio tai se on vaurioitunut."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Tämä on seurantalompakko, joten se ei voi luoda eikä laskea liikkeeseen omaisuuseriä."
+
+msgid "This is your own address"
+msgstr "Tämä on oma osoitteesi"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Tämä ei ole Raptoreum-maksulinkki"
+
+msgid "This name is reserved."
+msgstr "Tämä nimi on varattu."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Tämä nimi on käytössä. Nimien tarkistaminen on ilmaista."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Tämä avaa lohkoketjuselaimen verkkoselaimessasi. Sivusto näkee tämän tapahtuman tai osoitteen sekä IP-osoitteesi. Lompakon välityspalvelinasetus ei koske verkkoselainta."
+
+msgid "This password is too common. Choose another."
+msgstr "Tämä salasana on liian yleinen. Valitse toinen."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Maksulinkin summa on nolla"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Tämä maksulinkki pyytää jotain, mitä tämä lompakko ei tue"
+
+msgid "This payment link has an invalid address"
+msgstr "Tässä maksulinkissä on virheellinen osoite"
+
+msgid "This payment link has an invalid amount"
+msgstr "Tässä maksulinkissä on virheellinen summa"
+
+msgid "This payment link has more than one amount"
+msgstr "Tässä maksulinkissä on useampi kuin yksi summa"
+
+msgid "This payment link has no address"
+msgstr "Tässä maksulinkissä ei ole osoitetta"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Tämä maksulinkki on tarkoitettu toiselle Raptoreum-verkolle"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Tämä maksu voi vielä mennä läpi. Tarkista Toiminta-näkymä ennen kuin lähetät uudelleen"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Tämä maksu saattaa silti mennä läpi. Tarkista Tapahtumat-näkymä ennen kuin lähetät maksun uudelleen."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Tämä suunnitelma vanheni tai korvattiin. Mitään ei lähetetty. Tarkista uudelleen"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Tämä esikatselu ei ole kuva, jonka lompakko voi näyttää"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Tämä palautus vaatii {} sanaa — kirjoitit {}"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Tällä ajokerralla lähetetään yksi tapahtuma, jossa {} yhdistetään yhdeksi lähdöksi."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Tällä ajokerralla lähetetään {} tapahtumaa, joissa kussakin yhdistetään enintään {} yhdeksi lähdöksi."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Tämä lähetys on Future-maksu. Kun valitset Seuraava, voit määrittää, milloin lukitus avautuu."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Tämä lähetys käyttää kolikkoa, jota käytettiin verkon hylkäämässä lähetyksessä. Vain toinen näistä lähetyksistä voi mennä läpi"
+
+msgid "This wallet can't make new addresses"
+msgstr "Tämä lompakko ei voi luoda uusia osoitteita"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Tämä lompakko ei sisällä yksilöllistä tunnistetta #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Tämä lompakko ei sisällä yksilöllisiä tunnisteita #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Tässä lompakossa ei ole yksilöllisiä {} {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Tämä lompakko ei omista tätä omaisuuserää, joten se ei voi laskea sitä liikkeeseen."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Tässä lompakossa ei ole kolikoita, joita voi lähettää nyt."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Tässä lompakossa ei ole palautussanoja. Jos unohdat tämän salasanan, lompakon avaimia ei voi palauttaa. Säilytä alkuperäinen avain tai tiedosto."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Tässä lompakossa on vain tuotuja avaimia, joten uutta osoitetta ei ole saatavilla. Valitse jokin lompakon nykyisistä osoitteista."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Tässä lompakossa on liian monta maksua, jotta sen voisi tuoda nopeassa tilassa. Siirrytään vertaisverkkoon, joka on hitaampi ja suojaa yksityisyyttä paremmin."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Tässä lompakossa on liian monta pientä kolikkoa, jotta ne voisi lähettää yhdessä tapahtumassa."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Tässä lompakossa on tuomasi yksityinen avain. Uudet osoitteet luodaan lompakon omista avaimista, eikä niitä voi palauttaa tuodulla avaimella."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Tämä lompakko sisältää vain tuotuja yksityisiä avaimia, joten sillä ei ole omia avaimia, joista uusia osoitteita voitaisiin luoda. Voit jatkaa vastaanottamista yllä olevaan osoitteeseen."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Tässä lompakossa ei ole palautussanoja — se palautettiin avaimesta"
+
+msgid "This wallet is already on this computer."
+msgstr "Tämä lompakko on jo tässä tietokoneessa."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Tämän lompakon vastaanotto-osoitteet. Niihin lähetetyt kolikot tulevat sinulle."
+
+msgid "Time"
+msgstr "Aika"
+
+msgid "Time format"
+msgstr "Ajan esitysmuoto"
+
+msgid "Time zone"
+msgstr "Aikavyöhyke"
+
+msgid "Time zone: "
+msgstr "Aikavyöhyke: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Vinkki: saat vahvan ja helposti kirjoitettavan salasanan, kun käytät muutamaa satunnaista sanaa ja lisäät mukaan ison kirjaimen, numeron ja erikoismerkin."
+
+msgid "To"
+msgstr "Asti"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Poista 2FA käytöstä syöttämällä salasanasi ja todennussovelluksen koodi."
+
+msgid "To turn this back on, enter your password."
+msgstr "Ota tämä uudelleen käyttöön syöttämällä salasanasi."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Poista tämä käytöstä syöttämällä salasanasi ja koodi todennussovelluksestasi."
+
+msgid "To turn this off, enter your password."
+msgstr "Poista tämä käytöstä syöttämällä salasanasi."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Jos haluat käyttää uutta osoitetta jokaiselle maksulle, luo uusi lompakko palautussanoilla ja siirrä kolikkosi siihen."
+
+msgid "To your own wallet"
+msgstr "Oma lompakkosi"
+
+msgid "Today"
+msgstr "Tänään"
+
+msgid "Toggle WIF visibility"
+msgstr "Vaihda WIF-avaimen näkyvyyttä"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Tämän lompakon ulkopuoliseen osoitteeseen liikkeeseen lasketut tokenit kuuluvat osoitteen haltijalle. Tämä lompakko ei näe niitä eikä voi siirtää niitä."
+
+msgid "Tools"
+msgstr "Työkalut"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Torin oletus on 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Yhteensä"
+
+msgid "Total fee"
+msgstr "Kulut yhteensä"
+
+msgid "Total in"
+msgstr "Syötteet yhteensä"
+
+msgid "Total leaving your wallet"
+msgstr "Lompakostasi lähtee yhteensä"
+
+msgid "Total leaving your wallet {}"
+msgstr "Lompakostasi lähtee yhteensä {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Lompakostasi lähtee yhteensä {} (vain kulut)"
+
+msgid "Total sent"
+msgstr "Lähetetty yhteensä"
+
+msgid "Total sent {}"
+msgstr "Lähetetty yhteensä {}"
+
+msgid "Total {}"
+msgstr "Yhteensä {}"
+
+msgid "Transaction detail"
+msgstr "Tapahtuman tiedot"
+
+msgid "Transaction id "
+msgstr "Tapahtuman tunnus "
+
+msgid "Transaction id copied"
+msgstr "Tapahtuman tunnus kopioitu"
+
+msgid "Transaction label "
+msgstr "Tapahtuman tunniste "
+
+msgid "Transaction not found"
+msgstr "Tapahtumaa ei löytynyt"
+
+msgid "Transaction time "
+msgstr "Tapahtuman aika "
+
+msgid "Transactions"
+msgstr "Tapahtumat"
+
+msgid "Trust"
+msgstr "Luota"
+
+msgid "Trust the new certificate"
+msgstr "Luota uuteen varmenteeseen"
+
+msgid "Trust the new certificate?"
+msgstr "Luotetaanko uuteen varmenteeseen?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Yritä pitää Raptor Lite auki tuonnin ajan. Jos suljet sovelluksen, tuonti jatkuu siitä, mihin se jäi."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Yritä pitää Raptor Lite auki palautuksen ajan. Jos suljet sovelluksen, palautus jatkuu siitä, mihin se jäi."
+
+msgid "Turn 2FA OFF"
+msgstr "Poista 2FA käytöstä"
+
+msgid "Turn 2FA ON"
+msgstr "Ota 2FA KÄYTTÖÖN"
+
+msgid "Turn off"
+msgstr "Poista käytöstä"
+
+msgid "Turn on"
+msgstr "Ota käyttöön"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Otetaanko kaksivaiheinen todennus (2FA) käyttöön? Todennussovelluksen koodi estää salasanasi tietävää henkilöä avaamasta Raptor Lite -sovellusta tällä tietokoneella."
+
+msgid "Turning it off failed — try again"
+msgstr "Käytöstä poistaminen epäonnistui — yritä uudelleen"
+
+msgid "Two"
+msgstr "Kaksi"
+
+msgid "Two network peers refused the send"
+msgstr "Kaksi verkon vertaista hylkäsi lähetyksen"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Kaksi verkon vertaista hylkäsi lähetyksen, koska kulu oli liian pieni"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Kaksivaiheinen todennus (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Kaksivaiheinen todennus (2FA) on pois käytöstä."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Kaksivaiheinen todennus (2FA) on poissa käytöstä. Avaa lompakon lukitus salasanallasi."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Kaksivaiheinen todennus (2FA) on käytössä. Koodi tarvitaan nyt aina, kun avaat lukituksen."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Kaksivaiheisen todennuksen (2FA) käyttöönotto"
+
+msgid "Type it again"
+msgstr "Kirjoita se uudelleen"
+
+msgid "Type the word"
+msgstr "Kirjoita sana"
+
+msgid "Type to search"
+msgstr "Aloita haku kirjoittamalla"
+
+msgid "Type to search time zones"
+msgstr "Hae aikavyöhykettä kirjoittamalla"
+
+msgid "Unconfirmed"
+msgstr "Vahvistamaton"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Vahvistamaton 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Vahvistamaton on onnistuminen"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Vahvistamaton n/6 — verkossa, odottaa yhteensä 6 lohkovahvistusta."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Vahvistamaton {}/{}"
+
+msgid "Unfreeze"
+msgstr "Poista jäädytys"
+
+msgid "Unique IDs"
+msgstr "Yksilölliset tunnukset"
+
+msgid "Unique IDs: {}"
+msgstr "Yksilölliset tunnukset: {}"
+
+msgid "Unknown script"
+msgstr "Tuntematon skripti"
+
+msgid "Unlock"
+msgstr "Avaa lukitus"
+
+msgid "Unlock after (blocks)"
+msgstr "Lohkoja lukituksen avaamiseen"
+
+msgid "Unlock failed: {}"
+msgstr "Lukituksen avaaminen epäonnistui: {}"
+
+msgid "Unlock rule "
+msgstr "Lukituksen päättymisehto "
+
+msgid "Unlock the wallet to export."
+msgstr "Avaa lompakon lukitus vientiä varten."
+
+msgid "Unlock this coin"
+msgstr "Avaa kolikon lukitus"
+
+msgid "Unlocked"
+msgstr "Lukitus avattu"
+
+msgid "Unlocked {}"
+msgstr "Lukitus avattu {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Lukitus avattu: varat voi käyttää lähetykseen"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Avautuu {} vahvistuksen jälkeen"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Lukitus avautuu {} tai {} vahvistuksen jälkeen (sen mukaan, kumpi raja täyttyy ensin)"
+
+msgid "Unused"
+msgstr "Käyttämätön"
+
+msgid "Unused address"
+msgstr "Käyttämätön osoite"
+
+msgid "Unverified"
+msgstr "Varmentamaton"
+
+msgid "Unverified asset"
+msgstr "Varmentamaton omaisuuserä"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Varmentamaton maksu: yksi vertainen on havainnut maksun. Odotetaan lohkoa."
+
+msgid "Up to 128 characters"
+msgstr "Enintään 128 merkkiä"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Käytä 3–128 merkkiä: A-Z, 0-9, piste tai alaviiva."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Käytä tunnisteita, kuten 5 tai 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Käytä SOCKS5-välityspalvelinta"
+
+msgid "Use at most 1 decimal place"
+msgstr "Käytä enintään 1 desimaalia"
+
+msgid "Use at most {} decimal places"
+msgstr "Käytä enintään {} desimaalia"
+
+msgid "Use this address"
+msgstr "Käytä tätä osoitetta"
+
+msgid "Used"
+msgstr "Käytetty"
+
+msgid "Used · 1 payment"
+msgstr "Käytetty · 1 maksu"
+
+msgid "Used · {} payments"
+msgstr "Käytetty · {} maksua"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Kun käytät jokaiseen maksuun uutta osoitetta, maksujasi on vaikeampi yhdistää toisiinsa."
+
+msgid "Vault password"
+msgstr "Lompakon salasana"
+
+msgid "Verified"
+msgstr "Varmennettu"
+
+msgid "Verify"
+msgstr "Varmenna"
+
+msgid "Verify consent"
+msgstr "Suostumus varmennukseen"
+
+msgid "Verify failed"
+msgstr "Varmennus epäonnistui"
+
+msgid "Verify sheet title"
+msgstr "Varmennuspaneelin otsikko"
+
+msgid "Verify this asset"
+msgstr "Varmenna tämä omaisuuserä"
+
+msgid "Verifying"
+msgstr "Varmennetaan"
+
+msgid "Version and update check"
+msgstr "Versio ja päivitystarkistus"
+
+msgid "Version {}"
+msgstr "Versio {}"
+
+msgid "View in explorer"
+msgstr "Näytä lohkoketjuselaimessa"
+
+msgid "WIF private key"
+msgstr "WIF-muotoinen yksityinen avain"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Odota {} {}, syötä sitten uusi koodi."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Odota {}, syötä sitten uusi koodi."
+
+msgid "Wait {}, then try again."
+msgstr "Odota {} ja yritä sitten uudelleen."
+
+msgid "Waiting"
+msgstr "Odottaa"
+
+msgid "Waiting for peers"
+msgstr "Odottaa vertaisia"
+
+msgid "Waiting for the asset's first block."
+msgstr "Odottaa omaisuuserän ensimmäistä lohkoa."
+
+msgid "Waiting for the first block"
+msgstr "Odottaa ensimmäistä lohkoa"
+
+msgid "Wallet locked"
+msgstr "Lompakko lukittu"
+
+msgid "Wallet name"
+msgstr "Lompakon nimi"
+
+msgid "Wallet password"
+msgstr "Lompakon salasana"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Lompakon lukitus avattu — lukitse napsauttamalla"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Varoitus: Osa lähdöistä alitti valitsemasi yhdistämisrajan. Jos haluat viimeistellä yhdistämisen, odota tapahtumien vahvistumista (yleensä 1 lohko) ja käynnistä yhdistäminen uudelleen."
+
+msgid "Warning: {}"
+msgstr "Varoitus: {}"
+
+msgid "Watch-only notice"
+msgstr "Vain seuranta -tilan huomautus"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Vain seuranta: tämä lompakko voi vastaanottaa varoja ja seurata saldoja, mutta sillä ei voi käyttää varoja. Yksityiset avaimet jäävät sinne, missä ne ovat."
+
+msgid "Welcome"
+msgstr "Tervetuloa"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Tervetuloa Raptor Liteen"
+
+msgid "What a future is"
+msgstr "Mikä Future-maksu on?"
+
+msgid "What an asset is"
+msgstr "Mikä omaisuuserä on?"
+
+msgid "What the statuses mean"
+msgstr "Mitä tilat tarkoittavat"
+
+msgid "When was it created?"
+msgstr "Milloin se luotiin?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Osoite, johon kunkin liikkeeseenlaskun tokenit lähetetään."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Kokonaisluku. Jokainen liikkeeseenlasku luo täsmälleen tämän määrän."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Jos menetät todentimen, tarvitset ilman nollauskoodia alkuperäisen avaimen tai tiedoston, jotta voit poistaa 2FA:n käytöstä."
+
+msgid "Word 1"
+msgstr "Sana 1"
+
+msgid "Word 2"
+msgstr "Sana 2"
+
+msgid "Word 3"
+msgstr "Sana 3"
+
+msgid "Word {}"
+msgstr "Sana {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Sana {} on väärin — tarkista muistiinpanosi"
+
+msgid "Word {} isn't in the list"
+msgstr "Sana {} ei ole listalla"
+
+msgid "Words hide in 1 minute"
+msgstr "Sanat piilotetaan minuutin kuluttua"
+
+msgid "Words hide in less than a minute"
+msgstr "Sanat piilotetaan alle minuutissa"
+
+msgid "Words hide in {} minutes"
+msgstr "Sanat piilotetaan {} minuutin kuluttua"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} sanaa))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Merkitse jokaisen välin pienempi luku ensin, esimerkiksi 7-9"
+
+msgid "Write the words down"
+msgstr "Kirjoita sanat ylös"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Kirjoita sanat nyt muistiin. Voit katsoa ne myöhemmin uudelleen kohdassa Asetukset → Turvallisuus antamalla salasanasi."
+
+msgid "Wrong password"
+msgstr "Väärä salasana"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Väärä salasana tai varmuuskopiotiedosto on vaurioitunut."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Väärä salasana. Yritä uudelleen {} kuluttua."
+
+msgid "Year"
+msgstr "Vuosi"
+
+msgid "Yesterday"
+msgstr "Eilen"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Sinulla on jo 20 käyttämätöntä osoitetta: jaa yksi niistä tai odota maksua."
+
+msgid "You own this asset"
+msgstr "Omistat tämän omaisuuserän"
+
+msgid "You receive"
+msgstr "Saat"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Olet syöttänyt 12 sanaa. Valitse yllä 12 sanaa tai jatka kirjoittamista."
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Olet syöttänyt 24 sanaa. Valitse yllä 24 sanaa."
+
+msgid "Your 12 or 24 words"
+msgstr "12 tai 24 palautussanaasi"
+
+msgid "Your addresses"
+msgstr "Osoitteesi"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Vastaustasi ei tallennettu. Yritä uudelleen."
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Omaisuuseräsi pysyvät tässä lompakossa. Jos haluat siirtää nekin, lähetä ne ennen RTM:n lähettämistä, koska niiden lähettämisestä perittävä kulu maksetaan RTM:nä."
+
+msgid "Your code"
+msgstr "Koodisi"
+
+msgid "Your first address"
+msgstr "Ensimmäinen osoitteesi"
+
+msgid "Your import left some items behind"
+msgstr "Osa kohteista jäi tuomatta"
+
+msgid "Your password"
+msgstr "Salasanasi"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Salasanasi on lyhyempi kuin Raptor Lite nykyään suosittelee. Vaihda salasanasi alla."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Salasanasi on lyhyempi kuin Raptor Lite nykyään suosittelee. Vaihda salasanasi kohdassa Asetukset → Turvallisuus."
+
+msgid "Your payment is still being sent"
+msgstr "Maksusi lähetys on edelleen kesken"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Palautussanat avaavat tämän lompakon edelleen ilman koodia. Säilytä ne turvallisesti."
+
+msgid "Your wallet password"
+msgstr "Lompakkosi salasana"
+
+msgid "Your words, separated by spaces"
+msgstr "Palautussanat välilyönnein erotettuina"
+
+msgid "Yours"
+msgstr "Omasi"
+
+msgid "a consent sheet on the first preview"
+msgstr "pyytää suostumuksen paneelissa ensimmäisellä esikatselukerralla"
+
+msgid "a private key from another wallet"
+msgstr "yksityinen avain toisesta lompakosta"
+
+msgid "a wallet already exists"
+msgstr "lompakko on jo olemassa"
+
+msgid "add item"
+msgstr "lisää kohde"
+
+msgid "are left for the next run"
+msgstr "jäävät seuraavaan ajokertaan"
+
+msgid "are not confirmed yet"
+msgstr "ei ole vielä vahvistettu"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "ovat arvoltaan pienempiä kuin niiden siirtokulu, joten niitä ei siirretä"
+
+msgid "around {}"
+msgstr "noin {}"
+
+msgid "around {} {}, {}"
+msgstr "noin {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "automaattisen lukituksen virhe"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes:n on oltava kokonaisluku"
+
+msgid "available {} RTM"
+msgstr "käytettävissä {} RTM"
+
+msgid "bottom sheet"
+msgstr "alapaneeli"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "Datakansion sijaintia ei voitu selvittää: {}"
+
+msgid "change error"
+msgstr "salasanan vaihtovirhe"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "tarkistetaan aiempia lohkoja juuri seurantaan lisättyjen osoitteiden varalta"
+
+msgid "checking {} withheld transactions"
+msgstr "tarkistetaan {} sivuun jätettyä tapahtumaa"
+
+msgid "clipboard unavailable or no address"
+msgstr "leikepöytä ei ole käytettävissä tai osoitetta ei ole"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "connect-taulukon alkioiden on oltava \"host:port\"-merkkijonoja"
+
+msgid "connect entry {} has an empty host"
+msgstr "connect-taulukon alkion {} palvelinosoite on tyhjä"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "connect-taulukon alkion {} on oltava muodossa \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "connect-taulukon alkion {} porttinumero ei ole 16-bittinen luku"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect-arvon on oltava taulukko, jonka alkiot ovat \"host:port\"-merkkijonoja"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "valuuttaa ei voitu tallentaa — aiempi arvo säilyi"
+
+msgid "countdown progress"
+msgstr "Laskurin eteneminen"
+
+msgid "creating this asset costs "
+msgstr "tämän omaisuuserän luominen maksaa "
+
+msgid "dismiss sheet"
+msgstr "sulje paneeli"
+
+msgid "draft is stale"
+msgstr "luonnos on vanhentunut"
+
+msgid "dumpwallet file path"
+msgstr "dumpwallet-tiedoston polku"
+
+msgid "e.g. main"
+msgstr "esim. päälompakko"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Nopea palautus Electrum-palvelimelta: palautuksen kattavuutta ei voitu varmistaa toiselta palvelimelta, koska sellaista ei tavoitettu. Palautus säilytetään"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled-arvon on oltava totuusarvo"
+
+msgid "electrum.servers entries must be strings"
+msgstr "electrum.servers-luettelon alkioiden on oltava merkkijonoja"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p-historian erimielisyys: {}"
+
+msgid "empty if none"
+msgstr "tyhjä, jos ei ole"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "käytä muotoa socks5://host:port (portti 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links-arvon on oltava totuusarvo"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen-arvon on oltava totuusarvo"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "core tokio -ajonaikaa ei voitu rakentaa: {}"
+
+msgid "failed to show the window: {}"
+msgstr "ikkunan näyttö epäonnistui: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "core-commands-säiettä ei voitu käynnistää: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "core-lane-{}-työsäikeen käynnistys epäonnistui: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "core-restart-säiettä ei voitu käynnistää: {}"
+
+msgid "fee included: total "
+msgstr "kulu sisältyy: yhteensä "
+
+msgid "fetch previews without asking"
+msgstr "hanki esikatselut kysymättä"
+
+msgid "few peers: {}"
+msgstr "vähän vertaisia: {}"
+
+msgid "field"
+msgstr "kenttä"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml on tyhjä; ladataan varmuuskopio (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml ei ole kelvollista TOML-muotoa: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: tiedostoa ei voi kirjoittaa: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: tuntematon verkko {} (odotetaan \"mainnet\", \"main\" tai \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: tuntematon time_zone; käytetään havaittua aikavyöhykettä"
+
+msgid "history re-fetched: {}"
+msgstr "historia haettu uudelleen: {}"
+
+msgid "import warning {}: {}"
+msgstr "tuontivaroitus {}: {}"
+
+msgid "import warnings card"
+msgstr "tuontivaroitusten kortti"
+
+msgid "in {} d {} h"
+msgstr "{} vrk {} h kuluttua"
+
+msgid "in {} h {} min"
+msgstr "{} h {} min kuluttua"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "puutteellinen: lohkoa {} edeltävää historiaa ei ole vielä tarkistettu"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlock-tarkistukset eivät ole käytettävissä ({}); maksut saapuvat silti"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "virheellinen SOCKS5-merkintä: \"{}\" (käytä muotoa socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "IPFS-kortti"
+
+msgid "is left for the next run"
+msgstr "jää seuraavaan ajokertaan"
+
+msgid "is not confirmed yet"
+msgstr "ei ole vielä vahvistettu"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "on arvoltaan pienempi kuin sen siirtokulu, joten sitä ei siirretä"
+
+msgid "just now"
+msgstr "juuri nyt"
+
+msgid "kit — address input"
+msgstr "sarja — osoitekenttä"
+
+msgid "kit — amount input"
+msgstr "sarja — määräkenttä"
+
+msgid "kit — amount text"
+msgstr "sarja — määrän näyttö"
+
+msgid "kit — countdown"
+msgstr "sarja — laskuri"
+
+msgid "kit — date picker"
+msgstr "sarja — päivämäärävalitsin"
+
+msgid "kit — lock button"
+msgstr "sarja — lukituspainike"
+
+msgid "kit — page header"
+msgstr "sarja — sivun otsikko"
+
+msgid "kit — qr view"
+msgstr "sarja — QR-näkymä"
+
+msgid "kit — sheet"
+msgstr "sarja — paneeli"
+
+msgid "kit — skeleton"
+msgstr "sarja — latauksen paikkamerkki"
+
+msgid "kit — toast"
+msgstr "sarja — ponnahdusilmoitus"
+
+msgid "kit — tooltip"
+msgstr "sarja — työkaluvihje"
+
+msgid "latest release"
+msgstr "uusin julkaisu"
+
+msgid "locked"
+msgstr "lukittu"
+
+msgid "looking for fast peers"
+msgstr "etsitään nopeita vertaisia"
+
+msgid "name check card"
+msgstr "nimien tarkistuskortti"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Verkon vaihto epäonnistui ({}). Lompakko käynnistyi uudelleen aiemmilla verkkoasetuksilla"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Verkon vaihto epäonnistui ({}){}: lompakon Core ei ole käynnissä"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network:n on oltava merkkijono (\"mainnet\", \"main\" tai \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "älä koskaan hae esikatseluja"
+
+msgid "no address to copy"
+msgstr "Ei osoitetta kopioitavaksi"
+
+msgid "no balance yet"
+msgstr "ei vielä saldoa"
+
+msgid "no broadcaster wired"
+msgstr "ei levittäjää kytketty"
+
+msgid "no gui.toml loaded"
+msgstr "gui.toml-tiedostoa ei ladattu"
+
+msgid "no peers reported yet"
+msgstr "ei vielä tietoja vertaisista"
+
+msgid "no resolve door is wired"
+msgstr "ei liitettyä ratkaisua"
+
+msgid "no transaction selected"
+msgstr "tapahtumaa ei ole valittu"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "Ei lompakkoa — luo, palauta tai tuo ensin"
+
+msgid "nothing to copy"
+msgstr "ei kopioitavaa"
+
+msgid "nothing was sent"
+msgstr "ei lähetetty mitään"
+
+msgid "panicked (no message)"
+msgstr "paniikki (ei viestiä)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit:n on oltava positiivinen kokonaisluku"
+
+msgid "prices card"
+msgstr "hintakortti"
+
+msgid "qr code"
+msgstr "QR-koodi"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: sammutussäiettä ei voitu luoda; lopetetaan ilman puhdasta sammutusta"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: sammutus kesti yli 5 s; lopetetaan varoituksella"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… tai liitä"
+
+msgid "reading 1 block for futures and assets"
+msgstr "luetaan 1 lohko Future-maksujen ja omaisuuserien löytämiseksi"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "luetaan {} lohkoa Future-maksujen ja omaisuuserien löytämiseksi"
+
+msgid "reconnect failed: {}"
+msgstr "yhteyden muodostaminen uudelleen epäonnistui: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "linkki selaimen ulkopuolelle hylätty: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "Hylätty ei-https-tieto-linkki: {}"
+
+msgid "release notes"
+msgstr "julkaisutiedot"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme:n on oltava \"classic\", \"blue\" tai \"ink\" (saatiin {})"
+
+msgid "scroll position"
+msgstr "Vierityskohta"
+
+msgid "second"
+msgstr "sekunti"
+
+msgid "seconds"
+msgstr "sekuntia"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "määritä $RL_DATA_DIR tai $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "määritä $RL_DATA_DIR, $XDG_DATA_HOME tai $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home-arvon on oltava totuusarvo"
+
+msgid "skeleton content"
+msgstr "latauksen paikkamerkin sisältö"
+
+msgid "skeleton row"
+msgstr "latausrivin paikkamerkki"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: luonti epäonnistui: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: datakansiossa on jo lompakko (reitti Lock); live-testin on käytettävä uutta kansiota"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5-arvon on oltava merkkijono (\"socks5://host:port\"-osoite tai \"\", jos välityspalvelinta ei käytetä)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled-arvo on true, mutta socks5-arvo on tyhjä. Määritä \"socks5://host:port\"-osoite tai poista välityspalvelin käytöstä."
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled-arvon on oltava totuusarvo"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "pölyrajan alittava RTM-vaihtoraha ({} sat) lisättiin kuluun"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "pölyrajan alittava vaihtoraha ({} sat) lisättiin kuluun"
+
+msgid "subnet"
+msgstr "aliverkko"
+
+msgid "subnets"
+msgstr "aliverkot"
+
+msgid "the name contains a control character"
+msgstr "nimi sisältää ohjausmerkin"
+
+msgid "the name is empty"
+msgstr "nimi on tyhjä"
+
+msgid "the name is longer than 64 characters"
+msgstr "nimi on pidempi kuin 64 merkkiä"
+
+msgid "the recovery words"
+msgstr "palautussanat"
+
+msgid "the reset code"
+msgstr "nollauskoodi"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme:n on oltava \"light\", \"dark\" tai \"system\" (saatiin {})"
+
+msgid "this future costs "
+msgstr "tämä Future-maksu maksaa "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "Tästä Future-maksusta peritään {} RTM verkkokuluja louhijalle maksettavan kulun lisäksi"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format:n on oltava \"12h\" tai \"24h\" (saatiin {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zonen on oltava IANA-aikavyöhykkeen nimi, kuten \"America/New_York\" (saatiin {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual-arvon on oltava totuusarvo"
+
+msgid "toggle"
+msgstr "Vaihda"
+
+msgid "tomorrow around {}"
+msgstr "huomenna noin {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge:n on oltava \"later\" tai \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "lukitus avautuu ~{} kuluttua"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "lukitus avautuu ~{} kuluttua (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "avautuu {} vahvistuksen jälkeen"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "lukitus avautuu {} tai {} vahvistuksen jälkeen (sen mukaan, kumpi raja täyttyy ensin)"
+
+msgid "updates card"
+msgstr "päivityskortti"
+
+msgid "waiting for confirmation"
+msgstr "odottaa vahvistusta"
+
+msgid "waiting for confirmation time"
+msgstr "odottaa vahvistusaikaa"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "vain seuranta — saldot näkyvät, lähettäminen ei onnistu"
+
+msgid "word {}"
+msgstr "sana {}"
+
+msgid "word {}: {}"
+msgstr "sana {}: {}"
+
+msgid "words error"
+msgstr "Virhe palautussanoissa"
+
+msgid "words warning"
+msgstr "Palautussanoja koskeva varoitus"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (syvyys {})"
+
+msgid "your IPFS gateway"
+msgstr "IPFS-yhdyskäytäväsi"
+
+msgid "{} (yours) {}"
+msgstr "{} (oma) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} kertaa)"
+
+msgid "{} KB"
+msgstr "{} kt"
+
+msgid "{} MB"
+msgstr "{} Mt"
+
+msgid "{} blocks"
+msgstr "{} lohkoa"
+
+msgid "{} bytes"
+msgstr "{} tavua"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} muuttui: suojauksen on hylättävä se"
+
+msgid "{} coins too small to move were left"
+msgstr "{} kolikkoa jäi siirtämättä liian pienen arvon vuoksi"
+
+msgid "{} d ago"
+msgstr "{} pv sitten"
+
+msgid "{} days"
+msgstr "{} päivää"
+
+msgid "{} h ago"
+msgstr "{} h sitten"
+
+msgid "{} hours"
+msgstr "{} tuntia"
+
+msgid "{} inputs"
+msgstr "{} syötettä"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} lukittua smartnode-vakuutta ({} RTM) jätetään pois ja ne pysyvät lompakossa."
+
+msgid "{} min ago"
+msgstr "{} min sitten"
+
+msgid "{} minutes"
+msgstr "{} minuuttia"
+
+msgid "{} must be a positive integer"
+msgstr "{}:n on oltava positiivinen kokonaisluku"
+
+msgid "{} of {}"
+msgstr "{} / {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä, ja sen {} ovat ennallaan."
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä, ja sen {} on ennallaan."
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} / {} yhdistetty; {} tapahtumaa ei hyväksytty"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} / {} yhdistetty. {} tapahtumaa ei hyväksytty. Niiden {} pysyvät muuttumattomina"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} / {} yhdistetty. {} tapahtumaa ei hyväksytty. Niiden {} pysyy muuttumattomana"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "Yhteys {} / {} vertaiseen, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} / {} sanaa"
+
+msgid "{} or {}"
+msgstr "{} tai {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} lähtöä, kun luonnos näyttää {}"
+
+msgid "{} peers"
+msgstr "{} vertaista"
+
+msgid "{} sats · {} RTM"
+msgstr "{} sat · {} RTM"
+
+msgid "{} seconds"
+msgstr "{} s"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} käytti kolikoita {} syötteelle"
+
+msgid "{} transactions"
+msgstr "{} tapahtumaa"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} tapahtumaa lähetettiin. Ne näkyvät Toiminta-näkymässä siirtoina itsellesi."
+
+msgid "{} units"
+msgstr "{} yksikköä"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} lompakon tietokanta(a) hakemistossa {} (v0 käyttää yhtä lompakkoa per datahakemisto)"
+
+msgid "{} words"
+msgstr "{} sanaa"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} tuottaisi pölyrajaa pienemmän lähdön. Louhijan kulu on {} sat, joten jäljelle jäisi {} sat. Raja on {} sat."
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT:tä)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · metatietoja ei ole varmennettu — lähettäminen on estetty"
+
+msgid "{} · outside this wallet"
+msgstr "{} · tämän lompakon ulkopuolella"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} liikkeeseenlaskua = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Vertainen hylkäsi sen ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} vertaista · {} {}"
+
+msgid "{}: met"
+msgstr "{}: täyttyy"
+
+msgid "{}: not met"
+msgstr "{}: ei täyty"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} varmennetta ei voi tarkistaa, koska tallennettujen varmenteiden tiedosto ({} datakansiossa) on vaurioitunut. Lompakko ei siksi käytä tätä palvelinta. Siirrä tiedosto syrjään, jotta varmenteiden tallennus alkaa alusta"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} varmennetta ei voi tallentaa, koska tallennettujen varmenteiden tiedostoon ({} datakansiossa) ei voi kirjoittaa. Lompakko ei siksi käytä tätä palvelinta. Tarkista datakansion kirjoitusoikeudet ja vapaa levytila"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} varmenne vaihtui, joten lompakko ei käytä tätä palvelinta. Palvelimella voi olla uusi avain tai joku voi siepata yhteyden"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Kohde"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Palauta"

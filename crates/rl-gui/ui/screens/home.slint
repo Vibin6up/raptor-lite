@@ -18,7 +18,10 @@ import { KitSyncBar } from "../components/sync-bar.slint"; // P6-X110
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
+import { KitAmountFit } from "../components/amount-fit.slint"; // P6-X133
 import { KitHoverZone, KitHoverTip } from "../components/kit.slint"; // P6-X71: balance tips
+import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
+import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -36,6 +39,8 @@ export struct ActivityRow {
     badge-kind: string,
     badge-word: string,
     badge-unlocked: bool,
+    // P6-X111-f1: the badge's long sentence ("" without a badge).
+    badge-tip: string,
     trailing: string,
     // P6-V28: the row opens this transaction (display hex), as an Activity row does.
     txid: string,
@@ -61,7 +66,7 @@ export global Home {
     // P6-X71: each balance explains itself on hover (the card's tips).
     in property<string> maturing-text: "0 RTM";
     // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_pill.
-    in property<string> sync-text: "Syncing 0 %";
+    in property<string> sync-text: @tr("Syncing 0 %");
     // The pill's detail line (Fable 020 item 4): the backoff's last_error
     // under "Retrying in N s", the incomplete fact under "Scan paused";
     // "" = the one-line pill.
@@ -74,9 +79,9 @@ export global Home {
     // ("8 peers · 5 groups", "No peers", "Connecting…"), the tone and the
     // accessible sentence (format::peers_pill).
     in property<bool> peers-visible: false;
-    in property<string> peers-text: "Connecting…";
+    in property<string> peers-text: @tr("Connecting…");
     in property<StatusTone> peers-tone: StatusTone.off;
-    in property<string> peers-label: "Connecting to peers";
+    in property<string> peers-label: @tr("Connecting to peers");
     // P6-X110: the sync progress bar (vm/sync_bar.rs; one percent with the
     // pill). `bar-space` false: no element, no space.
     in property<bool> bar-space: false;
@@ -94,10 +99,13 @@ export global Home {
     // P6-X69c: the two status lines under the balance, while X69's
     // settled-state slot is unsettled (the VM owns the strings —
     // `home::scan_note_lines`; "" removes the line): the plain note ("Still
-    // scanning. This balance is not final yet.") and the reopen words
-    // ("Checking for spent coins, X of Y" / "Catching up N new blocks").
+    // scanning. This balance is not final yet. …", home::UNSETTLED_NOTE) and the
+    // reopen words ("Checking for spent coins, X of Y" / "Catching up N new blocks").
     in property<string> scan-note-text: "";
     in property<string> scan-progress-text: "";
+    // P6-X118: the notice of a long first scan (app.slint draws it over Home).
+    in property<bool> scan-notice-shown: false;
+    callback scan-notice-closed();
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;
     // Fired by the Send / Receive buttons (forward navigation — the VM pushes
@@ -155,7 +163,7 @@ component HeldSendsCard inherits Rectangle {
             spacing: Theme.s3;
 
             dont-send := KitButton {
-                text: "Don't send";
+                text: @tr("Don't send");
                 disabled: Home.held-sends-busy;
                 clicked => {
                     Home.held-sends-answered(false);
@@ -163,7 +171,7 @@ component HeldSendsCard inherits Rectangle {
             }
 
             send-again := KitButton {
-                text: "Send again";
+                text: @tr("Send again");
                 secondary: true;
                 disabled: Home.held-sends-busy;
                 clicked => {
@@ -316,11 +324,11 @@ component AvailableCard inherits Rectangle {
     // has reached it — one short sentence each. Available's second sentence
     // goes with the ≈ line (no line, no sentence about it).
     property<string> available-tip: root.fiat != ""
-        ? "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
-        : "Coins you can spend now.";
-    property<string> locked-tip: "Coins in futures that unlock after a set number of blocks or a set time.";
-    property<string> maturing-tip: "Mining or smartnode rewards. They can be spent after 101 confirmations.";
-    property<string> pending-tip: "Incoming coins in transactions that are not in a block yet.";
+        ? @tr("Coins you can spend now. The ≈ line is an estimate in your chosen currency.")
+        : @tr("Coins you can spend now.");
+    property<string> locked-tip: @tr("Coins in futures that unlock after a set number of blocks or a set time.");
+    property<string> maturing-tip: @tr("Mining or smartnode rewards. They can be spent after 101 confirmations.");
+    property<string> pending-tip: @tr("Incoming coins in transactions that are not in a block yet.");
     // Available also answers a pointer on a figure ≈ line (a figure has no
     // tip of its own; the `≈ —` placeholder keeps X39's).
     property<bool> available-hovered: avail-zone.hovered || (root.fiat-hovered && root.fiat-tip == "");
@@ -390,7 +398,7 @@ component AvailableCard inherits Rectangle {
         width: body.width;
         height: body.height;
         tip: root.available-tip;
-        accessible-label: root.amount != "" ? "Available " + root.amount : "Available";
+        accessible-label: root.amount != "" ? @tr("Available ") + root.amount : @tr("Available");
     }
 
     // The layout is NOT `height: parent.height` (that fills the card and
@@ -416,7 +424,7 @@ component AvailableCard inherits Rectangle {
 
                 title-t := Text {
                     accessible-role: none;
-                    text: "Available";
+                    text: @tr("Available");
                     color: Theme.muted;
                     font-size: Theme.t-label;
                     font-weight: 500;
@@ -436,14 +444,11 @@ component AvailableCard inherits Rectangle {
                 height: Theme.s1;
             }
 
-            amount-t := Text {
+            amount-t := KitAmountFit {
                 accessible-role: none;
                 text: amount;
-                color: Theme.text;
-                font-size: Theme.t-amount;
-                font-weight: 700;
+                text-color: Theme.text;
                 horizontal-alignment: right;
-                vertical-alignment: center;
             }
         }
 
@@ -473,10 +478,10 @@ component AvailableCard inherits Rectangle {
                 y: 0px;
                 width: parent.one-row ? self.natural-width : parent.width;
                 stacked: !parent.one-row;
-                label: "Locked (futures)";
+                label: @tr("Locked (futures)");
                 amount: root.locked;
                 // P6-G33 (062 item 1): the name carries the locked amount.
-                name: "Locked futures balance ";
+                name: @tr("Locked futures balance ");
                 align: TextHorizontalAlignment.left;
                 tip: root.locked-tip;
             }
@@ -488,9 +493,9 @@ component AvailableCard inherits Rectangle {
                 y: parent.one-row ? 0px : locked-fig.stack-height + Theme.s1;
                 width: parent.one-row ? self.natural-width : parent.width;
                 stacked: !parent.one-row;
-                label: "Maturing";
+                label: @tr("Maturing");
                 amount: root.maturing;
-                name: "Maturing balance ";
+                name: @tr("Maturing balance ");
                 align: TextHorizontalAlignment.center;
                 tip: root.maturing-tip;
             }
@@ -500,9 +505,9 @@ component AvailableCard inherits Rectangle {
                 y: parent.one-row ? 0px : 2 * (locked-fig.stack-height + Theme.s1);
                 width: parent.one-row ? self.natural-width : parent.width;
                 stacked: !parent.one-row;
-                label: "Pending";
+                label: @tr("Pending");
                 amount: root.pending;
-                name: "Pending balance ";
+                name: @tr("Pending balance ");
                 align: TextHorizontalAlignment.right;
                 tip: root.pending-tip;
             }
@@ -620,12 +625,12 @@ export component HomeScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     title-t := Text {
-                        text: "Home";
+                        text: @tr("Home");
                         color: Theme.text;
                         font-size: Theme.t-page;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Home";
+                        accessible-label: @tr("Home");
                     }
 
                     spacer := Rectangle {
@@ -704,12 +709,12 @@ export component HomeScreen inherits Rectangle {
                         cross-axis-alignment: center;
 
                         Text {
-                            text: "Scan paused";
+                            text: @tr("Scan paused");
                             color: Theme.warning;
                             font-size: Theme.t-body;
                             font-weight: 600;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "Scan paused";
+                            accessible-label: @tr("Scan paused");
                         }
 
                         Rectangle {
@@ -718,7 +723,7 @@ export component HomeScreen inherits Rectangle {
                         }
 
                         resume-btn := KitButton {
-                            text: "Resume";
+                            text: @tr("Resume");
                             secondary: true;
                             clicked => {
                                 Home.resume-scan-requested();
@@ -759,7 +764,7 @@ export component HomeScreen inherits Rectangle {
 
                 // P6-X69c: the status lines under the balance while X69's
                 // settled-state slot is unsettled — the plain note ("Still
-                // scanning. This balance is not final yet.") and the reopen
+                // scanning. This balance is not final yet. …") and the reopen
                 // words ("Checking for spent coins, X of Y" / "Catching up N
                 // new blocks"). The VM owns the strings (home::scan_note_lines,
                 // from the slot only — never a timer or the balance); an empty
@@ -769,7 +774,8 @@ export component HomeScreen inherits Rectangle {
                 if Home.scan-note-text != "" : scan-note-line := Text {
                     text: Home.scan-note-text;
                     color: Theme.muted;
-                    font-size: Theme.t-body;
+                    // P6-X118: two lines there, and whole at 480x360 under the bar.
+                    font-size: page-col.width < 560px ? Theme.t-caption : Theme.t-body;
                     horizontal-stretch: 1;
                     wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
@@ -794,7 +800,7 @@ export component HomeScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     send-btn := KitButton {
-                        text: "Send";
+                        text: @tr("Send");
                         horizontal-stretch: 1;
                         clicked => {
                             Home.send-requested();
@@ -802,7 +808,7 @@ export component HomeScreen inherits Rectangle {
                     }
 
                     receive-btn := KitButton {
-                        text: "Receive";
+                        text: @tr("Receive");
                         secondary: true;
                         horizontal-stretch: 1;
                         clicked => {
@@ -825,12 +831,12 @@ export component HomeScreen inherits Rectangle {
                     cross-axis-alignment: end;
 
                     section-t := Text {
-                        text: "Recent activity";
+                        text: @tr("Recent activity");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Recent activity";
+                        accessible-label: @tr("Recent activity");
                     }
 
                     see-all-spacer := Rectangle {
@@ -841,7 +847,7 @@ export component HomeScreen inherits Rectangle {
                     // P6-V28 (finding 031): the kit's KitTextButton — a tab stop that
                     // Space/Return press (it was a bare TouchArea no key could reach).
                     see-all := KitTextButton {
-                        text: "See all";
+                        text: @tr("See all");
                         visible: Home.rows.length > 0;
                         clicked => {
                             Home.see-all-requested();
@@ -859,11 +865,11 @@ export component HomeScreen inherits Rectangle {
                 // P6-UI1 (Fable 019 item 3): a normal layout child with its own height — inside the
                 // Flickable it was clipped under the section header.
                 if Home.rows.length == 0: Text {
-                    text: "No activity yet";
+                    text: @tr("No activity yet");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "No activity yet";
+                    accessible-label: @tr("No activity yet");
                 }
 
                 // P6-V28 (finding 031): the rows are one keyboard list (Up/Down move,
@@ -881,9 +887,28 @@ export component HomeScreen inherits Rectangle {
                     moved(i) => {
                         root.reveal-row(i);
                     }
+                    // P6-X132: the Menu key / Shift+F10 opens the row menu for
+                    // the current row, at its visible position (the same clamp
+                    // `moved` scrolls with: row pitch s8 + s3 spacing).
+                    menu-opened(i) => {
+                        RowMenu.open(Home.rows[i].txid,
+                            rows-flick.absolute-position.x + Theme.s2,
+                            rows-flick.absolute-position.y
+                                + Math.max(0px,
+                                    Math.min(i * (Theme.s8 + Theme.s3) + rows-flick.content-y,
+                                        rows-flick.height - Theme.s8))
+                                + Theme.s8 / 2,
+                            true);
+                    }
 
                 rows-flick := Flickable {
-                    flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
+                    flicked => {
+                        AutoLock.activity(); // P6-V34b: a user scroll is input
+                        // P6-X132: a scroll closes the row menu.
+                        if (RowMenu.txid != "") {
+                            RowMenu.close();
+                        }
+                    }
                     width: parent.width;
                     height: parent.height;
 
@@ -910,6 +935,11 @@ export component HomeScreen inherits Rectangle {
                                 rows-nav.pick(idx);
                                 Home.row-clicked(row.txid);
                             }
+                            // P6-X132: the right click opens the row menu at the pointer.
+                            menu-requested(x, y) => {
+                                rows-nav.pick(idx);
+                                RowMenu.open(row.txid, x, y, false);
+                            }
                             badge-status: row.badge-status;
                             badge-label: row.badge-label;
                             instant-locked: row.instant-locked;
@@ -918,6 +948,14 @@ export component HomeScreen inherits Rectangle {
                             badge-kind: row.badge-kind;
                             badge-word: row.badge-word;
                             badge-unlocked: row.badge-unlocked;
+                            badge-tip: row.badge-tip;
+                            badge-entered(x, y, w, h) => {
+                                row-tip.enter(idx, row.txid, x - root.absolute-position.x,
+                                    y - root.absolute-position.y, w, h);
+                            }
+                            badge-left => {
+                                row-tip.leave(idx, row.txid);
+                            }
                             trailing: row.trailing;
                             // The row's width is the page column's inner
                             // width (an explicit width, outside the rows'
@@ -948,12 +986,26 @@ export component HomeScreen inherits Rectangle {
     // fits, above it when not, slid sideways to stay inside the screen.
     balance-tip := KitHoverTip {
         text: available.tip-text;
-        shown: available.tip-shown;
+        shown: available.tip-shown && !row-tip.shown;
         anchor-x: available.tip-x - root.absolute-position.x;
         anchor-y: available.tip-y - root.absolute-position.y;
         anchor-width: available.tip-width;
         anchor-height: available.tip-height;
         area-width: root.width;
         area-height: root.height;
+    }
+
+    // P6-X111-f1: a row badge's sentence while the pointer is on the badge.
+    row-tip := KitRowTip {
+        text: self.at-row >= 0 ? Home.rows[self.at-row].badge-tip : "";
+        row-txid: self.at-row >= 0 ? Home.rows[self.at-row].txid : "";
+        rows-top: rows-col.absolute-position.y;
+        area-width: root.width;
+        area-height: root.height;
+    }
+    // Another page or the lock screen: the tip does not wait for it to end.
+    property<bool> on-screen: root.visible;
+    changed on-screen => {
+        row-tip.clear();
     }
 }

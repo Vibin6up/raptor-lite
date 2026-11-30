@@ -5,7 +5,7 @@
 //!
 //!   (a) an unknown word     → `Core::check_words` names its position
 //!   (b) a bad checksum      → the checksum lands at the end of the phrase
-//!   (c) the valid vector    → "all 12 words valid"
+//!   (c) the valid vector    → "All 12 words valid"
 //!   (d) the birthday        → the picker covers the chain's genesis month
 //!                              through the current month (newest first,
 //!                              P5-A2-2-F1), and the month pick sends the
@@ -56,16 +56,21 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
+use crate::support::input::{click, type_into};
+use crate::ui_focus;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, SyncPhase, SyncProgress, WalletInfo};
 use rl_core::driver::LiveDriver;
+use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
-use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, Step};
+use rl_gui::events::UiFlush;
+use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, ScanContext, Step};
+use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Model};
 
 /// The vault password for this test's wallets (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
@@ -281,11 +286,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     //
     // The window is given ROOM for the whole form (1024×900, the ui_receive /
     // ui_onboarding_import precedent) rather than the 1024×700 default:
-    // P5-FX-016i's futures note adds a line under the Private/Fast rows, and
+    // the mode notes add lines under the Private/Fast rows, and
     // at 700 the "Restore wallet" button then sits below the Flickable's fold
     // — where the testing backend reports it clipped and the flow's
     // unscrolled click misses it. (The 480×360 / 1024×700 folded layouts are
-    // verified by the futures_note_unclipped_at_* tests below, which scroll.)
+    // verified by the mode_notes_unclipped_at_* tests below, which scroll.)
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -305,28 +310,28 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     words_field.set_accessible_value(UNKNOWN_WORD);
     flush();
     pump_until(&vm, |v| {
-        v.onboarding_restore().word_error() == "word 2 isn't in the list"
+        v.onboarding_restore().word_error() == "Word 2 isn't in the list"
     });
-    assert_eq!(g().get_word_error().as_str(), "word 2 isn't in the list");
+    assert_eq!(g().get_word_error().as_str(), "Word 2 isn't in the list");
 
     // 4. (b) List-valid words with a broken checksum: the checksum lands at
     //    the end of the phrase (decision 1).
     words_field.set_accessible_value(BAD_CHECKSUM);
     flush();
     pump_until(&vm, |v| {
-        v.onboarding_restore().word_error() == "the checksum doesn't match — re-check the words"
+        v.onboarding_restore().word_error() == "The checksum doesn't match — re-check the words"
     });
     assert_eq!(
         g().get_word_error().as_str(),
-        "the checksum doesn't match — re-check the words"
+        "The checksum doesn't match — re-check the words"
     );
 
-    // 5. (c) The valid vector: the counter lands on "all 12 words valid".
+    // 5. (c) The valid vector: the counter lands on "All 12 words valid".
     words_field.set_accessible_value(GOOD_WORDS);
     flush();
     pump_until(&vm, |v| v.onboarding_restore().words_ok());
     assert_eq!(g().get_word_error().as_str(), "");
-    assert_eq!(g().get_word_counter().as_str(), "all 12 words valid");
+    assert_eq!(g().get_word_counter().as_str(), "All 12 words valid");
 
     // 6. (d) The birthday: "I don't know" (sel 0) sends `None` = full
     //    history; the FIRST month row is the current month (newest first,
@@ -342,11 +347,13 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             None,
             "\"I don't know\" = full history"
         );
-        // D3 (P5-FX-004b item 3): the full-history option says what it
-        // costs — the VM's line rides the screen's hint property.
+        // D3 (P5-FX-004b item 3) + P6-X136 item 3: the full-history cost line
+        // is a Private-mode fact; this flow runs in Fast mode, so the line is
+        // empty (a picked month is empty in either mode).
         assert_eq!(
             v.onboarding_restore().birthday_hint(),
-            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+            "",
+            "Fast mode: no cost line"
         );
         let labels = v.onboarding_restore().month_labels();
         assert_eq!(labels[0], "I don't know");
@@ -357,10 +364,14 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         );
         first_month = labels[1].clone();
     }
-    // The cost line is on screen while "I don't know" is selected.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
-        .next()
-        .expect("the full-history cost line is visible for the sel-0 pick");
+    // P6-X136 item 3: in Fast mode the cost line is hidden (Private-only) —
+    // the select still reads "I don't know", but no cost line is shown for it.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
+            .next()
+            .is_none(),
+        "Fast mode: the full-history cost line is not shown"
+    );
     // P6-UI2f: the month list is a PopupWindow over the select button.
     // The button shows the current pick ("I don't know" = sel 0); pressing
     // it opens the list.
@@ -464,11 +475,18 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
     }
     assert_eq!(g().get_mode_sel(), 1);
-    // (h) P5-FX-016i: the futures note sits under the rows for WHICHEVER
-    //    mode is selected (Fast here).
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-        .next()
-        .expect("the futures note under the mode rows (Fast selected)");
+    // (h) The notes sit under the rows for WHICHEVER mode is selected (Fast
+    //    here). P6-X123: Private misses no future, and no note says so.
+    let notes_of_both = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note")
+            .next()
+            .expect("the tokens note under the mode rows");
+        let futures =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+                .next();
+        assert!(futures.is_none(), "Private misses no future");
+    };
+    notes_of_both();
     let fast_cfg = AppVm::fast_restore_config(&cfg(dir2.clone(), servers.clone(), false));
     assert!(
         fast_cfg.electrum_enabled,
@@ -496,10 +514,8 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_restore().mode(), Mode::Private);
     }
-    // (h) the same note still shows with Private selected.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-        .next()
-        .expect("the futures note under the mode rows (Private selected)");
+    // (h) the same with Private selected.
+    notes_of_both();
     let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
         .next()
         .expect("the name field");
@@ -545,7 +561,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert!(!v.onboarding_restore().restore_in_flight());
         assert_eq!(
             v.onboarding_restore().error(),
-            "restore cancelled — your words were cleared"
+            "Restore cancelled — your words were cleared"
         );
         assert!(!v.onboarding_restore().created());
         assert_eq!(
@@ -754,26 +770,79 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         "the words field clears on success"
     );
 
+    // P6-X118: the Fast restore's end. The servers' step is this screen's;
+    // the scan above what they proved goes on at Home, by the same route.
+    let feed = |height: u32, status: FastRestoreStatus| {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_scan_context(Some(ScanContext {
+            fast: Some(status),
+            ..ScanContext::default()
+        }));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::Scanning,
+                height,
+                target_height: 1_475_836,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+        drop(v);
+        flush();
+    };
+    for status in [FastRestoreStatus::Asking, FastRestoreStatus::Done] {
+        feed(1_100_000, status);
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingRestore.discriminant(),
+            "{status:?}: the servers' step is this screen's"
+        );
+    }
+    feed(1_455_836, FastRestoreStatus::Done);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant(),
+        "the scan begins above what the servers proved"
+    );
+    pump_until(&vm, |v| {
+        v.onboarding_services().load_state() == LoadState::Loaded
+    });
+    let done = ElementHandle::find_by_accessible_label(app.as_ref(), "Done")
+        .next()
+        .expect("the Done button");
+    crate::support::input::click(app.as_ref(), &done);
+    pump_until(&vm, |v| v.route() == Screen::Home);
+    assert!(
+        !vm.lock().expect("vm lock").home().scan_notice_shown(),
+        "20,000 blocks to go: no notice"
+    );
+    feed(1_475_836, FastRestoreStatus::Done);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the scan's end ends no screen a second time"
+    );
+
     pump_until(&vm, |_| true); // drain any remaining results
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir1);
     let _ = std::fs::remove_dir_all(&dir2);
 }
 
-// ── P5-FX-016i (reworded by P6-X106): the mode notes ────────────────────────
+// ── P6-X106 (P6-X123: the futures note is gone): the mode notes ─────────────
 
-/// (h) The exact sentences under the Private / Fast rows. Private: Core never
-/// puts futures, creates and mints in filtered blocks, so a P2P restore only
-/// catches them through RL's full-block catch-up — about a day old at most.
-/// Fast: Electrum lists an output under the hash of its whole script, and a
-/// token output's script carries the asset data — so a token someone else
-/// sent (in a transaction that paid the wallet no RTM) never comes back; a
-/// Private restore's filtered-block scan (public-key-hash matches) finds it.
-const FUTURES_NOTE: &str =
-    "Private can miss futures and assets you created or minted more than about a day ago.";
+/// (h) The exact sentence under the Fast row. Electrum lists an output under
+/// the hash of its whole script, and a token output's script carries the
+/// asset data — so a token someone else sent (in a transaction that paid the
+/// wallet no RTM) never comes back; a Private restore's filtered-block scan
+/// (public-key-hash matches) finds it.
 const FAST_TOKENS_NOTE: &str = "Fast can miss tokens other people sent you. Private finds those.";
 
-/// A layout-only app on the restore screen (NO Core: the note's presence
+/// A layout-only app on the restore screen (NO Core: the notes' presence
 /// and geometry don't depend on the handle, and the process's one global
 /// Core slot stays the flow test's).
 fn note_app() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
@@ -798,13 +867,13 @@ fn note_app() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     (app, vm)
 }
 
-/// (h) The note at one window size: present with the exact sentence, full
-/// form width, and fully inside the scroll viewport (unclipped). The form
+/// (h) The Fast tokens note at one window size: present with the exact
+/// sentence and fully inside the scroll viewport (unclipped). The form
 /// overflows the small window, so when the note sits below the fold the
 /// Flickable is wheel-scrolled to the bottom first (negative delta scrolls
 /// down in 1.18; the screen scrolls since T6, so the note lives in the
 /// scroll content — `steps-scroll`'s column — not beside it).
-fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
+fn assert_mode_notes(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: window_w,
@@ -820,8 +889,8 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .expect("the form step");
     let mut note = None;
     for _ in 0..20 {
-        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-            .next();
+        note =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note").next();
         if note.is_some() {
             break;
         }
@@ -836,35 +905,24 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
             scroll.scroll(0.0, -500.0);
             flush();
         }
-        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-            .next();
+        note =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note").next();
     }
-    let note = note.expect("the futures note (after scrolling to the bottom)");
+    let note = note.expect("the Fast tokens note (after scrolling to the bottom)");
     assert_eq!(
         note.accessible_value().as_deref(),
-        Some(FUTURES_NOTE),
-        "the note carries the exact sentence"
-    );
-    // P6-X106: the Fast card carries its own note in the same row — present
-    // for whichever size, with its exact sentence (its card geometry joins
-    // the content-box loop below).
-    let fast_note = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note")
-        .next()
-        .expect("the Fast tokens note (after scrolling to the bottom)");
-    assert_eq!(
-        fast_note.accessible_value().as_deref(),
         Some(FAST_TOKENS_NOTE),
-        "the Fast note carries the exact sentence"
+        "the note carries the exact sentence"
     );
     let p = note.absolute_position();
     let s = note.size();
-    // P6-UI2f: the note now sits inside the PRIVATE CARD (each mode card
-    // carries its own note), so it is at most half the form width — non-zero,
+    // P6-UI2f: the note sits inside its CARD (each mode card
+    // carries its own notes), so it is at most half the form width — non-zero,
     // never wider than the form, no horizontal clip.
     let fsz = form.size();
     assert!(
         s.width > 0.0 && s.width <= fsz.width + 1.0,
-        "the note inside the Private card: {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
+        "the note inside the Fast card: {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
     );
     assert!(
         p.x >= 0.0,
@@ -881,7 +939,6 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     // padding, and at 1024x700 its last glyph touched the card border.
     for (label, card_id) in [
         // P6-X63b: the cards are the shared `ModeCards` component now.
-        ("Private mode futures note", "ModeCards::private-card"),
         ("Private mode note", "ModeCards::private-card"),
         ("Fast mode privacy note", "ModeCards::fast-card"),
         // P6-X106: the Fast card's second note (its tokens warning).
@@ -916,8 +973,8 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         sp.y,
         sp.y + ssz.height
     );
-    // P6-X106: the Fast card gained its tokens note, so it now carries two
-    // notes like the Private card. The row's `cross-axis-alignment: stretch`
+    // P6-X106: the Fast card carries two notes, the Private card one. The
+    // row's `cross-axis-alignment: stretch`
     // keeps the pair the SAME height (the taller card sets the row height and
     // both stretch to it) — assert that directly so a future asymmetric note
     // change can't quietly make one card taller than the other.
@@ -939,22 +996,22 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
 }
 
 #[test]
-fn futures_note_unclipped_at_default_size() {
+fn mode_notes_unclipped_at_default_size() {
     let (app, _vm) = note_app();
-    assert_futures_note(&app, 1024.0, 700.0);
+    assert_mode_notes(&app, 1024.0, 700.0);
 }
 
 #[test]
-fn futures_note_unclipped_at_minimum_size() {
+fn mode_notes_unclipped_at_minimum_size() {
     let (app, _vm) = note_app();
-    assert_futures_note(&app, 480.0, 360.0);
+    assert_mode_notes(&app, 480.0, 360.0);
 }
 
 // ── P6-UI2f: the fixed footer, the word-count chips, the mode cards ────────
 
 /// Scroll the form's Flickable until `label` is on screen (the form column is
 /// taller than the window's form viewport, so a bottom-of-form element is
-/// unfindable until scrolled up — the same recipe as assert_futures_note's
+/// unfindable until scrolled up — the same recipe as assert_mode_notes'
 /// scroll loop; negative delta scrolls down in 1.18).
 fn scroll_steps_to(app: &Rc<rl_gui::App>, label: &str) {
     let scroll =
@@ -1059,7 +1116,11 @@ fn word_count_chips_pick_12_and_24() {
 /// 976 px from x 1008 at 1024×700): the line was never actually visible.
 #[test]
 fn birthday_cost_hint_wraps_inside_the_column() {
-    let (app, _vm) = note_app();
+    let (app, vm) = note_app();
+    // P6-X136 item 3: the cost hint is a Private-mode fact (empty while Fast is
+    // selected) — select Private so the line exists, then assert it wraps inside
+    // the birthday column.
+    vm.lock().expect("vm lock").mode_selected(0);
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -1191,16 +1252,27 @@ fn seed_restoring_mid_sync(vm: &Rc<Mutex<AppVm>>) {
         warnings: Vec::new(),
     };
     assert_eq!(r.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
-    r.sync_progress(&SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 412_000,
-        target_height: 1_475_836,
-        peers: 6,
-        eta_secs: Some(4_200),
-        last_error: None,
-        next_retry_secs: None,
-        uncovered_below: None,
-    });
+    // P6-X118: the header step, 60 s into the older headers.
+    for i in 0..=30_u64 {
+        r.set_time_ms(Some(i64::try_from(i).expect("small") * 2_000));
+        let ended = r.sync_progress_in(
+            &SyncProgress {
+                phase: SyncPhase::Headers,
+                height: 1_475_836,
+                target_height: 1_475_836,
+                peers: 6,
+                eta_secs: Some(4_200),
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            },
+            &ScanContext {
+                extension: Some((i * 10_000, 1_000_000)),
+                ..ScanContext::default()
+            },
+        );
+        assert!(!ended);
+    }
     // Push the mirrors once (the pump would do it on the next tick).
     v.start();
 }
@@ -1223,8 +1295,8 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .expect("the restoring step's title");
     assert_eq!(
         title.accessible_value().as_deref(),
-        Some("Scanning blocks"),
-        "the phase title (seeded mid-scan)"
+        Some("Downloading older headers"),
+        "the phase title (seeded in the header step)"
     );
 
     // The bar: the track spans the column (and the title's width) and sits
@@ -1258,21 +1330,37 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .next()
         .expect("the bar fill");
     assert!(
-        fill.size().width > 0.5 && fill.size().width < bs.width,
-        "the fill sits between 0 and the track (got {:.1} of {:.1})",
+        (fill.size().width - bs.width * 0.3).abs() < 1.0,
+        "300,000 of 1,000,000 headers (got {:.1} of {:.1})",
         fill.size().width,
         bs.width
     );
+    assert_eq!(
+        fill.absolute_position(),
+        bp,
+        "P6-X118: from the left edge, not from the middle"
+    );
 
-    // P6-X63b: the steps list (Fast, the default: five steps), centred
-    // under the title; the earlier steps done, the scan now, the finish next.
+    // P6-X63b: the steps list (Fast, the default), centred under the title;
+    // P6-X118: up to the scan, which is Home's, and one bar.
     let steps = [
         ("Connect to the network", "done"),
-        ("Download block headers", "done"),
-        ("Ask the Electrum servers", "done"),
-        ("Scan blocks for this wallet", "now"),
-        ("Finish up", "next"),
+        ("Download block headers", "now"),
+        ("Ask the Electrum servers", "next"),
     ];
+    for label in [
+        "Scan blocks for this wallet",
+        "Finish up",
+        "Total progress",
+        "Total progress bar",
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_none(),
+            "{label:?} is not on the restore screen"
+        );
+    }
     let (mut col_l, mut col_r) = (f32::MAX, f32::MIN);
     for (name, state) in steps {
         let row = ElementHandle::find_by_accessible_label(app.as_ref(), name)
@@ -1313,42 +1401,20 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         panic!("{label:?} never came fully into view at {window_w:.0}x{window_h:.0}");
     };
 
-    // P6-X63b: the weighted total bar, as wide as the step's bar, under it,
-    // its percent the "Overall" line's.
-    let total_bar = reveal("Total progress bar");
-    assert!(
-        (total_bar.size().width - bs.width).abs() < 1.0,
-        "the total bar spans the column"
-    );
-    let pct: u32 = total_bar
-        .accessible_value()
-        .and_then(|v| v.trim_end_matches('%').parse().ok())
-        .expect("the total bar carries a percent");
-    assert!(pct > 0 && pct < 100, "mid-restore total {pct}%");
-    let total_line = reveal("Total progress");
-    assert_eq!(
-        total_line.accessible_value().as_deref(),
-        Some(format!("Overall: {pct}%").as_str())
-    );
-    let total_fill =
-        ElementHandle::find_by_element_id(app.as_ref(), "ScanProgress::total-bar-fill")
-            .next()
-            .expect("the total bar fill");
-    assert!(
-        total_fill.size().width > 0.5 && total_fill.size().width < total_bar.size().width,
-        "the total fill sits between 0 and the track"
-    );
-
     // The blocks line, grouped digits.
     let blocks = reveal("Blocks line");
     assert_eq!(
         blocks.accessible_value().as_deref(),
-        Some("Block 412,000 of 1,475,836")
+        Some("Header 300,000 of 1,000,000")
     );
 
-    // The ETA + peers lines.
+    // The time left (P6-X118: Home's words) and the peers line.
     let eta = reveal("ETA line");
-    assert_eq!(eta.accessible_value().as_deref(), Some("in 1 h 10 min"));
+    let text = eta.accessible_value().unwrap_or_default();
+    assert!(
+        text.starts_with("About 2 min left, ready "),
+        "70 % at 1 % per 2 s: {text}"
+    );
     let peers = reveal("Peers line");
     assert_eq!(peers.accessible_value().as_deref(), Some("6 peers"));
 
@@ -1357,7 +1423,7 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     assert_eq!(
         note.accessible_value().as_deref(),
         Some(
-            "You can close the window. The restore picks up where it left off when you open the wallet again.",
+            "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off.",
         )
     );
 
@@ -1480,4 +1546,202 @@ fn back_wipes_the_typed_words_and_passphrase() {
         Some("")
     );
     assert_eq!(g().get_word_counter().to_string(), fresh_counter);
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the restore form. A real `Core` checks the words (`check_words`
+/// needs no node), so the repeat is the only error left; the words typed
+/// while the repeat's error stands all land in their own box.
+#[test]
+fn restore_wrong_repeat_password_stays_in_view_at_480x360() {
+    init_no_event_loop();
+    let dir = temp_dir("ui-x121-restore");
+    let servers = vec!["127.0.0.1:50001".to_string(), "127.0.0.1:50002".to_string()];
+    let (core, driver) = LiveDriver::start(
+        cfg(dir, servers, false),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let _stop_guard = StopOnDrop::new(&handle);
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    ui_focus::pump();
+    let screen = "OnboardingRestoreScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Restore wallet", PASSWORD, |scroll| {
+        let el = ui_focus::wheel_to(&app, scroll, "Your 12 or 24 words", -24.0);
+        type_into(&*app, &el, GOOD_WORDS);
+        pump_until(&vm, |v| v.onboarding_restore().words_ok());
+    });
+    handle.stop();
+}
+
+/// A press without words: the words box gets the focus, and its counter line
+/// (the words' error) is in view above the footer.
+#[test]
+fn restore_without_words_takes_the_focus_to_the_words_box() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingRestore, 480.0, 360.0);
+    let box_ = |label: &str| ui_focus::control(&*app, label);
+    type_into(&*app, &box_("Wallet name"), "Test wallet");
+    type_into(&*app, &box_("Vault password"), PASSWORD);
+    type_into(&*app, &box_("Repeat the password"), PASSWORD);
+    ui_focus::pump();
+    click(&*app, &box_("Restore wallet"));
+    ui_focus::pump();
+    ui_focus::pump();
+    let words = "Your 12 or 24 words";
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(words));
+    let bx = |id: &str| {
+        let id = format!("OnboardingRestoreScreen::{id}");
+        let e = ElementHandle::find_by_element_id(&*app, &id).next();
+        ui_focus::Bx::of(&e.expect("the element renders"))
+    };
+    let view = bx("steps-scroll");
+    for id in ["words-field", "counter-row"] {
+        assert!(view.holds(&bx(id)), "{id} {:?} in {view:?}", bx(id));
+    }
+}
+
+// ── P6-X136: the new-user run findings ─────────────────────────────────────
+
+/// A bad word list makes the WORDS BOX itself red: while the counter line
+/// says it in red, the box's border carries the danger colour too.
+#[test]
+fn restore_bad_words_make_the_words_box_red() {
+    init_no_event_loop();
+    let dir = temp_dir("ui-x136-restore-red");
+    let servers = vec!["127.0.0.1:50001".to_string(), "127.0.0.1:50002".to_string()];
+    let (core, driver) = LiveDriver::start(
+        cfg(dir, servers, false),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let _stop_guard = StopOnDrop::new(&handle);
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    ui_focus::pump();
+    let words = ElementHandle::find_by_accessible_label(app.as_ref(), "Your 12 or 24 words")
+        .next()
+        .expect("the words field");
+    // Twelve words none of which is in the BIP39 list: the first unknown
+    // word flags the box as soon as the phrase holds the selected count.
+    words.set_accessible_value("zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz");
+    // The `changed value` handler (→ `words-edited` → a debounced
+    // `check_words`) runs on the next evaluation pass, so flush first.
+    flush();
+    pump_until(&vm, |v| !v.onboarding_restore().word_error().is_empty());
+    ui_focus::pump();
+    let g = app.global::<rl_gui::OnboardingRestore>();
+    assert!(
+        !g.get_word_error().is_empty(),
+        "the counter line is an error"
+    );
+    let border = app.get_restore_words_border();
+    let danger = app.global::<rl_gui::Theme>().get_danger();
+    assert_eq!(border, danger, "the words box border is the danger colour");
+    handle.stop();
+}
+
+/// The month rows visible while the birthday list is open (the mode cards'
+/// two radios are not months, so the search is by the month labels).
+fn month_rows(app: &Rc<rl_gui::App>) -> Vec<ElementHandle> {
+    let months = app.global::<rl_gui::OnboardingRestore>().get_months();
+    let mut rows = Vec::new();
+    for i in 0..months.row_count() {
+        let Some(m) = months.row_data(i) else {
+            continue;
+        };
+        let name = m.to_string();
+        let el = ElementHandle::find_by_accessible_label(app.as_ref(), &name).find(|e| {
+            e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::RadioButton)
+        });
+        if let Some(row) = el {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// The month list is up to 9 rows high (it was 3 — a stray box) and stays
+/// centred: at 1024x700 all nine rows show, and at 480x360 the list stays
+/// inside the window.
+#[test]
+fn month_list_is_nine_rows_and_stays_inside_the_window() {
+    let open = |app: &Rc<rl_gui::App>| {
+        let sel =
+            ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::bday-sel")
+                .next()
+                .expect("the birthday select");
+        sel.mock_single_click(PointerEventButton::Left);
+        ui_focus::pump();
+    };
+
+    // One app for both sizes: the Slint testing platform inits once per process
+    // (a second `app_at` re-inits it and panics), so the same window is resized
+    // between the two scenarios.
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingRestore, 1024.0, 700.0);
+    ui_focus::pump();
+    // 1024x700: the list shows nine rows.
+    open(&app);
+    let rows = month_rows(&app);
+    assert_eq!(rows.len(), 9, "nine rows show at 1024x700");
+    // Pick the first row ("I don't know" — the default pick) to close the
+    // popup before resizing.
+    rows[0].mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+
+    // 480x360: resize the SAME app; the list stays inside the window (the form
+    // overflows the small window, so wheel-scroll the birthday row into view
+    // first — the select shows the chosen month, default index 0 "I don't know").
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    ui_focus::pump();
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingRestoreScreen::steps-scroll",
+        "I don't know",
+        -24.0,
+    );
+    open(&app);
+    let rows = month_rows(&app);
+    assert!(!rows.is_empty(), "the list opened at 480x360");
+    for row in &rows {
+        let p = row.absolute_position();
+        let s = row.size();
+        assert!(
+            p.x >= 0.0 && p.y >= 0.0 && p.x + s.width <= 480.0 && p.y + s.height <= 360.0,
+            "row ({}, {}) {}x{} stays inside the 480x360 window",
+            p.x,
+            p.y,
+            s.width,
+            s.height
+        );
+    }
 }

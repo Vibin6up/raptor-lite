@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **25 languages** beside English, picked on the welcome screen or in Settings. They are machine-translated and
+  machine-checked; a text without a translation stays English.
+- A menu on every transaction row (right-click or the Menu key): details, copy the id, the address or the amount, edit
+  the label, open the explorer.
+- The Futures page has a history of the futures you received and sent.
+- The welcome screen has **Import a dump file** beside **Import a private key**.
+- The time left for every step of an import or restore, and how many payments were read.
+- Badges for mined coins, smartnode rewards and futures on a transaction's row, with a sentence on hover.
+
+### Changed
+
+- An import or restore ends as soon as the block scan begins: Home shows the balance, a progress bar and the time left
+  while the rest goes on behind it.
+- A Private import reads every block that can hold a future or an asset transaction, so it finds what Raptoreum Core
+  shows.
+- Scans are faster: more connections are tried, slow servers are replaced while the scan runs, and dead ones cost
+  seconds less.
+- A fast import's time limit follows the work, and it says when a server is slow.
+- Send all says once per kind what stays in the wallet. A large amount shrinks to fit a narrow window. Home keeps the
+  last price for 30 minutes.
+- The first-run forms keep the reason for a refusal in view, and say in plain words what was wrong.
+
+### Fixed
+
+- A fast import failed when a block arrived while it ran, or when a payment was mined above the wallet's tip.
+- A payment in a block from before the wallet's first header was not proved by a fast import.
+- The header store opens again after its data file was lost.
+- A wallet folder of a newer version is refused with a plain sentence.
+
 ## [1.0.0-rc.2] - 2026-11-29
 
 A private test build.
@@ -198,10 +229,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - Bloom-filter privacy: P2P scanning uses BIP37 filters, so the peers it talks to learn the
   wallet's watched outpoints (and see a deliberately high false-positive rate). Use a proxy for
   stronger privacy; embedded Tor arrives after v1.
-- Private (P2P) restore and old futures: a private restore can miss futures and asset
-  transactions older than about a day — the network does not put those transaction types in
-  filtered blocks — and a coin an old future spent can still read as spendable. If such a wallet
-  used them, restore in Fast mode.
+- Private (P2P) restore and old futures: the network does not put futures and asset transactions
+  in filtered blocks, so after the scan a private restore reads every block that can hold one in
+  full (a built-in list, and every block above its end). A wallet restored with a release candidate
+  before this did not: restore it again.
 - Speed targets are recorded, not enforced: new-wallet sync (under 15 s), full-history P2P
   restore (under 10 min) and Electrum fast restore (under 30 s) are soft targets measured
   against live peers. As of this release, a new wallet and a full-history P2P restore take

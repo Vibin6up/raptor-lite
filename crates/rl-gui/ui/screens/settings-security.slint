@@ -90,7 +90,7 @@ export global Security {
     in property<bool> ask-known: false;
     in property<bool> ask-prompt-open: false;
     in property<string> ask-prompt-text: "";
-    in property<string> ask-confirm-text: "Turn off";
+    in property<string> ask-confirm-text: @tr("Turn off");
     in-out property<string> ask-password: "";
     in property<string> ask-error: "";
     in property<bool> ask-code-shown: false;
@@ -168,11 +168,11 @@ export component SettingsSecurityScreen inherits Rectangle {
         // root, the same handler as Escape: Nav.back → AppVm::escape) + the
         // title (the old `title-t` Text; same text and label).
         header := KitPageHeader {
-            title: "Security";
+            title: @tr("Security");
         }
 
         hint-t := Text {
-            text: "Auto-lock · sending · password · show words (the backup)";
+            text: @tr("Auto-lock · sending · password · show words (the backup)");
             color: Theme.muted;
             font-size: Theme.t-caption;
         }
@@ -218,12 +218,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                     padding-top: Theme.s4;
 
                     auto-lock-section := Text {
-                        text: "Auto-lock";
+                        text: @tr("Auto-lock");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Auto-lock";
+                        accessible-label: @tr("Auto-lock");
                     }
                 }
 
@@ -239,7 +239,7 @@ export component SettingsSecurityScreen inherits Rectangle {
 
                     auto-lock-field := KitField {
                         width: Theme.s8 * 3;
-                        label: "Idle minutes";
+                        label: @tr("Idle minutes");
                         placeholder: "1–60";
                         value <=> Security.auto-lock;
                         // Content-fitted height (P5-V F4, superseding
@@ -264,7 +264,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s1;
 
                         auto-lock-note := Text {
-                            text: "The wallet locks itself after this many idle minutes.";
+                            text: @tr("The wallet locks itself after this many idle minutes.");
                             color: Theme.muted;
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
@@ -276,7 +276,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "auto-lock error";
+                            accessible-label: @tr("auto-lock error");
                         }
                     }
 
@@ -291,7 +291,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         padding-bottom: (Theme.s6 + Theme.s2 - Theme.control-h) / 2;
 
                         lock-now-btn := KitButton {
-                            text: "Lock now";
+                            text: @tr("Lock now");
                             secondary: true;
                             clicked => {
                                 Security.lock-now-requested();
@@ -320,12 +320,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                         padding-top: Theme.s4;
 
                         change-section := Text {
-                            text: "Change password";
+                            text: @tr("Change password");
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "Change password";
+                            accessible-label: @tr("Change password");
                         }
                     }
 
@@ -342,7 +342,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         wrap: TextWrap.word-wrap;
                         max-width: Theme.content-max-form;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Password note";
+                        accessible-label: @tr("Password note");
                     }
 
                     pw-col := VerticalLayout {
@@ -351,12 +351,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         old-pw-field := KitField {
-                            label: "Current password";
+                            label: @tr("Current password");
                             password: true;
                             value <=> Security.old-password;
                             // P6-V14 (021): all three fields carry a
                             // placeholder (this one had none).
-                            placeholder: "The password you use now";
+                            placeholder: @tr("The password you use now");
                             // P5-V F4: the error shows as the screen's own
                             // row — no kit error line (supersedes P5-B3-F1's
                             // hand fit).
@@ -369,9 +369,9 @@ export component SettingsSecurityScreen inherits Rectangle {
                         // P6-V19c: the code, right after the password it goes
                         // with (Core checks the old password, then the code).
                         if Security.change-code-shown: change-code-field := KitField {
-                            label: "Authenticator code";
+                            label: @tr("Authenticator code");
                             value <=> Security.change-code;
-                            placeholder: "6-digit code";
+                            placeholder: @tr("6-digit code");
                             show-error-line: false;
                         }
 
@@ -385,10 +385,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         new-pw-field := KitField {
-                            label: "New password";
+                            label: @tr("New password");
                             password: true;
                             value <=> Security.new-password;
-                            placeholder: "Choose a strong password";
+                            placeholder: @tr("Choose a strong password");
                             // P5-V F4: the checklist is the screen's own row —
                             // no kit error line. P6-V20: the VM runs rl-core's
                             // rule on every edit.
@@ -404,10 +404,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         confirm-pw-field := KitField {
-                            label: "Repeat the new password";
+                            label: @tr("Repeat the new password");
                             password: true;
                             value <=> Security.confirm-password;
-                            placeholder: "Type it again";
+                            placeholder: @tr("Type it again");
                             // P5-V F4: the mismatch line is the screen's own
                             // row — no kit error line (supersedes
                             // P5-B3-F1's hand fit).
@@ -424,7 +424,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "change error";
+                            accessible-label: @tr("change error");
                         }
                     }
 
@@ -434,7 +434,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         alignment: start;
 
                         change-btn := KitButton {
-                            text: "Change password";
+                            text: @tr("Change password");
                             // P6-V20: enabled only when Core's rule passes.
                             disabled: Security.change-in-flight || !Security.checks.ok || Security.change-waiting;
                             // P6-UI2e (ui-design-pass Part 2): secondary until
@@ -462,12 +462,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                         padding-top: Theme.s4;
 
                         ask-section := Text {
-                            text: "Sending";
+                            text: @tr("Sending");
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "Sending";
+                            accessible-label: @tr("Sending");
                         }
                     }
 
@@ -478,7 +478,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         // VM opens the prompt and writes Core's value back,
                         // so only Core's answer moves the switch.
                         ask-toggle := KitToggle {
-                            label: "Ask again before sending";
+                            label: @tr("Ask again before sending");
                             checked <=> Security.ask-again;
                             disabled: !Security.ask-known || Security.ask-prompt-open || Security.ask-in-flight;
                             changed => {
@@ -494,8 +494,8 @@ export component SettingsSecurityScreen inherits Rectangle {
                     // line says what turning it off would mean.
                     ask-note-t := Text {
                         text: Security.ask-again
-                            ? "If you turn this off, anyone at this computer can send while the wallet is unlocked."
-                            : "Anyone at this computer can send while the wallet is unlocked.";
+                            ? @tr("If you turn this off, anyone at this computer can send while the wallet is unlocked.")
+                            : @tr("Anyone at this computer can send while the wallet is unlocked.");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: TextWrap.word-wrap;
@@ -522,10 +522,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         ask-pw-field := KitField {
-                            label: "Password";
+                            label: @tr("Password");
                             password: true;
                             value <=> Security.ask-password;
-                            placeholder: "Your wallet password";
+                            placeholder: @tr("Your wallet password");
                             show-error-line: false;
                             submitted => {
                                 Security.ask-confirm-requested();
@@ -542,9 +542,9 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         if Security.ask-code-shown: ask-code-field := KitField {
-                            label: "Code";
+                            label: @tr("Code");
                             value <=> Security.ask-code;
-                            placeholder: "6-digit code";
+                            placeholder: @tr("6-digit code");
                             show-error-line: false;
                             submitted => {
                                 Security.ask-confirm-requested();
@@ -582,7 +582,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             }
 
                             ask-cancel-btn := KitButton {
-                                text: "Cancel";
+                                text: @tr("Cancel");
                                 secondary: true;
                                 disabled: Security.ask-in-flight;
                                 clicked => {
@@ -602,12 +602,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                     padding-top: Theme.s4;
 
                     words-section := Text {
-                        text: "Show words (the backup)";
+                        text: @tr("Show words (the backup)");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Show words (the backup)";
+                        accessible-label: @tr("Show words (the backup)");
                     }
                 }
 
@@ -617,12 +617,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                     // 5:00 auto-hide. P6-V22: since P6-V26b there is a file
                     // backup, so the line points at it (no longer "no file
                     // export"), and stays shorter than the old one.
-                    text: "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file.";
+                    text: @tr("Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "words warning";
+                    accessible-label: @tr("words warning");
                 }
 
                 // The reveal controls — your password and Show words — are
@@ -651,7 +651,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             words-pw-field := KitField {
-                                label: "Your password";
+                                label: @tr("Your password");
                                 password: true;
                                 value <=> Security.words-password;
                                 horizontal-stretch: 1;
@@ -673,7 +673,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                                 padding-bottom: (Theme.s6 + Theme.s2 - Theme.control-h) / 2;
 
                                 show-btn := KitButton {
-                                    text: "Show words";
+                                    text: @tr("Show words");
                                     disabled: Security.show-in-flight || Security.words-waiting;
                                     secondary: true;
                                     clicked => {
@@ -688,16 +688,16 @@ export component SettingsSecurityScreen inherits Rectangle {
                             color: Theme.danger;
                             font-size: Theme.t-caption;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "words error";
+                            accessible-label: @tr("words error");
                         }
 
                         // P6-V19c: the code under the password (the column's
                         // width, like the password box). Return fires Show
                         // words, as the button does.
                         if Security.words-code-shown: words-code-field := KitField {
-                            label: "Your code";
+                            label: @tr("Your code");
                             value <=> Security.words-code;
-                            placeholder: "6-digit code";
+                            placeholder: @tr("6-digit code");
                             max-width: Theme.content-max-form;
                             show-error-line: false;
                             submitted => {
@@ -727,7 +727,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                     alignment: start;
 
                     hide-btn := KitButton {
-                        text: "Hide words";
+                        text: @tr("Hide words");
                         secondary: true;
                         clicked => {
                             Security.hide-words-requested();
@@ -802,7 +802,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         background: Theme.surface;
                         border-radius: Theme.r-sm;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "word \{i + 1}: \{w}";
+                        accessible-label: @tr("word {}: {}", i + 1, w);
 
                         HorizontalLayout {
                             width: parent.width;
@@ -851,23 +851,23 @@ export component SettingsSecurityScreen inherits Rectangle {
                         padding-top: Theme.s4;
 
                         two-step-section := Text {
-                            text: "Two-Factor Authentication (2FA)";
+                            text: @tr("Two-Factor Authentication (2FA)");
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "Two-Factor Authentication (2FA)";
+                            accessible-label: @tr("Two-Factor Authentication (2FA)");
                         }
                     }
 
                     // The spec's sentence, always visible (finding 066).
                     two-step-about := Text {
-                        text: "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.";
+                        text: @tr("Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: TextWrap.word-wrap;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.";
+                        accessible-label: @tr("Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.");
                     }
 
                     // The button, then Core's state beside it (one row: the
@@ -877,7 +877,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s3;
 
                         if !Security.two-step-on: two-step-on-btn := KitButton {
-                            text: "Turn 2FA ON";
+                            text: @tr("Turn 2FA ON");
                             disabled: !Security.two-step-known;
                             clicked => {
                                 Security.two-step-turn-on();
@@ -885,7 +885,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         if Security.two-step-on && !Security.off-prompt-open: two-step-off-btn := KitButton {
-                            text: "Turn 2FA OFF";
+                            text: @tr("Turn 2FA OFF");
                             secondary: true;
                             disabled: !Security.two-step-known || Security.off-in-flight;
                             clicked => {
@@ -923,19 +923,19 @@ export component SettingsSecurityScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         off-prompt-t := Text {
-                            text: "To turn off 2FA, enter your password and the code from your authenticator app.";
+                            text: @tr("To turn off 2FA, enter your password and the code from your authenticator app.");
                             color: Theme.text;
                             font-size: Theme.t-body;
                             wrap: TextWrap.word-wrap;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "To turn off 2FA, enter your password and the code from your authenticator app.";
+                            accessible-label: @tr("To turn off 2FA, enter your password and the code from your authenticator app.");
                         }
 
                         off-pw-field := KitField {
-                            label: "Wallet password";
+                            label: @tr("Wallet password");
                             password: true;
                             value <=> Security.off-password;
-                            placeholder: "Your wallet password";
+                            placeholder: @tr("Your wallet password");
                             show-error-line: false;
                             submitted => {
                                 Security.off-confirm-requested();
@@ -952,9 +952,9 @@ export component SettingsSecurityScreen inherits Rectangle {
                         }
 
                         off-code-field := KitField {
-                            label: "Code from your app";
+                            label: @tr("Code from your app");
                             value <=> Security.off-code;
-                            placeholder: "6-digit code";
+                            placeholder: @tr("6-digit code");
                             show-error-line: false;
                             submitted => {
                                 Security.off-confirm-requested();
@@ -984,7 +984,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             spacing: Theme.s3;
 
                             off-confirm-btn := KitButton {
-                                text: "Turn 2FA OFF";
+                                text: @tr("Turn 2FA OFF");
                                 disabled: Security.off-in-flight || Security.off-waiting;
                                 clicked => {
                                     Security.off-confirm-requested();
@@ -992,7 +992,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                             }
 
                             off-cancel-btn := KitButton {
-                                text: "Keep it on";
+                                text: @tr("Keep it on");
                                 secondary: true;
                                 disabled: Security.off-in-flight;
                                 clicked => {

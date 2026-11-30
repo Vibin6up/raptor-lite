@@ -313,13 +313,13 @@ export component SendScreen inherits Rectangle {
             // these task screens have no nav rail, so Back is the only way
             // out beside Escape) + the title (P6-UI2a).
             header := KitPageHeader {
-                title: SendForm.future-mode ? "Send a future" : "Send";
+                title: SendForm.future-mode ? @tr("Send a future") : @tr("Send");
             }
 
             // P6-X76a: the line under the title while the form sends a
             // future (removed, not hidden, otherwise — cookbook pattern 6).
             if SendForm.future-mode : future-note := Text {
-                text: "This send is a Future. After Next, you choose when it unlocks.";
+                text: @tr("This send is a Future. After Next, you choose when it unlocks.");
                 wrap: word-wrap;
                 color: Theme.muted;
                 font-size: Theme.t-body;
@@ -344,10 +344,10 @@ export component SendScreen inherits Rectangle {
                         x: 0;
                         y: 0;
                         width: parent.width;
-                        label: "Address";
+                        label: @tr("Address");
                         value <=> SendForm.address-value;
                         error: SendForm.address-error;
-                        placeholder: "raptoreum:… or paste";
+                        placeholder: @tr("raptoreum:… or paste");
                         text-edited(t) => {
                             SendForm.address-edited(t);
                         }
@@ -364,7 +364,7 @@ export component SendScreen inherits Rectangle {
                         x: parent.width - self.width;
                         y: 0;
                         height: Theme.s4 + Theme.s1;
-                        text: "Address book";
+                        text: @tr("Address book");
                         font-size: Theme.t-caption;
                         font-weight: 600;
                         clicked => {
@@ -418,7 +418,7 @@ export component SendScreen inherits Rectangle {
                             width: parent.width;
                             height: parent.height;
                             background: Theme.bg;
-                            border-color: picker-fs.has-focus || book-search.has-focus
+                            border-color: picker-fs.has-focus || book-search.focus-ring-shown
                                 ? Theme.accent-text
                                 : Theme.border;
                             border-width: Theme.s1 / 2;
@@ -429,8 +429,8 @@ export component SendScreen inherits Rectangle {
                             x: Theme.s2;
                             y: Theme.s2;
                             width: parent.width - Theme.s2 * 2;
-                            label: "Search";
-                            placeholder: "Name or address";
+                            label: @tr("Search");
+                            placeholder: @tr("Name or address");
                             show-error-line: false;
                             visible: SendForm.book-search-shown;
                             value <=> SendForm.book-query;
@@ -514,7 +514,7 @@ export component SendScreen inherits Rectangle {
                         x: 0;
                         y: 0;
                         width: parent.width;
-                        label: SendForm.fiat-mode ? "Amount (fiat)" : "Amount (RTM)";
+                        label: SendForm.fiat-mode ? @tr("Amount (fiat)") : @tr("Amount (RTM)");
                         value <=> SendForm.amount-value;
                         // P6-M4a: the error no longer rides the field's
                         // single-line slot (a long message clipped at the
@@ -547,23 +547,23 @@ export component SendScreen inherits Rectangle {
                         avail-t := Text {
                             // Always visible: "…" until the balance snapshot lands.
                             text: SendForm.spendable-text == ""
-                                ? "Available: … RTM"
-                                : "Available: " + SendForm.spendable-text + " RTM";
+                                ? @tr("Available: … RTM")
+                                : @tr("Available: {} RTM", SendForm.spendable-text);
                             color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 600;
                             vertical-alignment: center;
                             accessible-role: AccessibleRole.text;
                             accessible-label: SendForm.spendable-text == ""
-                                ? "no balance yet"
-                                : "available " + SendForm.spendable-text + " RTM";
+                                ? @tr("no balance yet")
+                                : @tr("available {} RTM", SendForm.spendable-text);
                         }
                     }
                 }
 
                 // The RTM/fiat toggle: fiat only when a price exists (decision 2).
                 fiat-toggle := KitToggle {
-                    label: "Fiat";
+                    label: @tr("Fiat");
                     checked <=> SendForm.fiat-mode;
                     disabled: !SendForm.fiat-available;
                     changed => {
@@ -618,8 +618,8 @@ export component SendScreen inherits Rectangle {
                         x: 0;
                         y: Theme.s1;
                         height: Theme.s4;
-                        text: "Send all instead";
-                        accessible-text: SendForm.offer-send-all ? "Send all instead" : "";
+                        text: @tr("Send all instead");
+                        accessible-text: SendForm.offer-send-all ? @tr("Send all instead") : "";
                         font-size: Theme.t-caption;
                         font-weight: 600;
                         clicked => {
@@ -646,7 +646,7 @@ export component SendScreen inherits Rectangle {
                         width: parent.width;
                         height: Theme.s5;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: SendForm.max ? "Fee " + SendForm.sweep-fee : "";
+                        accessible-label: SendForm.max ? @tr("Fee {}", SendForm.sweep-fee) : "";
                         HorizontalLayout {
                             width: parent.width;
                             height: parent.height;
@@ -655,7 +655,7 @@ export component SendScreen inherits Rectangle {
                             Text {
                                 accessible-role: none;
                                 horizontal-stretch: 1;
-                                text: "Fee";
+                                text: @tr("Fee");
                                 color: Theme.muted;
                                 font-size: Theme.t-body;
                             }
@@ -675,7 +675,7 @@ export component SendScreen inherits Rectangle {
                         width: parent.width;
                         height: Theme.s5;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: SendForm.max ? "Total " + SendForm.sweep-total : "";
+                        accessible-label: SendForm.max ? @tr("Total {}", SendForm.sweep-total) : "";
                         HorizontalLayout {
                             width: parent.width;
                             height: parent.height;
@@ -684,7 +684,7 @@ export component SendScreen inherits Rectangle {
                             Text {
                                 accessible-role: none;
                                 horizontal-stretch: 1;
-                                text: "Total";
+                                text: @tr("Total");
                                 color: Theme.muted;
                                 font-size: Theme.t-body;
                             }
@@ -715,7 +715,7 @@ export component SendScreen inherits Rectangle {
                         spacing: Theme.s5;
                         alignment: start;
                         sa-toggle := KitToggle {
-                            label: "Send all";
+                            label: @tr("Send all");
                             checked <=> SendForm.max;
                             // P6-X76a: off while the form sends a future.
                             disabled: SendForm.future-mode;
@@ -724,7 +724,7 @@ export component SendScreen inherits Rectangle {
                             }
                         }
                         fi-toggle := KitToggle {
-                            label: "Fee included";
+                            label: @tr("Fee included");
                             checked <=> SendForm.fee-included;
                             disabled: SendForm.max || SendForm.future-mode;
                             changed => {
@@ -763,7 +763,7 @@ export component SendScreen inherits Rectangle {
                     spacing: Theme.s2;
                     alignment: start;
                     cons-t := Text {
-                        text: "This wallet has too many small coins to send in one transaction.";
+                        text: @tr("This wallet has too many small coins to send in one transaction.");
                         wrap: word-wrap;
                         color: Theme.danger;
                         font-size: Theme.t-caption;
@@ -773,7 +773,7 @@ export component SendScreen inherits Rectangle {
                     HorizontalLayout {
                         alignment: start;
                         cons-btn := KitButton {
-                            text: "Open Input Consolidation";
+                            text: @tr("Open Input Consolidation");
                             secondary: true;
                             disabled: !SendForm.offer-consolidation;
                             clicked => {
@@ -824,14 +824,14 @@ export component SendScreen inherits Rectangle {
             // preset can change (the old style-inverted KitButtons disabled the
             // unselected ones, and a disabled button takes no click or key).
             fee-label := Text {
-                text: "Fee";
+                text: @tr("Fee");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Fee";
+                accessible-label: @tr("Fee");
             }
             fee-row := KitChipRow {
-                options: ["Minimum", "Priority", "Custom"];
+                options: [@tr("Minimum"), @tr("Priority"), @tr("Custom")];
                 selected-index: SendForm.preset-index;
                 spacing: Theme.s2;
                 changed(idx) => {
@@ -858,7 +858,7 @@ export component SendScreen inherits Rectangle {
                 width: parent.width;
                 height: SendForm.preset-index == 2 ? Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 : 0;
                 custom := KitField {
-                    label: "Custom fee (sat/vB)";
+                    label: @tr("Custom fee (sat/vB)");
                     value <=> SendForm.custom-rate;
                     error: SendForm.custom-error;
                     placeholder: SendForm.custom-placeholder;
@@ -898,9 +898,9 @@ export component SendScreen inherits Rectangle {
             // reports on every edit — after the send confirms, the GUI saves
             // it for the payee address with Core::set_label).
             label := KitField {
-                label: "Label";
+                label: @tr("Label");
                 value <=> SendForm.label-value;
-                placeholder: "Optional";
+                placeholder: @tr("Optional");
                 edited(t) => {
                     SendForm.label-edited(t);
                 }
@@ -911,7 +911,7 @@ export component SendScreen inherits Rectangle {
 
             // Next (decision 4): enabled only with a valid address AND amount.
             next-b := KitButton {
-                text: "Next";
+                text: @tr("Next");
                 disabled: !SendForm.next-enabled;
                 clicked => {
                     SendForm.next-pressed();

@@ -84,7 +84,7 @@ export component SecondFactorSetupScreen inherits Rectangle {
         // Back = Escape (Nav.back → AppVm::escape): leaving cancels the
         // setup and empties the page.
         header := KitPageHeader {
-            title: "Two-Factor Authentication (2FA)";
+            title: @tr("Two-Factor Authentication (2FA)");
         }
 
         form-flick := Flickable {
@@ -101,11 +101,11 @@ export component SecondFactorSetupScreen inherits Rectangle {
                 padding-bottom: Theme.s2;
 
                 if !SecondFactor.ready && SecondFactor.begin-error == "": loading-t := Text {
-                    text: "Preparing the setup…";
+                    text: @tr("Preparing the setup…");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Preparing the setup…";
+                    accessible-label: @tr("Preparing the setup…");
                 }
 
                 if SecondFactor.begin-error != "": begin-err := Text {
@@ -118,12 +118,12 @@ export component SecondFactorSetupScreen inherits Rectangle {
                 }
 
                 if SecondFactor.ready: scan-t := Text {
-                    text: "Open your authenticator app and scan this, or type the key.";
+                    text: @tr("Open your authenticator app and scan this, or type the key.");
                     color: Theme.text;
                     font-size: Theme.t-body;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Open your authenticator app and scan this, or type the key.";
+                    accessible-label: @tr("Open your authenticator app and scan this, or type the key.");
                 }
 
                 if SecondFactor.ready: qr-row := HorizontalLayout {
@@ -131,7 +131,7 @@ export component SecondFactorSetupScreen inherits Rectangle {
 
                     qr := KitQrView {
                         code: SecondFactor.qr;
-                        accessible-label: "Setup QR code";
+                        accessible-label: @tr("Setup QR code");
                     }
                 }
 
@@ -142,27 +142,27 @@ export component SecondFactorSetupScreen inherits Rectangle {
                     font-weight: 600;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Setup key " + SecondFactor.setup-key;
+                    accessible-label: @tr("Setup key ") + SecondFactor.setup-key;
                 }
 
                 // A wallet with recovery words: they still open it.
                 if SecondFactor.ready && !SecondFactor.has-reset-code: words-t := Text {
-                    text: "Your recovery words still open this wallet without a code. Keep them safe.";
+                    text: @tr("Your recovery words still open this wallet without a code. Keep them safe.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Your recovery words still open this wallet without a code. Keep them safe.";
+                    accessible-label: @tr("Your recovery words still open this wallet without a code. Keep them safe.");
                 }
 
                 // An imported-keys wallet: the one reset code, shown once.
                 if SecondFactor.ready && SecondFactor.has-reset-code: reset-head := Text {
-                    text: "Reset code";
+                    text: @tr("Reset code");
                     color: Theme.text;
                     font-size: Theme.t-subtitle;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Reset code";
+                    accessible-label: @tr("Reset code");
                 }
 
                 if SecondFactor.ready && SecondFactor.has-reset-code: reset-t := Text {
@@ -172,23 +172,23 @@ export component SecondFactorSetupScreen inherits Rectangle {
                     font-weight: 600;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Reset code " + SecondFactor.reset-code;
+                    accessible-label: @tr("Reset code ") + SecondFactor.reset-code;
                 }
 
                 if SecondFactor.ready && SecondFactor.has-reset-code: reset-line := Text {
-                    text: "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
+                    text: @tr("Without it you will need your original key or file to turn 2FA off if you lose your authenticator.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Without it you will need your original key or file to turn 2FA off if you lose your authenticator.";
+                    accessible-label: @tr("Without it you will need your original key or file to turn 2FA off if you lose your authenticator.");
                 }
 
                 if SecondFactor.ready && SecondFactor.has-reset-code: saved-row := HorizontalLayout {
                     alignment: start;
 
                     saved-toggle := KitToggle {
-                        label: "I have saved this";
+                        label: @tr("I have saved this");
                         checked <=> SecondFactor.saved;
                         disabled: SecondFactor.in-flight;
                     }
@@ -205,9 +205,9 @@ export component SecondFactorSetupScreen inherits Rectangle {
                             self.focus();
                         }
                     }
-                    label: "Code from your app";
+                    label: @tr("Code from your app");
                     value <=> SecondFactor.code;
-                    placeholder: "6-digit code";
+                    placeholder: @tr("6-digit code");
                     error: SecondFactor.code-error;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -216,10 +216,10 @@ export component SecondFactorSetupScreen inherits Rectangle {
                 }
 
                 if SecondFactor.ready: pw-field := KitField {
-                    label: "Wallet password";
+                    label: @tr("Wallet password");
                     password: true;
                     value <=> SecondFactor.password;
-                    placeholder: "Your wallet password";
+                    placeholder: @tr("Your wallet password");
                     error: SecondFactor.password-error;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -241,7 +241,7 @@ export component SecondFactorSetupScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     if SecondFactor.ready: turn-on := KitButton {
-                        text: "Turn on";
+                        text: @tr("Turn on");
                         disabled: SecondFactor.in-flight || SecondFactor.waiting
                             || (SecondFactor.has-reset-code && !SecondFactor.saved);
                         clicked => {
@@ -252,7 +252,7 @@ export component SecondFactorSetupScreen inherits Rectangle {
                     // P6-X22 (a5 GPT-1 F6): not while Turn on runs — Core
                     // may still turn it on, which Cancel cannot undo.
                     cancel := KitButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         secondary: true;
                         disabled: SecondFactor.in-flight;
                         clicked => {
@@ -290,12 +290,12 @@ export component TwoStepNudgeCard inherits Rectangle {
         spacing: Theme.s3;
 
         nudge-t := Text {
-            text: "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.";
+            text: @tr("Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.");
             color: Theme.text;
             font-size: Theme.t-body;
             wrap: TextWrap.word-wrap;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.";
+            accessible-label: @tr("Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer.");
         }
 
         HorizontalLayout {
@@ -303,14 +303,14 @@ export component TwoStepNudgeCard inherits Rectangle {
             spacing: Theme.s3;
 
             set-up := KitButton {
-                text: "Set up now";
+                text: @tr("Set up now");
                 clicked => {
                     SecondFactor.nudge-set-up();
                 }
             }
 
             later := KitButton {
-                text: "Later";
+                text: @tr("Later");
                 secondary: true;
                 clicked => {
                     SecondFactor.nudge-later();
@@ -326,16 +326,16 @@ export component TwoStepHomeLine inherits HorizontalLayout {
     alignment: start;
 
     line-t := Text {
-        text: "Two-Factor Authentication (2FA) is off.";
+        text: @tr("Two-Factor Authentication (2FA) is off.");
         color: Theme.muted;
         font-size: Theme.t-body;
         vertical-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Two-Factor Authentication (2FA) is off.";
+        accessible-label: @tr("Two-Factor Authentication (2FA) is off.");
     }
 
     set-up := KitButton {
-        text: "Set it up";
+        text: @tr("Set it up");
         secondary: true;
         clicked => {
             SecondFactor.line-set-up();
@@ -344,8 +344,8 @@ export component TwoStepHomeLine inherits HorizontalLayout {
 
     dismiss := KitIconButton {
         icon: "✕";
-        accessible-text: "Dismiss the 2FA line";
-        tooltip: "Dismiss";
+        accessible-text: @tr("Dismiss the 2FA line");
+        tooltip: @tr("Dismiss");
         clicked => {
             SecondFactor.line-dismissed();
         }

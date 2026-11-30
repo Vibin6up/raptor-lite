@@ -48,9 +48,10 @@ pub fn password_delay_secs(wrong: u32) -> u64 {
 /// "1 second" / "N seconds".
 fn seconds_words(n: u64) -> String {
     if n == 1 {
-        "1 second".to_owned()
+        crate::i18n::tr("1 second").into_owned()
     } else {
-        format!("{n} seconds")
+        let count = n.to_string();
+        crate::i18n::tr_args("{} seconds", &[&count])
     }
 }
 
@@ -59,19 +60,37 @@ fn seconds_words(n: u64) -> String {
 /// The password is never echoed back — PLAN §8 (closed lane). The
 /// two-step answers and the changed wallet file use Core's own plain
 /// sentences (P6-V19a).
+///
+/// P6-X127: a wallet database made by a newer Raptor Lite (`StoreError::NewerWallet`
+/// arriving as `Other`) shows Core's sentence verbatim — no "Unlock failed:"
+/// prefix.
 #[must_use]
 pub fn unlock_error_message(e: &CoreError) -> String {
+    // The first words of `StoreError::NewerWallet` (a wallet made by a newer
+    // app).
+    const NEWER_WALLET_CORE_TEXT: &str = "This wallet was made by a newer version";
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        CoreError::WalletLocked => "The wallet is still locked".to_owned(),
-        CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::NoWallet => {
+            crate::i18n::tr("No wallet yet — create or restore one first").into_owned()
+        }
+        CoreError::WalletLocked => crate::i18n::tr("The wallet is still locked").into_owned(),
+        CoreError::NotStarted => {
+            crate::i18n::tr("The wallet runtime is not available").into_owned()
+        }
         CoreError::SecondFactorRequired
         | CoreError::SecondFactorWrong
         | CoreError::SecondFactorWait { .. }
         | CoreError::ClockOff
-        | CoreError::WalletFileChanged => e.to_string(),
-        other => format!("Unlock failed: {other}"),
+        | CoreError::WalletFileChanged => crate::i18n::tr_dyn(&e.to_string()),
+        // P6-X126: a file I/O failure (the wallet file could not be read)
+        // gets the plain folder words, not the raw error.
+        CoreError::Io(_) => crate::i18n::tr(crate::vm::messages::FILE_PROBLEM).into_owned(),
+        CoreError::Other(m) if m.starts_with(NEWER_WALLET_CORE_TEXT) => crate::i18n::tr_dyn(m),
+        other => {
+            let message = crate::i18n::tr_dyn(&other.to_string());
+            crate::i18n::tr_args("Unlock failed: {}", &[&message])
+        }
     }
 }
 
@@ -115,10 +134,10 @@ impl LockVm {
     #[must_use]
     pub fn error(&self) -> String {
         match self.wait {
-            Some(w) if !w.for_code && self.wait_secs > 0 => format!(
-                "Wrong password. Try again in {}.",
-                seconds_words(self.wait_secs)
-            ),
+            Some(w) if !w.for_code && self.wait_secs > 0 => {
+                let left = seconds_words(self.wait_secs);
+                crate::i18n::tr_args("Wrong password. Try again in {}.", &[&left])
+            }
             _ => self.error.clone(),
         }
     }
@@ -128,10 +147,10 @@ impl LockVm {
     #[must_use]
     pub fn code_error(&self) -> String {
         match self.wait {
-            Some(w) if w.for_code && self.wait_secs > 0 => format!(
-                "Wait {}, then enter a new code.",
-                seconds_words(self.wait_secs)
-            ),
+            Some(w) if w.for_code && self.wait_secs > 0 => {
+                let left = seconds_words(self.wait_secs);
+                crate::i18n::tr_args("Wait {}, then enter a new code.", &[&left])
+            }
             _ => self.code_error.clone(),
         }
     }
@@ -346,6 +365,27 @@ mod tests {
         assert_eq!(
             unlock_error_message(&CoreError::NoWallet),
             "No wallet yet — create or restore one first"
+        );
+        // P6-X126: a file I/O failure gets the plain folder words, not
+        // the raw error.
+        assert_eq!(
+            unlock_error_message(&CoreError::Io("wallet.sqlite: no space left".into())),
+            crate::vm::messages::FILE_PROBLEM
+        );
+    }
+
+    /// P6-X127: a wallet database made by a newer Raptor Lite shows Core's
+    /// sentence verbatim on the lock screen — no "Unlock failed:" prefix.
+    #[test]
+    fn unlock_shows_the_newer_wallet_sentence_verbatim() {
+        const SENTENCE: &str =
+            "This wallet was made by a newer version of Raptor Lite. Update the app to open it.";
+        let m = unlock_error_message(&CoreError::Other(SENTENCE.to_owned()));
+        assert_eq!(m, SENTENCE);
+        // A different `Other` text keeps the "Unlock failed:" prefix.
+        assert_eq!(
+            unlock_error_message(&CoreError::Other("some other failure".to_owned())),
+            "Unlock failed: some other failure"
         );
     }
 

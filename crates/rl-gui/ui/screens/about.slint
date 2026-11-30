@@ -64,7 +64,7 @@ export component AboutScreen inherits Rectangle {
         // About could only be left through the menu) + the title (the old
         // `title-t` Text; same text and label).
         header := KitPageHeader {
-            title: "About";
+            title: @tr("About");
         }
 
         // P6-MT1c (FINDINGS M1): the page scrolls. At 480x360 the column
@@ -105,7 +105,7 @@ export component AboutScreen inherits Rectangle {
                         spacing: Theme.s2;
 
                         version-t := Text {
-                            text: "Version \{About.version}";
+                            text: @tr("Version {}", About.version);
                             color: Theme.muted;
                             font-size: Theme.t-body;
                             accessible-role: AccessibleRole.text;
@@ -116,7 +116,7 @@ export component AboutScreen inherits Rectangle {
                         // check, so it must exist before any update is known (and
                         // after a failed check hides the card again).
                         check-btn := KitButton {
-                            text: "Check for updates";
+                            text: @tr("Check for updates");
                             disabled: About.checking;
                             clicked => {
                                 About.check-updates-requested();
@@ -151,11 +151,13 @@ export component AboutScreen inherits Rectangle {
                                 spacing: Theme.s2;
 
                                 tag-t := Text {
-                                    text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
+                                    text: About.update-newer
+                                        ? @tr("Latest release: {}  ·  update available", About.update-tag)
+                                        : @tr("Latest release: {}", About.update-tag);
                                     color: Theme.text;
                                     font-size: Theme.t-body;
                                     accessible-role: AccessibleRole.text;
-                                    accessible-label: "latest release";
+                                    accessible-label: @tr("latest release");
                                 }
 
                                 if About.release-notes-url != "":
@@ -164,7 +166,7 @@ export component AboutScreen inherits Rectangle {
                                         color: Theme.accent-text;
                                         font-size: Theme.t-caption;
                                         accessible-role: AccessibleRole.text;
-                                        accessible-label: "release notes";
+                                        accessible-label: @tr("release notes");
                                     }
                             }
                         }
@@ -196,11 +198,11 @@ export component AboutScreen inherits Rectangle {
                         }
 
                         maker-t := Text {
-                            text: "RTM wallet by \{About.publisher}";
+                            text: @tr("RTM wallet by {}", About.publisher);
                             color: Theme.muted;
                             font-size: Theme.t-body;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "RTM wallet by \{About.publisher}";
+                            accessible-label: @tr("RTM wallet by {}", About.publisher);
                         }
 
                         // P6-X89: the makers' site link line under the maker line —
@@ -211,7 +213,7 @@ export component AboutScreen inherits Rectangle {
                             width: site-t.preferred-width;
                             height: site-t.preferred-height;
                             accessible-role: AccessibleRole.button;
-                            accessible-label: "Open 6uplabs.com in your browser";
+                            accessible-label: @tr("Open 6uplabs.com in your browser");
 
                             property<bool> keyboard-focus: false;
 
@@ -291,7 +293,7 @@ export component AboutScreen inherits Rectangle {
                         width: maker-logo.width;
                         height: maker-logo.height;
                         accessible-role: AccessibleRole.button;
-                        accessible-label: "Open 6uplabs.com in your browser";
+                        accessible-label: @tr("Open 6uplabs.com in your browser");
 
                         property<bool> keyboard-focus: false;
 
@@ -348,7 +350,7 @@ export component AboutScreen inherits Rectangle {
                     spacing: Theme.s4;
 
                     licenses-t := Text {
-                        text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
+                        text: @tr("Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: TextWrap.word-wrap;
@@ -396,7 +398,7 @@ export component AboutScreen inherits Rectangle {
                         width: source-t.preferred-width;
                         height: source-t.preferred-height;
                         accessible-role: AccessibleRole.button;
-                        accessible-label: "Open the Raptor Lite source and releases on GitHub";
+                        accessible-label: @tr("Open the Raptor Lite source and releases on GitHub");
 
                         property<bool> keyboard-focus: false;
 
@@ -415,7 +417,7 @@ export component AboutScreen inherits Rectangle {
                         }
 
                         source-t := Text {
-                            text: "Source and releases: github.com/Vibin6up/raptor-lite";
+                            text: @tr("Source and releases: github.com/Vibin6up/raptor-lite");
                             color: Theme.accent-text;
                             font-size: Theme.t-caption;
                             accessible-role: none;

@@ -98,7 +98,7 @@ export component KitScrollbar inherits Rectangle {
         height: parent.height;
         enabled: root.shown;
         accessible-role: slider;
-        accessible-label: "scroll position";
+        accessible-label: @tr("scroll position");
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 AutoLock.activity(); // P6-V34: a press on the scrollbar is input

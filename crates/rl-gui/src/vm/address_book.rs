@@ -288,13 +288,13 @@ impl AddressBookVm {
     /// The line where my addresses would be ("" while rows show) —
     /// Receive's words.
     #[must_use]
-    pub fn own_note(&self) -> &'static str {
+    pub fn own_note(&self) -> std::borrow::Cow<'static, str> {
         if !self.own.is_empty() {
-            ""
+            "".into()
         } else if self.own_loaded {
-            "No addresses yet"
+            crate::i18n::tr("No addresses yet")
         } else {
-            "Loading addresses…"
+            crate::i18n::tr("Loading addresses…")
         }
     }
 
@@ -311,7 +311,7 @@ impl AddressBookVm {
                     index: i,
                     labelled: !label.is_empty(),
                     title: if label.is_empty() {
-                        "No label".to_owned()
+                        crate::i18n::tr("No label").into_owned()
                     } else {
                         label
                     },
@@ -404,10 +404,10 @@ impl AddressBookVm {
                 Ok(a)
                     if self.form_index.is_none() && self.form_own.is_none() && self.is_own(&a) =>
                 {
-                    OWN_ADDRESS_ERROR.to_string()
+                    crate::i18n::tr(OWN_ADDRESS_ERROR).into_owned()
                 }
                 Ok(_) => String::new(),
-                Err(_) => "Not a valid address".to_string(),
+                Err(_) => crate::i18n::tr("Not a valid address").into_owned(),
             }
         };
     }
@@ -444,33 +444,33 @@ impl AddressBookVm {
             return String::new();
         }
         if self.form_own.is_some() {
-            "Edit label".to_string()
+            crate::i18n::tr("Edit label").into_owned()
         } else if self.form_index.is_some() {
-            "Edit contact".to_string()
+            crate::i18n::tr("Edit contact").into_owned()
         } else {
-            "New contact".to_string()
+            crate::i18n::tr("New contact").into_owned()
         }
     }
 
     /// The name field's label (P6-X72): "Name" for a contact, Receive's
     /// "Label" for my address.
     #[must_use]
-    pub fn form_name_label(&self) -> &'static str {
+    pub fn form_name_label(&self) -> std::borrow::Cow<'static, str> {
         if self.form_own.is_some() {
-            "Label"
+            crate::i18n::tr("Label")
         } else {
-            "Name"
+            crate::i18n::tr("Name")
         }
     }
 
     /// The name field's placeholder (P6-X72): "Contact name", or Receive's
     /// "Optional" for my address (an empty label clears it).
     #[must_use]
-    pub fn form_name_placeholder(&self) -> &'static str {
+    pub fn form_name_placeholder(&self) -> std::borrow::Cow<'static, str> {
         if self.form_own.is_some() {
-            "Optional"
+            crate::i18n::tr("Optional")
         } else {
-            "Contact name"
+            crate::i18n::tr("Contact name")
         }
     }
 
@@ -544,9 +544,9 @@ impl AddressBookVm {
                 Ok(a) => a,
                 Err(_) => {
                     self.form_address_error = if self.form_address.trim().is_empty() {
-                        "Address is required".to_string()
+                        crate::i18n::tr("Address is required").into_owned()
                     } else {
-                        "Not a valid address".to_string()
+                        crate::i18n::tr("Not a valid address").into_owned()
                     };
                     return None;
                 }
@@ -555,7 +555,7 @@ impl AddressBookVm {
         // P6-X72: a new contact must not be one of my own addresses (Core
         // would file it as mine, and it would vanish from the contacts).
         if self.form_index.is_none() && self.is_own(&address) {
-            self.form_address_error = OWN_ADDRESS_ERROR.to_string();
+            self.form_address_error = crate::i18n::tr(OWN_ADDRESS_ERROR).into_owned();
             return None;
         }
         // Add mode: an address that already has a name is an OVERWRITE —
@@ -610,24 +610,26 @@ impl AddressBookVm {
         match &self.pending_confirm {
             // The deleted label also leaves every history row that used
             // it (labels resolve through the book — say so up front).
-            Some(PendingConfirm::Delete { label, .. }) => {
-                format!("Delete {label}? The name will also disappear from history rows.")
-            }
+            Some(PendingConfirm::Delete { label, .. }) => crate::i18n::tr_args(
+                "Delete {}? The name will also disappear from history rows.",
+                &[label],
+            ),
             // The card's verbatim wording.
-            Some(PendingConfirm::Replace { existing, .. }) => {
-                format!("This address is already saved as {existing}. Replace it?")
-            }
+            Some(PendingConfirm::Replace { existing, .. }) => crate::i18n::tr_args(
+                "This address is already saved as {}. Replace it?",
+                &[existing],
+            ),
             None => String::new(),
         }
     }
 
     /// The confirmation card's primary-button verb ("Delete" / "Replace").
     #[must_use]
-    pub fn confirm_action(&self) -> &'static str {
+    pub fn confirm_action(&self) -> std::borrow::Cow<'static, str> {
         match &self.pending_confirm {
-            Some(PendingConfirm::Delete { .. }) => "Delete",
-            Some(PendingConfirm::Replace { .. }) => "Replace",
-            None => "",
+            Some(PendingConfirm::Delete { .. }) => crate::i18n::tr("Delete"),
+            Some(PendingConfirm::Replace { .. }) => crate::i18n::tr("Replace"),
+            None => "".into(),
         }
     }
 
@@ -746,10 +748,10 @@ pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
         })
         .collect();
     g.set_own_rows(ModelRc::new(VecModel::from(own)));
-    g.set_own_note(SharedString::from(vm.own_note()));
+    g.set_own_note(SharedString::from(vm.own_note().as_ref()));
     g.set_own_more(vm.own_more());
-    g.set_form_name_label(SharedString::from(vm.form_name_label()));
-    g.set_form_name_placeholder(SharedString::from(vm.form_name_placeholder()));
+    g.set_form_name_label(SharedString::from(vm.form_name_label().as_ref()));
+    g.set_form_name_placeholder(SharedString::from(vm.form_name_placeholder().as_ref()));
     g.set_form_open(vm.form_open());
     g.set_form_heading(SharedString::from(vm.form_heading()));
     g.set_form_name(SharedString::from(vm.form_name()));
@@ -759,7 +761,7 @@ pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
     g.set_form_address_fixed(vm.form_address_fixed());
     g.set_confirm_open(vm.confirm_open());
     g.set_confirm_question(SharedString::from(vm.confirm_question()));
-    g.set_confirm_action(SharedString::from(vm.confirm_action()));
+    g.set_confirm_action(SharedString::from(vm.confirm_action().as_ref()));
     g.set_busy(vm.in_flight());
 }
 
@@ -770,11 +772,11 @@ pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
 fn name_error(name: &str) -> Option<String> {
     let t = name.trim();
     if t.is_empty() {
-        Some("Name is required".to_string())
+        Some(crate::i18n::tr("Name is required").into_owned())
     } else if t.chars().count() > 64 {
-        Some("Names are at most 64 characters".to_string())
+        Some(crate::i18n::tr("Names are at most 64 characters").into_owned())
     } else if t.chars().any(char::is_control) {
-        Some("Names must not contain control characters".to_string())
+        Some(crate::i18n::tr("Names must not contain control characters").into_owned())
     } else {
         None
     }

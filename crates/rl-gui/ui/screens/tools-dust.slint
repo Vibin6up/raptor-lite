@@ -67,7 +67,7 @@ export component ToolsDustCard inherits VerticalLayout {
             alignment: start;
 
             dust-title := Text {
-                text: "Dust";
+                text: @tr("Dust");
                 color: Theme.text;
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
@@ -77,7 +77,7 @@ export component ToolsDustCard inherits VerticalLayout {
             }
 
             dust-intro := Text {
-                text: "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins.";
+                text: @tr("Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins.");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 wrap: word-wrap;
@@ -96,7 +96,7 @@ export component ToolsDustCard inherits VerticalLayout {
                 alignment: start;
 
                 dust-toggle := KitToggle {
-                    label: "Include dust in consolidation";
+                    label: @tr("Include dust in consolidation");
                     checked <=> ToolsDust.include-dust;
                     changed => {
                         ToolsDust.include-dust-toggled(ToolsDust.include-dust);
@@ -107,7 +107,7 @@ export component ToolsDustCard inherits VerticalLayout {
             // The privacy note (always shown — it is the reason the toggle
             // is off by default).
             dust-note := Text {
-                text: "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default.";
+                text: @tr("Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
@@ -116,7 +116,7 @@ export component ToolsDustCard inherits VerticalLayout {
             }
 
             if ToolsDust.dust-rows.length == 0: Text {
-                text: "No frozen dust";
+                text: @tr("No frozen dust");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 accessible-role: AccessibleRole.text;
@@ -135,7 +135,7 @@ export component ToolsDustCard inherits VerticalLayout {
                     selectable: false;
 
                     unfreeze-btn := KitButton {
-                        text: "Unfreeze";
+                        text: @tr("Unfreeze");
                         secondary: true;
                         clicked => {
                             ToolsDust.dust-unfreeze(i);

@@ -24,6 +24,13 @@ pub enum StoreError {
     #[error("WAL checkpoint busy (another connection is writing)")]
     WalBusy,
 
+    /// The wallet database was made by a newer Raptor Lite: its schema
+    /// version is past the newest migration this build knows. Open is
+    /// refused before anything is written to it (forward-only migrations
+    /// cannot downgrade).
+    #[error("This wallet was made by a newer version of Raptor Lite. Update the app to open it.")]
+    NewerWallet,
+
     /// Vault (KDF / AEAD / blob) failure.
     #[error("vault: {0}")]
     Vault(#[from] VaultError),

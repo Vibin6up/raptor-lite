@@ -24,8 +24,9 @@
 //! blocks / ETA / peers lines — filled from the real `Sync` numbers
 //! (`sync_progress` + `restore_lines`, P5-FX-020c) and the runtime step
 //! (P6-F014b, as `vm/home.rs` reads it); once the vault exists the screen
-//! stays up through the FIRST scan and routes on only when that scan
-//! settles. Cancel PAUSES the scan through
+//! stays up until the block scan BEGINS (P6-X118: the headers, and in Fast
+//! the Electrum check, are its whole work) and Home shows the scan.
+//! Cancel PAUSES the scan through
 //! `LiveDriver::cancel_scan` (never the shutdown flag — P5-FX-004b): once
 //! the vault exists it KEEPS the wallet (the UI converges on it: Home + the
 //! "Scan paused — Resume" banner, the owner D5); before that it returns to
@@ -33,7 +34,7 @@
 
 use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
-use super::scan_steps::{ScanSteps, StepRow};
+use super::scan_steps::{FirstSync, StepRow};
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
     WordError,
@@ -134,7 +135,11 @@ impl Month {
 
     /// The picker's label ("November 2026").
     fn label(self) -> String {
-        format!("{} {}", MONTH_NAMES[(self.month - 1) as usize], self.year)
+        format!(
+            "{} {}",
+            crate::i18n::tr(MONTH_NAMES[(self.month - 1) as usize]),
+            self.year
+        )
     }
 }
 
@@ -209,7 +214,7 @@ fn last_day(year: i32, month: i32) -> i32 {
 /// then every month from `now` back to the genesis month — newest first
 /// (P5-A2-2-F1 decisions 1–2).
 pub fn month_labels(now: Month) -> Vec<String> {
-    let mut out = vec!["I don't know".to_string()];
+    let mut out = vec![crate::i18n::tr("I don't know").into_owned()];
     for i in (Month::GENESIS.index()..=now.index()).rev() {
         out.push(Month::from_index(i).label());
     }
@@ -300,9 +305,9 @@ pub struct OnboardingRestoreVm {
     check_gen: Option<u32>,
     /// Bumped on every edit — stale check results carry an older generation.
     edit_gen: u32,
-    /// Field-level word error ("word 5 isn't in the list" / checksum).
+    /// Field-level word error ("Word 5 isn't in the list" / checksum).
     word_error: String,
-    /// The live counter line ("5 of 12 words" / "all 12 words valid").
+    /// The live counter line ("5 of 12 words" / "All 12 words valid").
     word_counter: String,
     /// The month the picker covers THROUGH (the clock at form open —
     /// P5-A2-2-F1): every month from `Month::GENESIS` to `now`.
@@ -311,10 +316,10 @@ pub struct OnboardingRestoreVm {
     birthday_sel: i32,
     mode: Mode,
     restore_in_flight: bool,
-    /// The first scan of the created wallet is still running on this
-    /// screen (progress line + Cancel up — P5-FX-004b item 2). Set when
-    /// the vault result lands with the screen still up; cleared when the
-    /// scan settles (route on) or a cancel leaves the screen.
+    /// The created wallet's first sync is on this screen (progress line +
+    /// Cancel up — P5-FX-004b item 2). Set when the vault result lands with
+    /// the screen still up; cleared when the block scan begins (P6-X118:
+    /// route on) or a cancel leaves the screen.
     scan_in_progress: bool,
     error: String,
     /// The restoring step's phase title (P6-UI2g: "Downloading headers" /
@@ -327,12 +332,10 @@ pub struct OnboardingRestoreVm {
     bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; no "of" at target 0).
     blocks_line: String,
-    /// The ETA line (`humanize_secs`; "" = hidden).
-    eta_line: String,
     /// The peers line ("6 peers" / "1 peer").
     peers_line: String,
-    /// P6-X63b: the restoring step's step list and total bar.
-    steps: ScanSteps,
+    /// The restoring step's step list, bar and time left (P6-X63b, P6-X118).
+    first: FirstSync,
     created: bool,
 }
 
@@ -375,9 +378,8 @@ impl OnboardingRestoreVm {
             bar_fraction: 0.0,
             bar_visible: false,
             blocks_line: String::new(),
-            eta_line: String::new(),
             peers_line: String::new(),
-            steps: ScanSteps::new(true),
+            first: FirstSync::new(true),
             created: false,
         }
     }
@@ -396,19 +398,9 @@ impl OnboardingRestoreVm {
     #[must_use]
     pub fn step_rows(&self) -> Vec<StepRow> {
         if self.step == Step::Restoring {
-            self.steps.rows()
+            self.first.rows()
         } else {
             Vec::new()
-        }
-    }
-
-    /// P6-X63b: the total bar's fill, 0..=1.
-    #[must_use]
-    pub fn total_fraction(&self) -> f64 {
-        if self.step == Step::Restoring {
-            self.steps.total()
-        } else {
-            0.0
         }
     }
 
@@ -417,16 +409,28 @@ impl OnboardingRestoreVm {
     #[must_use]
     pub fn note_line(&self) -> &'static str {
         if self.step == Step::Restoring {
-            self.steps.note_line()
+            self.first.note_line()
         } else {
             ""
         }
     }
 
+    /// P6-X118: this restore's Fast pick reached no Electrum server (it
+    /// outlives the screen).
+    #[must_use]
+    pub const fn fell_back_unreachable(&self) -> bool {
+        self.first.unreachable()
+    }
+
     /// P6-X63b: the restore runs P2P only after all (a Fast pick with no
     /// startup config to restart on): the step list is the Private one.
     pub fn scan_as_private(&mut self) {
-        self.steps = ScanSteps::new(false);
+        self.first = FirstSync::new(false);
+    }
+
+    /// Test seam: the clock of the time left (`None` = the real one).
+    pub fn set_time_ms(&mut self, ms: Option<i64>) {
+        self.first.set_time_ms(ms);
     }
 
     pub fn word_count_sel(&self) -> usize {
@@ -459,11 +463,16 @@ impl OnboardingRestoreVm {
     /// itself says what full-history scanning costs. Empty for a picked
     /// month (the birthday bounds the scan — no cost line needed).
     #[must_use]
-    pub fn birthday_hint(&self) -> &'static str {
-        if self.birthday_sel == 0 {
-            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+    pub fn birthday_hint(&self) -> std::borrow::Cow<'static, str> {
+        // P6-X136 item 3: "scans from the first block" is only true in Private
+        // mode — while Fast is selected the line stays empty (it follows the
+        // mode choice, not just the "I don't know" row).
+        if self.birthday_sel == 0 && self.mode == Mode::Private {
+            crate::i18n::tr(
+                "Scans from the first block: about 118 MB of headers and roughly 40 minutes.",
+            )
         } else {
-            ""
+            "".into()
         }
     }
 
@@ -521,7 +530,7 @@ impl OnboardingRestoreVm {
         self.bar_fraction
     }
 
-    /// The bar is up while the target height is known.
+    /// The running step's bar is up ([`FirstSync::bar`]).
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -531,9 +540,13 @@ impl OnboardingRestoreVm {
         &self.blocks_line
     }
 
-    /// The ETA line ("" = hidden).
-    pub fn eta_line(&self) -> &str {
-        &self.eta_line
+    /// The header download's time left ("" = hidden; P6-X118).
+    pub fn eta_line(&self) -> String {
+        if self.step == Step::Restoring {
+            self.first.time_line()
+        } else {
+            String::new()
+        }
     }
 
     /// The peers line ("6 peers" / "1 peer").
@@ -621,13 +634,14 @@ impl OnboardingRestoreVm {
     fn too_many_message(&self) -> String {
         let n = self.word_count_typed();
         if n == 24 && self.word_count_sel == 12 {
-            "you've typed 24 words — switch to 24 above".to_string()
+            crate::i18n::tr("You've typed 24 words — switch to 24 above").to_string()
         } else if n == 12 && self.word_count_sel == 24 {
-            "you've typed 12 words — switch to 12 above (or keep typing)".to_string()
+            crate::i18n::tr("You've typed 12 words — switch to 12 above (or keep typing)")
+                .to_string()
         } else {
-            format!(
-                "this restore takes {} words — you've typed {n}",
-                self.word_count_sel
+            crate::i18n::tr_args(
+                "This restore takes {} words — you've typed {}",
+                &[&self.word_count_sel.to_string(), &n.to_string()],
             )
         }
     }
@@ -638,11 +652,11 @@ impl OnboardingRestoreVm {
         self.word_counter = if n == 0 {
             String::new()
         } else if n < sel {
-            format!("{n} of {sel} words")
+            crate::i18n::tr_args("{} of {} words", &[&n.to_string(), &sel.to_string()])
         } else if n > sel {
-            format!("{n} words")
+            crate::i18n::tr_args("{} words", &[&n.to_string()])
         } else if self.words_ok {
-            format!("all {sel} words valid")
+            crate::i18n::tr_args("All {} words valid", &[&sel.to_string()])
         } else {
             "checking…".to_string()
         };
@@ -684,15 +698,19 @@ impl OnboardingRestoreVm {
             Err(WordError::Unknown { position }) => {
                 // Core positions are 0-indexed; the user counts from 1.
                 self.words_ok = false;
-                self.word_error = format!("word {} isn't in the list", position + 1);
+                self.word_error = crate::i18n::tr_args(
+                    "Word {} isn't in the list",
+                    &[&(position + 1).to_string()],
+                );
             }
             Err(WordError::Checksum) => {
                 self.words_ok = false;
-                self.word_error = "the checksum doesn't match — re-check the words".to_string();
+                self.word_error =
+                    crate::i18n::tr("The checksum doesn't match — re-check the words").to_string();
             }
             Err(WordError::Count) => {
                 self.words_ok = false;
-                self.word_error = "the phrase needs 12 or 24 words".to_string();
+                self.word_error = crate::i18n::tr("The phrase needs 12 or 24 words").to_string();
             }
         }
         self.refresh_word_counter();
@@ -708,11 +726,44 @@ impl OnboardingRestoreVm {
     /// with rl-core's rule (P6-V20).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if super::onboarding_create::name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            crate::i18n::tr("The passwords don't match").into_owned()
+        };
+    }
+
+    /// P6-X121: the password or the repeat field was edited: a stale
+    /// mismatch goes (the next blur or submit says it again).
+    pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
     }
 
     /// The password field was cleared (leaving the screen, a result).
     pub fn clear_checklist(&mut self) {
         self.checklist.clear();
+        // P6-X121: errors about the emptied fields go with them.
+        self.name_error.clear();
+        self.password_error.clear();
+        self.confirm_error.clear();
     }
 
     // ── submit / progress / cancel ──────────────────────────────────────────
@@ -733,20 +784,16 @@ impl OnboardingRestoreVm {
         let name_err = super::onboarding_create::name_error_for(name);
         self.name_error = name_err.map(|s| s.to_string()).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "choose a password".to_string();
+            self.password_error = crate::i18n::tr("Choose a password").to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if password != confirm {
-            self.confirm_error = "the passwords don't match".to_string();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
         if !self.words_ok {
             if self.word_error.is_empty() {
-                self.word_error = "enter a valid 12 or 24 word phrase".to_string();
+                self.word_error = crate::i18n::tr("Enter a valid 12 or 24 word phrase").to_string();
             }
             self.refresh_word_counter();
         }
@@ -767,7 +814,7 @@ impl OnboardingRestoreVm {
             // P6-UI2g: seed the block with the idle lines ("Starting"
             // title, no bar, zero lines) until the first real `Sync`.
             self.apply_lines(Self::placeholder_lines());
-            self.steps = ScanSteps::new(self.mode == Mode::Fast);
+            self.first = FirstSync::new(self.mode == Mode::Fast);
             self.step = Step::Restoring;
             self.restore_in_flight = true;
             return Some(RestoreRequest {
@@ -800,44 +847,44 @@ impl OnboardingRestoreVm {
         self.bar_fraction = l.bar_fraction;
         self.bar_visible = l.bar_visible;
         self.blocks_line = l.blocks;
-        self.eta_line = l.eta;
         self.peers_line = l.peers;
     }
 
-    /// Clear the restoring step's lines (the settle and cancel paths).
+    /// Clear the restoring step's lines (the end and cancel paths).
     fn clear_progress_lines(&mut self) {
         self.progress_title.clear();
         self.bar_fraction = 0.0;
         self.bar_visible = false;
         self.blocks_line.clear();
-        self.eta_line.clear();
         self.peers_line.clear();
     }
 
     /// A real `Sync` reached the app (AppVm forwards the `UiFlush`):
     /// drives the restoring step's lines from the numbers (P6-UI2g) — the
-    /// phase title, the bar, the blocks / ETA / peers lines — via
+    /// phase title, the bar, the blocks / time left / peers lines — via
     /// `restore_lines` (the retry / incomplete words mirror
     /// `format::sync_pill`'s verbatim; the step text is P6-F014b's slot,
-    /// read as `vm/home.rs` does). While the screen is up for the FIRST
-    /// scan of a created wallet (`scan_in_progress`), the lines track the
-    /// scan and the screen routes on once it settles — returns `true` on
-    /// that tick (the AppVm routes Home… services; P5-FX-004b item 2).
+    /// read as `vm/home.rs` does). Once the wallet exists
+    /// (`scan_in_progress`) the screen routes on when the block scan begins
+    /// — returns `true` on that tick (the AppVm routes services, then Home;
+    /// P5-FX-004b item 2, P6-X118).
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         self.sync_progress_in(p, &ScanContext::read())
     }
 
     /// [`Self::sync_progress`] with what Core is doing beside the numbers
     /// given (P6-X60; the seam for tests — the live path reads rl-core's
-    /// slots). The screen settles only on [`first_scan_settled`]: never
-    /// during a growth rescan, a step or a header extension.
+    /// slots). The screen is over when the scan has begun, or (a wallet with
+    /// nothing to scan) on [`first_scan_settled`].
     pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Restoring {
             return false;
         }
-        self.apply_lines(scan_lines(p, ctx));
-        self.steps.update(p, ctx);
-        if self.scan_in_progress && first_scan_settled(p, ctx) {
+        self.first.update(p, ctx);
+        let mut lines = scan_lines(p, ctx);
+        (lines.bar_visible, lines.bar_fraction) = self.first.bar(&lines);
+        self.apply_lines(lines);
+        if self.scan_in_progress && (self.first.began() || first_scan_settled(p, ctx)) {
             self.scan_in_progress = false;
             self.step = Step::Done;
             self.clear_progress_lines();
@@ -896,7 +943,7 @@ impl OnboardingRestoreVm {
         self.restore_in_flight = false;
         self.clear_progress_lines();
         self.wipe_words();
-        self.error = "restore cancelled — your words were cleared".to_string();
+        self.error = crate::i18n::tr("Restore cancelled — your words were cleared").to_string();
         CancelOutcome::PreVault
     }
 
@@ -936,11 +983,12 @@ impl OnboardingRestoreVm {
                 self.created = true;
                 self.error.clear();
                 if in_flight {
-                    // The screen is still up: keep it through the first
-                    // scan — the real progress line + Cancel (P5-FX-020c
-                    // numbers, P5-FX-004b item 2).
+                    // The screen is still up: keep it until the block scan
+                    // begins — the real progress line + Cancel (P5-FX-020c
+                    // numbers, P5-FX-004b item 2, P6-X118).
                     self.step = Step::Restoring;
                     self.scan_in_progress = true;
+                    self.first.wallet_exists();
                     if self.progress_title.is_empty() {
                         self.apply_lines(Self::placeholder_lines());
                     }
@@ -1009,7 +1057,19 @@ pub struct ScanContext {
     pub extension: Option<(u64, u64)>,
     /// P6-X63b: the startup fast restore's status (`None` before it ran).
     pub fast: Option<FastRestoreStatus>,
+    /// P6-X113: the fast restore's `(payments proven, payments listed)`
+    /// (`None` while no server has listed one); read it through
+    /// [`Self::checking`].
+    pub payments: Option<(u64, u64)>,
 }
+
+/// P6-X118: Core's "checking 114 withheld transactions", in plain words.
+pub const WITHHELD_WORDS: &str = "Checking a few blocks once more";
+
+/// P6-X113: how full the Electrum step's bar gets while the servers are
+/// still being asked: the last payment proven is not the end of the step
+/// (the cross-check and the booking follow).
+const CHECKING_FULL: f64 = 0.99;
 
 impl ScanContext {
     /// The live slots (rl-core's `spv_sync_step` / `spv_scan_pass` /
@@ -1021,7 +1081,55 @@ impl ScanContext {
             pass: rl_core::spv::spv_scan_pass(),
             extension: rl_core::spv::spv_header_extension(),
             fast: rl_core::spv::spv_fast_restore_status(),
+            payments: rl_core::spv::spv_fast_restore_progress(),
         }
+    }
+
+    /// P6-X113: the payment counter of a running Electrum exchange, once a
+    /// server has listed any: `(proven, listed)`, proven never above listed.
+    #[must_use]
+    pub fn checking(&self) -> Option<(u64, u64)> {
+        self.payments
+            .filter(|&(_, total)| total > 0 && self.fast == Some(FastRestoreStatus::Asking))
+            .map(|(done, total)| (done.min(total), total))
+    }
+
+    /// The fill of the Electrum step's bar, below 1 while the exchange runs.
+    #[must_use]
+    pub fn checking_fraction(&self) -> Option<f64> {
+        self.checking()
+            .map(|(done, total)| (done as f64 / total as f64).min(CHECKING_FULL))
+    }
+
+    /// The Electrum step's detail line ("Checking payment 1,200 of 3,815").
+    #[must_use]
+    pub fn checking_line(&self) -> Option<String> {
+        self.checking().map(|(done, total)| {
+            let done = super::format::group_digits(done);
+            let total = super::format::group_digits(total);
+            crate::i18n::tr_args("Checking payment {} of {}", &[&done, &total])
+        })
+    }
+
+    /// The step's words for the line `p` (P6-X118). The check that runs in
+    /// between (withheld transactions) has none while a scan pass runs: it
+    /// came and went with every batch, and the scan is what is happening. A
+    /// step that IS the pass (the peer search, a re-check's label) keeps its
+    /// words, and so does the full-block read after the scan (P6-X123).
+    #[must_use]
+    pub fn step_words(&self, p: &SyncProgress) -> Option<String> {
+        let step = self.step.as_deref().filter(|s| !s.is_empty())?;
+        let withheld = step.contains("withheld transaction");
+        let in_pass =
+            self.pass.is_some() || (p.phase == SyncPhase::Scanning && p.height < p.target_height);
+        if withheld && in_pass {
+            return None;
+        }
+        Some(if withheld {
+            crate::i18n::tr(WITHHELD_WORDS).into_owned()
+        } else {
+            super::sync_bar::capitalize_first(&crate::i18n::tr_dyn(step))
+        })
     }
 
     /// Core is in the middle of something the numbers do not show.
@@ -1034,15 +1142,16 @@ impl ScanContext {
 }
 
 /// The restoring step's line-set for one `SyncProgress` (P6-UI2g): the
-/// phase title, the bar state, and the blocks / ETA / peers lines. The
+/// phase title, the bar state, and the blocks / peers lines. The
 /// retry and uncovered words reuse the Home sync pill's wording
 /// (`format::sync_pill`) verbatim — the "Restoring…" prefix goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RestoreLines {
     /// "Downloading headers" / "Scanning blocks" / "Starting" / "Finishing
     /// up", the runtime step text (first char uppercased), "Retrying in
-    /// 45 s", or the pill's "incomplete: …" line; P6-X60: "Downloading
-    /// older headers" or "Pass 2: checking again for spent coins and new
+    /// 45 s", or the uncovered-range phase's words ("Downloading older
+    /// headers", P6-X135 — the Home pill keeps its "incomplete: …"
+    /// wording); P6-X60: "Pass 2: checking again for spent coins and new
     /// addresses" (a growth rescan: the first pass booked a coin, whose
     /// spends need a second look, or found a new address).
     pub title: String,
@@ -1050,13 +1159,14 @@ pub struct RestoreLines {
     /// total), clamped to 0..=1.
     pub bar_fraction: f64,
     /// The bar is up while the target height is known (target > 0) or a
-    /// header extension runs.
+    /// header extension runs; while the Electrum servers are asked, once
+    /// the payments are counted.
     pub bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; "Block 412,000" while
-    /// the target is 0); "Header 12,000 of 400,000" during an extension.
+    /// the target is 0; "" while the done height is 0, P6-X135); "Header
+    /// 12,000 of 400,000" during an extension; "Checking payment 1,200 of
+    /// 3,815" during the Electrum exchange.
     pub blocks: String,
-    /// The ETA line (`humanize_secs`, carries "in …"); "" while `None`.
-    pub eta: String,
     /// "6 peers" / "1 peer".
     pub peers: String,
 }
@@ -1098,8 +1208,8 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
 /// the first-scan screens' lines (P6-UI2g). Title priority mirrors
 /// `format::sync_pill`: a retry is urgent, then a header extension (its
 /// own bar and count: the scan numbers cannot move meanwhile), then the
-/// step ("Verifying the last 720 blocks"), then the growth rescan's pass,
-/// then an uncovered range, then the phase.
+/// step ("Reading 2,638 blocks for futures and assets"), then the growth
+/// rescan's pass, then an uncovered range, then the phase.
 #[must_use]
 pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     let height = u64::from(p.height);
@@ -1110,23 +1220,21 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     } else {
         0.0
     };
-    let mut blocks = if bar_visible {
-        format!(
-            "Block {} of {}",
-            super::format::group_digits(height),
-            super::format::group_digits(target)
-        )
+    let mut blocks = if height == 0 {
+        // P6-X135: no "Block 0" / "Block 0 of N" while the done height is
+        // 0 — the space it takes stays, so nothing jumps.
+        String::new()
+    } else if bar_visible {
+        let height = super::format::group_digits(height);
+        let target = super::format::group_digits(target);
+        crate::i18n::tr_args("Block {} of {}", &[&height, &target])
     } else {
-        format!("Block {}", super::format::group_digits(height))
-    };
-    let mut eta = match p.eta_secs {
-        Some(secs) => super::format::humanize_secs(i64::try_from(secs).unwrap_or(0)),
-        None => String::new(),
+        crate::i18n::tr_args("Block {}", &[&super::format::group_digits(height)])
     };
     let peers = if p.peers == 1 {
-        "1 peer".to_string()
+        crate::i18n::tr("1 peer").to_string()
     } else {
-        format!("{} peers", p.peers)
+        crate::i18n::tr_args("{} peers", &[&p.peers.to_string()])
     };
     // P6-X60: a header extension owns the bar and the count while it runs
     // (the store goes down to the wallet's start before the scan can).
@@ -1134,41 +1242,46 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     if let Some((done, total)) = extension {
         bar_visible = true;
         bar_fraction = (done as f64 / total as f64).min(1.0);
-        blocks = format!(
-            "Header {} of {}",
-            super::format::group_digits(done.min(total)),
-            super::format::group_digits(total)
-        );
-        eta = String::new();
+        let done = super::format::group_digits(done.min(total));
+        let total = super::format::group_digits(total);
+        blocks = crate::i18n::tr_args("Header {} of {}", &[&done, &total]);
     }
     let title = if let Some(secs) = p.next_retry_secs {
-        format!("Retrying in {secs} s")
+        crate::i18n::tr_args("Retrying in {} s", &[&secs.to_string()])
     } else if extension.is_some() {
-        "Downloading older headers".to_string()
+        crate::i18n::tr("Downloading older headers").to_string()
     } else if ctx.fast == Some(FastRestoreStatus::Asking) {
         // P6-X63b: the Fast exchange runs (the scan numbers wait for it).
+        // P6-X113: once a server has listed the payments, the bar and the
+        // line count them.
         bar_visible = false;
-        "Asking the Electrum servers".to_string()
-    } else if let Some(step) = ctx.step.as_deref().filter(|s| !s.is_empty()) {
-        let mut chars = step.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => String::new(),
+        if let (Some(line), Some(fraction)) = (ctx.checking_line(), ctx.checking_fraction()) {
+            bar_visible = true;
+            bar_fraction = fraction;
+            blocks = line;
         }
+        crate::i18n::tr("Asking the Electrum servers").to_string()
+    } else if let Some(words) = ctx.step_words(p) {
+        words
     } else if let Some(pass) = ctx.pass {
         // P6-X60: the watch set grew during the last pass (a new coin, whose
         // spends need another look, or a new address), so the scan goes over
         // the range again — said, not hidden (the owner, 11-27). A WIF import
         // has one address, so the words must cover both kinds of growth.
-        format!("Pass {pass}: checking again for spent coins and new addresses")
-    } else if let Some(base) = p.uncovered_below {
-        format!("incomplete: history below {base} not scanned yet")
+        crate::i18n::tr_args(
+            "Pass {}: checking again for spent coins and new addresses",
+            &[&pass.to_string()],
+        )
+    } else if p.uncovered_below.is_some() {
+        // P6-X135: the phase's own words on the first-scan screens — the
+        // Home pill keeps its "incomplete: …" wording.
+        crate::i18n::tr("Downloading older headers").to_string()
     } else {
         match p.phase {
-            SyncPhase::Idle => "Starting".to_string(),
-            SyncPhase::Headers => "Downloading headers".to_string(),
-            SyncPhase::Scanning => "Scanning blocks".to_string(),
-            SyncPhase::SteadyState => "Finishing up".to_string(),
+            SyncPhase::Idle => crate::i18n::tr("Starting").to_string(),
+            SyncPhase::Headers => crate::i18n::tr("Downloading headers").to_string(),
+            SyncPhase::Scanning => crate::i18n::tr("Scanning blocks").to_string(),
+            SyncPhase::SteadyState => crate::i18n::tr("Finishing up").to_string(),
         }
     };
     RestoreLines {
@@ -1176,7 +1289,6 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         bar_fraction,
         bar_visible,
         blocks,
-        eta,
         peers,
     }
 }
@@ -1356,7 +1468,7 @@ mod tests {
         let mut vm = vm_with_phrase(&words.join(" "));
         let generation = vm.begin_check().expect("a full phrase is checkable");
         vm.apply_check_words(generation, Err(WordError::Unknown { position: 4 }));
-        assert_eq!(vm.word_error(), "word 5 isn't in the list");
+        assert_eq!(vm.word_error(), "Word 5 isn't in the list");
         assert!(!vm.words_ok());
     }
 
@@ -1379,7 +1491,7 @@ mod tests {
         vm.apply_check_words(generation, Ok(()));
         assert!(vm.words_ok());
         assert_eq!(vm.word_error(), "");
-        assert_eq!(vm.word_counter(), "all 12 words valid");
+        assert_eq!(vm.word_counter(), "All 12 words valid");
     }
 
     #[test]
@@ -1652,19 +1764,22 @@ mod tests {
             next_retry_secs: None,
             uncovered_below: None,
         };
-        assert!(!vm.sync_progress(&p), "mid-scan does not settle");
-        assert_eq!(vm.progress_title(), "Scanning blocks");
-        assert!(vm.bar_visible());
-        assert!((vm.bar_fraction() - 1_000.0 / 120_000.0).abs() < 1e-12);
+        assert!(!vm.sync_progress(&p), "a first scan line settles nothing");
         assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000");
-        assert_eq!(vm.eta_line(), "in 1 h 10 min");
+        assert_eq!(
+            vm.eta_line(),
+            "",
+            "Core's scan estimate is Home's (P6-X118)"
+        );
         assert_eq!(vm.peers_line(), "3 peers");
 
         p.phase = SyncPhase::Headers;
         p.height = 500;
         assert!(!vm.sync_progress(&p));
         assert_eq!(vm.progress_title(), "Downloading headers");
+        assert!(vm.bar_visible());
         assert_eq!(vm.blocks_line(), "Block 500 of 120,000");
+        assert_eq!(vm.eta_line(), "Estimating time left");
 
         // An uncovered range below the store base blocks the settle gate,
         // whatever the heights say (Fable 016 D3).
@@ -1672,10 +1787,7 @@ mod tests {
         p.height = 120_000;
         p.uncovered_below = Some(12);
         assert!(!vm.sync_progress(&p), "uncovered history is not settled");
-        assert_eq!(
-            vm.progress_title(),
-            "incomplete: history below 12 not scanned yet"
-        );
+        assert_eq!(vm.progress_title(), "Downloading older headers");
         assert_eq!(vm.step(), Step::Restoring);
 
         p.uncovered_below = None;
@@ -1723,7 +1835,7 @@ mod tests {
         assert_eq!(h.blocks, "Block 500 of 120,000");
         assert_eq!(h.peers, "3 peers");
 
-        // Scanning: the ETA line shows once Core has a rate.
+        // Scanning.
         let s = restore_lines(
             &sp(
                 SyncPhase::Scanning,
@@ -1738,7 +1850,6 @@ mod tests {
         );
         assert_eq!(s.title, "Scanning blocks");
         assert_eq!(s.blocks, "Block 412,000 of 1,475,836");
-        assert_eq!(s.eta, "in 1 h 10 min");
         assert_eq!(s.peers, "6 peers");
 
         // Idle and SteadyState.
@@ -1763,14 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_lines_eta_none_is_hidden() {
-        // No ETA line until Core has a rate (the screen hides the empty line).
-        let l = restore_lines(
-            &sp(SyncPhase::Headers, 500, 120_000, 3, None, None, None),
-            None,
-        );
-        assert_eq!(l.eta, "");
-        // One peer reads "1 peer".
+    fn restore_lines_one_peer_reads_one_peer() {
         assert_eq!(
             restore_lines(
                 &sp(SyncPhase::Headers, 500, 120_000, 1, None, None, None),
@@ -1795,25 +1899,59 @@ mod tests {
         assert_eq!(l.peers, "0 peers");
     }
 
+    /// P6-F014b's runtime step text reads like the pill's: the first char
+    /// uppercased. P6-X118: a check has words only outside a scan pass; a
+    /// withheld check has plain ones; the pass's own step keeps its words.
     #[test]
     fn restore_lines_step_beats_the_phase() {
-        // P6-F014b's runtime step text reads like the pill's: the first
-        // char uppercased ("Verifying the last 720 blocks").
-        let p = sp(
-            SyncPhase::Scanning,
-            412_000,
-            1_475_836,
-            6,
-            Some(4_200),
-            None,
-            None,
-        );
+        let scan = |height| sp(SyncPhase::Scanning, height, 1_475_836, 6, None, None, None);
+        for check in [
+            "checking 114 withheld transactions",
+            "checking 1 withheld transaction",
+        ] {
+            assert_eq!(
+                restore_lines(&scan(412_000), Some(check)).title,
+                "Scanning blocks",
+                "{check}"
+            );
+        }
+        let top = scan(1_475_836);
         assert_eq!(
-            restore_lines(&p, Some("verifying the last 720 blocks")).title,
-            "Verifying the last 720 blocks"
+            restore_lines(&top, Some("checking 114 withheld transactions")).title,
+            "Checking a few blocks once more"
+        );
+        // P6-X123: the full blocks are read after the scan, and Core keeps the
+        // height one below the target meanwhile.
+        assert_eq!(
+            restore_lines(
+                &scan(1_475_835),
+                Some("reading 2,638 blocks for futures and assets")
+            )
+            .title,
+            "Reading 2,638 blocks for futures and assets"
+        );
+        let steady = sp(SyncPhase::SteadyState, 99, 99, 2, None, None, None);
+        assert_eq!(
+            restore_lines(&steady, Some("checking 1 withheld transaction")).title,
+            "Checking a few blocks once more"
+        );
+        // A pass slot without a height below the target is a pass too.
+        let pass = ScanContext {
+            step: Some("checking 2 withheld transactions".to_owned()),
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        assert!(pass.step_words(&top).is_none());
+        // What the pass itself is doing stays.
+        assert_eq!(
+            restore_lines(&scan(412_000), Some("looking for fast peers")).title,
+            "Looking for fast peers"
         );
         // An empty step falls through to the phase.
-        assert_eq!(restore_lines(&p, Some("")).title, "Scanning blocks");
+        assert_eq!(
+            restore_lines(&scan(412_000), Some("")).title,
+            "Scanning blocks"
+        );
     }
 
     /// P6-X60: the extension and the second pass have their own titles;
@@ -1831,7 +1969,6 @@ mod tests {
         assert!(l.bar_visible);
         assert!((l.bar_fraction - 0.25).abs() < 1e-12);
         assert_eq!(l.blocks, "Header 250 of 1,000");
-        assert_eq!(l.eta, "", "the scan ETA does not describe the extension");
         assert_eq!(l.peers, "2 peers");
         let ext0 = ScanContext {
             extension: Some((0, 0)),
@@ -1859,10 +1996,12 @@ mod tests {
             pass: Some(2),
             extension: None,
             fast: None,
+            payments: None,
         };
         assert_eq!(
             scan_lines(&s, &both).title,
-            "Checking 2 withheld transactions"
+            "Pass 2: checking again for spent coins and new addresses",
+            "P6-X118: no check's words during a pass"
         );
         let retry = sp(SyncPhase::Scanning, 40, 100, 0, None, Some(45), None);
         assert_eq!(scan_lines(&retry, &ext).title, "Retrying in 45 s");
@@ -1918,38 +2057,36 @@ mod tests {
         );
     }
 
-    /// P6-X60: the restore screen stays (no route-on) through a growth
-    /// rescan and says it is a second pass; it settles on the line after.
+    /// P6-X118 (owner decision 11-29): the restore screen is over when the
+    /// block scan begins (the pass slot of a growth rescan is a scan too), and
+    /// says so once.
     #[test]
-    fn x60_restore_finishes_only_after_the_growth_rescan() {
-        let mut vm = vm_with_phrase(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        );
-        vm.begin_check();
-        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
-            .expect("submit");
-        let info = WalletInfo {
-            name: "m".to_string(),
-            created_at: 0,
-            words: None,
-            xpub: None,
-            warnings: Vec::new(),
-        };
-        assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
-        let pass = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        let top = sp(SyncPhase::Scanning, 120_000, 120_000, 3, None, None, None);
-        assert!(!vm.sync_progress_in(&top, &pass), "the rescan still runs");
-        assert_eq!(
-            vm.progress_title(),
-            "Pass 2: checking again for spent coins and new addresses"
-        );
-        assert_eq!(vm.step(), Step::Restoring);
-        assert!(vm.sync_progress_in(&top, &ScanContext::default()));
-        assert_eq!(vm.step(), Step::Done);
+    fn x118_the_restore_screen_ends_when_the_scan_begins() {
+        for pass in [None, Some(2)] {
+            let mut vm = x63b_restoring(false);
+            let info = WalletInfo {
+                name: "m".to_string(),
+                created_at: 0,
+                words: None,
+                xpub: None,
+                warnings: Vec::new(),
+            };
+            assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+            let none = ScanContext::default();
+            let at = |height| sp(SyncPhase::Scanning, height, 120_000, 3, None, None, None);
+            assert!(!vm.sync_progress_in(&at(0), &none));
+            assert!(!vm.sync_progress_in(&at(1_000), &none));
+            assert_eq!(vm.step(), Step::Restoring);
+            let ctx = ScanContext {
+                pass,
+                ..ScanContext::default()
+            };
+            let height = if pass.is_some() { 1_000 } else { 5_000 };
+            assert!(vm.sync_progress_in(&at(height), &ctx), "{pass:?}");
+            assert_eq!(vm.step(), Step::Done);
+            assert!(!vm.scan_in_progress());
+            assert!(!vm.sync_progress_in(&at(120_000), &none), "once");
+        }
     }
 
     #[test]
@@ -1966,14 +2103,14 @@ mod tests {
             None,
         );
         assert_eq!(
-            restore_lines(&retry, Some("verifying the last 720 blocks")).title,
+            restore_lines(&retry, Some("reading 2,638 blocks for futures and assets")).title,
             "Retrying in 45 s"
         );
         // An uncovered range keeps the pill's wording verbatim.
         let uncovered = sp(SyncPhase::SteadyState, 99, 99, 2, None, None, Some(12));
         assert_eq!(
             restore_lines(&uncovered, None).title,
-            "incomplete: history below 12 not scanned yet"
+            "Downloading older headers"
         );
     }
 
@@ -1981,7 +2118,12 @@ mod tests {
     fn full_history_option_says_what_it_costs() {
         // P5-FX-004b card test 4 (the owner D3): the "I don't know (full
         // history)" row carries its cost; a picked month does not.
-        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        // P6-X136: the cost is a Private-mode fact (a P2P full-history scan
+        // costs that; Fast pulls via Electrum) — with Fast selected the
+        // line is empty, and it follows the mode choice.
+        let mut vm = OnboardingRestoreVm::with_now(NOW); // default: Fast
+        assert_eq!(vm.birthday_hint(), "", "Fast: no cost line");
+        vm.mode_selected(0); // Private
         assert_eq!(
             vm.birthday_hint(),
             "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
@@ -1993,6 +2135,8 @@ mod tests {
             vm.birthday_hint(),
             "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
         );
+        vm.mode_selected(1); // Fast again — the line follows the mode
+        assert_eq!(vm.birthday_hint(), "");
     }
 
     #[test]
@@ -2073,48 +2217,87 @@ mod tests {
         let vm = OnboardingRestoreVm::with_now(NOW);
         assert_eq!(vm.mode(), Mode::Fast);
         let vm = x63b_restoring(true);
-        assert_eq!(vm.step_rows().len(), 5, "the Fast list");
+        assert_eq!(vm.step_rows().len(), 3, "the Fast list, up to the scan");
     }
 
-    /// P6-X63b: the restoring step's rows and total follow the phases for
-    /// both picks; the total never drops; the fallback line shows only for
-    /// a Fast restore that reached no server.
+    /// P6-X63b: the restoring step's rows follow the phases for both picks;
+    /// the fallback line shows only for a Fast restore that reached no server.
     #[test]
-    fn x63b_restore_steps_total_and_fallback_line() {
+    fn x63b_restore_steps_and_fallback_line() {
         use rl_core::spv::FastRestoreStatus;
-        let sync = |phase, height, target_height| SyncProgress {
-            phase,
-            height,
-            target_height,
-            peers: 2,
-            eta_secs: None,
-            last_error: None,
-            next_retry_secs: None,
-            uncovered_below: None,
-        };
+        let sync = |phase, height, target| sp(phase, height, target, 2, None, None, None);
         let none = ScanContext::default();
         let unreachable = ScanContext {
             fast: Some(FastRestoreStatus::Unreachable),
             ..ScanContext::default()
         };
-        // Private: four steps, the scan carries the bar, no line ever.
+        // Private: no Electrum step, no line ever.
         let mut p = x63b_restoring(false);
-        assert_eq!(p.step_rows().len(), 4);
+        assert_eq!(p.step_rows().len(), 2);
         p.sync_progress_in(&sync(SyncPhase::Headers, 50, 100), &none);
         assert_eq!(x63b_now(&p), Some("Download block headers"));
-        let t1 = p.total_fraction();
-        p.sync_progress_in(&sync(SyncPhase::Scanning, 0, 1000), &unreachable);
         p.sync_progress_in(&sync(SyncPhase::Scanning, 500, 1000), &unreachable);
-        assert_eq!(x63b_now(&p), Some("Scan blocks for this wallet"));
-        assert!(p.total_fraction() > t1);
         assert_eq!(p.note_line(), "");
-        // Fast, unreachable: the line, the Private list, the total holds.
+        // Fast, unreachable: the line, the Private list.
         let mut f = x63b_restoring(true);
         f.sync_progress_in(&sync(SyncPhase::Headers, 100, 100), &none);
-        let t2 = f.total_fraction();
+        assert_eq!(f.step_rows().len(), 3);
         f.sync_progress_in(&sync(SyncPhase::Scanning, 1, 1000), &unreachable);
         assert_eq!(f.note_line(), crate::vm::scan_steps::FALLBACK_LINE);
-        assert_eq!(f.step_rows().len(), 4);
-        assert!(f.total_fraction() >= t2);
+        assert_eq!(f.step_rows().len(), 2);
+        assert!(f.fell_back_unreachable());
+    }
+
+    /// P6-X113: while the Electrum servers are asked, the step's line and
+    /// bar count the payments once they are listed: at 0, in the middle,
+    /// at the last one (the bar is not full before the exchange is done),
+    /// and not any more after it.
+    #[test]
+    fn x113_the_electrum_step_counts_the_payments() {
+        let p = SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 0,
+            target_height: 1_475_836,
+            peers: 2,
+            eta_secs: Some(90),
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        };
+        let ctx = |fast, payments| ScanContext {
+            fast: Some(fast),
+            payments,
+            ..ScanContext::default()
+        };
+        // Nothing listed yet: as before.
+        let l = scan_lines(&p, &ctx(FastRestoreStatus::Asking, None));
+        assert_eq!(l.title, "Asking the Electrum servers");
+        assert!(!l.bar_visible);
+        for (done, line, fill) in [
+            (0, "Checking payment 0 of 3,815", 0.0),
+            (1_200, "Checking payment 1,200 of 3,815", 1_200.0 / 3_815.0),
+            (3_815, "Checking payment 3,815 of 3,815", 0.99),
+            // A count above the total is never shown.
+            (4_000, "Checking payment 3,815 of 3,815", 0.99),
+        ] {
+            let l = scan_lines(&p, &ctx(FastRestoreStatus::Asking, Some((done, 3_815))));
+            assert_eq!(l.title, "Asking the Electrum servers");
+            assert_eq!(l.blocks, line);
+            assert!(l.bar_visible, "{line}");
+            assert!((l.bar_fraction - fill).abs() < 1e-9, "{}", l.bar_fraction);
+        }
+        // The exchange is over: the scan's own numbers again.
+        for over in [
+            FastRestoreStatus::Done,
+            FastRestoreStatus::Failed,
+            FastRestoreStatus::Unreachable,
+        ] {
+            let l = scan_lines(&p, &ctx(over, Some((3_815, 3_815))));
+            assert_eq!(l.title, "Scanning blocks");
+            assert_eq!(
+                l.blocks, "",
+                "the done height is 0 — the line is not shown (P6-X135)"
+            );
+        }
     }
 }

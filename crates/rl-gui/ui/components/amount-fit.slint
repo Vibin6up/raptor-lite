@@ -1,0 +1,48 @@
+// P6-X133 (the owner, 11-30: "3,621,834.50019076 RTM" ran off a narrow
+// window): a big amount that shrinks to the width its layout gives it, never
+// below `Theme.t-body`. The probe measures the text at full size: that is what
+// the layout sees (it may squeeze it), so the font never decides the width
+// that decides the font, and the row keeps its full-size height.
+
+import { Theme } from "../theme.slint";
+
+export component KitAmountFit inherits Rectangle {
+    in property<string> text;
+    in property<color> text-color: Theme.text;
+    in property<TextHorizontalAlignment> horizontal-alignment: left;
+
+    // Test mirror.
+    out property<length> font-px: shown.font-size;
+
+    min-width: 0px;
+    preferred-width: probe.preferred-width;
+    min-height: probe.preferred-height;
+    preferred-height: probe.preferred-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    probe := Text {
+        accessible-role: none;
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.text;
+        font-size: Theme.t-amount;
+        font-weight: 700;
+    }
+
+    shown := Text {
+        accessible-role: none;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: root.text-color;
+        font-size: probe.preferred-width <= root.width ? Theme.t-amount
+            : max(Theme.t-body, Theme.t-amount * 0.99 * (root.width / probe.preferred-width));
+        font-weight: 700;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: center;
+    }
+}

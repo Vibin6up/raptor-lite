@@ -1,0 +1,41 @@
+# P6-X123 (a Private import reads every block that can hold a future or an asset transaction)
+.cards/P6-X123.owns
+crates/rl-core/src/hidden_heights.rs
+crates/rl-core/src/hidden_heights_mainnet.bin
+crates/rl-core/src/lib.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/hidden_list.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/ui/components/mode-cards.slint
+xtask/src/hidden_list.rs
+xtask/src/main.rs
+docs/RELEASE.md
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md
+# carried: P6-X113
+.cards/P6-X113.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/tests/it/ui_home.rs
+# carried: P6-X116
+.cards/P6-X116.owns
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/it/full_block_batch.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/it/fetch_many_endpoints.rs

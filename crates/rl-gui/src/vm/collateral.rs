@@ -126,9 +126,11 @@ impl AppVm {
                 amount: amount_text(coin.amount_sats).into(),
                 outpoint: short_outpoint(&coin.outpoint).into(),
                 state: if coin.locked {
-                    "Locked".into()
+                    crate::i18n::tr("Locked").into_owned().into()
                 } else {
-                    "Unlocked: a send can spend it".into()
+                    crate::i18n::tr("Unlocked: a send can spend it")
+                        .into_owned()
+                        .into()
                 },
                 locked: coin.locked,
             })
@@ -241,7 +243,7 @@ impl AppVm {
             CollateralResult::Set(res) => {
                 self.collateral.busy = false;
                 if let Err(e) = res {
-                    self.collateral.error = messages::collateral_change_failed(&e).to_owned();
+                    self.collateral.error = messages::collateral_change_failed(&e).into_owned();
                 }
                 // The list again, from Core.
                 self.read_collateral();

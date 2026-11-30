@@ -111,7 +111,7 @@ export component ModeCards inherits HorizontalLayout {
 
                 private-title-t := Text {
                     accessible-role: none;
-                    text: "Private";
+                    text: @tr("Private");
                     color: Theme.text;
                     font-size: Theme.t-body;
                     font-weight: 600;
@@ -120,36 +120,14 @@ export component ModeCards inherits HorizontalLayout {
 
             private-subtitle-t := Text {
                 accessible-role: none;
-                text: "P2P only, slower";
+                text: @tr("P2P only, slower");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
             }
 
             // P6-X63b (the owner, 11-27): what Private costs, in time.
             private-note := Text {
-                text: "Raptoreum peers only. A key or wallet with a long history can take an hour or more.";
-                color: Theme.muted;
-                font-size: Theme.t-caption;
-                wrap: TextWrap.word-wrap;
-                // The card layout's CONTENT width (P6-UI2f-R F1).
-                width: parent.width - 2 * Theme.s3;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Private mode note";
-                accessible-value: self.text;
-            }
-
-            // P5-FX-016i (the owner's 11-14 call, "A for now"), reworded by
-            // P6-X106: Core never puts futures, creates and mints in filtered
-            // blocks, so a Private (P2P) scan catches them only through RL's
-            // full-block catch-up — anything older than about a day is missed,
-            // and a coin an old future spent still reads spendable. Tokens
-            // someone else sent DO reach a Private restore (the filtered-block
-            // scan (public-key-hash matches) finds the output by its key hash,
-            // asset data or not) — which is why this note says "assets you
-            // created or minted", not "asset transactions". word-wrap: the
-            // sentence outgrows the half-width card on one line.
-            futures-note := Text {
-                text: "Private can miss futures and assets you created or minted more than about a day ago.";
+                text: @tr("Raptoreum peers only. A key or wallet with a long history can take an hour or more.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: TextWrap.word-wrap;
@@ -158,7 +136,7 @@ export component ModeCards inherits HorizontalLayout {
                 // text wrapped into the s3 padding and touched the border).
                 width: parent.width - 2 * Theme.s3;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Private mode futures note";
+                accessible-label: @tr("Private mode note");
                 accessible-value: self.text;
             }
         }
@@ -167,7 +145,7 @@ export component ModeCards inherits HorizontalLayout {
             width: parent.width;
             height: parent.height;
             mode: 0;
-            label: "Private";
+            label: @tr("Private");
             checked: root.mode-sel == 0;
             pick(m) => {
                 root.mode-selected(m);
@@ -235,7 +213,7 @@ export component ModeCards inherits HorizontalLayout {
 
                 fast-title-t := Text {
                     accessible-role: none;
-                    text: "Fast";
+                    text: @tr("Fast");
                     color: Theme.text;
                     font-size: Theme.t-body;
                     font-weight: 600;
@@ -244,7 +222,7 @@ export component ModeCards inherits HorizontalLayout {
 
             fast-subtitle-t := Text {
                 accessible-role: none;
-                text: "Electrum, verified";
+                text: @tr("Electrum, verified");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
             }
@@ -252,14 +230,14 @@ export component ModeCards inherits HorizontalLayout {
             // Fable 031 (B3) → P6-X63b (the owner, 11-27): what Fast tells the
             // servers, and what hides the IP.
             fast-note := Text {
-                text: "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP).";
+                text: @tr("Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP).");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: TextWrap.word-wrap;
-                // The content width, as the futures note's.
+                // The content width, as the Private note's.
                 width: parent.width - 2 * Theme.s3;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Fast mode privacy note";
+                accessible-label: @tr("Fast mode privacy note");
                 accessible-value: self.text;
             }
 
@@ -268,16 +246,16 @@ export component ModeCards inherits HorizontalLayout {
             // asset data, so a token someone else sent in a transaction that
             // paid this wallet no RTM never comes back to the wallet; a
             // Private restore's filtered-block scan (public-key-hash matches)
-            // finds it. The Private notes' style: content width, word-wrap.
+            // finds it. The Private note's style: content width, word-wrap.
             tokens-note := Text {
-                text: "Fast can miss tokens other people sent you. Private finds those.";
+                text: @tr("Fast can miss tokens other people sent you. Private finds those.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: TextWrap.word-wrap;
-                // The content width, as the Private notes'.
+                // The content width, as the Private note's.
                 width: parent.width - 2 * Theme.s3;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Fast mode tokens note";
+                accessible-label: @tr("Fast mode tokens note");
                 accessible-value: self.text;
             }
         }
@@ -286,7 +264,7 @@ export component ModeCards inherits HorizontalLayout {
             width: parent.width;
             height: parent.height;
             mode: 1;
-            label: "Fast";
+            label: @tr("Fast");
             checked: root.mode-sel == 1;
             pick(m) => {
                 root.mode-selected(m);

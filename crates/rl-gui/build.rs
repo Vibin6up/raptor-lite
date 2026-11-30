@@ -23,7 +23,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = || slint_build::CompilerConfiguration::new().with_debug_info(true);
     slint_build::compile_with_config("ui/app.slint", config())?;
     slint_build::compile_with_config("ui/cookbook/all.slint", config())?;
-    slint_build::compile_with_config("ui/components/hosts.slint", config())?;
+    // P6-L0: the LAST compiled unit is the one `slint::include_modules!()`
+    // picks up, so it alone carries the bundled translations — every
+    // production screen (App, StartError, the two language screens and their
+    // kit) lives in it. The .po files sit at lang/<code>/LC_MESSAGES/rl-gui.po
+    // (domain = the crate name); `DefaultTranslationContext::None` keys a text
+    // by its English words only (no component-name context), so the .po files
+    // carry bare msgids and `crate::i18n` can parse the very same file for
+    // the Rust texts. The other two units compile the same screens without a
+    // table — there `@tr` lowers to a no-op returning the original string.
+    slint_build::compile_with_config(
+        "ui/components/hosts.slint",
+        config()
+            .with_bundled_translations("lang")
+            .with_default_translation_context(slint_build::DefaultTranslationContext::None),
+    )?;
     windows_icon()
 }
 

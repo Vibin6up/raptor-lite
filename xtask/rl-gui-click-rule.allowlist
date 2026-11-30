@@ -15,7 +15,6 @@
 # An entry whose violation is gone is stale and fails the gate — remove the
 # entry in the same change that removes the violation.
 invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop delete_clicked removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop edit_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop use_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save save_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity edit_label_requested removed-by P6-W6d
@@ -29,7 +28,6 @@ invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps
 invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps_the_row_and_the_name delete_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row confirm_accepted removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row delete_clicked removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place edit_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place save_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs picking_a_row_fills_send_and_navigates use_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs the_book_lists_only_the_contacts_core_returned use_clicked removed-by P6-W6d

@@ -91,8 +91,8 @@ export component KitTopStrip inherits Rectangle {
         x: lock-btn.x - self.width - Theme.s2;
         y: (parent.height - self.height) / 2;
         icon: "⌂";
-        accessible-text: "Home";
-        tooltip: "Home";
+        accessible-text: @tr("Home");
+        tooltip: @tr("Home");
         tooltip-end: true;
         clicked => {
             TopStrip.home-pressed();

@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 ";
 
+/// The newest schema version this build knows (the last migration). A
+/// database whose `schema_version` exceeds it was made by a newer Raptor
+/// Lite: forward migrations can only move forward, so opening such a file
+/// would silently "work" — it must be refused instead.
+pub fn latest_version() -> u32 {
+    MIGRATIONS.last().map_or(0, |m| m.version)
+}
+
 /// Current schema version of `conn`; a database with no `schema_version`
 /// table is version 0 (freshly created, nothing applied yet).
 pub fn current_version(conn: &Connection) -> Result<u32, rusqlite::Error> {

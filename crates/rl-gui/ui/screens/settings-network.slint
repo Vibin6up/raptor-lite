@@ -20,10 +20,10 @@ import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1
 /// fire).
 export global SettingsNetwork {
     // The read-only peers line: "{connected}/{limit} Peers - {n} Subnets".
-    in-out property<string> peers-text: "no peers reported yet";
+    in-out property<string> peers-text: @tr("no peers reported yet");
     // P6-X47 (P6-X38 review C2): the line's accessible sentence, the one
     // Home's pill reads: "8 of 8 peers connected, 5 subnets".
-    in-out property<string> peers-label: "no peers reported yet";
+    in-out property<string> peers-label: @tr("no peers reported yet");
     // P6-V15 (finding 022): the "Use a SOCKS5 proxy" switch (off by
     // default). Off: the box is disabled and Core connects directly.
     in-out property<bool> socks5-enabled: false;
@@ -105,7 +105,7 @@ export component SettingsNetworkScreen inherits Rectangle {
         // root, the same handler as Escape: Nav.back → AppVm::escape) + the
         // title (the old `title-t` Text; same text and label).
         header := KitPageHeader {
-            title: "Network";
+            title: @tr("Network");
         }
 
         flick := Flickable {
@@ -137,7 +137,7 @@ export component SettingsNetworkScreen inherits Rectangle {
                 // P6-V15 (finding 024): the peers pill on Home is optional —
                 // this switch replaces the old "peers connect to …" line.
                 peers-home-toggle := KitToggle {
-                    label: "Show peers on Home";
+                    label: @tr("Show peers on Home");
                     checked <=> SettingsNetwork.show-peers-on-home;
                     changed => { SettingsNetwork.show-peers-changed(); }
                 }
@@ -146,15 +146,15 @@ export component SettingsNetworkScreen inherits Rectangle {
                     // Fable 031 (B1): a "waiting" state — the warning token
                     // (before: the accent, which is now for actions and
                     // selection only).
-                    text: "Reconnecting…";
+                    text: @tr("Reconnecting…");
                     color: Theme.warning;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Reconnecting";
+                    accessible-label: @tr("Reconnecting");
                 }
 
                 section-header := Text {
-                    text: "Connections";
+                    text: @tr("Connections");
                     color: Theme.text;
                     font-size: Theme.t-title;
                     font-weight: 600;
@@ -164,22 +164,22 @@ export component SettingsNetworkScreen inherits Rectangle {
                 // the prefilled address (disabled — greyed, still readable —
                 // while the switch is off) and its helper line.
                 socks5-toggle := KitToggle {
-                    label: "Use a SOCKS5 proxy";
+                    label: @tr("Use a SOCKS5 proxy");
                     checked <=> SettingsNetwork.socks5-enabled;
                     changed => { SettingsNetwork.socks5-toggled(); }
                 }
 
                 socks5-note := Text {
-                    text: "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect.";
+                    text: @tr("All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "SOCKS5 proxy note";
+                    accessible-label: @tr("SOCKS5 proxy note");
                 }
 
                 socks5-field := KitField {
-                    label: "SOCKS5 proxy";
+                    label: @tr("SOCKS5 proxy");
                     value <=> SettingsNetwork.socks5-value;
                     disabled: !SettingsNetwork.socks5-enabled;
                     placeholder: "socks5://host:port";
@@ -189,12 +189,12 @@ export component SettingsNetworkScreen inherits Rectangle {
                 }
 
                 socks5-help := Text {
-                    text: "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150).";
+                    text: @tr("Tor's default is 127.0.0.1:9050 (Tor Browser: 9150).");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "SOCKS5 proxy help";
+                    accessible-label: @tr("SOCKS5 proxy help");
                 }
 
                 if SettingsNetwork.socks5-error != "": socks5-err := Text {
@@ -204,7 +204,7 @@ export component SettingsNetworkScreen inherits Rectangle {
                 }
 
                 electrum-toggle := KitToggle {
-                    label: "Enable Electrum";
+                    label: @tr("Enable Electrum");
                     checked <=> SettingsNetwork.electrum-enabled;
                 }
 
@@ -212,7 +212,7 @@ export component SettingsNetworkScreen inherits Rectangle {
                 // §7.1 wants one). P6-V15 (finding 023): complete — the
                 // addresses AND the IP, and what the wallet checks itself.
                 electrum-note := Text {
-                    text: "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself.";
+                    text: @tr("The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: word-wrap;
@@ -221,13 +221,13 @@ export component SettingsNetworkScreen inherits Rectangle {
                 }
 
                 electrum-field := KitField {
-                    label: "Electrum servers";
+                    label: @tr("Electrum servers");
                     value <=> SettingsNetwork.electrum-value;
                     // P6-V15 (finding 023): prefilled with the curated list;
                     // disabled (still readable) while Electrum is off; empty
                     // with Electrum on = the curated servers.
                     disabled: !SettingsNetwork.electrum-enabled;
-                    placeholder: "Empty: use the curated servers";
+                    placeholder: @tr("Empty: use the curated servers");
                     // P5-V F4: this field's error renders as the electrum-err
                     // row below — drop the kit's reserved error line.
                     show-error-line: false;
@@ -247,18 +247,18 @@ export component SettingsNetworkScreen inherits Rectangle {
                     font-size: Theme.t-caption;
                     wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Refused server certificate";
+                    accessible-label: @tr("Refused server certificate");
                     accessible-description: SettingsNetwork.cert-refused-text;
                 }
 
                 if SettingsNetwork.cert-can-trust && !SettingsNetwork.cert-confirm-open: trust-cert-btn := KitButton {
                     secondary: true;
-                    text: "Trust the new certificate";
+                    text: @tr("Trust the new certificate");
                     clicked => { SettingsNetwork.trust-cert-clicked(); }
                 }
 
                 save-btn := KitButton {
-                    text: "Save";
+                    text: @tr("Save");
                     clicked => { SettingsNetwork.save-network(); }
                 }
 
@@ -266,11 +266,11 @@ export component SettingsNetworkScreen inherits Rectangle {
                 // writes gui.toml and restarts the core (the "Reconnecting…"
                 // line above covers the restart itself).
                 save-note := Text {
-                    text: "Saving reconnects the network.";
+                    text: @tr("Saving reconnects the network.");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Saving reconnects the network";
+                    accessible-label: @tr("Saving reconnects the network");
                 }
             }
         }
@@ -321,12 +321,12 @@ export component SettingsNetworkScreen inherits Rectangle {
                     cross-axis-alignment: center;
 
                     cert-confirm-title-t := Text {
-                        text: "Trust the new certificate?";
+                        text: @tr("Trust the new certificate?");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Trust the new certificate?";
+                        accessible-label: @tr("Trust the new certificate?");
                     }
 
                     cert-confirm-question-t := Text {
@@ -336,24 +336,24 @@ export component SettingsNetworkScreen inherits Rectangle {
                         wrap: TextWrap.word-wrap;
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Certificate question";
+                        accessible-label: @tr("Certificate question");
                     }
 
                     cert-old-t := Text {
-                        text: "Old key: " + SettingsNetwork.cert-old-short;
+                        text: @tr("Old key: ") + SettingsNetwork.cert-old-short;
                         color: Theme.text;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Old key";
+                        accessible-label: @tr("Old key");
                         accessible-value: SettingsNetwork.cert-old-short;
                     }
 
                     cert-new-t := Text {
-                        text: "New key: " + SettingsNetwork.cert-new-short;
+                        text: @tr("New key: ") + SettingsNetwork.cert-new-short;
                         color: Theme.text;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "New key";
+                        accessible-label: @tr("New key");
                         accessible-value: SettingsNetwork.cert-new-short;
                     }
 
@@ -362,13 +362,13 @@ export component SettingsNetworkScreen inherits Rectangle {
                         cross-axis-alignment: center;
 
                         cert-trust-b := KitButton {
-                            text: "Trust";
+                            text: @tr("Trust");
                             clicked => { SettingsNetwork.trust-cert-confirmed(); }
                         }
 
                         cert-cancel-b := KitButton {
                             secondary: true;
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             clicked => { SettingsNetwork.trust-cert-cancelled(); }
                         }
                     }

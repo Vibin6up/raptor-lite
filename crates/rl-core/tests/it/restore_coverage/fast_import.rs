@@ -354,9 +354,9 @@ fn fast_import_wif_falls_back_to_p2p_and_keeps_nothing() {
     // The canonical chain: no block holds the forged tx.
     let headers = weave_coins(base, &[], &hashes);
     build_weave_store(&chain_dir, base, &headers);
-    // What the live side's background header passes land while the gate
-    // refuses the fallback's uncovered start: the store extended down to
-    // the genesis cover (as the parent's disagreement scenario).
+    // What the retry's header pass lands after the gate refused the
+    // fallback's uncovered start: the store extended down to the genesis
+    // cover (as the parent's disagreement scenario).
     let recovery = dir.join("recovery");
     build_genesis_store(&recovery);
 
@@ -425,12 +425,11 @@ fn fast_import_wif_falls_back_to_p2p_and_keeps_nothing() {
     assert_eq!(wallet_setting(&dir, "fi-fallback", "scanned_height"), None);
     let asked = fake.calls().len();
 
-    // A background header pass extends the store down to genesis; the
-    // retry runs the P2P scan from height 1 and books the real coin.
-    side.headers()
-        .expect("the background header pass extends down");
-    assert_eq!(side.store_base(), 0, "the extension reached genesis");
+    // The retry's header pass (P6-X113: the refusal goes back to it)
+    // extends the store down to genesis; the P2P scan then runs from
+    // height 1 and books the real coin.
     spv_startup().expect("startup: covered — the P2P fallback scans from genesis");
+    assert_eq!(side.store_base(), 0, "the extension reached genesis");
     let snap = core.snapshot();
     assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
     let starts = side.scan_starts.lock().unwrap().clone();

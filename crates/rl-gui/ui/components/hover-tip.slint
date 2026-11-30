@@ -96,6 +96,11 @@ export component KitHoverTip inherits Rectangle {
 
     // The delay has passed while `shown` stayed true.
     property<bool> armed: false;
+    // Another item took over with no pointer move between (P6-X111-f1: a row scrolled
+    // under the pointer): the delay starts over.
+    protected function rearm() {
+        root.armed = false;
+    }
     changed shown => {
         if (!root.shown) {
             root.armed = false;

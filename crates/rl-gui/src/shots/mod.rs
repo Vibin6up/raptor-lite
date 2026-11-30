@@ -73,7 +73,10 @@ pub mod lock_wrong_password; // P6-W6b
 pub mod onboarding_create;
 pub mod onboarding_create_verify; // P6-W6b
 pub mod onboarding_import;
+pub mod onboarding_import_progress; // P6-X118
+pub mod onboarding_import_wrong_key; // P6-X135
 pub mod onboarding_restore;
+pub mod onboarding_restore_months; // P6-X136
 pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
 pub mod onboarding_welcome; // P5-FX-002a
@@ -283,10 +286,28 @@ pub const SCREENS: &[Shot] = &[
         render: onboarding_restore::render,
     },
     Shot {
+        name: "onboarding-restore-months", // P6-X136: the month list open
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_restore_months::render,
+    },
+    Shot {
         name: "onboarding-import",
         phase: Phase::Onboarding,
         world: ShotWorld::Mainnet,
         render: onboarding_import::render,
+    },
+    Shot {
+        name: "onboarding-import-wrong-key",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_import_wrong_key::render,
+    },
+    Shot {
+        name: "onboarding-import-progress",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_import_progress::render,
     },
     Shot {
         name: "onboarding-services",
@@ -422,6 +443,19 @@ pub const SCREENS: &[Shot] = &[
         world: ShotWorld::Mainnet,
         render: row_badges::render_activity,
     },
+    // P6-X111-f1: the first row's badge under the pointer, its sentence open.
+    Shot {
+        name: "home-badge-tip",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_home_tip,
+    },
+    Shot {
+        name: "activity-badge-tip",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_activity_tip,
+    },
     Shot {
         name: "activity-badges-legend",
         phase: Phase::Unlocked,
@@ -446,6 +480,12 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: sync_bar::render_done,
+    },
+    Shot {
+        name: "scan-notice",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: sync_bar::render_notice,
     },
     Shot {
         name: "lock",
@@ -662,6 +702,10 @@ const VAULT_PASSWORD: &str = "Vq7#xZ2!mLp4";
 /// constant; the vault holds `VAULT_PASSWORD`, so the attempt always fails with the
 /// product's own "Wrong password" error line).
 const WRONG_PASSWORD: &str = "shot-wrong-password-2026";
+/// The deliberately UNREADABLE WIF for the `onboarding-import-wrong-key` scene
+/// (a shot constant; a junk string, not a key — the masked field renders it
+/// as dots and the parser refuses it, which is the point of the scene).
+const JUNK_WIF: &str = "definitely-not-a-wif";
 /// The official BIP39 128-bit zero-entropy vector (the published spec example — the
 /// same twelve words rl-core's tests parse, `wallet_runtime.rs` M12): eleven
 /// "abandon" + "about". Public spec data, not a secret; it only ever lives in the
@@ -1867,6 +1911,7 @@ impl World {
     /// mainnet default + one dead endpoint; the regtest world dials the harness).
     fn cfg(&self) -> GuiConfig {
         let mut cfg = GuiConfig::defaults(self.dir.clone());
+        cfg.language = language();
         // Auto-lock disabled in the live regtest world (P6-FSHOTS): its issuance
         // scenes pump for up to ASSET_ROW_WAIT_SECS with no user action while
         // the wallet's scan works through the DKG-batch backlog — the product's
@@ -2089,6 +2134,7 @@ impl World {
         let app = self.app()?;
         app.global::<rl_gui::Theme>().set_dark(dark);
         app.global::<rl_gui::Theme>().set_scheme(scheme().index());
+        rl_gui::i18n::select(language().as_str());
         window.set_size(PhysicalSize::new(width, height));
         app.window().request_redraw();
         slint::platform::update_timers_and_animations();
@@ -3170,7 +3216,7 @@ impl World {
         if self.route_now()? != Screen::OnboardingImport {
             let app = self.app()?;
             app.global::<rl_gui::OnboardingWelcome>()
-                .invoke_import_selected();
+                .invoke_import_selected(0);
         }
         self.pump("import screen", 10, |v| {
             v.route() == Screen::OnboardingImport
@@ -3344,6 +3390,15 @@ pub fn scheme() -> rl_gui::config::Scheme {
         .ok()
         .and_then(|v| rl_gui::config::Scheme::from_name(v.trim()))
         .unwrap_or(rl_gui::config::Scheme::Classic)
+}
+
+/// The language this run renders (P6-L8): `RL_SHOTS_LANG=<code>`, default English. A run in
+/// another language writes to `ui-shots-<code>/`. An unknown code is refused by the binary.
+pub fn language() -> rl_gui::config::Language {
+    std::env::var("RL_SHOTS_LANG")
+        .ok()
+        .and_then(|v| rl_gui::config::Language::from_name(v.trim()))
+        .unwrap_or(rl_gui::config::Language::English)
 }
 
 /// The asset-row wait: `RL_SHOTS_ASSET_WAIT_SECS` when it holds a number, else

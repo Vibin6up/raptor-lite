@@ -56,7 +56,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Restore from a backup file";
+            text: @tr("Restore from a backup file");
             color: Theme.text;
             font-size: Theme.t-page;
             font-weight: 600;
@@ -80,11 +80,11 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                 cross-axis-alignment: center;
 
                 form := VerticalLayout {
-                    width: parent.width - Theme.s8;
+                    width: Math.min(parent.width - Theme.s8, Theme.content-max-sheet);
                     spacing: Theme.s2;
 
                     intro-t := Text {
-                        text: "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with.";
+                        text: @tr("Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -93,7 +93,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                     }
 
                     catch-up-t := Text {
-                        text: "The wallet opens locked, then catches up from where the backup was made.";
+                        text: @tr("The wallet opens locked, then catches up from where the backup was made.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -102,7 +102,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                     }
 
                     file-label := Text {
-                        text: "Backup file";
+                        text: @tr("Backup file");
                         color: Theme.text;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -114,7 +114,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                         alignment: start;
 
                         choose-btn := KitButton {
-                            text: "Choose wallet file…";
+                            text: @tr("Choose wallet file…");
                             secondary: true;
                             disabled: OnboardingRestoreBackup.busy;
                             clicked => {
@@ -142,7 +142,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                     }
 
                     name-field := KitField {
-                        label: "Wallet name";
+                        label: @tr("Wallet name");
                         value <=> OnboardingRestoreBackup.name;
                         error: OnboardingRestoreBackup.name-error;
                         disabled: OnboardingRestoreBackup.busy;
@@ -155,7 +155,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                     }
 
                     password-field := KitField {
-                        label: "Backup password";
+                        label: @tr("Backup password");
                         password: true;
                         value <=> OnboardingRestoreBackup.password;
                         error: OnboardingRestoreBackup.password-error;
@@ -179,7 +179,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                         spacing: Theme.s3;
 
                         restore-btn := KitButton {
-                            text: "Restore";
+                            text: @tr("Restore");
                             disabled: OnboardingRestoreBackup.busy;
                             clicked => {
                                 OnboardingRestoreBackup.restore-requested();
@@ -187,7 +187,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                         }
 
                         back-btn := KitButton {
-                            text: "Back";
+                            text: @tr("Back");
                             secondary: true;
                             disabled: OnboardingRestoreBackup.busy;
                             clicked => {

@@ -956,6 +956,57 @@ async fn request_many_unsolicited_line_is_malformed() {
     assert!(matches!(err, ElectrumError::Malformed(_)));
 }
 
+/// P6-X128: the new-block push of a headers subscription (ElectrumX 1.16
+/// sends it without an id; a null id is the same) may arrive between the
+/// replies of a burst or before a single reply. It is skipped, and every
+/// reply still reaches its own request.
+#[tokio::test]
+async fn header_pushes_between_replies_are_skipped() {
+    let push = r#"{"jsonrpc":"2.0","method":"blockchain.headers.subscribe","params":[{"hex":"00","height":7}]}"#;
+    let null_push = r#"{"id":null,"method":"blockchain.headers.subscribe","params":[]}"#;
+    let replies: Vec<String> = [
+        push,
+        r#"{"id":2,"result":"two"}"#,
+        null_push,
+        push,
+        r#"{"id":1,"result":"one"}"#,
+        push,
+        r#"{"id":3,"result":[]}"#,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let (mut client, _rx) = client_with(replies).await;
+    let reqs: Vec<(&str, Value)> = vec![("a", json!([])), ("b", json!([]))];
+    let out = client
+        .request_many(&reqs)
+        .await
+        .expect("the burst completes");
+    assert_eq!(out, vec![json!("one"), json!("two")]);
+    let hist = client
+        .scripthash_get_history(&"ab".repeat(32))
+        .await
+        .expect("the single reply after a push");
+    assert!(hist.is_empty());
+}
+
+/// P6-X128: a server that only pushes never holds a wait open: after a few
+/// pushes the reply is malformed.
+#[tokio::test]
+async fn header_pushes_alone_do_not_hold_a_wait_open() {
+    let push = r#"{"jsonrpc":"2.0","method":"blockchain.headers.subscribe","params":[{"hex":"00","height":7}]}"#;
+    let (mut client, _rx) = client_with(vec![push.to_string(); 40]).await;
+    let reqs: Vec<(&str, Value)> = vec![("a", json!([]))];
+    let err = client
+        .request_many(&reqs)
+        .await
+        .expect_err("no reply ever came");
+    assert!(
+        matches!(&err, ElectrumError::Malformed(m) if m.contains("announcements")),
+        "{err:?}"
+    );
+}
+
 /// The window cap holds: 40 requests on a gated server never leave more
 /// than the 32-reply window in flight (a client without the window would
 /// let all 40 pile up), and all 40 still complete.

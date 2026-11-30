@@ -206,6 +206,16 @@ impl WalletDb {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         harden(conn)?;
+        // P6-X127: a database made by a newer Raptor Lite is refused before
+        // any write-capable pragma (`journal_mode = WAL` rewrites the file's
+        // header on a non-WAL source) or any migration lands in it — forward
+        // migrations can only move forward, so opening such a file would
+        // otherwise silently "work". The version read is a pure SELECT, so
+        // nothing is written to it; SQLite's own `-wal`/`-shm` side files may
+        // appear while it is opened for the read.
+        if migrations::current_version(conn)? > migrations::latest_version() {
+            return Err(StoreError::NewerWallet);
+        }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));
@@ -246,6 +256,12 @@ impl WalletDb {
 
     /// Forward-migrate an already-open database; idempotent.
     pub fn migrate(&self) -> Result<u32, StoreError> {
+        // P6-X127: same guard as `prepare` — a database past the newest
+        // migration this build knows is never migrated (it could only move
+        // forward, never down to match a newer app's schema).
+        if migrations::current_version(&self.conn)? > migrations::latest_version() {
+            return Err(StoreError::NewerWallet);
+        }
         Ok(migrations::apply(&self.conn)?)
     }
 

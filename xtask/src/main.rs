@@ -20,6 +20,7 @@
 //!   regtest `<verb>`                      P0-05 wiring (skeleton until then)
 //!   gen-checkpoints                     dispatch → rl-spv bin gen_checkpoints (P2-A5)
 //!   gen-seeds                           dispatch → rl-p2p bin gen_seeds (P4-A2)
+//!   hidden-list `<blocks dir>` `<end>`      heights of the mainnet blocks with a future or an asset tx (P6-X123)
 //!   bench [--check]                     §2.3 budgets (P2)
 //!   dist linux                        packaging: AppImage + .deb under the build dir's dist/ (P6-B1a)
 //!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
@@ -32,6 +33,7 @@ mod dispatch;
 mod dist;
 mod gate;
 mod glob;
+mod hidden_list;
 mod paths;
 mod regtest;
 mod sha256;
@@ -213,6 +215,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "regtest" => dispatch::regtest(rest),
         "gen-checkpoints" => dispatch::run_bin("rl-spv", "gen_checkpoints", rest),
         "gen-seeds" => dispatch::run_bin("rl-p2p", "gen_seeds", rest),
+        "hidden-list" => hidden_list::run(rest),
         "bench" => dispatch::bench(rest),
         "dist" => dispatch::dist(rest),
         "upstream-watch" => {

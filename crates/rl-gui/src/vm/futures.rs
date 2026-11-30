@@ -14,8 +14,16 @@
 //! "Ready" is `FutureLock::spendable` — Core's flag, never recomputed here
 //! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
 //! for confirmation" with no countdown (the format helper decides).
+//!
+//! P6-X130: below the two lock lists the screen also shows the page's
+//! futures **history** — this wallet's type-7 transactions (received and
+//! sent futures), newest first, the newest 100, read with
+//! `HistoryQuery { futures_history: true, .. }`. The rows are formatted by
+//! the SAME `home::format_rows` Home's recent activity uses (no second
+//! formatter): badge, date, label, signed amount, row tip. They clear on
+//! lock like the two lock lists do.
 
-use rl_core::api::{FutureDirection, FutureLock, RewardTag};
+use rl_core::api::{FutureDirection, FutureLock, RewardTag, TxSummary};
 
 use crate::vm::{format, home, router::Screen};
 use crate::{App, FutureRow, Futures as FuturesGlobal};
@@ -41,25 +49,39 @@ pub struct FuturesRowView {
     pub countdown: String,
 }
 
-/// The screen view: the two sections (incoming, outgoing).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The screen view: the two lock sections plus the futures history
+/// (P6-X130).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FuturesView {
     /// Locks paying this wallet (`FutureDirection::Incoming`).
     pub incoming: Vec<FuturesRowView>,
     /// Futures this wallet sent for another address
     /// (`FutureDirection::Outgoing`; P6-FUT-1).
     pub outgoing: Vec<FuturesRowView>,
+    /// P6-X130: the page's futures history rows — this wallet's type-7
+    /// transactions, newest first (the read caps at [`HISTORY_LIMIT`]),
+    /// formatted by the shared [`home::format_rows`] (the same rows Home's
+    /// recent activity shows).
+    pub history: Vec<home::Row>,
 }
+
+/// How many futures-history rows the page shows (P6-X130) — the newest 100;
+/// no paging, no list view (the page scrolls as it does today).
+pub const HISTORY_LIMIT: usize = 100;
 
 /// The screen VM (P5-B1-4): the locks (each carrying its
 /// [`FutureDirection`] and, for outgoing rows, its recipient), the tip and
-/// the wall clock.
+/// the wall clock. P6-X130: plus the page's futures history.
 #[derive(Debug)]
 pub struct FuturesVm {
     /// The route this screen occupies.
     _screen: Screen,
     /// The ledger's future locks (`Core::futures`, Core's txid order).
     locks: Vec<FutureLock>,
+    /// P6-X130: the page's futures history — this wallet's type-7
+    /// transactions (received AND sent futures), newest first, the read
+    /// capped at [`HISTORY_LIMIT`]. Cleared on lock like the lock lists.
+    history: Vec<TxSummary>,
     /// The last seen tip height (the height-countdown reference).
     tip_height: Option<u32>,
     /// The wall-clock time in Unix seconds (the time-countdown reference).
@@ -75,6 +97,7 @@ impl FuturesVm {
         Self {
             _screen: Screen::Futures,
             locks: Vec::new(),
+            history: Vec::new(),
             tip_height: None,
             now: home::unix_now(),
             last_view: FuturesView::default(),
@@ -85,6 +108,23 @@ impl FuturesVm {
     /// same data straight in).
     pub fn set_locks(&mut self, locks: Vec<FutureLock>) {
         self.locks = locks;
+    }
+
+    /// P6-X130: the page's futures history (newest first — the read already
+    /// caps at [`HISTORY_LIMIT`]; the cap is kept here too so a longer feed
+    /// can never overflow the screen's "the newest 100").
+    pub fn set_history(&mut self, rows: Vec<TxSummary>) {
+        let mut capped = rows;
+        capped.truncate(HISTORY_LIMIT);
+        self.history = capped;
+    }
+
+    /// P6-X130: a wallet lock empties the page's rows — the two lock lists
+    /// AND the history (the same as the other pages: locked, nothing on
+    /// screen). Re-entering the page after unlock re-reads everything.
+    pub fn on_lock(&mut self) {
+        self.locks.clear();
+        self.history.clear();
     }
 
     /// The latest tip (the height-countdown reference; a `Tip` flush).
@@ -114,8 +154,10 @@ impl FuturesVm {
         self.tip_height
     }
 
-    /// The two sections (Core's txid order preserved within each; the
-    /// split is the lock's own [`FutureDirection`] — P6-FUT-1).
+    /// The two lock sections plus the futures history (Core's txid order
+    /// preserved within each; the split is the lock's own
+    /// [`FutureDirection`] — P6-FUT-1. P6-X130: the history rows are the
+    /// shared [`home::format_rows`]).
     #[must_use]
     pub fn view(&self) -> FuturesView {
         let mut incoming = Vec::new();
@@ -142,7 +184,11 @@ impl FuturesVm {
                 incoming.push(row);
             }
         }
-        FuturesView { incoming, outgoing }
+        FuturesView {
+            incoming,
+            outgoing,
+            history: home::format_rows(&self.history, &self.locks, self.tip_height, self.now),
+        }
     }
 }
 
@@ -176,17 +222,22 @@ pub fn rule_text(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "Unlocks {} or {} after confirmation (whichever comes first)",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
-        (Some(m), None) => format!(
+        (Some(m), None) => crate::i18n::tr_args(
             "Unlocks {} after confirmation",
-            format::blocks_word(i64::from(m))
+            &[format::blocks_word(i64::from(m)).as_str()],
         ),
-        (None, Some(t)) => format!("Unlocks {} after confirmation", duration_word(i64::from(t))),
-        (None, None) => "Locked (no unlock rule)".to_owned(),
+        (None, Some(t)) => crate::i18n::tr_args(
+            "Unlocks {} after confirmation",
+            &[duration_word(i64::from(t)).as_str()],
+        ),
+        (None, None) => crate::i18n::tr("Locked (no unlock rule)").into_owned(),
     }
 }
 
@@ -200,7 +251,7 @@ pub fn duration_word(secs: i64) -> String {
         return format!("{s} s");
     }
     if s < 3600 {
-        return format!("{} min", s / 60);
+        return crate::i18n::tr_args("{} min", &[&(s / 60).to_string()]);
     }
     if s < 86_400 {
         let h = s / 3600;
@@ -208,7 +259,7 @@ pub fn duration_word(secs: i64) -> String {
         return if m == 0 {
             format!("{h} h")
         } else {
-            format!("{h} h {m} min")
+            crate::i18n::tr_args("{} h {} min", &[&h.to_string(), &m.to_string()])
         };
     }
     let d = s / 86_400;
@@ -267,6 +318,10 @@ pub struct RowBadge {
     pub word: String,
     /// `"future"` only: the coin is matured (the open lock).
     pub unlocked: bool,
+    /// The long sentence the badge shows on hover (P6-X111-f1): a future's is
+    /// the detail's own ([`FutureBadge::time_left`]; an unlocked coin we sent
+    /// has none, its label stands in).
+    pub tip: String,
 }
 
 /// The row's badge: a future's lock wins over a reward tag (the unlock state
@@ -286,17 +341,36 @@ pub fn row_badge(
             kind: "future",
             word: b.word,
             unlocked: !b.locked,
+            tip: if b.time_left.is_empty() {
+                b.label
+            } else {
+                b.time_left
+            },
         };
     }
-    let (kind, word) = match reward {
-        Some(RewardTag::Mined | RewardTag::MinedAndNode) => ("mined", "Mined"),
-        Some(RewardTag::Node) => ("node", "Node reward"),
+    let (kind, word, tip) = match reward {
+        Some(RewardTag::Mined) => (
+            "mined",
+            crate::i18n::tr("Mined").into_owned(),
+            crate::i18n::tr("A mining reward.").into_owned(),
+        ),
+        Some(RewardTag::MinedAndNode) => (
+            "mined",
+            crate::i18n::tr("Mined").into_owned(),
+            crate::i18n::tr("A mining reward and a smartnode reward.").into_owned(),
+        ),
+        Some(RewardTag::Node) => (
+            "node",
+            crate::i18n::tr("Node reward").into_owned(),
+            crate::i18n::tr("A smartnode reward.").into_owned(),
+        ),
         None => return RowBadge::default(),
     };
     RowBadge {
         kind,
         word: word.to_owned(),
         unlocked: false,
+        tip: tip.to_owned(),
     }
 }
 
@@ -329,31 +403,33 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
         // wallet has nothing left to count: no word. The ROW badge word is
         // the same either way: an outgoing future keeps the same badge.
         let time_left = if matches!(lock.direction, FutureDirection::Incoming) {
-            "Spendable".to_owned()
+            crate::i18n::tr("Spendable").into_owned()
         } else {
             String::new()
         };
         return FutureBadge {
             locked: false,
-            label: UNLOCKED_LABEL.to_owned(),
+            label: crate::i18n::tr(UNLOCKED_LABEL).into_owned(),
             time_left,
-            word: "Unlocked".to_owned(),
+            word: crate::i18n::tr("Unlocked").into_owned(),
         };
     }
     let (time_left, word) = match left(lock, tip, now) {
         Some(Left::Blocks(b)) => (
-            format!(
+            crate::i18n::tr_args(
                 "unlocks in ~{} (~{})",
-                format::blocks_word(b),
-                duration_word(b * BLOCK_SECS)
+                &[
+                    format::blocks_word(b).as_str(),
+                    duration_word(b * BLOCK_SECS).as_str(),
+                ],
             ),
             // P6-X111: the row's pill says the state with the count — the
             // nearer trigger when both are running.
-            format!("Locked: {}", format::blocks_word(b)),
+            crate::i18n::tr_args("Locked: {}", &[format::blocks_word(b).as_str()]),
         ),
         Some(Left::Secs(s)) => (
-            format!("unlocks in ~{}", duration_word(s)),
-            format!("Locked: {}", duration_word(s)),
+            crate::i18n::tr_args("unlocks in ~{}", &[duration_word(s).as_str()]),
+            crate::i18n::tr_args("Locked: {}", &[duration_word(s).as_str()]),
         ),
         // No estimate yet. The after-confirmation words only for an
         // UNCONFIRMED tx (review C4) — a confirmed one with no trigger to
@@ -363,13 +439,16 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
             if lock.confirmed_height.is_none() {
                 (after_confirmation(lock), locked_rule_word(lock))
             } else {
-                ("locked".to_owned(), "Locked".to_owned())
+                (
+                    crate::i18n::tr("locked").into_owned(),
+                    crate::i18n::tr("Locked").into_owned(),
+                )
             }
         }
     };
     FutureBadge {
         locked: true,
-        label: LOCKED_LABEL.to_owned(),
+        label: crate::i18n::tr(LOCKED_LABEL).into_owned(),
         time_left,
         word,
     }
@@ -474,19 +553,22 @@ fn after_confirmation(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "unlocks {} or {} after confirmation (whichever comes first)",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
-        (Some(m), None) => {
-            format!(
-                "unlocks {} after confirmation",
-                format::blocks_word(i64::from(m))
-            )
-        }
-        (None, Some(t)) => format!("unlocks {} after confirmation", duration_word(i64::from(t))),
-        (None, None) => "locked".to_owned(),
+        (Some(m), None) => crate::i18n::tr_args(
+            "unlocks {} after confirmation",
+            &[format::blocks_word(i64::from(m)).as_str()],
+        ),
+        (None, Some(t)) => crate::i18n::tr_args(
+            "unlocks {} after confirmation",
+            &[duration_word(i64::from(t)).as_str()],
+        ),
+        (None, None) => crate::i18n::tr("locked").into_owned(),
     }
 }
 
@@ -499,18 +581,20 @@ fn locked_rule_word(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "Locked: {} / {}",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
         (Some(m), None) => {
-            format!("Locked: {}", format::blocks_word(i64::from(m)))
+            crate::i18n::tr_args("Locked: {}", &[format::blocks_word(i64::from(m)).as_str()])
         }
         (None, Some(t)) => {
-            format!("Locked: {}", duration_word(i64::from(t)))
+            crate::i18n::tr_args("Locked: {}", &[duration_word(i64::from(t)).as_str()])
         }
-        (None, None) => "Locked".to_owned(),
+        (None, None) => crate::i18n::tr("Locked").into_owned(),
     }
 }
 
@@ -526,8 +610,9 @@ pub fn confirmations(height: Option<u32>, tip: Option<u32>) -> Option<u64> {
     }
 }
 
-/// Write the `Futures` global from the VM state (the rows of both sections).
-/// An identical view is not re-written (the Timer ticks often).
+/// Write the `Futures` global from the VM state (the rows of both lock
+/// sections plus the futures history — P6-X130). An identical view is not
+/// re-written (the Timer ticks often).
 pub fn sync_to_global(app: &App, vm: &mut FuturesVm) {
     let v = vm.view();
     if v == vm.last_view {
@@ -536,6 +621,14 @@ pub fn sync_to_global(app: &App, vm: &mut FuturesVm) {
     let g = app.global::<FuturesGlobal>();
     g.set_incoming(rows_model(&v.incoming));
     g.set_outgoing(rows_model(&v.outgoing));
+    // P6-X130: the history rows (the same ActivityRow Home binds).
+    let history = v
+        .history
+        .iter()
+        .cloned()
+        .map(crate::vm::home::row_to_activity)
+        .collect::<Vec<_>>();
+    g.set_history(ModelRc::new(slint::VecModel::from(history)));
     vm.last_view = v;
 }
 
@@ -595,6 +688,48 @@ mod tests {
         }
         vm.set_now(now);
         vm
+    }
+
+    /// A history row for the VM test (P6-X130): a mined future.
+    fn tx(id: u8, timestamp: i64, net: i64) -> TxSummary {
+        TxSummary {
+            txid: txid(id),
+            height: Some(100 + id as u32),
+            timestamp,
+            status: rl_core::api::TxStatus::Confirmed,
+            net_sats: net,
+            label: None,
+            instant_locked: false,
+            consolidation: false,
+            reward: None,
+            issue: None,
+        }
+    }
+
+    /// P6-X130: three history rows in → three rows out, in the feed's order
+    /// (newest first); a wallet lock empties them (the same as the lock
+    /// lists).
+    #[test]
+    fn history_rows_round_trip_and_lock_clears() {
+        let mut vm = FuturesVm::new();
+        // Three futures, newest first (the read's order): 3, 2, 1.
+        vm.set_history(vec![
+            tx(3, 1_700_000_003, 100),
+            tx(2, 1_700_000_002, -200),
+            tx(1, 1_700_000_001, 300),
+        ]);
+        let v = vm.view();
+        assert_eq!(v.history.len(), 3, "three rows in, three out");
+        let got: Vec<String> = v.history.iter().map(|r| r.txid.clone()).collect();
+        let want: Vec<String> = [3u8, 2, 1]
+            .iter()
+            .map(|n| txid(*n).to_display_hex())
+            .collect();
+        assert_eq!(got, want, "newest first, in the feed's order");
+
+        // A wallet lock empties the page's history (like the lock lists).
+        vm.on_lock();
+        assert!(vm.view().history.is_empty(), "lock clears the history");
     }
 
     /// An outgoing lock fixture (P6-FUT-2): a future sent FOR another
@@ -1141,6 +1276,39 @@ mod tests {
         assert_eq!(rb(Some(&l), Some(RewardTag::Node)), locked);
         l.spendable = true;
         assert_eq!(rb(Some(&l), None), ("future", "Unlocked".to_owned(), true));
+    }
+
+    /// P6-X111-f1: the badge's long sentence. A future's is the detail's own;
+    /// an unlocked coin we sent has none there, so the badge's label says it.
+    #[test]
+    fn row_badge_sentences_per_kind() {
+        let tip = |lock: Option<&FutureLock>, reward| {
+            row_badge(lock, reward, Some(104), 1_700_000_000).tip
+        };
+        assert_eq!(tip(None, None), "");
+        assert_eq!(tip(None, Some(RewardTag::Mined)), "A mining reward.");
+        assert_eq!(tip(None, Some(RewardTag::Node)), "A smartnode reward.");
+        assert_eq!(
+            tip(None, Some(RewardTag::MinedAndNode)),
+            "A mining reward and a smartnode reward."
+        );
+        let mut l = lock(6, 100, Some(10), Some(3_600), None, None, false);
+        assert_eq!(
+            tip(Some(&l), Some(RewardTag::Node)),
+            badge(&l, Some(104), 1_700_000_000).time_left
+        );
+        assert_eq!(
+            tip(Some(&l), None),
+            "unlocks 10 blocks or 1 h after confirmation (whichever comes first)"
+        );
+        l.confirmed_height = Some(100);
+        assert_eq!(tip(Some(&l), None), "unlocks in ~5 blocks (~10 min)");
+        l.spendable = true;
+        assert_eq!(tip(Some(&l), None), "Spendable");
+        let mut sent = outgoing(7, 100, Some(1), None, Some(100), None, "R");
+        assert_eq!(tip(Some(&sent), None), "Future unlocked");
+        sent.maturity = Some(10);
+        assert_eq!(tip(Some(&sent), None), "unlocks in ~5 blocks (~10 min)");
     }
 
     #[test]

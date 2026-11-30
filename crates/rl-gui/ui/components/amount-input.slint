@@ -73,7 +73,8 @@ export component KitAmountInput inherits FocusScope {
         // Explicit height: an unsized base TextInput inherits the parent's height
         // (96px here), which pushed its vertical centre — and the placeholder bound
         // to `input.y` — out of the box (1.18.1; same fix as KitField).
-        height: Theme.s4;
+        height: Theme.s5; // a line of text is taller than s4: g and y were cut
+        vertical-alignment: center;
         single-line: true;
         // P6-V01 (Fable 001): two-way — a one-way `text: root.value` lost its
         // binding at the first keystroke and the box stopped showing what the
@@ -106,6 +107,7 @@ export component KitAmountInput inherits FocusScope {
         accessible-role: none;
         x: input.x;
         y: input.y;
+        height: input.height;
         text: root.placeholder;
         color: Theme.muted;
         font-size: Theme.t-body;

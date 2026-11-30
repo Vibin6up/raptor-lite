@@ -1,0 +1,4154 @@
+# Raptor Lite GUI texts, hu. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: hu\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (kb. {}, ha most megerősítik)"
+
+msgid " Fee Estimate: {}."
+msgstr " Díjbecslés: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM szükséges."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, ami meghaladja a tárca 255 RTM-es korlátját. Nem történt küldés."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Várja meg a megerősítésüket, majd indítsa újra az egyesítést."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " Ez a fájl proxyt állított be (socks5). Az alkalmazás az alapbeállításokkal proxy nélkül csatlakozik."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " név már létezik a hálózaton. Nem történt költés. Válasszon másik nevet, és próbálja újra."
+
+msgid " are already used. Nothing was spent."
+msgstr " összes kibocsátási lehetőségét felhasználták. Nem történt költés."
+
+msgid " decimal place"
+msgstr " tizedesjegy"
+
+msgid " decimal places"
+msgstr " tizedesjegy"
+
+msgid " filter"
+msgstr " szűrő"
+
+msgid " inputs"
+msgstr " bemenet"
+
+msgid " mints are used."
+msgstr " kibocsátási lehetőséget felhasználták."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "a(z) „{}” nem támogatott pénznem (a lista rögzített)"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "a(z) „{}” nem érvényes szervercím (host:port formátum szükséges)"
+
+msgid "#{} is listed twice"
+msgstr "#{} kétszer szerepel"
+
+msgid "#{} is not held"
+msgstr "Nincs a tárcában #{} azonosítójú eszköz"
+
+msgid "(unknown)"
+msgstr "(ismeretlen)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", és a korábbi beállításokkal sem sikerült újraindítani a tárcát ({})"
+
+msgid ", ready {}"
+msgstr ", várhatóan {} lesz kész"
+
+msgid ", whichever comes first"
+msgstr ", amelyik előbb következik"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} indítás (unix idő {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke csak regtest-en fut (hálózat: {})"
+
+msgid "0 to 8"
+msgstr "0–8"
+
+msgid "1 block"
+msgstr "1 blokk"
+
+msgid "1 day"
+msgstr "1 nap"
+
+msgid "1 hour"
+msgstr "1 óra"
+
+msgid "1 input"
+msgstr "1 bemenet"
+
+msgid "1 minute"
+msgstr "1 perc"
+
+msgid "1 peer"
+msgstr "1 hálózati partner"
+
+msgid "1 second"
+msgstr "1 másodperc"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1–65535. Ezt később nem lehet növelni."
+
+msgid "1 transaction"
+msgstr "1 tranzakció"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1 tranzakció elküldve. A Tevékenység nézetben saját tárcába küldött tranzakcióként jelenik meg."
+
+msgid "12 characters"
+msgstr "12 karakter"
+
+msgid "12 words"
+msgstr "12 szó"
+
+msgid "12-hour"
+msgstr "12 órás"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 szó"
+
+msgid "24-hour"
+msgstr "24 órás"
+
+msgid "2FA code"
+msgstr "2FA-kód"
+
+msgid "2FA is off."
+msgstr "A 2FA ki van kapcsolva."
+
+msgid "2FA is on."
+msgstr "A 2FA be van kapcsolva."
+
+msgid "2FA is still on."
+msgstr "A 2FA még be van kapcsolva."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "A 2FA bekapcsolása nem sikerült. Menjen vissza, és indítsa újra a beállítást."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "A 2FA kikapcsolásának módja: {}. Időpont: {}"
+
+msgid "3 peers"
+msgstr "3 hálózati partner"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3–128 karakter: A–Z, 0–9, pont és aláhúzásjel"
+
+msgid "6 peers"
+msgstr "6 hálózati partner"
+
+msgid "6-digit code"
+msgstr "6 számjegyű kód"
+
+msgid "<current month>"
+msgstr "<jelenlegi hónap>"
+
+msgid "<genesis month>"
+msgstr "<a blokklánc indulásának hónapja>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Az időzárolt utalással most küldi el az RTM-et, de a címzett csak a megerősítéstől számított, megadott számú blokk vagy megadott időtartam elteltével költheti el."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "A tervben szereplő egyik érme zárolt okoscsomópont-fedezet. Nem történt küldés."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "A tárca egy pontosan az okoscsomópont-fedezet összegével megegyező értékű érmét zárol. Így az érmét sem küldés, sem a teljes egyenleg átvitele, sem a bemenetek egyesítése nem költi el."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Egy ilyen nevű fájl már létezik. Válasszon másik nevet."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Egy ilyen nevű fájl már létezik. Válasszon másik nevet vagy mappát."
+
+msgid "A lower-case letter"
+msgstr "Egy kisbetű"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Bányászati jutalom és okoscsomópont-jutalom."
+
+msgid "A mining reward."
+msgstr "Bányászati jutalom."
+
+msgid "A mint is waiting for a block."
+msgstr "Egy kibocsátás még blokkba kerülésre vár."
+
+msgid "A number"
+msgstr "Egy szám"
+
+msgid "A smartnode reward."
+msgstr "Okoscsomópont-jutalom."
+
+msgid "A special character"
+msgstr "Egy speciális karakter"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "Ebben a mappában már van egy tárca. A megnyitásához indítsa újra a Raptor Lite alkalmazást"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "Ebben a mappában már van egy tárca. A megnyitásához indítsa újra a Raptor Lite alkalmazást."
+
+msgid "A wallet with this name"
+msgstr "Ezzel a névvel rendelkező tárca"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Már van ilyen nevű tárca. Válasszon másik nevet."
+
+msgid "About"
+msgstr "Névjegy"
+
+msgid "About the time zone"
+msgstr "Az időzónáról"
+
+msgid "About {} left"
+msgstr "Kb. {} hátra"
+
+msgid "Account xpub (watch-only)"
+msgstr "A fiók xpub-kulcsa (csak megfigyelésre)"
+
+msgid "Activity"
+msgstr "Tevékenység"
+
+msgid "Add"
+msgstr "Hozzáadás"
+
+msgid "Address"
+msgstr "Cím"
+
+msgid "Address book"
+msgstr "Címkönyv"
+
+msgid "Address copied"
+msgstr "Cím másolva"
+
+msgid "Address is required"
+msgstr "A cím megadása kötelező"
+
+msgid "Address outside this wallet"
+msgstr "Cím ezen a tárcán kívül"
+
+msgid "Addresses I send to"
+msgstr "Címzettek címei"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Fizetéshez mentett címek. Az ide küldött érmék ebből a tárcából kerülnek ki."
+
+msgid "All"
+msgstr "Mind"
+
+msgid "All "
+msgstr "Mind a "
+
+msgid "All 3 mints are used."
+msgstr "Mind a 3 kibocsátási lehetőséget felhasználták."
+
+msgid "All files"
+msgstr "Minden fájl"
+
+msgid "All mints of "
+msgstr "A(z) "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "A GOLD összes kibocsátási lehetőségét felhasználták. Nem történt költés."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "A(z) {} összes kibocsátási lehetőségét felhasználták. Nem történt költés."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "A tárca minden kapcsolata a proxyn keresztül működik, beleértve a hálózati partnereket, az Electrum-szervereket, az árfolyamokat, a frissítéseket és az IPFS-t. Ha a proxy nem működik, a tárca nem csatlakozik."
+
+msgid "All {} mints are used."
+msgstr "Mind a {} kibocsátási lehetőséget felhasználták."
+
+msgid "All {} words valid"
+msgstr "A megadott {} szó mindegyike érvényes"
+
+msgid "Allow changes later"
+msgstr "Későbbi módosítás engedélyezése"
+
+msgid "Allow previews"
+msgstr "Előnézetek engedélyezése"
+
+msgid "Allowed"
+msgstr "Engedélyezett"
+
+msgid "Always on"
+msgstr "Mindig bekapcsolva"
+
+msgid "Amount"
+msgstr "Összeg"
+
+msgid "Amount (RTM)"
+msgstr "Összeg (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Összeg (fiatpénzben)"
+
+msgid "Amount ({})"
+msgstr "Összeg ({})"
+
+msgid "Amount copied"
+msgstr "Összeg másolva"
+
+msgid "Amount is too large"
+msgstr "Az összeg túl nagy"
+
+msgid "Amount must be more than zero"
+msgstr "Az összegnek nullánál nagyobbnak kell lennie"
+
+msgid "Amount per mint"
+msgstr "Kibocsátásonkénti mennyiség"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Az összegeket mindig lefelé kerekítjük. Így {} helyett {} jelenik meg."
+
+msgid "Amounts show in full: {}."
+msgstr "Az összegek teljes pontossággal jelennek meg: {}."
+
+msgid "An ID is too large"
+msgstr "Egy azonosító túl nagy"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Az eszköz a Raptoreum hálózatán nyilvántartott token. Eszközönként vagy a helyettesíthető egységek mennyiségét, vagy az egyedi azonosítók (NFT-k) halmazát tartják nyilván."
+
+msgid "An input consolidation is already running"
+msgstr "Már folyamatban van a bemenetek egyesítése"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Már folyamatban van a bemenetek egyesítése. Nem történt küldés"
+
+msgid "An upper-case letter"
+msgstr "Egy nagybetű"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Egy másik tranzakció ugyanazokat az érméket költi, ezért ez a fizetés valószínűleg nem teljesül. Újraküldés előtt nézze meg a Tevékenység nézetet. A tárca addig tartja lefoglalva az érméket, amíg az egyik tranzakciót meg nem erősíti a hálózat, de legfeljebb 48 óráig"
+
+msgid "Another wallet's address…"
+msgstr "Egy másik tárca címe…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "A számítógép bármely használója küldhet a tárcából, amíg az fel van oldva."
+
+msgid "Apr"
+msgstr "ápr."
+
+msgid "April"
+msgstr "Április"
+
+msgid "Ask again before sending"
+msgstr "Kérdezzen újra a küldés előtt"
+
+msgid "Ask first"
+msgstr "Először kérdezzen"
+
+msgid "Ask the Electrum servers"
+msgstr "Lekérdezés az Electrum-szerverektől"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Lekéri az eszköz metaadatait a következő szervertől: {}? A szerver így megtudja, hogy érdekli az eszköz."
+
+msgid "Asking the Electrum servers"
+msgstr "Lekérdezés az Electrum-szerverektől"
+
+msgid "Asking the server…"
+msgstr "Adatok lekérése a szerverről…"
+
+msgid "Asking {}…"
+msgstr "Adatok lekérése innen: {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "A Gyors mód Electrum-szervereket kérdez le. Ezek látják az Ön IP-címét és a lekérdezett címeket. VPN használatakor az Ön IP-címe rejtve marad előttük."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Naponta egyszer ellenőrzi a GitHubon, hogy elérhető-e újabb Raptor Lite-verzió. Semmit sem tölt le automatikusan."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Feloldáskor a tárca kódot kér a hitelesítő alkalmazásból. Ez ezen a számítógépen védi az alkalmazást. Aki megszerzi a tárcafájl másolatát és ismeri a jelszavát, továbbra is megnyithatja a tárcát, ezért használjon erős jelszót."
+
+msgid "Asset ID"
+msgstr "Eszköz azonosítója"
+
+msgid "Asset amount"
+msgstr "Eszköz mennyisége"
+
+msgid "Asset caption"
+msgstr "Az eszköz felirata"
+
+msgid "Asset decimals"
+msgstr "Eszköz tizedesjegyei"
+
+msgid "Asset detail"
+msgstr "Eszköz részletei"
+
+msgid "Asset name"
+msgstr "Eszköz neve"
+
+msgid "Asset preview"
+msgstr "Az eszköz előnézete"
+
+msgid "Asset unique IDs"
+msgstr "Az eszköz egyedi azonosítói"
+
+msgid "Asset unit"
+msgstr "Eszköz egysége"
+
+msgid "Asset · confirmed"
+msgstr "Eszköz · megerősített"
+
+msgid "Assets"
+msgstr "Eszközök"
+
+msgid "Aug"
+msgstr "aug."
+
+msgid "August"
+msgstr "Augusztus"
+
+msgid "Authenticator code"
+msgstr "Hitelesítőkód"
+
+msgid "Auto-lock"
+msgstr "Automatikus zárolás"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Automatikus zárolás · küldés · jelszó · szavak megjelenítése (biztonsági mentés)"
+
+msgid "Available"
+msgstr "Elérhető"
+
+msgid "Available "
+msgstr "Elérhető "
+
+msgid "Available: {} RTM"
+msgstr "Elérhető: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Elérhető: … RTM"
+
+msgid "Back"
+msgstr "Vissza"
+
+msgid "Back up first:"
+msgstr "Először készítsen biztonsági mentést:"
+
+msgid "Back up the wallet file"
+msgstr "Biztonsági mentés a tárcafájlról"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Biztonsági mentés a tárcafájlról (titkosítva)"
+
+msgid "Backup file"
+msgstr "Biztonsági mentési fájl"
+
+msgid "Backup password"
+msgstr "A biztonsági mentés jelszava"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "A mentés visszaállítása sikerült. Oldja fel a tárcát a jelszavával. A tárca a mentés készítésének időpontjától folytatja a szinkronizálást."
+
+msgid "Backup saved ({}) as {}"
+msgstr "A mentés ({}) a következő néven készült el: {}"
+
+msgid "Backup(ok: {})"
+msgstr "Mentés(ok: {})"
+
+msgid "Balance"
+msgstr "Egyenleg"
+
+msgid "Base32 in fours"
+msgstr "Base32 négyesek"
+
+msgid "Before you make a new address"
+msgstr "Új cím létrehozása előtt"
+
+msgid "Begin"
+msgstr "Kezdés"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Kezdés (Ok (redacted))"
+
+msgid "Block height: {}"
+msgstr "Blokkmagasság: {}"
+
+msgid "Block {}"
+msgstr "{}. blokk"
+
+msgid "Block {} of {}"
+msgstr "Blokk: {} / {}"
+
+msgid "Blocks"
+msgstr "Blokkok"
+
+msgid "Blocks line"
+msgstr "A blokkok sora"
+
+msgid "Blue"
+msgstr "Kék"
+
+msgid "Build future send"
+msgstr "Időzárolt utalás előkészítése"
+
+msgid "Building…"
+msgstr "Előkészítés…"
+
+msgid "Button"
+msgstr "Gomb"
+
+msgid "CSV file"
+msgstr "CSV-fájl"
+
+msgid "Cancel"
+msgstr "Mégse"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "A másolás nem lehetséges, mert több cím van"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "A másolás nem lehetséges, mert több kimenet van"
+
+msgid "Catching up 1 new block"
+msgstr "1 új blokk feldolgozása"
+
+msgid "Catching up {} new blocks"
+msgstr "{} új blokk feldolgozása"
+
+msgid "Certificate question"
+msgstr "A tanúsítvány elfogadásának megerősítése"
+
+msgid "Change password"
+msgstr "Jelszó módosítása"
+
+msgid "Change — back to your wallet"
+msgstr "Visszajáró – visszakerül a tárcájába"
+
+msgid "Changes later"
+msgstr "Későbbi módosítások"
+
+msgid "Changing the switch failed — try again"
+msgstr "A kapcsoló átkapcsolása sikertelen – próbálja újra"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Eszköznevek ellenőrzése a Raptoreum blokkböngészőjében"
+
+msgid "Check for updates"
+msgstr "Frissítések ellenőrzése"
+
+msgid "Check the fields marked in red."
+msgstr "Ellenőrizze a pirossal jelölt mezőket."
+
+msgid "Check this computer's date and time."
+msgstr "Ellenőrizze a számítógép dátum- és időbeállításait."
+
+msgid "Checking a few blocks once more"
+msgstr "Néhány blokk ellenőrzése még egyszer"
+
+msgid "Checking for spent coins"
+msgstr "Elköltött érmék ellenőrzése"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Elköltött érmék ellenőrzése, {} / {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Fizetés ellenőrzése: {} / {}"
+
+msgid "Chip"
+msgstr "Jelölő"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Válasszon egy, a Raptor Lite alkalmazással készült biztonsági mentési fájlt, nevezze el a tárcát, és adja meg a mentés készítésekor használt jelszót."
+
+msgid "Choose a file name"
+msgstr "Fájlnév kiválasztása"
+
+msgid "Choose a file name for the backup."
+msgstr "Válasszon fájlnevet a mentéshez."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Válasszon mappát a Raptor Lite adatmappáján kívül."
+
+msgid "Choose a new password"
+msgstr "Válasszon új jelszót"
+
+msgid "Choose a password"
+msgstr "Válasszon jelszót"
+
+msgid "Choose a strong password"
+msgstr "Erős jelszó"
+
+msgid "Choose a wallet name"
+msgstr "Válasszon nevet a tárcának"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Válasszon egyet a tárca saját címei közül"
+
+msgid "Choose the backup file."
+msgstr "Válassza ki a mentési fájlt."
+
+msgid "Choose wallet file…"
+msgstr "Tárcafájl kiválasztása…"
+
+msgid "Clear end date"
+msgstr "Záródátum törlése"
+
+msgid "Clear start date"
+msgstr "Kezdődátum törlése"
+
+msgid "Close"
+msgstr "Bezárás"
+
+msgid "Close anyway"
+msgstr "Mindenképpen bezárás"
+
+msgid "Close menu"
+msgstr "Menü bezárása"
+
+msgid "Close the status legend"
+msgstr "Az állapotok jelmagyarázatának bezárása"
+
+msgid "Close window note"
+msgstr "Tájékoztató az ablak bezárásáról"
+
+msgid "Code"
+msgstr "Kód"
+
+msgid "Code from your app"
+msgstr "Kód az alkalmazásából"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Időzárolt utalásokban lévő érmék, amelyek megadott számú blokk vagy megadott időtartam elteltével válnak elkölthetővé."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Az időzárolt utalásokban zárolt érmék ebben a tárcában maradnak."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "A még nem elkölthető érmék ebben a tárcában maradnak."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "A gazdaságosan meg nem mozgatható kis értékű érméket a tárca beérkezéskor befagyasztja. Ha valamelyiket a többi érmével együtt szeretné elkölteni, oldja fel a befagyasztását."
+
+msgid "Coins you can spend now."
+msgstr "Most elkölthető érmék."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Most elkölthető érmék. A ≈ jelű sor becsült értéket mutat a kiválasztott pénznemben."
+
+msgid "Colour scheme"
+msgstr "Színséma"
+
+msgid "Combine inputs smaller than"
+msgstr "Ennél kisebb bemenetek egyesítése"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Sok kis értékű bemenetet egyesít néhány nagyobb értékű bemenetté, így a nagyobb összegek egyetlen tranzakcióban is elküldhetők."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "A bemenetek egyesítése összekapcsolja a hozzájuk tartozó címeket a blokkláncon. Ha nem használt címet választ, az egyesítés eredménye elkülönül a már megosztott címeitől."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "A bemenetek egyesítéséhez szükség van a tárca kulcsaira. A csak megfigyelésre szolgáló tárcával nem lehet bemeneteket egyesíteni"
+
+msgid "Confirm"
+msgstr "Megerősítés"
+
+msgid "Confirm and send"
+msgstr "Megerősítés és küldés"
+
+msgid "Confirmation question"
+msgstr "Megerősítés"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Megerősítések: {} · Blokkmagasság: {}"
+
+msgid "Confirmed"
+msgstr "Megerősített"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Megerősített — 6 blokk után, InstantSend által zárolt fizetésnél 1 blokk után."
+
+msgid "Conflicted"
+msgstr "Ütköző"
+
+msgid "Connect to the network"
+msgstr "Csatlakozás a hálózathoz"
+
+msgid "Connecting"
+msgstr "Csatlakozás"
+
+msgid "Connecting to peers"
+msgstr "Csatlakozás a hálózati partnerekhez"
+
+msgid "Connecting…"
+msgstr "Csatlakozás…"
+
+msgid "Connections"
+msgstr "Kapcsolatok"
+
+msgid "Contact"
+msgstr "Névjegy"
+
+msgid "Contact address"
+msgstr "Cím"
+
+msgid "Contact address copied"
+msgstr "Névjegy címe másolva"
+
+msgid "Contact name"
+msgstr "Név"
+
+msgid "Continue"
+msgstr "Folytatás"
+
+msgid "Copied"
+msgstr "Másolva"
+
+msgid "Copy address"
+msgstr "Cím másolása"
+
+msgid "Copy amount"
+msgstr "Összeg másolása"
+
+msgid "Copy contact address"
+msgstr "Névjegy címének másolása"
+
+msgid "Copy contact address {}"
+msgstr "Névjegy címének másolása: {}"
+
+msgid "Copy failed"
+msgstr "A másolás sikertelen"
+
+msgid "Copy input address"
+msgstr "Bemeneti cím másolása"
+
+msgid "Copy my address"
+msgstr "Címem másolása"
+
+msgid "Copy my address {}"
+msgstr "Címem másolása: {}"
+
+msgid "Copy output address"
+msgstr "Kimeneti cím másolása"
+
+msgid "Copy payment link"
+msgstr "Fizetési link másolása"
+
+msgid "Copy transaction ID"
+msgstr "Tranzakcióazonosító másolása"
+
+msgid "Copy transaction id"
+msgstr "Tranzakcióazonosító másolása"
+
+msgid "Copy {}"
+msgstr "{} másolása"
+
+msgid "Could not open the explorer: {}"
+msgstr "Nem sikerült megnyitni a blokkböngészőt: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Nem sikerült megnyitni a linket: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Nem sikerült megnyitni a tárca előzményeit. A tárca újra próbálkozik. Addig az egyenleg és a Tevékenység nézet adatai hiányosak lehetnek."
+
+msgid "Could not save the contact"
+msgstr "Nem sikerült menteni a névjegyet"
+
+msgid "Could not save the label"
+msgstr "Nem sikerült menteni a címkét"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Nem sikerült ellenőrizni a(z) {} eszköz metaadatait… – újrapróbálkozás"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Nem sikerült mentést készíteni a tárcáról. Próbálja újra."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Nem sikerült megváltoztatni a fedezet zárolását. Próbálja újra"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Most nem sikerült ellenőrizni ezt a nevet. A hálózat létrehozáskor ellenőrzi. Ha a név már foglalt, nem kell díjat fizetni."
+
+msgid "Couldn't count the transactions."
+msgstr "Nem sikerült megszámolni a tranzakciókat."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Nem sikerült létrehozni a tárcát. Próbálja meg újra"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Nem sikerült még nem használt címet lekérni. Próbálja újra"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Nem sikerült importálni a tárcát. Ellenőrizze, amit beírt, és próbálja meg újra"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Nem sikerült betölteni a tevékenységet. Az újrapróbálkozáshoz nyissa meg újra a Tevékenység oldalt."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Nem sikerült betölteni a beállításait. Újrapróbálkozás"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Nem sikerült megtervezni az egyesítést. Próbálja újra"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Nem sikerült elérni az Electrum-szervereket. A tárca a P2P-hálózatot használja, amely lassabb, de jobban védi az adatokat."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Nem sikerült elérni a hálózatot, így semmi nem lett elküldve. Ellenőrizze az internetkapcsolatot, és próbálja újra"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Nem sikerült beolvasni vagy menteni egy tárcafájlt. Ellenőrizze a mappát és a szabad lemezterületet, majd próbálja újra"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Nem sikerült beolvasni ezt a fájlt. Próbálja újra, vagy válasszon másik fájlt."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Nem sikerült beolvasni a tárca tranzakcióit. Próbálja újra."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Nem sikerült visszaállítani a mentést. Próbálja újra."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Nem sikerült visszaállítani a tárcát. Ellenőrizze, amit beírt, és próbálja meg újra"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Nem sikerült a megadott helyre írni a mentést. Ellenőrizze a mappát, és próbálja újra."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Nem sikerült a megadott helyre menteni a fájlt. Ellenőrizze a mappát, és próbálja újra."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Nem sikerült menteni a beállításait. Próbálja meg újra"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Nem sikerült bekapcsolni az előnézeteket. Próbálja újra"
+
+msgid "Counting…"
+msgstr "Számolás…"
+
+msgid "Create a new wallet"
+msgstr "Új tárca létrehozása"
+
+msgid "Create a wallet"
+msgstr "Tárca létrehozása"
+
+msgid "Create asset"
+msgstr "Eszköz létrehozása"
+
+msgid "Create wallet"
+msgstr "Tárca létrehozása"
+
+msgid "Create {}"
+msgstr "{} létrehozása"
+
+msgid "Created asset {}"
+msgstr "Létrehozott eszköz: {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "A létrehozás díja {} RTM. Minden kibocsátás további {} RTM-be kerül. A díjat a hálózat határozza meg. A nevet az kapja, aki elsőként igényli."
+
+msgid "Creation fee"
+msgstr "Létrehozási díj"
+
+msgid "Currency"
+msgstr "Pénznem"
+
+msgid "Current password"
+msgstr "Jelenlegi jelszó"
+
+msgid "Custom"
+msgstr "Egyéni"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Egyéni díj (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Egyéni · {} sat/vB"
+
+msgid "Dark"
+msgstr "Sötét"
+
+msgid "Data (OP_RETURN)"
+msgstr "Adat (OP_RETURN)"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "A fájlban szereplő dátumok ebben az időzónában értendők. A módosításhoz nyissa meg a Beállítások → Idő menüpontot, kapcsolja be az „Időzóna kézi beállítása” lehetőséget, majd válasszon időzónát."
+
+msgid "Day"
+msgstr "Nap"
+
+msgid "Days"
+msgstr "Nap"
+
+msgid "Dec"
+msgstr "dec."
+
+msgid "Decimal places"
+msgstr "Tizedesjegyek"
+
+msgid "Decimals"
+msgstr "Tizedesjegyek"
+
+msgid "Decimals: {}"
+msgstr "Tizedesjegyek száma: {}"
+
+msgid "Delete"
+msgstr "Törlés"
+
+msgid "Delete {}"
+msgstr "{} törlése"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Törli ezt a névjegyet: {}? A név a tranzakciós előzményekből is eltűnik."
+
+msgid "Details"
+msgstr "Részletek"
+
+msgid "Digits only"
+msgstr "Csak számjegyek"
+
+msgid "Dismiss"
+msgstr "Bezárás"
+
+msgid "Dismiss the 2FA line"
+msgstr "A 2FA-sor elrejtése"
+
+msgid "Don't send"
+msgstr "Ne küldje el"
+
+msgid "Done"
+msgstr "Kész"
+
+msgid "Download block headers"
+msgstr "Blokkfejlécek letöltése"
+
+msgid "Downloading headers"
+msgstr "Fejlécek letöltése"
+
+msgid "Downloading headers, {}"
+msgstr "Fejlécek letöltése, {}"
+
+msgid "Downloading older headers"
+msgstr "Régebbi fejlécek letöltése"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Csak akkor tölt le előnézeti képet az IPFS-átjáróról, ha megnyit egy eszközt."
+
+msgid "Dropped"
+msgstr "Eldobott"
+
+msgid "Dump file"
+msgstr "Tárcaexportfájl"
+
+msgid "Duration is too large"
+msgstr "Az időtartam túl hosszú"
+
+msgid "Dust"
+msgstr "Tranzakciós por"
+
+msgid "ETA line"
+msgstr "A becsült hátralévő idő sora"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Minden kibocsátás pontosan ennyi tokent hoz létre. A mennyiség az eszköz létrehozásakor rögzül."
+
+msgid "Economy"
+msgstr "Gazdaságos"
+
+msgid "Edit contact"
+msgstr "Névjegy szerkesztése"
+
+msgid "Edit label"
+msgstr "Címke szerkesztése"
+
+msgid "Edit label of {}"
+msgstr "{} címkéjének szerkesztése"
+
+msgid "Edit transaction label"
+msgstr "Tranzakció címkéjének szerkesztése"
+
+msgid "Edit {}"
+msgstr "{} szerkesztése"
+
+msgid "Electrum servers"
+msgstr "Electrum-szerverek"
+
+msgid "Electrum, verified"
+msgstr "Electrum, ellenőrzéssel"
+
+msgid "Empty script"
+msgstr "Üres szkript"
+
+msgid "Empty: use the curated servers"
+msgstr "Hagyja üresen az előre kiválasztott szerverek használatához"
+
+msgid "Enable Electrum"
+msgstr "Electrum engedélyezése"
+
+msgid "End date"
+msgstr "Záródátum"
+
+msgid "Enter 0 to 8."
+msgstr "Adjon meg 0 és 8 közötti értéket."
+
+msgid "Enter a duration"
+msgstr "Adjon meg egy időtartamot"
+
+msgid "Enter a file name for the backup."
+msgstr "Adjon meg egy fájlnevet a mentéshez."
+
+msgid "Enter a file name for the export."
+msgstr "Adjon meg egy fájlnevet az exportáláshoz."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Adjon meg egy számot 1 és 65535 között."
+
+msgid "Enter a number like 1.5"
+msgstr "Adjon meg egy számot, például 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Adja meg a percek számát"
+
+msgid "Enter a password."
+msgstr "Adjon meg egy jelszót."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Adjon meg egy érvényes, 12 vagy 24 visszaállítási szóból álló sorozatot"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Adjon meg egy érvényes RTM-címet az újonnan kibocsátott egységek fogadásához."
+
+msgid "Enter a whole number"
+msgstr "Adjon meg egy egész számot"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Adjon meg egy egész számot 1 és 21 000 000 000 között."
+
+msgid "Enter an amount"
+msgstr "Adjon meg egy összeget"
+
+msgid "Enter an amount above zero"
+msgstr "Adjon meg nullánál nagyobb összeget"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Adjon meg 1 és 60 perc közötti értéket"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Adja meg a hitelesítő alkalmazásban megjelenő kódot."
+
+msgid "Enter the password the backup was made with."
+msgstr "Adja meg azt a jelszót, amellyel a mentés készült."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Adja meg a dumpwallet paranccsal létrehozott tárcaexportfájl útvonalát"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Adja meg a kétfaktoros hitelesítés (2FA) bekapcsolásakor elmentett visszaállítási kódot és a jelszavát. Ezzel kikapcsolja a 2FA-t, a tárca pedig zárolva marad."
+
+msgid "Enter the reset code."
+msgstr "Adja meg a visszaállítási kódot."
+
+msgid "Enter the wallet password."
+msgstr "Adja meg a tárca jelszavát."
+
+msgid "Enter your WIF private key"
+msgstr "Adja meg a WIF formátumú privát kulcsát"
+
+msgid "Enter your account xpub"
+msgstr "Adja meg a fiókja xpub-kulcsát"
+
+msgid "Enter your current password"
+msgstr "Adja meg a jelenlegi jelszavát"
+
+msgid "Enter your password"
+msgstr "Adja meg a jelszavát"
+
+msgid "Enter your password first"
+msgstr "Először adja meg a jelszavát"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Adja meg a visszaállítási szavakat és a jelszavát. Ezzel kikapcsolja a kétfaktoros hitelesítést (2FA), a tárca pedig zárolva marad."
+
+msgid "Enter your recovery words."
+msgstr "Adja meg a visszaállítási szavakat."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Hátralévő idő becslése"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Meghaladja a tárcában lévő mennyiséget ({})"
+
+msgid "Explorer links"
+msgstr "Blokkböngésző-hivatkozások"
+
+msgid "Explorer notice"
+msgstr "Tájékoztató a blokkböngészőről"
+
+msgid "Explorer notice text"
+msgstr "A blokkböngészőről szóló tájékoztató szövege"
+
+msgid "Export"
+msgstr "Exportálás"
+
+msgid "Export transactions"
+msgstr "Tranzakciók exportálása"
+
+msgid "Export transactions…"
+msgstr "Tranzakciók exportálása…"
+
+msgid "Exported {} to {}"
+msgstr "{} exportálva. Célfájl: {}"
+
+msgid "Factory"
+msgstr "Gyári"
+
+msgid "Failed to get a receive address"
+msgstr "Nem sikerült lekérni a fogadási címet"
+
+msgid "Failed to load activity history"
+msgstr "Nem sikerült betölteni a tevékenységnaplót"
+
+msgid "Failed to load assets"
+msgstr "Nem sikerült betölteni az eszközöket"
+
+msgid "Failed to load futures locks"
+msgstr "Nem sikerült betölteni az időzárolt utalásokat"
+
+msgid "Failed to load the address book"
+msgstr "Nem sikerült betölteni a címkönyvet"
+
+msgid "Failed to load your addresses"
+msgstr "Nem sikerült betölteni a címeket"
+
+msgid "Failed to save the label"
+msgstr "Nem sikerült menteni a címkét"
+
+msgid "Fallback note"
+msgstr "Tájékoztató a tartalék eljárásról"
+
+msgid "Fast"
+msgstr "Gyors"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Gyors módban előfordulhat, hogy a tárca nem találja meg a másoktól kapott tokeneket. Privát módban ezeket is megtalálja."
+
+msgid "Fast mode privacy note"
+msgstr "Adatvédelem Gyors módban"
+
+msgid "Fast mode tokens note"
+msgstr "Tokenek Gyors módban"
+
+msgid "Feb"
+msgstr "febr."
+
+msgid "February"
+msgstr "Február"
+
+msgid "Fee"
+msgstr "Díj"
+
+msgid "Fee breakdown"
+msgstr "Díjrészletek"
+
+msgid "Fee included"
+msgstr "A díjat is tartalmazza"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "A díj 1–1000 sat/vB lehet"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Az előírt díj {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Díj {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "A CoinGecko szolgáltatástól kéri le az aktuális RTM-árfolyamot. A kérésből a CoinGecko megismeri az Ön IP-címét."
+
+msgid "Few peers connected ({})"
+msgstr "Kevés hálózati partner csatlakozott ({})"
+
+msgid "Fiat"
+msgstr "Fiatpénz"
+
+msgid "Final"
+msgstr "Végleges"
+
+msgid "Finish up"
+msgstr "Befejezés"
+
+msgid "Finishing up"
+msgstr "Befejezés"
+
+msgid "First transaction"
+msgstr "Első tranzakció"
+
+msgid "From"
+msgstr "Kezdődátum"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "A befagyasztott érmék ebben a tárcában maradnak."
+
+msgid "Full history cost"
+msgstr "A teljes előzmény visszaállításának költsége"
+
+msgid "Fully synchronized"
+msgstr "Teljesen szinkronizálva"
+
+msgid "Future locked"
+msgstr "Zárolt időzárolt utalás"
+
+msgid "Future unlocked"
+msgstr "Feloldott időzárolt utalás"
+
+msgid "Futures"
+msgstr "Időzárolt utalások"
+
+msgid "Futures history"
+msgstr "Időzárolt utalások előzményei"
+
+msgid "General"
+msgstr "Általános"
+
+msgid "Header {} of {}"
+msgstr "Fejléc: {} / {}"
+
+msgid "Hide"
+msgstr "Elrejtés"
+
+msgid "Hide WIF"
+msgstr "WIF elrejtése"
+
+msgid "Hide password"
+msgstr "Jelszó elrejtése"
+
+msgid "Hide words"
+msgstr "Szavak elrejtése"
+
+msgid "Hides in {}:{}"
+msgstr "Eltűnik {}:{} múlva"
+
+msgid "History"
+msgstr "Előzmények"
+
+msgid "Home"
+msgstr "Kezdőlap"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} sor)"
+
+msgid "Hours"
+msgstr "Óra"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Ennyiszer bocsáthat ki tokeneket a tulajdonos. Maximális készlet = kibocsátásonkénti mennyiség × kibocsátások száma."
+
+msgid "How to change the time zone"
+msgstr "Az időzóna módosítása"
+
+msgid "I don't know"
+msgstr "Nem tudom"
+
+msgid "I have saved this"
+msgstr "Elmentettem"
+
+msgid "I understand — locked over one year"
+msgstr "Tudomásul veszem, hogy a zárolás egy évnél tovább tart"
+
+msgid "I understand — locked over ten years"
+msgstr "Tudomásul veszem, hogy a zárolás tíz évnél tovább tart"
+
+msgid "I understand, make a new address"
+msgstr "Értem, kérek új címet"
+
+msgid "I wrote them down"
+msgstr "Leírtam őket"
+
+msgid "IPFS asset previews"
+msgstr "Eszközelőnézetek IPFS-ről"
+
+msgid "IPFS hash"
+msgstr "IPFS-hash"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS-hash (nem kötelező)"
+
+msgid "Idle minutes"
+msgstr "Inaktivitás (perc)"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Ha elveszíti ezt a tárcafájlt, és nincs róla biztonsági mentése, az új címre küldött érmék elvesznek."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Ha kikapcsolja ezt a beállítást, a számítógép bármely használója küldhet a tárcából, amíg az fel van oldva."
+
+msgid "Import a dump file"
+msgstr "Tárcaexportfájl importálása"
+
+msgid "Import a private key"
+msgstr "Privát kulcs importálása"
+
+msgid "Import a wallet"
+msgstr "Tárca importálása"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Az importálás megszakítva. A megadott WIF formátumú privát kulcs törölve."
+
+msgid "Import progress"
+msgstr "Az importálás előrehaladása"
+
+msgid "Import progress bar"
+msgstr "Az importálás folyamatjelzője"
+
+msgid "Import wallet"
+msgstr "Tárca importálása"
+
+msgid "Import warnings heading"
+msgstr "Az importálási figyelmeztetések címe"
+
+msgid "Include dust in consolidation"
+msgstr "Tranzakciós por bevonása a bemenetek egyesítésébe"
+
+msgid "Incoming"
+msgstr "Bejövő"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Bejövő érmék olyan tranzakciókban, amelyek még nem kerültek blokkba."
+
+msgid "Incoming locks"
+msgstr "Bejövő zárolások"
+
+msgid "Info: {}"
+msgstr "Információ: {}"
+
+msgid "Ink"
+msgstr "Tinta"
+
+msgid "Input Consolidation"
+msgstr "Bemenetek egyesítése"
+
+msgid "Input consolidation"
+msgstr "Bemenetek egyesítése"
+
+msgid "Inputs"
+msgstr "Bemenetek"
+
+msgid "Inputs ({})"
+msgstr "Bemenetek ({})"
+
+msgid "Instant"
+msgstr "Azonnali"
+
+msgid "Instant Send"
+msgstr "InstantSend"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Az azonnali megerősítés és a ChainLock állapota átmenetileg nem ellenőrizhető. A fizetések továbbra is megérkeznek."
+
+msgid "InstantSend locked"
+msgstr "InstantSend által zárolva"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "InstantSend által zárolva — a hálózat zárolta ezt a fizetést."
+
+msgid "Internal"
+msgstr "Belső"
+
+msgid "Jan"
+msgstr "jan."
+
+msgid "January"
+msgstr "Január"
+
+msgid "Jul"
+msgstr "júl."
+
+msgid "July"
+msgstr "Július"
+
+msgid "Jun"
+msgstr "jún."
+
+msgid "June"
+msgstr "Június"
+
+msgid "Keep it locked"
+msgstr "Maradjon zárolva"
+
+msgid "Keep it on"
+msgstr "Tartsa bekapcsolva"
+
+msgid "Keep open"
+msgstr "Nyitva tartás"
+
+msgid "K… (compressed)"
+msgstr "K… (tömörített)"
+
+msgid "Label"
+msgstr "Címke"
+
+msgid "Label caption"
+msgstr "Címke felirata"
+
+msgid "Label saved"
+msgstr "Címke mentve"
+
+msgid "Language"
+msgstr "Nyelv"
+
+msgid "Later"
+msgstr "Később"
+
+msgid "Latest release: {}"
+msgstr "Legutóbbi kiadás: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Legutóbbi kiadás: {} · frissítés érhető el"
+
+msgid "Leave"
+msgstr "Kilépés"
+
+msgid "Leave onboarding?"
+msgstr "Kilép a tárca beállításából?"
+
+msgid "Less than a minute left"
+msgstr "Kevesebb mint egy perc hátra"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Lehetővé teszi a tulajdonos számára, hogy módosítsa ezeket a beállításokat a Raptor Lite későbbi verziójában."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Licencek: A Raptor Lite MIT-licenc alatt érhető el (lásd a LICENSE fájlt). A Slint eszközkészletet, valamint a secp256k1 és a zeroize Rust-csomagot használja."
+
+msgid "Light"
+msgstr "Világos"
+
+msgid "Link"
+msgstr "Hivatkozás"
+
+msgid "Load preview"
+msgstr "Előnézet betöltése"
+
+msgid "Load preview?"
+msgstr "Előnézet betöltése?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Betölti az előnézetet innen: {}? Az átjáró így megtudja az IP-címét és azt, hogy melyik eszközt nyitotta meg."
+
+msgid "Loading activity…"
+msgstr "Tevékenység betöltése…"
+
+msgid "Loading addresses…"
+msgstr "Címek betöltése…"
+
+msgid "Loading older activity…"
+msgstr "Régebbi tevékenység betöltése…"
+
+msgid "Loading preview"
+msgstr "Előnézet betöltése"
+
+msgid "Loading preview…"
+msgstr "Előnézet betöltése…"
+
+msgid "Loading services settings"
+msgstr "Szolgáltatások beállításainak betöltése"
+
+msgid "Loading settings"
+msgstr "Beállítások betöltése"
+
+msgid "Loading transaction"
+msgstr "Tranzakció betöltése"
+
+msgid "Loading your settings…"
+msgstr "Beállítások betöltése…"
+
+msgid "Loading…"
+msgstr "Betöltés…"
+
+msgid "Lock"
+msgstr "Zárolás"
+
+msgid "Lock amount "
+msgstr "Zárolt összeg "
+
+msgid "Lock countdown "
+msgstr "Visszaszámlálás a feloldásig "
+
+msgid "Lock now"
+msgstr "Zárolás most"
+
+msgid "Lock wallet"
+msgstr "Tárca zárolása"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Lakat — időzárolt utalás: a megadott blokkig vagy időpontig zárolva van, utána feloldódik."
+
+msgid "Locked"
+msgstr "Zárolva"
+
+msgid "Locked (futures)"
+msgstr "Zárolt (időzárolt utalások)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Zárolt (nincs feloldási szabály)"
+
+msgid "Locked futures balance "
+msgstr "Időzárolt utalások zárolt egyenlege "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Egy évnél hosszabb zárolás – hiányzik a „Tudomásul veszem” megerősítés"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Tíz évnél hosszabb zárolás – hiányoznak a „Tudomásul veszem” megerősítések"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "A zárolás a tranzakció megerősítése után {} elteltével szűnik meg{}{}. Addig nem költhető el."
+
+msgid "Locked: {}"
+msgstr "Zárolva: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Zárolva: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Zárolás {} múlva"
+
+msgid "Lost your authenticator"
+msgstr "Elvesztette a hitelesítőjét?"
+
+msgid "Lost your authenticator?"
+msgstr "Nem fér hozzá a hitelesítő alkalmazásához?"
+
+msgid "Make this a Future"
+msgstr "Küldés időzárolt utalásként"
+
+msgid "Manually adjust time zone"
+msgstr "Időzóna kézi beállítása"
+
+msgid "Mar"
+msgstr "márc."
+
+msgid "March"
+msgstr "Március"
+
+msgid "Maturing"
+msgstr "Érés alatt"
+
+msgid "Maturing balance "
+msgstr "Érés alatt álló egyenleg "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Az érés alatt álló érmék ebben a tárcában maradnak."
+
+msgid "Max 0.01 RTM"
+msgstr "Max. 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "A teljes elkölthető összeg küldése egyelőre nem használható időzárral. Adjon meg egy konkrét összeget"
+
+msgid "Maximize"
+msgstr "Teljes méret"
+
+msgid "Maximum supply"
+msgstr "Maximális készlet"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Maximális készlet: {} × {} kibocsátás = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Maximális készlet: {} × {} kibocsátás = {} {}"
+
+msgid "May"
+msgstr "máj."
+
+msgid "Menu"
+msgstr "Menü"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "A metaadatok nincsenek ellenőrizve. A küldés le van tiltva."
+
+msgid "Mine"
+msgstr "Saját"
+
+msgid "Mined"
+msgstr "Bányászott"
+
+msgid "Miner fee"
+msgstr "Bányászdíj"
+
+msgid "Miner fee "
+msgstr "Bányászdíj "
+
+msgid "Miner fee {}"
+msgstr "Bányászdíj: {}"
+
+msgid "Minimize"
+msgstr "Kis méret"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (a tárca alapértéke)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Bányászati vagy okoscsomópont-jutalmak. 101 megerősítés után költhetők el."
+
+msgid "Mining reward"
+msgstr "Bányászati jutalom"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Bányászati jutalom + okoscsomópont-jutalom"
+
+msgid "Mint"
+msgstr "Kibocsátás"
+
+msgid "Mint fee"
+msgstr "Kibocsátási díj"
+
+msgid "Mint to"
+msgstr "Kibocsátási célcím"
+
+msgid "Mint to another wallet?"
+msgstr "Másik tárcába bocsátja ki a tokeneket?"
+
+msgid "Mint to {}"
+msgstr "Kibocsátási célcím: {}"
+
+msgid "Mint {}"
+msgstr "Kibocsátás: {}"
+
+msgid "Mint {} {}"
+msgstr "Kibocsátás: {} {}"
+
+msgid "Minted asset"
+msgstr "Eszközegységek kibocsátva"
+
+msgid "Minted to"
+msgstr "Kibocsátás címzettje"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Kibocsátva: {} · a tárcán kívüli cím"
+
+msgid "Minted {}"
+msgstr "Kibocsátva: {}"
+
+msgid "Minted {} {}"
+msgstr "Kibocsátva: {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Kibocsátások: {} / {} ({} {} / {} {})"
+
+msgid "Minutes"
+msgstr "Perc"
+
+msgid "Month"
+msgstr "Hónap"
+
+msgid "More RTM decimal places"
+msgstr "Több tizedesjegy az RTM-összegeknél"
+
+msgid "Must be more than zero"
+msgstr "Nullánál nagyobbnak kell lennie"
+
+msgid "My address"
+msgstr "Címem"
+
+msgid "My address copied"
+msgstr "Saját cím másolva"
+
+msgid "My addresses"
+msgstr "Címeim"
+
+msgid "Name"
+msgstr "Név"
+
+msgid "Name is required"
+msgstr "A név megadása kötelező"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "A név túl hosszú (max. 200 bájt)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "A név túl hosszú (max. 64 karakter)"
+
+msgid "Name looks free."
+msgstr "A név szabadnak tűnik."
+
+msgid "Name or address"
+msgstr "Név vagy cím"
+
+msgid "Name this address"
+msgstr "Cím elnevezése"
+
+msgid "Names are at most 64 characters"
+msgstr "A nevek legfeljebb 64 karakteresek lehetnek"
+
+msgid "Names must not contain control characters"
+msgstr "A nevek nem tartalmazhatnak vezérlőkaraktereket"
+
+msgid "Network"
+msgstr "Hálózat"
+
+msgid "Network and peers"
+msgstr "Hálózat és hálózati partnerek"
+
+msgid "Network error"
+msgstr "Hálózati hiba"
+
+msgid "Network fee"
+msgstr "Hálózati díj"
+
+msgid "New address"
+msgstr "Új cím"
+
+msgid "New address error {}"
+msgstr "Nem sikerült új címet létrehozni: {}"
+
+msgid "New contact"
+msgstr "Új névjegy"
+
+msgid "New key"
+msgstr "Új kulcs"
+
+msgid "New key: "
+msgstr "Új kulcs: "
+
+msgid "New password"
+msgstr "Új jelszó"
+
+msgid "Next"
+msgstr "Tovább"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Nincs beállítva Electrum-szerver. Először adjon hozzá egyet a Beállításokban."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Nincs beállítva Electrum-szerver. Adjon meg egyet a Beállításokban, majd próbálja újra"
+
+msgid "No activity yet"
+msgstr "Még nincs tevékenység"
+
+msgid "No address yet"
+msgstr "Még nincs cím"
+
+msgid "No addresses yet"
+msgstr "Még nincs cím"
+
+msgid "No asset selected"
+msgstr "Nincs kiválasztott eszköz"
+
+msgid "No assets yet"
+msgstr "Még nincsenek eszközök"
+
+msgid "No file chosen yet."
+msgstr "Még nem választott fájlt."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Nincs elérhető fájlválasztó. Telepítse az xdg-desktop-portal vagy a zenity programot, majd próbálja újra."
+
+msgid "No frozen dust"
+msgstr "Nincs befagyasztott tranzakciós por"
+
+msgid "No futures yet"
+msgstr "Még nincs időzárolt utalás"
+
+msgid "No incoming locks"
+msgstr "Nincs bejövő zárolás"
+
+msgid "No label"
+msgstr "Nincs címke"
+
+msgid "No matches"
+msgstr "Nincs találat"
+
+msgid "No outgoing locks"
+msgstr "Nincs kimenő zárolás"
+
+msgid "No peers"
+msgstr "Nincs hálózati partner"
+
+msgid "No peers connected"
+msgstr "Egyetlen hálózati partner sem csatlakozott"
+
+msgid "No preview"
+msgstr "Nincs előnézet"
+
+msgid "No preview."
+msgstr "Nincs előnézet."
+
+msgid "No price available"
+msgstr "Nincs elérhető ár"
+
+msgid "No saved addresses yet"
+msgstr "Még nincs mentett cím"
+
+msgid "No transactions in this range"
+msgstr "Nincs tranzakció ebben az időszakban"
+
+msgid "No transactions match this search"
+msgstr "Egyetlen tranzakció sem felel meg a keresésnek"
+
+msgid "No unique IDs"
+msgstr "Nincs egyedi azonosító"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Még nincs tárca – először hozzon létre vagy állítson vissza egyet"
+
+msgid "Node reward"
+msgstr "Csomóponti jutalom"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Csomópontok, Electrum és a proxy"
+
+msgid "Normal"
+msgstr "Normál"
+
+msgid "Not a valid address"
+msgstr "Érvénytelen cím"
+
+msgid "Not accepted"
+msgstr "Elutasítva"
+
+msgid "Not allowed"
+msgstr "Nem engedélyezett"
+
+msgid "Not confirmed in time"
+msgstr "Nem érkezett meg időben a megerősítés"
+
+msgid "Not enough RTM. You need "
+msgstr "Nincs elég RTM. A díjhoz "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Nincs elég RTM. A díjhoz {} RTM szükséges."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Nincs elég fedezet. A küldéshez {} RTM szükséges, de csak {} RTM költhető el"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Nincs elég fedezet. Ehhez a küldéshez a zárolt okoscsomópont-fedezetre is szükség van. Csak akkor oldja fel a Segédeszközök menüben, ha meg akarja szüntetni az okoscsomópont működését."
+
+msgid "Not found"
+msgstr "Nem található"
+
+msgid "Not now"
+msgstr "Most nem"
+
+msgid "Not sent"
+msgstr "Nem lett elküldve"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Nincs mit egyesíteni {} RTM alatt."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Semmit sem rögzített a tárca. Újraküldheti a tranzakciót"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Nem történt küldés. Nézze át a tervet, és próbálja újra"
+
+msgid "Nov"
+msgstr "nov."
+
+msgid "Number is too large"
+msgstr "A szám túl nagy"
+
+msgid "Number of mints"
+msgstr "Kibocsátások száma"
+
+msgid "Oct"
+msgstr "okt."
+
+msgid "October"
+msgstr "Október"
+
+msgid "Off"
+msgstr "Ki"
+
+msgid "Old key"
+msgstr "Régi kulcs"
+
+msgid "Old key: "
+msgstr "Régi kulcs: "
+
+msgid "One"
+msgstr "Egy"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Egy menet nem elég az egyesítés befejezéséhez. Néhány új kimenet értéke még a küszöb alatt marad. Várja meg a mostani tranzakciók megerősítését (általában 1 blokk), majd indítsa újra az egyesítést."
+
+msgid "Only if the wallet has one"
+msgstr "Csak akkor töltse ki, ha a tárcához tartozik jelmondat"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Csak akkor fogadja el a(z) {} új tanúsítványát, ha tudja, hogy a szerver megváltoztatta a kulcsát. Ha nem biztos benne, válassza a Mégse gombot. A tárca továbbra is a többi szerverét használja"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Csak akkor, ha eszközt hoz létre. A kiválasztott nevet elküldi az explorer.raptoreum.com címre."
+
+msgid "Open"
+msgstr "Megnyitás"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "A 6uplabs.com megnyitása a böngészőben"
+
+msgid "Open Input Consolidation"
+msgstr "Bemenetek egyesítésének megnyitása"
+
+msgid "Open address {} in the explorer"
+msgstr "Cím megnyitása a blokkböngészőben: {}"
+
+msgid "Open asset details"
+msgstr "Eszköz részleteinek megnyitása"
+
+msgid "Open settings"
+msgstr "Beállítások megnyitása"
+
+msgid "Open sheet"
+msgstr "Lap megnyitása"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "A Raptor Lite forráskódjának és kiadásainak megnyitása a GitHubon"
+
+msgid "Open transaction details"
+msgstr "Tranzakciórészletek megnyitása"
+
+msgid "Open transaction in the explorer"
+msgstr "Tranzakció megnyitása a blokkböngészőben"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Nyissa meg a hitelesítő alkalmazást, és olvassa be a QR-kódot, vagy írja be a kulcsot."
+
+msgid "Optional"
+msgstr "Opcionális"
+
+msgid "Other"
+msgstr "Egyéb"
+
+msgid "Outbound services"
+msgstr "Külső szolgáltatások"
+
+msgid "Outgoing"
+msgstr "Kimenő"
+
+msgid "Outgoing locks"
+msgstr "Kimenő zárolások"
+
+msgid "Outputs"
+msgstr "Kimenetek"
+
+msgid "Outside this wallet"
+msgstr "Ezen a tárcán kívül"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Több mint egy év – pipálja be a „Tudomásul veszem” jelölőnégyzetet a folytatáshoz"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Több mint tíz év – pipálja be mindkét „Tudomásul veszem” jelölőnégyzetet a folytatáshoz"
+
+msgid "Owner"
+msgstr "Tulajdonos"
+
+msgid "Owner address"
+msgstr "Tulajdonos címe"
+
+msgid "Owner of "
+msgstr "Tulajdonos ennél az eszköznél: "
+
+msgid "Owner of GOLD"
+msgstr "A GOLD tulajdonosa"
+
+msgid "Owner {}"
+msgstr "Tulajdonos {}"
+
+msgid "P2P only, slower"
+msgstr "Csak P2P, lassabb"
+
+msgid "P2PKH test address"
+msgstr "P2PKH teszt cím"
+
+msgid "Page"
+msgstr "Oldal"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "{}. kör: az elköltött érmék és az új címek ismételt ellenőrzése"
+
+msgid "Passphrase (optional)"
+msgstr "Jelmondat (nem kötelező)"
+
+msgid "Password"
+msgstr "Jelszó"
+
+msgid "Password changed"
+msgstr "Jelszó megváltoztatva"
+
+msgid "Password note"
+msgstr "Tájékoztató a jelszóról"
+
+msgid "Password tip"
+msgstr "Jelszótipp"
+
+msgid "Password, words and auto-lock"
+msgstr "Jelszó, szavak és automatikus zárolás"
+
+msgid "Passwords do not match"
+msgstr "A jelszavak nem egyeznek"
+
+msgid "Payment link copied"
+msgstr "Fizetési link másolva"
+
+msgid "Peers line"
+msgstr "A hálózati partnerek sora"
+
+msgid "Pending"
+msgstr "Függőben"
+
+msgid "Pending balance "
+msgstr "Függőben lévő egyenleg "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Csákány — bányászati jutalom."
+
+msgid "Plan again at Priority"
+msgstr "Újratervezés a Prioritás díjszinttel"
+
+msgid "Preparing the setup…"
+msgstr "Beállítás előkészítése…"
+
+msgid "Preview consent"
+msgstr "Hozzájárulás az előnézet betöltéséhez"
+
+msgid "Preview error"
+msgstr "Előnézeti hiba"
+
+msgid "Preview failed"
+msgstr "Az előnézet betöltése sikertelen"
+
+msgid "Preview failed."
+msgstr "Az előnézet betöltése sikertelen."
+
+msgid "Previews are off"
+msgstr "Az előnézetek ki vannak kapcsolva"
+
+msgid "Previews are off."
+msgstr "Az előnézetek ki vannak kapcsolva."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Az ár most nem érhető el. Újrapróbálkozás néhány perc múlva."
+
+msgid "Priority"
+msgstr "Prioritás"
+
+msgid "Priority · {} sat/vB"
+msgstr "Elsőbbségi · {} sat/vB"
+
+msgid "Private"
+msgstr "Privát"
+
+msgid "Private mode note"
+msgstr "Tájékoztató a Privát módról"
+
+msgid "Quit"
+msgstr "Kilépés"
+
+msgid "RTM decimal places"
+msgstr "RTM-összegek tizedesjegyei"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM-bemenetek {} != kimenetek {} + bányászdíj {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "{} sat RTM-többlet került a díjba (visszajáró nélküli forma)"
+
+msgid "RTM wallet by {}"
+msgstr "Az RTM-tárca készítője: {}"
+
+msgid "Raptor Lite backup"
+msgstr "Raptor Lite-mentés"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "A Raptor Lite nem tudta beolvasni a beállításfájlját (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "A Raptor Lite már fut ezzel a tárcamappával"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "A Raptor Lite már fut ezzel a tárcamappával."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "A Raptor Lite ezeket a kéréseket külső szolgáltatásoknak küldi el. Mindegyik opcionális, és bármelyiket kikapcsolhatja."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — komponenskészlet 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — komponenskészlet 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "A Raptoreum Core dumpwallet parancsának kimenete"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Csak a Raptoreum hálózati partnereihez csatlakozik. Hosszú előzményű kulcs vagy tárca átvizsgálása egy órát vagy akár többet is igénybe vehet."
+
+msgid "Receive"
+msgstr "Fogadás"
+
+msgid "Received"
+msgstr "Fogadott"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "A beérkezett összeg már 1 blokk után elkölthető, még a Megerősített állapot megjelenése előtt."
+
+msgid "Received {}"
+msgstr "Fogadva: {}"
+
+msgid "Receiving address {}"
+msgstr "Fogadási cím: {}"
+
+msgid "Recent activity"
+msgstr "Legutóbbi tevékenység"
+
+msgid "Recipient"
+msgstr "Címzett"
+
+msgid "Recipient gets"
+msgstr "A címzett ennyit kap"
+
+msgid "Recipient gets {}"
+msgstr "A címzett ennyit kap: {}"
+
+msgid "Reconnecting"
+msgstr "Újracsatlakozás"
+
+msgid "Reconnecting…"
+msgstr "Újracsatlakozás…"
+
+msgid "Recovery words"
+msgstr "Visszaállítási szavak"
+
+msgid "Refused server certificate"
+msgstr "A szerver tanúsítványa elutasítva"
+
+msgid "Repeat the new password"
+msgstr "Ismételje meg az új jelszót"
+
+msgid "Repeat the password"
+msgstr "Ismételje meg a jelszót"
+
+msgid "Replace"
+msgstr "Felülírás"
+
+msgid "Requesting address…"
+msgstr "Cím kérése…"
+
+msgid "Requests {} RTM"
+msgstr "Kért összeg: {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "{} RTM összegű fizetési kérelem a következő célra: {}"
+
+msgid "Reset code"
+msgstr "Visszaállítási kód"
+
+msgid "Reset code "
+msgstr "Visszaállítási kód "
+
+msgid "Reset network settings"
+msgstr "Hálózati beállítások visszaállítása"
+
+msgid "Restore"
+msgstr "Visszaállítás"
+
+msgid "Restore a wallet"
+msgstr "Tárca visszaállítása"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "A visszaállítás megszakítva. A megadott visszaállítási szavak törölve."
+
+msgid "Restore from a backup file"
+msgstr "Visszaállítás biztonsági mentési fájlból"
+
+msgid "Restore from words"
+msgstr "Visszaállítás szavakból"
+
+msgid "Restore progress"
+msgstr "A visszaállítás előrehaladása"
+
+msgid "Restore progress bar"
+msgstr "Visszaállítási folyamatjelző"
+
+msgid "Restore wallet"
+msgstr "Tárca visszaállítása"
+
+msgid "Restore(ok: {})"
+msgstr "Visszaállítás(ok: {})"
+
+msgid "Resume"
+msgstr "Folytatás"
+
+msgid "Retrying in {} s"
+msgstr "Újrapróbálkozás {} s múlva"
+
+msgid "Return"
+msgstr "Enter"
+
+msgid "Review"
+msgstr "Ellenőrzés"
+
+msgid "Review asset send"
+msgstr "Eszközküldés áttekintése"
+
+msgid "Review future send"
+msgstr "Időzárolt utalás áttekintése"
+
+msgid "Review input consolidation"
+msgstr "Bemenetek egyesítésének áttekintése"
+
+msgid "Review send"
+msgstr "Küldés áttekintése"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5-proxy"
+
+msgid "SOCKS5 proxy help"
+msgstr "Súgó a SOCKS5-proxyhoz"
+
+msgid "SOCKS5 proxy note"
+msgstr "Tájékoztató a SOCKS5-proxyról"
+
+msgid "SVG must be refused"
+msgstr "Az SVG-t el kell utasítani"
+
+msgid "Same as owner"
+msgstr "A tulajdonos címe"
+
+msgid "Save"
+msgstr "Mentés"
+
+msgid "Save services"
+msgstr "Szolgáltatásbeállítások mentése"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Mentse el a visszaállítási kódot, majd jelölje be az „Elmentettem” négyzetet."
+
+msgid "Save wallet file…"
+msgstr "Tárcafájl mentése…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Másolatot ment a tárcáról, amelyet az Ön jelszava véd. Tartsa a fájlt bizalmasan, mert bárki, aki hozzájut, láthatja a címeit és a tranzakciós előzményeit."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "A megadott dátumtartomány tranzakcióit CSV-fájlba menti, amelyet táblázatkezelőben megnyithat vagy nyilvántartás céljából megőrizhet."
+
+msgid "Saving reconnects the network"
+msgstr "Mentéskor a tárca újracsatlakozik a hálózathoz"
+
+msgid "Saving reconnects the network."
+msgstr "Mentéskor a tárca újracsatlakozik a hálózathoz."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Nem sikerült menteni az automatikus zárolás beállítását: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Blokkok átvizsgálása a tárcához tartozó tranzakciókért"
+
+msgid "Scan paused"
+msgstr "A blokklánc átvizsgálása szünetel"
+
+msgid "Scanned {} blocks"
+msgstr "{} blokk átvizsgálva"
+
+msgid "Scanning blocks"
+msgstr "Blokkok átvizsgálása"
+
+msgid "Scanning the blockchain"
+msgstr "A blokklánc átvizsgálása"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Az átvizsgálás az első blokktól indul. Ez kb. 118 MB blokkfejlécet és nagyjából 40 percet jelent."
+
+msgid "Search"
+msgstr "Keresés"
+
+msgid "Search "
+msgstr "Keresés "
+
+msgid "Search labels"
+msgstr "Címkék keresése"
+
+msgid "Search label…"
+msgstr "Címke keresése…"
+
+msgid "Security"
+msgstr "Biztonság"
+
+msgid "See all"
+msgstr "Összes megtekintése"
+
+msgid "Send"
+msgstr "Küldés"
+
+msgid "Send a future"
+msgstr "Időzárolt utalás küldése"
+
+msgid "Send again"
+msgstr "Újraküldés"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Újraküldés: {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Teljes egyenleg küldése"
+
+msgid "Send all instead"
+msgstr "Inkább a teljes egyenleg küldése"
+
+msgid "Send failed: "
+msgstr "A küldés sikertelen: "
+
+msgid "Send failed: {}"
+msgstr "A küldés sikertelen: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "A küldés áttekintésekor, a díjaknál és a tranzakciórészletekben mindig a pontos összeg jelenik meg."
+
+msgid "Send the combined inputs to"
+msgstr "Az egyesített bemenetek küldése ide:"
+
+msgid "Send wiring missing"
+msgstr "A küldési funkció nem érhető el"
+
+msgid "Sending"
+msgstr "Küldés"
+
+msgid "Sending 1 of {}…"
+msgstr "1 / {} küldése…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Ha a Prioritás díjbeállítással küldi újra, a két tranzakció ugyanazokat az érméket költené el. Ezért legfeljebb az egyik teljesülhet."
+
+msgid "Sending disabled"
+msgstr "Küldés letiltva"
+
+msgid "Sending needs your code"
+msgstr "A küldéshez kódot kell megadni"
+
+msgid "Sending needs your code (or password)."
+msgstr "A küldéshez meg kell adnia a kódját (vagy a jelszavát)."
+
+msgid "Sending needs your password"
+msgstr "A küldéshez jelszót kell megadni"
+
+msgid "Sending open for {}"
+msgstr "Küldésre hátralévő idő: {}"
+
+msgid "Sending {} of {}…"
+msgstr "{} / {} küldése…"
+
+msgid "Sending…"
+msgstr "Küldés…"
+
+msgid "Sent"
+msgstr "Küldött"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Csak az egyik hálózati partnernek sikerült elküldeni. A másik nem fogadta el"
+
+msgid "Sent {}"
+msgstr "Küldve: {}"
+
+msgid "Sent {}…{}"
+msgstr "Küldve {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Elküldve — várakozás a hálózat megerősítésére"
+
+msgid "Sep"
+msgstr "szept."
+
+msgid "September"
+msgstr "Szeptember"
+
+msgid "Server — a smartnode reward."
+msgstr "Szerver — okoscsomópont-jutalom."
+
+msgid "Service"
+msgstr "Szolgáltatás"
+
+msgid "Services"
+msgstr "Szolgáltatások"
+
+msgid "Services saved"
+msgstr "Szolgáltatások mentve"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Adja meg a blokkok számát, az időtartamot vagy mindkettőt. Ha mindkettőt megadja, a zárolás az elsőként teljesülő feltételnél oldódik fel."
+
+msgid "Set it up"
+msgstr "Beállítás"
+
+msgid "Set up now"
+msgstr "Beállítás most"
+
+msgid "Settings"
+msgstr "Beállítások"
+
+msgid "Settings error"
+msgstr "Beállítási hiba"
+
+msgid "Setup QR code"
+msgstr "Beállítási QR-kód"
+
+msgid "Setup key "
+msgstr "Beállítási kulcs "
+
+msgid "Sheet content"
+msgstr "Laptartalom"
+
+msgid "Show"
+msgstr "Megjelenítés"
+
+msgid "Show "
+msgstr "Megjelenítés: "
+
+msgid "Show RTM prices"
+msgstr "RTM-árfolyamok megjelenítése"
+
+msgid "Show WIF"
+msgstr "WIF megjelenítése"
+
+msgid "Show details"
+msgstr "Részletek megjelenítése"
+
+msgid "Show more"
+msgstr "Továbbiak megjelenítése"
+
+msgid "Show password"
+msgstr "Jelszó megjelenítése"
+
+msgid "Show peers on Home"
+msgstr "Hálózati partnerek megjelenítése a Kezdőlapon"
+
+msgid "Show the words again"
+msgstr "Szavak újbóli megjelenítése"
+
+msgid "Show words"
+msgstr "Szavak megjelenítése"
+
+msgid "Show words (the backup)"
+msgstr "Szavak megjelenítése (biztonsági mentés)"
+
+msgid "Show {}"
+msgstr "{} megjelenítése"
+
+msgid "Showing the words failed — try again"
+msgstr "Nem sikerült megjeleníteni a visszaállítási szavakat – próbálja újra"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "A szavak kizárólag itt láthatók, 5 percig. Tartsa őket titokban, mert ezek a szavak jelentik a biztonsági mentést. A Segédeszközök menüpontban titkosított tárcafájlt is menthet."
+
+msgid "Signing…"
+msgstr "Aláírás…"
+
+msgid "Smartnode collateral"
+msgstr "Okoscsomópont-fedezet"
+
+msgid "Smartnode reward"
+msgstr "Okoscsomópont-jutalom"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Néhány tranzakciót még nem küldött el a tárca. Ennek ellenére bezárja?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Forráskód és kiadások: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Különleges díj (eszközküldés)"
+
+msgid "Special (asset) fee {}"
+msgstr "Különdíj (eszköz): {}"
+
+msgid "Special (future) fee"
+msgstr "Különleges díj (időzárolt utalás)"
+
+msgid "Special (future) fee {}"
+msgstr "Különdíj (időzárolt utalás): {}"
+
+msgid "Special fee"
+msgstr "Különleges díj"
+
+msgid "Special fee "
+msgstr "Különleges díj "
+
+msgid "Spendable"
+msgstr "Elkölthető"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Ha a tranzakciós port más érmékkel együtt költi el, egy megfigyelő összekapcsolhatja a címeit (porszórásos támadás). Ez a beállítás alapértelmezés szerint ki van kapcsolva."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Az érme elköltése leállítja a hozzá tartozó okoscsomópontot, amely ezután már nem kap jutalmat. Csak akkor oldja fel az érmét, ha meg akarja szüntetni az okoscsomópont működését."
+
+msgid "Start date"
+msgstr "Kezdődátum"
+
+msgid "Start the setup again."
+msgstr "Indítsa újra a beállítást."
+
+msgid "Start with default settings"
+msgstr "Indítás alapértelmezett beállításokkal"
+
+msgid "Starting"
+msgstr "Indítás"
+
+msgid "Stay"
+msgstr "Maradás"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "1. lépés a 3-ból — név és tárcajelszó."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "2. lépés a 3-ból — írja le a szavakat."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "3. lépés a 3-ból — ellenőrizze a három szót."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Az átvizsgálás még folyamatban van. Az egyenleg még nem végleges. A küldés az átvizsgálás befejezéséig le van tiltva."
+
+msgid "Stop"
+msgstr "Leállítás"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Leállítva. A tárca {} / {} tranzakciót küldött el. A többit nem küldte el"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Leállítva. A tárca {} / {} tranzakciót küldött el. A többit nem küldte el, és azok bemenetei változatlanok"
+
+msgid "Stopping after this transaction…"
+msgstr "A művelet a jelenlegi tranzakció után leáll…"
+
+msgid "Subnet"
+msgstr "Alhálózat"
+
+msgid "Subnets"
+msgstr "Alhálózatok"
+
+msgid "Sync progress"
+msgstr "Szinkronizálás előrehaladása"
+
+msgid "Synced"
+msgstr "Szinkronizálva"
+
+msgid "Synced · #1,458,817"
+msgstr "Szinkronizálva · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "Szinkronizálva · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Szinkronizálás 0%"
+
+msgid "Syncing {} %"
+msgstr "Szinkronizálás {} %"
+
+msgid "System"
+msgstr "Rendszer"
+
+msgid "System time zone"
+msgstr "A rendszer időzónája"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Ez a cím egy másik Raptoreum-hálózathoz tartozik. Ellenőrizze, és próbálja újra"
+
+msgid "That code is not right. Try again."
+msgstr "Ez a kód nem helyes. Próbálja újra."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Ez az érme ebben a tárcában már nem szolgál okoscsomópont fedezetéül."
+
+msgid "That did not match this wallet."
+msgstr "A megadott adat nem egyezik a tárcához tartozóval."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Ezt a kiterjesztett kulcsot nem lehet beolvasni. Illessze be újra, teljes egészében és módosítás nélkül."
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "A fájl nem olvasható be Raptoreum Core-tárcaexportfájlként. Válassza ki a dumpwallet paranccsal létrehozott fájlt."
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Ez nem Raptoreum-cím. Ellenőrizze, és próbálja újra"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Ezt a privát kulcsot nem lehet beolvasni. Illessze be újra, teljes egészében és módosítás nélkül."
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Az Electrum-szerver megismeri a tárca címeit, és ha nincs bekapcsolva proxy, az Ön IP-címét is. A Raptor Lite a szerver adatait a saját maga által ellenőrzött blokkfejlécekkel veti össze."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Az Electrum-szerverek nem tudták teljesíteni a kérést. A tárca ezért a peer-to-peer hálózatot használja (lassabb, de nagyobb adatvédelmet nyújt)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Az Electrum-szerverek túl lassúak voltak. A tárca a P2P-hálózatot használja, amely lassabb, de jobban védi az adatokat."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "Az IPFS-hash túl hosszú (legfeljebb 128 karakter)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "A kétfaktoros hitelesítés (2FA) beállítása 5 perc után bezárult. Indítsa újra a Beállítások → Biztonság menüpontban."
+
+msgid "The amount must be greater than 0"
+msgstr "A mennyiségnek nagyobbnak kell lennie, mint 0"
+
+msgid "The amount must be more than zero"
+msgstr "Az összegnek nullánál nagyobbnak kell lennie"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Az eszközt most nem lehet ellenőrizni. Próbálja újra később"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Az ellenőrzés közben megváltozott az eszközdíj. Nem történt küldés. Ellenőrizze újra az adatokat."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Az ellenőrzés közben megváltoztak az eszköz kibocsátási adatai. Nem történt küldés. Ellenőrizze újra az adatokat."
+
+msgid "The certificate of "
+msgstr "A(z) "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "A(z) {} tanúsítványa nem ellenőrizhető, mert a mentett tanúsítványokat tartalmazó fájl ({} az adatmappában) sérült. A tárca ezért nem használja ezt a szervert. Az újrakezdéshez helyezze át a fájlt egy másik mappába."
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "A(z) {} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok fájlja ({} az adatmappában) nem írható, ezért a tárca nem használja ezt a szervert: ellenőrizze, hogy az adatmappa írható-e és nincs-e tele"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "A(z) {} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert. Lehet, hogy a szerver új kulcsot használ, vagy valaki a tárca és a szerver közé ékelődött."
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Nem sikerült megerősíteni a módosítást. Oldja fel a tárcát az új jelszavával. Ha a tárca nem fogadja el, a régi jelszava továbbra is működik."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Az ellenőrzőösszeg nem egyezik. Ellenőrizze újra a szavakat."
+
+msgid "The code you saved"
+msgstr "A megőrzött kód"
+
+msgid "The coins changed since this plan was made"
+msgstr "A terv elkészítése óta megváltozott az érmék készlete"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "A tárca a tranzakció megerősítéséig, de legfeljebb 48 óráig lefoglalva tartja az érméket"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "A létrehozási díj nem téríthető vissza. A név és a tizedesjegyek száma később sem módosítható."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Az adatmappa nem nyitható meg, vagy nem lehet bele írni. Ellenőrizze a szabad lemezterületet és a mappa jogosultságait, majd indítsa újra a Raptor Lite alkalmazást."
+
+msgid "The draft expired — go back and send again"
+msgstr "A tranzakciótervezet lejárt – menjen vissza, és indítsa újra a küldést"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "A díjat ebből az összegből vonjuk le. Összesen ennyi távozik a tárcájából"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "A díj nem éri el a hálózat által elfogadott minimumot. Válasszon magasabb díjat"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "A fájl titkosítás nélkül, egyszerű szövegként tartalmazza a tranzakciós előzményeket."
+
+msgid "The future lock is too long"
+msgstr "Túl hosszú az időzár időtartama"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "A blokkfejlécek már beérkeztek. Az érmék fokozatosan jelennek meg, ahogy a tárca átvizsgálja a blokkokat. Közben körülnézhet és módosíthatja a beállításokat. A küldés, a kibocsátás és a bemenetek egyesítése az átvizsgálás végéig le van tiltva."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "A terv elkészítése óta megváltoztak a bemenetek. Nem történt küldés. Nézze át újra"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "A zárolt okoscsomópont fedezet (1 800 000 RTM) kimarad, és a tárcában marad."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "A zárolt okoscsomópont-fedezet ({} RTM) kimarad az egyesítésből, és a tárcában marad."
+
+msgid "The name "
+msgstr "A(z) "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "A GOLD név már létezik a hálózaton. Nem történt költés. Válasszon másik nevet, és próbálja újra."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "A névben nem szerepelhet kisebb vagy nagyobb jel, kettőspont, idézőjel, perjel, fordított perjel, függőleges vonal, kérdőjel vagy csillag"
+
+msgid "The name cannot end with '.'"
+msgstr "A név nem végződhet ponttal"
+
+msgid "The name cannot end with a space"
+msgstr "A név nem végződhet szóközzel"
+
+msgid "The name cannot start with '.'"
+msgstr "A név nem kezdődhet ponttal"
+
+msgid "The name contains a control character"
+msgstr "A név vezérlőkaraktert tartalmaz"
+
+msgid "The name is reserved on Windows"
+msgstr "Ez a név a Windows rendszerben fenntartott név"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "A(z) {} név már létezik a hálózaton. Nem történt költés. Válasszon másik nevet, és próbálja újra."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "A hálózat nem fogadta el a kibocsátást. Nem történt költés. Várja meg a szinkronizálás végét, majd próbálja újra."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "A hálózat ezt nem fogadta el. Nem történt költés. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "A hálózat nem fogadta el ezt. Nem történt költés. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "A hálózat nem fogadta el ezt. Nem történt költés. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "A hálózat nem fogadta el a tranzakciót. Nem történt költés. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Ez az eszköz még nem került blokkba. Nem történt költés. Próbálja újra a következő blokk után."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "A hálózaton jelenleg ki van kapcsolva az eszközlétrehozás. Próbálja újra később."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "A hálózat elutasította ezt a küldést, mert túl alacsony a díja. Küldje újra a Prioritás díjbeállítással."
+
+msgid "The network's asset fee is "
+msgstr "A hálózati eszközdíj "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "A hálózat eszköz díja 256 RTM, ami meghaladja a tárca 255 RTM-es limitjét. Semmi sem lett elküldve."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "A hálózati eszközdíj {} RTM, ami meghaladja a tárca {} RTM-es korlátját. Nem történt küldés."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "A hálózati eszközdíj most változott meg. Nem történt költés. Próbálja újra egy perc múlva."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Nem sikerült menteni az új tanúsítványt: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Tulajdonosként a tárca egyik saját címét kell megadni."
+
+msgid "The password can have at most 256 characters."
+msgstr "A jelszó legfeljebb 256 karakterből állhat."
+
+msgid "The password cannot be only spaces."
+msgstr "A jelszó nem állhat csak szóközökből."
+
+msgid "The password needs a lower-case letter."
+msgstr "A jelszónak tartalmaznia kell egy kisbetűt."
+
+msgid "The password needs a number."
+msgstr "A jelszónak tartalmaznia kell egy számjegyet."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "A jelszónak tartalmaznia kell egy speciális karaktert, például ! vagy #."
+
+msgid "The password needs an upper-case letter."
+msgstr "A jelszónak tartalmaznia kell egy nagybetűt."
+
+msgid "The password needs at least 12 characters."
+msgstr "A jelszónak legalább 12 karakterből kell állnia."
+
+msgid "The password you use now"
+msgstr "A most használt jelszó"
+
+msgid "The passwords don't match"
+msgstr "A jelszavak nem egyeznek"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "A visszaállítási szavak száma 12 vagy 24 lehet"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Nem sikerült betölteni az előnézetet. Próbálja újra később"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Az egyesítés véget ért. Az elküldött tranzakciókat a Tevékenység nézetben találja"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Az egyesítés leállt. A tárca {} / {} tranzakciót küldött el. A többit nem küldte el"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Az egyesítés leállt. A tárca {} / {} tranzakciót küldött el. A többit nem küldte el, és azok bemenetei változatlanok"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "A mentett szervertanúsítványok fájlja (electrum-pins.txt az adatmappában) sérült. A tárca ezért csak olyan szervereket használ, amelyeknek a tanúsítványát az alkalmazás eleve tartalmazza. Az újrakezdéshez helyezze át a fájlt az adatmappából"
+
+msgid "The sending window closed."
+msgstr "A küldési ablak bezárult."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "A szerver nem tudta ellenőrizni ezt az eszközt. A küldés letiltva marad, amíg az ellenőrzés nem sikerül"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Nem sikerült elindítani a beállítást. Menjen vissza, és próbálja újra."
+
+msgid "The setup timed out. Start it again."
+msgstr "A beállításra szánt idő lejárt. Indítsa újra a beállítást."
+
+msgid "The start date is after the end date."
+msgstr "A kezdődátum későbbi a végdátumnál."
+
+msgid "The switch was not changed."
+msgstr "A kapcsoló állapota nem változott."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "A tárca már létezik. A visszaállítási szavakat a Beállítások → Biztonság alatt a jelszava megadásával újra megtekintheti."
+
+msgid "The wallet could not be started"
+msgstr "A tárca nem indítható el"
+
+msgid "The wallet could not be started."
+msgstr "A tárca nem indítható el."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "A tárca nem tudta ellenőrizni, hogy rendelkezik-e a tulajdonosi kulccsal. Nem történt küldés."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "A tárca nem tudta elindítani a létrehozást. Semmi nem lett elküldve. Próbálja újra"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "A tárca még nem ismeri a hálózati eszközdíjat. Várja meg a szinkronizálás végét, majd próbálja újra."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "A tárcafájlt a Raptor Lite alkalmazáson kívül módosították, és már nem egyezik az alkalmazás által várt állapottal. Állítsa vissza a tárcát a visszaállítási szavakkal vagy mentésből."
+
+msgid "The wallet is locked"
+msgstr "A tárca zárolva van"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "A tárca zárolva van – előbb oldja fel"
+
+msgid "The wallet is still locked"
+msgstr "A tárca még zárolva van"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "A tárca még szinkronizál. Az egyesítés csak a szinkronizálás befejezése után kezdődhet el"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "A tárca még szinkronizál. Az egyesítés a szinkronizálás befejezése után kezdhető el."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "A tárca még szinkronizál. A kibocsátáshoz várja meg a szinkronizálás végét."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "A tárca még szinkronizál. A szinkronizálás befejezése után bocsáthat ki új egységeket."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "A tárca még szinkronizál. A szinkronizálás befejezése után küldhet"
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "A tárca zárolódott, miközben a Mentés párbeszédpanel nyitva volt. A tárca nem mentett semmit."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "A tárca zárolódott. Nem történt küldés"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "A tárca ennyi percnyi inaktivitás után zárolja magát."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "A tárca zárolva nyílik meg, majd a biztonsági mentésben rögzített állapottól folytatja a szinkronizálást."
+
+msgid "The wallet runtime is not available"
+msgstr "A tárca futtatási környezete nem érhető el"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "A tárcaszolgáltatás nem fut. Indítsa újra a Raptor Lite alkalmazást, és próbálja újra"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "A tárca létrejött, de a visszaállítási szavak nem érkeztek meg. Indítsa újra az alkalmazást"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "A tárca érméi megváltoztak, miközben áttekintette. Semmi nem lett elküldve. Tekintse át újra."
+
+msgid "Theme"
+msgstr "Téma"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Ez a cím vezérli az eszközt, és a hozzá tartozó kulccsal kell aláírni minden kibocsátást. A címnek ezért ebben a tárcában kell maradnia."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Ez a cím már szerepel a címkönyvben ezen a néven: {}. Felülírja a névjegyet?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Ez egy importált cím, ezért a visszaállítási szavaival nem állítható vissza. Őrizze meg az importált privát kulcsot. Enélkül senki sem bocsáthat ki új egységeket ebből az eszközből."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Ebben a biztonsági mentésben 1 nem megerősített fizetés szerepel, a következő időpontból: {}. Lehet, hogy a hálózat már elvetette, és Ön azóta újra fizetett. Újraküldi?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Ebben a biztonsági mentésben {} nem megerősített fizetés szerepel, a következő időpontból: {}. Lehet, hogy a hálózat már elvetette őket, és Ön azóta újra fizetett. Újraküldi őket?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Ez a mentés a Raptor Lite egy újabb verziójával készült. Először frissítse az alkalmazást."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Ez a mentés a Raptor Lite egy újabb verziójával készült. Frissítse a Raptor Lite alkalmazást, majd állítsa vissza a mentést."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Ez a mentés a Raptor Lite egy korai tesztverziójával készült, és nem állítható vissza. Nyissa meg a tárcát a Raptor Lite alkalmazásban, és készítsen új mentést."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Ez az érme egy éppen küldés alatt álló egyesítési tranzakcióban szerepel. A küldés befejezése után zárolja."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "A tranzakciótervezet továbbra is időzáras. A küldéshez kapcsolja vissza az időzárat. Ha időzár nélkül szeretne küldeni, válassza a Mégse, majd a Tovább gombot."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Ez a fájl nem Raptor Lite-mentés, vagy sérült."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Ez a fájl nem Raptor Lite-mentés, vagy sérült."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Ez a tárca csak megfigyelésre szolgál, így nem lehet vele eszközt létrehozni vagy új egységeket kibocsátani."
+
+msgid "This is your own address"
+msgstr "Ez a saját címe"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Ez nem Raptoreum-fizetési link"
+
+msgid "This name is reserved."
+msgstr "Ez a név fenntartott."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Ez a név foglalt. A nevek ellenőrzése ingyenes."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "A blokkböngésző az Ön böngészőjében nyílik meg. A webhely látni fogja, melyik tranzakciót vagy címet nyitja meg, és az Ön IP-címét is megismeri. A tárca proxybeállítása a böngészőre nem vonatkozik."
+
+msgid "This password is too common. Choose another."
+msgstr "Ez a jelszó túl gyakori. Válasszon másikat."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Ez a fizetési link nulla összegű fizetést kér"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Ez a fizetési link olyan műveletet kér, amelyet a tárca nem támogat"
+
+msgid "This payment link has an invalid address"
+msgstr "Ez a fizetési link érvénytelen címet tartalmaz"
+
+msgid "This payment link has an invalid amount"
+msgstr "Ez a fizetési link érvénytelen összeget tartalmaz"
+
+msgid "This payment link has more than one amount"
+msgstr "Ez a fizetési link egynél több összeget tartalmaz"
+
+msgid "This payment link has no address"
+msgstr "Ebben a fizetési linkben nincs cím"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Ez a fizetési link egy másik Raptoreum-hálózathoz tartozik"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Ez a fizetés még teljesülhet. Újraküldés előtt nézze meg a Tevékenység nézetet"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Ez a fizetés még teljesülhet. Mielőtt újra elküldené, ellenőrizze a Tevékenység képernyőt."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "A terv lejárt, vagy új terv lépett a helyébe. Nem történt küldés. Nézze át újra"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Az előnézet képe nem jeleníthető meg ebben a tárcában"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Ehhez a visszaállításhoz {} szó szükséges. Eddig {} szót adott meg."
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Ebben a menetben 1 tranzakció lesz. Egyetlen kimenetbe kerül: {}."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Ebben a menetben {} tranzakció lesz, tranzakciónként legfeljebb {} kerül egyetlen kimenetbe."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Ez egy időzárolt utalás. A Tovább gomb megnyomása után adhatja meg, mikor oldódjon fel."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Ez a tranzakció egy olyan érmét költ el, amelyet egy korábban elutasított tranzakció is elköltene. A kettő közül ezért legfeljebb az egyik teljesülhet"
+
+msgid "This wallet can't make new addresses"
+msgstr "Ez a tárca nem tud új címeket létrehozni"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Ez a tárca nem tartalmazza a #99 egyedi azonosítót."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Ez a tárca nem tartalmazza a #3 és #17 egyedi azonosítókat."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "A tárcában nincs ilyen egyedi {}: {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Ez a tárca nem tulajdonosa az eszköznek, ezért nem bocsáthat ki belőle új egységeket."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Ebben a tárcában nincsenek most küldhető érmék."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Ehhez a tárcához nem tartoznak visszaállítási szavak. Ha elfelejti ezt a jelszót, a tárcában lévő kulcsok nem állíthatók vissza. Őrizze meg az eredeti kulcsot vagy fájlt."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Ez a tárca csak importált kulcsokat tartalmaz, ezért nem tud új címet létrehozni. Válasszon a meglévő címei közül."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "A tárcában túl sok fizetés van a Gyors importáláshoz. A tárca ezért a peer-to-peer hálózatot használja (lassabb, de nagyobb adatvédelmet nyújt)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "A tárcában túl sok kis értékű érme van ahhoz, hogy mindet egyetlen tranzakcióban el lehessen küldeni."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Ez a tárca egy importált privát kulcsot tartalmaz. Az új címek a tárca saját kulcsaiból származnak. Az importált kulccsal nem állíthatók vissza."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Ez a tárca csak importált privát kulcsokat tartalmaz, így nincsenek saját kulcsai új címek létrehozásához. A fenti címre továbbra is fogadhat érméket."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Ebben a tárcában nincsenek visszaállítási szavak, mert kulcsból állították vissza"
+
+msgid "This wallet is already on this computer."
+msgstr "Ez a tárca már ezen a számítógépen van."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Ezek a tárca fogadási címei. Az ide küldött érmék Önhöz kerülnek."
+
+msgid "Time"
+msgstr "Idő"
+
+msgid "Time format"
+msgstr "Időformátum"
+
+msgid "Time zone"
+msgstr "Időzóna"
+
+msgid "Time zone: "
+msgstr "Időzóna: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Tipp: Néhány véletlenszerűen választott szó egy nagybetűvel, egy számmal és egy speciális karakterrel erős, könnyen beírható jelszót ad."
+
+msgid "To"
+msgstr "Záródátum"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "A 2FA kikapcsolásához adja meg a jelszavát és a hitelesítő alkalmazásból származó kódot."
+
+msgid "To turn this back on, enter your password."
+msgstr "A visszakapcsoláshoz adja meg a jelszavát."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "A kikapcsoláshoz adja meg a jelszavát és a hitelesítő alkalmazásban megjelenő kódot."
+
+msgid "To turn this off, enter your password."
+msgstr "A kikapcsoláshoz adja meg a jelszavát."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Ha új címet szeretne használni minden fizetéshez, hozzon létre egy új tárcát visszaállítási szavakkal, és küldje oda az érméit."
+
+msgid "To your own wallet"
+msgstr "A saját tárcájába"
+
+msgid "Today"
+msgstr "Ma"
+
+msgid "Toggle WIF visibility"
+msgstr "WIF láthatóságának átkapcsolása"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "A tárcán kívüli címre kibocsátott tokenek ahhoz tartoznak, aki a cím felett rendelkezik. Ez a tárca nem látja és nem tudja mozgatni őket."
+
+msgid "Tools"
+msgstr "Segédeszközök"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "A Tor alapértelmezett címe 127.0.0.1:9050, a Tor böngésző alapértelmezett portja pedig 9150."
+
+msgid "Total"
+msgstr "Összesen"
+
+msgid "Total fee"
+msgstr "Összes díj"
+
+msgid "Total in"
+msgstr "Bemenetek összértéke"
+
+msgid "Total leaving your wallet"
+msgstr "A tárcából levonandó teljes összeg"
+
+msgid "Total leaving your wallet {}"
+msgstr "A tárcáját terhelő teljes összeg: {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "A tárcából összesen ennyi távozik: {} (csak a díjak)"
+
+msgid "Total sent"
+msgstr "Összes elküldött összeg"
+
+msgid "Total sent {}"
+msgstr "Elküldött összeg összesen: {}"
+
+msgid "Total {}"
+msgstr "Összesen: {}"
+
+msgid "Transaction detail"
+msgstr "Tranzakciórészletek"
+
+msgid "Transaction id "
+msgstr "Tranzakcióazonosító "
+
+msgid "Transaction id copied"
+msgstr "Tranzakcióazonosító másolva"
+
+msgid "Transaction label "
+msgstr "Tranzakció címkéje "
+
+msgid "Transaction not found"
+msgstr "A tranzakció nem található"
+
+msgid "Transaction time "
+msgstr "Tranzakció időpontja "
+
+msgid "Transactions"
+msgstr "Tranzakciók"
+
+msgid "Trust"
+msgstr "Elfogadás"
+
+msgid "Trust the new certificate"
+msgstr "Az új tanúsítvány elfogadása"
+
+msgid "Trust the new certificate?"
+msgstr "Megbízik az új tanúsítványban?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Lehetőleg ne zárja be a Raptor Lite alkalmazást importálás közben. Ha mégis bezárja, az importálás onnan folytatódik, ahol megszakadt."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Lehetőleg ne zárja be a Raptor Lite alkalmazást visszaállítás közben. Ha mégis bezárja, a visszaállítás onnan folytatódik, ahol megszakadt."
+
+msgid "Turn 2FA OFF"
+msgstr "2FA kikapcsolása"
+
+msgid "Turn 2FA ON"
+msgstr "2FA bekapcsolása"
+
+msgid "Turn off"
+msgstr "Kikapcsolás"
+
+msgid "Turn on"
+msgstr "Bekapcsolás"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Bekapcsolja a kétfaktoros hitelesítést (2FA)? A hitelesítőkód megakadályozza, hogy aki megtudja a jelszavát, megnyissa a Raptor Lite alkalmazást ezen a számítógépen."
+
+msgid "Turning it off failed — try again"
+msgstr "A kikapcsolás sikertelen – próbálja újra"
+
+msgid "Two"
+msgstr "Kettő"
+
+msgid "Two network peers refused the send"
+msgstr "Két hálózati partner elutasította a küldést"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Két hálózati partner elutasította a küldést, mert túl alacsony volt a díja"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Kétfaktoros hitelesítés (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "A kétfaktoros hitelesítés (2FA) ki van kapcsolva."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "A kétfaktoros hitelesítés (2FA) ki van kapcsolva. Oldja fel a tárcát a jelszavával."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "A kétfaktoros hitelesítés (2FA) be van kapcsolva. Mostantól minden feloldáskor kódot kell megadni."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Kétfaktoros hitelesítés (2FA) beállítása"
+
+msgid "Type it again"
+msgstr "Írja be újra"
+
+msgid "Type the word"
+msgstr "Írja be a szót"
+
+msgid "Type to search"
+msgstr "A kereséshez kezdjen gépelni"
+
+msgid "Type to search time zones"
+msgstr "Időzónák keresése"
+
+msgid "Unconfirmed"
+msgstr "Nem megerősített"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Nem megerősített 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "A nem megerősített is siker"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Nem megerősített n/6 — a tranzakció a hálózaton van, és a 6 blokkos küszöb elérésére vár."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Nem megerősített {}/{}"
+
+msgid "Unfreeze"
+msgstr "Befagyasztás feloldása"
+
+msgid "Unique IDs"
+msgstr "Egyedi azonosítók"
+
+msgid "Unique IDs: {}"
+msgstr "Egyedi azonosítók: {}"
+
+msgid "Unknown script"
+msgstr "Ismeretlen szkript"
+
+msgid "Unlock"
+msgstr "Feloldás"
+
+msgid "Unlock after (blocks)"
+msgstr "Feloldás ennyi blokk után"
+
+msgid "Unlock failed: {}"
+msgstr "Feloldás sikertelen: {}"
+
+msgid "Unlock rule "
+msgstr "Feloldási szabály "
+
+msgid "Unlock the wallet to export."
+msgstr "Oldja fel a tárcát az exportáláshoz."
+
+msgid "Unlock this coin"
+msgstr "Ennek az érmének feloldása"
+
+msgid "Unlocked"
+msgstr "Feloldva"
+
+msgid "Unlocked {}"
+msgstr "Feloldva: {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Feloldva: küldéskor elkölthető"
+
+msgid "Unlocks {} after confirmation"
+msgstr "A megerősítés után {} elteltével oldódik fel"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "A megerősítés után {} vagy {} elteltével oldódik fel, attól függően, melyik telik le előbb"
+
+msgid "Unused"
+msgstr "Nem használt"
+
+msgid "Unused address"
+msgstr "Nem használt cím"
+
+msgid "Unverified"
+msgstr "Nem ellenőrzött"
+
+msgid "Unverified asset"
+msgstr "Nem ellenőrzött eszköz"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Nem ellenőrzött fizetés: eddig egy hálózati partner észlelte, még blokkba kerülésre vár."
+
+msgid "Up to 128 characters"
+msgstr "Legfeljebb 128 karakter"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Adjon meg 3–128 karaktert. Használható az A–Z, a 0–9, a pont és az aláhúzás."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Használjon azonosítókat, pl. 5 vagy 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "SOCKS5-proxy használata"
+
+msgid "Use at most 1 decimal place"
+msgstr "Használjon legfeljebb 1 tizedesjegyet"
+
+msgid "Use at most {} decimal places"
+msgstr "Használjon legfeljebb {} tizedesjegyet"
+
+msgid "Use this address"
+msgstr "Cím használata"
+
+msgid "Used"
+msgstr "Használt"
+
+msgid "Used · 1 payment"
+msgstr "Használt · 1 fizetés"
+
+msgid "Used · {} payments"
+msgstr "Használt · {} fizetés"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Az új cím használata minden fizetésnél nehezebbé teszi a fizetések összekapcsolását."
+
+msgid "Vault password"
+msgstr "A széf jelszava"
+
+msgid "Verified"
+msgstr "Ellenőrzött"
+
+msgid "Verify"
+msgstr "Ellenőrzés"
+
+msgid "Verify consent"
+msgstr "Hozzájárulás az ellenőrzéshez"
+
+msgid "Verify failed"
+msgstr "Az ellenőrzés sikertelen"
+
+msgid "Verify sheet title"
+msgstr "Az ellenőrzőpanel címe"
+
+msgid "Verify this asset"
+msgstr "Az eszköz ellenőrzése"
+
+msgid "Verifying"
+msgstr "Ellenőrzés folyamatban"
+
+msgid "Version and update check"
+msgstr "Verzió és frissítéskeresés"
+
+msgid "Version {}"
+msgstr "Verzió: {}"
+
+msgid "View in explorer"
+msgstr "Megtekintés a blokkböngészőben"
+
+msgid "WIF private key"
+msgstr "WIF privát kulcs"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "{} {} múlva adjon meg új kódot."
+
+msgid "Wait {}, then enter a new code."
+msgstr "{} múlva adjon meg új kódot."
+
+msgid "Wait {}, then try again."
+msgstr "{} múlva próbálja újra."
+
+msgid "Waiting"
+msgstr "Várakozás"
+
+msgid "Waiting for peers"
+msgstr "Várakozás hálózati partnerekre"
+
+msgid "Waiting for the asset's first block."
+msgstr "Várakozás az eszközt tartalmazó első blokkra."
+
+msgid "Waiting for the first block"
+msgstr "Várakozás az első blokkra"
+
+msgid "Wallet locked"
+msgstr "Tárca zárolva"
+
+msgid "Wallet name"
+msgstr "Tárca neve"
+
+msgid "Wallet password"
+msgstr "Tárcajelszó"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Tárca feloldva — kattintson a zároláshoz"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Figyelem! Egyes kimenetek értéke a megadott egyesítési küszöb alatt volt. Az egyesítés befejezéséhez várja meg, amíg a hálózat megerősíti ezeket a tranzakciókat (általában 1 blokk), majd indítsa újra az egyesítést."
+
+msgid "Warning: {}"
+msgstr "Figyelmeztetés: {}"
+
+msgid "Watch-only notice"
+msgstr "Tájékoztató a csak megfigyelésre szolgáló tárcáról"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Csak megfigyelésre: a tárca fogadhat érméket és követheti az egyenlegeket, de nem lehet belőle költeni. A privát kulcsok ott maradnak, ahol eddig voltak."
+
+msgid "Welcome"
+msgstr "Üdvözöljük"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Üdvözöljük a Raptor Lite alkalmazásban!"
+
+msgid "What a future is"
+msgstr "Mi az időzárolt utalás?"
+
+msgid "What an asset is"
+msgstr "Mi az az eszköz"
+
+msgid "What the statuses mean"
+msgstr "Az állapotok jelentése"
+
+msgid "When was it created?"
+msgstr "Mikor készült?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Ide kerülnek az egyes kibocsátások során létrehozott tokenek."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Egész szám. Minden kibocsátás pontosan ennyi tokent hoz létre."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Ha elveszíti a hozzáférést a hitelesítő alkalmazásához, és ez a kód sincs meg, a 2FA kikapcsolásához az eredeti kulcsra vagy fájlra lesz szüksége."
+
+msgid "Word 1"
+msgstr "1. szó"
+
+msgid "Word 2"
+msgstr "2. szó"
+
+msgid "Word 3"
+msgstr "3. szó"
+
+msgid "Word {}"
+msgstr "{}. szó"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "A(z) {}. szó hibás – ellenőrizze, mit írt le"
+
+msgid "Word {} isn't in the list"
+msgstr "A(z) {} szó nincs a listában"
+
+msgid "Words hide in 1 minute"
+msgstr "A visszaállítási szavak 1 perc múlva eltűnnek"
+
+msgid "Words hide in less than a minute"
+msgstr "A visszaállítási szavak kevesebb mint egy perc múlva eltűnnek"
+
+msgid "Words hide in {} minutes"
+msgstr "A visszaállítási szavak {} perc múlva eltűnnek"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} szavak))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Minden tartományt a kisebb számtól a nagyobb felé adjon meg, például 7-9"
+
+msgid "Write the words down"
+msgstr "Írja le a szavakat"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Írja le őket most. Később a Beállítások → Biztonság alatt a jelszava megadásával újra megtekintheti őket."
+
+msgid "Wrong password"
+msgstr "Hibás jelszó"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Hibás a jelszó, vagy sérült a mentési fájl."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Hibás jelszó. Próbálja újra {} múlva."
+
+msgid "Year"
+msgstr "Év"
+
+msgid "Yesterday"
+msgstr "Tegnap"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Már van 20 még nem használt címe. Ossza meg az egyiket, vagy várjon, amíg fizetés érkezik."
+
+msgid "You own this asset"
+msgstr "Ön az eszköz tulajdonosa"
+
+msgid "You receive"
+msgstr "Ennyit kap"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "12 szót írt be. Válassza fent a 12 szavas beállítást, vagy folytassa a gépelést."
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "24 szót írt be. Válassza fent a 24 szavas beállítást."
+
+msgid "Your 12 or 24 words"
+msgstr "A tárca 12 vagy 24 visszaállítási szava"
+
+msgid "Your addresses"
+msgstr "Saját címek"
+
+msgid "Your answer was not saved. Try again."
+msgstr "A válasz mentése nem sikerült. Próbálja újra."
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Az eszközei ebben a tárcában maradnak. Ha ezeket is át szeretné helyezni, az RTM elküldése előtt küldje el őket, mert az eszközök küldési díját RTM-ben kell fizetni."
+
+msgid "Your code"
+msgstr "A kódja"
+
+msgid "Your first address"
+msgstr "Az első címe"
+
+msgid "Your import left some items behind"
+msgstr "Néhány elem kimaradt az importálásból"
+
+msgid "Your password"
+msgstr "A jelszava"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "A jelszava rövidebb, mint amit a Raptor Lite most ajánl. Módosítsa lent."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "A jelszava rövidebb, mint amit a Raptor Lite most ajánl. Módosítsa a Beállítások → Biztonság menüben."
+
+msgid "Your payment is still being sent"
+msgstr "A fizetés küldése még folyamatban van"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "A visszaállítási szavakkal továbbra is megnyithatja ezt a tárcát hitelesítőkód nélkül. Tartsa őket biztonságos helyen."
+
+msgid "Your wallet password"
+msgstr "A tárcája jelszava"
+
+msgid "Your words, separated by spaces"
+msgstr "Visszaállítási szavak szóközzel elválasztva"
+
+msgid "Yours"
+msgstr "Öné"
+
+msgid "a consent sheet on the first preview"
+msgstr "hozzájárulást kérő panel az első előnézetnél"
+
+msgid "a private key from another wallet"
+msgstr "egy privát kulcs másik tárcából"
+
+msgid "a wallet already exists"
+msgstr "már létezik"
+
+msgid "add item"
+msgstr "elem hozzáadása"
+
+msgid "are left for the next run"
+msgstr "a következő egyesítési menetre maradnak"
+
+msgid "are not confirmed yet"
+msgstr "még nincs megerősítve"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "kevesebbet érnek, mint amennyibe az elköltésük kerülne, ezért megmaradnak"
+
+msgid "around {}"
+msgstr "kb. {}"
+
+msgid "around {} {}, {}"
+msgstr "kb. {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "automatikus zárolási hiba"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "Az auto_lock_minutes-nek egész számnak kell lennie"
+
+msgid "available {} RTM"
+msgstr "elérhető: {} RTM"
+
+msgid "bottom sheet"
+msgstr "alsó panel"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "Nem sikerült meghatározni az adatmappa elérési útját: {}"
+
+msgid "change error"
+msgstr "módosítási hiba"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "Korábbi blokkok ellenőrzése az újonnan figyelt címek tranzakcióinak kereséséhez"
+
+msgid "checking {} withheld transactions"
+msgstr "{} visszatartott tranzakció ellenőrzése"
+
+msgid "clipboard unavailable or no address"
+msgstr "a vágólap nem érhető el, vagy nincs cím"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "A connect bejegyzéseinek \"host:port\" szövegnek kell lenniük"
+
+msgid "connect entry {} has an empty host"
+msgstr "A {} connect bejegyzés hostja üres"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "A connect tömb {}. bejegyzése „host:port” formátumú legyen"
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "A connect tömb {}. bejegyzésében a port nem 16 bites szám"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "A connect értéke „host:port” formátumú karakterláncok tömbje legyen"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "nem sikerült menteni a pénznemet – a korábbi érték maradt érvényben"
+
+msgid "countdown progress"
+msgstr "A visszaszámlálás állása"
+
+msgid "creating this asset costs "
+msgstr "az eszköz létrehozásának díja "
+
+msgid "dismiss sheet"
+msgstr "a panel bezárása"
+
+msgid "draft is stale"
+msgstr "a vázlat elavult"
+
+msgid "dumpwallet file path"
+msgstr "A dumpwallet exportfájl elérési útja"
+
+msgid "e.g. main"
+msgstr "pl. fő"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Gyors visszaállítás Electrum használatával: a teljességet nem ellenőrizték másik szerverrel (nem érhető el második szerver) — a visszaállítás eredménye megmarad"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "Az electrum.enabled-nek logikai értéket kell tartalmaznia"
+
+msgid "electrum.servers entries must be strings"
+msgstr "Az electrum.servers bejegyzéseinek szövegnek kell lenniük"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p előzmények eltérése: {}"
+
+msgid "empty if none"
+msgstr "ha nincs, hagyja üresen"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "a megadott cím formátuma legyen socks5://host:port (port: 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "Az explorer_links-nek logikai értéket kell tartalmaznia"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "Az explorer_notice_seen-nek logikai értéket kell tartalmaznia"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "nem sikerült felépíteni a core tokio futtatót: {}"
+
+msgid "failed to show the window: {}"
+msgstr "nem sikerült megjeleníteni az ablakot: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "nem sikerült létrehozni a core-commands szálát: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "nem sikerült létrehozni a core-lane-{} munkáscsövet: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "nem sikerült létrehozni a core-restart szálát: {}"
+
+msgid "fee included: total "
+msgstr "díj beleszámítva: összesen "
+
+msgid "fetch previews without asking"
+msgstr "előnézetek letöltése kérdezés nélkül"
+
+msgid "few peers: {}"
+msgstr "kevés hálózati partner: {}"
+
+msgid "field"
+msgstr "mező"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "A gui.toml üres; a mentés betöltése (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "a gui.toml nem érvényes TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: nem sikerült írni a fájlba: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: ismeretlen hálózat {} (várt: \"mainnet\", \"main\" vagy \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: ismeretlen időzóna; a felismert időzóna használata"
+
+msgid "history re-fetched: {}"
+msgstr "előzmények újra lekérve: {}"
+
+msgid "import warning {}: {}"
+msgstr "{}. importálási figyelmeztetés: {}"
+
+msgid "import warnings card"
+msgstr "Az importálási figyelmeztetések kártyája"
+
+msgid "in {} d {} h"
+msgstr "{} nap {} óra múlva"
+
+msgid "in {} h {} min"
+msgstr "{} óra {} perc múlva"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "hiányos: a(z) {} alatti blokkok előzményeinek átvizsgálása még hátravan"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "Az InstantSend- és ChainLock-ellenőrzések nem érhetők el ({}). A fizetések továbbra is megérkeznek."
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "érvénytelen SOCKS5-bejegyzés: „{}” (a szükséges formátum: socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "IPFS-kártya"
+
+msgid "is left for the next run"
+msgstr "a következő egyesítési menetre marad"
+
+msgid "is not confirmed yet"
+msgstr "még nincs megerősítve"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "kevesebbet ér, mint amennyibe az elköltése kerülne, ezért megmarad"
+
+msgid "just now"
+msgstr "most"
+
+msgid "kit — address input"
+msgstr "készlet — cím bevitel"
+
+msgid "kit — amount input"
+msgstr "készlet — összeg bevitel"
+
+msgid "kit — amount text"
+msgstr "készlet — összeg szöveg"
+
+msgid "kit — countdown"
+msgstr "kit — visszaszámlálás"
+
+msgid "kit — date picker"
+msgstr "kit — dátumválasztó"
+
+msgid "kit — lock button"
+msgstr "kit — zárolás gomb"
+
+msgid "kit — page header"
+msgstr "kit — oldalcím"
+
+msgid "kit — qr view"
+msgstr "készlet — QR nézet"
+
+msgid "kit — sheet"
+msgstr "készlet — lap"
+
+msgid "kit — skeleton"
+msgstr "kit — váz"
+
+msgid "kit — toast"
+msgstr "készlet — értesítés"
+
+msgid "kit — tooltip"
+msgstr "kit — eszköztipp"
+
+msgid "latest release"
+msgstr "legutóbbi kiadás"
+
+msgid "locked"
+msgstr "zárolva"
+
+msgid "looking for fast peers"
+msgstr "Gyors hálózati partnerek keresése"
+
+msgid "name check card"
+msgstr "Névellenőrzési kártya"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "A hálózatváltás sikertelen ({}). A tárca a korábbi hálózati beállításokkal indult újra"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "A hálózatváltás sikertelen ({}){}. A tárca Core szolgáltatása nem fut"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "A network-nek szövegnek kell lennie (\"mainnet\", \"main\" vagy \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "az előnézetek letöltése letiltva"
+
+msgid "no address to copy"
+msgstr "nincs másolható cím"
+
+msgid "no balance yet"
+msgstr "még nincs egyenleg"
+
+msgid "no broadcaster wired"
+msgstr "nincs bekötött közvetítő"
+
+msgid "no gui.toml loaded"
+msgstr "nincs betöltve gui.toml fájl"
+
+msgid "no peers reported yet"
+msgstr "Még nincs adat a hálózati partnerekről"
+
+msgid "no resolve door is wired"
+msgstr "nincs bekötött feloldókapu"
+
+msgid "no transaction selected"
+msgstr "nincs kiválasztott tranzakció"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "még nincs tárca — először hozzon létre, állítson vissza vagy importáljon egyet"
+
+msgid "nothing to copy"
+msgstr "nincs mit másolni"
+
+msgid "nothing was sent"
+msgstr "semmit sem küldött el a tárca"
+
+msgid "panicked (no message)"
+msgstr "panik (üzenet nélkül)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "A peer_limit-nek pozitív egész számnak kell lennie"
+
+msgid "prices card"
+msgstr "Árfolyamkártya"
+
+msgid "qr code"
+msgstr "QR-kód"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: nem sikerült létrehozni a leállítási szálát; kilépés tiszta leállás nélkül"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: a leállás meghaladta az 5 mp-t; kilépés figyelmeztetéssel"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… vagy illessze be"
+
+msgid "reading 1 block for futures and assets"
+msgstr "1 blokk beolvasása időzárolt utalások és eszközök kereséséhez"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "{} blokk beolvasása időzárolt utalások és eszközök kereséséhez"
+
+msgid "reconnect failed: {}"
+msgstr "újracsatlakozás sikertelen: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "A blokkböngészőn kívülre mutató link elutasítva: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "nem https About linket utasított el: {}"
+
+msgid "release notes"
+msgstr "kiadási jegyzetek"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "A scheme értéke csak „classic”, „blue” vagy „ink” lehet (megadott érték: {})"
+
+msgid "scroll position"
+msgstr "görgetési pozíció"
+
+msgid "second"
+msgstr "másodperc"
+
+msgid "seconds"
+msgstr "másodperc"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "állítsa be a $RL_DATA_DIR vagy $APPDATA változót"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "állítsa be a $RL_DATA_DIR, $XDG_DATA_HOME vagy $HOME változót"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "A show_peers_on_home-nek logikai értéket kell tartalmaznia"
+
+msgid "skeleton content"
+msgstr "betöltési helyőrző"
+
+msgid "skeleton row"
+msgstr "betöltési helyőrző sor"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: a létrehozás sikertelen: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: az adatmappában már van tárca (Lock útvonal); az élő tesztnek friss mappát kell használnia"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "A socks5-nek szövegnek kell lennie (\"socks5://host:port\" URL vagy \"\" proxy nélkül)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "A socks5_enabled igaz, de a socks5 üres (adjon meg egy \"socks5://host:port\" címet, vagy kapcsolja ki a proxyt)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "A socks5_enabled-nek logikai értéket kell tartalmaznia"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "A tranzakciós por küszöbértéke alatti RTM-visszajáró ({} sat) hozzáadódott a díjhoz"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "A tranzakciós por küszöbértéke alatti visszajáró ({} sat) hozzáadódott a díjhoz"
+
+msgid "subnet"
+msgstr "alhálózat"
+
+msgid "subnets"
+msgstr "alhálózatok"
+
+msgid "the name contains a control character"
+msgstr "a név vezérlőkaraktert tartalmaz"
+
+msgid "the name is empty"
+msgstr "a név üres"
+
+msgid "the name is longer than 64 characters"
+msgstr "a név hosszabb, mint 64 karakter"
+
+msgid "the recovery words"
+msgstr "a visszaállítási szavak"
+
+msgid "the reset code"
+msgstr "a visszaállítási kód"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "A témának \"light\", \"dark\" vagy \"system\" kell lennie (érték: {})"
+
+msgid "this future costs "
+msgstr "ennek az időzárolt utalásnak a díja "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "Az időzárolt utalás hálózati díja {} RTM a bányászdíjon felül"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "A time_format-nek \"12h\" vagy \"24h\" kell lennie (érték: {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "A time_zone értéke IANA-időzónanév legyen, például „America/New_York” (megadott érték: {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "A time_zone_manual-nek logikai értéket kell tartalmaznia"
+
+msgid "toggle"
+msgstr "kapcsoló"
+
+msgid "tomorrow around {}"
+msgstr "holnap {} körül"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "A two_step_nudge-nek \"later\" vagy \"dismissed\" kell lennie"
+
+msgid "unlocks in ~{}"
+msgstr "feloldás ~{} múlva"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "feloldás ~{} múlva (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "a megerősítés után {} elteltével oldódik fel"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "a megerősítés után {} vagy {} elteltével oldódik fel, attól függően, melyik telik le előbb"
+
+msgid "updates card"
+msgstr "Frissítési kártya"
+
+msgid "waiting for confirmation"
+msgstr "megerősítésre vár"
+
+msgid "waiting for confirmation time"
+msgstr "várakozás a megerősítés időpontjára"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "csak megfigyelésre – az egyenlegek láthatók, küldeni nem lehet"
+
+msgid "word {}"
+msgstr "{}. szó"
+
+msgid "word {}: {}"
+msgstr "{}. szó: {}"
+
+msgid "words error"
+msgstr "Hiba a szavak megjelenítésekor"
+
+msgid "words warning"
+msgstr "Figyelmeztetés a visszaállítási szavakról"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (mélység {})"
+
+msgid "your IPFS gateway"
+msgstr "az Ön IPFS-átjárója"
+
+msgid "{} (yours) {}"
+msgstr "{} (saját) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} alkalommal)"
+
+msgid "{} blocks"
+msgstr "{} blokk"
+
+msgid "{} bytes"
+msgstr "{} bájt"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} megváltozott: az őrnek el kell utasítania"
+
+msgid "{} coins too small to move were left"
+msgstr "{} érme maradt a tárcában, mert túl kicsi az értékük a továbbküldéshez"
+
+msgid "{} d ago"
+msgstr "{} nappal ezelőtt"
+
+msgid "{} days"
+msgstr "{} nap"
+
+msgid "{} h ago"
+msgstr "{} órával ezelőtt"
+
+msgid "{} h {} min"
+msgstr "{} óra {} perc"
+
+msgid "{} hours"
+msgstr "{} óra"
+
+msgid "{} inputs"
+msgstr "{} bemenet"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "A(z) {} zárolt okoscsomópont-fedezet ({} RTM) kimarad az egyesítésből, és a tárcában marad."
+
+msgid "{} min"
+msgstr "{} perc"
+
+msgid "{} min ago"
+msgstr "{} perccel ezelőtt"
+
+msgid "{} minutes"
+msgstr "{} perc"
+
+msgid "{} must be a positive integer"
+msgstr "A(z) {} értéke csak pozitív egész szám lehet"
+
+msgid "{} of {}"
+msgstr "{} / {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} / {} egyesítve. A hálózat 1 tranzakciót nem fogadott el"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} / {} összevonva. 1 tranzakciót nem fogadtak el. A hozzá tartozó {} esetében nem történt változás."
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} / {} összevonva. 1 tranzakciót nem fogadtak el. A hozzá tartozó {} esetében nem történt változás."
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} / {} egyesítve. A hálózat {} tranzakciót nem fogadott el"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} / {} összevonva. {} tranzakciót nem fogadtak el. A hozzájuk tartozó {} esetében nem történt változás."
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} / {} összevonva. {} tranzakciót nem fogadtak el. A hozzájuk tartozó {} esetében nem történt változás."
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} / {} hálózati partner csatlakozott, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} / {} szó"
+
+msgid "{} or {}"
+msgstr "{} vagy {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} kimenet, ahol a vázlat {}-t mutat"
+
+msgid "{} peers"
+msgstr "{} hálózati partner"
+
+msgid "{} sats · {} RTM"
+msgstr "{} sat · {} RTM"
+
+msgid "{} seconds"
+msgstr "{} másodperc"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} költött érmék {} bemenethez"
+
+msgid "{} transactions"
+msgstr "{} tranzakció"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} tranzakció elküldve. A Tevékenység nézetben saját tárcába küldött tranzakciókként jelennek meg."
+
+msgid "{} units"
+msgstr "{} egység"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} tárca adatbázis {} alatt (a v0 egy tárca futtatását támogat adatkönyvtáronként)"
+
+msgid "{} words"
+msgstr "{} szó"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} a minimális értékhatárnál kisebb kimenetet eredményezne. A {} sat bányászdíj levonása után {} sat maradna, ami kevesebb a {} sat értékhatárnál"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · nem ellenőrzött metaadatok – a küldés letiltva"
+
+msgid "{} · outside this wallet"
+msgstr "{} · ezen a tárcán kívül"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} kibocsátás = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Egy hálózati partner elutasította ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} hálózati partner – {} {}"
+
+msgid "{}: met"
+msgstr "{}: teljesült"
+
+msgid "{}: not met"
+msgstr "{}: nem teljesült"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} tanúsítványa nem ellenőrizhető, mert a mentett tanúsítványok fájlja ({} az adatmappában) sérült. A tárca ezért nem használja ezt a szervert. Az újrakezdéshez helyezze át a fájlt az adatmappából"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok fájlja ({} az adatmappában) nem írható. A tárca ezért nem használja ezt a szervert. Ellenőrizze, hogy írható-e az adatmappa, és van-e szabad lemezterület"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert. Lehet, hogy a szervernek új kulcsa van, vagy valaki lehallgatja a kapcsolatot"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Célcím"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Visszaállítás"

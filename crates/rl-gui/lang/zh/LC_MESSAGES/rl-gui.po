@@ -1,0 +1,4160 @@
+# Raptor Lite GUI texts, zh. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh\n"
+
+msgid " (about {} if confirmed now)"
+msgstr "（若现在确认，约 {}）"
+
+msgid " Fee Estimate: {}."
+msgstr " 手续费估算：{}。"
+
+msgid " RTM for the fee."
+msgstr " RTM 作为手续费。"
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM，超过此钱包的 255 RTM 上限。未发送任何内容。"
+
+msgid " Run again after they confirm to combine those."
+msgstr " 等这些交易确认后，请再次运行合并工具来合并这些输出。"
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " 此设置文件配置了 SOCKS5 代理。使用默认设置时将绕过该代理连接。"
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " 已存在于网络中。未产生任何支出。请选择其他名称后重试。"
+
+msgid " are already used. Nothing was spent."
+msgstr " 的铸造次数已全部用完。未产生任何支出。"
+
+msgid " decimal place"
+msgstr " 位小数"
+
+msgid " decimal places"
+msgstr " 位小数"
+
+msgid " filter"
+msgstr " 筛选"
+
+msgid " inputs"
+msgstr " 个输入"
+
+msgid " mints are used."
+msgstr " 次铸造机会均已用完。"
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" 不是支持的货币（列表固定）"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" 不是有效的 host:port 服务器条目"
+
+msgid "#{} is listed twice"
+msgstr "#{} 被列出了两次"
+
+msgid "#{} is not held"
+msgstr "未持有 #{}"
+
+msgid "(unknown)"
+msgstr "（未知）"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr "，且备用重启也失败了（{}）"
+
+msgid ", ready {}"
+msgstr "，{} 就绪"
+
+msgid ", whichever comes first"
+msgstr "，以先达到的条件为准"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} 启动（unix 时间 {}）"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke 仅在 regtest 上运行（网络为 {}）"
+
+msgid "0 to 8"
+msgstr "0 到 8"
+
+msgid "1 block"
+msgstr "1 个区块"
+
+msgid "1 day"
+msgstr "1 天"
+
+msgid "1 hour"
+msgstr "1 小时"
+
+msgid "1 input"
+msgstr "1 个输入"
+
+msgid "1 minute"
+msgstr "1 分钟"
+
+msgid "1 peer"
+msgstr "1 个节点"
+
+msgid "1 second"
+msgstr "1 秒"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 到 65535。此后无法增加。"
+
+msgid "1 transaction"
+msgstr "1 笔交易"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "已发送 1 笔交易，在“活动”中显示为向自己转账。"
+
+msgid "12 characters"
+msgstr "12 个字符"
+
+msgid "12 words"
+msgstr "12 个助记词"
+
+msgid "12-hour"
+msgstr "12 小时制"
+
+msgid "24 words"
+msgstr "24 个助记词"
+
+msgid "24-hour"
+msgstr "24 小时制"
+
+msgid "2FA code"
+msgstr "2FA 验证码"
+
+msgid "2FA is off."
+msgstr "2FA 已关闭。"
+
+msgid "2FA is on."
+msgstr "2FA 已开启。"
+
+msgid "2FA is still on."
+msgstr "2FA 仍处于开启状态。"
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "未开启 2FA。请返回并重新开始设置。"
+
+msgid "2FA was turned off with {} on {}"
+msgstr "已使用 {} 关闭 2FA（{}）"
+
+msgid "3 peers"
+msgstr "3 个节点"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 到 128 个字符：A-Z、0-9、点、下划线"
+
+msgid "6 peers"
+msgstr "6 个节点"
+
+msgid "6-digit code"
+msgstr "6 位数字验证码"
+
+msgid "<current month>"
+msgstr "<当前月份>"
+
+msgid "<genesis month>"
+msgstr "<创世月份>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "锁定付款会立即发送 RTM。交易确认后，接收方须等到经过设定的区块数或时长，才能花费这笔款项。"
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "此方案包含一笔已锁定的智能节点抵押金。未发送任何内容。"
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "金额恰好等于智能节点抵押金的一笔资金会被锁定，发送、归集或合并时都不会动用这笔资金。"
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "已存在同名文件。请另选名称。"
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "已存在同名文件。请选择其他名称或文件夹。"
+
+msgid "A lower-case letter"
+msgstr "一个小写字母"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "挖矿奖励和智能节点奖励。"
+
+msgid "A mining reward."
+msgstr "挖矿奖励。"
+
+msgid "A mint is waiting for a block."
+msgstr "有一笔铸造交易正在等待打包进区块。"
+
+msgid "A number"
+msgstr "一个数字"
+
+msgid "A smartnode reward."
+msgstr "智能节点奖励。"
+
+msgid "A special character"
+msgstr "一个特殊字符"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "此文件夹中已存在钱包。请重启 Raptor Lite 以打开该钱包"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "此文件夹中已存在钱包。请重启 Raptor Lite 以打开该钱包。"
+
+msgid "A wallet with this name"
+msgstr "使用此名称的钱包"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "已存在同名钱包。请另选名称。"
+
+msgid "About"
+msgstr "关于"
+
+msgid "About the time zone"
+msgstr "关于时区"
+
+msgid "About {} left"
+msgstr "剩余约 {}"
+
+msgid "Account xpub (watch-only)"
+msgstr "账户 xpub（仅观察）"
+
+msgid "Activity"
+msgstr "活动"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Address"
+msgstr "地址"
+
+msgid "Address book"
+msgstr "地址簿"
+
+msgid "Address copied"
+msgstr "地址已复制"
+
+msgid "Address is required"
+msgstr "地址必填"
+
+msgid "Address outside this wallet"
+msgstr "此钱包外的地址"
+
+msgid "Addresses I send to"
+msgstr "付款对象的地址"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "这些是您保存的付款对象地址。发往这些地址的币会从此钱包转出。"
+
+msgid "All"
+msgstr "全部"
+
+msgid "All "
+msgstr "所有 "
+
+msgid "All 3 mints are used."
+msgstr "所有 3 次铸造机会均已用完。"
+
+msgid "All files"
+msgstr "所有文件"
+
+msgid "All mints of "
+msgstr "资产 "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "资产 GOLD 的铸造次数已全部用完。未产生任何支出。"
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "资产 {} 的铸造次数已全部用完。未产生任何支出。"
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "钱包的所有连接（节点、Electrum、价格、更新、IPFS）均通过代理。代理不可用时，钱包不会建立连接。"
+
+msgid "All {} mints are used."
+msgstr "所有 {} 次铸造机会均已用完。"
+
+msgid "All {} words valid"
+msgstr "这 {} 个单词均有效"
+
+msgid "Allow changes later"
+msgstr "允许后续更改"
+
+msgid "Allow previews"
+msgstr "允许预览"
+
+msgid "Allowed"
+msgstr "允许"
+
+msgid "Always on"
+msgstr "始终开启"
+
+msgid "Amount"
+msgstr "金额"
+
+msgid "Amount (RTM)"
+msgstr "金额 (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "金额（法币）"
+
+msgid "Amount ({})"
+msgstr "金额 ({})"
+
+msgid "Amount copied"
+msgstr "金额已复制"
+
+msgid "Amount is too large"
+msgstr "金额过大"
+
+msgid "Amount must be more than zero"
+msgstr "金额必须大于零"
+
+msgid "Amount per mint"
+msgstr "每次铸造数量"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "金额一律向下舍入：{} 显示为 {}。"
+
+msgid "Amounts show in full: {}."
+msgstr "金额完整显示：{}。"
+
+msgid "An ID is too large"
+msgstr "ID 过大"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "资产是 Raptoreum 上的代币。每种资产分别记录可互换单位的数量，或一组唯一 ID（NFT）。"
+
+msgid "An input consolidation is already running"
+msgstr "已有一项交易输入合并正在进行"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "已有一项交易输入合并正在进行。未发送任何内容"
+
+msgid "An upper-case letter"
+msgstr "一个大写字母"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "另一笔交易正在花费同一批币，因此这笔付款很可能无法成功。再次发送前请查看“活动”。相关资金将保持预留，直到其中一笔交易得到确认（最长 48 小时）"
+
+msgid "Another wallet's address…"
+msgstr "另一个钱包的地址…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "只要钱包处于解锁状态，任何能操作这台电脑的人都可以发送资金。"
+
+msgid "Apr"
+msgstr "4月"
+
+msgid "April"
+msgstr "四月"
+
+msgid "Ask again before sending"
+msgstr "发送前再次确认"
+
+msgid "Ask first"
+msgstr "先询问"
+
+msgid "Ask the Electrum servers"
+msgstr "向 Electrum 服务器查询"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "向 {} 请求此资产的元数据？服务器将得知您对此资产感兴趣。"
+
+msgid "Asking the Electrum servers"
+msgstr "正在向 Electrum 服务器查询"
+
+msgid "Asking the server…"
+msgstr "正在向服务器请求元数据…"
+
+msgid "Asking {}…"
+msgstr "正在向 {} 请求元数据…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "向 Electrum 服务器发起查询。服务器会获知您的 IP 地址和您查询的地址（VPN 可隐藏您的真实 IP 地址）。"
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "每天向 GitHub 查询一次是否有新版 Raptor Lite。不会自动下载任何内容。"
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "解锁时需输入验证器应用生成的验证码。此功能保护这台电脑上的 Raptor Lite。拿到钱包文件副本且知道密码的人仍能打开钱包，因此请使用高强度密码。"
+
+msgid "Asset ID"
+msgstr "资产 ID"
+
+msgid "Asset amount"
+msgstr "资产数量"
+
+msgid "Asset caption"
+msgstr "资产标题"
+
+msgid "Asset decimals"
+msgstr "资产小数位数"
+
+msgid "Asset detail"
+msgstr "资产详情"
+
+msgid "Asset name"
+msgstr "资产名称"
+
+msgid "Asset preview"
+msgstr "资产预览"
+
+msgid "Asset unique IDs"
+msgstr "资产唯一 ID"
+
+msgid "Asset unit"
+msgstr "资产单位"
+
+msgid "Asset · confirmed"
+msgstr "资产 · 已确认"
+
+msgid "Assets"
+msgstr "资产"
+
+msgid "Aug"
+msgstr "8月"
+
+msgid "August"
+msgstr "八月"
+
+msgid "Authenticator code"
+msgstr "验证器验证码"
+
+msgid "Auto-lock"
+msgstr "自动锁定"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "自动锁定 · 发送 · 密码 · 显示助记词（备份）"
+
+msgid "Available"
+msgstr "可用"
+
+msgid "Available "
+msgstr "可用 "
+
+msgid "Available: {} RTM"
+msgstr "可用：{} RTM"
+
+msgid "Available: … RTM"
+msgstr "可用：… RTM"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Back up first:"
+msgstr "请先备份："
+
+msgid "Back up the wallet file"
+msgstr "备份钱包文件"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "备份钱包文件（加密）"
+
+msgid "Backup file"
+msgstr "备份文件"
+
+msgid "Backup password"
+msgstr "备份密码"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "备份已恢复。请使用该钱包的密码解锁。钱包将从备份时的进度继续同步。"
+
+msgid "Backup saved ({}) as {}"
+msgstr "备份（{}）已保存为 {}"
+
+msgid "Balance"
+msgstr "余额"
+
+msgid "Base32 in fours"
+msgstr "Base32 每四位一组"
+
+msgid "Before you make a new address"
+msgstr "创建新地址前"
+
+msgid "Begin"
+msgstr "开始"
+
+msgid "Begin(Ok(redacted))"
+msgstr "开始(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "区块高度：{}"
+
+msgid "Block {}"
+msgstr "区块 {}"
+
+msgid "Block {} of {}"
+msgstr "第 {} 个区块，共 {} 个"
+
+msgid "Blocks"
+msgstr "区块"
+
+msgid "Blocks line"
+msgstr "区块行"
+
+msgid "Blue"
+msgstr "蓝色"
+
+msgid "Build future send"
+msgstr "生成锁定付款交易"
+
+msgid "Building…"
+msgstr "正在生成交易…"
+
+msgid "Button"
+msgstr "按钮"
+
+msgid "C:\\\\Windows"
+msgstr "C:\\Windows"
+
+msgid "CSV file"
+msgstr "CSV 文件"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "由于有多个地址，无法复制"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "由于有多个输出，无法复制"
+
+msgid "Catching up 1 new block"
+msgstr "正在同步 1 个新区块"
+
+msgid "Catching up {} new blocks"
+msgstr "正在同步 {} 个新区块"
+
+msgid "Certificate question"
+msgstr "确认是否信任证书"
+
+msgid "Change password"
+msgstr "更改密码"
+
+msgid "Change — back to your wallet"
+msgstr "找零将退回您的钱包"
+
+msgid "Changes later"
+msgstr "后续更改"
+
+msgid "Changing the switch failed — try again"
+msgstr "切换开关失败——请重试"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "通过 Raptoreum 区块浏览器检查资产名称"
+
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgid "Check the fields marked in red."
+msgstr "请检查标红的字段。"
+
+msgid "Check this computer's date and time."
+msgstr "检查此计算机的日期和时间。"
+
+msgid "Checking a few blocks once more"
+msgstr "再次检查几个区块"
+
+msgid "Checking for spent coins"
+msgstr "正在检查哪些币已被花费"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "正在检查哪些币已被花费，{}/{}"
+
+msgid "Checking payment {} of {}"
+msgstr "正在检查第 {} 笔付款，共 {} 笔"
+
+msgid "Chip"
+msgstr "标签"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "请选择由 Raptor Lite 创建的备份文件，为钱包命名，并输入创建备份时所用的密码。"
+
+msgid "Choose a file name"
+msgstr "选择文件名"
+
+msgid "Choose a file name for the backup."
+msgstr "为备份选择文件名。"
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "请选择 Raptor Lite 数据文件夹之外的文件夹。"
+
+msgid "Choose a new password"
+msgstr "设置新密码"
+
+msgid "Choose a password"
+msgstr "设置密码"
+
+msgid "Choose a strong password"
+msgstr "设置高强度密码"
+
+msgid "Choose a wallet name"
+msgstr "选择钱包名称"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "请从此钱包的自有地址中选择"
+
+msgid "Choose the backup file."
+msgstr "选择备份文件。"
+
+msgid "Choose wallet file…"
+msgstr "选择钱包文件…"
+
+msgid "Clear end date"
+msgstr "清除结束日期"
+
+msgid "Clear start date"
+msgstr "清除开始日期"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Close anyway"
+msgstr "仍要关闭"
+
+msgid "Close menu"
+msgstr "关闭菜单"
+
+msgid "Close the status legend"
+msgstr "关闭状态图例"
+
+msgid "Close window note"
+msgstr "关闭窗口备注"
+
+msgid "Code"
+msgstr "验证码"
+
+msgid "Code from your app"
+msgstr "验证器应用中的验证码"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "锁定付款中的币会在经过设定的区块数或时长后解锁。"
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "因锁定付款而被锁定的币保留在此钱包中。"
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "目前无法花费的币保留在此钱包中。"
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "金额小到不值得单独花费的币，到账时会被冻结。解冻其中一笔，即可与其他币一起花费。"
+
+msgid "Coins you can spend now."
+msgstr "您现在可以花费的币。"
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "您现在可以花费的币。标有 ≈ 的金额是按您所选货币换算的估值。"
+
+msgid "Colour scheme"
+msgstr "配色方案"
+
+msgid "Combine inputs smaller than"
+msgstr "合并低于此金额的输入"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "将许多小额输入合并为少数大额输入，以便大额付款在一笔交易中完成。"
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "合并输入会将它们的地址在区块链上关联起来。未使用的地址可使结果与您已共享的地址保持分离。"
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "合并输入需要此钱包的密钥。仅观察钱包无法合并输入"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "Confirm and send"
+msgstr "确认并发送"
+
+msgid "Confirmation question"
+msgstr "确认提示"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "确认数：{} · 区块高度：{}"
+
+msgid "Confirmed"
+msgstr "已确认"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "已确认：通常需要 6 个区块确认。经 InstantSend 锁定的付款只需 1 个区块确认。"
+
+msgid "Conflicted"
+msgstr "冲突"
+
+msgid "Connect to the network"
+msgstr "连接网络"
+
+msgid "Connecting"
+msgstr "正在连接"
+
+msgid "Connecting to peers"
+msgstr "正在连接节点"
+
+msgid "Connecting…"
+msgstr "连接中…"
+
+msgid "Connections"
+msgstr "连接"
+
+msgid "Contact"
+msgstr "联系人"
+
+msgid "Contact address"
+msgstr "联系人地址"
+
+msgid "Contact address copied"
+msgstr "联系人地址已复制"
+
+msgid "Contact name"
+msgstr "联系人名称"
+
+msgid "Continue"
+msgstr "继续"
+
+msgid "Copied"
+msgstr "已复制"
+
+msgid "Copy address"
+msgstr "复制地址"
+
+msgid "Copy amount"
+msgstr "复制金额"
+
+msgid "Copy contact address"
+msgstr "复制联系人地址"
+
+msgid "Copy contact address {}"
+msgstr "复制联系人地址 {}"
+
+msgid "Copy failed"
+msgstr "复制失败"
+
+msgid "Copy input address"
+msgstr "复制输入地址"
+
+msgid "Copy my address"
+msgstr "复制我的地址"
+
+msgid "Copy my address {}"
+msgstr "复制我的地址 {}"
+
+msgid "Copy output address"
+msgstr "复制输出地址"
+
+msgid "Copy payment link"
+msgstr "复制支付链接"
+
+msgid "Copy transaction ID"
+msgstr "复制交易 ID"
+
+msgid "Copy transaction id"
+msgstr "复制交易 ID"
+
+msgid "Copy {}"
+msgstr "复制 {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "无法打开区块浏览器：{}"
+
+msgid "Could not open the link: {}"
+msgstr "无法打开链接：{}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "无法打开此钱包的历史记录，正在重试。在成功打开前，余额和活动记录可能不完整。"
+
+msgid "Could not save the contact"
+msgstr "无法保存联系人"
+
+msgid "Could not save the label"
+msgstr "无法保存标签"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "无法验证资产 {} 的元数据… — 将重试"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "无法备份钱包。请重试。"
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "无法更改抵押金的锁定状态。请重试"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "暂时无法查询此名称。创建资产时，网络会检查名称。如果名称已被占用，则不会收费。"
+
+msgid "Couldn't count the transactions."
+msgstr "无法统计交易。"
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "无法创建钱包。请重试"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "无法获取未使用的地址。请重试"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "无法导入钱包。请检查输入内容并重试"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "无法加载活动。请重新打开活动页面重试。"
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "无法加载您的设置。正在重试"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "无法生成合并方案。请重试"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "无法连接 Electrum 服务器。改用点对点网络（较慢，更私密）。"
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "无法连接网络，因此未发送任何内容。请检查您的互联网连接并重试"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "无法读取或保存钱包文件。请检查文件夹和磁盘剩余空间，然后重试"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "无法读取该文件。请重试或选择其他文件。"
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "无法读取钱包的交易。请重试。"
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "无法恢复备份。请重试。"
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "无法恢复钱包。请检查输入内容并重试"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "无法将备份保存到该位置。请检查文件夹后重试。"
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "无法将文件保存到该位置。请检查文件夹并重试。"
+
+msgid "Couldn't save your settings. Try again"
+msgstr "无法保存您的设置。请重试"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "无法开启预览。请重试"
+
+msgid "Counting…"
+msgstr "正在统计…"
+
+msgid "Create a new wallet"
+msgstr "创建新钱包"
+
+msgid "Create a wallet"
+msgstr "创建钱包"
+
+msgid "Create asset"
+msgstr "创建资产"
+
+msgid "Create wallet"
+msgstr "创建钱包"
+
+msgid "Create {}"
+msgstr "创建 {}"
+
+msgid "Created asset {}"
+msgstr "已创建资产 {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "创建需 {} RTM。每次铸造另需 {} RTM。网络设定此手续费。名称先到先得。"
+
+msgid "Creation fee"
+msgstr "创建手续费"
+
+msgid "Currency"
+msgstr "货币"
+
+msgid "Current password"
+msgstr "当前密码"
+
+msgid "Custom"
+msgstr "自定义"
+
+msgid "Custom fee (sat/vB)"
+msgstr "自定义手续费 (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "自定义 · {} sat/vB"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Data (OP_RETURN)"
+msgstr "数据 (OP_RETURN)"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "文件中的日期使用此时区。若要更改，请打开“设置 → 时间”，开启“手动调整时区”，并选择一个时区。"
+
+msgid "Day"
+msgstr "日"
+
+msgid "Days"
+msgstr "天"
+
+msgid "Dec"
+msgstr "12月"
+
+msgid "December"
+msgstr "十二月"
+
+msgid "Decimal places"
+msgstr "小数位数"
+
+msgid "Decimals"
+msgstr "小数位数"
+
+msgid "Decimals: {}"
+msgstr "小数位数：{}"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Delete {}"
+msgstr "删除 {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "删除 {}？交易历史列表也将不再显示此名称。"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Digits only"
+msgstr "仅限数字"
+
+msgid "Dismiss"
+msgstr "关闭"
+
+msgid "Dismiss the 2FA line"
+msgstr "隐藏 2FA 提示"
+
+msgid "Don't send"
+msgstr "不发送"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Download block headers"
+msgstr "下载区块头"
+
+msgid "Downloading headers"
+msgstr "正在下载区块头"
+
+msgid "Downloading headers, {}"
+msgstr "正在下载区块头，{}"
+
+msgid "Downloading older headers"
+msgstr "正在下载旧区块头"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "仅在打开资产时，从 IPFS 网关下载预览图片。"
+
+msgid "Dropped"
+msgstr "已丢弃"
+
+msgid "Dump file"
+msgstr "转储文件"
+
+msgid "Duration is too large"
+msgstr "时长超出上限"
+
+msgid "Dust"
+msgstr "粉尘"
+
+msgid "ETA line"
+msgstr "预计时间行"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "每次铸造都会生成指定数量的代币。该数量在创建资产时确定。"
+
+msgid "Economy"
+msgstr "经济"
+
+msgid "Edit contact"
+msgstr "编辑联系人"
+
+msgid "Edit label"
+msgstr "编辑标签"
+
+msgid "Edit label of {}"
+msgstr "编辑 {} 的标签"
+
+msgid "Edit transaction label"
+msgstr "编辑交易标签"
+
+msgid "Edit {}"
+msgstr "编辑 {}"
+
+msgid "Electrum servers"
+msgstr "Electrum 服务器"
+
+msgid "Electrum, verified"
+msgstr "Electrum（结果经验证）"
+
+msgid "Empty script"
+msgstr "空脚本"
+
+msgid "Empty: use the curated servers"
+msgstr "留空：使用精选服务器"
+
+msgid "Enable Electrum"
+msgstr "启用 Electrum"
+
+msgid "End date"
+msgstr "结束日期"
+
+msgid "Enter 0 to 8."
+msgstr "请输入 0 至 8 的数值。"
+
+msgid "Enter a duration"
+msgstr "请输入持续时间"
+
+msgid "Enter a file name for the backup."
+msgstr "输入备份文件名。"
+
+msgid "Enter a file name for the export."
+msgstr "请为导出文件指定名称。"
+
+msgid "Enter a number from 1 to 65535."
+msgstr "请输入 1 到 65535 之间的数字。"
+
+msgid "Enter a number like 1.5"
+msgstr "请输入数字，例如 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "请输入分钟数"
+
+msgid "Enter a password."
+msgstr "请输入密码。"
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "请输入有效的助记词（12 或 24 个单词）"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "请输入用于接收铸造所得资产的有效 RTM 地址。"
+
+msgid "Enter a whole number"
+msgstr "请输入整数"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "请输入 1 到 21,000,000,000 之间的整数。"
+
+msgid "Enter an amount"
+msgstr "请输入金额"
+
+msgid "Enter an amount above zero"
+msgstr "请输入大于零的金额"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "请输入 1 至 60 的分钟数"
+
+msgid "Enter the code from your authenticator app."
+msgstr "请输入验证器应用中的验证码。"
+
+msgid "Enter the password the backup was made with."
+msgstr "输入创建备份时使用的密码。"
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "请输入 dumpwallet 所生成文件的路径"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "请输入开启双因素认证（2FA）时保存的重置码，以及您的密码。这样会关闭 2FA，钱包仍保持锁定。"
+
+msgid "Enter the reset code."
+msgstr "请输入重置码。"
+
+msgid "Enter the wallet password."
+msgstr "输入钱包密码。"
+
+msgid "Enter your WIF private key"
+msgstr "请输入您的 WIF 私钥"
+
+msgid "Enter your account xpub"
+msgstr "请输入您的账户 xpub"
+
+msgid "Enter your current password"
+msgstr "输入当前密码"
+
+msgid "Enter your password"
+msgstr "输入您的密码"
+
+msgid "Enter your password first"
+msgstr "请先输入密码"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "输入您的助记词和密码。这将关闭双因素认证（2FA）；钱包保持锁定状态。"
+
+msgid "Enter your recovery words."
+msgstr "请输入助记词。"
+
+msgid "Escape"
+msgstr "Esc 键"
+
+msgid "Estimating time left"
+msgstr "正在估算剩余时间"
+
+msgid "Exceeds the held amount ({})"
+msgstr "超过持有数量（{}）"
+
+msgid "Explorer links"
+msgstr "区块浏览器链接"
+
+msgid "Explorer notice"
+msgstr "区块浏览器提示"
+
+msgid "Explorer notice text"
+msgstr "区块浏览器提示文本"
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Export transactions"
+msgstr "导出交易"
+
+msgid "Export transactions…"
+msgstr "导出交易…"
+
+msgid "Exported {} to {}"
+msgstr "已将 {} 导出到 {}"
+
+msgid "Factory"
+msgstr "出厂"
+
+msgid "Failed to get a receive address"
+msgstr "获取收款地址失败"
+
+msgid "Failed to load activity history"
+msgstr "无法加载活动记录"
+
+msgid "Failed to load assets"
+msgstr "加载资产失败"
+
+msgid "Failed to load futures locks"
+msgstr "无法加载锁定付款的锁定信息"
+
+msgid "Failed to load the address book"
+msgstr "加载地址簿失败"
+
+msgid "Failed to load your addresses"
+msgstr "加载您的地址失败"
+
+msgid "Failed to save the label"
+msgstr "保存标签失败"
+
+msgid "Fallback note"
+msgstr "回退备注"
+
+msgid "Fast"
+msgstr "快速"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "快速模式可能遗漏他人发给您的代币。隐私模式能找到它们。"
+
+msgid "Fast mode privacy note"
+msgstr "快速模式隐私说明"
+
+msgid "Fast mode tokens note"
+msgstr "快速模式代币说明"
+
+msgid "Feb"
+msgstr "2月"
+
+msgid "February"
+msgstr "二月"
+
+msgid "Fee"
+msgstr "手续费"
+
+msgid "Fee breakdown"
+msgstr "手续费明细"
+
+msgid "Fee included"
+msgstr "含手续费"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "手续费率必须为 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "手续费率必须为 {} sat/vB"
+
+msgid "Fee {}"
+msgstr "手续费 {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "从 CoinGecko 获取实时 RTM 价格——该请求会向对方暴露您的 IP 地址。"
+
+msgid "Few peers connected ({})"
+msgstr "连接的节点较少 ({})"
+
+msgid "Fiat"
+msgstr "法币"
+
+msgid "Final"
+msgstr "最终"
+
+msgid "Finish up"
+msgstr "完成"
+
+msgid "Finishing up"
+msgstr "正在执行最后步骤"
+
+msgid "First transaction"
+msgstr "首笔交易"
+
+msgid "From"
+msgstr "从"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "冻结的币保留在此钱包中。"
+
+msgid "Full history cost"
+msgstr "扫描完整交易历史的开销"
+
+msgid "Fully synchronized"
+msgstr "已完全同步"
+
+msgid "Future locked"
+msgstr "锁定付款：已锁定"
+
+msgid "Future unlocked"
+msgstr "锁定付款：已解锁"
+
+msgid "Futures"
+msgstr "锁定付款"
+
+msgid "Futures history"
+msgstr "锁定付款历史记录"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Header {} of {}"
+msgstr "第 {} 个区块头，共 {} 个"
+
+msgid "Hide"
+msgstr "隐藏"
+
+msgid "Hide WIF"
+msgstr "隐藏 WIF"
+
+msgid "Hide password"
+msgstr "隐藏密码"
+
+msgid "Hide words"
+msgstr "隐藏助记词"
+
+msgid "Hides in {}:{}"
+msgstr "将在 {}:{} 后隐藏"
+
+msgid "History"
+msgstr "历史记录"
+
+msgid "Home"
+msgstr "首页"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} 行)"
+
+msgid "Hours"
+msgstr "小时"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "所有者可铸造的次数。最大供应量 = 每次铸造数量 × 铸造次数。"
+
+msgid "How to change the time zone"
+msgstr "如何更改时区"
+
+msgid "I don't know"
+msgstr "我不知道"
+
+msgid "I have saved this"
+msgstr "我已保存此内容"
+
+msgid "I understand — locked over one year"
+msgstr "我了解资金将锁定超过一年"
+
+msgid "I understand — locked over ten years"
+msgstr "我了解资金将锁定超过十年"
+
+msgid "I understand, make a new address"
+msgstr "我明白了，创建新地址"
+
+msgid "I wrote them down"
+msgstr "我已抄下"
+
+msgid "IPFS asset previews"
+msgstr "IPFS 资产预览"
+
+msgid "IPFS hash"
+msgstr "IPFS 哈希"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS 哈希（可选）"
+
+msgid "Idle minutes"
+msgstr "闲置时长（分钟）"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "如果您丢失此钱包文件且没有备份，发送到新地址的币将丢失。"
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "如果关闭此选项，只要钱包处于解锁状态，任何能操作这台电脑的人都可以发送资金。"
+
+msgid "Import a dump file"
+msgstr "导入转储文件"
+
+msgid "Import a private key"
+msgstr "导入私钥"
+
+msgid "Import a wallet"
+msgstr "导入钱包"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "导入已取消，输入的 WIF 私钥已清除"
+
+msgid "Import progress"
+msgstr "导入进度"
+
+msgid "Import progress bar"
+msgstr "导入进度条"
+
+msgid "Import wallet"
+msgstr "导入钱包"
+
+msgid "Import warnings heading"
+msgstr "导入警告标题"
+
+msgid "Include dust in consolidation"
+msgstr "合并时包含粉尘"
+
+msgid "Incoming"
+msgstr "收款"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "已收到的币，对应交易尚未打包进区块。"
+
+msgid "Incoming locks"
+msgstr "收款锁定记录"
+
+msgid "Info: {}"
+msgstr "信息：{}"
+
+msgid "Ink"
+msgstr "墨色"
+
+msgid "Input Consolidation"
+msgstr "交易输入合并"
+
+msgid "Input consolidation"
+msgstr "交易输入合并"
+
+msgid "Inputs"
+msgstr "输入"
+
+msgid "Inputs ({})"
+msgstr "输入（{}）"
+
+msgid "Instant"
+msgstr "即时"
+
+msgid "Instant Send"
+msgstr "即时发送"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "InstantSend 和 ChainLock 检查暂时不可用；付款仍会到达。"
+
+msgid "InstantSend locked"
+msgstr "InstantSend 已锁定"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "InstantSend 已锁定 — 网络已锁定此付款。"
+
+msgid "Internal"
+msgstr "内部"
+
+msgid "Jan"
+msgstr "1月"
+
+msgid "January"
+msgstr "一月"
+
+msgid "Jul"
+msgstr "7月"
+
+msgid "July"
+msgstr "七月"
+
+msgid "Jun"
+msgstr "6月"
+
+msgid "June"
+msgstr "六月"
+
+msgid "Keep it locked"
+msgstr "保持锁定"
+
+msgid "Keep it on"
+msgstr "保持开启"
+
+msgid "Keep open"
+msgstr "保持打开"
+
+msgid "K… (compressed)"
+msgstr "K…（压缩）"
+
+msgid "Label"
+msgstr "标签"
+
+msgid "Label caption"
+msgstr "标签说明"
+
+msgid "Label saved"
+msgstr "标签已保存"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Later"
+msgstr "稍后"
+
+msgid "Latest release: {}"
+msgstr "最新版本：{}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "最新版本：{} · 有可用更新"
+
+msgid "Leave"
+msgstr "退出"
+
+msgid "Leave onboarding?"
+msgstr "退出引导？"
+
+msgid "Less than a minute left"
+msgstr "剩余不到一分钟"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "允许所有者在 Raptor Lite 的后续版本中更改这些设置。"
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "许可证：Raptor Lite 采用 MIT 许可证（见 LICENSE）。基于 Slint 工具包及 secp256k1 和 zeroize 两个 Rust 库构建。"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Link"
+msgstr "链接"
+
+msgid "Load preview"
+msgstr "加载预览"
+
+msgid "Load preview?"
+msgstr "加载预览？"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "从 {} 加载预览？网关将获知您的 IP 地址，以及您打开的是哪项资产。"
+
+msgid "Loading activity…"
+msgstr "正在加载活动…"
+
+msgid "Loading addresses…"
+msgstr "正在加载地址…"
+
+msgid "Loading older activity…"
+msgstr "正在加载更早的活动…"
+
+msgid "Loading preview"
+msgstr "正在加载预览"
+
+msgid "Loading preview…"
+msgstr "正在加载预览…"
+
+msgid "Loading services settings"
+msgstr "正在加载服务设置"
+
+msgid "Loading settings"
+msgstr "正在加载设置"
+
+msgid "Loading transaction"
+msgstr "加载交易"
+
+msgid "Loading your settings…"
+msgstr "正在加载您的设置…"
+
+msgid "Loading…"
+msgstr "加载中…"
+
+msgid "Lock"
+msgstr "锁定"
+
+msgid "Lock amount "
+msgstr "锁定金额 "
+
+msgid "Lock countdown "
+msgstr "锁定倒计时 "
+
+msgid "Lock now"
+msgstr "立即锁定"
+
+msgid "Lock wallet"
+msgstr "锁定钱包"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "锁定：这是一笔锁定付款，达到指定区块或时间后解锁。"
+
+msgid "Locked"
+msgstr "已锁定"
+
+msgid "Locked (futures)"
+msgstr "已锁定（锁定付款）"
+
+msgid "Locked (no unlock rule)"
+msgstr "已锁定（无解锁规则）"
+
+msgid "Locked futures balance "
+msgstr "锁定付款的已锁定余额 "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "锁定超过一年，请勾选“我了解”确认项"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "锁定超过十年，请勾选两处“我了解”确认项"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "交易确认后需再等 {} 才能解锁{}{}。解锁前无法花费。"
+
+msgid "Locked: {}"
+msgstr "已锁定：{}"
+
+msgid "Locked: {} / {}"
+msgstr "已锁定：{} / {}"
+
+msgid "Locks in {}"
+msgstr "{} 后锁定"
+
+msgid "Lost your authenticator"
+msgstr "丢失了验证器"
+
+msgid "Lost your authenticator?"
+msgstr "验证器丢失了？"
+
+msgid "Make this a Future"
+msgstr "设为锁定付款"
+
+msgid "Manually adjust time zone"
+msgstr "手动调整时区"
+
+msgid "Mar"
+msgstr "3月"
+
+msgid "March"
+msgstr "三月"
+
+msgid "Maturing"
+msgstr "未成熟"
+
+msgid "Maturing balance "
+msgstr "未成熟余额 "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "尚未成熟的币保留在此钱包中。"
+
+msgid "Max 0.01 RTM"
+msgstr "最多 0.01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "锁定付款暂不支持使用最大金额。请输入固定金额"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Maximum supply"
+msgstr "最大供应量"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "最大供应量：{} × {}（铸造次数）= {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "最大供应量：{} × {}（铸造次数）= {} {}"
+
+msgid "May"
+msgstr "5月"
+
+msgid "Menu"
+msgstr "菜单"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "元数据未验证 — 发送已禁用。"
+
+msgid "Mine"
+msgstr "我的"
+
+msgid "Mined"
+msgstr "挖矿所得"
+
+msgid "Miner fee"
+msgstr "矿工手续费"
+
+msgid "Miner fee "
+msgstr "矿工手续费 "
+
+msgid "Miner fee {}"
+msgstr "矿工手续费 {}"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Minimum"
+msgstr "最小值"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "最低 · {} sat/vB（钱包默认）"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "挖矿或智能节点奖励。101次确认后即可花费。"
+
+msgid "Mining reward"
+msgstr "挖矿奖励"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "挖矿奖励 + 智能节点奖励"
+
+msgid "Mint"
+msgstr "铸造"
+
+msgid "Mint fee"
+msgstr "铸造手续费"
+
+msgid "Mint to"
+msgstr "铸造到"
+
+msgid "Mint to another wallet?"
+msgstr "铸造到其他钱包？"
+
+msgid "Mint to {}"
+msgstr "铸造到 {}"
+
+msgid "Mint {}"
+msgstr "铸造 {}"
+
+msgid "Mint {} {}"
+msgstr "铸造 {} {}"
+
+msgid "Minted asset"
+msgstr "已铸造资产"
+
+msgid "Minted to"
+msgstr "铸造接收方"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "已铸造到 {} · 该地址不属于此钱包"
+
+msgid "Minted {}"
+msgstr "已铸造 {}"
+
+msgid "Minted {} {}"
+msgstr "已铸造 {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "已铸造：{} / {} 次（{} {} / {} {}）"
+
+msgid "Minutes"
+msgstr "分钟"
+
+msgid "Month"
+msgstr "月"
+
+msgid "More RTM decimal places"
+msgstr "更多 RTM 小数位数"
+
+msgid "Must be more than zero"
+msgstr "必须大于零"
+
+msgid "My address"
+msgstr "我的地址"
+
+msgid "My address copied"
+msgstr "我的地址已复制"
+
+msgid "My addresses"
+msgstr "我的地址"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Name is required"
+msgstr "名称必填"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "名称过长（最多 200 字节）"
+
+msgid "Name is too long (64 characters max)"
+msgstr "名称过长（最多 64 个字符）"
+
+msgid "Name looks free."
+msgstr "名称看起来可用。"
+
+msgid "Name or address"
+msgstr "名称或地址"
+
+msgid "Name this address"
+msgstr "为此地址命名"
+
+msgid "Names are at most 64 characters"
+msgstr "名称最多 64 个字符"
+
+msgid "Names must not contain control characters"
+msgstr "名称不得包含控制字符"
+
+msgid "Network"
+msgstr "网络"
+
+msgid "Network and peers"
+msgstr "网络与节点"
+
+msgid "Network error"
+msgstr "网络错误"
+
+msgid "Network fee"
+msgstr "网络手续费"
+
+msgid "New address"
+msgstr "新地址"
+
+msgid "New address error {}"
+msgstr "生成新地址失败：{}"
+
+msgid "New contact"
+msgstr "新建联系人"
+
+msgid "New key"
+msgstr "新密钥"
+
+msgid "New key: "
+msgstr "新密钥："
+
+msgid "New password"
+msgstr "新密码"
+
+msgid "Next"
+msgstr "下一步"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "未配置 Electrum 服务器。请先在设置中添加。"
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "未设置 Electrum 服务器。请在设置中添加一个，然后重试"
+
+msgid "No activity yet"
+msgstr "暂无活动"
+
+msgid "No address yet"
+msgstr "暂无地址"
+
+msgid "No addresses yet"
+msgstr "暂无地址"
+
+msgid "No asset selected"
+msgstr "未选择资产"
+
+msgid "No assets yet"
+msgstr "暂无资产"
+
+msgid "No file chosen yet."
+msgstr "尚未选择文件。"
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "没有可用的文件对话框。请安装 xdg-desktop-portal 或 zenity，然后重试。"
+
+msgid "No frozen dust"
+msgstr "无冻结粉尘"
+
+msgid "No futures yet"
+msgstr "暂无锁定付款"
+
+msgid "No incoming locks"
+msgstr "暂无收款锁定记录"
+
+msgid "No label"
+msgstr "无标签"
+
+msgid "No matches"
+msgstr "无匹配项"
+
+msgid "No outgoing locks"
+msgstr "暂无付款锁定记录"
+
+msgid "No peers"
+msgstr "无节点"
+
+msgid "No peers connected"
+msgstr "尚未连接任何节点"
+
+msgid "No preview"
+msgstr "无预览"
+
+msgid "No preview."
+msgstr "无预览。"
+
+msgid "No price available"
+msgstr "无可用价格"
+
+msgid "No saved addresses yet"
+msgstr "暂无已保存的地址"
+
+msgid "No transactions in this range"
+msgstr "此范围内没有交易"
+
+msgid "No transactions match this search"
+msgstr "没有符合此搜索的交易"
+
+msgid "No unique IDs"
+msgstr "无唯一 ID"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "尚无钱包，请先创建或恢复钱包"
+
+msgid "Node reward"
+msgstr "智能节点奖励"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "节点、Electrum 和代理"
+
+msgid "Normal"
+msgstr "普通"
+
+msgid "Not a valid address"
+msgstr "地址无效"
+
+msgid "Not accepted"
+msgstr "未被接受"
+
+msgid "Not allowed"
+msgstr "不允许"
+
+msgid "Not confirmed in time"
+msgstr "未及时确认"
+
+msgid "Not enough RTM. You need "
+msgstr "RTM 不足。您需要 "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "RTM 不足。手续费需要 {} RTM。"
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "资金不足：这笔交易需要 {} RTM，但可用余额只有 {} RTM"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "资金不足：这笔交易需要动用已锁定的智能节点抵押金。只有在您确实打算停用该智能节点时，才应在“工具”中解锁这笔抵押金。"
+
+msgid "Not found"
+msgstr "未找到"
+
+msgid "Not now"
+msgstr "暂不"
+
+msgid "Not sent"
+msgstr "未发送"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "没有低于 {} RTM 的交易输出可合并。"
+
+msgid "Nothing was recorded; you can send again"
+msgstr "未记录任何内容；您可以再次发送"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "未发送任何内容。请核对方案后重试"
+
+msgid "Nov"
+msgstr "11月"
+
+msgid "November"
+msgstr "十一月"
+
+msgid "Number is too large"
+msgstr "数字过大"
+
+msgid "Number of mints"
+msgstr "铸造次数"
+
+msgid "OK"
+msgstr "确定"
+
+msgid "Oct"
+msgstr "10月"
+
+msgid "October"
+msgstr "十月"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Old key"
+msgstr "旧密钥"
+
+msgid "Old key: "
+msgstr "旧密钥："
+
+msgid "One"
+msgstr "一"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "一次操作无法完成合并，部分新输出仍会低于阈值。本次操作结束后，请等待这些交易确认（通常需要 1 个区块），再运行合并工具。"
+
+msgid "Only if the wallet has one"
+msgstr "仅当钱包设有密码短语时"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "只有在确认服务器已更换密钥时，才信任 {} 的新证书。如果不确定，请取消，钱包将继续使用其他服务器"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "仅在创建资产时，才将您选择的名称发送到 explorer.raptoreum.com。"
+
+msgid "Open"
+msgstr "打开"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "在浏览器中打开 6uplabs.com"
+
+msgid "Open Input Consolidation"
+msgstr "打开交易输入合并"
+
+msgid "Open address {} in the explorer"
+msgstr "在区块浏览器中打开地址 {}"
+
+msgid "Open asset details"
+msgstr "打开资产详情"
+
+msgid "Open settings"
+msgstr "打开设置"
+
+msgid "Open sheet"
+msgstr "打开面板"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "在 GitHub 上打开 Raptor Lite 源码和发布页"
+
+msgid "Open transaction details"
+msgstr "打开交易详情"
+
+msgid "Open transaction in the explorer"
+msgstr "在区块浏览器中打开交易"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "打开您的验证器应用并扫描此码，或输入密钥。"
+
+msgid "Optional"
+msgstr "可选"
+
+msgid "Other"
+msgstr "其他"
+
+msgid "Outbound services"
+msgstr "对外连接服务"
+
+msgid "Outgoing"
+msgstr "付款"
+
+msgid "Outgoing locks"
+msgstr "付款锁定记录"
+
+msgid "Outputs"
+msgstr "输出"
+
+msgid "Outside this wallet"
+msgstr "此钱包外"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "超过一年——勾选“我了解”以继续"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "超过十年——勾选两个“我了解”框以继续"
+
+msgid "Owner"
+msgstr "所有者"
+
+msgid "Owner address"
+msgstr "所有者地址"
+
+msgid "Owner of "
+msgstr "以下资产的所有者： "
+
+msgid "Owner of GOLD"
+msgstr "GOLD 的所有者"
+
+msgid "Owner {}"
+msgstr "所有者 {}"
+
+msgid "P2P only, slower"
+msgstr "仅P2P，较慢"
+
+msgid "P2PKH test address"
+msgstr "P2PKH 测试地址"
+
+msgid "Page"
+msgstr "页面"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "第 {} 遍：再次检查哪些币已被花费，以及是否有新地址"
+
+msgid "Passphrase (optional)"
+msgstr "密码短语（可选）"
+
+msgid "Password"
+msgstr "密码"
+
+msgid "Password changed"
+msgstr "密码已更改"
+
+msgid "Password note"
+msgstr "密码说明"
+
+msgid "Password tip"
+msgstr "密码提示"
+
+msgid "Password, words and auto-lock"
+msgstr "密码、助记词和自动锁定"
+
+msgid "Passwords do not match"
+msgstr "两次输入的密码不一致"
+
+msgid "Payment link copied"
+msgstr "支付链接已复制"
+
+msgid "Peers line"
+msgstr "节点行"
+
+msgid "Pending"
+msgstr "待确认"
+
+msgid "Pending balance "
+msgstr "待确认余额 "
+
+msgid "Pickaxe — a mining reward."
+msgstr "矿镐：挖矿奖励。"
+
+msgid "Plan again at Priority"
+msgstr "按“优先”档重新计算"
+
+msgid "Preparing the setup…"
+msgstr "正在准备设置…"
+
+msgid "Preview consent"
+msgstr "预览授权"
+
+msgid "Preview error"
+msgstr "预览错误"
+
+msgid "Preview failed"
+msgstr "预览失败"
+
+msgid "Preview failed."
+msgstr "预览失败。"
+
+msgid "Previews are off"
+msgstr "预览已关闭"
+
+msgid "Previews are off."
+msgstr "预览已关闭。"
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "当前无法获取价格。几分钟后将再次尝试。"
+
+msgid "Priority"
+msgstr "优先"
+
+msgid "Priority · {} sat/vB"
+msgstr "优先 · {} sat/vB"
+
+msgid "Private"
+msgstr "隐私"
+
+msgid "Private mode note"
+msgstr "隐私模式说明"
+
+msgid "Quit"
+msgstr "退出"
+
+msgid "RTM decimal places"
+msgstr "RTM 小数位数"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM 输入 {} != 输出 {} + 矿工费 {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "剩余的 RTM（{} sats）已计入手续费，本笔交易无找零。"
+
+msgid "RTM wallet by {}"
+msgstr "RTM 钱包由 {} 开发"
+
+msgid "Raptor Lite backup"
+msgstr "Raptor Lite 备份"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite 无法读取其设置文件 (gui.toml)：{}。"
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite 已在运行，正在使用此钱包文件夹"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite 已在运行，正在使用此钱包文件夹。"
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite 会为您向外部服务发起以下请求。所有请求均为可选，您可以关闭任意一项。"
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — 组件包 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — 组件套件 2"
+
+msgid "Raptoreum Classic"
+msgstr "Raptoreum 经典"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Raptoreum Core dumpwallet 输出"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "仅连接 Raptoreum 节点。如果密钥或钱包的交易历史较长，扫描可能需要一小时或更久。"
+
+msgid "Receive"
+msgstr "接收"
+
+msgid "Received"
+msgstr "已接收"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "收到的资金在获得 1 个区块确认后即可花费，无需等到状态显示为“已确认”。"
+
+msgid "Received {}"
+msgstr "收到 {}"
+
+msgid "Receiving address {}"
+msgstr "收款地址 {}"
+
+msgid "Recent activity"
+msgstr "最近活动"
+
+msgid "Recipient"
+msgstr "收款方"
+
+msgid "Recipient gets"
+msgstr "收款方获得"
+
+msgid "Recipient gets {}"
+msgstr "收款方收到 {}"
+
+msgid "Reconnecting"
+msgstr "正在重连"
+
+msgid "Reconnecting…"
+msgstr "正在重连…"
+
+msgid "Recovery words"
+msgstr "助记词"
+
+msgid "Refused server certificate"
+msgstr "服务器证书已被拒绝"
+
+msgid "Repeat the new password"
+msgstr "再次输入新密码"
+
+msgid "Repeat the password"
+msgstr "再次输入密码"
+
+msgid "Replace"
+msgstr "替换"
+
+msgid "Requesting address…"
+msgstr "正在请求地址…"
+
+msgid "Requests {} RTM"
+msgstr "收款请求：{} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "请求支付 {} RTM，用于 {}"
+
+msgid "Reset code"
+msgstr "重置码"
+
+msgid "Reset code "
+msgstr "重置码 "
+
+msgid "Reset network settings"
+msgstr "重置网络设置"
+
+msgid "Restore"
+msgstr "恢复"
+
+msgid "Restore a wallet"
+msgstr "恢复钱包"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "恢复已取消，输入的助记词已清除"
+
+msgid "Restore from a backup file"
+msgstr "从备份文件恢复"
+
+msgid "Restore from words"
+msgstr "从助记词恢复"
+
+msgid "Restore progress"
+msgstr "恢复进度"
+
+msgid "Restore progress bar"
+msgstr "恢复进度条"
+
+msgid "Restore wallet"
+msgstr "恢复钱包"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "Retrying in {} s"
+msgstr "{} 秒后重试"
+
+msgid "Return"
+msgstr "回车键"
+
+msgid "Review"
+msgstr "核对信息"
+
+msgid "Review asset send"
+msgstr "核对资产转账"
+
+msgid "Review future send"
+msgstr "核对锁定付款"
+
+msgid "Review input consolidation"
+msgstr "核对交易输入合并"
+
+msgid "Review send"
+msgstr "核对转账"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5 代理"
+
+msgid "SOCKS5 proxy help"
+msgstr "SOCKS5 代理帮助"
+
+msgid "SOCKS5 proxy note"
+msgstr "SOCKS5 代理说明"
+
+msgid "SVG must be refused"
+msgstr "必须拒绝 SVG"
+
+msgid "Same as owner"
+msgstr "与所有者相同"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save services"
+msgstr "保存服务设置"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "请先保存重置码，再打开“我已保存此内容”开关。"
+
+msgid "Save wallet file…"
+msgstr "保存钱包文件…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "保存一份受您密码保护的钱包副本。请妥善保管此文件，任何拿到文件的人都能看到您的地址和交易记录。"
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "将指定日期范围内的交易保存为 CSV 文件，便于用电子表格查看或留档。"
+
+msgid "Saving reconnects the network"
+msgstr "保存后网络将重新连接"
+
+msgid "Saving reconnects the network."
+msgstr "保存后网络将重新连接。"
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "无法保存自动锁定设置：{}"
+
+msgid "Scan blocks for this wallet"
+msgstr "扫描区块，查找此钱包的交易"
+
+msgid "Scan paused"
+msgstr "扫描已暂停"
+
+msgid "Scanned {} blocks"
+msgstr "已扫描 {} 个区块"
+
+msgid "Scanning blocks"
+msgstr "正在扫描区块"
+
+msgid "Scanning the blockchain"
+msgstr "正在扫描区块链"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "从第一个区块开始扫描，需下载约 118 MB 的区块头，预计用时约 40 分钟。"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Search "
+msgstr "搜索 "
+
+msgid "Search labels"
+msgstr "搜索标签"
+
+msgid "Search label…"
+msgstr "搜索标签…"
+
+msgid "Security"
+msgstr "安全"
+
+msgid "See all"
+msgstr "查看全部"
+
+msgid "Send"
+msgstr "发送"
+
+msgid "Send a future"
+msgstr "发起锁定付款"
+
+msgid "Send again"
+msgstr "重新发送"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "以 {} 重新发送（{} sat/vB）"
+
+msgid "Send all"
+msgstr "发送全部"
+
+msgid "Send all instead"
+msgstr "改为发送全部"
+
+msgid "Send failed: "
+msgstr "发送失败："
+
+msgid "Send failed: {}"
+msgstr "发送失败：{}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "转账核对页、手续费和交易详情始终显示精确金额。"
+
+msgid "Send the combined inputs to"
+msgstr "将合并后的资金发送到"
+
+msgid "Send wiring missing"
+msgstr "发送配置缺失"
+
+msgid "Sending"
+msgstr "发送"
+
+msgid "Sending 1 of {}…"
+msgstr "正在发送第 1 笔，共 {} 笔…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "选择“优先”重新发送会动用同一批币，因此两笔交易最多只有一笔能成功。"
+
+msgid "Sending disabled"
+msgstr "发送已禁用"
+
+msgid "Sending needs your code"
+msgstr "发送前需要输入验证码"
+
+msgid "Sending needs your code (or password)."
+msgstr "发送前需要输入验证码（或密码）。"
+
+msgid "Sending needs your password"
+msgstr "发送前需要输入密码"
+
+msgid "Sending open for {}"
+msgstr "剩余可发送时间：{}"
+
+msgid "Sending {} of {}…"
+msgstr "正在发送第 {} 笔，共 {} 笔…"
+
+msgid "Sending…"
+msgstr "发送中…"
+
+msgid "Sent"
+msgstr "已发送"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "仅发送给一个节点——第二个节点未接收"
+
+msgid "Sent {}"
+msgstr "已发送 {}"
+
+msgid "Sent {}…{}"
+msgstr "已发送 {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "已发送 — 等待网络确认"
+
+msgid "Sep"
+msgstr "9月"
+
+msgid "September"
+msgstr "九月"
+
+msgid "Server — a smartnode reward."
+msgstr "服务器 — 智能节点奖励。"
+
+msgid "Service"
+msgstr "服务"
+
+msgid "Services"
+msgstr "服务"
+
+msgid "Services saved"
+msgstr "服务设置已保存"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "可设置区块数、时长，或同时设置两项。两项都设置时，以先满足的条件为准解锁。"
+
+msgid "Set it up"
+msgstr "进行设置"
+
+msgid "Set up now"
+msgstr "立即设置"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Settings error"
+msgstr "设置错误"
+
+msgid "Setup QR code"
+msgstr "设置 QR 码"
+
+msgid "Setup key "
+msgstr "设置密钥 "
+
+msgid "Sheet content"
+msgstr "面板内容"
+
+msgid "Show"
+msgstr "显示"
+
+msgid "Show "
+msgstr "显示 "
+
+msgid "Show RTM prices"
+msgstr "显示 RTM 价格"
+
+msgid "Show WIF"
+msgstr "显示 WIF"
+
+msgid "Show details"
+msgstr "查看详情"
+
+msgid "Show more"
+msgstr "显示更多"
+
+msgid "Show password"
+msgstr "显示密码"
+
+msgid "Show peers on Home"
+msgstr "在首页显示节点"
+
+msgid "Show the words again"
+msgstr "再次显示助记词"
+
+msgid "Show words"
+msgstr "显示助记词"
+
+msgid "Show words (the backup)"
+msgstr "显示助记词（备份）"
+
+msgid "Show {}"
+msgstr "显示 {}"
+
+msgid "Showing the words failed — try again"
+msgstr "显示助记词失败——请重试"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "助记词只在此处显示，5 分钟后隐藏。请妥善保管，助记词本身就是备份。您还可以在“工具”中保存加密的钱包文件。"
+
+msgid "Signing…"
+msgstr "正在签名…"
+
+msgid "Smartnode collateral"
+msgstr "智能节点抵押金"
+
+msgid "Smartnode reward"
+msgstr "智能节点奖励"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "部分交易尚未发送。确定要关闭吗？"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "源码与发布：github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "特殊手续费（资产）"
+
+msgid "Special (asset) fee {}"
+msgstr "特殊手续费（资产）{}"
+
+msgid "Special (future) fee"
+msgstr "特殊手续费（锁定付款）"
+
+msgid "Special (future) fee {}"
+msgstr "特殊手续费（锁定付款）{}"
+
+msgid "Special fee"
+msgstr "特殊手续费"
+
+msgid "Special fee "
+msgstr "特殊手续费 "
+
+msgid "Spendable"
+msgstr "可花费"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "将粉尘与非粉尘资金一起花费，会让观察者关联您的地址（粉尘攻击）。此选项默认关闭。"
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "花费这笔资金会使对应的智能节点停止运行，不再获得奖励。只有您确定要停用该节点时，才解锁这笔资金。"
+
+msgid "Start date"
+msgstr "开始日期"
+
+msgid "Start the setup again."
+msgstr "重新开始设置。"
+
+msgid "Start with default settings"
+msgstr "使用默认设置启动"
+
+msgid "Starting"
+msgstr "正在启动"
+
+msgid "Stay"
+msgstr "留在此页"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "第 1 步，共 3 步 — 名称和保险库密码。"
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "第 2 步，共 3 步 — 写下助记词。"
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "第 3 步，共 3 步 — 验证 3 个助记词。"
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "仍在扫描。此余额尚未最终确定。扫描完成前无法发送。"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "已停止：{} / {} 笔交易已发出。其余未发送"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "已停止：{} / {} 笔交易已发出。其余未发送；其输入未变"
+
+msgid "Stopping after this transaction…"
+msgstr "处理完当前交易后将停止…"
+
+msgid "Subnet"
+msgstr "子网"
+
+msgid "Subnets"
+msgstr "子网"
+
+msgid "Sync progress"
+msgstr "同步进度"
+
+msgid "Synced"
+msgstr "已同步"
+
+msgid "Synced · #1,458,817"
+msgstr "已同步 · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "已同步 · #{}"
+
+msgid "Syncing 0 %"
+msgstr "同步中 0 %"
+
+msgid "Syncing {} %"
+msgstr "正在同步 {} %"
+
+msgid "System"
+msgstr "系统"
+
+msgid "System time zone"
+msgstr "系统时区"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "该地址属于不同的 Raptoreum 网络。请检查并重试"
+
+msgid "That code is not right. Try again."
+msgstr "验证码不正确。请重试。"
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "这笔资金在此钱包中已不再用作智能节点抵押金。"
+
+msgid "That did not match this wallet."
+msgstr "与当前钱包不匹配。"
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "无法读取该扩展密钥。请重新粘贴完整的密钥，勿作修改"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "无法按 Raptoreum Core 转储格式读取此文件。请选择 dumpwallet 生成的文件"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "这不是 Raptoreum 地址。请检查并重试"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "无法读取该私钥。请重新粘贴完整的私钥，勿作修改"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Electrum 服务器会获知此钱包的地址。未启用代理时，它还会获知您的 IP 地址。Raptor Lite 会根据自行验证的区块头核查服务器返回的信息。"
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum 服务器未能完成请求。改用点对点网络（速度较慢，隐私保护更好）。"
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum 服务器响应太慢。改用点对点网络（较慢，更私密）。"
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "IPFS 哈希过长（最多 128 个字符）。"
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "双因素认证（2FA）设置已在 5 分钟后超时关闭。请在“设置 → 安全”中重新开始。"
+
+msgid "The amount must be greater than 0"
+msgstr "数量必须大于 0"
+
+msgid "The amount must be more than zero"
+msgstr "金额必须大于零"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "当前无法验证该资产。请稍后再试"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "您核对交易时，资产手续费发生了变化。未发送任何内容。请重新核对。"
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "您核对交易时，此资产的铸造次数发生了变化。未发送任何内容。请重新核对。"
+
+msgid "The certificate of "
+msgstr "服务器 "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "无法验证 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）已损坏，因此钱包不会使用此服务器。请将该文件移开以重新开始"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "无法记录 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）无法写入，因此钱包不会使用此服务器。请检查数据文件夹是否可写，以及所在存储位置是否有剩余空间"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{} 的证书已更改，因此钱包不会使用此服务器。服务器可能更换了密钥，也可能有人正在截取此连接上的通信"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "无法确认密码是否已更改。请尝试使用新密码解锁。如果新密码不被接受，旧密码仍然有效。"
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "校验和不匹配——请重新检查助记词"
+
+msgid "The code you saved"
+msgstr "您保存的重置码"
+
+msgid "The coins changed since this plan was made"
+msgstr "生成此方案后，待合并的币发生了变化"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "币将保持预留状态直至确认（最长 48 小时）"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "创建手续费不可退还。名称和小数位数永远无法更改。"
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "无法打开或写入数据文件夹。请检查磁盘可用空间和文件夹权限，然后重新启动 Raptor Lite。"
+
+msgid "The draft expired — go back and send again"
+msgstr "草稿已过期——请返回并重新发送"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "手续费从此金额中扣除。此金额就是钱包的总支出"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "手续费低于网络要求。请选择更高的手续费"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "此文件以纯文本保存您的交易记录。"
+
+msgid "The future lock is too long"
+msgstr "这笔锁定付款的锁定时间过长"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "区块头已接收。钱包扫描区块时，您的币会陆续显示。期间您可以浏览和更改设置。扫描完成前，发送、铸造和合并功能不可用。"
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "生成此方案后，交易输入发生了变化。未发送任何内容。请重新核对方案"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "锁定的智能节点抵押金（1,800,000 RTM）被排除在外，保留在钱包中。"
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "已锁定的智能节点抵押金（{} RTM）不参与本次操作，将保留在钱包中。"
+
+msgid "The name "
+msgstr "名称 "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "名称 GOLD 已存在于网络中。未产生任何支出。请选择其他名称后重试。"
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "名称不得包含 < > : \" / \\ ? *，也不得包含半角竖线。"
+
+msgid "The name cannot end with '.'"
+msgstr "名称不能以 '.' 结尾"
+
+msgid "The name cannot end with a space"
+msgstr "名称不能以空格结尾"
+
+msgid "The name cannot start with '.'"
+msgstr "名称不能以 '.' 开头"
+
+msgid "The name contains a control character"
+msgstr "名称包含控制字符"
+
+msgid "The name is reserved on Windows"
+msgstr "此名称是 Windows 的保留名称"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "名称 {} 已存在于网络中。未产生任何支出。请选择其他名称后重试。"
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "网络未接受这笔铸造交易。未产生任何支出。请等待钱包同步完成后再试。"
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "网络未接受此操作。未产生任何支出。（"
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "网络未接受此操作。未产生任何支出。（bad-assets-name）"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "网络未接受此操作。未产生任何支出。（bad-txns-inputs-missingorspent）"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "此交易未被网络接受，未花费任何资金。（{}）"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "此资产尚未被打包进区块。未产生任何支出。请等待下一个区块出现后再试。"
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "网络当前已关闭资产创建功能。请稍后再试。"
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "网络因手续费过低而拒绝了这笔交易。请选择“优先”重新发送。"
+
+msgid "The network's asset fee is "
+msgstr "网络的资产手续费为 "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "网络资产手续费为 256 RTM，超过此钱包 255 RTM 的限制。未发送任何内容。"
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "网络的资产手续费为 {} RTM，超过此钱包的 {} RTM 上限。未发送任何内容。"
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "网络的资产手续费刚刚变动。未产生任何支出。请一分钟后重试。"
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "新证书未保存：{}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "请使用此钱包的一个自有地址作为所有者地址。"
+
+msgid "The password can have at most 256 characters."
+msgstr "密码最多 256 个字符。"
+
+msgid "The password cannot be only spaces."
+msgstr "密码不能仅为空格。"
+
+msgid "The password needs a lower-case letter."
+msgstr "密码必须包含至少一个小写字母。"
+
+msgid "The password needs a number."
+msgstr "密码必须包含至少一个数字。"
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "密码必须包含至少一个特殊字符，例如 ! 或 #。"
+
+msgid "The password needs an upper-case letter."
+msgstr "密码必须包含至少一个大写字母。"
+
+msgid "The password needs at least 12 characters."
+msgstr "密码至少需要 12 个字符。"
+
+msgid "The password you use now"
+msgstr "您现在使用的密码"
+
+msgid "The passwords don't match"
+msgstr "两次输入的密码不一致"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "助记词须由 12 或 24 个单词组成"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "无法加载预览。请稍后再试"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "本次合并已结束。请查看“活动”中的已发送交易"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "合并已停止。已发送 {} / {} 笔交易。其余交易未发送"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "合并已停止。已发送 {} / {} 笔交易。其余交易未发送，其交易输入保持不变"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "数据文件夹中保存的服务器证书文件（electrum-pins.txt）已损坏。钱包仅使用证书已随应用预置的服务器。请移走该文件后重试"
+
+msgid "The sending window closed."
+msgstr "允许发送的时段已结束。"
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "服务器无法验证此资产。资产通过验证前无法发送"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "无法开始设置。请返回重试。"
+
+msgid "The setup timed out. Start it again."
+msgstr "设置超时。请重新开始。"
+
+msgid "The start date is after the end date."
+msgstr "开始日期晚于结束日期。"
+
+msgid "The switch was not changed."
+msgstr "开关未更改。"
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "钱包已经创建。您可以在“设置 → 安全”中输入密码，再次查看助记词。"
+
+msgid "The wallet could not be started"
+msgstr "无法启动钱包"
+
+msgid "The wallet could not be started."
+msgstr "无法启动钱包。"
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "钱包无法确认其持有所有者密钥。未发送任何内容。"
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "钱包无法开始创建资产。未发送任何内容。请重试"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "钱包尚未获取网络的资产手续费。请等待同步完成后再试。"
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "钱包文件在 Raptor Lite 外部被修改，不再匹配。请从助记词或备份恢复钱包。"
+
+msgid "The wallet is locked"
+msgstr "钱包已锁定"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "钱包已锁定——请先解锁"
+
+msgid "The wallet is still locked"
+msgstr "钱包仍处于锁定状态"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "钱包仍在同步。同步完成后即可开始合并"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "钱包仍在同步。同步完成后即可开始合并。"
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "钱包仍在同步。请等待同步完成后再铸造。"
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "钱包仍在同步。同步完成后即可铸造。"
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "钱包仍在同步。同步完成后即可发送。"
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "保存对话框打开期间钱包已锁定。未保存任何内容。"
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "钱包已锁定。未发送任何内容"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "闲置达到设定时长后，钱包会自动锁定。"
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "钱包打开时处于锁定状态，随后从创建备份时的进度继续同步。"
+
+msgid "The wallet runtime is not available"
+msgstr "钱包运行时不可用"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "钱包服务未运行。请重启 Raptor Lite 并重试"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "钱包已创建，但未能获取助记词。请重启应用"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "您核对交易时，钱包中的币发生了变化。未发送任何内容。请重新核对。"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "此地址控制该资产，每次铸造都需用其对应的密钥签名，因此必须将此地址保留在本钱包中。"
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "该地址已保存为 {}。是否替换？"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "此地址是导入的，因此您的助记词无法恢复它。请保留您导入的私钥：没有它，任何人都无法铸造此资产。"
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "此备份包含 1 笔 {} 的未确认付款。这笔付款可能已被网络丢弃，您也可能在那之后已重新付款。要重新发送吗？"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "此备份包含 {} 笔 {} 的未确认付款。这些付款可能已被网络丢弃，您也可能在那之后已重新付款。要重新发送吗？"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "此备份来自较新版本的 Raptor Lite。请先更新应用。"
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "此备份由较新版本的 Raptor Lite 创建。请先更新 Raptor Lite，再恢复备份。"
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "此备份由早期测试版 Raptor Lite 创建，无法恢复。请在 Raptor Lite 中打开钱包并创建新备份。"
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "这笔资金已包含在正在发送的合并交易中。请在发送结束后再将其锁定。"
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "这笔交易草稿仍是锁定付款。要发送，请重新打开开关。要改为普通发送，请点击“取消”，再点击“下一步”。"
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "此文件不是 Raptor Lite 备份，或已损坏。"
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "此文件不是 Raptor Lite 备份，或已损坏。"
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "这是仅观察钱包，因此无法创建或铸造资产。"
+
+msgid "This is your own address"
+msgstr "这是您自己的地址"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "这不是 Raptoreum 支付链接"
+
+msgid "This name is reserved."
+msgstr "此名称已被保留。"
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "此名称已被占用。检查名称不收费。"
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "将在您的网页浏览器中打开区块浏览器。该网站会获知您查询的交易或地址，以及您的 IP 地址。钱包的代理设置不适用于网页浏览器。"
+
+msgid "This password is too common. Choose another."
+msgstr "此密码过于常见。请更换。"
+
+msgid "This payment link asks for an amount of zero"
+msgstr "此支付链接要求支付的金额为零"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "此支付链接包含此钱包不支持的请求"
+
+msgid "This payment link has an invalid address"
+msgstr "此支付链接的地址无效"
+
+msgid "This payment link has an invalid amount"
+msgstr "此支付链接的金额无效"
+
+msgid "This payment link has more than one amount"
+msgstr "此支付链接包含多个金额"
+
+msgid "This payment link has no address"
+msgstr "此支付链接没有地址"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "此支付链接属于不同的 Raptoreum 网络"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "这笔付款仍可能成功。再次发送前请查看“活动”"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "此付款可能仍会成功；再次发送前请检查活动记录。"
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "此方案已过期或已被替换。未发送任何内容。请重新核对方案"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "此预览不是钱包可显示的图像"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "本次恢复需要输入 {} 个单词，您已输入 {} 个"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "本次合并：1 笔交易，将 {} 合并为一个输出。"
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "本次合并：{} 笔交易，每笔最多将 {} 合并为一个输出。"
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "这是一笔锁定付款。点击“下一步”后，可设置解锁条件。"
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "这笔交易与另一笔被网络拒绝的交易花费的是同一枚币，因此最多只有一笔能成功"
+
+msgid "This wallet can't make new addresses"
+msgstr "此钱包无法创建新地址"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "此钱包不持有唯一 ID #99。"
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "此钱包不持有唯一 ID #3、#17。"
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "此钱包未持有唯一 {} {} 对应的资产。"
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "此钱包不是该资产的所有者，因此无法铸造该资产。"
+
+msgid "This wallet has no coins it can send right now."
+msgstr "此钱包目前没有可立即发送的币。"
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "此钱包没有助记词。如果您忘记此密码，就无法从此钱包恢复私钥。请保留原始密钥或文件。"
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "此钱包仅包含导入的密钥，无法生成新地址。请选择一个现有地址。"
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "此钱包的付款记录过多，无法在快速模式下导入。改用点对点网络（速度较慢，隐私保护更好）。"
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "此钱包有太多小额币，无法在一笔交易中发送。"
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "此钱包包含您导入的私钥。新地址由此钱包自身的密钥生成，无法用导入的私钥恢复。"
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "此钱包仅包含导入的私钥，没有可用于生成新地址的自身密钥。您仍可通过上方的地址收款。"
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "此钱包没有助记词——它是从密钥恢复的"
+
+msgid "This wallet is already on this computer."
+msgstr "此钱包已存在于此计算机上。"
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "这些是此钱包的收款地址。您会收到发送到这些地址的币。"
+
+msgid "Time"
+msgstr "时间"
+
+msgid "Time format"
+msgstr "时间格式"
+
+msgid "Time zone"
+msgstr "时区"
+
+msgid "Time zone: "
+msgstr "时区："
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "提示：用几个随机单词，加上大写字母、数字和符号，可以组成强度高且易于输入的密码。"
+
+msgid "To"
+msgstr "至"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "要关闭 2FA，请输入您的密码和验证器应用中的验证码。"
+
+msgid "To turn this back on, enter your password."
+msgstr "要重新开启此功能，请输入密码。"
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "要关闭此功能，请输入密码和验证器应用中的验证码。"
+
+msgid "To turn this off, enter your password."
+msgstr "要关闭此功能，请输入密码。"
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "若要为每笔收款使用新地址，请创建一个带有助记词的新钱包，并将您的币发送到该钱包。"
+
+msgid "To your own wallet"
+msgstr "转入您自己的钱包"
+
+msgid "Today"
+msgstr "今天"
+
+msgid "Toggle WIF visibility"
+msgstr "切换 WIF 可见性"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "铸造到此钱包以外地址的代币归该地址的控制者所有。此钱包无法查看或转移这些代币。"
+
+msgid "Tools"
+msgstr "工具"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Tor 的默认值为 127.0.0.1:9050（Tor 浏览器：9150）。"
+
+msgid "Total"
+msgstr "总计"
+
+msgid "Total fee"
+msgstr "总手续费"
+
+msgid "Total in"
+msgstr "输入总额"
+
+msgid "Total leaving your wallet"
+msgstr "钱包转出总额"
+
+msgid "Total leaving your wallet {}"
+msgstr "钱包总支出 {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "钱包总支出：{}（仅含手续费）"
+
+msgid "Total sent"
+msgstr "发送总额"
+
+msgid "Total sent {}"
+msgstr "发送总额 {}"
+
+msgid "Total {}"
+msgstr "总计 {}"
+
+msgid "Transaction detail"
+msgstr "交易详情"
+
+msgid "Transaction id "
+msgstr "交易 ID "
+
+msgid "Transaction id copied"
+msgstr "交易 ID 已复制"
+
+msgid "Transaction label "
+msgstr "交易标签 "
+
+msgid "Transaction not found"
+msgstr "未找到交易"
+
+msgid "Transaction time "
+msgstr "交易时间 "
+
+msgid "Transactions"
+msgstr "交易"
+
+msgid "Trust"
+msgstr "信任"
+
+msgid "Trust the new certificate"
+msgstr "信任新证书"
+
+msgid "Trust the new certificate?"
+msgstr "信任新证书？"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "导入期间请尽量不要关闭 Raptor Lite。如果关闭，导入将从中断处继续。"
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "恢复期间请尽量不要关闭 Raptor Lite。如果关闭，恢复将从中断处继续。"
+
+msgid "Turn 2FA OFF"
+msgstr "关闭 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "开启 2FA"
+
+msgid "Turn off"
+msgstr "关闭"
+
+msgid "Turn on"
+msgstr "开启"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "开启双因素认证（2FA）？验证器生成的验证码可防止知道您密码的人在这台电脑上打开 Raptor Lite。"
+
+msgid "Turning it off failed — try again"
+msgstr "关闭失败——请重试"
+
+msgid "Two"
+msgstr "二"
+
+msgid "Two network peers refused the send"
+msgstr "两个网络节点拒绝了这笔交易"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "两个网络节点因手续费过低拒绝了这笔交易"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "双因素认证（2FA）"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "双因素认证（2FA）已关闭。"
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "双因素认证（2FA）已关闭。请使用密码解锁。"
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "双因素认证（2FA）已开启。每次解锁均需输入验证码。"
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "双因素认证（2FA）设置"
+
+msgid "Type it again"
+msgstr "再次输入"
+
+msgid "Type the word"
+msgstr "输入该位置的助记词"
+
+msgid "Type to search"
+msgstr "输入关键词搜索"
+
+msgid "Type to search time zones"
+msgstr "输入关键词搜索时区"
+
+msgid "Unconfirmed"
+msgstr "未确认"
+
+msgid "Unconfirmed 0/{}"
+msgstr "未确认 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "未确认即为成功"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "未确认 n/6：交易已在网络中传播，正在等待达到 6 个区块确认。"
+
+msgid "Unconfirmed {}/{}"
+msgstr "未确认 {}/{}"
+
+msgid "Unfreeze"
+msgstr "解冻"
+
+msgid "Unique IDs"
+msgstr "唯一 ID"
+
+msgid "Unique IDs: {}"
+msgstr "唯一 ID：{}"
+
+msgid "Unknown script"
+msgstr "未知脚本"
+
+msgid "Unlock"
+msgstr "解锁"
+
+msgid "Unlock after (blocks)"
+msgstr "解锁所需区块数"
+
+msgid "Unlock failed: {}"
+msgstr "解锁失败：{}"
+
+msgid "Unlock rule "
+msgstr "解锁规则 "
+
+msgid "Unlock the wallet to export."
+msgstr "解锁钱包以导出。"
+
+msgid "Unlock this coin"
+msgstr "解锁这笔资金"
+
+msgid "Unlocked"
+msgstr "已解锁"
+
+msgid "Unlocked {}"
+msgstr "已解锁 {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "已解锁：发送交易时可能会花费这笔抵押金"
+
+msgid "Unlocks {} after confirmation"
+msgstr "确认后 {} 解锁"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "确认后经过 {} 或 {} 解锁（以先达到的条件为准）"
+
+msgid "Unused"
+msgstr "未使用"
+
+msgid "Unused address"
+msgstr "未使用地址"
+
+msgid "Unverified"
+msgstr "未验证"
+
+msgid "Unverified asset"
+msgstr "未验证资产"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "未验证付款：目前仅有一个节点检测到这笔付款，正在等待区块确认。"
+
+msgid "Up to 128 characters"
+msgstr "最多 128 个字符"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "请输入 3 至 128 个字符，仅限 A-Z、0-9、英文句点和下划线。"
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "请输入 ID，例如 5 或 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "使用 SOCKS5 代理"
+
+msgid "Use at most 1 decimal place"
+msgstr "最多使用 1 位小数"
+
+msgid "Use at most {} decimal places"
+msgstr "最多使用 {} 位小数"
+
+msgid "Use this address"
+msgstr "使用此地址"
+
+msgid "Used"
+msgstr "已使用"
+
+msgid "Used · 1 payment"
+msgstr "已使用 · 1 笔付款"
+
+msgid "Used · {} payments"
+msgstr "已使用 · {} 笔付款"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "每笔收款使用不同的地址，可降低他人将这些收款关联起来的可能性。"
+
+msgid "Vault password"
+msgstr "保险库密码"
+
+msgid "Verified"
+msgstr "已验证"
+
+msgid "Verify"
+msgstr "验证"
+
+msgid "Verify consent"
+msgstr "验证授权"
+
+msgid "Verify failed"
+msgstr "验证失败"
+
+msgid "Verify sheet title"
+msgstr "验证标题"
+
+msgid "Verify this asset"
+msgstr "验证此资产"
+
+msgid "Verifying"
+msgstr "正在验证"
+
+msgid "Version and update check"
+msgstr "版本与更新检查"
+
+msgid "Version {}"
+msgstr "版本 {}"
+
+msgid "View in explorer"
+msgstr "在区块浏览器中查看"
+
+msgid "WIF private key"
+msgstr "WIF 私钥"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "请等待 {} {} 后输入新的验证码。"
+
+msgid "Wait {}, then enter a new code."
+msgstr "请等待 {} 后输入新的验证码。"
+
+msgid "Wait {}, then try again."
+msgstr "请等待 {}，然后重试。"
+
+msgid "Waiting"
+msgstr "等待中"
+
+msgid "Waiting for peers"
+msgstr "等待节点"
+
+msgid "Waiting for the asset's first block."
+msgstr "正在等待该资产首次被打包进区块。"
+
+msgid "Waiting for the first block"
+msgstr "等待第一个区块"
+
+msgid "Wallet locked"
+msgstr "钱包已锁定"
+
+msgid "Wallet name"
+msgstr "钱包名称"
+
+msgid "Wallet password"
+msgstr "钱包密码"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "钱包已解锁 — 点击锁定"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "警告：部分输出低于您选择的合并阈值。若要完成合并，请等待这些交易确认（通常需要 1 个区块），然后再次运行合并工具。"
+
+msgid "Warning: {}"
+msgstr "警告：{}"
+
+msgid "Watch-only notice"
+msgstr "仅观察提示"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "仅观察：此钱包可接收并跟踪余额，但无法花费——私钥保留在原处。"
+
+msgid "Welcome"
+msgstr "欢迎"
+
+msgid "Welcome to Raptor Lite"
+msgstr "欢迎使用 Raptor Lite"
+
+msgid "What a future is"
+msgstr "什么是锁定付款"
+
+msgid "What an asset is"
+msgstr "什么是资产"
+
+msgid "What the statuses mean"
+msgstr "状态含义"
+
+msgid "When was it created?"
+msgstr "何时创建的？"
+
+msgid "Where each mint's tokens are sent."
+msgstr "每次铸造所得代币的接收地址。"
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "请输入整数。每次铸造都生成这个数量的代币。"
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "如果没有重置码，一旦丢失验证器，就必须使用原始密钥或文件才能关闭 2FA。"
+
+msgid "Word 1"
+msgstr "助记词 1"
+
+msgid "Word 2"
+msgstr "助记词 2"
+
+msgid "Word 3"
+msgstr "助记词 3"
+
+msgid "Word {}"
+msgstr "第 {} 个助记词"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "第 {} 个助记词不正确，请核对您记下的助记词"
+
+msgid "Word {} isn't in the list"
+msgstr "第 {} 个单词不在词表中"
+
+msgid "Words hide in 1 minute"
+msgstr "助记词将在 1 分钟后隐藏"
+
+msgid "Words hide in less than a minute"
+msgstr "助记词将在不到 1 分钟内隐藏"
+
+msgid "Words hide in {} minutes"
+msgstr "助记词将在 {} 分钟后隐藏"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} 个词))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "请按从小到大的顺序填写每个范围，例如 7-9"
+
+msgid "Write the words down"
+msgstr "抄下助记词"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "请现在抄下助记词。日后可在“设置 → 安全”中输入密码再次查看。"
+
+msgid "Wrong password"
+msgstr "密码错误"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "密码错误，或备份文件已损坏。"
+
+msgid "Wrong password. Try again in {}."
+msgstr "密码错误。请在 {} 后重试。"
+
+msgid "Year"
+msgstr "年"
+
+msgid "Yesterday"
+msgstr "昨天"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "您已有 20 个未使用的地址：请分享其中一个，或等待付款。"
+
+msgid "You own this asset"
+msgstr "您拥有此资产"
+
+msgid "You receive"
+msgstr "您将收到"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "您已输入 12 个单词，可在上方切换到 12 词模式，也可继续输入"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "您已输入 24 个单词，请在上方切换到 24 词模式"
+
+msgid "Your 12 or 24 words"
+msgstr "您的 12 或 24 个助记词"
+
+msgid "Your addresses"
+msgstr "您的地址"
+
+msgid "Your answer was not saved. Try again."
+msgstr "您的答案未保存。请重试。"
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "您的资产仍保留在此钱包中。若要一并转移，请先发送它们，再发送 RTM，因为发送资产需要 RTM 作为手续费。"
+
+msgid "Your code"
+msgstr "您的验证码"
+
+msgid "Your first address"
+msgstr "您的首个地址"
+
+msgid "Your import left some items behind"
+msgstr "有些项目未导入"
+
+msgid "Your password"
+msgstr "您的密码"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "您的密码短于 Raptor Lite 当前推荐的长度。请在下方修改。"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "您的密码短于 Raptor Lite 当前推荐的长度。请在“设置 → 安全”中修改。"
+
+msgid "Your payment is still being sent"
+msgstr "您的付款仍在发送中"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "凭助记词仍可打开此钱包，无需输入验证码。请妥善保管助记词。"
+
+msgid "Your wallet password"
+msgstr "您的钱包密码"
+
+msgid "Your words, separated by spaces"
+msgstr "输入助记词，用空格分隔"
+
+msgid "Yours"
+msgstr "您的"
+
+msgid "a consent sheet on the first preview"
+msgstr "首次加载预览前弹出授权面板"
+
+msgid "a private key from another wallet"
+msgstr "来自其他钱包的私钥"
+
+msgid "a wallet already exists"
+msgstr "已存在一个钱包"
+
+msgid "add item"
+msgstr "添加项目"
+
+msgid "are left for the next run"
+msgstr "留待下次运行"
+
+msgid "are not confirmed yet"
+msgstr "尚未确认"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "金额低于转出所需的手续费，因此留在钱包中"
+
+msgid "around {}"
+msgstr "约 {}"
+
+msgid "around {} {}, {}"
+msgstr "约 {} {}，{}"
+
+msgid "auto-lock error"
+msgstr "自动锁定错误"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes 必须是整数"
+
+msgid "available {} RTM"
+msgstr "可用 {} RTM"
+
+msgid "bottom sheet"
+msgstr "底部面板"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "无法解析数据目录：{}"
+
+msgid "change error"
+msgstr "更改错误"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "正在针对新纳入扫描范围的地址检查较早的区块"
+
+msgid "checking {} withheld transactions"
+msgstr "正在检查 {} 笔此前未提供的交易"
+
+msgid "clipboard unavailable or no address"
+msgstr "剪贴板不可用或无地址"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "connect 条目必须是 \"host:port\" 字符串"
+
+msgid "connect entry {} has an empty host"
+msgstr "connect 条目 {} 的主机为空"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "connect 条目 {} 必须是 \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "connect 条目 {}：端口不是 16 位数字"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect 必须是 \"host:port\" 字符串数组"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "无法保存币种设置，已保留原设置"
+
+msgid "countdown progress"
+msgstr "倒计时进度"
+
+msgid "creating this asset costs "
+msgstr "创建此资产成本为 "
+
+msgid "dismiss sheet"
+msgstr "关闭面板"
+
+msgid "draft is stale"
+msgstr "草稿已过期"
+
+msgid "dumpwallet file path"
+msgstr "dumpwallet 文件路径"
+
+msgid "e.g. main"
+msgstr "例如 main"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "Electrum 恢复（快速模式）：完整性未交叉验证（无法连接第二个服务器）——保留恢复结果"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled 必须是布尔值"
+
+msgid "electrum.servers entries must be strings"
+msgstr "electrum.servers 条目必须是字符串"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p 历史记录不一致：{}"
+
+msgid "empty if none"
+msgstr "无则留空"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "预期格式为 socks5://host:port（端口 1–65535）"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links 必须是布尔值"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen 必须是布尔值"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "无法构建 core tokio 运行时：{}"
+
+msgid "failed to show the window: {}"
+msgstr "无法显示窗口：{}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "无法启动 core-commands 线程：{}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "无法启动 core-lane-{} 工作线程：{}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "无法启动 core-restart 线程：{}"
+
+msgid "fee included: total "
+msgstr "含手续费：总额 "
+
+msgid "fetch previews without asking"
+msgstr "无需询问直接获取预览"
+
+msgid "few peers: {}"
+msgstr "节点较少：{}"
+
+msgid "field"
+msgstr "字段"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml 为空；正在加载备份（gui.toml.bak）"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml 不是有效的 TOML：{}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: 无法写入文件：{}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: 未知网络 {}（应为 \"mainnet\"、\"main\" 或 \"regtest\"）"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml：未知 time_zone；使用检测到的时区"
+
+msgid "history re-fetched: {}"
+msgstr "已重新获取历史记录：{}"
+
+msgid "import warning {}: {}"
+msgstr "导入警告 {}：{}"
+
+msgid "import warnings card"
+msgstr "导入警告卡片"
+
+msgid "in {} d {} h"
+msgstr "还有 {} 天 {} 小时"
+
+msgid "in {} h {} min"
+msgstr "还有 {} 小时 {} 分钟"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "历史记录不完整：尚未扫描 {} 以下的区块"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlock 检查不可用（{}）；付款仍会到达"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "无效的 SOCKS5 条目：\"{}\"（预期格式为 socks5://host:port）"
+
+msgid "ipfs card"
+msgstr "IPFS 卡片"
+
+msgid "is left for the next run"
+msgstr "留待下次运行"
+
+msgid "is not confirmed yet"
+msgstr "尚未确认"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "金额低于转出所需的手续费，因此留在钱包中"
+
+msgid "just now"
+msgstr "刚刚"
+
+msgid "kit — address input"
+msgstr "套件 — 地址输入"
+
+msgid "kit — amount input"
+msgstr "套件 — 金额输入"
+
+msgid "kit — amount text"
+msgstr "套件 — 金额文本"
+
+msgid "kit — countdown"
+msgstr "kit — 倒计时"
+
+msgid "kit — date picker"
+msgstr "kit — 日期选择器"
+
+msgid "kit — lock button"
+msgstr "kit — 锁定按钮"
+
+msgid "kit — page header"
+msgstr "套件 — 页眉"
+
+msgid "kit — qr view"
+msgstr "套件 — QR 视图"
+
+msgid "kit — sheet"
+msgstr "套件 — 面板"
+
+msgid "kit — skeleton"
+msgstr "kit — 骨架"
+
+msgid "kit — toast"
+msgstr "套件 — 提示"
+
+msgid "kit — tooltip"
+msgstr "kit — 提示"
+
+msgid "latest release"
+msgstr "最新版本"
+
+msgid "locked"
+msgstr "已锁定"
+
+msgid "looking for fast peers"
+msgstr "正在寻找快速节点"
+
+msgid "name check card"
+msgstr "名称检查卡片"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "网络更改失败（{}）；钱包已按之前的网络设置重启"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "网络更改失败（{}）{}：钱包没有正在运行的 Core"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network 必须是字符串（\"mainnet\"、\"main\" 或 \"regtest\"）"
+
+msgid "never fetch previews"
+msgstr "从不获取预览"
+
+msgid "no address to copy"
+msgstr "没有可复制的地址"
+
+msgid "no balance yet"
+msgstr "暂无余额"
+
+msgid "no broadcaster wired"
+msgstr "未连接广播器"
+
+msgid "no gui.toml loaded"
+msgstr "未加载 gui.toml"
+
+msgid "no peers reported yet"
+msgstr "尚未报告任何节点"
+
+msgid "no resolve door is wired"
+msgstr "未连接解析门"
+
+msgid "no transaction selected"
+msgstr "未选择交易"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "尚无钱包，请先创建、恢复或导入钱包"
+
+msgid "nothing to copy"
+msgstr "无内容可复制"
+
+msgid "nothing was sent"
+msgstr "未发送任何内容"
+
+msgid "panicked (no message)"
+msgstr "发生恐慌（无消息）"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit 必须是正整数"
+
+msgid "prices card"
+msgstr "价格卡片"
+
+msgid "qr code"
+msgstr "二维码"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: 无法生成关闭线程；未正常停止即退出"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: 关闭超过 5 秒；带警告退出"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… 或粘贴"
+
+msgid "reading 1 block for futures and assets"
+msgstr "正在读取 1 个区块，查找锁定付款和资产"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "正在读取 {} 个区块，查找锁定付款和资产"
+
+msgid "reconnect failed: {}"
+msgstr "重连失败：{}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "已拒绝打开指向区块浏览器之外的链接：{}"
+
+msgid "refused a non-https About link: {}"
+msgstr "拒绝非 https 的关于链接：{}"
+
+msgid "release notes"
+msgstr "发布说明"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme 必须是 \"classic\"、\"blue\" 或 \"ink\"（当前为 {}）"
+
+msgid "scroll position"
+msgstr "滚动位置"
+
+msgid "second"
+msgstr "秒"
+
+msgid "seconds"
+msgstr "秒"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "设置 $RL_DATA_DIR 或 $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "设置 $RL_DATA_DIR、$XDG_DATA_HOME 或 $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home 必须是布尔值"
+
+msgid "skeleton content"
+msgstr "骨架内容"
+
+msgid "skeleton row"
+msgstr "骨架行"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke：创建失败：{}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke：数据目录已包含钱包（路由 Lock）；实时测试必须使用新目录"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 必须是字符串（\"socks5://host:port\" URL 或 \"\" 表示不使用代理）"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled 为 true 但 socks5 为空（请设置 \"socks5://host:port\" 地址或关闭代理）"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled 必须是布尔值"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "低于粉尘阈值的 RTM 找零（{} 聪）已并入手续费"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "低于粉尘阈值的找零（{} 聪）已并入手续费"
+
+msgid "subnet"
+msgstr "子网"
+
+msgid "subnets"
+msgstr "子网"
+
+msgid "the name contains a control character"
+msgstr "名称包含控制字符"
+
+msgid "the name is empty"
+msgstr "名称为空"
+
+msgid "the name is longer than 64 characters"
+msgstr "名称超过 64 个字符"
+
+msgid "the recovery words"
+msgstr "助记词"
+
+msgid "the reset code"
+msgstr "重置码"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme 必须是 \"light\"、\"dark\" 或 \"system\"（当前为 {}）"
+
+msgid "this future costs "
+msgstr "这笔锁定付款需支出 "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "此锁定付款除矿工手续费外，还需支付 {} RTM 的网络手续费"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format 必须是 \"12h\" 或 \"24h\"（当前为 {}）"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone 必须是 IANA 时区名称，例如 \"America/New_York\"（当前为 {}）"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual 必须是布尔值"
+
+msgid "toggle"
+msgstr "切换"
+
+msgid "tomorrow around {}"
+msgstr "明天 {} 左右"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge 必须是 \"later\" 或 \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "约 {} 后解锁"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "约 {} 后解锁（约 {}）"
+
+msgid "unlocks {} after confirmation"
+msgstr "确认后 {} 解锁"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "确认后经过 {} 或 {} 解锁（以先达到的条件为准）"
+
+msgid "updates card"
+msgstr "更新卡片"
+
+msgid "waiting for confirmation"
+msgstr "等待确认"
+
+msgid "waiting for confirmation time"
+msgstr "等待获取确认时间"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "仅观察 — 可查看余额，无法发送"
+
+msgid "word {}"
+msgstr "助记词 {}"
+
+msgid "word {}: {}"
+msgstr "第 {} 个助记词：{}"
+
+msgid "words error"
+msgstr "助记词错误"
+
+msgid "words warning"
+msgstr "助记词警告"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub…（深度 {}）"
+
+msgid "your IPFS gateway"
+msgstr "您的 IPFS 网关"
+
+msgid "{} (yours) {}"
+msgstr "{}（您的） {}"
+
+msgid "{} ({} times)"
+msgstr "{}（{} 次）"
+
+msgid "{} blocks"
+msgstr "{} 个区块"
+
+msgid "{} bytes"
+msgstr "{} 字节"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} 已更改：守卫必须拒绝"
+
+msgid "{} coins too small to move were left"
+msgstr "有 {} 笔资金因金额太小无法转出，已保留在钱包中"
+
+msgid "{} d ago"
+msgstr "{} 天前"
+
+msgid "{} days"
+msgstr "{} 天"
+
+msgid "{} h ago"
+msgstr "{} 小时前"
+
+msgid "{} h {} min"
+msgstr "{} 小时 {} 分钟"
+
+msgid "{} hours"
+msgstr "{} 小时"
+
+msgid "{} inputs"
+msgstr "{} 个输入"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "有 {} 笔已锁定的智能节点抵押金（合计 {} RTM）不参与本次操作，将保留在钱包中。"
+
+msgid "{} min"
+msgstr "{} 分钟"
+
+msgid "{} min ago"
+msgstr "{} 分钟前"
+
+msgid "{} minutes"
+msgstr "{} 分钟"
+
+msgid "{} must be a positive integer"
+msgstr "{} 必须是正整数"
+
+msgid "{} of {}"
+msgstr "{} / {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "已合并 {} / {}；1 笔交易未被接受"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "已合并 {} 个，共 {} 个。1 笔交易未获接受，该笔交易的 {} 保持不变"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "已合并 {} 个，共 {} 个。1 笔交易未获接受，该笔交易的 {} 保持不变"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "已合并 {} / {}；{} 笔交易未被接受"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "已合并 {} 个，共 {} 个。{} 笔交易未获接受，这些交易的 {} 保持不变"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "已合并 {} 个，共 {} 个。{} 笔交易未获接受，这些交易的 {} 保持不变"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "已连接 {} 个节点（共 {} 个），{} {}"
+
+msgid "{} of {} words"
+msgstr "{} / {} 个助记词"
+
+msgid "{} or {}"
+msgstr "{} 或 {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} 个输出，而草稿显示为 {}"
+
+msgid "{} peers"
+msgstr "{} 个节点"
+
+msgid "{} seconds"
+msgstr "{} 秒"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} 枚已花费的币对应 {} 个输入"
+
+msgid "{} transactions"
+msgstr "{} 笔交易"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "已发送 {} 笔交易，在“活动”中显示为向自己转账。"
+
+msgid "{} units"
+msgstr "{} 个单位"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} 个钱包数据库位于 {} 下（v0 每个数据目录运行一个钱包）"
+
+msgid "{} words"
+msgstr "{} 个助记词"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} 会产生低于粉尘阈值的输出：扣除 {} sat 的矿工费后，仅剩 {} sats，低于 {} sat 的阈值"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {}（{} 个 NFT）"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · 元数据未验证 — 发送已禁用"
+
+msgid "{} · outside this wallet"
+msgstr "{} · 不属于此钱包"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} 次铸造 = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}。有一个节点拒绝了这笔交易（{}）。{}。{}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} 节点 - {} {}"
+
+msgid "{}: met"
+msgstr "{}：已满足"
+
+msgid "{}: not met"
+msgstr "{}：未满足"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "无法验证 {}{} 的证书，因为数据文件夹中的证书文件（{}）已损坏。钱包不会使用该服务器。请移走该文件后重试"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "无法保存 {}{} 的证书，因为数据文件夹中的证书文件（{}）无法写入。钱包不会使用该服务器。请确认数据文件夹可写，且磁盘有剩余空间"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} 的证书已变更，因此钱包不会使用该服务器。服务器可能更换了密钥，也可能有人正在拦截连接"
+
+msgctxt "destination"
+msgid "To"
+msgstr "转至"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "还原"

@@ -32,14 +32,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use crate::support::input::{click, press_key, type_into, type_keys_focused};
+use crate::ui_focus;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
 use rl_core::driver::LiveDriver;
+use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
-use rl_gui::vm::onboarding_restore::Mode;
+use rl_gui::vm::onboarding_restore::{Mode, ScanContext};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -56,6 +59,11 @@ const BAD_WIF: &str = "definitely-not-a-wif";
 
 /// Not base58check-valid → Core rejects it on the xpub path.
 const BAD_XPUB: &str = "tpub-not-base58!!";
+
+/// A regtest P2PKH address (from the published vectors) pasted where a WIF key
+/// is expected: a valid base58check of the wrong length, so Core decodes it
+/// through the WIF path and its typed error names the line.
+const PASTED_ADDR: &str = "yLMQFeatLD6TbHJW7v7yvsHigPwMLvx6Gc";
 
 // ── Published regtest test vectors (test-vectors/keys/regtest_derivation.
 //    json) — the only key material this test uses (closed lane). ────────
@@ -363,8 +371,10 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         cf.set_accessible_value(PASSWORD);
     }
 
-    // 6. (c) A malformed WIF reaches Core and its typed error comes back to
-    //    the form (the password clears when the call is in flight).
+    // 6. (c) A malformed WIF is caught BEFORE anything is cleared (P6-X135):
+    //    Core's own parser judges it where import-requested is wired — the
+    //    form stays on the form step, the password and the key stay as typed,
+    //    and the field gets the same sentence a failed import shows.
     pick_row("WIF");
     {
         let v = vm.lock().expect("vm lock");
@@ -377,29 +387,65 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     fill_import_form(&name, &pw, &cf);
     flush();
     import_btn.mock_single_click(PointerEventButton::Left);
-    assert_eq!(gi().get_step(), 1, "submit moves to the importing step");
-    assert_eq!(
-        gi().get_password().as_str(),
-        "",
-        "the typed password clears when the call is in flight"
-    );
-    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
     {
         let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_import().step(),
+            Step::Form,
+            "the wrong key is caught before anything is cleared"
+        );
+        assert!(
+            !v.onboarding_import().import_in_flight(),
+            "nothing was sent"
+        );
         assert!(!v.onboarding_import().created());
         assert_eq!(
+            v.onboarding_import().source_error(),
+            "That private key can't be read. Paste it again, complete and without changes",
+            "the malformed WIF gets the private-key sentence in its field (P6-X127)"
+        );
+        assert_eq!(
             v.onboarding_import().error(),
-            "Couldn't import the wallet. Check what you entered and try again",
-            "the malformed WIF gets the plain import sentence (P6-V29a)"
+            "",
+            "the bar line stays quiet"
+        );
+        assert_eq!(
+            gi().get_password().as_str(),
+            PASSWORD,
+            "the typed password stays as typed (nothing is cleared)"
+        );
+        assert_eq!(
+            gi().get_wif().as_str(),
+            BAD_WIF,
+            "the key stays as typed (nothing is cleared)"
         );
     }
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant(),
-        "a failed import does not route on"
+        "a wrong key does not route on"
     );
 
-    // 7. (d) A malformed xpub: same shape, the extended-key error comes back.
+    // (c') An ADDRESS pasted as the WIF key: judged by the same parser at
+    //    the pre-check — the private-key sentence lands in the field, never
+    //    the raw address (P6-X127 / P6-X135).
+    pick_row("WIF");
+    wif_field.set_accessible_value(PASTED_ADDR);
+    flush();
+    import_btn.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_import().created());
+        assert_eq!(
+            v.onboarding_import().source_error(),
+            "That private key can't be read. Paste it again, complete and without changes",
+            "an address pasted as the key shows the private-key sentence (P6-X127)"
+        );
+        assert_eq!(v.onboarding_import().error(), "");
+    }
+
+    // 7. (d) A malformed xpub: the same pre-check shape — the extended-key
+    //    sentence lands in the field before anything is cleared.
     pick_row("xpub");
     let xpub_field =
         ElementHandle::find_by_accessible_label(app.as_ref(), "Account xpub (watch-only)")
@@ -410,14 +456,19 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     cf.set_accessible_value(PASSWORD);
     flush();
     import_btn.mock_single_click(PointerEventButton::Left);
-    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
         assert_eq!(
-            v.onboarding_import().error(),
-            "Couldn't import the wallet. Check what you entered and try again",
-            "the malformed xpub gets the plain import sentence (P6-V29a)"
+            v.onboarding_import().source_error(),
+            "That extended key can't be read. Paste it again, complete and without changes",
+            "the malformed xpub gets the extended-key sentence in its field (P6-X127)"
+        );
+        assert_eq!(v.onboarding_import().error(), "");
+        assert_eq!(
+            gi().get_password().as_str(),
+            PASSWORD,
+            "the typed password stays as typed (nothing is cleared)"
         );
     }
 
@@ -514,51 +565,40 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         shown("Import progress").as_deref(),
         Some("Downloading headers")
     );
-    // P6-X63b: the steps list (Private: no Electrum step) and the total.
-    let total = |shown: &dyn Fn(&str) -> Option<String>| -> u32 {
-        shown("Total progress bar")
-            .and_then(|s| s.trim_end_matches('%').parse().ok())
-            .expect("the total bar carries a percent")
+    // P6-X63b: the steps list (Private: no Electrum step). P6-X118: the scan
+    // and what follows are Home's, and there is one bar.
+    let gone = |label: &str| {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_none(),
+            "{label:?} is not on the import screen"
+        );
     };
     assert_eq!(shown("Connect to the network").as_deref(), Some("done"));
     assert_eq!(shown("Download block headers").as_deref(), Some("now"));
-    assert_eq!(
-        shown("Scan blocks for this wallet").as_deref(),
-        Some("next")
-    );
-    assert_eq!(shown("Finish up").as_deref(), Some("next"));
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Ask the Electrum servers")
-            .next()
-            .is_none(),
-        "a Private import lists no Electrum step"
-    );
-    let t_headers = total(&shown);
-    assert_eq!(
-        shown("Total progress").as_deref(),
-        Some(format!("Overall: {t_headers}%").as_str())
-    );
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
-            .next()
-            .is_none(),
-        "no fallback line for a Private import"
-    );
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
-            .next()
-            .is_none(),
-        "no bar while the target is unknown"
-    );
+    for label in [
+        "Ask the Electrum servers",
+        "Scan blocks for this wallet",
+        "Finish up",
+        "Total progress",
+        "Total progress bar",
+        "Fallback note",
+        "Import progress bar",
+        "ETA line",
+    ] {
+        gone(label);
+    }
     feed(SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 1_000,
-        target_height: 120_000,
+        height: 1_400_000,
+        target_height: 1_475_836,
         peers: 3,
-        eta_secs: Some(3_000),
         ..quiet.clone()
     });
-    assert_eq!(shown("Import progress").as_deref(), Some("Scanning blocks"));
+    assert_eq!(
+        shown("Blocks line").as_deref(),
+        Some("Block 1,400,000 of 1,475,836")
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
             .next()
@@ -566,54 +606,39 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         "the bar shows once the target is known"
     );
     assert_eq!(
-        shown("Blocks line").as_deref(),
-        Some("Block 1,000 of 120,000")
+        shown("ETA line").as_deref(),
+        Some("Estimating time left"),
+        "P6-X118: Home's words, on the headers too"
     );
-    assert_eq!(shown("ETA line").as_deref(), Some("in 50 min"));
     assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
-    // P6-X63b: the scan is the current step, the earlier ones are done,
-    // and the total moved up with it.
-    assert_eq!(shown("Download block headers").as_deref(), Some("done"));
-    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
-    let t_scan0 = total(&shown);
-    assert!(
-        t_scan0 > t_headers,
-        "the total follows the phase ({t_headers} → {t_scan0})"
-    );
-    feed(SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 60_500,
-        target_height: 120_000,
-        peers: 3,
-        eta_secs: Some(1_500),
-        ..quiet.clone()
-    });
-    let t_scan1 = total(&shown);
-    assert!(
-        t_scan1 > t_scan0,
-        "the scan moves the total ({t_scan0} → {t_scan1})"
-    );
-    // A new block's header round mid-scan: the total never goes back.
-    feed(SyncProgress {
-        phase: SyncPhase::Headers,
-        height: 120_000,
-        target_height: 120_001,
-        peers: 3,
-        ..quiet.clone()
-    });
-    assert!(total(&shown) >= t_scan1, "the total never decreases");
-    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
     assert_eq!(
         shown("Close window note").as_deref(),
         Some(
-            "You can close the window. The import picks up where it left off when you open the wallet again."
+            "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
         )
     );
-    assert_eq!(
-        app.get_route_mirror(),
-        Screen::OnboardingImport.discriminant(),
-        "mid-scan: the screen stays up"
-    );
+    // Core's scan lines from before the scan runs end nothing.
+    let scan = |height| SyncProgress {
+        phase: SyncPhase::Scanning,
+        height,
+        target_height: 1_475_836,
+        peers: 3,
+        eta_secs: Some(3_000),
+        ..quiet.clone()
+    };
+    for height in [0, 1_000_000] {
+        feed(scan(height));
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImport.discriminant(),
+            "a scan line at {height}"
+        );
+        assert_eq!(shown("Download block headers").as_deref(), Some("now"));
+        gone("ETA line");
+    }
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .next()
+        .expect("Cancel is there until the scan begins");
     assert!(
         dir.join("regtest")
             .join("wallets")
@@ -647,21 +672,33 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         "the xpub field clears on success"
     );
 
+    // P6-X118: the block scan begins: the screen is over, by the route a
+    // finished import takes. The wallet is there, so what belongs to it has
+    // happened, once.
+    assert!(!vm.lock().expect("vm lock").is_unlocked());
+    feed(scan(1_004_000));
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::OnboardingServices);
+        assert_eq!(v.onboarding_import().step(), Step::Done);
+        assert!(v.is_unlocked(), "the wallet's lock state is Core's");
+    }
+    // The scan goes on behind the services screen.
+    feed(scan(1_008_000));
+
     // 9. (f) The services screen with a wallet: the retrying auto-load
     //    lands now (the wallet exists), and a toggle round-trips through
-    //    `Core::set_settings` — Done routes Home once the save lands. The
-    //    import screen stays up until the scan settles (P5-FX-004b parity),
-    //    which node-less it never does — so the user leaves via the back
-    //    stack (the scan keeps running in the background).
-    {
-        let mut v = vm.lock().expect("vm lock");
-        v.escape();
-    }
+    //    `Core::set_settings` — Done routes Home once the save lands.
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingServices.discriminant(),
-        "the back stack returns to the services screen"
+        "the import goes on to the services screen"
     );
+    let notice = |vm: &Rc<Mutex<AppVm>>| {
+        flush();
+        vm.lock().expect("vm lock").home().scan_notice_shown()
+    };
+    assert!(!notice(&vm), "the notice waits for Home");
     pump_until(&vm, |v| {
         v.onboarding_services().load_state() == LoadState::Loaded
     });
@@ -691,6 +728,31 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         Screen::Home.discriminant(),
         "the save lands and Done routes Home"
     );
+
+    // P6-X118: more than 20,000 blocks to go: the notice, once, over Home.
+    let labelled = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .is_some()
+    };
+    flush();
+    assert!(notice(&vm));
+    assert!(labelled("Scanning the blockchain"));
+    assert!(labelled(
+        "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+    ));
+    assert!(app.get_scan_notice_ok_focused(), "OK takes the keyboard");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    flush();
+    assert!(!notice(&vm) && !labelled("Scanning the blockchain"));
+    // The scan goes on and ends: no second end of the import.
+    for height in [1_012_000, 1_475_836] {
+        feed(scan(height));
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::Home, "{height}");
+        assert!(!v.home().scan_notice_shown());
+        assert_eq!(v.onboarding_import().step(), Step::Done);
+    }
 
     // The round-trip: read the persisted settings back through Core — the
     // flip survived the save (a direct call with its own result channel;
@@ -784,116 +846,40 @@ fn import_form_at(source: i32) -> Rc<rl_gui::App> {
     app
 }
 
-/// The picked source's field label (its accessible label is the label text).
-fn field_label(source: i32) -> &'static str {
-    match source {
-        0 => "dumpwallet file path",
-        1 => "WIF private key",
-        2 => "Account xpub (watch-only)",
-        _ => panic!("bad source {source}"),
-    }
-}
-
-/// P5-V-F5 (F7): at 1024×700 the gap between the picked source field's
-/// bottom and the Import button's top is at most one layout spacing
-/// (Theme.s2 = 8 — the form's layout spacing); for the xpub pick the
-/// watch-only caveat line sits in between and counts. For the default
-/// (dump) source the Import button's bottom is ≤ 700 — above the fold
-/// (before the fix, two phantom rows of ~96 px each pushed the button
-/// ~180 px past the fold).
+/// P6-X135: the bar at the bottom of the import form (Cancel + Import
+/// wallet) never scrolls — at 1024×700 both buttons are inside the window
+/// BEFORE and AFTER the form is scrolled. The source field itself may scroll
+/// out of view (that is normal); the bar does not move.
 fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
-    // The whole field, by element id (the accessible label matches only its
-    // inner TextInput).
-    // P6-V20: the password checklist and the no-words sentence made the
-    // form taller; the form scrolls (as it always did at small sizes), so
-    // wheel down until the button is in view, then measure.
     let steps =
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
             .next()
             .expect("the steps Flickable");
-    // P6-X63b: until the whole button is in view (the mode cards above it
-    // made the form taller; a sliver in view is findable but not enough).
-    for _ in 0..80 {
-        if ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-            .next()
-            .is_some_and(|b| b.absolute_position().y + b.size().height <= 700.0)
-        {
-            break;
+    let _ = source; // the bar is source-independent; keep the signature
+    // the three callers share.
+    let bar_buttons_in_window = || {
+        for label in ["Cancel", "Import wallet"] {
+            let btn = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() != Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("the {label} button of the import bar"));
+            let b = ui_focus::Bx::of(&btn);
+            assert!(
+                b.y >= 0.0 && b.y + b.h <= 700.0,
+                "the {label} button (y {y:.1}, h {h:.1}) is outside the 700 px window before scrolling",
+                y = b.y,
+                h = b.h
+            );
         }
+    };
+    // Before any scroll: both buttons are inside the window.
+    bar_buttons_in_window();
+    // Scroll the form down hard (as far as it goes) and re-check: the bar
+    // never moved, the fields scrolled above it.
+    for _ in 0..40 {
         steps.scroll(0.0, -24.0);
         flush();
     }
-    let field = ElementHandle::find_by_element_id(app.as_ref(), field_id(source))
-        .next()
-        .unwrap_or_else(|| panic!("the {} field shows for the picked row", field_label(source)));
-    let btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-        .next()
-        .expect("the Import button");
-    let btn_top = btn.absolute_position().y;
-    let s2 = 8.0; // Theme.s2 — the form's layout spacing
-    let field_bottom = field.absolute_position().y + field.size().height;
-    // P6-X63b: the restore screen's Private / Fast cards sit right above
-    // the button (as on the restore screen): the phantom-row gaps are
-    // measured to the cards' top, and the cards sit one spacing above the
-    // button.
-    let cards = ElementHandle::find_by_element_id(app.as_ref(), "ModeCards::private-card")
-        .next()
-        .expect("the mode cards show on the import form");
-    let cards_top = cards.absolute_position().y;
-    assert!(
-        btn_top - (cards_top + cards.size().height) <= s2 + 0.5,
-        "gap from the mode cards to the Import button {:.1} px exceeds one layout spacing",
-        btn_top - (cards_top + cards.size().height)
-    );
-    let btn_top_raw = btn_top;
-    let btn_top = cards_top;
-    if source == 2 {
-        // The caveat line renders between the xpub field and the button.
-        let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Watch-only notice")
-            .next()
-            .expect("the watch-only caveat shows for the xpub pick");
-        let note_top = note.absolute_position().y;
-        let note_bottom = note_top + note.size().height;
-        assert!(
-            note_top >= field_bottom - 0.5,
-            "the caveat renders above the xpub field (caveat top {:.1}, field bottom {:.1})",
-            note_top,
-            field_bottom
-        );
-        assert!(
-            btn_top - note_bottom <= s2 + 0.5,
-            "gap from the caveat's bottom to the Import button {0:.1} px exceeds one \
-             layout spacing (s2 = {s2:.0}) at 1024×700",
-            btn_top - note_bottom
-        );
-    } else {
-        assert!(
-            btn_top - field_bottom <= s2 + 0.5,
-            "gap from the {} field's bottom to the Import button {1:.1} px exceeds \
-             one layout spacing (s2 = {s2:.0}) at 1024×700 — the unpicked source \
-             fields still hold their layout slots",
-            field_label(source),
-            btn_top - field_bottom
-        );
-    }
-    // P6-V20: the button is inside the window once scrolled to (it was above
-    // the fold before the checklist; the gap checks above still catch the
-    // phantom rows P5-V-F5 fixed).
-    let btn_bottom = btn_top_raw + btn.size().height;
-    assert!(
-        btn_bottom <= 700.0,
-        "the Import button's bottom {btn_bottom:.1} px is outside the window at 1024×700"
-    );
-}
-
-/// The picked source's field element id.
-fn field_id(source: i32) -> &'static str {
-    match source {
-        0 => "OnboardingImportScreen::dump-field",
-        1 => "OnboardingImportScreen::wif-field",
-        2 => "OnboardingImportScreen::xpub-field",
-        _ => panic!("bad source {source}"),
-    }
+    bar_buttons_in_window();
 }
 
 #[test]
@@ -918,6 +904,17 @@ fn import_form_compact_xpub_source() {
 #[test]
 fn wif_field_masked_by_default_and_the_toggle_reveals_it() {
     let app = import_form_at(1); // the WIF source: the WIF field shows
+    // P6-X135: the fixed bar owns the window bottom, so at 700 px the WIF
+    // field sits below the fold; grow the window until the whole form is
+    // visible (the P5-A2-3 pattern) before addressing the field's toggle.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        flush();
+    }
 
     // Masked by default: the reveal flag is false → `password: true`.
     assert!(
@@ -1060,10 +1057,13 @@ fn back_wipes_the_pasted_private_key() {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
+    // P6-X135: the fixed bar owns the window bottom, so at the default
+    // 700 px the WIF field sits below the fold; the test uses a tall
+    // window where the whole form is visible (P5-A2-3 pattern).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 700.0,
+            height: 900.0,
         }));
     let vm = Rc::new(Mutex::new(AppVm::new(
         app.clone(),
@@ -1112,4 +1112,517 @@ fn back_wipes_the_pasted_private_key() {
     );
     assert_eq!(g().get_wif().as_str(), "", "the WIF box is wiped");
     assert!(!g().get_wif_revealed(), "the WIF box is masked again");
+}
+
+// ── P6-X118: the screen ends when the block scan begins ────────────────────
+
+/// The import screen (no Core) with an import whose wallet exists, in `mode`
+/// (0 Private, 1 Fast), and nothing synced yet.
+fn importing(mode: i32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingImport,
+    )));
+    vm::wire(&app, &vm);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let i = v.onboarding_import_mut();
+        i.mode_selected(mode);
+        i.source_selected(1);
+        i.begin_import("imp", PASSWORD, PASSWORD, "", "Kabc", "")
+            .expect("submit");
+        let _ = i.apply_import(Ok(rl_core::api::WalletInfo {
+            name: "imp".to_owned(),
+            created_at: 0,
+            words: None,
+            xpub: None,
+            warnings: Vec::new(),
+        }));
+        v.start();
+    }
+    flush();
+    (app, vm)
+}
+
+fn line(phase: SyncPhase, height: u32, target_height: u32) -> SyncProgress {
+    SyncProgress {
+        phase,
+        height,
+        target_height,
+        peers: 3,
+        eta_secs: None,
+        last_error: None,
+        next_retry_secs: None,
+        uncovered_below: None,
+    }
+}
+
+fn feed(vm: &Rc<Mutex<AppVm>>, sync: SyncProgress, ctx: ScanContext) {
+    let mut v = vm.lock().expect("vm lock");
+    v.set_scan_context(Some(ctx));
+    v.handle_flush(&UiFlush {
+        sync: Some(sync),
+        ..Default::default()
+    });
+    drop(v);
+    flush();
+}
+
+fn value_of(app: &Rc<rl_gui::App>, label: &str) -> Option<String> {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .next()
+        .and_then(|e| e.accessible_value())
+        .map(|s| s.to_string())
+}
+
+fn fast(status: FastRestoreStatus) -> ScanContext {
+    ScanContext {
+        fast: Some(status),
+        ..ScanContext::default()
+    }
+}
+
+/// Fast with no server: the plain line shows on the screen, the older headers
+/// still come in there, and the scan's begin goes to Home. The line goes on as
+/// one note (Core's warning, early or late, is not shown on top of it).
+#[test]
+fn x118_a_fast_import_that_fell_back_goes_on_to_home() {
+    use rl_core::api::CoreWarning;
+    use rl_gui::vm::scan_steps::FALLBACK_LINE;
+    const TIP: u32 = 1_475_836;
+    let (app, vm) = importing(1);
+    let start = line(SyncPhase::Scanning, 1_100_000, TIP);
+    let gone = fast(FastRestoreStatus::Unreachable);
+    feed(
+        &vm,
+        line(SyncPhase::Headers, TIP, TIP),
+        ScanContext::default(),
+    );
+    feed(&vm, start.clone(), ScanContext::default());
+    feed(&vm, start.clone(), fast(FastRestoreStatus::Asking));
+    assert_eq!(
+        value_of(&app, "Ask the Electrum servers").as_deref(),
+        Some("now")
+    );
+    feed(&vm, start.clone(), gone.clone());
+    assert_eq!(
+        value_of(&app, "Fallback note").as_deref(),
+        Some(FALLBACK_LINE)
+    );
+    assert_eq!(value_of(&app, "Ask the Electrum servers"), None);
+    let mut owed = start.clone();
+    owed.uncovered_below = Some(1_300_000);
+    feed(&vm, owed.clone(), gone.clone());
+    let mut extending = gone.clone();
+    extending.extension = Some((50_000, 200_000));
+    feed(&vm, owed, extending);
+    assert_eq!(
+        value_of(&app, "Import progress").as_deref(),
+        Some("Downloading older headers")
+    );
+    assert_eq!(
+        value_of(&app, "Download block headers").as_deref(),
+        Some("now")
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::OnboardingImport
+    );
+    feed(&vm, start, gone.clone());
+    let warning = || {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            warnings: vec![CoreWarning::ElectrumDisagreement(format!(
+                "{}: timed out",
+                rl_core::spv::ELECTRUM_UNREACHABLE
+            ))],
+            ..Default::default()
+        });
+        flush();
+    };
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::OnboardingServices);
+        assert!(v.onboarding_import().fell_back_unreachable());
+    }
+    assert!(app.get_toast_visible());
+    assert_eq!(app.get_toast_message(), FALLBACK_LINE, "the line goes on");
+    warning();
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    flush();
+    assert!(
+        !app.get_toast_visible(),
+        "Core's own warning is not said again: {}",
+        app.get_toast_message()
+    );
+}
+
+/// Fast with servers: the Electrum step is this screen's, the scan above what
+/// they proved is Home's; a short rest needs no notice there.
+#[test]
+fn x118_a_fast_import_goes_on_after_the_servers() {
+    const TIP: u32 = 1_475_836;
+    let (app, vm) = importing(1);
+    let start = line(SyncPhase::Scanning, 1_100_000, TIP);
+    feed(&vm, start.clone(), ScanContext::default());
+    let mut asking = fast(FastRestoreStatus::Asking);
+    asking.payments = Some((1_200, 3_815));
+    feed(&vm, start.clone(), asking);
+    assert_eq!(
+        value_of(&app, "Blocks line").as_deref(),
+        Some("Checking payment 1,200 of 3,815")
+    );
+    let done = fast(FastRestoreStatus::Done);
+    feed(&vm, start, done.clone());
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::OnboardingImport,
+        "the payments are being stored"
+    );
+    feed(&vm, line(SyncPhase::Scanning, TIP - 700, TIP), done.clone());
+    let mut v = vm.lock().expect("vm lock");
+    assert_eq!(v.route(), Screen::OnboardingServices);
+    v.finish_services();
+    assert_eq!(v.route(), Screen::Home);
+    assert!(!v.home().scan_notice_shown());
+    drop(v);
+    feed(&vm, line(SyncPhase::Scanning, TIP - 100, TIP), done);
+    assert!(!vm.lock().expect("vm lock").home().scan_notice_shown());
+}
+
+/// Cancel before the switch, as before: the wallet is kept, Home says the
+/// scan is paused, and no notice about a running scan.
+#[test]
+fn x118_cancel_before_the_switch_keeps_the_wallet_paused() {
+    let (app, vm) = importing(0);
+    feed(
+        &vm,
+        line(SyncPhase::Headers, 1_400_000, 1_475_836),
+        ScanContext::default(),
+    );
+    let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("Cancel");
+    crate::support::input::click(app.as_ref(), &cancel);
+    flush();
+    let paused = || {
+        let v = vm.lock().expect("vm lock");
+        (
+            v.route(),
+            v.home().paused_scan(),
+            v.home().scan_notice_shown(),
+        )
+    };
+    assert_eq!(paused(), (Screen::Home, true, false));
+    // A line of the scan that was cancelled moves nothing.
+    feed(
+        &vm,
+        line(SyncPhase::Scanning, 1_104_000, 1_475_836),
+        ScanContext::default(),
+    );
+    assert_eq!(paused(), (Screen::Home, true, false));
+}
+
+/// P6-X110's `the_fill_starts_at_the_left_edge`, for this screen's bar: it
+/// grew from the middle (no `x`).
+#[test]
+fn x118_the_fill_starts_at_the_left_edge() {
+    let (app, vm) = importing(0);
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 700.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for done in [1_u64, 25, 50, 75, 100] {
+            let ctx = ScanContext {
+                extension: Some((done, 100)),
+                ..ScanContext::default()
+            };
+            feed(&vm, line(SyncPhase::Headers, 1_475_836, 1_475_836), ctx);
+            let by_id = |id: &str| {
+                ElementHandle::find_by_element_id(app.as_ref(), id)
+                    .next()
+                    .unwrap_or_else(|| panic!("no {id}"))
+            };
+            let (bar, fill) = (
+                by_id("ScanProgress::scan-bar"),
+                by_id("ScanProgress::scan-bar-fill"),
+            );
+            assert_eq!(
+                fill.absolute_position(),
+                bar.absolute_position(),
+                "{done} % at {w}"
+            );
+            // The bar never goes back, so only the first size runs up from 0.
+            if w > 1000.0 {
+                let want = bar.size().width * done as f32 / 100.0;
+                assert!((fill.size().width - want).abs() <= 1.0, "{done} % at {w}");
+            }
+        }
+    }
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the import form.
+#[test]
+fn import_wrong_repeat_password_stays_in_view_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+    let screen = "OnboardingImportScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Import wallet", PASSWORD, |scroll| {
+        let el = ui_focus::wheel_to(&app, scroll, "dumpwallet file path", -24.0);
+        type_into(&*app, &el, "/tmp/x121-dump.txt");
+        ui_focus::pump();
+    });
+}
+
+/// A press with an empty source: its box gets the focus, in view; the error
+/// goes as soon as something is typed, and the next press is not refused for
+/// it again (it was: the error stayed until another source was picked).
+#[test]
+fn import_empty_source_takes_the_focus_and_is_judged_again() {
+    let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+    let box_ = |label: &str| ui_focus::control(&*app, label);
+    type_into(&*app, &box_("Wallet name"), "Test wallet");
+    type_into(&*app, &box_("Vault password"), PASSWORD);
+    type_into(&*app, &box_("Repeat the password"), PASSWORD);
+    ui_focus::pump();
+    // The Import button sits in the fixed footer (P6-X135) — always in view.
+    click(&*app, &ui_focus::control(&*app, "Import wallet"));
+    ui_focus::pump();
+    ui_focus::pump();
+    let path = "dumpwallet file path";
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(path));
+    assert!(
+        box_(path)
+            .accessible_description()
+            .is_some_and(|d| !d.is_empty())
+    );
+    type_keys_focused(&*app, "/tmp/x121-dump.txt");
+    ui_focus::pump();
+    assert_eq!(box_(path).accessible_description().as_deref(), Some(""));
+    press_key(&*app, slint::platform::Key::Return);
+    ui_focus::pump();
+    // No Core here: the call itself fails, but the form let it through.
+    assert_eq!(
+        vm.lock().expect("vm").onboarding_import().source_error(),
+        ""
+    );
+    assert!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_password()
+            .is_empty(),
+        "the form was accepted (its password boxes empty then)"
+    );
+}
+
+// ── P6-X135 ────────────────────────────────────────────────────────────────
+
+/// P6-X135 item 1: the form's Cancel is its Escape — every secret field
+/// clears and the form comes back to Welcome; reopening the form shows the
+/// fields EMPTY (a wrong entry is not a reason to be stuck).
+#[test]
+fn import_cancel_returns_to_welcome_and_the_reopen_is_empty() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingWelcome, 1024.0, 700.0);
+
+    // Open the form from Welcome (the real route: [Welcome, OnboardingImport]).
+    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the welcome row opens the import form"
+    );
+
+    // Type the secrets in: pick the WIF row and fill the form. The key
+    // field sits below the 700 px fold (the bar owns the bottom), so the
+    // key is set through the global the field binds to; the passwords go
+    // through their (visible) fields, the real UI path.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
+        .next()
+        .expect("the WIF row")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif(slint::SharedString::from(BAD_WIF));
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field")
+        .set_accessible_value(PASSWORD);
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the repeat field")
+        .set_accessible_value(PASSWORD);
+    flush();
+    {
+        let g = app.global::<rl_gui::OnboardingImport>();
+        assert_eq!(
+            g.get_password().as_str(),
+            PASSWORD,
+            "the password is in the form"
+        );
+        assert_eq!(g.get_wif().as_str(), BAD_WIF, "the key is in the form");
+    }
+
+    // Cancel (the footer's button): the form's Escape.
+    ui_focus::control(&*app, "Cancel").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Cancel comes back to Welcome (this form's Escape)"
+    );
+
+    // Reopen: every secret field is empty (the left route wiped them).
+    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the form reopens"
+    );
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(
+        g.get_password().is_empty(),
+        "the password field is empty on the reopen"
+    );
+    assert!(
+        g.get_confirm_password().is_empty(),
+        "the repeat field is empty on the reopen"
+    );
+    assert!(
+        g.get_wif().is_empty(),
+        "the key field is empty on the reopen"
+    );
+}
+
+/// P6-X135 item 2 (UI side): a wrong key with Import pressed — the key
+/// field's error is INSIDE the visible part of the 1024×700 window (the bar
+/// never scrolls it away), and the password field still has its text
+/// (nothing was cleared).
+#[test]
+fn import_a_wrong_key_keeps_its_error_in_view_and_the_password_kept() {
+    let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 1024.0, 700.0);
+
+    // The key field is below the 700 px fold (the bar owns the bottom), so
+    // the key is set through the global the field binds to; the passwords
+    // go through their (visible) fields — the real UI path.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
+        .next()
+        .expect("the WIF row")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif(slint::SharedString::from(BAD_WIF));
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field")
+        .set_accessible_value(PASSWORD);
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the repeat field")
+        .set_accessible_value(PASSWORD);
+    flush();
+
+    ui_focus::control(&*app, "Import wallet").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    ui_focus::pump();
+
+    // The pre-check caught it before anything was cleared: the sentence is
+    // in the field (not the bar), nothing went to Core.
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_import().step(),
+            Step::Form,
+            "the form stays on its form step"
+        );
+        assert!(
+            !v.onboarding_import().import_in_flight(),
+            "nothing was sent"
+        );
+        assert_eq!(
+            v.onboarding_import().source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(
+            v.onboarding_import().error(),
+            "",
+            "the bar line stays quiet"
+        );
+    }
+
+    // The field's own error is announced WITH the field, and the whole field
+    // (box + its reserved error line) sits inside the window.
+    let wif = ui_focus::control(&*app, "WIF private key");
+    assert_eq!(
+        wif.accessible_description().as_deref(),
+        Some("That private key can't be read. Paste it again, complete and without changes"),
+        "the key field says the sentence in view"
+    );
+    let field =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::wif-field")
+            .next()
+            .expect("the WIF field (whole row, incl. its error line)");
+    let b = ui_focus::Bx::of(&field);
+    assert!(
+        b.y >= 0.0 && b.y + b.h <= 700.0,
+        "the key field and its error line (y {y:.1}, h {h:.1}) are outside the 700 px window",
+        y = b.y,
+        h = b.h
+    );
+
+    // The password stayed as typed (the pre-check reads the key BEFORE the
+    // password is even read out).
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_password()
+            .as_str(),
+        PASSWORD,
+        "the password field still has its text"
+    );
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>().get_wif().as_str(),
+        BAD_WIF,
+        "the key stayed as typed"
+    );
+}
+
+/// P6-X135 item 1 (compact): at 480×360 the fixed bar's two buttons stay
+/// inside the window — before and after the form is scrolled (the bar
+/// never moves; the fields scroll above it).
+#[test]
+fn import_bar_fits_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+
+    let bar_buttons_in_window = |app: &rl_gui::App| {
+        for label in ["Cancel", "Import wallet"] {
+            let btn = ui_focus::control(app, label);
+            let b = ui_focus::Bx::of(&btn);
+            assert!(
+                b.y >= 0.0 && b.y + b.h <= 360.0,
+                "the {label} button (y {y:.1}, h {h:.1}) is outside the 360 px window",
+                y = b.y,
+                h = b.h
+            );
+        }
+    };
+    bar_buttons_in_window(app.as_ref());
+
+    // Scroll the form down hard (as far as it goes): the fields move, the
+    // bar does not.
+    let scroll =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    for _ in 0..40 {
+        scroll.scroll(0.0, -24.0);
+        flush();
+    }
+    bar_buttons_in_window(app.as_ref());
 }

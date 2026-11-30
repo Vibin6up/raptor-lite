@@ -1088,6 +1088,8 @@ fn catch_up_hidden(deadline: Option<Instant>, rt: Option<&Runtime>) -> Result<us
     if crate::spv::stale_driver_thread() {
         return Ok(0);
     }
+    // P6-X123: a quit ends the pass between two slices and inside a fetch.
+    let _tokens = crate::spv::publish_round_tokens();
     // P6-A2b item 1: peek the plan BEFORE building the small runtime —
     // an empty plan (no spv yet, or no heights left to fetch) opens no
     // connection, so a quiet round's catch-up costs nothing. A

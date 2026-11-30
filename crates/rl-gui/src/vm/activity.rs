@@ -244,6 +244,8 @@ pub struct Row {
     pub badge_word: String,
     /// P6-X111: "future" only — the coin is matured (the open lock).
     pub badge_unlocked: bool,
+    /// P6-X111-f1: the badge's long sentence ("" without a badge).
+    pub badge_tip: String,
     /// The signed net amount.
     pub trailing: String,
     /// The txid (hex, natural order) — the tap opens the tx detail (P5-B1-3).
@@ -932,15 +934,18 @@ impl ActivityVm {
     #[must_use]
     pub fn warning_text(w: &CoreWarning) -> String {
         match w {
-            CoreWarning::LowPeers(n) => format!("few peers: {n}"),
+            CoreWarning::LowPeers(n) => crate::i18n::tr_args("few peers: {}", &[&n.to_string()]),
             CoreWarning::ElectrumDisagreement(msg) => {
-                format!("electrum/p2p history disagreement: {msg}")
+                crate::i18n::tr_args("electrum/p2p history disagreement: {}", &[msg.as_str()])
             }
-            CoreWarning::Rescan(msg) => format!("history re-fetched: {msg}"),
+            CoreWarning::Rescan(msg) => {
+                crate::i18n::tr_args("history re-fetched: {}", &[msg.as_str()])
+            }
             CoreWarning::Message(msg) => msg.clone(),
-            CoreWarning::FinalityUnavailable { phase, .. } => {
-                format!("instant/chainlock checks unavailable ({phase}); payments still arrive")
-            }
+            CoreWarning::FinalityUnavailable { phase, .. } => crate::i18n::tr_args(
+                "instant/chainlock checks unavailable ({}); payments still arrive",
+                &[phase.as_str()],
+            ),
         }
     }
 
@@ -1041,6 +1046,7 @@ impl ActivityVm {
                     badge_kind: rb.kind.to_owned(),
                     badge_word: rb.word,
                     badge_unlocked: rb.unlocked,
+                    badge_tip: rb.tip,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
@@ -1092,6 +1098,7 @@ impl ActivityVm {
             asset_id: ctx.as_ref().map(|a| a.asset_id.clone()),
             direction: chip.then(|| self.filter.direction()).flatten(),
             futures_only: chip && self.filter.futures_only(),
+            futures_history: false,
             before,
             limit: Some(PAGE_SIZE),
         }
@@ -1114,6 +1121,7 @@ fn items_same(a: &ActivityItem, b: &ActivityItem) -> bool {
         && a.badge_kind == b.badge_kind
         && a.badge_word == b.badge_word
         && a.badge_unlocked == b.badge_unlocked
+        && a.badge_tip == b.badge_tip
         && a.trailing == b.trailing
         && a.txid == b.txid
 }
@@ -1178,6 +1186,7 @@ pub(crate) fn item_of(r: Row) -> ActivityItem {
         badge_kind: SharedString::from(r.badge_kind),
         badge_word: SharedString::from(r.badge_word),
         badge_unlocked: r.badge_unlocked,
+        badge_tip: SharedString::from(r.badge_tip),
         trailing: SharedString::from(r.trailing),
         txid: SharedString::from(r.txid),
     }
@@ -1206,7 +1215,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     // `ModelRc<SharedString>` in slint 1.18).
     let legend_lines: Vec<SharedString> = LEGEND_LINES
         .iter()
-        .map(|l| SharedString::from(*l))
+        .map(|l| SharedString::from(crate::i18n::tr(l).into_owned()))
         .collect();
     g.set_legend_lines(ModelRc::from(legend_lines.as_slice()));
 }

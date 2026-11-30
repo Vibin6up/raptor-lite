@@ -10,6 +10,7 @@
 // to its own `preferred-height` (see the CardHost in components/hosts.slint).
 
 import { Theme } from "../theme.slint";
+import { KitAmountFit } from "amount-fit.slint"; // P6-X133
 
 export component KitCard inherits Rectangle {
     in property<string> title: "";
@@ -65,14 +66,11 @@ export component KitCard inherits Rectangle {
         }
 
         // `value-t`: the tests find the amount by id (its role is none).
-        if root.value != "": value-t := Text {
+        if root.value != "": value-t := KitAmountFit {
             accessible-role: none;
             text: root.value;
-            color: root.value-color;
-            font-size: Theme.t-amount;
-            font-weight: 700;
+            text-color: root.value-color;
             horizontal-alignment: right;
-            vertical-alignment: center;
         }
     }
 }

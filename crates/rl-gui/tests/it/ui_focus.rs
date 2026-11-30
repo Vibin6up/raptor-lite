@@ -42,10 +42,10 @@ use rl_gui::{
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton};
 
-use crate::support::input::{click, press_key, type_into};
+use crate::support::input::{click, press_key, type_into, type_keys_focused};
 
 /// One event-loop pass: the `changed` handlers (the route watcher) run here.
-fn pump() {
+pub(crate) fn pump() {
     mock_elapsed_time(Duration::from_millis(10));
 }
 
@@ -53,10 +53,10 @@ fn pump() {
 /// read the focus with these helpers too).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bx {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 impl Bx {
@@ -70,7 +70,7 @@ impl Bx {
             h: s.height,
         }
     }
-    fn holds(&self, o: &Bx) -> bool {
+    pub(crate) fn holds(&self, o: &Bx) -> bool {
         const T: f32 = 0.75;
         o.x >= self.x - T
             && o.y >= self.y - T
@@ -111,7 +111,7 @@ const WINDOW_CONTROLS: [&str; 4] = ["Minimize", "Maximize", "Restore", "Close"];
 const LIST_ROWS: [&str; 2] = ["Open transaction details", "Open asset details"];
 
 /// The control labelled `label` (a stop role or a text box).
-fn control(c: &impl ElementRoot, label: &str) -> ElementHandle {
+pub(crate) fn control(c: &impl ElementRoot, label: &str) -> ElementHandle {
     ElementHandle::find_by_accessible_label(c, label)
         .find(|e| {
             e.accessible_role()
@@ -301,7 +301,7 @@ fn ring_kit_address_input() {
 
 // ── The app ─────────────────────────────────────────────────────────────────
 
-fn app_at(initial: Screen, w: f32, h: f32) -> (Rc<App>, Rc<Mutex<AppVm>>) {
+pub(crate) fn app_at(initial: Screen, w: f32, h: f32) -> (Rc<App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(App::new().expect("app builds"));
     app.show().expect("app shows");
@@ -838,39 +838,235 @@ fn home_row_opens_the_tx_by_click_and_by_enter() {
 // ── P6-W31: finding 309 (what was left of 031) ─────────────────────────────
 
 /// Whether an element with this accessible label renders.
-fn shown(c: &impl ElementRoot, label: &str) -> bool {
+pub(crate) fn shown(c: &impl ElementRoot, label: &str) -> bool {
     ElementHandle::find_by_accessible_label(c, label)
         .next()
         .is_some()
 }
 
-/// Item 1: the password box's Show/Hide is a tab stop. Tab from the create
-/// form's password box lands on it (its focus underline shows), Space shows
-/// the password and Return hides it again.
+// ── P6-X121: a field is one Tab stop; a refused onboarding form ────────────
+
+/// The label of the text box that holds the focus, `None` on another control.
+pub(crate) fn focused_box(app: &App) -> Option<String> {
+    let ring = one_ring(app, "focused_box");
+    app.root_element()
+        .query_descendants()
+        .match_predicate(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .find_all()
+        .iter()
+        .find(|e| ring.holds(&Bx::of(e)))
+        .and_then(|e| e.accessible_label())
+        .map(|l| l.to_string())
+}
+
+/// One Tab press from each stop to the next, then one Shift+Tab press each
+/// back. `stops` are the text boxes' labels, "" for any other control.
+pub(crate) fn tab_walk(app: &App, stops: &[&str]) {
+    let at = |want: &str, how: &str| {
+        pump();
+        assert_eq!(focused_box(app).unwrap_or_default(), want, "{how} {want:?}");
+    };
+    click(app, &control(app, stops[0]));
+    at(stops[0], "the click focuses");
+    for want in &stops[1..] {
+        press_key(app, Key::Tab);
+        at(want, "one Tab press to");
+    }
+    for want in stops.iter().rev().skip(1) {
+        press_key(app, Key::Backtab);
+        at(want, "one Shift+Tab press to");
+    }
+}
+
+/// The text boxes of the onboarding forms are one Tab press apart, both ways
+/// (the owner, 11-29: two or three); the rows between them keep their stop.
 #[test]
-fn password_show_hide_is_a_tab_stop_that_space_and_return_press() {
+fn create_boxes_are_one_tab_press_apart() {
+    let (app, _vm) = app_at(Screen::OnboardingCreate, 1024.0, 1200.0);
+    tab_walk(
+        &app,
+        &["Wallet name", "Vault password", "Repeat the password"],
+    );
+}
+
+#[test]
+fn restore_boxes_are_one_tab_press_apart() {
+    let (app, _vm) = app_at(Screen::OnboardingRestore, 1024.0, 1200.0);
+    // The word count chips are the stop before the passphrase.
+    tab_walk(
+        &app,
+        &[
+            "Wallet name",
+            "Vault password",
+            "Repeat the password",
+            "Your 12 or 24 words",
+            "",
+            "Passphrase (optional)",
+        ],
+    );
+}
+
+#[test]
+fn import_boxes_are_one_tab_press_apart() {
+    let (app, _vm) = app_at(Screen::OnboardingImport, 1024.0, 1200.0);
+    // Each source's box after the three source rows; "Show WIF" stays a stop.
+    for (row, rest) in [
+        ("Dump file", &["dumpwallet file path"][..]),
+        ("WIF", &["WIF private key", ""][..]),
+        ("xpub", &["Account xpub (watch-only)"][..]),
+    ] {
+        click(app.as_ref(), &control(app.as_ref(), row));
+        pump();
+        let head = ["Wallet name", "Vault password", "Repeat the password"];
+        tab_walk(&app, &[&head[..], &["", "", ""][..], rest].concat());
+    }
+}
+
+/// The eye is no Tab stop; a click or the screen reader's press on it works
+/// and leaves the focus in the box. A click beside the box's text line types
+/// into the box as well.
+#[test]
+fn the_password_eye_is_no_tab_stop_and_keeps_its_button() {
     let (app, _vm) = app_at(Screen::OnboardingCreate, 1024.0, 900.0);
-    click(app.as_ref(), &control(app.as_ref(), "Vault password"));
-    pump();
-    let eye = Bx::of(&control(app.as_ref(), "Show password"));
+    let pw = control(app.as_ref(), "Vault password");
+    click(app.as_ref(), &pw);
     press_key(app.as_ref(), Key::Tab);
     pump();
-    let ring = one_ring(&app, "Tab from the password box");
-    assert!(
-        ring.marks(&eye),
-        "Tab from the password box lands on Show/Hide (ring {ring:?}, eye {eye:?})"
-    );
-    press_key(app.as_ref(), Key::Space);
+    assert_eq!(focused_box(&app).as_deref(), Some("Repeat the password"));
+    let b = Bx::of(&pw);
+    let position = slint::LogicalPosition::new(b.x - 6.0, b.y - 4.0);
+    let button = PointerEventButton::Left;
+    for e in [
+        slint::platform::WindowEvent::PointerPressed { position, button },
+        slint::platform::WindowEvent::PointerReleased { position, button },
+    ] {
+        app.window().dispatch_event(e);
+    }
     pump();
-    assert!(
-        shown(app.as_ref(), "Hide password"),
-        "Space shows the password"
-    );
-    press_key(app.as_ref(), Key::Return);
+    assert_eq!(focused_box(&app).as_deref(), Some("Vault password"));
+    click(app.as_ref(), &control(app.as_ref(), "Show password"));
     pump();
+    let eye = control(app.as_ref(), "Hide password");
+    assert_eq!(focused_box(&app).as_deref(), Some("Vault password"));
+    type_keys_focused(app.as_ref(), "typed-on");
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_password(),
+        "typed-on"
+    );
+    eye.invoke_accessible_default_action();
+    pump();
+    assert!(shown(app.as_ref(), "Show password"), "hidden again");
+}
+
+/// Wheel the form (`scroll`, its Flickable's id) by `step` until the control
+/// labelled `label` is whole inside it.
+pub(crate) fn wheel_to(app: &App, scroll: &str, label: &str, step: f32) -> ElementHandle {
+    let form = ElementHandle::find_by_element_id(app, scroll)
+        .next()
+        .expect("the form's Flickable");
+    for _ in 0..80 {
+        let el = ElementHandle::find_by_accessible_label(app, label)
+            .find(|e| e.accessible_role() != Some(AccessibleRole::Text));
+        if let Some(el) = el
+            && Bx::of(&form).holds(&Bx::of(&el))
+        {
+            return el;
+        }
+        form.scroll(0.0, step);
+        // Past the wheel's 180 ms glide: a click lands where it is measured.
+        for _ in 0..10 {
+            mock_elapsed_time(Duration::from_millis(30));
+        }
+    }
+    panic!("{label:?} never came into view");
+}
+
+/// P6-X121 item 1 on one onboarding form (its `screen` component) at 480x360:
+/// the repeat box says its mismatch when it loses the focus, which stays
+/// where the user took it; a press on `button`, scrolled to, brings the whole
+/// repeat field back into view with the keyboard focus, and the line beside
+/// the button stands until the field is edited. `rest` fills what else the
+/// form needs. `password` passes the checklist.
+pub(crate) fn wrong_repeat_case(
+    app: &App,
+    screen: &str,
+    button: &str,
+    password: &str,
+    rest: impl Fn(&str),
+) {
+    const REPEAT: &str = "Repeat the password";
+    const LINE: &str = "Check the fields marked in red.";
+    let scroll = format!("{screen}::steps-scroll");
+    type_into(app, &control(app, "Wallet name"), "Test wallet");
+    type_into(app, &control(app, "Vault password"), password);
+    type_into(app, &control(app, REPEAT), "wrong-repeat");
+    pump();
+    let said = control(app, REPEAT).accessible_description();
+    assert_eq!(said.as_deref(), Some(""), "nothing while it has the focus");
+    press_key(app, Key::Tab);
+    pump();
+    pump();
+    let after_tab = focused_box(app);
+    assert_ne!(after_tab.as_deref(), Some(REPEAT), "the focus went on");
+    let cf = wheel_to(app, &scroll, REPEAT, 24.0);
+    let said = cf.accessible_description().unwrap_or_default();
+    assert!(said.contains("match"), "the blur says it: {said:?}");
+    rest(&scroll);
+
+    // The button: in the form, or in the fixed footer below it (the restore
+    // screen's bar, and P6-X135's import bar) — then it never needs a wheel.
+    let press = || {
+        let in_footer = [
+            "OnboardingRestoreScreen::footer",
+            "OnboardingImportScreen::footer",
+        ]
+        .iter()
+        .any(|id| ElementHandle::find_by_element_id(app, id).count() > 0);
+        if in_footer {
+            control(app, button)
+        } else {
+            wheel_to(app, &scroll, button, -24.0)
+        }
+    };
+    let btn = press();
+    let before = Bx::of(&btn);
+    assert!(shown(app, LINE), "the line stands from the blur on");
+    click(app, &btn);
+    pump();
+    pump();
+    assert_eq!(focused_box(app).as_deref(), Some(REPEAT), "the first error");
+    let view = ElementHandle::find_by_element_id(app, &scroll)
+        .next()
+        .expect("the form");
+    let field = ElementHandle::find_by_element_id(app, &format!("{screen}::cf-field"))
+        .next()
+        .expect("the repeat field");
     assert!(
-        shown(app.as_ref(), "Show password"),
-        "Return hides it again"
+        Bx::of(&view).holds(&Bx::of(&field)),
+        "the whole field is in view: {:?} in {:?}",
+        Bx::of(&field),
+        Bx::of(&view)
+    );
+    let btn = press();
+    assert!(shown(app, LINE), "the line stands after the press");
+    let line = ElementHandle::find_by_accessible_label(app, LINE)
+        .next()
+        .expect("the line");
+    let (b, l) = (Bx::of(&btn), Bx::of(&line));
+    assert!(l.y < b.y + b.h && b.y < l.y + l.h, "beside: {b:?} {l:?}");
+    assert!(
+        l.x >= b.x + b.w && l.x + l.w <= 480.0,
+        "beside: {b:?} {l:?}"
+    );
+
+    let cf = wheel_to(app, &scroll, REPEAT, 24.0);
+    type_into(app, &cf, password);
+    pump();
+    let btn = press();
+    assert!(!shown(app, LINE), "the line goes with the error");
+    assert!(
+        (Bx::of(&btn).x - before.x).abs() < 0.75,
+        "the button keeps its place"
     );
 }
 

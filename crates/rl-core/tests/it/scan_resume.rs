@@ -312,6 +312,8 @@ impl SpvSide for Side {
 pub(super) struct FakeFetcher {
     blocks: HashMap<Hash256, Block>,
     calls: Mutex<HashMap<Hash256, u32>>,
+    /// P6-X120: the hashes of each `fetch_many`.
+    batches: Mutex<Vec<Vec<Hash256>>>,
 }
 
 impl FakeFetcher {
@@ -319,6 +321,7 @@ impl FakeFetcher {
         Self {
             blocks: blocks.iter().map(|(b, h)| (**h, (**b).clone())).collect(),
             calls: Mutex::new(HashMap::new()),
+            batches: Mutex::new(Vec::new()),
         }
     }
     pub(super) fn calls(&self, hash: Hash256) -> u32 {
@@ -349,6 +352,7 @@ impl HiddenBlockFetcher for FakeFetcher {
         hashes: &'a [Hash256],
         deadline: Option<Instant>,
     ) -> HiddenBatchFetch<'a> {
+        self.batches.lock().unwrap().push(hashes.to_vec());
         Box::pin(async move {
             let mut out = Vec::with_capacity(hashes.len());
             for h in hashes {
@@ -398,6 +402,8 @@ struct Launch {
     paid: Arc<Mutex<Vec<Hash160>>>,
     /// The fetcher (for the full-block call counts).
     fetcher: Arc<FakeFetcher>,
+    /// Everything the launch emitted.
+    events: tokio::sync::broadcast::Receiver<Event>,
     /// The startup's outcome — `Ok` on a clean launch; a killed launch
     /// (`dies_at`) fails on its dying ask, and the tests assert the
     /// persisted state, not the error.
@@ -450,7 +456,7 @@ fn launch(
     let paid = Arc::new(Mutex::new(Vec::new()));
     let fetcher = Arc::new(FakeFetcher::new(served));
     let fetcher_dyn: Arc<dyn HiddenBlockFetcher> = fetcher.clone();
-    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<rl_core::api::Event>(64);
+    let (ev_tx, events) = tokio::sync::broadcast::channel::<Event>(1024);
     let mut rt = SpvRuntime::new(
         Chain::Regtest,
         Arc::new(Side {
@@ -489,6 +495,7 @@ fn launch(
         starts,
         paid,
         fetcher,
+        events,
         outcome,
     }
 }
@@ -1694,4 +1701,72 @@ fn x19r_mid_pass_resolve_growth_floors_before_a_scan_error() {
         TIP,
         "and the scan went on to the tip"
     );
+}
+
+// ── P6-X120: the blocks of a long withheld list are held in slices ────────
+
+/// 300 withheld heights, listed from the top down: payments, false
+/// positives, three blocks nobody serves, one that fails its check and one
+/// that does not hold its txid. No fetch asks for more than 128 blocks; what
+/// is booked, dropped and kept is the same as with one fetch for all.
+#[test]
+fn x120_a_long_withheld_list_is_resolved_in_slices() {
+    let stranger = Hash160::from_stored([0x99; 20]);
+    let extra: HashMap<u64, RawTx> = (1..=300u64)
+        .map(|h| {
+            let payee = if h % 60 == 0 { &PAYEE } else { &stranger };
+            let mut tx = pay_tx(payee, h as u8);
+            tx.nlocktime = h as u32;
+            (h, tx)
+        })
+        .collect();
+    let (dir, hashes, mut blocks) = make_chain("slices", 300, &extra);
+    let chain = ChainStore { dir, hashes };
+    let mut withheld: Vec<(Hash256, u64)> = extra.iter().map(|(h, tx)| (tx.txid(), *h)).collect();
+    withheld.sort_by_key(|(_, h)| std::cmp::Reverse(*h));
+    let ghost = Hash256::of(b"not in its block");
+    withheld[300 - 131].0 = ghost;
+    blocks[249].transactions.push(pay_tx(&PAYEE, 0xFF));
+    let served: Vec<(&Block, &Hash256)> = (blocks.iter().zip(&chain.hashes))
+        .enumerate()
+        .filter(|(i, _)| ![40, 200, 290].contains(&(i + 1)))
+        .map(|(_, served)| served)
+        .collect();
+    let mut launch = launch(
+        "slices-run",
+        &chain,
+        300,
+        withheld,
+        &served,
+        &PAYEE,
+        None,
+        2_000,
+        None,
+    );
+
+    for (h, tx) in &extra {
+        let status = launch.ledger.status_of(&tx.txid()).unwrap();
+        let booked = matches!(status, Some(TxStatus::Confirmed | TxStatus::Final));
+        assert_eq!(booked, h % 60 == 0, "height {h}: {status:?}");
+    }
+    let mut kept = Vec::new();
+    while let Ok(event) = launch.events.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = event
+            && m.contains("was withheld by peers")
+        {
+            kept.push(m);
+        }
+    }
+    let still = [40u64, 131, 200, 250, 290].map(|h| {
+        let txid = if h == 131 { ghost } else { extra[&h].txid() };
+        format!("payment {txid} at height {h} was withheld by peers; it will be re-asked next sync")
+    });
+    assert_eq!(kept, still);
+    assert_eq!(scanned_height(launch.db_path.as_path()), 39);
+
+    let batches = launch.fetcher.batches.lock().unwrap().clone();
+    let asked: Vec<Hash256> = batches.concat();
+    assert_eq!(asked[..300], chain.hashes[..], "once each, ascending");
+    let most = batches.iter().map(Vec::len).max();
+    assert_eq!(most, Some(128), "the most in one fetch");
 }

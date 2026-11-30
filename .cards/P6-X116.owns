@@ -1,0 +1,7 @@
+# P6-X116 (full-block fetch: dead peers rest, lanes share one queue)
+.cards/P6-X116.owns
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/it/full_block_batch.rs
+# only TcpHiddenFetcher, and its endpoint tests
+crates/rl-core/src/live.rs
+crates/rl-core/tests/it/fetch_many_endpoints.rs

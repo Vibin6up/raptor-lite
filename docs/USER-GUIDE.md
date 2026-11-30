@@ -140,7 +140,9 @@ wallet file sits in that folder's `wallets` folder.
 ## First run — create a wallet
 
 On first launch the welcome screen offers **Create a new wallet**, **Restore from words**,
-**Import a private key** and **Restore from a backup file**. Creating a wallet takes three steps.
+**Import a private key**, **Import a dump file** and **Restore from a backup file**. Its
+**Language** list changes the language at once (see [Settings](#settings)). Creating a wallet
+takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
@@ -222,8 +224,9 @@ the process list for the process's life):
 ## Restore and import
 
 Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
-the two apart: **Restore from words** takes your recovery words, and **Import a private key**
-takes a dump file, a WIF key or an xpub. **Restore from a backup file** opens a backup file made
+them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
+or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
+screen. **Restore from a backup file** opens a backup file made
 under **Tools** (see [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
@@ -248,44 +251,48 @@ the arrow keys switch between them (Left or Up for Private, Right or Down for Fa
 reader reads them as two radio buttons and can pick one.
 
 Press **Restore wallet** to start. The restore shows its progress: the steps (**Connect to the
-network**, **Download block headers**, **Ask the Electrum servers** for Fast, **Scan blocks for
-this wallet**, **Finish up**), each marked done, now or next; the current step's bar with its
-numbers; and an overall progress bar that only moves forward. If no Electrum server answers within
+network**, **Download block headers**, **Ask the Electrum servers** for Fast), each marked done,
+now or next; and the current step's bar with its numbers. While the block headers download, it
+also shows the time left, and the bar only moves forward. If no Electrum server answers within
 about 10 seconds, Fast switches to the peer-to-peer scan by itself and says so: *Couldn't reach
-the Electrum servers. Using the peer-to-peer network instead (slower, more private).* You can
-close the window, and it picks up where it left off when you open the wallet again. If the app closes or fails
-while it is storing a block's payments, it scans that block again next time, so no payment is
-skipped.
+the Electrum servers. Using the peer-to-peer network instead (slower, more private).* **Cancel**
+stops it here. Try not to close Raptor Lite while it restores. If you do, the restore picks up
+where it left off. If the app closes or fails while it is storing a block's payments, it scans
+that block again next time, so no payment is skipped.
+
+When the scan of the blocks begins, the app shows the Services screen and then Home, and the scan
+goes on there: Home shows its bar and the time left, and your coins appear as they are found. If
+more than 20,000 blocks are left, a notice says so once: **Scanning the blockchain**. You can look
+around and change settings meanwhile. Sending, minting and consolidating stay off until the scan
+is done, and the balance is not final before that.
 
 When a restore or an import reaches back before the block headers the app has already stored, it
 first downloads and checks the older headers, then scans that history. Until it is scanned, the
-sync line (on the restore screen, on Home and in `rl-cli sync`) names the height,
+sync line (on Home and in `rl-cli sync`) names the height,
 for example "incomplete: history below 1458000 not scanned yet", and never reads Synced. For a
 full-history restore this can last tens of minutes.
 
-**The old-futures note.** Under the **Private** choice the app warns:
-
-> Private can miss futures and assets you created or minted more than about a day ago.
-
-and under the **Fast** choice:
+**Futures and assets.** Under the **Fast** choice the app warns:
 
 > Fast can miss tokens other people sent you. Private finds those.
 
 Here is why, in plain words. A private restore asks the peer-to-peer network for the wallet's
-history, and the network's filtered blocks never carry futures, asset creates or mints — so the
-wallet sees them only through its full-block catch-up, which reaches back about a day. Anything
-older is missed, and a coin an old future spent can still read as spendable. The Fast path asks
-the Electrum servers instead: they list everything that pays the wallet's own scripts, so they
-find the wallet's own futures, creates and mints, and tokens the wallet sent or got back as
-change. But a token someone else sends sits in an output whose script carries the asset's data,
-and the servers index outputs by the hash of the whole script, so that token comes back only if
-the same transaction also paid the wallet RTM.
+history, and the network's filtered blocks never carry futures, asset creates or mints. Only a
+few blocks hold any. The app carries their list up to its release, so after the scan a Private
+restore reads those blocks and every block after the list's end in full: about 33 MB more. The
+sync line says for example `reading 2,638 blocks for futures and assets` meanwhile, and the
+balance is not final before they are read. A wallet with old ones is then scanned again from the
+first of them. The Fast path asks the Electrum servers instead: they list everything that pays
+the wallet's own scripts, so they find the wallet's own futures, creates and mints, and tokens
+the wallet sent or got back as change. But a token someone else sends sits in an output whose
+script carries the asset's data, and the servers index outputs by the hash of the whole script,
+so that token comes back only if the same transaction also paid the wallet RTM.
 
-Which mode to pick: if the wallet used futures or created or minted assets, restore in **Fast** —
-the servers list that older history too, and the wallet still proves each answer against its own
-headers before it uses it (a server cannot fake a transaction, but it can leave one out — a
-better choice, not a guarantee). A wallet that also received tokens from other people, in
-transactions that paid it no RTM, sees those only in a **Private** restore.
+Which mode to pick: both find the wallet's own futures and the assets it created or minted.
+**Fast** is quicker, and the wallet still proves each answer against its own headers before it
+uses it (a server cannot fake a transaction, but it can leave one out). A wallet that also
+received tokens from other people, in transactions that paid it no RTM, sees those only in a
+**Private** restore.
 
 **Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
 **I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
@@ -307,7 +314,7 @@ source:
 
 Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
 and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
-and bars as a restore. An imported wallet has no recovery words: if you forget its password,
+and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: if you forget its password,
 keep your original key or file.
 
 ### From the command line
@@ -521,7 +528,8 @@ a set time, past its confirmation.
 
 The **Futures** screen lists your **Incoming** and **Outgoing** locks, each with its amount,
 unlock rule (blocks or time) and a live countdown. A lock is spendable when either trigger has
-fired. **Send a future** opens the Send screen.
+fired. **History** below them lists the futures you received and sent, newest first (the last
+100), also after they are spent. **Send a future** opens the Send screen.
 
 To send a future, fill in the Send form as usual and press **Next**. On the review sheet, turn
 on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time from now in
@@ -561,6 +569,10 @@ activity. Open Activity page again to retry."
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
+
+A right-click on a row (or the Menu key on the chosen row) opens a menu: **Show details**,
+**Copy transaction ID**, **Copy address**, **Copy amount**, **Edit label** and **View in
+explorer**. An item that does not fit the row is greyed out.
 
 Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 PM",
 "Yesterday - 3:42 PM", "Nov 10 - 3:42 PM" for an earlier day this year, and
@@ -862,9 +874,19 @@ dust attack).
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
-**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal places**, and
-then the **Services** section.
+**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Language**,
+**Theme** (**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal
+places**, and then the **Services** section.
+
+**Language** offers English and 25 more: Chinese (Simplified), Czech, Danish, Dutch, Filipino,
+Finnish, French, German, Greek, Hungarian, Indonesian, Italian, Japanese, Korean, Malay,
+Norwegian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish, Turkish, Ukrainian and
+Vietnamese. Open the list, type to search (a language's own name or its English one) and pick
+one: the app changes at once. The translations are machine-made and machine-checked; a text
+without one stays English. Recovery words, RTM, this guide, the command line, the exported CSV
+file and a few technical messages are English in every language. Dates follow the language,
+times follow **Time format**. Chinese, Japanese and Korean use the computer's fonts: Windows has
+them; on Linux install one if the letters show as boxes (for example `fonts-noto-cjk`).
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
@@ -1267,9 +1289,11 @@ server learns your wallet's addresses.
 
 ### A future looks spendable but isn't (or vice versa)
 
-If a coin was spent by an old future and you restored in **Private** mode, the wallet may still
-show it as spendable (see the old-futures note under *Restore*). Re-restore in **Fast** mode to
-pick up the hidden future and asset transactions.
+If a coin was spent by an old future and you restore in **Private** mode, the wallet shows it as
+spendable until it has read the blocks that hold futures (see *Futures and assets* under
+*Restore*); it does not call the balance final before that. A wallet restored in **Private** mode
+by a version that did not read them (1.0.0-rc.2 and older) keeps showing it: restore it again, in
+either mode.
 
 ### Times differ from the Windows clock
 

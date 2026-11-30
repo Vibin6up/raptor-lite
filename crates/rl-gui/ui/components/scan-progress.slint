@@ -1,17 +1,17 @@
 // The first-scan progress block (P6-UI2g's restoring step, shared by the
 // import screen since P6-X60): the phase title, a bar (track + fill), the
-// blocks line, the ETA + peers lines, the close note and Cancel. One group:
+// blocks line, the time left + peers lines, the close note and Cancel. One group:
 // `s4` between the rows. The screen sets the width (its centred
 // `content-max-sheet` column) and feeds its global's lines in; the VM maps
 // them from Core's `Sync` (`onboarding_restore::scan_lines`), so both
 // screens say the same things the same way.
 //
 // P6-X63b (the owner, 11-27): the block is centred under the screen title and
-// lists every step of the first sync with its state (done / now / next);
-// the bar is the CURRENT step's (with its "X of Y" line), and a total bar
-// underneath, weighted by each step's expected work, never moves backwards
+// lists its steps with their state (done / now / next); the one bar is the
+// CURRENT step's, with its "X of Y" line and the header download's time left
 // (`vm/scan_steps.rs`). A Fast restore that could not reach its Electrum
-// servers shows one plain line (`note-line`).
+// servers shows one plain line (`note-line`). P6-X118: the screen is for the
+// steps before the block scan; the scan itself is Home's.
 //
 // Theme tokens only.
 
@@ -25,7 +25,7 @@ export struct ScanStep {
 }
 
 export component ScanProgress inherits VerticalLayout {
-    /// The phase title ("Scanning blocks", "Downloading older headers", …).
+    /// The phase title ("Downloading headers", "Downloading older headers", …).
     in property <string> title;
     /// The title's accessible label ("Restore progress", "Import progress").
     in property <string> title-label;
@@ -42,8 +42,6 @@ export component ScanProgress inherits VerticalLayout {
     in property <string> close-note;
     /// P6-X63b: the steps, in order.
     in property <[ScanStep]> steps;
-    /// P6-X63b: the total bar's fill, 0..=1 (never decreases).
-    in property <float> total-fraction;
     /// P6-X63b: the P2P fallback line ("" = hidden).
     in property <string> note-line;
     callback cancel();
@@ -76,7 +74,7 @@ export component ScanProgress inherits VerticalLayout {
         visible: root.note-line != "";
         height: root.note-line != "" ? self.preferred-height : 0;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Fallback note";
+        accessible-label: @tr("Fallback note");
         accessible-value: self.text;
     }
 
@@ -133,6 +131,7 @@ export component ScanProgress inherits VerticalLayout {
         accessible-label: root.bar-label;
 
         scan-bar-fill := Rectangle {
+            x: 0;
             width: parent.width * root.bar-fraction;
             height: parent.height;
             background: Theme.accent;
@@ -148,42 +147,8 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Blocks line";
+        accessible-label: @tr("Blocks line");
         accessible-value: self.text;
-    }
-
-    // P6-X63b: the total, across every step (weighted by expected work).
-    total-t := Text {
-        text: "Overall: " + Math.round(root.total-fraction * 100) + "%";
-        color: Theme.muted;
-        font-size: Theme.t-caption;
-        width: parent.width;
-        horizontal-alignment: center;
-        visible: root.steps.length > 0;
-        height: root.steps.length > 0 ? self.preferred-height : 0;
-        accessible-role: AccessibleRole.text;
-        accessible-label: "Total progress";
-        accessible-value: self.text;
-    }
-
-    total-bar := Rectangle {
-        width: parent.width;
-        height: root.steps.length > 0 ? Theme.s2 : 0;
-        background: Theme.border;
-        border-radius: Theme.s2 / 2;
-        visible: root.steps.length > 0;
-        accessible-role: AccessibleRole.progress-indicator;
-        accessible-label: "Total progress bar";
-        accessible-value: Math.round(root.total-fraction * 100) + "%";
-
-        total-bar-fill := Rectangle {
-            x: 0;
-            width: parent.width * clamp(root.total-fraction, 0, 1);
-            height: parent.height;
-            background: Theme.accent;
-            border-radius: Theme.s2 / 2;
-            accessible-role: none;
-        }
     }
 
     scan-eta-t := Text {
@@ -195,7 +160,7 @@ export component ScanProgress inherits VerticalLayout {
         visible: root.eta-line != "";
         height: root.eta-line != "" ? self.preferred-height : 0;
         accessible-role: AccessibleRole.text;
-        accessible-label: "ETA line";
+        accessible-label: @tr("ETA line");
         accessible-value: self.text;
     }
 
@@ -206,7 +171,7 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Peers line";
+        accessible-label: @tr("Peers line");
         accessible-value: self.text;
     }
 
@@ -218,17 +183,20 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Close window note";
+        accessible-label: @tr("Close window note");
         accessible-value: self.text;
     }
 
-    // Cancel (non-primary, P5-V F3): the row is centred.
+    // Cancel (non-primary, P5-V F3): the row is centred — P6-X135: the
+    // BUTTON is centred too (it was left), like every other line of the
+    // progress column.
     cancel-row := HorizontalLayout {
         width: parent.width;
+        alignment: center;
         cross-axis-alignment: center;
 
         cancel-btn := KitButton {
-            text: "Cancel";
+            text: @tr("Cancel");
             secondary: true;
             clicked => {
                 root.cancel();

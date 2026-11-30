@@ -501,6 +501,8 @@ fn fresh_app(handle: &CoreHandle, screen: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<
     )));
     {
         let mut v = vm.lock().expect("vm lock");
+        // As main.rs does: the import form reads a key for this chain (P6-X135).
+        v.set_gui_settings(Chain::Regtest, true);
         v.start();
     }
     vm::wire(&app, &vm);
@@ -880,6 +882,7 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
     // plain line shows while the import screen is up; the scan settles and
     // the route moves on (services, decision 2).
     let saw_line = std::cell::Cell::new(false);
+    let asking_at = std::cell::Cell::new(None::<Instant>);
     let unreachable_after = std::cell::Cell::new(None::<Duration>);
     // 10 ms drain (not the 50 ms default): the plain line draws within one
     // flush of the Unreachable nudge and stays until the settle flush moves
@@ -891,11 +894,14 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
         Duration::from_secs(180),
         Duration::from_millis(10),
         |v| {
+            let status = rl_core::spv::spv_fast_restore_status();
+            if asking_at.get().is_none() && status.is_some() {
+                asking_at.set(Some(Instant::now()));
+            }
             if unreachable_after.get().is_none()
-                && rl_core::spv::spv_fast_restore_status()
-                    == Some(rl_core::spv::FastRestoreStatus::Unreachable)
+                && status == Some(rl_core::spv::FastRestoreStatus::Unreachable)
             {
-                unreachable_after.set(Some(imported_at.elapsed()));
+                unreachable_after.set(asking_at.get().map(|t| t.elapsed()));
             }
             if v.route() == Screen::OnboardingImport {
                 let shown = ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
@@ -938,8 +944,9 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
     );
     // Brief X63-BRIEF (P6-X63b): "unreachable servers … mean P2P starts within
     // the bound". The connect budget is 10 s (ELECTRUM_CONNECT_BUDGET) and
-    // starts at the Scan phase, a little after the import result; 30 s is a
-    // generous ceiling for both.
+    // starts at the Scan phase; 30 s is a generous ceiling. The clock starts
+    // there too: before it the startup may wait for a slow ChainLock answer
+    // (20 s in one gate run), which is not this bound's business.
     assert!(
         unreachable_after
             .get()

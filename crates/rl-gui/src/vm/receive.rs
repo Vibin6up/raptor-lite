@@ -286,9 +286,10 @@ impl ReceiveVm {
                 false
             }
             Err(CoreError::TooManyUnused { .. }) => {
-                self.new_address_error =
-                    "You already have 20 unused addresses: share one of those, or wait for a payment."
-                        .to_owned();
+                self.new_address_error = crate::i18n::tr(
+                    "You already have 20 unused addresses: share one of those, or wait for a payment.",
+                )
+                .into_owned();
                 true
             }
             Err(_) => false, // the app VM toasts (previous state stays)
@@ -341,19 +342,18 @@ impl ReceiveVm {
     #[must_use]
     pub fn hint(&self) -> String {
         if self.in_flight {
-            return "Requesting address…".to_owned();
+            return crate::i18n::tr("Requesting address…").into_owned();
         }
         let amt = self.amount.trim();
         if amt.is_empty() || !Self::amount_ok(amt) {
             return String::new();
         }
-        let mut note = format!("Requests {amt} RTM");
         let lab = self.label.trim();
-        if !lab.is_empty() {
-            note.push_str(" for ");
-            note.push_str(lab);
+        if lab.is_empty() {
+            crate::i18n::tr_args("Requests {} RTM", &[amt])
+        } else {
+            crate::i18n::tr_args("Requests {} RTM for {}", &[amt, lab])
         }
-        note
     }
 
     /// Whether an address call is in flight.
@@ -410,7 +410,7 @@ impl ReceiveVm {
         self.amount = text.to_owned();
         let t = text.trim();
         self.amount_error = match parse_rtm_to_sats(t) {
-            Ok(0) => "The amount must be more than zero".to_owned(),
+            Ok(0) => crate::i18n::tr("The amount must be more than zero").into_owned(),
             Ok(_) => String::new(),
             Err(e) => e,
         };
@@ -456,7 +456,7 @@ impl ReceiveVm {
             Ok(()) => {
                 if shown {
                     self.saved_label = label.clone().unwrap_or_default();
-                    self.label_note = "Label saved".to_owned();
+                    self.label_note = crate::i18n::tr("Label saved").into_owned();
                     self.label_error.clear();
                 }
                 for row in self.rows.iter_mut().filter(|r| &r.address == address) {
@@ -539,7 +539,9 @@ impl ReceiveVm {
     pub fn copy(&self, clipboard: &mut dyn Clipboard) -> Result<(), ClipboardError> {
         let text = self.address_text();
         if text.is_empty() {
-            return Err(ClipboardError::new("no address to copy"));
+            return Err(ClipboardError::new(
+                crate::i18n::tr("no address to copy").into_owned(),
+            ));
         }
         clipboard.copy_text(&text)
     }
@@ -599,13 +601,13 @@ impl ReceiveVm {
 
     /// The line where the list would be ("" while rows show).
     #[must_use]
-    pub fn list_note(&self) -> &'static str {
+    pub fn list_note(&self) -> std::borrow::Cow<'static, str> {
         if !self.rows.is_empty() {
-            ""
+            "".into()
         } else if self.list_loaded {
-            "No addresses yet"
+            crate::i18n::tr("No addresses yet")
         } else {
-            "Loading addresses…"
+            crate::i18n::tr("Loading addresses…")
         }
     }
 
@@ -618,24 +620,27 @@ impl ReceiveVm {
             .map(|r| {
                 let full = r.address.display(params);
                 let status = if !r.used {
-                    "Unused".to_owned()
+                    crate::i18n::tr("Unused").into_owned()
                 } else if r.payments == 0 {
-                    "Used".to_owned()
+                    crate::i18n::tr("Used").into_owned()
                 } else if r.payments == 1 {
-                    "Used · 1 payment".to_owned()
+                    crate::i18n::tr("Used · 1 payment").into_owned()
                 } else {
-                    format!("Used · {} payments", r.payments)
+                    crate::i18n::tr_args("Used · {} payments", &[&r.payments.to_string()])
                 };
                 let meta = if r.received_sats > 0 {
                     // P6-X37: the address total is a browsed amount.
-                    format!("Received {}", super::format::browse_amount(r.received_sats))
+                    crate::i18n::tr_args(
+                        "Received {}",
+                        &[&super::format::browse_amount(r.received_sats)],
+                    )
                 } else {
                     String::new()
                 };
                 let label = r.label.clone().unwrap_or_default();
                 RowView {
                     title: if label.is_empty() {
-                        "No label".to_owned()
+                        crate::i18n::tr("No label").into_owned()
                     } else {
                         label.clone()
                     },
@@ -675,9 +680,9 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
         None => slint::Image::default(),
     });
     g.set_amount_value(vm.amount_text().into());
-    g.set_amount_error(vm.amount_error().into());
+    g.set_amount_error(crate::i18n::tr_dyn(vm.amount_error()).into());
     g.set_label_value(vm.label_text().into());
-    g.set_label_error(vm.label_error().into());
+    g.set_label_error(crate::i18n::tr_dyn(vm.label_error()).into());
     g.set_label_note(vm.label_note().into());
     g.set_hint(vm.hint().into());
     g.set_link_active(vm.payment_link().is_some());
@@ -689,7 +694,7 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     ));
     g.set_busy(vm.in_flight);
     g.set_more(vm.more());
-    g.set_list_note(vm.list_note().into());
+    g.set_list_note(vm.list_note().as_ref().into());
     if vm.rows_dirty.replace(false) {
         let items: Vec<ReceiveRow> = vm
             .row_views()

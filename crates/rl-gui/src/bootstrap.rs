@@ -124,9 +124,15 @@ pub fn reset_network_settings(cfg: &mut GuiConfig) {
 /// Pure (no I/O, no Slint): the `run()` caller builds it before showing the
 /// window.
 pub fn settings_failure_text(err: &ConfigError, proxy: bool) -> String {
-    let mut text = format!("Raptor Lite could not read its settings file (gui.toml): {err}.");
+    let message = err.to_string();
+    let mut text = crate::i18n::tr_args(
+        "Raptor Lite could not read its settings file (gui.toml): {}.",
+        &[&message],
+    );
     if proxy {
-        text.push_str(" This file set a proxy (socks5). Default settings connect without it.");
+        text.push_str(&crate::i18n::tr(
+            " This file set a proxy (socks5). Default settings connect without it.",
+        ));
     }
     text
 }
@@ -139,6 +145,12 @@ pub enum StartFailure {
     /// 012): the start-failure window says so, with no "Reset network
     /// settings" (a reset cannot help), and the process exits.
     AlreadyRunning,
+    /// The data folder could not be opened or written (P6-X126 — a
+    /// `CoreError::Io` from the live start): the window shows the plain
+    /// folder words, with no "Reset network settings" (a reset cannot
+    /// help a folder the disk will not take) and no `gui.toml` path. The
+    /// raw error goes to the log only.
+    DataFolder,
     /// Any other start failure (a bad proxy or Electrum endpoint, a window
     /// that would not build): the message the start-failure window shows,
     /// with "Reset network settings" + "Quit".
@@ -158,6 +170,15 @@ impl std::fmt::Display for StartFailure {
             // The Core's own user-safe text (one wording for GUI and CLI).
             StartFailure::AlreadyRunning => {
                 write!(f, "{}", rl_core::api::CoreError::AlreadyRunning)
+            }
+            // P6-X126: the plain folder words (the raw I/O error is
+            // logged, never shown).
+            StartFailure::DataFolder => {
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr("The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again.").into_owned()
+                )
             }
             StartFailure::Failed(msg) => f.write_str(msg),
             StartFailure::Settings { message, .. } => f.write_str(message),
@@ -179,11 +200,11 @@ impl From<String> for StartFailure {
 /// network settings" records [`StartFailureAction::Reset`], "Start with
 /// default settings" [`StartFailureAction::StartDefaults`], and "Quit"
 /// leaves the choice at [`StartFailureAction::Quit`]; all three end the
-/// event loop. For [`StartFailure::AlreadyRunning`] the window has no first
-/// button and no path: only the plain message and "Quit". For
-/// [`StartFailure::Settings`] with a proxy, Quit is the default action
-/// (Fable 052: one Enter must never start direct). [`open_start_failure`]
-/// shows it and points the initial focus.
+/// event loop. For [`StartFailure::AlreadyRunning`] and
+/// [`StartFailure::DataFolder`] the window has no first button and no path:
+/// only the plain message and "Quit". For [`StartFailure::Settings`] with a
+/// proxy, Quit is the default action (Fable 052: one Enter must never start
+/// direct). [`open_start_failure`] shows it and points the initial focus.
 pub fn start_failure_window(
     failure: &StartFailure,
     cfg: &GuiConfig,
@@ -204,7 +225,9 @@ pub fn start_failure_window(
             .into()
     };
     match failure {
-        StartFailure::AlreadyRunning => {
+        // P6-X126: the data-folder kind wears the same shape as "already
+        // running" — a reset cannot help a folder the disk will not take.
+        StartFailure::AlreadyRunning | StartFailure::DataFolder => {
             win.set_can_reset(false);
             win.set_config_path("".into());
         }
@@ -238,6 +261,18 @@ pub fn start_failure_window(
         let _ = slint::quit_event_loop();
     });
     Ok((win, choice))
+}
+
+/// The start-failure kind for a `LiveDriver::start` error (finding 012;
+/// P6-X126): another copy holds the folder lock (`AlreadyRunning`), the
+/// folder could not be opened or written (`DataFolder` — a
+/// `CoreError::Io`), anything else the network kind (`Failed`).
+fn start_failure_for(e: &rl_core::api::CoreError) -> StartFailure {
+    match e {
+        rl_core::api::CoreError::AlreadyRunning => StartFailure::AlreadyRunning,
+        rl_core::api::CoreError::Io(_) => StartFailure::DataFolder,
+        e => StartFailure::Failed(format!("start failed: {e}")),
+    }
 }
 
 /// [`start_failure_window`], shown, with its initial focus — everything but
@@ -301,6 +336,10 @@ pub fn bootstrap_with_send_door(
     cfg: &GuiConfig,
     send_door: Option<Arc<dyn vm::send::ReviewDoor>>,
 ) -> Result<RunningApp, StartFailure> {
+    // P6-L0: the interface language applies at once, before the first frame:
+    // `slint::select_bundled_translation` re-renders every `@tr` text in the
+    // chosen language; English costs nothing (no table, no allocation).
+    crate::i18n::select(cfg.language.as_str());
     // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
     // runtime, exactly as the CLI always did (PLAN §4.5).
     // The startup config doubles as the base for the restore screen's
@@ -313,11 +352,12 @@ pub fn bootstrap_with_send_door(
     let connect = cfg.connect_list();
     // Finding 012: `Core::start` takes the data folder's lock; another
     // copy holding it is its own failure kind (the window offers no reset).
-    let (core, driver) =
-        LiveDriver::start(base_core_cfg.clone(), connect).map_err(|e| match e {
-            rl_core::api::CoreError::AlreadyRunning => StartFailure::AlreadyRunning,
-            e => StartFailure::Failed(format!("start failed: {e}")),
-        })?;
+    let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect).map_err(|e| {
+        // P6-X126: the raw error goes to the log only; the window shows
+        // the plain words for the kind (no raw I/O text on screen).
+        tracing::error!("live start failed: {e}");
+        start_failure_for(&e)
+    })?;
     // P5-FX-001 (Fable 001): pick the first route BEFORE the `Core` moves
     // into the handle — a read of the runtime slot with no disk or network
     // I/O beyond what `LiveDriver::start` already did. A data dir holding a
@@ -334,6 +374,11 @@ pub fn bootstrap_with_send_door(
     handle.note_config(base_core_cfg.clone());
 
     let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
+    // P6-L0: the boot-time `i18n::select` ran before any component instance
+    // existed, so its Slint half was a no-op; the table registered itself
+    // just now with this first instance — re-apply the choice so the first
+    // frame is already in the saved language.
+    crate::i18n::sync_with_slint();
     app.global::<crate::Theme>()
         .set_dark(cfg.theme == Theme::Dark);
     app.global::<crate::Theme>().set_scheme(cfg.scheme.index());
@@ -537,7 +582,8 @@ pub fn bootstrap_with_send_door(
     });
 
     if let Err(e) = app.show() {
-        return Err(format!("failed to show the window: {e}").into());
+        let message = e.to_string();
+        return Err(crate::i18n::tr_args("failed to show the window: {}", &[&message]).into());
     }
 
     Ok(RunningApp {
@@ -602,4 +648,33 @@ fn stop_with_watchdog(handle: CoreHandle) {
     // Past the bound: leave the thread running; the process exits within
     // milliseconds (after the event loop returns) and the driver has
     // already warned on its own 5 s join bounds.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::api::CoreError;
+
+    /// P6-X126: a `CoreError::Io` from the live start (the data folder
+    /// can't be opened or written) is the `DataFolder` kind, whose plain
+    /// text names the folder — never the raw error; every other failure
+    /// keeps its old shape ("already running", "start failed: …").
+    #[test]
+    fn io_start_error_is_the_data_folder_kind() {
+        let io = CoreError::Io("wallet.sqlite: no space left on device".to_owned());
+        assert_eq!(start_failure_for(&io), StartFailure::DataFolder);
+        assert_eq!(
+            StartFailure::DataFolder.to_string(),
+            "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+        );
+        assert_eq!(
+            start_failure_for(&CoreError::AlreadyRunning),
+            StartFailure::AlreadyRunning
+        );
+        let other = CoreError::Other("boom".to_owned());
+        assert_eq!(
+            start_failure_for(&other),
+            StartFailure::Failed("start failed: boom".to_owned())
+        );
+    }
 }

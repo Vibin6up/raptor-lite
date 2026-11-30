@@ -150,7 +150,7 @@ export component KitTitleBar {
         y: 0;
         height: parent.height - 1px;
         key: "🗕";
-        label: "Minimize";
+        label: @tr("Minimize");
         clicked => {
             root.minimize();
         }
@@ -161,7 +161,7 @@ export component KitTitleBar {
         y: 0;
         height: parent.height - 1px;
         key: root.maximized ? "🗗" : "🗖";
-        label: root.maximized ? "Restore" : "Maximize";
+        label: root.maximized ? @tr("window" => "Restore") : @tr("Maximize");
         clicked => {
             root.toggle-maximize();
         }
@@ -172,7 +172,7 @@ export component KitTitleBar {
         y: 0;
         height: parent.height - 1px;
         key: "✕";
-        label: "Close";
+        label: @tr("Close");
         danger: true;
         clicked => {
             root.close();

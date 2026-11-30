@@ -63,8 +63,8 @@ export global AddressBook {
     // The name field's label and placeholder (P6-X72: a contact's "Name" /
     // "Contact name"; a label on my address uses Receive's "Label" /
     // "Optional").
-    in property<string> form-name-label: "Name";
-    in property<string> form-name-placeholder: "Contact name";
+    in property<string> form-name-label: @tr("Name");
+    in property<string> form-name-placeholder: @tr("Contact name");
     // The name field (the VM mirrors it through name-edited).
     in-out property<string> form-name: "";
     // The address field (the VM mirrors it through address-edited and
@@ -164,13 +164,13 @@ export component AddressBookScreen inherits Rectangle {
                 cross-axis-alignment: center;
 
                 title-t := Text {
-                    text: "Address book";
+                    text: @tr("Address book");
                     color: Theme.text;
                     // P5-V-F4 F1: page titles use the page size.
                     font-size: Theme.t-page;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Address book";
+                    accessible-label: @tr("Address book");
                 }
 
                 header-spacer := Rectangle {
@@ -218,7 +218,7 @@ export component AddressBookScreen inherits Rectangle {
                     }
 
                     addr-f := KitAddressInput {
-                        label: "Address";
+                        label: @tr("Address");
                         value <=> AddressBook.form-address;
                         error: AddressBook.form-address-error;
                         disabled: AddressBook.form-address-fixed;
@@ -232,7 +232,7 @@ export component AddressBookScreen inherits Rectangle {
                         cross-axis-alignment: center;
 
                         save-b := KitButton {
-                            text: "Save";
+                            text: @tr("Save");
                             disabled: AddressBook.busy;
                             clicked => {
                                 AddressBook.save-clicked();
@@ -242,7 +242,7 @@ export component AddressBookScreen inherits Rectangle {
                         cancel-b := KitButton {
                             // P5-V-F4 F3: a non-primary action next to Save.
                             secondary: true;
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             clicked => {
                                 AddressBook.cancel-clicked();
                             }
@@ -259,18 +259,18 @@ export component AddressBookScreen inherits Rectangle {
                 cross-axis-alignment: center;
 
                 contacts-title-t := Text {
-                    text: "Addresses I send to";
+                    text: @tr("Addresses I send to");
                     color: Theme.text;
                     font-size: Theme.t-subtitle;
                     font-weight: 600;
-                    overflow: elide;
+                    wrap: word-wrap;
                     horizontal-stretch: 1;
                     accessible-role: AccessibleRole.text;
                     accessible-label: self.text;
                 }
 
                 add-b := KitButton {
-                    text: "Add";
+                    text: @tr("Add");
                     disabled: AddressBook.busy;
                     clicked => {
                         AddressBook.add-requested();
@@ -281,7 +281,7 @@ export component AddressBookScreen inherits Rectangle {
             if !AddressBook.form-open:
             contacts-caption-t := Text {
                 width: parent.width - 2 * Theme.s4;
-                text: "Addresses you saved to pay. Coins sent to them leave this wallet.";
+                text: @tr("Addresses you saved to pay. Coins sent to them leave this wallet.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
@@ -292,11 +292,11 @@ export component AddressBookScreen inherits Rectangle {
             // The contacts' empty state.
             if !AddressBook.form-open && AddressBook.rows.length == 0:
             empty-t := Text {
-                text: "No saved addresses yet";
+                text: @tr("No saved addresses yet");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "No saved addresses yet";
+                accessible-label: @tr("No saved addresses yet");
             }
 
             // The rows (when the form is closed) — direct children of the
@@ -326,15 +326,15 @@ export component AddressBookScreen inherits Rectangle {
                 for item in AddressBook.rows : row := KitAddressRow {
                     title: item.label;
                     address: item.address;
-                    address-accessible: "Contact address";
+                    address-accessible: @tr("Contact address");
 
                     contact-tag := BookTag {
-                        text: "Contact";
+                        text: @tr("Contact");
                     }
 
                     send-b := KitButton {
                         secondary: true;
-                        text: "Send";
+                        text: @tr("Send");
                         disabled: AddressBook.busy;
                         clicked => {
                             AddressBook.use-clicked(item.index);
@@ -343,8 +343,8 @@ export component AddressBookScreen inherits Rectangle {
 
                     row-copy-b := KitIconButton {
                         icon: "⧉";
-                        accessible-text: "Copy contact address " + item.label;
-                        tooltip: "Copy contact address";
+                        accessible-text: @tr("Copy contact address {}", item.label);
+                        tooltip: @tr("Copy contact address");
                         tooltip-end: true;
                         clicked => {
                             AddressBook.copy-clicked(item.index);
@@ -353,7 +353,7 @@ export component AddressBookScreen inherits Rectangle {
 
                     row-edit-b := KitIconButton {
                         icon: "✎";
-                        accessible-text: "Edit " + item.label;
+                        accessible-text: @tr("Edit {}", item.label);
                         disabled: AddressBook.busy;
                         clicked => {
                             AddressBook.edit-clicked(item.index);
@@ -362,7 +362,7 @@ export component AddressBookScreen inherits Rectangle {
 
                     row-delete-b := KitIconButton {
                         icon: "✕";
-                        accessible-text: "Delete " + item.label;
+                        accessible-text: @tr("Delete {}", item.label);
                         disabled: AddressBook.busy;
                         clicked => {
                             AddressBook.delete-clicked(item.index);
@@ -375,7 +375,7 @@ export component AddressBookScreen inherits Rectangle {
             // addresses (Receive's list): copy + label edit, never Delete.
             if !AddressBook.form-open:
             own-title-t := Text {
-                text: "My addresses";
+                text: @tr("My addresses");
                 color: Theme.text;
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
@@ -386,7 +386,7 @@ export component AddressBookScreen inherits Rectangle {
             if !AddressBook.form-open:
             own-caption-t := Text {
                 width: parent.width - 2 * Theme.s4;
-                text: "This wallet's receiving addresses. Coins sent to them come to you.";
+                text: @tr("This wallet's receiving addresses. Coins sent to them come to you.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
@@ -413,17 +413,17 @@ export component AddressBookScreen inherits Rectangle {
                     title: item.title;
                     title-muted: !item.labelled;
                     address: item.address;
-                    address-accessible: "My address";
+                    address-accessible: @tr("My address");
 
                     own-tag := BookTag {
-                        text: "Mine";
+                        text: @tr("Mine");
                         mine: true;
                     }
 
                     own-copy-b := KitIconButton {
                         icon: "⧉";
-                        accessible-text: "Copy my address " + item.address;
-                        tooltip: "Copy my address";
+                        accessible-text: @tr("Copy my address {}", item.address);
+                        tooltip: @tr("Copy my address");
                         tooltip-end: true;
                         clicked => {
                             AddressBook.own-copy-clicked(item.index);
@@ -432,7 +432,7 @@ export component AddressBookScreen inherits Rectangle {
 
                     own-edit-b := KitIconButton {
                         icon: "✎";
-                        accessible-text: "Edit label of " + item.address;
+                        accessible-text: @tr("Edit label of {}", item.address);
                         disabled: AddressBook.busy;
                         clicked => {
                             AddressBook.own-edit-clicked(item.index);
@@ -445,7 +445,7 @@ export component AddressBookScreen inherits Rectangle {
             own-more-row := HorizontalLayout {
                 alignment: center;
                 own-more-b := KitButton {
-                    text: "Show more";
+                    text: @tr("Show more");
                     secondary: true;
                     clicked => {
                         AddressBook.own-more-requested();
@@ -496,12 +496,12 @@ export component AddressBookScreen inherits Rectangle {
                     cross-axis-alignment: center;
 
                     confirm-title-t := Text {
-                        text: "Confirm";
+                        text: @tr("Confirm");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Confirm";
+                        accessible-label: @tr("Confirm");
                     }
 
                     confirm-question-t := Text {
@@ -511,7 +511,7 @@ export component AddressBookScreen inherits Rectangle {
                         wrap: TextWrap.word-wrap;
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Confirmation question";
+                        accessible-label: @tr("Confirmation question");
                     }
 
                     HorizontalLayout {
@@ -530,7 +530,7 @@ export component AddressBookScreen inherits Rectangle {
                             // A non-primary action next to the verb (the
                             // form's Cancel style).
                             secondary: true;
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             disabled: AddressBook.busy;
                             clicked => {
                                 AddressBook.confirm-declined();

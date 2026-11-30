@@ -1,0 +1,256 @@
+// P6-X132 (the owner, 11-30): the right-click row menu, shared by every screen
+// that renders transaction rows (Home, Activity — and any later screen that
+// uses KitHistoryRow: the menu lives in the shared row + ONE global, so no
+// screen wires it of its own).
+//
+// One global (`RowMenu`) carries the row's txid, the open position and the
+// item states to/from the VM (`src/vm/mod.rs` → `row_menu`): a right click on
+// a row (or the Menu key / Shift+F10 with the list focused) calls
+// `RowMenu.open(txid, x, y, keyboard)`, which fires `opened`; the VM answers with the
+// item states (and the address read, started only THEN — nothing is read
+// before a menu opens). Choosing an item fires `chosen`; Esc, a press outside
+// the box, a scroll or the lock screen close it (`closed`, or the VM clearing
+// `txid`).
+//
+// `KitMenu` is the overlay: an in-window box (kit styling, Theme tokens only)
+// at the pointer, clamped inside the window (near the right/bottom edge it
+// opens to the other side), over an invisible full-window grab that closes it
+// on a press outside. Deliberately NOT a stock `ContextMenuArea`/`Menu`:
+// those render the platform theme (Cupertino/Fluent/Cosmic) — not our kit, in
+// either scheme — and a `PopupWindow`'s show/close timing is harder to test
+// than a plain visible-bound box. Dark and light, our font, 480 px wide: the
+// box is Theme.s7 * 8 = 320 px and slides to stay inside.
+
+import { Theme } from "../theme.slint";
+
+/// The six menu items, in display order (= slot index).
+export enum RowMenuItemId {
+    show-details,
+    copy-txid,
+    copy-address,
+    copy-amount,
+    edit-label,
+    view-explorer,
+}
+
+/// The row menu's state. The row's txid (display hex) doubles as the open
+/// flag: `""` = closed. `pos-x`/`pos-y` are the open point in window
+/// coordinates; the item flags are the VM's (the address answer arrives
+/// after the open — `address-enabled` is false until then).
+export global RowMenu {
+    in property<string> txid: "";
+    in property<length> pos-x: 0px;
+    in property<length> pos-y: 0px;
+    // Copy address: enabled exactly when the row has exactly one copyable
+    // address (sent: the one not ours; received: the one of ours that was
+    // paid). Greyed otherwise; `address-reason` says why ("" = a move to
+    // ourselves / no address known yet — greyed, no reason).
+    in property<bool> address-enabled: false;
+    in property<string> address-reason: "";
+    // Edit label: base RTM rows only. View in explorer: the "Explorer links"
+    // setting on AND the network has an explorer.
+    in property<bool> edit-label-visible: false;
+    in property<bool> explorer-visible: false;
+    // The keyboard's cursor: a SLOT index (0..5), hidden slots skipped by
+    // `move`. The first item when the keyboard opens it, -1 (none) when the
+    // mouse does.
+    in-out property<int> focused-item: 0;
+
+    callback opened(txid: string, x: length, y: length, keyboard: bool);
+    callback chosen(item: RowMenuItemId);
+    callback closed;
+    // The keyboard's Up/Down (the VM steps to the next VISIBLE slot and
+    // writes `focused-item` back — the stepping is Rust, not script).
+    callback moved(delta: int);
+
+    public function open(txid: string, x: length, y: length, keyboard: bool) {
+        root.opened(txid, x, y, keyboard);
+    }
+    public function close() {
+        if (root.txid != "") {
+            root.closed();
+        }
+    }
+    public function choose(item: RowMenuItemId) {
+        if (root.txid != "") {
+            root.chosen(item);
+        }
+    }
+    // The keyboard's Return/Space: the focused slot.
+    public function choose-focused() {
+        if (root.focused-item == 0) {
+            root.choose(RowMenuItemId.show-details);
+        } else if (root.focused-item == 1) {
+            root.choose(RowMenuItemId.copy-txid);
+        } else if (root.focused-item == 2) {
+            // Greyed: the menu stays open.
+            if (root.address-enabled) {
+                root.choose(RowMenuItemId.copy-address);
+            }
+        } else if (root.focused-item == 3) {
+            root.choose(RowMenuItemId.copy-amount);
+        } else if (root.focused-item == 4) {
+            root.choose(RowMenuItemId.edit-label);
+        } else if (root.focused-item == 5) {
+            root.choose(RowMenuItemId.view-explorer);
+        }
+    }
+    // The keyboard's Up/Down: ask the VM to step to the next VISIBLE slot
+    // (no wraparound); it writes `focused-item` back.
+    public function move(delta: int) {
+        root.moved(delta);
+    }
+}
+
+/// One menu item: the label (with an optional muted second line), hover fill,
+/// the focus ring and the press that chooses it. A greyed item takes no press.
+component MenuRowItem inherits Rectangle {
+    in property<string> label;
+    in property<bool> enabled: true;
+    // The muted second line under the label ("" = single line).
+    in property<string> sub-line: "";
+    // The keyboard's cursor is on this slot (the focus ring).
+    in property<bool> focused-item: false;
+    callback chosen;
+
+    height: root.sub-line != "" ? Theme.s6 + Theme.s3 : Theme.s6;
+    background: touch.has-hover || root.focused-item ? Theme.bg : transparent;
+
+    text := Text {
+        x: Theme.s4;
+        y: root.sub-line != "" ? Theme.s1 : (root.height - self.preferred-height) / 2;
+        width: parent.width - 2 * Theme.s4;
+        text: root.label;
+        color: root.enabled ? Theme.text : Theme.muted;
+        font-size: Theme.t-body;
+        overflow: elide;
+    }
+    if root.sub-line != "": sub := Text {
+        x: Theme.s4;
+        y: Theme.s1 + Theme.t-body + Theme.s1;
+        width: parent.width - 2 * Theme.s4;
+        text: root.sub-line;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        overflow: elide;
+    }
+    // The keyboard's cursor ring (KitFocusRing inlined — row-menu must not
+    // import focus.slint, which imports this file for the RowMenu global).
+    ring := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        border-color: Theme.focus-ring-color;
+        border-width: Theme.focus-ring-width;
+        background: transparent;
+        visible: root.focused-item;
+    }
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down
+                && root.enabled) {
+                root.chosen();
+            }
+        }
+    }
+}
+
+/// The row menu's overlay: the box at the pointer (clamped inside the window —
+/// near the right or bottom edge it opens to the other side) over the
+/// invisible full-window grab. The app declares it LAST (z-top) and sizes it
+// to the window; it shows while `RowMenu.txid != ""`.
+export component KitMenu inherits Rectangle {
+    visible: RowMenu.txid != "";
+
+    // The full-window grab: a press anywhere outside the box closes the menu.
+    scrim := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                RowMenu.close();
+            }
+        }
+    }
+
+    menu-box := Rectangle {
+        x: root.box-x;
+        y: root.box-y;
+        width: root.box-width;
+        height: root.box-h;
+        background: Theme.surface;
+        border-color: Theme.border;
+        border-width: 1px;
+        border-radius: Theme.r-md;
+
+        items-col := VerticalLayout {
+            x: Theme.s2;
+            y: Theme.s2;
+            width: parent.width - 2 * Theme.s2;
+            spacing: 0px;
+
+            it-show-details := MenuRowItem {
+                label: @tr("Show details");
+                focused-item: RowMenu.focused-item == 0;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.show-details);
+                }
+            }
+            it-copy-txid := MenuRowItem {
+                label: @tr("Copy transaction ID");
+                focused-item: RowMenu.focused-item == 1;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.copy-txid);
+                }
+            }
+            it-copy-address := MenuRowItem {
+                label: @tr("Copy address");
+                enabled: RowMenu.address-enabled;
+                sub-line: RowMenu.address-reason;
+                focused-item: RowMenu.focused-item == 2;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.copy-address);
+                }
+            }
+            it-copy-amount := MenuRowItem {
+                label: @tr("Copy amount");
+                focused-item: RowMenu.focused-item == 3;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.copy-amount);
+                }
+            }
+            if RowMenu.edit-label-visible: it-edit-label := MenuRowItem {
+                label: @tr("Edit label");
+                focused-item: RowMenu.focused-item == 4;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.edit-label);
+                }
+            }
+            if RowMenu.explorer-visible: it-view-explorer := MenuRowItem {
+                label: @tr("View in explorer");
+                focused-item: RowMenu.focused-item == 5;
+                chosen => {
+                    RowMenu.choose(RowMenuItemId.view-explorer);
+                }
+            }
+        }
+    }
+
+    // The box: Theme.s7 * 8 (320 px) wide, at the pointer — slid to stay
+    // inside the window, and opened ABOVE the pointer when there is no room
+    // below (never leaves the window).
+    property<length> box-width: Theme.s7 * 8;
+    property<length> box-h: items-col.preferred-height + 2 * Theme.s2;
+    property<length> box-x: Math.max(Theme.s2,
+        Math.min(RowMenu.pos-x, root.width - root.box-width - Theme.s2));
+    property<bool> fits-below: RowMenu.pos-y + root.box-h + Theme.s2 <= root.height;
+    property<length> box-y: root.fits-below
+        ? RowMenu.pos-y + Theme.s1
+        : Math.max(Theme.s2, RowMenu.pos-y - root.box-h - Theme.s1);
+}

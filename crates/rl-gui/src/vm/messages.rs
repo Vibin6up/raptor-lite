@@ -25,7 +25,9 @@
 //! a shown string built from `{e}` / `e.to_string()` outside this module and
 //! the log calls fails the test.
 
-use rl_core::api::CoreError;
+use std::borrow::Cow;
+
+use rl_core::api::{CoreError, RestoreSource};
 use rl_core::{Address, Chain, MetaSource, Params};
 
 // ---------------------------------------------------------------------------
@@ -87,22 +89,22 @@ pub const LINK_AMOUNT_ZERO: &str = "This payment link asks for an amount of zero
 
 /// The sentence for a payment link's address, `None` when it parses.
 #[must_use]
-pub fn link_address_error(text: &str, params: &Params) -> Option<&'static str> {
+pub fn link_address_error(text: &str, params: &Params) -> Option<Cow<'static, str>> {
     let e = Address::parse(text, params).err()?;
     tracing::debug!(error = %e, "payment link: not an address for this network");
     Some(if parses_on_the_other_network(text, params) {
-        LINK_ADDRESS_OTHER_NETWORK
+        crate::i18n::tr(LINK_ADDRESS_OTHER_NETWORK)
     } else {
-        LINK_ADDRESS_INVALID
+        crate::i18n::tr(LINK_ADDRESS_INVALID)
     })
 }
 
 /// An unknown required parameter: the parameter's name goes to the log (a
 /// link's parameter is not a secret), the sentence names none.
 #[must_use]
-pub fn link_unknown_requirement(param: &str) -> &'static str {
+pub fn link_unknown_requirement(param: &str) -> Cow<'static, str> {
     tracing::debug!(param, "payment link: unknown required parameter");
-    LINK_UNKNOWN_REQUIREMENT
+    crate::i18n::tr(LINK_UNKNOWN_REQUIREMENT)
 }
 
 // ---------------------------------------------------------------------------
@@ -146,12 +148,18 @@ impl AmountProblem {
     #[must_use]
     pub fn message(self) -> String {
         match self {
-            AmountProblem::Empty => "Enter an amount".to_owned(),
-            AmountProblem::NotANumber => "Enter a number like 1.5".to_owned(),
-            AmountProblem::TooManyDecimals(0) => "Enter a whole number".to_owned(),
-            AmountProblem::TooManyDecimals(1) => "Use at most 1 decimal place".to_owned(),
-            AmountProblem::TooManyDecimals(d) => format!("Use at most {d} decimal places"),
-            AmountProblem::TooLarge => "Amount is too large".to_owned(),
+            AmountProblem::Empty => crate::i18n::tr("Enter an amount").into_owned(),
+            AmountProblem::NotANumber => crate::i18n::tr("Enter a number like 1.5").into_owned(),
+            AmountProblem::TooManyDecimals(0) => {
+                crate::i18n::tr("Enter a whole number").into_owned()
+            }
+            AmountProblem::TooManyDecimals(1) => {
+                crate::i18n::tr("Use at most 1 decimal place").into_owned()
+            }
+            AmountProblem::TooManyDecimals(d) => {
+                crate::i18n::tr_args("Use at most {} decimal places", &[&d.to_string()])
+            }
+            AmountProblem::TooLarge => crate::i18n::tr("Amount is too large").into_owned(),
         }
     }
 }
@@ -172,42 +180,44 @@ pub const UNIQUE_RANGE_ORDER: &str = "Write each range low to high, like 7-9";
 /// A resolve that ended on a source weaker than Verified (the source's name
 /// goes to the log).
 #[must_use]
-pub fn asset_not_verified(source: MetaSource) -> &'static str {
+pub fn asset_not_verified(source: MetaSource) -> Cow<'static, str> {
     tracing::info!(%source, "asset verify: the server did not verify the metadata");
-    "The server could not verify this asset. Sending stays off until it is verified"
+    crate::i18n::tr(
+        "The server could not verify this asset. Sending stays off until it is verified",
+    )
 }
 
 /// A failed "Verify this asset" resolve.
 #[must_use]
-pub fn asset_verify_failed(e: &CoreError) -> &'static str {
+pub fn asset_verify_failed(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "asset verify failed");
     match e {
         CoreError::NoElectrumServers => {
-            "No Electrum server is set. Add one in Settings, then try again"
+            crate::i18n::tr("No Electrum server is set. Add one in Settings, then try again")
         }
-        _ => "The asset couldn't be verified right now. Try again later",
+        _ => crate::i18n::tr("The asset couldn't be verified right now. Try again later"),
     }
 }
 
 /// A failed preview fetch (network, gateway, size or type refusal).
 #[must_use]
-pub fn preview_failed(e: &CoreError) -> &'static str {
+pub fn preview_failed(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "asset preview failed");
-    "The preview couldn't be loaded. Try again later"
+    crate::i18n::tr("The preview couldn't be loaded. Try again later")
 }
 
 /// Preview bytes the image decoder refused.
 #[must_use]
 pub fn preview_not_an_image(e: &dyn std::fmt::Display) -> String {
     tracing::warn!(error = %e, "asset preview: the image did not decode");
-    "This preview isn't an image the wallet can show".to_owned()
+    crate::i18n::tr("This preview isn't an image the wallet can show").into_owned()
 }
 
 /// "Allow previews" could not save the setting.
 #[must_use]
-pub fn previews_not_turned_on(e: &CoreError) -> &'static str {
+pub fn previews_not_turned_on(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "asset preview: saving the previews setting failed");
-    "Couldn't turn on previews. Try again"
+    crate::i18n::tr("Couldn't turn on previews. Try again")
 }
 
 /// The consent sheet's gateway when the settings read failed: the sheet
@@ -215,7 +225,7 @@ pub fn previews_not_turned_on(e: &CoreError) -> &'static str {
 #[must_use]
 pub fn gateway_unknown(e: &CoreError) -> String {
     tracing::warn!(error = %e, "asset preview: reading the gateway setting failed");
-    "your IPFS gateway".to_owned()
+    crate::i18n::tr("your IPFS gateway").into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -238,11 +248,11 @@ pub const COLLATERAL_GONE: &str = "That coin is no longer a smartnode collateral
 
 /// The Tools collateral list's line for a refused lock change.
 #[must_use]
-pub fn collateral_change_failed(e: &CoreError) -> &'static str {
+pub fn collateral_change_failed(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "smartnode collateral: the lock change failed");
     match e {
-        CoreError::Other(m) if m == COLLATERAL_GONE => COLLATERAL_GONE,
-        _ => "Couldn't change the collateral lock. Try again",
+        CoreError::Other(m) if m == COLLATERAL_GONE => crate::i18n::tr(COLLATERAL_GONE),
+        _ => crate::i18n::tr("Couldn't change the collateral lock. Try again"),
     }
 }
 
@@ -269,6 +279,9 @@ pub const SERVICE_NOT_RUNNING: &str =
 /// A file could not be read or written.
 pub const FILE_PROBLEM: &str =
     "Couldn't read or save a wallet file. Check the folder and free disk space, then try again";
+/// A send that reached too few peers (P6-R13 F1): nothing left the wallet.
+pub const NOT_SENT_OFFLINE: &str =
+    "Couldn't reach the network, so nothing was sent. Check your internet connection and try again";
 /// Another copy of the app holds the folder (Core's own wording, which the
 /// user guide quotes as a heading).
 pub const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wallet folder";
@@ -277,6 +290,100 @@ pub const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wall
 /// create / restore). The live UI test pins them through a real Core.
 const WALLET_EXISTS_CORE_TEXT: &str = "a wallet already exists";
 
+// Import-failure sentences (P6-X127): Core's `ImportError` text is the only
+// part of the input that survives into the error, and it could echo what the
+// user pasted (a WIF, an address, a key), so it is never shown — each
+// beginning below maps to a fixed sentence instead.
+/// A pasted private key (WIF) will not read: a wrong WIF, an address pasted
+/// as the key, or a WIF from another network all arrive as `WIF at line …`.
+const IMPORT_WIF_BAD: &str =
+    "That private key can't be read. Paste it again, complete and without changes";
+/// An extended key (xpub) will not read: a dump-file `# extended …` line
+/// (`extended key at line …`), or a typed xpub the key layer rejects
+/// (`private key: …` / `extended-key version prefix …`, both through
+/// `map_key`).
+const IMPORT_EXTENDED_KEY_BAD: &str =
+    "That extended key can't be read. Paste it again, complete and without changes";
+/// A file the importer cannot read as a Raptoreum Core `dumpwallet` output.
+const IMPORT_DUMP_FILE_BAD: &str =
+    "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote";
+
+/// Beginnings of Core's `ImportError` text that name an extended-key (xpub)
+/// fault: the dump-file `# extended …` line, plus a typed xpub that
+/// `WatchOnly::from_xpub` rejects (`KeyError::PrivateKey` → `private key: …`,
+/// `KeyError::VersionPrefix` → `extended-key version prefix …`). Both fold
+/// through `map_key`, so a bad typed xpub arrives without a line number.
+const EXTENDED_KEY_PREFIXES: &[&str] = &[
+    "extended key at line ",
+    "private key: not a parseable extended public key",
+    "extended-key version prefix",
+];
+/// Beginnings that name a dump-file fault — every `ImportError` variant the
+/// `import_dump` parser emits.
+const DUMP_FILE_PREFIXES: &[&str] = &[
+    "dump file is not",
+    "malformed dump line ",
+    "bad timestamp ",
+    "mnemonic at line ",
+    "HD seed at line ",
+    "chain counter at line ",
+    "address mismatch at line ",
+    "script address mismatch at line ",
+];
+
+/// The import-only sentence for an `Other` error (P6-X127): the fixed line
+/// for the WIF / extended-key / dump-file beginnings above, else the import
+/// catch-all. Never returns the raw text (it could hold the pasted input).
+fn import_sentence(m: &str) -> Cow<'static, str> {
+    import_source_prefix(m).unwrap_or_else(|| {
+        crate::i18n::tr("Couldn't import the wallet. Check what you entered and try again")
+    })
+}
+
+/// P6-X135: the sentence an unreadable source says in its own field — the
+/// SAME fixed sentence a failed import shows for that kind of source (the
+/// WIF / xpub / dump branches of [`import_sentence`], by kind).
+#[must_use]
+pub fn unreadable_source_sentence(source: &RestoreSource) -> Cow<'static, str> {
+    match source {
+        RestoreSource::Wif(_) => crate::i18n::tr(IMPORT_WIF_BAD),
+        RestoreSource::Xpub(_) => crate::i18n::tr(IMPORT_EXTENDED_KEY_BAD),
+        RestoreSource::DumpFile(_) => crate::i18n::tr(IMPORT_DUMP_FILE_BAD),
+        // Words are judged by check_words on the restore screen, not here.
+        RestoreSource::Mnemonic { .. } => crate::i18n::tr("Enter a valid 12 or 24 word phrase"),
+    }
+}
+
+/// P6-X135: a Core refusal of the import — when it is about the SOURCE (a
+/// key, an xpub, a file unreadable or not a dump), the same fixed sentence
+/// goes to the source's own field; `None` stays in the form's red line.
+/// No key text ever crosses this.
+#[must_use]
+pub fn import_source_rejection(e: &CoreError) -> Option<Cow<'static, str>> {
+    match e {
+        CoreError::Other(m) => import_source_prefix(m),
+        CoreError::Io(m) if m.starts_with("failed to read dump file") => {
+            Some(crate::i18n::tr(IMPORT_DUMP_FILE_BAD))
+        }
+        _ => None,
+    }
+}
+
+/// The prefix check behind [`import_sentence`] and
+/// [`import_source_rejection`]: which import source this message names, if
+/// any.
+fn import_source_prefix(m: &str) -> Option<Cow<'static, str>> {
+    if m.starts_with("WIF at line ") {
+        Some(crate::i18n::tr(IMPORT_WIF_BAD))
+    } else if EXTENDED_KEY_PREFIXES.iter().any(|p| m.starts_with(p)) {
+        Some(crate::i18n::tr(IMPORT_EXTENDED_KEY_BAD))
+    } else if DUMP_FILE_PREFIXES.iter().any(|p| m.starts_with(p)) {
+        Some(crate::i18n::tr(IMPORT_DUMP_FILE_BAD))
+    } else {
+        None
+    }
+}
+
 /// The error line for a failed create / restore / import. Logs the error
 /// KIND only: these calls carry a password and words or a key, so the
 /// `Display` never reaches the log.
@@ -284,39 +391,48 @@ const WALLET_EXISTS_CORE_TEXT: &str = "a wallet already exists";
 pub fn wallet_setup_failed(flow: WalletSetup, e: &CoreError) -> String {
     tracing::warn!(?flow, kind = kind(e), "wallet setup failed");
     match e {
-        CoreError::Other(m) if m.starts_with(WALLET_EXISTS_CORE_TEXT) => WALLET_EXISTS.to_owned(),
+        CoreError::Other(m) if m.starts_with(WALLET_EXISTS_CORE_TEXT) => {
+            crate::i18n::tr(WALLET_EXISTS).into_owned()
+        }
+        // The import flow maps Core's `ImportError` beginnings to fixed
+        // sentences (never the raw text); the other flows keep their
+        // catch-all (P6-X127).
+        CoreError::Other(m) if flow == WalletSetup::Import => import_sentence(m).into_owned(),
         // Core's password rule already speaks to the user (finding 064's
         // wording); only the trailing period goes.
-        CoreError::WeakPassword(p) => p.to_string().trim_end_matches('.').to_owned(),
-        CoreError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
-        CoreError::NotStarted => SERVICE_NOT_RUNNING.to_owned(),
-        CoreError::Io(_) => FILE_PROBLEM.to_owned(),
+        CoreError::WeakPassword(p) => {
+            let s = crate::i18n::tr_dyn(&p.to_string());
+            s.trim_end_matches(['.', '。']).to_owned()
+        }
+        CoreError::AlreadyRunning => crate::i18n::tr(ALREADY_RUNNING).into_owned(),
+        CoreError::NotStarted => crate::i18n::tr(SERVICE_NOT_RUNNING).into_owned(),
+        CoreError::Io(_) => crate::i18n::tr(FILE_PROBLEM).into_owned(),
         _ => match flow {
-            WalletSetup::Create => "Couldn't create the wallet. Try again",
+            WalletSetup::Create => crate::i18n::tr("Couldn't create the wallet. Try again"),
             WalletSetup::Restore => {
-                "Couldn't restore the wallet. Check what you entered and try again"
+                crate::i18n::tr("Couldn't restore the wallet. Check what you entered and try again")
             }
             WalletSetup::Import => {
-                "Couldn't import the wallet. Check what you entered and try again"
+                crate::i18n::tr("Couldn't import the wallet. Check what you entered and try again")
             }
         }
-        .to_owned(),
+        .into_owned(),
     }
 }
 
 /// The services screen could not read the wallet's settings (the screen
 /// retries on every pump until the read lands).
 #[must_use]
-pub fn settings_load_failed(e: &CoreError) -> &'static str {
+pub fn settings_load_failed(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "onboarding services: loading settings failed");
-    "Couldn't load your settings. Trying again"
+    crate::i18n::tr("Couldn't load your settings. Trying again")
 }
 
 /// The services screen could not save the wallet's settings.
 #[must_use]
-pub fn settings_save_failed(e: &CoreError) -> &'static str {
+pub fn settings_save_failed(e: &CoreError) -> Cow<'static, str> {
     tracing::warn!(error = %e, "onboarding services: saving settings failed");
-    "Couldn't save your settings. Try again"
+    crate::i18n::tr("Couldn't save your settings. Try again")
 }
 
 /// A `CoreError`'s variant name: what the secret-carrying flows log instead
@@ -429,8 +545,10 @@ pub const ASSET_CREATE_CONFIRM: &str = "Create asset";
 /// (`spork22_asset_fee_rt` is `pub(crate)` in rl-core), so the line shows
 /// from the first successful draft on.
 pub fn asset_fee_line(fee_rtm: u32) -> String {
-    format!(
-        "Creating costs {fee_rtm} RTM. Each mint costs {fee_rtm} RTM more. The network sets this fee. Names are first come, first served."
+    let fee = fee_rtm.to_string();
+    crate::i18n::tr_args(
+        "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served.",
+        &[&fee, &fee],
     )
 }
 
@@ -442,20 +560,26 @@ pub fn asset_fee_line(fee_rtm: u32) -> String {
 pub fn asset_draft_refusal(e: &CoreError) -> String {
     const NOT_STARTED: &str = "The wallet couldn't start the create. Nothing was sent. Try again";
     match e {
-        CoreError::Other(m) if !m.is_empty() => m.clone(),
-        CoreError::Other(_) => NOT_STARTED.to_owned(),
+        CoreError::Other(m) if !m.is_empty() => crate::i18n::tr_dyn(m),
+        CoreError::Other(_) => crate::i18n::tr(NOT_STARTED).into_owned(),
         // Its own text is about consolidating.
-        CoreError::StillSyncing => super::asset_mint::NOT_SYNCED.to_owned(),
-        typed => {
-            let words = super::send::confirm_error_message(typed);
-            if words.starts_with("Send failed: ") {
-                NOT_STARTED.to_owned()
-            } else {
-                words
-            }
-        }
+        CoreError::StillSyncing => crate::i18n::tr(super::asset_mint::NOT_SYNCED).into_owned(),
+        typed => super::send::confirm_own_words(typed)
+            .unwrap_or_else(|| crate::i18n::tr(NOT_STARTED).into_owned()),
     }
 }
+
+// ---------------------------------------------------------------------------
+// row menu (P6-X132)
+
+/// The right-click row menu's greyed "Copy address" second line: the row's
+/// tx pays several addresses that are not ours — there is no single one to
+/// copy (the owner's words, 11-30).
+pub const CANNOT_COPY_MULTIPLE_OUTPUTS: &str = "Cannot copy due to multiple outputs";
+/// The right-click row menu's greyed "Copy address" second line: the row's
+/// tx landed on several of our addresses — there is no single one to copy
+/// (the owner's words, 11-30).
+pub const CANNOT_COPY_MULTIPLE_ADDRESSES: &str = "Cannot copy due to multiple addresses";
 
 #[cfg(test)]
 mod tests {
@@ -758,7 +882,7 @@ mod tests {
                 m,
                 "The server could not verify this asset. Sending stays off until it is verified"
             );
-            assert_plain(m, source.as_str());
+            assert_plain(&m, source.as_str());
         }
     }
 
@@ -769,7 +893,7 @@ mod tests {
             m,
             "No Electrum server is set. Add one in Settings, then try again"
         );
-        assert_plain(m, "");
+        assert_plain(&m, "");
         for e in [
             CoreError::Service("connection refused zz".into()),
             CoreError::Io("disk zz".into()),
@@ -780,7 +904,7 @@ mod tests {
                 m,
                 "The asset couldn't be verified right now. Try again later"
             );
-            assert_plain(m, "zz");
+            assert_plain(&m, "zz");
         }
     }
 
@@ -793,7 +917,7 @@ mod tests {
         ] {
             let m = preview_failed(&e);
             assert_eq!(m, "The preview couldn't be loaded. Try again later");
-            assert_plain(m, "zz");
+            assert_plain(&m, "zz");
         }
     }
 
@@ -808,7 +932,7 @@ mod tests {
     fn previews_not_turned_on_kind() {
         let m = previews_not_turned_on(&CoreError::Io("read-only zz".into()));
         assert_eq!(m, "Couldn't turn on previews. Try again");
-        assert_plain(m, "zz");
+        assert_plain(&m, "zz");
     }
 
     #[test]
@@ -870,6 +994,78 @@ mod tests {
     }
 
     #[test]
+    fn import_setup_sentences_by_beginning() {
+        // P6-X127: the raw `Other` text could hold the pasted input, so the
+        // Import flow shows a fixed sentence per beginning and never the raw
+        // text. Only the Import flow maps these — Create/Restore keep their
+        // own catch-all.
+        const WIF_BAD: &str =
+            "That private key can't be read. Paste it again, complete and without changes";
+        const EXT_BAD: &str =
+            "That extended key can't be read. Paste it again, complete and without changes";
+        const DUMP_BAD: &str = "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote";
+
+        // A wrong WIF, a pasted address, and a wrong-network WIF all arrive
+        // through the WIF path as `WIF at line …`.
+        for wif in [
+            "WIF at line 0: bad base58 character",
+            "WIF at line 0: WIF payload is 24 bytes; expected 33 (uncompressed) or 34 ending in \
+             0x01 (compressed)",
+            "WIF at line 0: WIF prefix 0x80 != regtest WIF prefix 0xef",
+        ] {
+            let e = CoreError::Other(wif.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, WIF_BAD);
+            assert_plain(&m, wif);
+        }
+        // An extended key: a dump-file `# extended …` line, or a typed xpub
+        // the key layer rejects (no line number).
+        for ext in [
+            "extended key at line 3: invalid base58 character",
+            "private key: not a parseable extended public key (xpub/tpub)",
+            "extended-key version prefix does not match chain 'regtest' (got Main, want RegTest)",
+        ] {
+            let e = CoreError::Other(ext.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, EXT_BAD);
+            assert_plain(&m, ext);
+        }
+        // Every dump-file fault → the dump sentence.
+        for dump in [
+            "dump file is not valid UTF-8 (first invalid byte at offset 10)",
+            "malformed dump line 4: unexpected line",
+            "bad timestamp \"2026-13-99\" at line 2: bad month",
+            "mnemonic at line 1: bad word count",
+            "HD seed at line 1: seed is 64 bits; BIP32 allows 128–512",
+            "chain counter at line 2: not an integer",
+            "address mismatch at line 5: WIF address != `# addr=` value",
+            "script address mismatch at line 6: P2SH address != `# addr=` value",
+        ] {
+            let e = CoreError::Other(dump.into());
+            let m = wallet_setup_failed(WalletSetup::Import, &e);
+            assert_eq!(m, DUMP_BAD);
+            assert_plain(&m, dump);
+        }
+        // Unrecognised text keeps the import catch-all (never the raw text).
+        let other = CoreError::Other(format!("bad input near {WORDS} / {PW}"));
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Import, &other),
+            "Couldn't import the wallet. Check what you entered and try again"
+        );
+        // The mapping is Import-only: the same beginning in another flow is
+        // that flow's own catch-all.
+        let wif = CoreError::Other("WIF at line 0: bad base58 character".into());
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Create, &wif),
+            "Couldn't create the wallet. Try again"
+        );
+        assert_eq!(
+            wallet_setup_failed(WalletSetup::Restore, &wif),
+            "Couldn't restore the wallet. Check what you entered and try again"
+        );
+    }
+
+    #[test]
     fn wallet_setup_typed_kinds() {
         let cases = [
             (
@@ -907,9 +1103,9 @@ mod tests {
         let e = CoreError::Io("store corrupt zz".into());
         let m = settings_load_failed(&e);
         assert_eq!(m, "Couldn't load your settings. Trying again");
-        assert_plain(m, "zz");
+        assert_plain(&m, "zz");
         let m = settings_save_failed(&e);
         assert_eq!(m, "Couldn't save your settings. Try again");
-        assert_plain(m, "zz");
+        assert_plain(&m, "zz");
     }
 }

@@ -97,11 +97,11 @@ pub fn mint_error_message(e: &CoreError) -> String {
         // The network's answer: Core wrote the whole sentence ("… Nothing was
         // spent. …"). The send's wrapper would say it twice.
         CoreError::BroadcastRejected { reason, fee: false } if is_core_sentence(reason) => {
-            reason.clone()
+            crate::i18n::tr_dyn(reason)
         }
-        CoreError::Other(m) if is_core_sentence(m) => m.clone(),
+        CoreError::Other(m) if is_core_sentence(m) => crate::i18n::tr_dyn(m),
         // Its own text is about consolidating.
-        CoreError::StillSyncing => NOT_SYNCED.to_owned(),
+        CoreError::StillSyncing => crate::i18n::tr(NOT_SYNCED).into_owned(),
         other => send::confirm_error_message(other),
     }
 }
@@ -180,15 +180,18 @@ pub struct OwnerView {
 #[must_use]
 pub fn mint_off_reason(a: &OwnedAsset, synced: bool, verified: bool) -> Option<String> {
     if !a.created_confirmed {
-        Some(WAITING_FIRST_BLOCK.to_owned())
+        Some(crate::i18n::tr(WAITING_FIRST_BLOCK).into_owned())
     } else if a.mint_pending {
-        Some(MINT_PENDING.to_owned())
+        Some(crate::i18n::tr(MINT_PENDING).into_owned())
     } else if a.mints_confirmed >= u32::from(a.max_mints) {
-        Some(format!("All {} mints are used.", a.max_mints))
+        Some(crate::i18n::tr_args(
+            "All {} mints are used.",
+            &[a.max_mints.to_string().as_str()],
+        ))
     } else if !synced {
-        Some(NOT_SYNCED.to_owned())
+        Some(crate::i18n::tr(NOT_SYNCED).into_owned())
     } else if !verified {
-        Some(UNVERIFIED.to_owned())
+        Some(crate::i18n::tr(UNVERIFIED).into_owned())
     } else {
         None
     }
@@ -210,30 +213,34 @@ pub fn owner_view(
     let supply = |mints: u32| group_digits(a.amount_per_mint.saturating_mul(u64::from(mints)));
     OwnerView {
         shown: true,
-        minted: format!(
+        minted: crate::i18n::tr_args(
             "Minted: {} of {} mints ({} {} of {} {})",
-            a.mints_confirmed,
-            a.max_mints,
-            supply(a.mints_confirmed),
-            a.name,
-            supply(u32::from(a.max_mints)),
-            a.name,
+            &[
+                a.mints_confirmed.to_string().as_str(),
+                a.max_mints.to_string().as_str(),
+                supply(a.mints_confirmed).as_str(),
+                a.name.as_str(),
+                supply(u32::from(a.max_mints)).as_str(),
+                a.name.as_str(),
+            ],
         ),
         owner: a.owner.display(params),
         target: if a.target == a.owner {
-            SAME_AS_OWNER.to_owned()
+            crate::i18n::tr(SAME_AS_OWNER).into_owned()
         } else {
             a.target.display(params)
         },
         outside: if row.target_outside {
-            format!("Minted to {}", outside_text(&a.target.display(params)))
+            crate::i18n::tr_args(
+                "Minted to {} · outside this wallet",
+                &[tools::short_address(&a.target.display(params)).as_str()],
+            )
         } else {
             String::new()
         },
-        mint_label: format!(
+        mint_label: crate::i18n::tr_args(
             "Mint {} {}",
-            group_digits(a.amount_per_mint),
-            short_name(&a.name)
+            &[&group_digits(a.amount_per_mint), &short_name(&a.name)],
         ),
         mint_enabled: off.is_none() && !busy,
         line: off.unwrap_or_else(|| refusal.to_owned()),
@@ -242,7 +249,10 @@ pub fn owner_view(
 
 /// `XXXXXX…XXXXXX · outside this wallet`.
 pub(super) fn outside_text(address: &str) -> String {
-    format!("{} · outside this wallet", tools::short_address(address))
+    crate::i18n::tr_args(
+        "{} · outside this wallet",
+        &[tools::short_address(address).as_str()],
+    )
 }
 
 /// A name short enough for a button at the minimum window (a name has up to
@@ -307,33 +317,39 @@ impl IssueSheet {
         let units = format!("{} {}", group_digits(d.amount_per_mint), d.name);
         let mut rows = Vec::with_capacity(5);
         if d.target_in_wallet {
-            rows.push(("You receive".to_owned(), units));
+            rows.push((crate::i18n::tr("You receive").into_owned(), units));
         } else {
             rows.push((
-                "Minted to".to_owned(),
+                crate::i18n::tr("Minted to").into_owned(),
                 outside_text(&d.target.display(params)),
             ));
-            rows.push(("Amount".to_owned(), units));
+            rows.push((crate::i18n::tr("Amount").into_owned(), units));
         }
         rows.push((
-            "Mint".to_owned(),
-            format!("{} of {}", d.mint_number, d.max_mints),
+            crate::i18n::tr("Mint").into_owned(),
+            crate::i18n::tr_args(
+                "{} of {}",
+                &[
+                    d.mint_number.to_string().as_str(),
+                    d.max_mints.to_string().as_str(),
+                ],
+            ),
         ));
         rows.push((
-            "Mint fee".to_owned(),
+            crate::i18n::tr("Mint fee").into_owned(),
             format!("{} RTM", group_digits(u64::from(d.fee_rtm))),
         ));
         rows.push((
-            "Network fee".to_owned(),
+            crate::i18n::tr("Network fee").into_owned(),
             format::amount_string(d.draft.miner_fee_sats),
         ));
         Self {
             asset_id: d.asset_id.clone(),
             kind: IssueKind::Mint,
-            title: format!("Mint {}", d.name),
+            title: crate::i18n::tr_args("Mint {}", &[d.name.as_str()]),
             rows,
             note: String::new(),
-            confirm: "Mint".to_owned(),
+            confirm: crate::i18n::tr("Mint").into_owned(),
         }
     }
 }

@@ -670,9 +670,9 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
     );
     assert_eq!(snap.sync.uncovered_below, Some(OLD_BASE), "{snap:?}");
 
-    // The driver's shape: it retries, and a failed required phase
-    // resumes FROM THERE — the gate refuses the same uncovered start
-    // again while the store stays uncovered.
+    // The driver's shape: it retries, and the refused start goes back to
+    // the header pass (P6-X113) — whose extension fails again, so the gate
+    // refuses the same uncovered start while the store stays uncovered.
     let err2 = spv_startup().expect_err("the retry fails while the extension cannot land");
     assert!(
         err2.to_string().contains("below the stored headers"),
@@ -705,12 +705,10 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         None,
         "a refused scan must not persist scanned_height"
     );
-    // The side was told the birthday's cover height before the first
-    // header pass. (A required phase retries FROM THERE, so the runtime
-    // does not re-emit the cover on retry: in production the LIVE side
-    // re-attempts the extension in its own background header passes —
-    // the gate then admits the scan once the store covers the start.)
-    assert_eq!(side.cover_requests.lock().unwrap().first(), Some(&COVER));
+    // The side was told the birthday's cover height before EACH header
+    // pass: the refused start goes back to the header phase (P6-X113), so
+    // every retry asks for the cover and tries the extension again.
+    assert_eq!(*side.cover_requests.lock().unwrap(), vec![COVER, COVER]);
 
     core.stop();
 }
@@ -1554,8 +1552,7 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
     );
     let hashes = chain_hashes();
     build_store(&chain_dir, base, &hashes);
-    // What the live side's background header passes eventually land
-    // when the gate keeps refusing: the store extended down to the
+    // What the retry's header pass lands: the store extended down to the
     // genesis cover (base 0).
     let recovery = dir.join("recovery");
     build_genesis_store(&recovery);
@@ -1650,45 +1647,31 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
         "a refused scan must not persist scanned_height"
     );
 
-    // Round 2 (the driver's retry): startup resumes AT the failed scan
-    // (the driver's resumable contract — no phase reset), so no header
-    // pass runs again in-process; the exchange is NOT re-run (one
-    // attempt per process), and the gate keeps refusing while the
-    // store stays uncovered, re-asking the full 016b cover (genesis)
-    // — which stays PENDING for the side's next header pass.
-    let err2 = spv_startup().expect_err("the retry fails while the store stays uncovered");
-    assert!(
-        err2.to_string().contains("below the stored headers"),
-        "typed refusal on retry, got: {err2}"
-    );
-    // Round 1: header pass asked the new-wallet base, the gate asked
-    // genesis. Round 2 (scan-only retry): the gate asked genesis again
-    // — the base was never re-asked, so nothing overwrote the pending
-    // genesis cover.
-    assert_eq!(*side.cover_requests.lock().unwrap(), vec![base, 0, 0]);
-    assert!(side.scan_starts.lock().unwrap().is_empty());
-    assert!(
-        fake.history_requests_empty(),
-        "a failed exchange must not be re-run on every retry round"
-    );
-    assert_eq!(
-        wallet_setting(&dir, "fast-2", "scanned_height"),
-        None,
-        "a refused scan must not persist scanned_height"
-    );
-
-    // The extension lands in a BACKGROUND header pass (the live side's
-    // periodic passes consume the pending cover and run `extend_down`):
-    // the pending genesis cover is exactly what makes it swap the
-    // store down — base moves to 0.
-    side.headers()
-        .expect("the background header pass extends down");
+    // Round 2 (the driver's retry, P6-X113): the refusal sent the startup
+    // back to the header pass, which asks for the full 016b cover itself
+    // (genesis: the exchange has failed) and extends the store down; the
+    // gate then admits the start, and the P2P fallback books the coin as
+    // 016b designed. Until P6-X113 the retry resumed at the scan: no
+    // header pass ran again in the process (the steady rounds' passes
+    // never start before the startup is through), and the store was never
+    // extended.
+    spv_startup().expect("startup: covered — the P2P fallback scans from genesis");
     assert_eq!(side.store_base(), 0, "the extension reached genesis");
     assert_eq!(*side.cover_requests.lock().unwrap(), vec![base, 0, 0]);
-
-    // Round 3: the gate admits the start, and the P2P fallback books
-    // the coin as 016b designed.
-    spv_startup().expect("startup: covered — the P2P fallback scans from genesis");
+    // One exchange per process: the retry did not ask the server again.
+    assert!(
+        fake.history_requests_empty(),
+        "a failed exchange must not be re-run on a retry"
+    );
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|c| c.starts_with("blockchain.headers.subscribe"))
+            .count(),
+        1,
+        "{:?}",
+        fake.calls()
+    );
     let snap = core.snapshot();
     assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
     assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
@@ -1780,9 +1763,7 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
     // the gate refuses the uncovered start until the store extends
     // down — the new-wallet-base arming must not change this path.
     // ONE ask: the header pass asks it once; the gate re-asks only when
-    // the fast restore is armed (its one-attempt-per-process flag), and
-    // the live side's persistent cover atomic is what its background
-    // passes keep working against — no re-ask needed.
+    // the fast restore is armed (its one-attempt-per-process flag).
     let err = spv_startup().expect_err("an uncovered start fails the startup");
     assert!(
         err.to_string().contains("below the stored headers"),
@@ -1798,17 +1779,12 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
     assert_eq!(snap.sync.uncovered_below, Some(base), "{snap:?}");
     assert!(side.scan_starts.lock().unwrap().is_empty());
 
-    // The extension attempt finishes (the background fetch lands): the
-    // NEXT background header pass consumes the pending genesis cover
-    // and runs `extend_down` — base moves to 0.
+    // The headers can be fetched now: the driver's retry runs the header
+    // pass again (P6-X113), which extends the store down — base moves to 0
+    // — and the P2P scan runs from genesis and books the coin.
     extend_ok.store(true, std::sync::atomic::Ordering::SeqCst);
-    side.headers()
-        .expect("the background header pass extends down");
-    assert_eq!(side.store_base(), 0, "the extension reached genesis");
-
-    // Covered (the driver's scan-only retry): the P2P scan runs from
-    // genesis and books the coin.
     spv_startup().expect("startup: covered — the P2P scan runs from genesis");
+    assert_eq!(side.store_base(), 0, "the extension reached genesis");
     let snap = core.snapshot();
     assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
     assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");

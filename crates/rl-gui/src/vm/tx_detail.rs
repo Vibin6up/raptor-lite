@@ -272,7 +272,7 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
     ScriptRowView {
         address: address
             .clone()
-            .unwrap_or_else(|| script_label(&view.script).to_owned()),
+            .unwrap_or_else(|| script_label(&view.script)),
         copy_address: address.unwrap_or_default(),
         value,
         ours: view.is_ours,
@@ -297,11 +297,11 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
 /// script the wallet cannot read is "Unknown script"). A bare "—" reads as
 /// a missing value, so the row shows what it is.
 #[must_use]
-pub fn script_label(script: &[u8]) -> &'static str {
+pub fn script_label(script: &[u8]) -> String {
     match script.first() {
-        None => "Empty script",
-        Some(&0x6a) => "Data (OP_RETURN)",
-        Some(_) => "Unknown script",
+        None => crate::i18n::tr("Empty script").into_owned(),
+        Some(&0x6a) => crate::i18n::tr("Data (OP_RETURN)").into_owned(),
+        Some(_) => crate::i18n::tr("Unknown script").into_owned(),
     }
 }
 
@@ -403,7 +403,14 @@ pub struct RefusedUrl(pub String);
 
 impl std::fmt::Display for RefusedUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "refused a link outside the explorer: {}", self.0)
+        write!(
+            f,
+            "{}",
+            crate::i18n::tr_args(
+                "refused a link outside the explorer: {}",
+                &[self.0.as_str()]
+            )
+        )
     }
 }
 
@@ -587,9 +594,17 @@ impl TxDetailVm {
     }
 
     /// The links render: the setting is on and the network has a public
-    /// explorer (mainnet; regtest shows no links).
-    fn links_live(&self) -> bool {
+    /// explorer (mainnet; regtest shows no links). P6-X132: public — the
+    /// row menu's "View in explorer" item shows under the same condition.
+    pub fn links_live(&self) -> bool {
         self.explorer_links && self.network == Chain::Mainnet
+    }
+
+    /// The wallet's chain (P6-X132: the row menu's Copy-address rule needs
+    /// its address-display params).
+    #[must_use]
+    pub fn network(&self) -> Chain {
+        self.network
     }
 
     /// The typed address behind a row's display string — only an address
@@ -677,7 +692,9 @@ impl TxDetailVm {
     /// panic); tests drive it straight with a fake clipboard.
     pub fn copy(&self, clipboard: &mut dyn Clipboard) -> Result<(), ClipboardError> {
         let Some(txid) = self.txid else {
-            return Err(ClipboardError::new("no transaction selected"));
+            return Err(ClipboardError::new(
+                crate::i18n::tr("no transaction selected").into_owned(),
+            ));
         };
         clipboard.copy_text(&txid.to_display_hex())
     }
@@ -783,12 +800,17 @@ impl TxDetailVm {
         // screen never formats).
         let confirmations = super::futures::confirmations(s.height, self.tip_height);
         let block_info = match (confirmations, s.height) {
-            (Some(n), Some(h)) => format!(
+            (Some(n), Some(h)) => crate::i18n::tr_args(
                 "Confirmations: {} · Block height: {}",
-                super::futures::group_digits(u32::try_from(n).unwrap_or(u32::MAX)),
-                super::futures::group_digits(h)
+                &[
+                    super::futures::group_digits(u32::try_from(n).unwrap_or(u32::MAX)).as_str(),
+                    super::futures::group_digits(h).as_str(),
+                ],
             ),
-            (None, Some(h)) => format!("Block height: {}", super::futures::group_digits(h)),
+            (None, Some(h)) => crate::i18n::tr_args(
+                "Block height: {}",
+                &[super::futures::group_digits(h).as_str()],
+            ),
             _ => String::new(),
         };
         // P6-AS8: the kind line — the issue words shared with the activity
@@ -812,9 +834,11 @@ impl TxDetailVm {
             _ => (None, None),
         };
         let kind = match s.reward {
-            Some(RewardTag::MinedAndNode) => "Mining reward + Smartnode reward".to_owned(),
-            Some(RewardTag::Mined) => "Mining reward".to_owned(),
-            Some(RewardTag::Node) => "Smartnode reward".to_owned(),
+            Some(RewardTag::MinedAndNode) => {
+                crate::i18n::tr("Mining reward + Smartnode reward").into_owned()
+            }
+            Some(RewardTag::Mined) => crate::i18n::tr("Mining reward").into_owned(),
+            Some(RewardTag::Node) => crate::i18n::tr("Smartnode reward").into_owned(),
             _ => format::issue_kind_words(&s.issue, name, amount.as_deref()),
         };
         DetailView {
@@ -833,7 +857,7 @@ impl TxDetailVm {
             label: s.label.clone().unwrap_or_default(),
             kind,
             inputs: input_rows(&d.inputs, self.network),
-            inputs_title: format!("Inputs ({})", d.inputs.len()),
+            inputs_title: crate::i18n::tr_args("Inputs ({})", &[&d.inputs.len().to_string()]),
             outputs: d
                 .outputs
                 .iter()

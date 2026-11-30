@@ -46,11 +46,18 @@ use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::tx::RawTx;
 use thiserror::Error;
+use tokio::task::JoinSet;
 
 /// TCP connect budget per peer.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Whole-broadcast budget: handshakes + send + echo/lock wait.
 pub const BROADCAST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often `open_ahead` starts one more peer while fewer than `want` are
+/// open (P6-X119: a slow peer is not waited on for its whole budget before
+/// its successors are tried).
+pub const OPEN_AHEAD: Duration = Duration::from_millis(1500);
+/// The most peers `open_ahead` has opening at once.
+pub const OPEN_AT_ONCE: usize = 8;
 
 /// Core's `REJECT_DUPLICATE` (consensus/validation.h @458a069): for a tx,
 /// "txn-already-in-mempool", "txn-mempool-conflict", "txn-already-known"
@@ -202,6 +209,132 @@ async fn open(
     Ok(hs.into_inner())
 }
 
+/// The peers [`open_ahead`] opened, the ones whose open failed, and how many
+/// endpoints were started (the cut-off boundary: `0..started` were tried, the
+/// rest were never started).
+struct Opened {
+    /// The opened peers as `(list index, transport)`, sorted by list index.
+    ok: Vec<(usize, Transport)>,
+    /// The list indexes whose open failed (each logged with one stderr line).
+    failed: Vec<usize>,
+    /// How many endpoints were started.
+    started: usize,
+}
+
+/// Open up to `want` peers of `list` (P6-X119): the first `want` at once, the
+/// next one whenever an open fails, and one more every [`OPEN_AHEAD`] while
+/// fewer than `want` are open. At most [`OPEN_AT_ONCE`] at a time. Ends when
+/// `want` are open or every endpoint was tried; the opens still in flight are
+/// then aborted (the `JoinSet` drops them). Nothing but the handshake of
+/// [`open`] is ever written to a peer here — a payment must not wait on dead
+/// or slow peers one after the other before it reaches a live one.
+async fn open_ahead(magic: [u8; 4], list: &[Endpoint], want: usize, proxy: Proxy) -> Opened {
+    let mut set: JoinSet<(usize, Result<Transport, BroadcastError>)> = JoinSet::new();
+    let mut next = 0usize;
+    let mut open_count = 0usize;
+    let mut ok: Vec<(usize, Transport)> = Vec::new();
+    let mut failed: Vec<usize> = Vec::new();
+
+    // Start the first `want` at once (capped by [`OPEN_AT_ONCE`]).
+    while next < list.len() && next < want && set.len() < OPEN_AT_ONCE {
+        let idx = next;
+        next += 1;
+        let ep = list[idx].clone();
+        set.spawn(async move { (idx, open(magic, &ep, true, proxy).await) });
+    }
+
+    loop {
+        if open_count >= want {
+            break; // enough peers open: abort what is still in flight
+        }
+        // Keep one open in flight while we still want more and have a next
+        // peer to start (recovery; the completion arm normally does this).
+        if set.is_empty() && next < list.len() {
+            let idx = next;
+            next += 1;
+            let ep = list[idx].clone();
+            set.spawn(async move { (idx, open(magic, &ep, true, proxy).await) });
+        }
+        if set.is_empty() {
+            break; // every endpoint was tried and none is left in flight
+        }
+        tokio::select! {
+            biased;
+            maybe = set.join_next() => {
+                // Only a FAILED open (or a panicked task) replaces itself: on
+                // a success we are closer to `want` and open nothing new — so
+                // when every peer answers at once exactly `want` are opened.
+                let mut replace = false;
+                match maybe {
+                    Some(Ok((idx, r))) => match r {
+                        Ok(t) => {
+                            open_count += 1;
+                            ok.push((idx, t));
+                        }
+                        Err(e) => {
+                            failed.push(idx);
+                            eprintln!("rl-spv broadcast: skipping {}: {e}", list[idx]);
+                            replace = true;
+                        }
+                    },
+                    Some(Err(_)) => replace = true, // a task panicked: count nothing
+                    None => {}                       // set emptied; the loop top re-checks
+                }
+                if replace && open_count < want && next < list.len() && set.len() < OPEN_AT_ONCE {
+                    let idx = next;
+                    next += 1;
+                    let ep = list[idx].clone();
+                    set.spawn(async move { (idx, open(magic, &ep, true, proxy).await) });
+                }
+            }
+            _ = tokio::time::sleep(OPEN_AHEAD) => {
+                // One more every [`OPEN_AHEAD`] while fewer than `want` are
+                // open (the slow peer that will not fail within its budget).
+                if open_count < want && next < list.len() && set.len() < OPEN_AT_ONCE {
+                    let idx = next;
+                    next += 1;
+                    let ep = list[idx].clone();
+                    set.spawn(async move { (idx, open(magic, &ep, true, proxy).await) });
+                }
+            }
+        }
+    }
+
+    ok.sort_by_key(|(i, _)| *i);
+    failed.sort_unstable();
+    Opened {
+        ok,
+        failed,
+        started: next,
+    }
+}
+
+/// The second-opinion source of [`broadcast_tx`] (P6-X01, finding 110): every
+/// endpoint neither used nor failed — the never-started ones first (list
+/// order), then those whose open was cut off (P6-X119).
+fn second_opinion_rest(
+    list: &[Endpoint],
+    ok: &[usize],
+    failed: &[usize],
+    started: usize,
+) -> Vec<Endpoint> {
+    let okset: HashSet<usize> = ok.iter().copied().collect();
+    let failset: HashSet<usize> = failed.iter().copied().collect();
+    let lo = started.min(list.len());
+    let mut rest = Vec::new();
+    // Never-started endpoints first (list order):
+    rest.extend(list[lo..].iter().cloned());
+    // Then the cut-off ones: started, neither used nor failed.
+    rest.extend(
+        list[..lo]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !okset.contains(i) && !failset.contains(i))
+            .map(|(_, ep)| ep.to_owned()),
+    );
+    rest
+}
+
 /// Send `tx` to the senders, then read **all three** connections until the
 /// unwritten listener echoes the txid as an `inv` (P6-F002 finding 002,
 /// per-peer roles P6-G03).
@@ -308,31 +441,36 @@ pub async fn broadcast_tx(
     let start = walk_start(&txid, list.len());
     list.rotate_left(start);
 
-    // Walk the list in order until three peers are open. Every opened peer
-    // is relaying (relay: true) so any of them can serve as the random echo
-    // listener — a non-relaying peer could never echo (see `open`).
-    let mut peers: Vec<(Endpoint, Transport)> = Vec::with_capacity(3);
-    let mut walked = 0usize;
-    for ep in &list {
-        walked += 1;
-        match open(magic, ep, true, proxy).await {
-            Ok(t) => peers.push((ep.clone(), t)),
-            Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
-        }
-        if peers.len() == 3 {
-            break;
-        }
-    }
+    // P6-X119: open the three peers ahead of the slow ones (not one dead peer
+    // after the other), so a payment reaches a live peer fast. Every opened
+    // peer is relaying (relay: true) so any of them can serve as the random
+    // echo listener — a non-relaying peer could never echo (see `open`).
+    let opened = open_ahead(magic, &list, 3, proxy).await;
+    let ok_idx: Vec<usize> = opened.ok.iter().map(|(i, _)| *i).collect();
+    // P6-X119: the next walk starts behind the LAST endpoint used (max index
+    // of the three + 1); when fewer than three opened, the whole list was
+    // walked (as before).
+    let walked = if ok_idx.len() == 3 {
+        ok_idx.last().copied().map_or(list.len(), |i| i + 1)
+    } else {
+        list.len()
+    };
     remember_walk(txid, (start + walked) % list.len());
-    if peers.len() < 3 {
-        return Err(BroadcastError::NotEnoughOpen { n: peers.len() });
+    if ok_idx.len() < 3 {
+        return Err(BroadcastError::NotEnoughOpen { n: ok_idx.len() });
     }
-    // P6-X01 (finding 110): the endpoints not walked yet are the only
-    // source of a second-opinion peer. It is opened through the same proxy.
+    let mut peers: Vec<(Endpoint, Transport)> = Vec::with_capacity(opened.ok.len());
+    for (i, t) in opened.ok {
+        peers.push((list[i].clone(), t));
+    }
+    // P6-X01 (finding 110) / P6-X119: the endpoints neither used nor failed
+    // are the only source of a second-opinion peer — the never-started ones
+    // first (list order), then those whose open was cut off. It is opened
+    // through the same proxy.
     let second = SecondOpinion {
         magic,
         proxy,
-        rest: list.split_off(walked),
+        rest: second_opinion_rest(&list, &ok_idx, &opened.failed, opened.started),
         #[cfg(test)]
         announce_delay: Duration::ZERO,
     };
@@ -421,22 +559,14 @@ async fn one_first_with(
     // [`broadcast_tx`]'s, so the relay's own rotation is untouched.
     let start = one_first_walk_start(&txid, list.len());
     list.rotate_left(start);
-    let mut first = None;
-    let mut walked = 0usize;
-    for (i, ep) in list.iter().enumerate() {
-        walked = i + 1;
-        match open(magic, ep, true, proxy).await {
-            Ok(t) => {
-                first = Some((i, t));
-                break;
-            }
-            Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
-        }
-    }
-    let Some((at, mut t)) = first else {
+    // P6-X119: ONE peer at first; the next is tried only when that open
+    // fails or after [`OPEN_AHEAD`] — a silent peer in front costs ~1.5 s,
+    // not its whole handshake budget, before the first live peer is opened.
+    let opened = open_ahead(magic, &list, 1, proxy).await;
+    let Some((at, mut t)) = opened.ok.into_iter().next() else {
         return Err(BroadcastError::NotEnoughOpen { n: 0 });
     };
-    remember_one_first_walk(txid, (start + walked) % list.len());
+    remember_one_first_walk(txid, (start + at + 1) % list.len());
     let who = list[at].to_string();
     let mut ear = open_ear(magic, &list[at], &list[at + 1..], proxy).await;
     match tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await {
@@ -710,17 +840,18 @@ async fn open_ear(
     let net = subnet_key(&first.host);
     let mut rest: Vec<&Endpoint> = rest.iter().collect();
     rest.sort_by_key(|ep| subnet_key(&ep.host) == net);
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
-        for ep in rest {
-            if let Ok(t) = open(magic, ep, true, proxy).await {
-                return Some((t, ep.clone()));
-            }
-        }
-        None
-    })
-    .await
-    .ok()
-    .flatten()
+    let owned: Vec<Endpoint> = rest.into_iter().map(|ep| (*ep).clone()).collect();
+    // P6-X119: open the ears ahead of the slow ones too (want 1 — one at
+    // first, the next on a failure or after [`OPEN_AHEAD`]), still bounded by
+    // [`CONNECT_TIMEOUT`] for the whole walk.
+    let opened = tokio::time::timeout(CONNECT_TIMEOUT, open_ahead(magic, &owned, 1, proxy))
+        .await
+        .ok()?;
+    opened
+        .ok
+        .into_iter()
+        .next()
+        .map(|(i, t)| (t, owned[i].clone()))
 }
 
 /// `endpoints` with every repeat dropped, first occurrence kept, in order
@@ -3977,5 +4108,346 @@ mod tests {
             // live tests need it, and the card's finish step runs the final
             // `cargo xtask regtest down`.
         }
+    }
+
+    // ------------------------------------------------------------------
+    // P6-X119: a payment must not wait on dead or slow peers one after the
+    // other (rc.3, PAYMENT PATH). One helper, `open_ahead`, opens the needed
+    // peers ahead of the slow ones; `broadcast_tx` (want 3), `one_first_with`
+    // (want 1) and `open_ear` (want 1) all use it.
+    // ------------------------------------------------------------------
+
+    /// A peer that accepts the TCP connection and then holds it open without
+    /// ever answering the handshake (a dead peer whose connect succeeds but
+    /// whose `version` never arrives). Each connection is held for the whole
+    /// test so the send's handshake read blocks until its budget.
+    async fn spawn_silent_peer(host: &str) -> (String, u16) {
+        let listener = tokio::net::TcpListener::bind((host, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    // Hold the connection open and silent (no version frame):
+                    // the send's handshake read blocks on it until its budget.
+                    let keeper = stream;
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    drop(keeper);
+                });
+            }
+        });
+        (addr.ip().to_string(), addr.port())
+    }
+
+    /// [`spawn_tx_flag_peer_on`] that waits `delay` before it even starts the
+    /// handshake — a slow peer (P6-X119 test 3). If the send abandons it
+    /// before `delay` elapses, the handshake never completes and `got` stays
+    /// unset.
+    async fn spawn_slow_peer_on(
+        host: &str,
+        magic: [u8; 4],
+        delay: Duration,
+        got: Arc<AtomicBool>,
+    ) -> (String, u16) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind((host, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (magic, delay, got) = (magic, delay, got.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let mut hs = Handshake::new(stream, HandshakeConfig::new(magic));
+                    if hs.start(Duration::from_secs(15)).await.is_err() {
+                        return;
+                    }
+                    let mut s = hs.into_inner();
+                    let (mut seen, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        if seen.windows(12).any(|w| w == b"tx\0\0\0\0\0\0\0\0\0\0") {
+                            got.store(true, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        (addr.ip().to_string(), addr.port())
+    }
+
+    /// Poll until at least `want` of `flags` read true, or the deadline passes
+    /// (returning the count reached). A fixed sleep is load-fragile (a sender's
+    /// reader task may not be scheduled in time); waiting on the condition is
+    /// not.
+    async fn count_true(flags: &[Arc<AtomicBool>], want: usize, deadline: Duration) -> usize {
+        let start = std::time::Instant::now();
+        loop {
+            let n = flags.iter().filter(|f| f.load(Ordering::SeqCst)).count();
+            if n >= want || start.elapsed() > deadline {
+                return n;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// 1. Four peers that accept and never answer, in front of three good
+    /// ones: the send ends under 8 s and the three good ones have the tx.
+    /// (The old sequential walk opened the four silent peers one after the
+    /// other, each to its full 30 s handshake budget, before trying a good
+    /// one — about two minutes.)
+    #[tokio::test]
+    async fn silent_peers_in_front_do_not_hold_up_the_payment() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(119_101);
+        let mut eps: Vec<(String, u16)> = Vec::new();
+        for _ in 0..4 {
+            eps.push(spawn_silent_peer("127.0.0.1").await);
+        }
+        let mut got: Vec<Arc<AtomicBool>> = Vec::new();
+        for _ in 0..3 {
+            let flag = Arc::new(AtomicBool::new(false));
+            eps.push(
+                spawn_echo_flag_peer_on("127.0.0.1", magic, txid, Duration::ZERO, flag.clone())
+                    .await,
+            );
+            got.push(flag);
+        }
+        let t0 = std::time::Instant::now();
+        let res =
+            tokio::time::timeout(Duration::from_secs(9), broadcast_tx(magic, &eps, &tx, None))
+                .await;
+        let elapsed = t0.elapsed();
+        let h = match res {
+            Ok(Ok(h)) => h,
+            Ok(Err(e)) => panic!("send errored: {e}"),
+            Err(_) => panic!("send did not end within 9 s (took {elapsed:?})"),
+        };
+        assert_eq!(h, txid);
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "the send waited on the silent peers: {elapsed:?}"
+        );
+        // Two of the three good peers are the written senders; the third is
+        // the unwritten echo listener (it learns the tx via relay in a real
+        // network, `send_and_watch`). So exactly two received the `tx` frame
+        // directly — proving the send reached the live peers, not the silent
+        // ones.
+        // Wait for the two senders' readers to register the tx (a fixed sleep
+        // is load-fragile).
+        let got2 = count_true(&got, 2, Duration::from_secs(3)).await;
+        assert_eq!(
+            got2, 2,
+            "the two good senders must have the tx (the third is the echo listener)"
+        );
+    }
+
+    /// 2. All seven alive: exactly three connections get past the handshake
+    /// with a use — the first three of the list, when they answer at once —
+    /// and no other peer receives a `tx` frame. (Two of the three opened are
+    /// the written senders; the third is the unwritten echo listener.)
+    #[tokio::test]
+    async fn all_alive_opens_exactly_the_first_three() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(119_201);
+        let mut eps: Vec<(String, u16)> = Vec::new();
+        let mut got: Vec<Arc<AtomicBool>> = Vec::new();
+        for _ in 0..7 {
+            let flag = Arc::new(AtomicBool::new(false));
+            eps.push(
+                spawn_echo_flag_peer_on("127.0.0.1", magic, txid, Duration::ZERO, flag.clone())
+                    .await,
+            );
+            got.push(flag);
+        }
+        let h = broadcast_tx(magic, &eps, &tx, None)
+            .await
+            .unwrap_or_else(|e| panic!("broadcast: {e}"));
+        assert_eq!(h, txid);
+        // Of the three opened, exactly two are the written senders (the
+        // third is the unwritten echo listener). Poll for the two senders to
+        // register the tx.
+        let head = count_true(&got[..3], 2, Duration::from_secs(3)).await;
+        assert_eq!(
+            head, 2,
+            "the first three opened, two of them written the senders"
+        );
+        // Only the first three were opened: the other four never connected,
+        // so none of them received the `tx`.
+        let tail: Vec<bool> = got[3..].iter().map(|f| f.load(Ordering::SeqCst)).collect();
+        assert_eq!(
+            tail,
+            vec![false; 4],
+            "a peer beyond the first three received the tx: {tail:?}"
+        );
+    }
+
+    /// 3a. A slow peer (it opens after 4 s) at index 0 is NOT used when three
+    /// others open first, and receives no `tx`; the three fast ones do.
+    #[tokio::test]
+    async fn slow_peer_in_front_is_not_used_and_gets_no_tx() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(119_301);
+        let slow_flag = Arc::new(AtomicBool::new(false));
+        let slow = spawn_slow_peer_on(
+            "127.0.0.1",
+            magic,
+            Duration::from_secs(4),
+            slow_flag.clone(),
+        )
+        .await;
+        let mut eps: Vec<(String, u16)> = vec![slow];
+        let mut got: Vec<Arc<AtomicBool>> = Vec::new();
+        for _ in 0..3 {
+            let flag = Arc::new(AtomicBool::new(false));
+            eps.push(
+                spawn_echo_flag_peer_on("127.0.0.1", magic, txid, Duration::ZERO, flag.clone())
+                    .await,
+            );
+            got.push(flag);
+        }
+        // Two more alive peers, so the cut-off peer is not the only remainder.
+        for _ in 0..2 {
+            let flag = Arc::new(AtomicBool::new(false));
+            eps.push(
+                spawn_echo_flag_peer_on("127.0.0.1", magic, txid, Duration::ZERO, flag.clone())
+                    .await,
+            );
+            got.push(flag);
+        }
+        let h = broadcast_tx(magic, &eps, &tx, None)
+            .await
+            .unwrap_or_else(|e| panic!("broadcast: {e}"));
+        assert_eq!(h, txid);
+        // The three fast peers opened; two of them are the written senders
+        // (the third is the unwritten echo listener). Poll for the two
+        // senders to register the tx.
+        let head = count_true(&got[..3], 2, Duration::from_secs(3)).await;
+        assert_eq!(
+            head, 2,
+            "the three fast peers opened, two of them written the senders"
+        );
+        // The slow peer was cut off before its 4 s handshake completed, so it
+        // is never used and receives no `tx`.
+        assert!(
+            !slow_flag.load(Ordering::SeqCst),
+            "the slow peer was used / got the tx"
+        );
+        // The two extras (indices 4,5) were never started.
+        let tail: Vec<bool> = got[3..].iter().map(|f| f.load(Ordering::SeqCst)).collect();
+        assert_eq!(
+            tail,
+            vec![false, false],
+            "an extra peer received the tx: {tail:?}"
+        );
+    }
+
+    /// 3b. The second-opinion list puts the never-started peers first (list
+    /// order) and the cut-off ones last — so a slow peer abandoned at index 0
+    /// sits at the END (P6-X119).
+    #[test]
+    fn second_opinion_rest_puts_the_cut_off_last() {
+        let list: Vec<Endpoint> = (0..6)
+            .map(|i| Endpoint::new("127.0.0.1".to_string(), 9000 + i as u16))
+            .collect();
+        // ok = [1,2,3] (the three used), failed = [], started = 4: never-
+        // started = [4,5], cut-off = [0].
+        let rest = second_opinion_rest(&list, &[1, 2, 3], &[], 4);
+        assert_eq!(
+            rest,
+            vec![list[4].clone(), list[5].clone(), list[0].clone()],
+            "never-started first (list order), then the cut-off"
+        );
+    }
+
+    /// 4. Two good peers only, the rest refusing the connect:
+    /// `NotEnoughOpen { n: 2 }`, and no peer received a `tx`.
+    #[tokio::test]
+    async fn two_good_and_the_rest_refused_is_not_enough_open() {
+        let magic = Params::REGTEST.magic;
+        let (tx, _txid) = test_tx_n(119_401);
+        let (good0, got0) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let (good1, got1) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let mut eps: Vec<(String, u16)> = vec![good0, good1];
+        for _ in 0..4 {
+            eps.push(dead_endpoint("127.0.0.1"));
+        }
+        let r = broadcast_tx(magic, &eps, &tx, None).await;
+        assert_eq!(r, Err(BroadcastError::NotEnoughOpen { n: 2 }), "{r:?}");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!got0.load(Ordering::SeqCst), "a good peer got the tx");
+        assert!(!got1.load(Ordering::SeqCst), "a good peer got the tx");
+    }
+
+    /// 5a. `one_first`: a mute (silent) peer in front costs about the
+    /// [`OPEN_AHEAD`] tick (1.5 s), not its whole handshake budget, before
+    /// the first live peer is opened.
+    #[tokio::test]
+    async fn one_first_mute_peer_in_front_costs_ahead_not_the_budget() {
+        let magic = Params::REGTEST.magic;
+        let (tx, _txid) = test_tx_n(119_501);
+        let mute = spawn_silent_peer("127.0.0.1").await;
+        let (good, good_got) = spawn_tx_flag_peer_on("127.0.0.1", magic, vec![]).await;
+        let dead = dead_endpoint("127.0.0.1");
+        let t0 = std::time::Instant::now();
+        let r = one_first_with(
+            magic,
+            &[mute, good, dead],
+            &tx,
+            None,
+            Duration::from_millis(100),
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        assert!(r.is_ok(), "one_first: {r:?}");
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "the mute peer was waited on for its whole budget: {elapsed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            good_got.load(Ordering::SeqCst),
+            "the good peer did not get the tx"
+        );
+    }
+
+    /// 5b. `one_first`: with the first peer alive, the open phase (want 1)
+    /// opens ONLY that peer — no second connection is opened before its turn.
+    /// Peers 1 and 2 stay untouched during the open phase (they are reached,
+    /// if at all, only by the later relay).
+    #[tokio::test]
+    async fn one_first_no_second_open_before_the_first_peers_turn() {
+        let magic = Params::REGTEST.magic;
+        let first = spawn_mock_peer(magic, vec![]).await;
+        let (a, a_opens) = spawn_counting_peer_on("127.0.0.1", magic, vec![]).await;
+        let (b, b_opens) = spawn_counting_peer_on("127.0.0.1", magic, vec![]).await;
+        let list = [
+            Endpoint::new(first.0, first.1),
+            Endpoint::new(a.0, a.1),
+            Endpoint::new(b.0, b.1),
+        ];
+        let opened = open_ahead(magic, &list, 1, Proxy::None).await;
+        assert_eq!(
+            opened.started, 1,
+            "a second connection was started before the first peer's turn"
+        );
+        assert_eq!(opened.ok.len(), 1);
+        assert_eq!(opened.ok[0].0, 0, "the first peer must be the one opened");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            a_opens.load(Ordering::SeqCst),
+            0,
+            "peer 1 was opened during the open phase"
+        );
+        assert_eq!(
+            b_opens.load(Ordering::SeqCst),
+            0,
+            "peer 2 was opened during the open phase"
+        );
     }
 }

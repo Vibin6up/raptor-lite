@@ -46,6 +46,7 @@ pub mod password_checklist;
 pub mod price; // P6-X39: the fiat price lookup (and its test seam)
 pub mod receive;
 pub mod router;
+pub mod row_menu; // P6-X132: the right-click row menu (one global, every row screen)
 pub mod scan_steps; // P6-X63b: the first-scan screens' step list + total bar
 pub mod second_factor;
 pub mod send;
@@ -87,11 +88,24 @@ use crate::{
     Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
     OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
-    Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
-    Tools as ToolsGlobal, TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, RowMenu, RowMenuItemId,
+    Security as SecurityGlobal, SendReview, Settings as SettingsGlobal,
+    SettingsNetwork as SettingsNetworkGlobal, Toasts, Tools as ToolsGlobal,
+    TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
 use zeroize::{Zeroize, Zeroizing};
+
+/// P6-X132: which row-menu clipboard write this is — the toast words differ
+/// (the transaction-ID copy reuses the transaction page's own toast).
+#[derive(Clone, Copy)]
+enum RowMenuCopyTarget {
+    /// "Transaction id copied" (`VmResult::TxidCopy`).
+    Txid,
+    /// "Address copied".
+    Address,
+    /// "Amount copied".
+    Amount,
+}
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -244,8 +258,16 @@ impl ToastQueue {
 /// lands; its "Sent …" toast or its error follows).
 pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
+/// P6-X136: a notice for the command line only (a user without a wallet has
+/// nothing to do about it): no toast.
+fn is_cli_only_notice(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::Message(m) if m == rl_core::spv::NO_WATCHED_ADDRESSES_WARNING)
+}
+
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
-/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
+/// `ElectrumDisagreement` error (sticky until dismissed; P6-X113: a fast
+/// restore that ran out of time is a plain warning, `is_slow_fallback`),
+/// `Message` info
 /// (a send's lone-peer caveat sticky, `is_send_caveat`; P6-X65: the
 /// attach failure a warning),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
@@ -255,17 +277,35 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
     match w {
         CoreWarning::LowPeers(n) => Toast {
             kind: ToastKind::Info,
-            message: format!("Few peers connected ({n})"),
+            message: crate::i18n::tr_args("Few peers connected ({})", &[&n.to_string()]),
             sticky: false,
         },
         CoreWarning::Rescan(m) => Toast {
             kind: ToastKind::Warning,
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
+            sticky: false,
+        },
+        CoreWarning::ElectrumDisagreement(_) if is_slow_fallback(w) => Toast {
+            kind: ToastKind::Warning,
+            message: crate::i18n::tr(scan_steps::SLOW_LINE).into_owned(),
+            sticky: false,
+        },
+        // P6-X121: a history too long for a fast import — the P2P scan
+        // takes over; the plain words, same treatment as the too-slow one.
+        CoreWarning::ElectrumDisagreement(_) if is_history_too_large(w) => Toast {
+            kind: ToastKind::Warning,
+            message: crate::i18n::tr(HISTORY_TOO_LARGE_LINE).into_owned(),
+            sticky: false,
+        },
+        // P6-X121: an exchange that broke off contradicts nothing.
+        CoreWarning::ElectrumDisagreement(_) if is_exchange_failed(w) => Toast {
+            kind: ToastKind::Warning,
+            message: crate::i18n::tr(EXCHANGE_FAILED_LINE).into_owned(),
             sticky: false,
         },
         CoreWarning::ElectrumDisagreement(m) => Toast {
             kind: ToastKind::Error,
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
             sticky: true,
         },
         CoreWarning::Message(m) => Toast {
@@ -276,13 +316,15 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             } else {
                 ToastKind::Info
             },
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
             sticky: is_send_caveat(m),
         },
         CoreWarning::FinalityUnavailable { .. } => Toast {
             kind: ToastKind::Warning,
-            message: "Instant and ChainLock checks are unavailable for now; payments still arrive."
-                .to_owned(),
+            message: crate::i18n::tr(
+                "Instant and ChainLock checks are unavailable for now; payments still arrive.",
+            )
+            .into_owned(),
             sticky: false,
         },
     }
@@ -300,7 +342,8 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
 /// only quotes it (a peer's reason, say) is not one. P6-X79: a peer's
 /// double-spend report ("Another transaction is spending the same coins …")
-/// is one too, in Core's words.
+/// is one too, in Core's words. P6-L6: a message that is already in the
+/// user's language counts by the same sentences in that language.
 fn is_send_caveat(message: &str) -> bool {
     use rl_core::broadcast::{
         COINS_RESERVED, CONFLICT_WARNING, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING,
@@ -313,6 +356,10 @@ fn is_send_caveat(message: &str) -> bool {
             .strip_suffix(COINS_RESERVED)
             .and_then(|m| m.strip_suffix(". "))
             .is_some_and(caution_ends)
+        || (crate::i18n::current_code() != "en"
+            && (message.contains(&*crate::i18n::tr(MAY_STILL_GO_THROUGH))
+                || message == crate::i18n::tr(ONE_PEER_WARNING)
+                || message == crate::i18n::tr(CONFLICT_WARNING)))
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -424,12 +471,18 @@ pub enum VmResult {
     },
     /// The futures fetch landed (P5-B1-4): the ledger's future locks (each
     /// carrying its `FutureDirection` — the incoming/outgoing split, P6-FUT-1)
-    /// and the tip (the height-countdown reference).
+    /// and the tip (the height-countdown reference). P6-X130: plus the
+    /// page's futures history.
     Futures {
         /// The ledger's future locks (`Core::futures`).
         locks: Vec<FutureLock>,
         /// The current tip height (`Core::snapshot`; 0 = no tip seen yet).
         tip: u32,
+        /// P6-X130: the page's futures history — this wallet's type-7
+        /// transactions (received AND sent futures), newest first, the
+        /// newest [`crate::vm::futures::HISTORY_LIMIT`] (`Core::history` with
+        /// `HistoryQuery { futures_history: true, .. }`).
+        history: Vec<TxSummary>,
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
@@ -485,6 +538,23 @@ pub enum VmResult {
     /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
     /// FULL txid write ran on the command thread.
     TxidCopy(Result<(), ClipboardError>),
+    /// P6-X132: a `Core::tx_detail` result for an OPEN row menu landed: the
+    /// row's txid (a result for a different row, or one after the menu
+    /// closed, is dropped by the pump) and the detail (`None` = unknown —
+    /// Copy address stays greyed with no reason).
+    RowMenuDetail {
+        /// The row the fetch was for (the open flag's value at open time).
+        txid: rl_core::Txid,
+        /// The detail, or `None` when the ledger does not know the txid.
+        detail: Option<TxDetail>,
+    },
+    /// P6-X132: the row menu's Copy-address / Copy-amount clipboard write
+    /// finished on the command thread (`which` picks the toast words).
+    RowMenuCopy {
+        /// Copy address (the "Address copied" toast) or copy amount.
+        which: row_menu::CopyWhich,
+        result: Result<(), ClipboardError>,
+    },
     /// The `Core::address_book` load landed (P5-B2-2 decision 2): the saved
     /// name + address pairs (book order). A corrupt book panics on the
     /// command thread — `flatten_result` turns that into a typed error here.
@@ -733,8 +803,18 @@ impl fmt::Debug for VmResult {
                 "ActivityPageError {{ generation: {generation}, asset_id: {asset_id:?} }}"
             ),
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
-            Self::Futures { locks, tip } => {
-                write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
+            Self::Futures {
+                locks,
+                tip,
+                history,
+            } => {
+                write!(
+                    f,
+                    "Futures {{ locks: {}, tip: {}, history: {} }}",
+                    locks.len(),
+                    tip,
+                    history.len()
+                )
             }
             Self::FuturesError => f.write_str("FuturesError"),
             Self::FutureBadges { locks } => write!(
@@ -755,6 +835,10 @@ impl fmt::Debug for VmResult {
             Self::ReceiveList { page: Err(e), .. } => write!(f, "ReceiveList(Err({e:?}))"),
             Self::ReceiveLabel { result, .. } => write!(f, "ReceiveLabel({result:?})"),
             Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
+            Self::RowMenuDetail { txid, .. } => write!(f, "RowMenuDetail({txid})"),
+            Self::RowMenuCopy { which, result } => {
+                write!(f, "RowMenuCopy({which:?}, {result:?})")
+            }
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
@@ -876,6 +960,15 @@ pub struct AppVm {
     /// The tx detail screen state (P5-B1-3): the selected txid, the
     /// `Core::tx_detail` result, the tip and the gui.toml settings.
     tx_detail: tx_detail::TxDetailVm,
+    /// P6-X132: the right-click row menu's state (the open row's txid, the
+    /// open point, the copy items' states). One global (`RowMenu`) serves
+    /// every row screen, so the state lives on the AppVm, not per screen.
+    row_menu: row_menu::RowMenuState,
+    /// P6-X132: a row menu's "Edit label" / "View in explorer" was chosen:
+    /// the tx to act on once its detail lands (the editor opens / the link
+    /// fires — the same paths the transaction page uses). `None` = none.
+    row_menu_edit_label_pending: Option<Txid>,
+    row_menu_explorer_pending: Option<Txid>,
     /// The futures screen state (P5-B1-4): the ledger's future locks, the
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
@@ -923,6 +1016,8 @@ pub struct AppVm {
     /// P6-X39: the last lookup found no price while lookups are on (the
     /// next one is due after [`PRICE_RETRY`], not [`PRICE_REFRESH`]).
     price_failed: bool,
+    /// P6-X134: the last price that came back, and when ([`PRICE_KEEP`]).
+    price_kept: Option<(Instant, rl_core::api::FiatPrice)>,
     /// P6-X39: bumped when the wallet's price settings change; a lookup
     /// carries the epoch it went out in, and an older one is dropped when it
     /// lands (the two Core lanes may answer out of order).
@@ -1064,6 +1159,11 @@ pub struct AppVm {
     restore_months_for: Option<onboarding_restore::Month>,
     /// P6-V41b: how many times that list was built — a test hook.
     restore_months_builds: u32,
+    /// P6-X118: a first-scan screen that ended told its fallback in a toast;
+    /// Core's warning of the same is then not shown ([`AppVm::tell_fallback`]).
+    fallback_told: bool,
+    /// Test seam: what Core does beside the sync lines (`None` = its slots).
+    scan_context: Option<onboarding_restore::ScanContext>,
     /// P6-V41b (finding 069 item 2): the back-off of the onboarding services
     /// screen's settings autoload, counted in pump passes.
     services_retry: LoadRetry,
@@ -1247,12 +1347,52 @@ pub fn is_unreachable_fallback(w: &CoreWarning) -> bool {
         if d.starts_with(rl_core::spv::ELECTRUM_UNREACHABLE))
 }
 
+/// P6-X113: the fallback warning of a fast restore that ran out of time
+/// (`rl_core::spv::ELECTRUM_TOO_SLOW`): nobody disagreed, the P2P scan just
+/// takes over, so the toast says that in plain words.
+#[must_use]
+pub fn is_slow_fallback(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.starts_with(rl_core::spv::ELECTRUM_TOO_SLOW))
+}
+
+/// P6-X121: the fallback warning of a fast restore a server refused because
+/// the wallet's history is too long for a fast import (`rl_core::spv::
+/// HISTORY_TOO_LARGE`): the P2P scan takes over — slower, more private.
+#[must_use]
+pub fn is_history_too_large(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.starts_with(rl_core::spv::HISTORY_TOO_LARGE))
+}
+
+/// P6-X121: the toast's line for [`is_history_too_large`] (a Warning, not
+/// sticky, the same treatment as the too-slow fallback).
+pub const HISTORY_TOO_LARGE_LINE: &str = "This wallet has too many payments for a Fast import. \
+     Using the peer-to-peer network instead (slower, more private).";
+
+/// P6-X121: the fallback warning of a fast restore whose exchange broke off
+/// (a dropped connection, a reply that does not decode) and NOT one where the
+/// servers disagreed (the completeness cross-check carries the same start).
+#[must_use]
+pub fn is_exchange_failed(w: &CoreWarning) -> bool {
+    use rl_core::spv::{ELECTRUM_CROSS_CHECK_DISAGREED, ELECTRUM_EXCHANGE_FAILED};
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.strip_prefix(ELECTRUM_EXCHANGE_FAILED)
+            .and_then(|d| d.strip_prefix(": "))
+            .is_some_and(|d| !d.starts_with(ELECTRUM_CROSS_CHECK_DISAGREED)))
+}
+
+/// P6-X121: the toast's line for [`is_exchange_failed`]. A restore from words
+/// raises it as well as an import, so it names neither.
+pub const EXCHANGE_FAILED_LINE: &str = "The Electrum servers couldn't finish the request. \
+     Using the peer-to-peer network instead (slower, more private).";
+
 /// P6-X63b: the step rows as the screens' `ScanStep` model.
 fn scan_step_model(rows: &[scan_steps::StepRow]) -> slint::ModelRc<crate::ScanStep> {
     let items: Vec<crate::ScanStep> = rows
         .iter()
         .map(|r| crate::ScanStep {
-            name: r.kind.name().into(),
+            name: crate::i18n::tr(r.kind.name()).as_ref().into(),
             state: r.state as i32,
         })
         .collect();
@@ -1323,6 +1463,12 @@ enum BadgeRead {
 /// on a rate-limited server (one request per 2 min).
 pub const PRICE_RETRY: Duration = Duration::from_secs(2 * 60);
 
+/// P6-X134 (the owner, 11-30): Home keeps the last price this long while the
+/// lookups after it fail (a rate-limiting server answers one in a few). Home's
+/// line only: the Send form converts with the price of its own lookup or not
+/// at all.
+pub const PRICE_KEEP: Duration = Duration::from_secs(30 * 60);
+
 impl AppVm {
     /// Build the app VM.
     ///
@@ -1371,6 +1517,9 @@ impl AppVm {
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
+            row_menu: row_menu::RowMenuState::default(),
+            row_menu_edit_label_pending: None,
+            row_menu_explorer_pending: None,
             futures: futures::FuturesVm::new(),
             settings: settings::SettingsVm::new(),
             cert_pins: settings_network::CertPinVm::default(),
@@ -1385,6 +1534,7 @@ impl AppVm {
             send_as_future: false,
             price_fetch_at: None,
             price_failed: false,
+            price_kept: None,
             price_epoch: 0,
             price_source: price::core_price_source(),
             assets: assets::AssetsVm::new(),
@@ -1428,6 +1578,8 @@ impl AppVm {
             send_dirty: false,
             restore_months_for: None,
             restore_months_builds: 0,
+            fallback_told: false,
+            scan_context: None,
             services_retry: LoadRetry::default(),
             settings_retry: LoadRetry::default(),
             settings_loads: 0,
@@ -1477,6 +1629,9 @@ impl AppVm {
         // P6-X80: the old-backup question (a restore lands on the lock
         // screen; its unlock enters Home).
         self.issue_held_sends();
+        // P6-X118: the notice of a long first scan.
+        let ctx = self.scan_context();
+        self.home.scan_notice_update(&ctx);
     }
 
     /// P6-X80: read the question about a restored OLD backup's unconfirmed
@@ -1534,6 +1689,9 @@ impl AppVm {
                     asset_id: None,
                     direction: None,
                     futures_only: false,
+                    // P6-X130: Home's recent rows are the wallet's ordinary
+                    // activity, not its futures (the Futures page owns those).
+                    futures_history: false,
                     before: None,
                     limit: Some(5),
                 }))
@@ -1610,6 +1768,7 @@ impl AppVm {
         self.price_epoch = self.price_epoch.wrapping_add(1);
         self.price_fetch_at = None;
         self.price_failed = false;
+        self.price_kept = None;
         if placeholder {
             self.home.set_fiat_pending();
             self.sync_home();
@@ -1638,6 +1797,29 @@ impl AppVm {
     #[doc(hidden)]
     pub fn backdate_price_lookup(&mut self, by: Duration) {
         self.price_fetch_at = self.price_fetch_at.and_then(|t| t.checked_sub(by));
+    }
+
+    /// Test hook (P6-X134): the kept price is `by` older.
+    #[doc(hidden)]
+    pub fn backdate_kept_price(&mut self, by: Duration) {
+        self.price_kept = self
+            .price_kept
+            .take()
+            .and_then(|(t, p)| Some((t.checked_sub(by)?, p)));
+    }
+
+    /// P6-X134: Home's price for an answer: its own, else the kept one while
+    /// that is young enough.
+    fn home_price(&mut self, reply: &price::PriceReply) -> Option<rl_core::api::FiatPrice> {
+        if let Some(p) = &reply.price {
+            self.price_kept = Some((Instant::now(), p.clone()));
+        } else if !reply.lookups_on {
+            self.price_kept = None;
+        }
+        self.price_kept
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < PRICE_KEEP)
+            .map(|(_, p)| p.clone())
     }
 
     /// The router (forward navigation is a screen's own action).
@@ -1815,7 +1997,12 @@ impl AppVm {
         // an ask-before-leaving shows first (Escape on the ask stays).
         if self.router.current() == Screen::OnboardingCreate {
             match self.onboarding_create.escape_request() {
-                onboarding_create::EscapeOutcome::GoBack => {}
+                // P6-X136 item 2: Cancel (and Escape) leave step 1 — the typed
+                // name, password and confirm are wiped with the route (the
+                // fields are the slint screen's; the VM keeps no copy of them).
+                onboarding_create::EscapeOutcome::GoBack => {
+                    self.clear_create_form();
+                }
                 onboarding_create::EscapeOutcome::AskToLeave
                 | onboarding_create::EscapeOutcome::Stay => {
                     self.sync_all();
@@ -1830,6 +2017,12 @@ impl AppVm {
             return;
         }
         if self.tools_escape() {
+            return;
+        }
+        // P6-X118: the scan notice (its own Escape is the notice's; this is
+        // Back and a focus elsewhere).
+        if self.router.current() == Screen::Home && self.home.scan_notice_shown() {
+            self.close_scan_notice();
             return;
         }
         // P6-AS9a: the create-asset form's outside-address popup closes
@@ -1872,6 +2065,36 @@ impl AppVm {
         }
     }
 
+    /// P6-X136: the create form is left: what was typed goes.
+    fn clear_create_form(&mut self) {
+        let g = self.app.global::<OnboardingGlobal>();
+        g.set_name(SharedString::new());
+        g.set_password(SharedString::new());
+        g.set_confirm_password(SharedString::new());
+        self.onboarding_create.cancel_identity();
+    }
+
+    /// P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    /// returns to the Welcome screen — the wizard's only entry (it is reached
+    /// only from Welcome). The typed name, password and confirm clear with it.
+    /// A wizard started at the root (a cold start straight into Create, as the
+    /// UI test does) has no stack to pop, so it lands on Welcome directly.
+    pub fn cancel_create(&mut self) {
+        self.note_activity();
+        if self.router.current() != Screen::OnboardingCreate
+            || self.onboarding_create.create_in_flight()
+        {
+            return;
+        }
+        self.clear_create_form();
+        if self.router.can_go_back() {
+            let _ = self.router.go_back();
+        } else {
+            self.router.reset_root(Screen::OnboardingWelcome);
+        }
+        self.sync_all();
+    }
+
     /// Record user activity (resets the auto-lock idle clock).
     pub fn note_activity(&mut self) {
         self.last_activity = Instant::now();
@@ -1911,7 +2134,7 @@ impl AppVm {
             // P6-V26: a running consolidation's one-peer warnings fold
             // into one line on the Tools card (with a count), not a toast
             // per transaction.
-            if self.tools_fold_warning(w) {
+            if self.tools_fold_warning(w) || is_cli_only_notice(w) {
                 continue;
             }
             // P6-V31: a refused Electrum server — Settings → Network re-reads
@@ -1926,7 +2149,10 @@ impl AppVm {
             // server falls back to the P2P scan with one plain line on its
             // screen (no error toast, no question); a failure mid-exchange
             // keeps today's warning.
-            if self.first_scan_on_screen() && is_unreachable_fallback(w) {
+            // P6-X118: a screen that ended first has told it in a toast.
+            if is_unreachable_fallback(w)
+                && (self.first_scan_on_screen() || std::mem::take(&mut self.fallback_told))
+            {
                 continue;
             }
             self.push_toast(warning_toast(w));
@@ -1935,10 +2161,10 @@ impl AppVm {
         // `Sync` event drives "Restoring… <line>" from the real numbers
         // (P5-FX-020c) while a restore runs. The import screen shows the
         // same line-set (P6-X60); each VM ignores the sync outside its
-        // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
-        // created wallet settles, its screen routes on (restore → services,
-        // import → services); the Home paused-scan banner clears when the
-        // resumed scan reaches its target.
+        // own in-flight step. P6-X118: when a created wallet's block scan
+        // begins, its screen routes on (restore → services, import →
+        // services); the Home paused-scan banner clears when the resumed
+        // scan reaches its target.
         if let Some(sync) = &flush.sync {
             // Fable 022 item 4: a `Sync` line may drive the restore/import
             // progress lines (and the Home pause banner) — mark them. P6-V41b
@@ -1951,18 +2177,27 @@ impl AppVm {
             if self.onboarding_import.step() == onboarding_import::Step::Importing {
                 self.sections.onboarding_import.dirty = true;
             }
-            if self.onboarding_restore.sync_progress(sync) {
+            let ctx = self.scan_context();
+            let mut ended = false;
+            if self.onboarding_restore.sync_progress_in(sync, &ctx) {
                 self.finish_restore();
+                self.tell_fallback(self.onboarding_restore.fell_back_unreachable());
+                ended = true;
             }
-            if self.onboarding_import.sync_progress(sync) {
+            if self.onboarding_import.sync_progress_in(sync, &ctx) {
                 self.finish_import();
+                self.tell_fallback(self.onboarding_import.fell_back_unreachable());
+                ended = true;
+            }
+            if ended {
+                // P6-X118: the next screen is on now, not with the next result.
+                self.sync_all();
             }
             // P6-X60: the shown screen's lines are written here. The tick
             // runs `sync_all` only when a Core result lands, and none does
             // during a first scan — so the line stayed at "Importing…
             // starting" while the scan ran. A hidden screen stays marked
-            // (P6-V41b) and a settle that routed on is written by the
-            // pass that shows the next screen.
+            // (P6-V41b).
             if self.sections.onboarding_restore.dirty && self.route() == Screen::OnboardingRestore {
                 self.sync_onboarding_restore();
             }
@@ -1995,8 +2230,11 @@ impl AppVm {
             self.home.apply_flush(flush);
             // P6-X110: on every screen, so a round begun on another one is
             // measured from its start.
-            self.home
-                .bar_update(&onboarding_restore::ScanContext::read());
+            let ctx = self.scan_context();
+            self.home.bar_update(&ctx);
+            if self.route() == Screen::Home {
+                self.home.scan_notice_update(&ctx);
+            }
             self.sync_home();
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
@@ -2094,6 +2332,9 @@ impl AppVm {
         // P6-V19b: every lock (manual, timer, Core-pushed) cancels an open
         // send sheet first — the draft drops, the boxes empty.
         self.spend_on_lock();
+        // P6-X132: the row menu goes with the lock — closed BEFORE the lock
+        // screen covers the app, so once the wallet locks no item can run.
+        self.close_row_menu();
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
@@ -2137,6 +2378,12 @@ impl AppVm {
         if let Some(send_vm) = &self.send_vm {
             send_vm.lock().unwrap_or_else(|p| p.into_inner()).on_lock();
         }
+        // P6-X130: the lock empties the Futures page's rows — the two lock
+        // lists AND the futures history (the same as the other pages); the
+        // global writes now, before the route moves (a hidden wallet screen
+        // would keep its last frame until the next visit otherwise).
+        self.futures.on_lock();
+        self.sync_futures();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -2339,7 +2586,7 @@ impl AppVm {
                 self.sync_security();
             }
             Screen::OnboardingCreate => {
-                self.onboarding_create.password_edited("", "");
+                self.onboarding_create.clear_checklist();
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -2370,6 +2617,21 @@ impl AppVm {
             }
             _ => {}
         }
+    }
+
+    /// One of the Welcome screen's two import buttons (P6-X139). The other
+    /// one than last time starts its own form (P6-R14 F1): the first one's
+    /// path, xpub and mode go; the name stays.
+    fn import_selected(&mut self, source: i32) {
+        let before = self.onboarding_import.source_sel();
+        self.onboarding_import_mut().source_selected(source);
+        if self.onboarding_import.source_sel() != before {
+            self.onboarding_import_mut().mode_selected(1);
+            let g = self.app.global::<OnboardingImportGlobal>();
+            g.set_dump_path(SharedString::new());
+            g.set_xpub(SharedString::new());
+        }
+        self.navigate(Screen::OnboardingImport);
     }
 
     /// The Unlock button fired (pointer click, Space or Return): run
@@ -2429,7 +2691,7 @@ impl AppVm {
             self.weak_notice_shown = true;
             self.push_toast(Toast {
                 kind: ToastKind::Warning,
-                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                message: crate::i18n::tr(password_checklist::WEAK_UNLOCK_NOTICE).into_owned(),
                 sticky: true,
             });
         }
@@ -2730,11 +2992,21 @@ impl AppVm {
         // `SecretString`s; the confirm + WIF copies wipe after the
         // validation (`begin_import` carried them into the frozen
         // `RestoreSource`).
-        let password: SecretString = Zeroizing::new(o.get_password().to_string());
-        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         let dump_path = o.get_dump_path().to_string();
         let mut wif: SecretString = Zeroizing::new(o.get_wif().to_string());
         let xpub = o.get_xpub().to_string();
+        // P6-X135: a key the parser cannot read is caught BEFORE anything
+        // is cleared and before the password is even read out: the field
+        // says it there (the same sentence a failed import shows), the
+        // form scrolls to it and focuses it, and the passwords and the
+        // key stay as typed.
+        if !self.onboarding_import.source_precheck(&wif, &xpub) {
+            wif.zeroize();
+            self.sync_all();
+            return;
+        }
+        let password: SecretString = Zeroizing::new(o.get_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         let Some(req) = self
             .onboarding_import
             .begin_import(&name, &password, &confirm, &dump_path, &wif, &xpub)
@@ -2803,7 +3075,14 @@ impl AppVm {
         self.note_activity();
         let outcome = self.onboarding_import.cancel_import();
         match outcome {
-            onboarding_import::CancelImportOutcome::None => {}
+            onboarding_import::CancelImportOutcome::None => {
+                // P6-X135: the form-step Cancel is this form's Escape —
+                // every secret field clears and the form comes back to
+                // Welcome (a wrong entry is not a reason to be stuck).
+                if self.router.current() == Screen::OnboardingImport && self.router.can_go_back() {
+                    let _ = self.router.go_back();
+                }
+            }
             onboarding_import::CancelImportOutcome::PreVault
             | onboarding_import::CancelImportOutcome::PostVault => {
                 // Requirement 4: the pause is queued on the command thread
@@ -2841,6 +3120,8 @@ impl AppVm {
         self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
+        // P6-X118: and says so when a long scan goes on there.
+        self.home.arm_scan_notice();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -2946,6 +3227,8 @@ impl AppVm {
         self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
+        // P6-X118: and says so when a long scan goes on there.
+        self.home.arm_scan_notice();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -3067,7 +3350,7 @@ impl AppVm {
                         if self.left_while_sending {
                             self.push_toast(Toast {
                                 kind: ToastKind::Info,
-                                message: SEND_STILL_RUNNING.to_owned(),
+                                message: crate::i18n::tr(SEND_STILL_RUNNING).into_owned(),
                                 sticky: false,
                             });
                         }
@@ -3085,7 +3368,8 @@ impl AppVm {
                         if std::mem::take(&mut self.save_lost_to_lock) {
                             self.push_toast(Toast {
                                 kind: ToastKind::Warning,
-                                message: file_dialog::LOCKED_WHILE_SAVING.to_owned(),
+                                message: crate::i18n::tr(file_dialog::LOCKED_WHILE_SAVING)
+                                    .into_owned(),
                                 sticky: false,
                             });
                         }
@@ -3102,6 +3386,8 @@ impl AppVm {
                         match self.router.current() {
                             Screen::Assets | Screen::AssetDetail => self.issue_assets(),
                             Screen::AssetCreate => self.enter_asset_create(),
+                            // P6-X130: the lock emptied the page.
+                            Screen::Futures => self.enter_futures(),
                             _ => {}
                         }
                         // P6-X44 C2: an input consolidation's "run again"
@@ -3282,7 +3568,7 @@ impl AppVm {
                     if ok {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Services saved".into(),
+                            message: crate::i18n::tr("Services saved").into_owned(),
                             sticky: false,
                         });
                         self.start_services_load();
@@ -3327,7 +3613,7 @@ impl AppVm {
                     if ok {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Password changed".into(),
+                            message: crate::i18n::tr("Password changed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3379,16 +3665,20 @@ impl AppVm {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_detail(detail);
                 }
-                VmResult::Futures { locks, tip } => {
+                VmResult::Futures {
+                    locks,
+                    tip,
+                    history,
+                } => {
                     self.sections.futures.dirty = true;
-                    self.apply_futures(locks, tip);
+                    self.apply_futures(locks, tip, history);
                 }
                 VmResult::FuturesError => {
                     // A futures call died on the command thread: the screen
                     // keeps its last rows (or stays empty); one toast.
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load futures locks".into(),
+                        message: crate::i18n::tr("Failed to load futures locks").into_owned(),
                         sticky: false,
                     });
                 }
@@ -3407,7 +3697,7 @@ impl AppVm {
                     if let Some(msg) = self.settings.settle_currency(&res) {
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: msg,
+                            message: crate::i18n::tr_dyn(&msg),
                             sticky: false,
                         });
                     }
@@ -3437,7 +3727,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Address copied".into(),
+                            message: crate::i18n::tr("Address copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3445,7 +3735,7 @@ impl AppVm {
                         tracing::error!("receive copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3454,7 +3744,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Payment link copied".into(),
+                            message: crate::i18n::tr("Payment link copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3462,7 +3752,7 @@ impl AppVm {
                         tracing::error!("payment link copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3487,7 +3777,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Transaction id copied".into(),
+                            message: crate::i18n::tr("Transaction id copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3495,11 +3785,41 @@ impl AppVm {
                         tracing::error!("txid copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
                 },
+                VmResult::RowMenuDetail { txid, detail } => {
+                    self.apply_row_menu_detail(&txid, detail);
+                }
+                VmResult::RowMenuCopy { which, result } => {
+                    use row_menu::CopyWhich;
+                    match (which, result) {
+                        (CopyWhich::Address, Ok(())) => {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Success,
+                                message: crate::i18n::tr("Address copied").into_owned(),
+                                sticky: false,
+                            });
+                        }
+                        (CopyWhich::Amount, Ok(())) => {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Success,
+                                message: crate::i18n::tr("Amount copied").into_owned(),
+                                sticky: false,
+                            });
+                        }
+                        (which, Err(e)) => {
+                            tracing::error!("row menu copy failed ({which:?}): {e}");
+                            self.push_toast(Toast {
+                                kind: ToastKind::Error,
+                                message: crate::i18n::tr("Copy failed").into_owned(),
+                                sticky: false,
+                            });
+                        }
+                    }
+                }
                 VmResult::AddressBook(res) => {
                     self.sections.address_book.dirty = true;
                     self.apply_address_book(res);
@@ -3728,7 +4048,7 @@ impl AppVm {
                         // The card stays: the user can answer again.
                         Err(_) => self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: home::HELD_SENDS_NOT_SAVED.to_owned(),
+                            message: crate::i18n::tr(home::HELD_SENDS_NOT_SAVED).into_owned(),
                             sticky: false,
                         }),
                     }
@@ -3761,9 +4081,9 @@ impl AppVm {
                     // setting that could not be read (review C4) shows no
                     // line and is tried again after PRICE_RETRY.
                     self.price_failed = !reply.known || (reply.lookups_on && reply.price.is_none());
-                    let price = reply.price;
                     if reply.known {
-                        self.home.set_fiat_reply(reply.lookups_on, price.clone());
+                        let shown = self.home_price(&reply);
+                        self.home.set_fiat_reply(reply.lookups_on, shown);
                     } else {
                         self.home.set_fiat_unknown();
                     }
@@ -3771,7 +4091,7 @@ impl AppVm {
                         send_vm
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
-                            .apply_price(price);
+                            .apply_price(reply.price);
                         self.sync_send_form();
                     }
                     self.sync_home();
@@ -3855,7 +4175,26 @@ impl AppVm {
         if let Some(d) = &detail {
             self.activity.refresh_tx(&d.summary);
         }
+        // P6-X132: a row menu's Edit label / View in explorer was chosen just
+        // before this load — it fires once the detail is here (a "not found"
+        // drops it: there is no detail to act on).
+        let landed = detail.is_some();
         self.tx_detail.apply(detail);
+        if landed {
+            if let Some(t) = self.row_menu_edit_label_pending.take()
+                && self.tx_detail.txid() == Some(t)
+            {
+                self.on_tx_label_edit_requested();
+            }
+            if let Some(t) = self.row_menu_explorer_pending.take()
+                && self.tx_detail.txid() == Some(t)
+            {
+                self.on_explorer_link(None);
+            }
+        } else {
+            self.row_menu_edit_label_pending = None;
+            self.row_menu_explorer_pending = None;
+        }
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -3892,7 +4231,7 @@ impl AppVm {
         {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -3905,7 +4244,7 @@ impl AppVm {
         if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("Could not open the explorer: {e}"),
+                message: crate::i18n::tr_args("Could not open the explorer: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
@@ -4039,11 +4378,24 @@ impl AppVm {
         // while it is hidden.
         if self.home.bar().active() {
             self.home.set_scan_state(rl_core::spv::spv_scan_state());
-            self.home
-                .bar_update(&onboarding_restore::ScanContext::read());
+            let ctx = self.scan_context();
+            self.home.bar_update(&ctx);
             if self.route() == Screen::Home {
                 home::write_sync_lines(&self.app, &self.home);
             }
+        }
+        // P6-X118: the header download's time left, on its screen (a stall
+        // takes it back to an estimate).
+        match self.route() {
+            Screen::OnboardingRestore => self
+                .app
+                .global::<OnboardingRestoreGlobal>()
+                .set_eta_line(self.onboarding_restore.eta_line().into()),
+            Screen::OnboardingImport => self
+                .app
+                .global::<OnboardingImportGlobal>()
+                .set_eta_line(self.onboarding_import.eta_line().into()),
+            _ => {}
         }
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
@@ -4207,6 +4559,40 @@ impl AppVm {
             return;
         }
         self.request_core_lock();
+    }
+
+    /// What Core does beside the sync lines (its slots; the seam's in a test).
+    fn scan_context(&self) -> onboarding_restore::ScanContext {
+        self.scan_context
+            .clone()
+            .unwrap_or_else(onboarding_restore::ScanContext::read)
+    }
+
+    /// Test seam: what Core does beside the sync lines (`None` = its slots).
+    pub fn set_scan_context(&mut self, ctx: Option<onboarding_restore::ScanContext>) {
+        self.scan_context = ctx;
+    }
+
+    /// P6-X118: the first-scan screen that just ended fell back to the P2P
+    /// scan: its one plain line goes on as a note (the screen often ends
+    /// right after the line appears), and Core's own warning, which may
+    /// still be on its way, is not shown on top of it.
+    fn tell_fallback(&mut self, unreachable: bool) {
+        self.fallback_told = unreachable;
+        if unreachable {
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: crate::i18n::tr(scan_steps::FALLBACK_LINE).into_owned(),
+                sticky: false,
+            });
+        }
+    }
+
+    /// P6-X118: the scan notice's OK (or Escape).
+    pub fn close_scan_notice(&mut self) {
+        self.note_activity();
+        self.home.close_scan_notice();
+        self.sync_home();
     }
 
     /// P6-X63b: a first-scan screen (restore or import) is showing its
@@ -4754,8 +5140,8 @@ impl AppVm {
 
     /// Apply the futures result (`VmResult::Futures`; the node-less UI tests
     /// call this directly as their seed): the locks (each carrying its
-    /// direction) and the tip.
-    pub fn apply_futures(&mut self, locks: Vec<FutureLock>, tip: u32) {
+    /// direction), the tip, and P6-X130 the page's futures history.
+    pub fn apply_futures(&mut self, locks: Vec<FutureLock>, tip: u32, history: Vec<TxSummary>) {
         // 0 = no tip seen yet: keep the last real tip (a 0 would corrupt the
         // height countdown).
         if tip > 0 {
@@ -4764,6 +5150,8 @@ impl AppVm {
         // P6-X76b: the same locks feed every screen's future badges.
         self.store_future_locks(locks.clone());
         self.futures.set_locks(locks);
+        // P6-X130: the page's history rows (newest first; the read caps them).
+        self.futures.set_history(history);
         if self.route() == Screen::Futures {
             self.sync_futures();
         }
@@ -4789,15 +5177,29 @@ impl AppVm {
         h.call(
             move |core, rt| {
                 let locks = rt.block_on(core.futures());
+                // P6-X130: the page's futures history — this wallet's type-7
+                // transactions (received AND sent futures), newest first, the
+                // newest 100. Same command thread as the locks (never the UI
+                // thread); the `futures_history` filter is the ledger read, so
+                // the lock clears the rows, not this read.
+                let history = rt.block_on(core.history(HistoryQuery {
+                    futures_history: true,
+                    limit: Some(crate::vm::futures::HISTORY_LIMIT as u32),
+                    ..Default::default()
+                }));
                 // `snapshot` is the cheap cached read (sync — no runtime hop).
                 // (P6-FUT-2: the split is each lock's own `direction` field,
                 // so the per-lock `tx_detail` nets fetch is gone.)
                 let tip = core.snapshot().tip_height;
-                (locks, tip)
+                (locks, tip, history)
             },
             move |res| match res {
-                Ok((locks, tip)) => {
-                    let _ = tx.send(VmResult::Futures { locks, tip });
+                Ok((locks, tip, history)) => {
+                    let _ = tx.send(VmResult::Futures {
+                        locks,
+                        tip,
+                        history,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::FuturesError);
@@ -4826,6 +5228,13 @@ impl AppVm {
         // P6-V21: the nudge's saved answer.
         self.second_factor_apply_gui_config(&cfg);
         self.settings.apply_gui_config(cfg);
+        // P6-L0: the boot order runs `start()` BEFORE this (so its sync
+        // wrote the defaults) — and the app may open on a screen that is
+        // not Settings, whose visit would otherwise be the first to write
+        // the choice globals. Refresh them from the settings VM that just
+        // took the saved values, so the language picker row shows the
+        // saved language wherever the app opens.
+        settings::sync_to_global(&self.app, &self.settings);
         // P6-V15 (finding 024): Home's peers pill follows the loaded switch.
         self.home.set_show_peers(self.settings.show_peers_on_home());
         self.sync_home();
@@ -5217,7 +5626,10 @@ impl AppVm {
                     self.settings.revert_auto_lock();
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
-                        message: format!("Saving the auto-lock failed: {e}"),
+                        message: crate::i18n::tr_args(
+                            "Saving the auto-lock failed: {}",
+                            &[&e.to_string()],
+                        ),
                         sticky: false,
                     });
                 }
@@ -5286,7 +5698,7 @@ impl AppVm {
         if let Err(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("Could not open the link: {e}"),
+                message: crate::i18n::tr_args("Could not open the link: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
@@ -5309,7 +5721,7 @@ impl AppVm {
             s.set_auto_lock(auto_lock.into());
             self.auto_lock_pushed = Some(auto_lock.to_owned());
         }
-        s.set_auto_lock_error(self.settings.auto_lock_error().into());
+        s.set_auto_lock_error(crate::i18n::tr_dyn(self.settings.auto_lock_error()).into());
         // Show words (the backup).
         if sec.take_clear_words_password() {
             s.set_words_password(SharedString::new());
@@ -5342,9 +5754,9 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
             s.set_change_code(SharedString::new());
         }
-        s.set_change_error(sec.change_error().into());
+        s.set_change_error(crate::i18n::tr_dyn(sec.change_error()).into());
         s.set_checks(sec.new_checklist().to_ui());
-        s.set_weak_password_line(sec.weak_password_line().into());
+        s.set_weak_password_line(crate::i18n::tr(sec.weak_password_line()).as_ref().into());
         s.set_change_in_flight(sec.change_in_flight());
         s.set_change_code_shown(sec.change_code_shown());
         s.set_change_code_error(sec.change_code_error().into());
@@ -5443,7 +5855,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_explorer_links(on) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5465,7 +5877,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_theme(theme) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5482,10 +5894,43 @@ impl AppVm {
         if let Err(e) = self.settings.set_scheme(scheme) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
+        self.sync_settings();
+    }
+
+    /// A language was picked (P6-L0: Settings and the Welcome screen; `index`
+    /// into the filtered list): every text follows at once, `gui.toml` keeps it.
+    pub fn on_language_picked(&mut self, index: i32) {
+        self.note_activity();
+        if let Err(e) = self.settings.pick_language(index) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: crate::i18n::tr_dyn(&e.to_string()),
+                sticky: false,
+            });
+        }
+        // P6-L8: what is kept between passes is built again in the new
+        // language (the sections are all marked by `note_activity`).
+        self.restore_months_for = None;
+        self.receive.mark_rows_dirty();
+        self.assets.forget_written();
+        self.sync_send_form();
+        self.export_zone_changed();
+        self.sync_settings(); // the list's own text, also on the Welcome screen
+        self.sync_restore_backup(); // "No file chosen yet.", written at the start
+        self.sync_security();
+        self.sync_tools();
+        self.sync_all();
+    }
+
+    /// The language list's search line changed.
+    pub fn on_language_search_edited(&mut self) {
+        self.note_activity();
+        let text = self.app.global::<SettingsGlobal>().get_language_search();
+        self.settings.set_language_search(&text);
         self.sync_settings();
     }
 
@@ -5520,7 +5965,7 @@ impl AppVm {
         {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5573,7 +6018,7 @@ impl AppVm {
         if let Err(e) = res {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5656,7 +6101,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_show_peers_on_home(on) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5679,7 +6124,7 @@ impl AppVm {
             Err(e) => {
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: e.to_string(),
+                    message: crate::i18n::tr_dyn(&e.to_string()),
                     sticky: false,
                 });
                 self.sync_network();
@@ -5716,14 +6161,14 @@ impl AppVm {
         if let Err(e) = &res {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("reconnect failed: {e}"),
+                message: crate::i18n::tr_args("reconnect failed: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
         if let Some(e) = persist_err {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5804,7 +6249,10 @@ impl AppVm {
         if let Err(e) = self.cert_pins.confirm() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("The new certificate wasn't saved: {e}"),
+                message: crate::i18n::tr_args(
+                    "The new certificate wasn't saved: {}",
+                    &[&e.to_string()],
+                ),
                 sticky: false,
             });
         }
@@ -6012,7 +6460,7 @@ impl AppVm {
             tracing::error!("receive label save failed: {e}");
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Failed to save the label".into(),
+                message: crate::i18n::tr("Failed to save the label").into_owned(),
                 sticky: false,
             });
         }
@@ -6064,7 +6512,7 @@ impl AppVm {
                 } else {
                     Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load your addresses".into(),
+                        message: crate::i18n::tr("Failed to load your addresses").into_owned(),
                         sticky: false,
                     }
                 });
@@ -6116,6 +6564,224 @@ impl AppVm {
                 let _ = tx.send(VmResult::TxidCopy(res));
             },
         );
+    }
+
+    // ── P6-X132: the right-click row menu (one global, every row screen) ──
+
+    /// A row (a right click, or the Menu key / Shift+F10) opened the menu for
+    /// `txid_hex` at window point `(x, y)` (`RowMenu.opened`). The copy states
+    /// start greyed until the address answer lands (the read is started ONLY
+    /// now — nothing is read before a menu opens). `keyboard`: the first item
+    /// carries the cursor; a mouse opens it without one. Opening counts as
+    /// activity, like a click.
+    pub fn row_menu_opened(&mut self, txid_hex: &str, x: f32, y: f32, keyboard: bool) {
+        let Ok(txid) = Txid::from_display_hex(txid_hex) else {
+            return; // a row without a usable txid opens nothing
+        };
+        self.note_activity();
+        // Edit label: base RTM rows only. Home rows are always base RTM; an
+        // activity row is one unless it came from an asset-history call.
+        let edit_label_visible = match self.route() {
+            Screen::Home => true,
+            Screen::Activity => self
+                .activity
+                .view_rows()
+                .iter()
+                .find(|r| r.summary.txid == txid)
+                .is_some_and(|r| r.asset.is_none()),
+            _ => false,
+        };
+        // View in explorer: the "Explorer links" setting on and the network
+        // has an explorer (mainnet) — the tx detail's own condition.
+        let explorer_visible = self.tx_detail.links_live();
+        // Copy amount: the row's amount, EXACT (the row shows it rounded down
+        // to the chosen decimals) — known from the loaded rows, no read.
+        let net = match self.route() {
+            Screen::Home => self.home.net_of(&txid),
+            Screen::Activity => self
+                .activity
+                .view_rows()
+                .iter()
+                .find(|r| r.summary.txid == txid)
+                .map(|r| r.summary.net_sats),
+            _ => None,
+        };
+        let amount_plain = net.map(row_menu::plain_amount);
+        self.row_menu.open(txid, x, y, keyboard);
+        self.row_menu.edit_label_visible = edit_label_visible;
+        self.row_menu.explorer_visible = explorer_visible;
+        self.row_menu.amount_plain = amount_plain.unwrap_or_default();
+        self.write_row_menu();
+        self.app
+            .global::<RowMenu>()
+            .set_focused_item(self.row_menu.focused_item);
+        self.issue_row_menu_detail(txid);
+    }
+
+    /// Issue the `Core::tx_detail` read for an open menu (the SAME read the
+    /// transaction page uses); the answer lands as [`VmResult::RowMenuDetail`].
+    /// A `None` handle (node-less UI tests) issues nothing — those feed
+    /// [`Self::apply_row_menu_detail`] directly.
+    fn issue_row_menu_detail(&mut self, txid: Txid) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.tx_detail(txid)),
+            move |res| {
+                let _ = tx.send(VmResult::RowMenuDetail {
+                    txid,
+                    detail: res.and_then(|r| r).ok().flatten(),
+                });
+            },
+        );
+    }
+
+    /// The `Core::tx_detail` answer for an open menu landed: an answer for a
+    /// different row, or one after the menu closed, is dropped (the open
+    /// flag is the row's txid). Otherwise the Copy-address rule applies and
+    /// the amount's plain digits are computed.
+    pub fn apply_row_menu_detail(&mut self, txid: &Txid, detail: Option<TxDetail>) {
+        if self.row_menu.txid != Some(*txid) {
+            return;
+        }
+        if let Some(d) = &detail {
+            self.row_menu
+                .apply_detail(Some(d), params_for(self.tx_detail.network()));
+            self.row_menu.amount_plain = row_menu::plain_amount(d.summary.net_sats);
+        }
+        self.write_row_menu();
+    }
+
+    /// `RowMenu.closed` (Esc, a press outside, a scroll, a choice, a lock):
+    /// the menu is gone; no item can run after.
+    pub fn row_menu_closed(&mut self) {
+        if self.row_menu.txid.is_some() {
+            self.close_row_menu();
+        }
+    }
+
+    /// The keyboard's Up/Down stepped the menu's cursor (`RowMenu.moved`):
+    /// the VM moves to the next VISIBLE slot and writes it back (the overlay
+    /// shows the focus ring on it). A closed menu moves nothing.
+    pub fn row_menu_moved(&mut self, delta: i32) {
+        if self.row_menu.txid.is_none() {
+            return;
+        }
+        self.row_menu.move_focused(delta);
+        self.app
+            .global::<RowMenu>()
+            .set_focused_item(self.row_menu.focused_item);
+    }
+
+    /// Close the menu and write it (the overlay hides on `txid = ""`).
+    fn close_row_menu(&mut self) {
+        self.row_menu.close();
+        // A cancelled/abandoned deferred action is dropped with the menu.
+        self.row_menu_edit_label_pending = None;
+        self.row_menu_explorer_pending = None;
+        self.write_row_menu();
+    }
+
+    /// An item was chosen (`RowMenu.chosen`). The menu closes FIRST, then the
+    /// action runs — so while the menu is open and the wallet locks, the close
+    /// wins and no item runs.
+    pub fn row_menu_choose(&mut self, item: RowMenuItemId) {
+        let Some(txid) = self.row_menu.txid else {
+            return; // closed (a lock won the race) — nothing runs
+        };
+        let edit_label = self.row_menu.edit_label_visible;
+        let explorer = self.row_menu.explorer_visible;
+        let address_enabled = self.row_menu.address_enabled;
+        let address_value = self.row_menu.address_value.clone();
+        let amount_plain = self.row_menu.amount_plain.clone();
+        self.row_menu.close();
+        let hex = txid.to_display_hex();
+        match item {
+            RowMenuItemId::ShowDetails => {
+                self.open_tx_detail(hex);
+            }
+            RowMenuItemId::CopyTxid => {
+                self.copy_row_menu_text(RowMenuCopyTarget::Txid, hex);
+                self.sync_all();
+            }
+            RowMenuItemId::CopyAddress => {
+                if address_enabled {
+                    self.copy_row_menu_text(RowMenuCopyTarget::Address, address_value);
+                }
+                self.sync_all();
+            }
+            RowMenuItemId::CopyAmount => {
+                self.copy_row_menu_text(RowMenuCopyTarget::Amount, amount_plain);
+                self.sync_all();
+            }
+            RowMenuItemId::EditLabel => {
+                if edit_label {
+                    self.row_menu_edit_label_pending = Some(txid);
+                    self.open_tx_detail(hex);
+                } else {
+                    self.sync_all();
+                }
+            }
+            RowMenuItemId::ViewExplorer => {
+                if explorer {
+                    self.row_menu_explorer_pending = Some(txid);
+                    self.open_tx_detail(hex);
+                } else {
+                    self.sync_all();
+                }
+            }
+        }
+    }
+
+    /// The row menu's clipboard write (pattern 25, the tx-detail copy's):
+    /// through [`Self::write_clipboard`] — the test clipboard when one is
+    /// installed (the node-less UI tests read it there), else `ArboardClipboard`
+    /// on the command thread; with neither the copy cannot run — a typed error
+    /// toasts. `target` picks the outcome's toast words (txid reuses the
+    /// transaction page's own `TxidCopy` toast).
+    fn copy_row_menu_text(&mut self, target: RowMenuCopyTarget, text: String) {
+        let wrap = match target {
+            RowMenuCopyTarget::Txid => Self::wrap_txid_copy,
+            RowMenuCopyTarget::Address => Self::wrap_address_copy,
+            RowMenuCopyTarget::Amount => Self::wrap_amount_copy,
+        };
+        self.write_clipboard(Some(text), wrap);
+    }
+
+    fn wrap_txid_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::TxidCopy(res)
+    }
+
+    fn wrap_address_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::RowMenuCopy {
+            which: row_menu::CopyWhich::Address,
+            result: res,
+        }
+    }
+
+    fn wrap_amount_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::RowMenuCopy {
+            which: row_menu::CopyWhich::Amount,
+            result: res,
+        }
+    }
+
+    /// Write the `RowMenu` global from the VM state (the overlay shows while
+    /// `txid != ""`). `focused-item` is written only at open (the keyboard's
+    /// `move` owns it while open), so this touches every other property.
+    fn write_row_menu(&mut self) {
+        let g = self.app.global::<RowMenu>();
+        let rm = &self.row_menu;
+        let txid = rm.txid.map(|t| t.to_display_hex()).unwrap_or_default();
+        g.set_txid(SharedString::from(txid));
+        g.set_pos_x(rm.pos_x);
+        g.set_pos_y(rm.pos_y);
+        g.set_address_enabled(rm.address_enabled);
+        g.set_address_reason(SharedString::from(rm.address_reason.as_str()));
+        g.set_edit_label_visible(rm.edit_label_visible);
+        g.set_explorer_visible(rm.explorer_visible);
     }
 
     /// A tx-detail input/output row's copy press (P6-M9, the txid row's
@@ -6270,7 +6936,8 @@ impl AppVm {
                     } else {
                         Toast {
                             kind: ToastKind::Error,
-                            message: "Failed to get a receive address".into(),
+                            message: crate::i18n::tr("Failed to get a receive address")
+                                .into_owned(),
                             sticky: false,
                         }
                     });
@@ -6342,7 +7009,7 @@ impl AppVm {
                 } else {
                     Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load your addresses".into(),
+                        message: crate::i18n::tr("Failed to load your addresses").into_owned(),
                         sticky: false,
                     }
                 });
@@ -6390,18 +7057,17 @@ impl AppVm {
             Ok(()) => self.push_toast(Toast {
                 kind: ToastKind::Success,
                 message: if mine {
-                    "My address copied"
+                    crate::i18n::tr("My address copied").into_owned()
                 } else {
-                    "Contact address copied"
-                }
-                .into(),
+                    crate::i18n::tr("Contact address copied").into_owned()
+                },
                 sticky: false,
             }),
             Err(e) => {
                 tracing::error!("address book copy failed: {e}");
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Copy failed".into(),
+                    message: crate::i18n::tr("Copy failed").into_owned(),
                     sticky: false,
                 });
             }
@@ -6604,7 +7270,7 @@ impl AppVm {
                 tracing::error!("address_book failed: {e}");
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Failed to load the address book".into(),
+                    message: crate::i18n::tr("Failed to load the address book").into_owned(),
                     sticky: false,
                 });
             }
@@ -6647,7 +7313,7 @@ impl AppVm {
         if res.is_err() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Could not save the contact".into(),
+                message: crate::i18n::tr("Could not save the contact").into_owned(),
                 sticky: false,
             });
         }
@@ -6756,7 +7422,7 @@ impl AppVm {
     pub fn apply_assets_error(&mut self) {
         self.push_toast(Toast {
             kind: ToastKind::Error,
-            message: "Failed to load assets".into(),
+            message: crate::i18n::tr("Failed to load assets").into_owned(),
             sticky: false,
         });
     }
@@ -6850,7 +7516,7 @@ impl AppVm {
             self.assets.end_send();
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Send wiring missing".into(),
+                message: crate::i18n::tr("Send wiring missing").into_owned(),
                 sticky: false,
             });
             return;
@@ -6913,7 +7579,7 @@ impl AppVm {
             self.assets.end_send();
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Send wiring missing".into(),
+                message: crate::i18n::tr("Send wiring missing").into_owned(),
                 sticky: false,
             });
             return;
@@ -7344,7 +8010,7 @@ impl AppVm {
                 self.tx_detail.finish_label_edit(false);
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Could not save the label".into(),
+                    message: crate::i18n::tr("Could not save the label").into_owned(),
                     sticky: false,
                 });
             }
@@ -7399,8 +8065,8 @@ impl AppVm {
             onboarding_restore::Step::Restoring => 1,
             onboarding_restore::Step::Done => 2,
         });
-        o.set_name_error(or_.name_error().into());
-        o.set_password_error(or_.password_error().into());
+        o.set_name_error(crate::i18n::tr_dyn(or_.name_error()).into());
+        o.set_password_error(crate::i18n::tr_dyn(or_.password_error()).into());
         o.set_checks(or_.checklist().to_ui());
         o.set_confirm_error(or_.confirm_error().into());
         o.set_word_error(or_.word_error().into());
@@ -7410,7 +8076,7 @@ impl AppVm {
         // The D3 cost hint (P5-FX-004b, the owner D3): shown only while
         // "I don't know" is selected — a full-history scan is costly, so
         // the choice must be informed.
-        o.set_birthday_hint(or_.birthday_hint().into());
+        o.set_birthday_hint(or_.birthday_hint().as_ref().into());
         // P6-V41b (finding 069 item 7): the month list is constant for
         // the month — built once per month, not on every pass (each new
         // model made Slint re-create the list's rows).
@@ -7439,10 +8105,9 @@ impl AppVm {
         o.set_blocks_line(or_.blocks_line().into());
         o.set_eta_line(or_.eta_line().into());
         o.set_peers_line(or_.peers_line().into());
-        // P6-X63b: the step list, the total bar and the fallback line.
+        // P6-X63b: the step list and the fallback line.
         o.set_steps(scan_step_model(&or_.step_rows()));
-        o.set_total_fraction(or_.total_fraction() as f32);
-        o.set_note_line(or_.note_line().into());
+        o.set_note_line(crate::i18n::tr(or_.note_line()).as_ref().into());
         o.set_created(or_.created());
     }
 
@@ -7455,12 +8120,15 @@ impl AppVm {
         let o = self.app.global::<OnboardingImportGlobal>();
         let oi = &self.onboarding_import;
         o.set_step(oi.step().discriminant());
-        o.set_name_error(oi.name_error().into());
-        o.set_password_error(oi.password_error().into());
+        o.set_name_error(crate::i18n::tr_dyn(oi.name_error()).into());
+        o.set_password_error(crate::i18n::tr_dyn(oi.password_error()).into());
         o.set_checks(oi.checklist().to_ui());
         o.set_confirm_error(oi.confirm_error().into());
         o.set_source_sel(oi.source_sel().discriminant());
         o.set_source_error(oi.source_error().into());
+        // P6-X135: the field's sentence landed — the form scrolls to it and
+        // focuses it (P6-X121's first-field-in-error path).
+        o.set_source_focus_seq(oi.source_focus_seq());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -7472,15 +8140,13 @@ impl AppVm {
         o.set_blocks_line(oi.blocks_line().into());
         o.set_eta_line(oi.eta_line().into());
         o.set_peers_line(oi.peers_line().into());
-        // P6-X63b: the mode cards, the step list, the total bar and the
-        // fallback line.
+        // P6-X63b: the mode cards, the step list and the fallback line.
         o.set_mode_sel(match oi.mode() {
             onboarding_restore::Mode::Private => 0,
             onboarding_restore::Mode::Fast => 1,
         });
         o.set_steps(scan_step_model(&oi.step_rows()));
-        o.set_total_fraction(oi.total_fraction() as f32);
-        o.set_note_line(oi.note_line().into());
+        o.set_note_line(crate::i18n::tr(oi.note_line()).as_ref().into());
         o.set_created(oi.created());
         // P5-FX-021: the xpub placeholder (chain-derived).
         o.set_xpub_hint(oi.xpub_hint().into());
@@ -7506,6 +8172,13 @@ impl AppVm {
                 self.cert_pins.refresh();
             }
         }
+        // P6-X132: the lock screen closes an open row menu — while the wallet
+        // is locked, no item can run. Written on every sync (idempotent; the
+        // overlay shows only while its txid is non-empty).
+        if matches!(cur, Screen::Lock | Screen::LockReset) && self.row_menu.txid.is_some() {
+            self.close_row_menu();
+        }
+        self.write_row_menu();
         if cur == Screen::AssetCreate {
             // P6-AS9b: Review follows a send that is still out.
             self.sync_asset_create();
@@ -7562,11 +8235,11 @@ impl AppVm {
             self.sections.lock.dirty = false;
             self.sections.lock.writes += 1;
             let g = self.app.global::<LockGlobal>();
-            g.set_error(self.lock.error().into());
+            g.set_error(crate::i18n::tr_dyn(&self.lock.error()).into());
             g.set_unlock_in_flight(self.lock.unlock_in_flight());
             // P6-V19a: the code box, its line, the notice and the wait.
             g.set_code_shown(self.lock.code_shown());
-            g.set_code_error(self.lock.code_error().into());
+            g.set_code_error(crate::i18n::tr_dyn(&self.lock.code_error()).into());
             g.set_notice(self.lock_notice_text());
             g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
@@ -7580,10 +8253,10 @@ impl AppVm {
             let o = self.app.global::<OnboardingGlobal>();
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
-            o.set_step_subtitle(oc.step_subtitle().into());
+            o.set_step_subtitle(oc.step_subtitle().as_ref().into());
             o.set_checks(oc.checklist().to_ui());
-            o.set_name_error(oc.name_error().into());
-            o.set_password_error(oc.password_error().into());
+            o.set_name_error(crate::i18n::tr_dyn(oc.name_error()).into());
+            o.set_password_error(crate::i18n::tr_dyn(oc.password_error()).into());
             o.set_confirm_error(oc.confirm_error().into());
             o.set_error(oc.error().into());
             o.set_create_in_flight(oc.create_in_flight());
@@ -7982,12 +8655,44 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().note_activity(),
             Err(std::sync::TryLockError::WouldBlock) => {}
         });
+    // P6-X132: the row menu (one global, every row screen). The three
+    // callbacks carry the UI's intent to the VM; the item states come back
+    // through `write_row_menu` (called from sync_all and the open/detail
+    // paths). Each syncs after the VM mutates so the globals follow in the
+    // same tick.
+    let v = vm.clone();
+    app.global::<RowMenu>()
+        .on_opened(move |txid: SharedString, x: f32, y: f32, keyboard: bool| {
+            with_vm(&v, |vm| {
+                vm.row_menu_opened(txid.as_str(), x, y, keyboard);
+            });
+        });
+    let v = vm.clone();
+    app.global::<RowMenu>()
+        .on_chosen(move |item: RowMenuItemId| {
+            with_vm(&v, |vm| vm.row_menu_choose(item));
+        });
+    let v = vm.clone();
+    app.global::<RowMenu>().on_closed(move || {
+        with_vm(&v, |vm| vm.row_menu_closed());
+    });
+    let v = vm.clone();
+    app.global::<RowMenu>().on_moved(move |delta: i32| {
+        with_vm(&v, |vm| vm.row_menu_moved(delta));
+    });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
     let v = vm.clone();
     app.global::<OnboardingGlobal>()
         .on_create_requested(move || {
             with_vm(&v, |vm| vm.request_create());
+        });
+    // P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    // returns to Welcome (its only entry), clearing the typed identity.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_create());
         });
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_password_edited(
@@ -8006,6 +8711,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             vm.sync_all();
         });
     });
+    // P6-X121: the repeat field's blur.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_confirm_blurred(move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_create_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        });
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_wrote_down(move || {
         with_vm(&v, |vm| {
@@ -8058,6 +8773,25 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+    // P6-X121: the repeat field's blur and edit.
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_confirm_blurred(
+        move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        },
+    );
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_confirm_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut().confirm_edited();
+                vm.sync_all();
+            });
+        });
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -8106,6 +8840,45 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| {
                 vm.onboarding_import_mut()
                     .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
+    // P6-X121: the repeat field's blur and edit.
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_confirm_blurred(
+        move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        },
+    );
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_confirm_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().confirm_edited();
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_source_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_edited();
+                vm.sync_all();
+            });
+        });
+    // P6-X135: the key field blurred while not empty: judged like the
+    // submit pre-check (the same sentence a failed import shows).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_source_blurred(
+        move |kind: i32, text: SharedString| {
+            let t = Zeroizing::new(text.to_string());
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_blurred(kind, &t);
                 vm.sync_all();
             });
         },
@@ -8180,6 +8953,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             vm.sync_all();
         });
     });
+    // P6-X118: the scan notice's OK and Escape.
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_scan_notice_closed(move || {
+        with_vm(&v, AppVm::close_scan_notice);
+    });
     // Home Send / Receive (P5-B1-1 decision 5): forward navigation — the
     // screen's own action pushes the route (Escape pops back to Home).
     let v = vm.clone();
@@ -8231,8 +9009,8 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     let v = vm.clone();
     app.global::<OnboardingWelcomeGlobal>()
-        .on_import_selected(move || {
-            with_vm(&v, |vm| vm.navigate(Screen::OnboardingImport));
+        .on_import_selected(move |source: i32| {
+            with_vm(&v, |vm| vm.import_selected(source));
         });
     // Nav rail / menu panel (P5-FX-002a items 2–3): a pick resets the stack
     // to [Home] or [Home, X] (vm.nav_to — never a push, so a pick never
@@ -8309,6 +9087,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_send_future_pressed(move || {
             with_vm(&v, |vm| vm.send_future());
         });
+    // P6-X130: a history row (click, or Return/Space with the row focused)
+    // opens the transaction — the same page Home's and Activity's rows open;
+    // Back returns to Futures (the router's back step).
+    let v = vm.clone();
+    app.global::<FuturesGlobal>()
+        .on_history_row_clicked(move |txid| {
+            with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+        });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
@@ -8330,6 +9116,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsGlobal>().on_scheme_selected(move || {
         with_vm(&v, |vm| vm.on_scheme_selected());
     });
+    // Settings > Language (P6-L0: the Welcome screen fires the same callbacks).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_language_picked(move |index: i32| {
+            with_vm(&v, |vm| vm.on_language_picked(index));
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_language_search_edited(move || {
+            with_vm(&v, |vm| vm.on_language_search_edited());
+        });
     // Settings > Time (P6-V44).
     let v = vm.clone();
     app.global::<SettingsGlobal>()
@@ -8770,7 +9567,7 @@ pub fn wire_send(
 fn activity_error_toast() -> Toast {
     Toast {
         kind: ToastKind::Error,
-        message: "Failed to load activity history".into(),
+        message: crate::i18n::tr("Failed to load activity history").into_owned(),
         sticky: false,
     }
 }
@@ -8806,6 +9603,62 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Error);
         assert!(t.sticky, "ElectrumDisagreement is sticky until dismissed");
 
+        // P6-X113: out of time is a plain warning that leaves on its own;
+        // every other class keeps Core's own words, sticky.
+        let t = warning_toast(&CoreWarning::ElectrumDisagreement(format!(
+            "{}: electrum exchange deadline (60s and 20ms per proof reply) exceeded: a server was too slow or trickled",
+            rl_core::spv::ELECTRUM_TOO_SLOW
+        )));
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(
+            t.message,
+            "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+        );
+        // P6-X121: a history too long for a fast import is a plain warning
+        // that leaves on its own; both forms carry the same plain words and
+        // every other class keeps Core's own words, sticky.
+        for text in [
+            format!(
+                "{}: over the 10000-entry cap (history burst: one address over the cap)",
+                rl_core::spv::HISTORY_TOO_LARGE
+            ),
+            format!(
+                "{}: history.burst: electrum rpc error (code -8): History too large",
+                rl_core::spv::HISTORY_TOO_LARGE
+            ),
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Warning, "{text}");
+            assert!(!t.sticky, "{text}");
+            assert_eq!(t.message, HISTORY_TOO_LARGE_LINE, "{text}");
+        }
+        // P6-X121: a broken exchange is a plain passing warning too; the
+        // cross-check's disagreement starts the same and stays (below).
+        for text in [
+            "electrum exchange failed: prove burst: electrum server closed the connection",
+            "electrum exchange failed: electrum completeness cross-check failed: server closed",
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Warning, "{text}");
+            assert!(!t.sticky, "{text}");
+            assert_eq!(
+                t.message,
+                "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+            );
+        }
+        for text in [
+            "no reachable electrum server: a:1: refused",
+            "electrum tip disagreement: the server's tip is another block",
+            "electrum exchange failed: electrum completeness cross-check disagreed: status differs",
+            "unproven electrum fact",
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Error, "{text}");
+            assert!(t.sticky, "{text}");
+            assert_eq!(t.message, text);
+        }
+
         let t = warning_toast(&CoreWarning::Message("note".to_owned()));
         assert_eq!(t.kind, ToastKind::Info);
         assert!(!t.sticky);
@@ -8820,6 +9673,15 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Warning);
         assert!(!t.sticky);
         assert_eq!(t.message, rl_core::spv::ATTACH_FAILED_WARNING);
+
+        // P6-X136: the "no watched addresses" notice is the CLI's; no toast.
+        let of = |m: &str| CoreWarning::Message(m.to_owned());
+        assert!(is_cli_only_notice(&of(
+            rl_core::spv::NO_WATCHED_ADDRESSES_WARNING
+        )));
+        assert!(!is_cli_only_notice(&of(
+            rl_core::spv::ATTACH_FAILED_WARNING
+        )));
 
         // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
         // the user — one plain toast regardless of which phase fell.

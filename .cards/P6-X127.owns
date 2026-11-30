@@ -1,0 +1,90 @@
+# P6-X127 — Import says what was wrong; a newer wallet folder is refused.
+#
+# GROUP GATE: this branch is cut from the p6-train5 lane (base ac043f29), which
+# sits 57 files ahead of main and is not yet merged into it. The card gate's
+# owned-check diffs the WHOLE branch vs merge-base(main, HEAD), so it sees every
+# lane file too. Per the shared-branch convention, the tip card declares a
+# SUPERSET covering the whole branch diff; this gate is therefore the group gate
+# for the train5 lane + P6-X127.
+#
+# Files P6-X127 itself owns (the rest are the train5 lane's, carried on this
+# branch):
+#   crates/rl-gui/src/vm/messages.rs            item 1 — import sentences
+#   crates/rl-gui/tests/it/ui_onboarding_import.rs  item 1 — flow test (bad WIF /
+#                                                   address-as-key / bad xpub)
+#   crates/rl-gui/src/vm/lock.rs                item 2 — NewerWallet arm + test
+#   crates/rl-core/src/core.rs                  item 1 — ImportError pin test
+#   crates/rl-store/src/db.rs                   item 2 — prepare/migrate guard
+#   crates/rl-store/src/error.rs                item 2 — StoreError::NewerWallet
+#   crates/rl-store/src/migrations/mod.rs       item 2 — latest_version()
+#   crates/rl-store/tests/it/migrations.rs      item 2 — newer-wallet unit test
+#   crates/rl-core/examples/badnet.rs           pre-existing P6-X112 type_complexity
+#                                               lint on base ac043f29 that failed this
+#                                               card's clippy --all-targets check; minimal
+#                                               #[allow] applied (flagged in summary)
+.cards/P6-X111-f1.owns
+.cards/P6-X112.owns
+.cards/P6-X113.owns
+.cards/P6-X116.owns
+.cards/P6-X118.owns
+.cards/P6-X119.owns
+.cards/P6-X120.owns
+crates/rl-core/examples/badnet.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/fetch_many_endpoints.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/onboarding_import_progress.rs
+crates/rl-gui/src/shots/row_badges.rs
+crates/rl-gui/src/shots/sync_bar.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/lock.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/src/vm/sync_eta.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_home_activity_row_tip.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/history-row.slint
+crates/rl-gui/ui/components/hover-tip.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/notice.slint
+crates/rl-gui/ui/components/row-badge.slint
+crates/rl-gui/ui/components/row-tip.slint
+crates/rl-gui/ui/components/scan-progress.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/it/full_block_batch.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/tests/it/scan_hardening.rs
+crates/rl-store/src/db.rs
+crates/rl-store/src/error.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/tests/it/migrations.rs
+docs/USER-GUIDE.md

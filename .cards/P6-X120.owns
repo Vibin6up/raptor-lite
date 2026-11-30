@@ -1,0 +1,8 @@
+# P6-X120 (a live session has 3 s for a tx it owes; withheld blocks are fetched in slices)
+.cards/P6-X120.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/tests/it/scan_hardening.rs

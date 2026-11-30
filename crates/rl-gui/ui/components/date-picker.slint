@@ -388,14 +388,14 @@ export component KitDatePicker {
         spacing: Theme.s2;
 
         month-wheel := DateWheel {
-            name: "Month";
+            name: @tr("Month");
             width: Theme.s8 * 2;
             rows-shown: root.rows-shown;
             count: 12;
             base: 1;
-            labels: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            spoken: ["January", "February", "March", "April", "May", "June", "July", "August",
-                "September", "October", "November", "December"];
+            labels: [@tr("Jan"), @tr("Feb"), @tr("Mar"), @tr("Apr"), @tr("May"), @tr("Jun"), @tr("Jul"), @tr("Aug"), @tr("Sep"), @tr("Oct"), @tr("Nov"), @tr("Dec")];
+            spoken: [@tr("January"), @tr("February"), @tr("March"), @tr("April"), @tr("May"), @tr("June"), @tr("July"), @tr("August"),
+                @tr("September"), @tr("October"), @tr("November"), @tr("December")];
             lo: root.month-lo(root.year) - 1;
             hi: root.month-hi(root.year) - 1;
             index: root.month - 1;
@@ -404,7 +404,7 @@ export component KitDatePicker {
             }
         }
         day-wheel := DateWheel {
-            name: "Day";
+            name: @tr("Day");
             width: Theme.s8 + Theme.s3;
             rows-shown: root.rows-shown;
             count: root.days-in(root.year, root.month);
@@ -417,7 +417,7 @@ export component KitDatePicker {
             }
         }
         year-wheel := DateWheel {
-            name: "Year";
+            name: @tr("Year");
             width: Theme.s8 * 2;
             rows-shown: root.rows-shown;
             count: Math.max(1, root.max-year - root.min-year + 1);

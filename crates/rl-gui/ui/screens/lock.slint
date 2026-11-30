@@ -63,7 +63,7 @@ export component LockScreen inherits FocusScope {
     forward-focus: field;
 
     // Test mirror (PLAN §7): did the VM (re-)focus the password field.
-    out property<bool> field-focused: field.has-focus;
+    out property<bool> field-focused: field.focus-ring-shown;
 
     public function focus-field() { field.focus(); }
     public function focus-unlock() { unlock.focus(); }
@@ -115,11 +115,11 @@ export component LockScreen inherits FocusScope {
         }
 
         if Lock.notice == "" : status-t := Text {
-            text: "Wallet locked";
+            text: @tr("Wallet locked");
             color: Theme.muted;
             font-size: Theme.t-body;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Wallet locked";
+            accessible-label: @tr("Wallet locked");
         }
 
         // P6-V19a: a notice (the wallet file changed) replaces "Wallet
@@ -139,11 +139,11 @@ export component LockScreen inherits FocusScope {
         // which clips at the minimum window — widen the field with a theme
         // token so "Enter your password" fits with padding.
         field := KitField {
-            label: "Password";
+            label: @tr("Password");
             password: true;
             value <=> Lock.password;
             error: Lock.error;
-            placeholder: "Enter your password";
+            placeholder: @tr("Enter your password");
             min-width: root.box-w;
             // P6-MT1c (M8): Return in the box = the Unlock button (the
             // password stays in `Lock.password`; the VM reads it straight
@@ -157,10 +157,10 @@ export component LockScreen inherits FocusScope {
         // "123 456" too). Read into a SecretString at the press, like the
         // password, and emptied on every exit path.
         if Lock.code-shown : code-field := KitField {
-            label: "Code";
+            label: @tr("Code");
             value <=> Lock.code;
             error: Lock.code-error;
-            placeholder: "6-digit code";
+            placeholder: @tr("6-digit code");
             min-width: root.box-w;
             submitted => {
                 Lock.unlock-requested();
@@ -172,7 +172,7 @@ export component LockScreen inherits FocusScope {
             spacing: Theme.s3;
 
             unlock := KitButton {
-                text: "Unlock";
+                text: @tr("Unlock");
                 disabled: Lock.unlock-in-flight || Lock.wait-secs > 0;
                 clicked => {
                     Lock.unlock-requested();
@@ -184,7 +184,7 @@ export component LockScreen inherits FocusScope {
             // P6-X22 (a5 Fable F4): waits for a running unlock, so the
             // unlock's answer always lands on the lock screen.
             if Lock.code-shown : lost := KitButton {
-                text: "Lost your authenticator?";
+                text: @tr("Lost your authenticator?");
                 secondary: true;
                 disabled: Lock.unlock-in-flight;
                 clicked => {

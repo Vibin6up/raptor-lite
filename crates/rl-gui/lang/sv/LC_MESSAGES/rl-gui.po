@@ -1,0 +1,4115 @@
+# Raptor Lite GUI texts, sv. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: sv\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (ungefär {} om transaktionen bekräftas nu)"
+
+msgid " Fee Estimate: {}."
+msgstr " Beräknad avgift: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM för avgiften."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, vilket överskrider plånbokens gräns på 255 RTM. Inget skickades."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Kör konsolideringen igen när transaktionerna har bekräftats för att slå ihop de utgångarna."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " Filen angav en proxy (socks5). Med standardinställningarna ansluter Raptor Lite utan proxyn."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " finns redan på nätverket. Inget spenderades. Välj ett annat namn och försök igen."
+
+msgid " are already used. Nothing was spent."
+msgstr " har redan utnyttjats. Inget spenderades."
+
+msgid " decimal place"
+msgstr " decimal"
+
+msgid " decimal places"
+msgstr " decimaler"
+
+msgid " inputs"
+msgstr " ingångar"
+
+msgid " mints are used."
+msgstr " myntningar har utnyttjats."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" finns inte i den fasta listan över valutor som stöds"
+
+msgid "\"{}\" is not a valid host:port server entry"
+msgstr "\"{}\" är inte en giltig serveradress i formatet host:port"
+
+msgid "#{} is listed twice"
+msgstr "#{} förekommer två gånger i listan"
+
+msgid "#{} is not held"
+msgstr "#{} innehas inte"
+
+msgid "(unknown)"
+msgstr "(okänd)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", och reservstarten misslyckades också ({})"
+
+msgid ", ready {}"
+msgstr ", redo {}"
+
+msgid ", whichever comes first"
+msgstr ", beroende på vilket som inträffar först"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} start (unix tid {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke körs endast på regtest (nätverket är {})"
+
+msgid "0 to 8"
+msgstr "0 till 8"
+
+msgid "1 day"
+msgstr "1 dag"
+
+msgid "1 hour"
+msgstr "1 timme"
+
+msgid "1 input"
+msgstr "1 transaktionsingång"
+
+msgid "1 minute"
+msgstr "1 minut"
+
+msgid "1 peer"
+msgstr "1 nätverksnod"
+
+msgid "1 second"
+msgstr "1 sekund"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 till 65535. Detta kan inte höjas senare."
+
+msgid "1 transaction"
+msgstr "1 transaktion"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1 transaktion skickad. Den visas i Aktivitet som en överföring till dig själv."
+
+msgid "12 characters"
+msgstr "12 tecken"
+
+msgid "12 words"
+msgstr "12 ord"
+
+msgid "12-hour"
+msgstr "12-timmarsformat"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 ord"
+
+msgid "24-hour"
+msgstr "24-timmarsformat"
+
+msgid "2FA code"
+msgstr "2FA-kod"
+
+msgid "2FA is off."
+msgstr "2FA är av."
+
+msgid "2FA is on."
+msgstr "2FA är på."
+
+msgid "2FA is still on."
+msgstr "2FA är fortfarande på."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA aktiverades inte. Gå tillbaka och starta om konfigurationen."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "2FA stängdes av med {} den {}"
+
+msgid "3 peers"
+msgstr "3 nätverksnoder"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 till 128 tecken: A-Z, 0-9, punkt, understreck"
+
+msgid "6 peers"
+msgstr "6 nätverksnoder"
+
+msgid "6-digit code"
+msgstr "6-siffrig kod"
+
+msgid "<current month>"
+msgstr "<aktuell månad>"
+
+msgid "<genesis month>"
+msgstr "<genesisblockets månad>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Med ett tidslås skickas RTM direkt. Mottagaren kan spendera dem först när det angivna antalet block eller den angivna tiden har passerat efter bekräftelsen."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Ett mynt i planen är låst som säkerhet för en smartnod. Inget skickades."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Ett mynt med exakt det belopp som krävs som säkerhet för en smartnod låses. Det kan då inte spenderas vid en överföring, en tömning eller en konsolidering."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "En fil med det namnet finns redan. Välj ett annat namn."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "En fil med detta namn finns redan. Välj ett annat namn eller en annan mapp."
+
+msgid "A lower-case letter"
+msgstr "En gemen"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "En utvinningsbelöning och en smartnodbelöning."
+
+msgid "A mining reward."
+msgstr "En utvinningsbelöning."
+
+msgid "A mint is waiting for a block."
+msgstr "En myntning väntar på ett block."
+
+msgid "A number"
+msgstr "En siffra"
+
+msgid "A smartnode reward."
+msgstr "En smartnodbelöning."
+
+msgid "A special character"
+msgstr "Ett specialtecken"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "En plånbok finns redan i den här mappen. Starta om Raptor Lite för att öppna den"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "En plånbok finns redan i den här mappen. Starta om Raptor Lite för att öppna den."
+
+msgid "A wallet with this name"
+msgstr "En plånbok med detta namn"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "En plånbok med det namnet finns redan här. Välj ett annat namn."
+
+msgid "About"
+msgstr "Om"
+
+msgid "About the time zone"
+msgstr "Om tidszonen"
+
+msgid "About {} left"
+msgstr "Ungefär {} kvar"
+
+msgid "Account xpub (watch-only)"
+msgstr "Kontots xpub (endast bevakning)"
+
+msgid "Activity"
+msgstr "Aktivitet"
+
+msgid "Add"
+msgstr "Lägg till"
+
+msgid "Address"
+msgstr "Adress"
+
+msgid "Address book"
+msgstr "Adressbok"
+
+msgid "Address copied"
+msgstr "Adress kopierad"
+
+msgid "Address is required"
+msgstr "Adress krävs"
+
+msgid "Address outside this wallet"
+msgstr "Adress utanför denna plånbok"
+
+msgid "Addresses I send to"
+msgstr "Adresser jag skickar till"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Adresser du har sparat för betalningar. Mynt som skickas dit lämnar den här plånboken."
+
+msgid "All"
+msgstr "Alla"
+
+msgid "All "
+msgstr "Alla "
+
+msgid "All 3 mints are used."
+msgstr "Alla 3 myntningar har utnyttjats."
+
+msgid "All files"
+msgstr "Alla filer"
+
+msgid "All mints of "
+msgstr "Alla myntningar av "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Alla myntningar av GOLD har redan utnyttjats. Inget spenderades."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Alla myntningar av {} har redan utnyttjats. Inget spenderades."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Alla plånbokens anslutningar (nätverksnoder, Electrum, priser, uppdateringar, IPFS) går via proxyn. Om proxyn ligger nere ansluter plånboken inte."
+
+msgid "All {} mints are used."
+msgstr "Alla {} myntningar har utnyttjats."
+
+msgid "All {} words valid"
+msgstr "Alla {} ord är giltiga"
+
+msgid "Allow changes later"
+msgstr "Tillåt ändringar senare"
+
+msgid "Allow previews"
+msgstr "Tillåt förhandsvisningar"
+
+msgid "Allowed"
+msgstr "Tillåtet"
+
+msgid "Always on"
+msgstr "Alltid på"
+
+msgid "Amount"
+msgstr "Belopp"
+
+msgid "Amount (RTM)"
+msgstr "Belopp (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Belopp (fiat)"
+
+msgid "Amount ({})"
+msgstr "Belopp ({})"
+
+msgid "Amount copied"
+msgstr "Belopp kopierat"
+
+msgid "Amount is too large"
+msgstr "Beloppet är för stort"
+
+msgid "Amount must be more than zero"
+msgstr "Beloppet måste vara större än noll"
+
+msgid "Amount per mint"
+msgstr "Antal token per myntning"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Belopp avrundas alltid nedåt: {} visas som {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Belopp visas i sin helhet: {}."
+
+msgid "An ID is too large"
+msgstr "Ett ID är för stort"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "En tillgång är en token på Raptoreum. För varje tillgång registreras antingen ett belopp i utbytbara enheter eller en uppsättning unika ID:n (NFT:er)."
+
+msgid "An input consolidation is already running"
+msgstr "Plånboken konsoliderar redan ingångar"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Plånboken konsoliderar redan ingångar. Inget skickades"
+
+msgid "An upper-case letter"
+msgstr "En versal"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "En annan transaktion spenderar samma mynt, så den här betalningen går troligen inte igenom. Kontrollera Aktivitet innan du skickar igen. Mynten hålls reserverade tills någon av transaktionerna bekräftas (högst 48 h)"
+
+msgid "Another wallet's address…"
+msgstr "En annan plånboks adress…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Vem som helst vid den här datorn kan skicka medan plånboken är olåst."
+
+msgid "Apr"
+msgstr "apr"
+
+msgid "April"
+msgstr "april"
+
+msgid "Ask again before sending"
+msgstr "Fråga igen innan du skickar"
+
+msgid "Ask first"
+msgstr "Fråga först"
+
+msgid "Ask the Electrum servers"
+msgstr "Fråga Electrum-servrarna"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Vill du be {} om metadata för den här tillgången? Servern får veta att du är intresserad av tillgången."
+
+msgid "Asking the Electrum servers"
+msgstr "Frågar Electrum-servrarna"
+
+msgid "Asking the server…"
+msgstr "Frågar servern…"
+
+msgid "Asking {}…"
+msgstr "Frågar {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Frågar Electrum-servrar som ser din IP-adress och vilka adresser du frågar om. En VPN döljer din IP-adress för servrarna."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Frågar GitHub en gång om dagen om det finns en nyare version av Raptor Lite. Inget hämtas automatiskt."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "När du låser upp ber appen om en kod från autentiseringsappen. Det skyddar appen på den här datorn. Den som har en kopia av plånboksfilen och ditt lösenord kan ändå öppna filen, så använd ett starkt lösenord."
+
+msgid "Asset ID"
+msgstr "Tillgångs-ID"
+
+msgid "Asset amount"
+msgstr "Tillgångsbelopp"
+
+msgid "Asset caption"
+msgstr "Tillgångsbeskrivning"
+
+msgid "Asset decimals"
+msgstr "Tillgångens decimaler"
+
+msgid "Asset detail"
+msgstr "Tillgångsdetaljer"
+
+msgid "Asset name"
+msgstr "Tillgångsnamn"
+
+msgid "Asset preview"
+msgstr "Förhandsvisning av tillgång"
+
+msgid "Asset unique IDs"
+msgstr "Tillgångens unika ID:n"
+
+msgid "Asset unit"
+msgstr "Tillgångsenhet"
+
+msgid "Asset · confirmed"
+msgstr "Tillgång · bekräftad"
+
+msgid "Assets"
+msgstr "Tillgångar"
+
+msgid "Aug"
+msgstr "aug"
+
+msgid "August"
+msgstr "augusti"
+
+msgid "Authenticator code"
+msgstr "Autentiseringskod"
+
+msgid "Auto-lock"
+msgstr "Automatisk låsning"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Automatisk låsning · överföringar · lösenord · visa återställningsord (säkerhetskopian)"
+
+msgid "Available"
+msgstr "Tillgängligt"
+
+msgid "Available "
+msgstr "Tillgängligt "
+
+msgid "Available: {} RTM"
+msgstr "Tillgängligt: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Tillgängligt: … RTM"
+
+msgid "Back"
+msgstr "Tillbaka"
+
+msgid "Back up first:"
+msgstr "Säkerhetskopiera först:"
+
+msgid "Back up the wallet file"
+msgstr "Säkerhetskopiera plånboksfilen"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Säkerhetskopiera plånboksfilen (krypterad)"
+
+msgid "Backup file"
+msgstr "Säkerhetskopia"
+
+msgid "Backup password"
+msgstr "Säkerhetskopians lösenord"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Säkerhetskopian har återställts. Lås upp plånboken med dess lösenord. Plånboken synkroniserar det som hänt sedan säkerhetskopian skapades."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Säkerhetskopian ({}) sparades som {}"
+
+msgid "Backup(ok: {})"
+msgstr "Säkerhetskopiering(ok: {})"
+
+msgid "Balance"
+msgstr "Saldo"
+
+msgid "Base32 in fours"
+msgstr "Base32 i grupper om fyra"
+
+msgid "Before you make a new address"
+msgstr "Innan du skapar en ny adress"
+
+msgid "Begin"
+msgstr "Starta"
+
+msgid "Block height: {}"
+msgstr "Blockhöjd: {}"
+
+msgid "Block {} of {}"
+msgstr "Block {} av {}"
+
+msgid "Blocks"
+msgstr "Block"
+
+msgid "Blocks line"
+msgstr "Blockrad"
+
+msgid "Blue"
+msgstr "Blå"
+
+msgid "Build future send"
+msgstr "Skapa med tidslås"
+
+msgid "Building…"
+msgstr "Skapar transaktion…"
+
+msgid "Button"
+msgstr "Knapp"
+
+msgid "CSV file"
+msgstr "CSV-fil"
+
+msgid "Cancel"
+msgstr "Avbryt"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Det går inte att kopiera när det finns flera adresser"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Det går inte att kopiera när det finns flera transaktionsutgångar"
+
+msgid "Catching up 1 new block"
+msgstr "Hämtar in 1 nytt block"
+
+msgid "Catching up {} new blocks"
+msgstr "Hämtar in {} nya block"
+
+msgid "Certificate question"
+msgstr "Certifikatfråga"
+
+msgid "Change password"
+msgstr "Byt lösenord"
+
+msgid "Change — back to your wallet"
+msgstr "Växelbelopp – tillbaka till din plånbok"
+
+msgid "Changes later"
+msgstr "Ändringar senare"
+
+msgid "Changing the switch failed — try again"
+msgstr "Det gick inte att ändra reglagets läge. Försök igen"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Kontrollera tillgångsnamn via blockutforskaren för Raptoreum"
+
+msgid "Check for updates"
+msgstr "Sök efter uppdateringar"
+
+msgid "Check the fields marked in red."
+msgstr "Kontrollera fälten som är markerade med rött."
+
+msgid "Check this computer's date and time."
+msgstr "Kontrollera datum och tid på denna dator."
+
+msgid "Checking a few blocks once more"
+msgstr "Kontrollerar några block en gång till"
+
+msgid "Checking for spent coins"
+msgstr "Kontrollerar om mynt har spenderats"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Kontrollerar om mynt har spenderats, {} av {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Kontrollerar betalning {} av {}"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Välj en säkerhetskopia som skapats med Raptor Lite, ge plånboken ett namn och ange lösenordet som användes när säkerhetskopian skapades."
+
+msgid "Choose a file name"
+msgstr "Välj ett filnamn"
+
+msgid "Choose a file name for the backup."
+msgstr "Välj ett filnamn för säkerhetskopian."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Välj en mapp utanför Raptor Lites datamapp."
+
+msgid "Choose a new password"
+msgstr "Välj ett nytt lösenord"
+
+msgid "Choose a password"
+msgstr "Välj ett lösenord"
+
+msgid "Choose a strong password"
+msgstr "Starkt lösenord"
+
+msgid "Choose a wallet name"
+msgstr "Välj ett plånboksnamn"
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Välj en av denna plånboks egna adresser"
+
+msgid "Choose the backup file."
+msgstr "Välj filen med säkerhetskopian."
+
+msgid "Choose wallet file…"
+msgstr "Välj plånboksfil…"
+
+msgid "Clear end date"
+msgstr "Rensa slutdatum"
+
+msgid "Clear start date"
+msgstr "Rensa startdatum"
+
+msgid "Close"
+msgstr "Stäng"
+
+msgid "Close anyway"
+msgstr "Stäng ändå"
+
+msgid "Close menu"
+msgstr "Stäng meny"
+
+msgid "Close the status legend"
+msgstr "Stäng statusförklaringen"
+
+msgid "Close window note"
+msgstr "Meddelande om att stänga fönstret"
+
+msgid "Code"
+msgstr "Kod"
+
+msgid "Code from your app"
+msgstr "Kod från din app"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Mynt med tidslås som låses upp efter ett visst antal block eller en viss tid."
+
+msgid "Coins locked in futures stay in this wallet."
+msgstr "Mynt som är låsta med tidslås stannar i denna plånbok."
+
+msgid "Coins that can't be spent yet stay in this wallet."
+msgstr "Mynt som ännu inte kan spenderas stannar i denna plånbok."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Mynt som är för små för att vara värda avgiften fryses när de kommer in. Häv frysningen av ett mynt om du vill spendera det tillsammans med andra mynt."
+
+msgid "Coins you can spend now."
+msgstr "Mynt du kan spendera nu."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Mynt du kan spendera nu. Raden med ≈ visar en uppskattning i den valuta du har valt."
+
+msgid "Colour scheme"
+msgstr "Färgschema"
+
+msgid "Combine inputs smaller than"
+msgstr "Slå ihop ingångar som är mindre än"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Slår ihop många små ingångar till några få större, så att stora betalningar ryms i en enda transaktion."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "När du slår ihop ingångar kopplas deras adresser ihop i blockkedjan. Med en oanvänd adress hålls resultatet åtskilt från adresser som du redan har delat."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Det krävs nycklar från den här plånboken för att slå ihop ingångar. En bevakningsplånbok kan inte slå ihop ingångar"
+
+msgid "Confirm"
+msgstr "Bekräfta"
+
+msgid "Confirm and send"
+msgstr "Bekräfta och skicka"
+
+msgid "Confirmation question"
+msgstr "Bekräftelsefråga"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Bekräftelser: {} · Blockhöjd: {}"
+
+msgid "Confirmed"
+msgstr "Bekräftad"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Bekräftad efter 6 block, eller efter 1 block för en betalning som är låst med InstantSend."
+
+msgid "Conflicted"
+msgstr "I konflikt"
+
+msgid "Connect to the network"
+msgstr "Anslut till nätverket"
+
+msgid "Connecting"
+msgstr "Ansluter"
+
+msgid "Connecting to peers"
+msgstr "Ansluter till nätverksnoder"
+
+msgid "Connecting…"
+msgstr "Ansluter…"
+
+msgid "Connections"
+msgstr "Anslutningar"
+
+msgid "Contact"
+msgstr "Kontakt"
+
+msgid "Contact address"
+msgstr "Kontaktadress"
+
+msgid "Contact address copied"
+msgstr "Kontaktadress kopierad"
+
+msgid "Contact name"
+msgstr "Kontaktnamn"
+
+msgid "Continue"
+msgstr "Fortsätt"
+
+msgid "Copied"
+msgstr "Kopierad"
+
+msgid "Copy address"
+msgstr "Kopiera adress"
+
+msgid "Copy amount"
+msgstr "Kopiera belopp"
+
+msgid "Copy contact address"
+msgstr "Kopiera kontaktadress"
+
+msgid "Copy contact address {}"
+msgstr "Kopiera kontaktadress {}"
+
+msgid "Copy failed"
+msgstr "Kopiering misslyckades"
+
+msgid "Copy input address"
+msgstr "Kopiera ingångens adress"
+
+msgid "Copy my address"
+msgstr "Kopiera min adress"
+
+msgid "Copy my address {}"
+msgstr "Kopiera min adress {}"
+
+msgid "Copy output address"
+msgstr "Kopiera utgångens adress"
+
+msgid "Copy payment link"
+msgstr "Kopiera betalningslänk"
+
+msgid "Copy transaction ID"
+msgstr "Kopiera transaktions-ID"
+
+msgid "Copy transaction id"
+msgstr "Kopiera transaktions-ID"
+
+msgid "Copy {}"
+msgstr "Kopiera {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Kunde inte öppna blockutforskaren: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Kunde inte öppna länken: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Kunde inte öppna plånbokens historik. Försöker igen. Saldot och aktivitetshistoriken kan vara ofullständiga tills historiken går att öppna."
+
+msgid "Could not save the contact"
+msgstr "Kunde inte spara kontakten"
+
+msgid "Could not save the label"
+msgstr "Kunde inte spara etiketten"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Kunde inte verifiera metadata för tillgången {}… – försöker igen"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Kunde inte säkerhetskopiera plånboken. Försök igen."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Kunde inte ändra låsningen av säkerheten. Försök igen"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Kunde inte kontrollera namnet just nu. Nätverket kontrollerar det när du skapar tillgången. Om namnet redan är upptaget kostar det inget."
+
+msgid "Couldn't count the transactions."
+msgstr "Kunde inte räkna transaktionerna."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Kunde inte skapa plånboken. Försök igen"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Kunde inte hämta en oanvänd adress. Försök igen"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Kunde inte importera plånboken. Kontrollera vad du matade in och försök igen"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Kunde inte läsa in aktiviteten. Öppna sidan Aktivitet igen för att göra ett nytt försök."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Kunde inte läsa in dina inställningar. Försöker igen"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Kunde inte planera konsolideringen. Försök igen"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Kunde inte nå Electrum-servrarna. Använder i stället peer-to-peer-nätverket, som är långsammare men ger bättre integritetsskydd."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Kunde inte nå nätverket, så inget skickades. Kontrollera din internetanslutning och försök igen"
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Kunde inte läsa eller spara en plånboksfil. Kontrollera mappen och det lediga diskutrymmet och försök sedan igen"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Kunde inte läsa den filen. Försök igen eller välj en annan fil."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Kunde inte läsa plånbokens transaktioner. Försök igen."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Kunde inte återställa säkerhetskopian. Försök igen."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Kunde inte återställa plånboken. Kontrollera vad du matade in och försök igen"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Kunde inte spara säkerhetskopian där. Kontrollera mappen och försök igen."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Kunde inte spara filen där. Kontrollera mappen och försök igen."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Kunde inte spara dina inställningar. Försök igen"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Kunde inte aktivera förhandsvisningar. Försök igen"
+
+msgid "Counting…"
+msgstr "Räknar…"
+
+msgid "Create a new wallet"
+msgstr "Skapa en ny plånbok"
+
+msgid "Create a wallet"
+msgstr "Skapa en plånbok"
+
+msgid "Create asset"
+msgstr "Skapa tillgång"
+
+msgid "Create wallet"
+msgstr "Skapa plånbok"
+
+msgid "Create {}"
+msgstr "Skapa {}"
+
+msgid "Created asset {}"
+msgstr "Skapade tillgången {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Att skapa tillgången kostar {} RTM. Varje myntning kostar ytterligare {} RTM. Nätverket bestämmer avgiften. Namnen tilldelas i den ordning de begärs."
+
+msgid "Creation fee"
+msgstr "Avgift för att skapa tillgången"
+
+msgid "Currency"
+msgstr "Valuta"
+
+msgid "Current password"
+msgstr "Nuvarande lösenord"
+
+msgid "Custom"
+msgstr "Anpassad"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Anpassad avgift (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Anpassad · {} sat/vB"
+
+msgid "Dark"
+msgstr "Mörkt"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Datumen i filen anges i den här tidszonen. Om du vill ändra tidszonen går du till Inställningar → Tid, aktiverar Justera tidszon manuellt och väljer en tidszon."
+
+msgid "Day"
+msgstr "Dag"
+
+msgid "Days"
+msgstr "Dagar"
+
+msgid "Dec"
+msgstr "dec"
+
+msgid "December"
+msgstr "december"
+
+msgid "Decimal places"
+msgstr "Decimaler"
+
+msgid "Decimals"
+msgstr "Decimaler"
+
+msgid "Decimals: {}"
+msgstr "Decimaler: {}"
+
+msgid "Delete"
+msgstr "Ta bort"
+
+msgid "Delete {}"
+msgstr "Ta bort {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Ta bort {}? Namnet försvinner också från raderna i transaktionshistoriken."
+
+msgid "Details"
+msgstr "Detaljer"
+
+msgid "Digits only"
+msgstr "Endast siffror"
+
+msgid "Dismiss"
+msgstr "Stäng"
+
+msgid "Dismiss the 2FA line"
+msgstr "Dölj 2FA-raden"
+
+msgid "Don't send"
+msgstr "Skicka inte"
+
+msgid "Done"
+msgstr "Klart"
+
+msgid "Download block headers"
+msgstr "Hämta blockhuvuden"
+
+msgid "Downloading headers"
+msgstr "Hämtar blockhuvuden"
+
+msgid "Downloading headers, {}"
+msgstr "Hämtar blockhuvuden, {}"
+
+msgid "Downloading older headers"
+msgstr "Hämtar äldre blockhuvuden"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Hämtar en förhandsvisningsbild från IPFS-gatewayen endast när du öppnar en tillgång."
+
+msgid "Dropped"
+msgstr "Borttagen"
+
+msgid "Dump file"
+msgstr "Dumpfil"
+
+msgid "Duration is too large"
+msgstr "Tidsperioden är för lång"
+
+msgid "Dust"
+msgstr "Stoft"
+
+msgid "ETA line"
+msgstr "Rad med beräknad tid"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Varje myntning skapar exakt så många token. Antalet fastställs när tillgången skapas."
+
+msgid "Economy"
+msgstr "Ekonomi"
+
+msgid "Edit contact"
+msgstr "Redigera kontakt"
+
+msgid "Edit label"
+msgstr "Redigera etikett"
+
+msgid "Edit label of {}"
+msgstr "Redigera etikett för {}"
+
+msgid "Edit transaction label"
+msgstr "Redigera transaktionsetikett"
+
+msgid "Edit {}"
+msgstr "Redigera {}"
+
+msgid "Electrum servers"
+msgstr "Electrum-servrar"
+
+msgid "Electrum, verified"
+msgstr "Electrum med verifiering"
+
+msgid "Empty script"
+msgstr "Tomt skript"
+
+msgid "Empty: use the curated servers"
+msgstr "Lämna tomt för att använda de utvalda servrarna"
+
+msgid "Enable Electrum"
+msgstr "Aktivera Electrum"
+
+msgid "End date"
+msgstr "Slutdatum"
+
+msgid "Enter 0 to 8."
+msgstr "Ange ett värde från 0 till 8."
+
+msgid "Enter a duration"
+msgstr "Ange en tidsperiod"
+
+msgid "Enter a file name for the backup."
+msgstr "Ange ett filnamn för säkerhetskopian."
+
+msgid "Enter a file name for the export."
+msgstr "Ange ett filnamn för exporten."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Ange ett tal från 1 till 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Ange ett tal som 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Ange ett antal minuter"
+
+msgid "Enter a password."
+msgstr "Ange ett lösenord."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Ange en giltig återställningsfras på 12 eller 24 ord"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Ange en giltig RTM-adress för att ta emot de myntade enheterna."
+
+msgid "Enter a whole number"
+msgstr "Ange ett heltal"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Ange ett heltal från 1 till 21 000 000 000."
+
+msgid "Enter an amount"
+msgstr "Ange ett belopp"
+
+msgid "Enter an amount above zero"
+msgstr "Ange ett belopp över noll"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Ange mellan 1 och 60 minuter"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Ange koden från din autentiseringsapp."
+
+msgid "Enter the password the backup was made with."
+msgstr "Ange lösenordet som användes när säkerhetskopian skapades."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Ange sökvägen till dumpfilen som dumpwallet skapade"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Ange återställningskoden du sparade när du aktiverade tvåfaktorsautentisering (2FA) och ditt lösenord. Detta stänger av 2FA; plånboken förblir låst."
+
+msgid "Enter the reset code."
+msgstr "Ange återställningskoden."
+
+msgid "Enter the wallet password."
+msgstr "Ange lösenordet för plånboken."
+
+msgid "Enter your WIF private key"
+msgstr "Ange din privata nyckel i WIF-format"
+
+msgid "Enter your account xpub"
+msgstr "Ange ditt kontos xpub"
+
+msgid "Enter your current password"
+msgstr "Ange ditt nuvarande lösenord"
+
+msgid "Enter your password"
+msgstr "Ange ditt lösenord"
+
+msgid "Enter your password first"
+msgstr "Ange ditt lösenord först"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Ange dina återställningsord och ditt lösenord. Detta stänger av tvåfaktorsautentisering (2FA); plånboken förblir låst."
+
+msgid "Enter your recovery words."
+msgstr "Ange dina återställningsord."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Beräknar återstående tid"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Överstiger innehavet ({})"
+
+msgid "Explorer links"
+msgstr "Länkar till blockutforskaren"
+
+msgid "Explorer notice"
+msgstr "Information om blockutforskaren"
+
+msgid "Explorer notice text"
+msgstr "Informationstext om blockutforskaren"
+
+msgid "Export"
+msgstr "Exportera"
+
+msgid "Export transactions"
+msgstr "Exportera transaktioner"
+
+msgid "Export transactions…"
+msgstr "Exportera transaktioner…"
+
+msgid "Exported {} to {}"
+msgstr "Exporterade {} till {}"
+
+msgid "Failed to get a receive address"
+msgstr "Kunde inte hämta en mottagaradress"
+
+msgid "Failed to load activity history"
+msgstr "Kunde inte läsa in aktivitetshistoriken"
+
+msgid "Failed to load assets"
+msgstr "Kunde inte läsa in tillgångarna"
+
+msgid "Failed to load futures locks"
+msgstr "Kunde inte läsa in tidslåsen"
+
+msgid "Failed to load the address book"
+msgstr "Kunde inte läsa in adressboken"
+
+msgid "Failed to load your addresses"
+msgstr "Kunde inte läsa in dina adresser"
+
+msgid "Failed to save the label"
+msgstr "Kunde inte spara etiketten"
+
+msgid "Fallback note"
+msgstr "Information om reservläget"
+
+msgid "Fast"
+msgstr "Snabb"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Snabbt läge kan missa token som andra har skickat till dig. Privat läge hittar dem."
+
+msgid "Fast mode privacy note"
+msgstr "Integritet i snabbt läge"
+
+msgid "Fast mode tokens note"
+msgstr "Information om token i snabbt läge"
+
+msgid "Feb"
+msgstr "feb"
+
+msgid "February"
+msgstr "februari"
+
+msgid "Fee"
+msgstr "Avgift"
+
+msgid "Fee breakdown"
+msgstr "Avgiftsspecifikation"
+
+msgid "Fee included"
+msgstr "Avgift ingår"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Avgiften måste vara 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Avgiften måste vara {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Avgift {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Hämtar det aktuella RTM-priset från CoinGecko, som då ser din IP-adress."
+
+msgid "Few peers connected ({})"
+msgstr "Få nätverksnoder anslutna ({})"
+
+msgid "Final"
+msgstr "Slutlig"
+
+msgid "Finish up"
+msgstr "Slutför"
+
+msgid "Finishing up"
+msgstr "Slutför"
+
+msgid "First transaction"
+msgstr "Första transaktionen"
+
+msgid "From"
+msgstr "Från"
+
+msgid "Frozen coins stay in this wallet."
+msgstr "Frysta mynt stannar i denna plånbok."
+
+msgid "Full history cost"
+msgstr "Tidsåtgång för att läsa in hela historiken"
+
+msgid "Fully synchronized"
+msgstr "Fullt synkroniserad"
+
+msgid "Future locked"
+msgstr "Tidslås aktivt"
+
+msgid "Future unlocked"
+msgstr "Tidslås upplåst"
+
+msgid "Futures"
+msgstr "Tidslås"
+
+msgid "Futures history"
+msgstr "Historik för tidslås"
+
+msgid "General"
+msgstr "Allmänt"
+
+msgid "Header {} of {}"
+msgstr "Blockhuvud {} av {}"
+
+msgid "Hide"
+msgstr "Dölj"
+
+msgid "Hide WIF"
+msgstr "Dölj WIF"
+
+msgid "Hide password"
+msgstr "Dölj lösenord"
+
+msgid "Hide words"
+msgstr "Dölj återställningsord"
+
+msgid "Hides in {}:{}"
+msgstr "Döljs om {}:{}"
+
+msgid "History"
+msgstr "Historik"
+
+msgid "Home"
+msgstr "Hem"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} rader)"
+
+msgid "Hours"
+msgstr "Timmar"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Hur många gånger ägaren kan mynta. Maximalt utbud = antal token per myntning × antal myntningar."
+
+msgid "How to change the time zone"
+msgstr "Så ändrar du tidszonen"
+
+msgid "I don't know"
+msgstr "Jag vet inte"
+
+msgid "I have saved this"
+msgstr "Jag har sparat detta"
+
+msgid "I understand — locked over one year"
+msgstr "Jag förstår — låst i över ett år"
+
+msgid "I understand — locked over ten years"
+msgstr "Jag förstår — låst i över tio år"
+
+msgid "I understand, make a new address"
+msgstr "Jag förstår, skapa en ny adress"
+
+msgid "I wrote them down"
+msgstr "Jag har skrivit ner dem"
+
+msgid "IPFS asset previews"
+msgstr "Förhandsvisning av tillgångar via IPFS"
+
+msgid "IPFS hash"
+msgstr "IPFS-hash"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS-hash (valfritt)"
+
+msgid "Idle minutes"
+msgstr "Minuter utan aktivitet"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Om du förlorar plånboksfilen och saknar en säkerhetskopia av den går alla mynt som skickas till en ny adress förlorade."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Om du stänger av detta kan vem som helst vid den här datorn skicka medan plånboken är olåst."
+
+msgid "Import a dump file"
+msgstr "Importera en dumpfil"
+
+msgid "Import a private key"
+msgstr "Importera en privat nyckel"
+
+msgid "Import a wallet"
+msgstr "Importera en plånbok"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Importen avbröts. Fältet för den privata nyckeln i WIF-format tömdes"
+
+msgid "Import progress"
+msgstr "Importeringsförlopp"
+
+msgid "Import progress bar"
+msgstr "Förloppsindikator för import"
+
+msgid "Import wallet"
+msgstr "Importera plånbok"
+
+msgid "Import warnings heading"
+msgstr "Rubrik för importvarningar"
+
+msgid "Include dust in consolidation"
+msgstr "Ta med stoft vid konsolidering"
+
+msgid "Incoming"
+msgstr "Inkommande"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Inkommande mynt i transaktioner som ännu inte ingår i ett block."
+
+msgid "Incoming locks"
+msgstr "Inkommande tidslås"
+
+msgid "Ink"
+msgstr "Bläck"
+
+msgid "Input Consolidation"
+msgstr "Konsolidering av ingångar"
+
+msgid "Input consolidation"
+msgstr "Konsolidering av ingångar"
+
+msgid "Inputs"
+msgstr "Ingångar"
+
+msgid "Inputs ({})"
+msgstr "Ingångar ({})"
+
+msgid "Instant"
+msgstr "Omedelbar"
+
+msgid "Instant Send"
+msgstr "InstantSend"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Kontrollerna för InstantSend och ChainLock är tillfälligt otillgängliga. Betalningar kommer fortfarande fram."
+
+msgid "InstantSend locked"
+msgstr "Låst med InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Låst med InstantSend. Nätverket har låst den här betalningen."
+
+msgid "Internal"
+msgstr "Intern"
+
+msgid "Jan"
+msgstr "jan"
+
+msgid "January"
+msgstr "januari"
+
+msgid "Jul"
+msgstr "jul"
+
+msgid "July"
+msgstr "juli"
+
+msgid "Jun"
+msgstr "jun"
+
+msgid "June"
+msgstr "juni"
+
+msgid "Keep it locked"
+msgstr "Behåll det låst"
+
+msgid "Keep it on"
+msgstr "Låt 2FA vara på"
+
+msgid "Keep open"
+msgstr "Låt fönstret vara öppet"
+
+msgid "K… (compressed)"
+msgstr "K… (komprimerad)"
+
+msgid "Label"
+msgstr "Etikett"
+
+msgid "Label caption"
+msgstr "Etiketttext"
+
+msgid "Label saved"
+msgstr "Etikett sparad"
+
+msgid "Language"
+msgstr "Språk"
+
+msgid "Later"
+msgstr "Senare"
+
+msgid "Latest release: {}"
+msgstr "Senaste utgåva: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Senaste utgåva: {}  ·  uppdatering tillgänglig"
+
+msgid "Leave"
+msgstr "Lämna"
+
+msgid "Leave onboarding?"
+msgstr "Lämna guiden?"
+
+msgid "Less than a minute left"
+msgstr "Mindre än en minut kvar"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Låter ägaren ändra dessa inställningar i en senare version av Raptor Lite."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Licenser: Raptor Lite är MIT-licensierad (se LICENSE). Byggd på Slint-verktygsbiblioteket samt secp256k1- och zeroize-paketen."
+
+msgid "Light"
+msgstr "Ljust"
+
+msgid "Link"
+msgstr "Länk"
+
+msgid "Load preview"
+msgstr "Läs in förhandsvisningen"
+
+msgid "Load preview?"
+msgstr "Läsa in förhandsvisningen?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Vill du ladda förhandsvisningen från {}? Gatewayen får veta din IP-adress och vilken tillgång du öppnade."
+
+msgid "Loading activity…"
+msgstr "Läser in aktivitet…"
+
+msgid "Loading addresses…"
+msgstr "Läser in adresser…"
+
+msgid "Loading older activity…"
+msgstr "Läser in äldre aktivitet…"
+
+msgid "Loading preview"
+msgstr "Läser in förhandsvisning"
+
+msgid "Loading preview…"
+msgstr "Läser in förhandsvisning…"
+
+msgid "Loading services settings"
+msgstr "Läser in inställningar för tjänster"
+
+msgid "Loading settings"
+msgstr "Läser in inställningar"
+
+msgid "Loading transaction"
+msgstr "Läser in transaktion"
+
+msgid "Loading your settings…"
+msgstr "Läser in dina inställningar…"
+
+msgid "Loading…"
+msgstr "Läser in…"
+
+msgid "Lock"
+msgstr "Lås"
+
+msgid "Lock amount "
+msgstr "Belopp att låsa "
+
+msgid "Lock countdown "
+msgstr "Tid till upplåsning "
+
+msgid "Lock now"
+msgstr "Lås nu"
+
+msgid "Lock wallet"
+msgstr "Lås plånboken"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Lås – en överföring med tidslås. Den låses upp vid angivet block eller vid angiven tid."
+
+msgid "Locked"
+msgstr "Låst"
+
+msgid "Locked (futures)"
+msgstr "Låst (tidslås)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Låst (ingen upplåsningsregel)"
+
+msgid "Locked futures balance "
+msgstr "Låst saldo (tidslås) "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Låst i över ett år – bekräftelsen \"Jag förstår\" saknas"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Låst i över tio år – bekräftelserna \"Jag förstår\" saknas"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Låst till {} efter att transaktionen har bekräftats{}{}. Kan inte spenderas före dess."
+
+msgid "Locked: {}"
+msgstr "Låst: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Låst: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Låses om {}"
+
+msgid "Lost your authenticator"
+msgstr "Förlorat åtkomsten till autentiseringsappen?"
+
+msgid "Lost your authenticator?"
+msgstr "Har du tappat åtkomsten till autentiseringsappen?"
+
+msgid "Make this a Future"
+msgstr "Lägg till tidslås"
+
+msgid "Manually adjust time zone"
+msgstr "Justera tidszon manuellt"
+
+msgid "Mar"
+msgstr "mar"
+
+msgid "March"
+msgstr "mars"
+
+msgid "Maturing"
+msgstr "Mognar"
+
+msgid "Maturing balance "
+msgstr "Saldo som mognar "
+
+msgid "Maturing coins stay in this wallet."
+msgstr "Mynt som mognar stannar i denna plånbok."
+
+msgid "Max 0.01 RTM"
+msgstr "Max 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Maxbelopp kan ännu inte användas för en tidslåst transaktion. Ange ett fast belopp"
+
+msgid "Maximize"
+msgstr "Maximera"
+
+msgid "Maximum supply"
+msgstr "Maximalt utbud"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Maximalt utbud: {} × {} myntningar = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Maximalt utbud: {} × {} myntningar = {} {}"
+
+msgid "May"
+msgstr "maj"
+
+msgid "Menu"
+msgstr "Meny"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Metadata har inte verifierats. Överföringar är avstängda."
+
+msgid "Mine"
+msgstr "Min"
+
+msgid "Mined"
+msgstr "Utvunnen"
+
+msgid "Miner fee"
+msgstr "Avgift till utvinnaren"
+
+msgid "Miner fee "
+msgstr "Avgift till utvinnaren "
+
+msgid "Miner fee {}"
+msgstr "Avgift till utvinnaren {}"
+
+msgid "Minimize"
+msgstr "Minimera"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (plånbokens standard)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Belöningar från utvinning eller smartnoder. De kan spenderas efter 101 bekräftelser."
+
+msgid "Mining reward"
+msgstr "Utvinningsbelöning"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Utvinningsbelöning + smartnodbelöning"
+
+msgid "Mint"
+msgstr "Mynta"
+
+msgid "Mint fee"
+msgstr "Myntningsavgift"
+
+msgid "Mint to"
+msgstr "Mynta till"
+
+msgid "Mint to another wallet?"
+msgstr "Mynta till en annan plånbok?"
+
+msgid "Mint to {}"
+msgstr "Mynta till {}"
+
+msgid "Mint {}"
+msgstr "Mynta {}"
+
+msgid "Mint {} {}"
+msgstr "Mynta {} {}"
+
+msgid "Minted asset"
+msgstr "Myntade tillgången"
+
+msgid "Minted to"
+msgstr "Myntat till"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Myntades till {} · utanför den här plånboken"
+
+msgid "Minted {}"
+msgstr "Myntade {}"
+
+msgid "Minted {} {}"
+msgstr "Myntade {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Utförda myntningar: {} av {} ({} {} av {} {})"
+
+msgid "Minutes"
+msgstr "Minuter"
+
+msgid "Month"
+msgstr "Månad"
+
+msgid "More RTM decimal places"
+msgstr "Fler RTM-decimaler"
+
+msgid "Must be more than zero"
+msgstr "Måste vara större än noll"
+
+msgid "My address"
+msgstr "Min adress"
+
+msgid "My address copied"
+msgstr "Min adress kopierad"
+
+msgid "My addresses"
+msgstr "Mina adresser"
+
+msgid "Name"
+msgstr "Namn"
+
+msgid "Name is required"
+msgstr "Namn krävs"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Namnet är för långt (max 200 byte)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Namnet är för långt (max 64 tecken)"
+
+msgid "Name looks free."
+msgstr "Namnet verkar vara ledigt."
+
+msgid "Name or address"
+msgstr "Namn eller adress"
+
+msgid "Name this address"
+msgstr "Ge denna adress ett namn"
+
+msgid "Names are at most 64 characters"
+msgstr "Namn får vara högst 64 tecken"
+
+msgid "Names must not contain control characters"
+msgstr "Namn får inte innehålla styrtecken"
+
+msgid "Network"
+msgstr "Nätverk"
+
+msgid "Network and peers"
+msgstr "Nätverk och nätverksnoder"
+
+msgid "Network error"
+msgstr "Nätverksfel"
+
+msgid "Network fee"
+msgstr "Nätverksavgift"
+
+msgid "New address"
+msgstr "Ny adress"
+
+msgid "New address error {}"
+msgstr "Kunde inte skapa en ny adress: {}"
+
+msgid "New contact"
+msgstr "Ny kontakt"
+
+msgid "New key"
+msgstr "Ny nyckel"
+
+msgid "New key: "
+msgstr "Ny nyckel: "
+
+msgid "New password"
+msgstr "Nytt lösenord"
+
+msgid "Next"
+msgstr "Nästa"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Ingen Electrum-server är konfigurerad. Lägg till en i Inställningar först."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Ingen Electrum-server har angetts. Lägg till en i Inställningar och försök igen"
+
+msgid "No activity yet"
+msgstr "Ingen aktivitet ännu"
+
+msgid "No address yet"
+msgstr "Ingen adress ännu"
+
+msgid "No addresses yet"
+msgstr "Inga adresser ännu"
+
+msgid "No asset selected"
+msgstr "Ingen tillgång vald"
+
+msgid "No assets yet"
+msgstr "Inga tillgångar ännu"
+
+msgid "No file chosen yet."
+msgstr "Ingen fil vald ännu."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Ingen fildialog är tillgänglig. Installera xdg-desktop-portal eller zenity och försök igen."
+
+msgid "No frozen dust"
+msgstr "Inget fryst stoft"
+
+msgid "No futures yet"
+msgstr "Inga tidslås ännu"
+
+msgid "No incoming locks"
+msgstr "Inga inkommande tidslås"
+
+msgid "No label"
+msgstr "Ingen etikett"
+
+msgid "No matches"
+msgstr "Inga träffar"
+
+msgid "No outgoing locks"
+msgstr "Inga utgående tidslås"
+
+msgid "No peers"
+msgstr "Inga nätverksnoder"
+
+msgid "No peers connected"
+msgstr "Inga nätverksnoder anslutna"
+
+msgid "No preview"
+msgstr "Ingen förhandsvisning"
+
+msgid "No preview."
+msgstr "Ingen förhandsvisning."
+
+msgid "No price available"
+msgstr "Inget pris tillgängligt"
+
+msgid "No saved addresses yet"
+msgstr "Inga sparade adresser ännu"
+
+msgid "No transactions in this range"
+msgstr "Inga transaktioner i detta intervall"
+
+msgid "No transactions match this search"
+msgstr "Inga transaktioner matchar denna sökning"
+
+msgid "No unique IDs"
+msgstr "Inga unika ID:n"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Ingen plånbok ännu — skapa eller återställ en först"
+
+msgid "Node reward"
+msgstr "Nodbelöning"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Noder, Electrum och proxyn"
+
+msgid "Not a valid address"
+msgstr "Inte en giltig adress"
+
+msgid "Not accepted"
+msgstr "Inte accepterad"
+
+msgid "Not allowed"
+msgstr "Inte tillåtet"
+
+msgid "Not confirmed in time"
+msgstr "Inte bekräftad i tid"
+
+msgid "Not enough RTM. You need "
+msgstr "Inte tillräckligt med RTM. Du behöver "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Inte tillräckligt med RTM. Du behöver {} RTM för avgiften."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Otillräckliga medel. Transaktionen kräver {} RTM, men bara {} RTM kan spenderas"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Otillräckliga medel. Transaktionen kräver den låsta säkerheten för en smartnod. Lås bara upp säkerheten i Verktyg om du vill avveckla smartnoden."
+
+msgid "Not found"
+msgstr "Hittades inte"
+
+msgid "Not now"
+msgstr "Inte nu"
+
+msgid "Not sent"
+msgstr "Inte skickad"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Inget att konsolidera under {} RTM."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Inget registrerades; du kan skicka igen"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Inget skickades. Granska planen och försök igen"
+
+msgid "Nov"
+msgstr "nov"
+
+msgid "November"
+msgstr "november"
+
+msgid "Number is too large"
+msgstr "Talet är för stort"
+
+msgid "Number of mints"
+msgstr "Antal myntningar"
+
+msgid "Oct"
+msgstr "okt"
+
+msgid "October"
+msgstr "oktober"
+
+msgid "Off"
+msgstr "Av"
+
+msgid "Old key"
+msgstr "Gammal nyckel"
+
+msgid "Old key: "
+msgstr "Gammal nyckel: "
+
+msgid "One"
+msgstr "En"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "En körning räcker inte för att slutföra konsolideringen eftersom vissa nya utgångar fortfarande kommer att ligga under gränsen. Vänta efter körningen tills transaktionerna har bekräftats (vanligtvis efter 1 block) och kör sedan konsolideringsverktyget igen."
+
+msgid "Only if the wallet has one"
+msgstr "Endast om plånboken har en"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Lita bara på det nya certifikatet för {} om du vet att servern har bytt nyckel. Avbryt om du är osäker. Plånboken fortsätter då att använda sina andra servrar"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Endast när du skapar en tillgång. Namnet du väljer skickas till explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Öppna"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Öppna 6uplabs.com i din webbläsare"
+
+msgid "Open Input Consolidation"
+msgstr "Öppna konsolidering av ingångar"
+
+msgid "Open address {} in the explorer"
+msgstr "Öppna adress {} i utforskaren"
+
+msgid "Open asset details"
+msgstr "Öppna tillgångsdetaljer"
+
+msgid "Open settings"
+msgstr "Öppna inställningar"
+
+msgid "Open sheet"
+msgstr "Öppna dialogrutan"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Öppna källkoden och utgåvorna för Raptor Lite på GitHub"
+
+msgid "Open transaction details"
+msgstr "Öppna transaktionsdetaljer"
+
+msgid "Open transaction in the explorer"
+msgstr "Öppna transaktionen i blockutforskaren"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Öppna autentiseringsappen och skanna koden eller skriv in nyckeln."
+
+msgid "Optional"
+msgstr "Valfritt"
+
+msgid "Other"
+msgstr "Övrigt"
+
+msgid "Outbound services"
+msgstr "Externa tjänster"
+
+msgid "Outgoing"
+msgstr "Utgående"
+
+msgid "Outgoing locks"
+msgstr "Utgående tidslås"
+
+msgid "Outputs"
+msgstr "Utgångar"
+
+msgid "Outside this wallet"
+msgstr "Utanför denna plånbok"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Över ett år — bocka i \"Jag förstår\" för att fortsätta"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Över tio år — bocka i båda \"Jag förstår\"-rutorna för att fortsätta"
+
+msgid "Owner"
+msgstr "Ägare"
+
+msgid "Owner address"
+msgstr "Ägaradress"
+
+msgid "Owner of "
+msgstr "Ägare av "
+
+msgid "Owner of GOLD"
+msgstr "GOLD:s ägare"
+
+msgid "Owner {}"
+msgstr "Ägare {}"
+
+msgid "P2P only, slower"
+msgstr "Endast P2P, långsammare"
+
+msgid "P2PKH test address"
+msgstr "P2PKH testadress"
+
+msgid "Page"
+msgstr "Sida"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Omgång {}: kontrollerar på nytt om mynt har spenderats och om det finns nya adresser"
+
+msgid "Passphrase (optional)"
+msgstr "Lösenfras (valfritt)"
+
+msgid "Password"
+msgstr "Lösenord"
+
+msgid "Password changed"
+msgstr "Lösenord ändrat"
+
+msgid "Password note"
+msgstr "Information om lösenordet"
+
+msgid "Password tip"
+msgstr "Lösenordstips"
+
+msgid "Password, words and auto-lock"
+msgstr "Lösenord, återställningsord och automatisk låsning"
+
+msgid "Passwords do not match"
+msgstr "Lösenorden matchar inte"
+
+msgid "Payment link copied"
+msgstr "Betalningslänk kopierad"
+
+msgid "Peers line"
+msgstr "Rad med nätverksnoder"
+
+msgid "Pending"
+msgstr "Väntande"
+
+msgid "Pending balance "
+msgstr "Väntande saldo "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Hacka – en belöning för utvinning."
+
+msgid "Plan again at Priority"
+msgstr "Planera om med avgiftsnivån Prioritet"
+
+msgid "Preparing the setup…"
+msgstr "Förbereder konfigurationen…"
+
+msgid "Preview consent"
+msgstr "Samtycke till förhandsvisning"
+
+msgid "Preview error"
+msgstr "Förhandsvisningsfel"
+
+msgid "Preview failed"
+msgstr "Förhandsvisningen misslyckades"
+
+msgid "Preview failed."
+msgstr "Förhandsvisningen misslyckades."
+
+msgid "Previews are off"
+msgstr "Förhandsvisningar är avstängda"
+
+msgid "Previews are off."
+msgstr "Förhandsvisningar är avstängda."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Priset är inte tillgängligt just nu. Försöker igen om några minuter."
+
+msgid "Priority"
+msgstr "Prioritet"
+
+msgid "Priority · {} sat/vB"
+msgstr "Prioritet · {} sat/vB"
+
+msgid "Private"
+msgstr "Privat"
+
+msgid "Private mode note"
+msgstr "Information om privat läge"
+
+msgid "Quit"
+msgstr "Avsluta"
+
+msgid "RTM decimal places"
+msgstr "RTM-decimaler"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM-ingångar {} != utgångar {} + avgift till utvinnaren {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM-överskott på {} sats absorberades i avgiften (utan växelbelopp)"
+
+msgid "RTM wallet by {}"
+msgstr "RTM-plånbok av {}"
+
+msgid "Raptor Lite backup"
+msgstr "Säkerhetskopia för Raptor Lite"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite kunde inte läsa inställningsfilen (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite körs redan med den här plånboksmappen"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite körs redan med denna plånboksmapp."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite skickar de här förfrågningarna åt dig. Alla är valfria och du kan stänga av var och en."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — komponentkit 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — komponentkit 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Utdata från dumpwallet i Raptoreum Core"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Endast nätverksnoder i Raptoreum-nätverket. Att läsa in historiken för en nyckel eller plånbok med lång historik kan ta en timme eller mer."
+
+msgid "Receive"
+msgstr "Ta emot"
+
+msgid "Received"
+msgstr "Mottaget"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Mottagna medel kan spenderas efter 1 block, redan innan statusen visas som Bekräftad."
+
+msgid "Received {}"
+msgstr "Mottog {}"
+
+msgid "Receiving address {}"
+msgstr "Mottagaradress {}"
+
+msgid "Recent activity"
+msgstr "Senaste aktiviteterna"
+
+msgid "Recipient"
+msgstr "Mottagare"
+
+msgid "Recipient gets"
+msgstr "Mottagaren får"
+
+msgid "Recipient gets {}"
+msgstr "Mottagaren får {}"
+
+msgid "Reconnecting"
+msgstr "Återansluter"
+
+msgid "Reconnecting…"
+msgstr "Återansluter…"
+
+msgid "Recovery words"
+msgstr "Återställningsord"
+
+msgid "Refused server certificate"
+msgstr "Avvisat servercertifikat"
+
+msgid "Repeat the new password"
+msgstr "Upprepa det nya lösenordet"
+
+msgid "Repeat the password"
+msgstr "Upprepa lösenordet"
+
+msgid "Replace"
+msgstr "Ersätt"
+
+msgid "Requesting address…"
+msgstr "Begär adress…"
+
+msgid "Requests {} RTM"
+msgstr "Begär {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Begär {} RTM för {}"
+
+msgid "Reset code"
+msgstr "Återställningskod"
+
+msgid "Reset code "
+msgstr "Återställningskod "
+
+msgid "Reset network settings"
+msgstr "Återställ nätverksinställningar"
+
+msgid "Restore"
+msgstr "Återställ"
+
+msgid "Restore a wallet"
+msgstr "Återställ en plånbok"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Återställningen avbröts. Återställningsorden du matade in rensades"
+
+msgid "Restore from a backup file"
+msgstr "Återställ från en säkerhetskopia"
+
+msgid "Restore from words"
+msgstr "Återställ med återställningsord"
+
+msgid "Restore progress"
+msgstr "Återställningsförlopp"
+
+msgid "Restore progress bar"
+msgstr "Förloppsindikator för återställning"
+
+msgid "Restore wallet"
+msgstr "Återställ plånbok"
+
+msgid "Restore(ok: {})"
+msgstr "Återställ(ok: {})"
+
+msgid "Resume"
+msgstr "Återuppta"
+
+msgid "Retrying in {} s"
+msgstr "Försöker igen om {} s"
+
+msgid "Return"
+msgstr "Retur"
+
+msgid "Review"
+msgstr "Granska"
+
+msgid "Review asset send"
+msgstr "Granska tillgångsöverföring"
+
+msgid "Review future send"
+msgstr "Granska överföring med tidslås"
+
+msgid "Review input consolidation"
+msgstr "Granska konsolidering av ingångar"
+
+msgid "Review send"
+msgstr "Granska överföring"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5-proxy"
+
+msgid "SOCKS5 proxy help"
+msgstr "Hjälp med SOCKS5-proxyn"
+
+msgid "SOCKS5 proxy note"
+msgstr "Information om SOCKS5-proxyn"
+
+msgid "SVG must be refused"
+msgstr "SVG måste vägras"
+
+msgid "Same as owner"
+msgstr "Samma som ägaren"
+
+msgid "Save"
+msgstr "Spara"
+
+msgid "Save services"
+msgstr "Spara tjänsteinställningar"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Spara återställningskoden och aktivera sedan \"Jag har sparat detta\"."
+
+msgid "Save wallet file…"
+msgstr "Spara plånboksfil…"
+
+msgid "SaveChosen(chosen: {})"
+msgstr "SaveChosen(vald: {})"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Sparar en kopia av plånboken som är låst med ditt lösenord. Förvara kopian så att ingen annan kommer åt den. Alla som har kopian kan se dina adresser och din historik."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Sparar transaktionerna från den valda perioden i en CSV-fil som du kan använda i ett kalkylark eller spara för egen dokumentation."
+
+msgid "Saving reconnects the network"
+msgstr "När du sparar återansluter plånboken till nätverket"
+
+msgid "Saving reconnects the network."
+msgstr "När du sparar återansluter plånboken till nätverket."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Kunde inte spara inställningen för automatisk låsning: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Skanna block för denna plånbok"
+
+msgid "Scan paused"
+msgstr "Skanning pausad"
+
+msgid "Scanned {} blocks"
+msgstr "Skannat {} block"
+
+msgid "Scanning blocks"
+msgstr "Skannar block"
+
+msgid "Scanning the blockchain"
+msgstr "Skannar blockkedjan"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Skannar från det första blocket. Det tar ungefär 40 minuter och omfattar cirka 118 MB blockhuvuden."
+
+msgid "Search"
+msgstr "Sök"
+
+msgid "Search "
+msgstr "Sök "
+
+msgid "Search labels"
+msgstr "Sök efter etiketter"
+
+msgid "Search label…"
+msgstr "Sök efter etikett…"
+
+msgid "Security"
+msgstr "Säkerhet"
+
+msgid "See all"
+msgstr "Visa alla"
+
+msgid "Send"
+msgstr "Skicka"
+
+msgid "Send a future"
+msgstr "Skicka med tidslås"
+
+msgid "Send again"
+msgstr "Skicka igen"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Skicka igen med {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Skicka allt"
+
+msgid "Send all instead"
+msgstr "Skicka allt istället"
+
+msgid "Send failed: "
+msgstr "Det gick inte att skicka: "
+
+msgid "Send failed: {}"
+msgstr "Det gick inte att skicka: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Exakta belopp visas alltid vid granskning av överföringar, i avgifter och i transaktionsdetaljer."
+
+msgid "Send the combined inputs to"
+msgstr "Skicka de sammanslagna ingångarna till"
+
+msgid "Send wiring missing"
+msgstr "Det går inte att skicka just nu"
+
+msgid "Sending"
+msgstr "Överföringar"
+
+msgid "Sending 1 of {}…"
+msgstr "Skickar 1 av {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "När du skickar igen med Prioritet spenderas samma mynt. Därför kan högst en av de två transaktionerna gå igenom."
+
+msgid "Sending disabled"
+msgstr "Överföringar avstängda"
+
+msgid "Sending needs your code"
+msgstr "Din kod krävs för att skicka"
+
+msgid "Sending needs your code (or password)."
+msgstr "Du behöver din kod (eller ditt lösenord) för att skicka."
+
+msgid "Sending needs your password"
+msgstr "Ditt lösenord krävs för att skicka"
+
+msgid "Sending open for {}"
+msgstr "Du kan skicka i ytterligare {}"
+
+msgid "Sending {} of {}…"
+msgstr "Skickar {} av {}…"
+
+msgid "Sending…"
+msgstr "Skickar…"
+
+msgid "Sent"
+msgstr "Skickat"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Skickat till bara en nätverksnod – den andra nätverksnoden tog inte emot transaktionen"
+
+msgid "Sent {}"
+msgstr "Skickat {}"
+
+msgid "Sent {}…{}"
+msgstr "Skickade {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Skickat — väntar på att nätverket ska bekräfta det"
+
+msgid "Sep"
+msgstr "sep"
+
+msgid "September"
+msgstr "september"
+
+msgid "Server — a smartnode reward."
+msgstr "Server — en smartnodbelöning."
+
+msgid "Service"
+msgstr "Tjänst"
+
+msgid "Services"
+msgstr "Tjänster"
+
+msgid "Services saved"
+msgstr "Tjänster sparade"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Ange antal block, en tid eller båda. Om du anger båda låses överföringen upp så snart ett av villkoren uppfylls."
+
+msgid "Set it up"
+msgstr "Konfigurera 2FA"
+
+msgid "Set up now"
+msgstr "Konfigurera nu"
+
+msgid "Settings"
+msgstr "Inställningar"
+
+msgid "Settings error"
+msgstr "Inställningsfel"
+
+msgid "Setup QR code"
+msgstr "QR-kod för konfiguration"
+
+msgid "Setup key "
+msgstr "Konfigurationsnyckel "
+
+msgid "Sheet content"
+msgstr "Innehåll i dialogrutan"
+
+msgid "Show"
+msgstr "Visa"
+
+msgid "Show "
+msgstr "Visa "
+
+msgid "Show RTM prices"
+msgstr "Visa RTM-priser"
+
+msgid "Show WIF"
+msgstr "Visa WIF"
+
+msgid "Show details"
+msgstr "Visa detaljer"
+
+msgid "Show more"
+msgstr "Visa mer"
+
+msgid "Show password"
+msgstr "Visa lösenord"
+
+msgid "Show peers on Home"
+msgstr "Visa nätverksnoder under Hem"
+
+msgid "Show the words again"
+msgstr "Visa orden igen"
+
+msgid "Show words"
+msgstr "Visa återställningsord"
+
+msgid "Show words (the backup)"
+msgstr "Visa återställningsord (säkerhetskopian)"
+
+msgid "Show {}"
+msgstr "Visa {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Det gick inte att visa återställningsorden. Försök igen"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Orden visas bara här och bara i 5 minuter. Håll dem hemliga. De ÄR din säkerhetskopia. Under Verktyg kan du också spara en krypterad plånboksfil."
+
+msgid "Signing…"
+msgstr "Signerar…"
+
+msgid "Smartnode collateral"
+msgstr "Säkerhet för smartnod"
+
+msgid "Smartnode reward"
+msgstr "Smartnodbelöning"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Vissa transaktioner har inte skickats ännu. Stäng ändå?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Källkod och utgåvor: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Särskild avgift (tillgång)"
+
+msgid "Special (asset) fee {}"
+msgstr "Särskild avgift (tillgång) {}"
+
+msgid "Special (future) fee"
+msgstr "Särskild avgift (tidslås)"
+
+msgid "Special (future) fee {}"
+msgstr "Särskild avgift (tidslås) {}"
+
+msgid "Special fee"
+msgstr "Särskild avgift"
+
+msgid "Special fee "
+msgstr "Särskild avgift "
+
+msgid "Spendable"
+msgstr "Kan spenderas"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Om du spenderar stoft tillsammans med vanliga mynt kan en observatör koppla ihop dina adresser (en stoftattack). Det här alternativet är avstängt som standard."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Om du spenderar det här myntet stängs den tillhörande smartnoden av och ger inga fler belöningar. Lås bara upp myntet om du vill avveckla smartnoden."
+
+msgid "Start date"
+msgstr "Startdatum"
+
+msgid "Start the setup again."
+msgstr "Starta om konfigurationen."
+
+msgid "Start with default settings"
+msgstr "Starta med standardinställningar"
+
+msgid "Starting"
+msgstr "Startar"
+
+msgid "Stay"
+msgstr "Stanna"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Steg 1 av 3 — namn och plånbokslösenord."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Steg 2 av 3 — skriv ner orden."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Steg 3 av 3 — verifiera tre ord."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Skanningen pågår. Saldot är ännu inte slutgiltigt. Det går inte att skicka förrän skanningen är klar."
+
+msgid "Stop"
+msgstr "Stoppa"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Körningen stoppades. {} av {} transaktioner skickades. Resten skickades inte"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Körningen stoppades. {} av {} transaktioner skickades. Resten skickades inte och deras ingångar är oförändrade"
+
+msgid "Stopping after this transaction…"
+msgstr "Stoppar körningen efter den här transaktionen…"
+
+msgid "Subnet"
+msgstr "Subnätverk"
+
+msgid "Subnets"
+msgstr "Subnätverk"
+
+msgid "Sync progress"
+msgstr "Synkroniseringsförlopp"
+
+msgid "Synced"
+msgstr "Synkroniserad"
+
+msgid "Synced · #1,458,817"
+msgstr "Synkroniserad · #1 458 817"
+
+msgid "Synced · #{}"
+msgstr "Synkroniserad · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Synkroniserar 0 %"
+
+msgid "Syncing {} %"
+msgstr "Synkroniserar {} %"
+
+msgid "System time zone"
+msgstr "Systemets tidszon"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Den adressen är för ett annat Raptoreum-nätverk. Kontrollera den och försök igen"
+
+msgid "That code is not right. Try again."
+msgstr "Den koden är fel. Försök igen."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Det myntet används inte längre som säkerhet för en smartnod i den här plånboken."
+
+msgid "That did not match this wallet."
+msgstr "Det här stämmer inte för den här plånboken."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Den utökade nyckeln kan inte läsas. Klistra in den igen, komplett och oförändrad"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Filen kan inte läsas som en dumpfil från Raptoreum Core. Välj filen som dumpwallet skapade"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Det är inte en Raptoreum-adress. Kontrollera den och försök igen"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Den privata nyckeln kan inte läsas. Klistra in den igen, komplett och oförändrad"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Electrum-servern får veta vilka adresser som tillhör plånboken. Den ser också din IP-adress om proxyn inte är aktiverad. Raptor Lite kontrollerar serverns uppgifter mot de blockhuvuden som appen själv har verifierat."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum-serverna kunde inte slutföra begäran. Plånboken använder i stället peer-to-peer-nätverket (långsammare, bättre integritetsskydd)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Electrum-servrarna var för långsamma. Använder i stället peer-to-peer-nätverket, som är långsammare men ger bättre integritetsskydd."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "IPFS-hashen är för lång (max 128 tecken)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Konfigurationen av tvåfaktorsautentisering (2FA) avslutades efter 5 minuter. Öppna Inställningar → Säkerhet och börja om."
+
+msgid "The amount must be greater than 0"
+msgstr "Beloppet måste vara större än 0"
+
+msgid "The amount must be more than zero"
+msgstr "Beloppet måste vara större än noll"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Tillgången kunde inte verifieras just nu. Försök igen senare"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Tillgångsavgiften ändrades medan du granskade uppgifterna. Inget skickades. Granska igen."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Tillgångens myntningar ändrades medan du granskade dem. Inget skickades. Granska igen."
+
+msgid "The certificate of "
+msgstr "Certifikatet för "
+
+msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "Certifikatet för {} kan inte verifieras eftersom filen med sparade certifikat ({} i datamappen) är skadad, så plånboken använder inte denna server. Flytta filen till en annan plats för att börja om"
+
+msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "Certifikatet för {} kan inte sparas eftersom filen med sparade certifikat ({} i datamappen) inte kan skrivas till, så plånboken använder inte denna server. Kontrollera att det går att skriva till datamappen och att det finns ledigt utrymme"
+
+msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "Certifikatet för {} har ändrats, så plånboken använder inte den här servern. Servern kan ha en ny nyckel, eller så kan någon ha kopplat in sig mellan plånboken och servern"
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Lösenordsbytet kunde inte bekräftas. Lås upp plånboken med ditt nya lösenord. Om det inte godtas fungerar ditt gamla lösenord fortfarande."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Kontrollsumman stämmer inte. Kontrollera återställningsorden igen"
+
+msgid "The code you saved"
+msgstr "Koden du sparade"
+
+msgid "The coins changed since this plan was made"
+msgstr "Mynten har ändrats sedan planen togs fram"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Mynten hålls reserverade tills transaktionen bekräftas (högst 48 h)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Avgiften för att skapa tillgången återbetalas inte. Namnet och antalet decimaler kan aldrig ändras."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Det går inte att öppna datamappen eller skriva till den. Kontrollera ledigt diskutrymme och mappens behörigheter. Starta sedan Raptor Lite igen."
+
+msgid "The draft expired — go back and send again"
+msgstr "Utkastet är inte längre giltigt – gå tillbaka och skicka igen"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Avgiften dras från det här beloppet. Beloppet är den totala summan som lämnar plånboken"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Avgiften är för låg för nätverket. Välj en högre avgift"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Filen innehåller din transaktionshistorik i klartext."
+
+msgid "The future lock is too long"
+msgstr "Låstiden är för lång"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Blockhuvudena har hämtats. Dina mynt visas medan plånboken skannar blocken. Under tiden kan du utforska appen och ändra inställningarna. Du kan inte skicka, mynta eller konsolidera förrän skanningen är klar."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Ingångarna har ändrats sedan planen togs fram. Inget skickades. Granska planen igen"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Den låsta säkerheten för smartnoden (1 800 000 RTM) undantas och ligger kvar i plånboken."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Den låsta säkerheten för smartnoden ({} RTM) undantas och ligger kvar i plånboken."
+
+msgid "The name "
+msgstr "Namnet "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Namnet GOLD finns redan på nätverket. Inget spenderades. Välj ett annat namn och försök igen."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Namnet får inte innehålla något av tecknen '< > : \" / ? *', omvänt snedstreck eller lodstreck"
+
+msgid "The name cannot end with '.'"
+msgstr "Namnet får inte sluta med '.'"
+
+msgid "The name cannot end with a space"
+msgstr "Namnet får inte sluta med ett mellanslag"
+
+msgid "The name cannot start with '.'"
+msgstr "Namnet får inte börja med '.'"
+
+msgid "The name contains a control character"
+msgstr "Namnet innehåller ett kontrolltecken"
+
+msgid "The name is reserved on Windows"
+msgstr "Namnet är reserverat i Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Namnet {} finns redan på nätverket. Inget spenderades. Välj ett annat namn och försök igen."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Nätverket accepterade inte myntningen. Inget spenderades. Låt plånboken synkroniseras klart och försök sedan igen."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Nätverket accepterade inte detta. Inget spenderades. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Nätverket accepterade inte detta. Inget spenderades. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Nätverket accepterade inte detta. Inget spenderades. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Nätverket accepterade inte detta. Inget spenderades. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Tillgången finns ännu inte med i något block på nätverket. Inget spenderades. Försök igen efter nästa block."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Det går inte att skapa tillgångar på nätverket just nu. Försök igen senare."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Nätverket avvisade transaktionen eftersom avgiften var för låg. Skicka igen med Prioritet."
+
+msgid "The network's asset fee is "
+msgstr "Nätverkets tillgångsavgift är "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Nätverkets tillgångsavgift är 256 RTM, vilket överskrider plånbokens gräns på 255 RTM. Inget skickades."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Nätverkets tillgångsavgift är {} RTM, vilket överskrider plånbokens gräns på {} RTM. Inget skickades."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Nätverkets tillgångsavgift ändrades precis. Inget spenderades. Försök igen om en minut."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Det nya certifikatet sparades inte: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Välj en av plånbokens egna adresser som ägaradress."
+
+msgid "The password can have at most 256 characters."
+msgstr "Lösenordet får ha högst 256 tecken."
+
+msgid "The password cannot be only spaces."
+msgstr "Lösenordet får inte bara innehålla mellanslag."
+
+msgid "The password needs a lower-case letter."
+msgstr "Lösenordet måste ha en gemen."
+
+msgid "The password needs a number."
+msgstr "Lösenordet måste ha en siffra."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Lösenordet måste ha ett specialtecken, t.ex. ! eller #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Lösenordet måste ha en versal."
+
+msgid "The password needs at least 12 characters."
+msgstr "Lösenordet måste ha minst 12 tecken."
+
+msgid "The password you use now"
+msgstr "Lösenordet du använder nu"
+
+msgid "The passwords don't match"
+msgstr "Lösenorden stämmer inte överens"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Återställningsfrasen måste bestå av 12 eller 24 ord"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Förhandsvisningen kunde inte laddas. Försök igen senare"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Körningen avslutades. Aktivitet visar vad som skickades"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Körningen stoppades: {} av {} transaktioner skickades. Resten skickades inte"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Körningen stoppades. {} av {} transaktioner skickades. Resten skickades inte och deras ingångar är oförändrade"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Filen med sparade servercertifikat (electrum-pins.txt i datamappen) är skadad. Plånboken använder därför bara servrar vars certifikat följer med appen. Flytta filen till en annan plats för att börja om"
+
+msgid "The sending window closed."
+msgstr "Tidsfönstret för att skicka har stängts."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Servern kunde inte verifiera tillgången. Det går inte att skicka förrän tillgången har verifierats"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Det gick inte att starta konfigurationen. Gå tillbaka och försök igen."
+
+msgid "The setup timed out. Start it again."
+msgstr "Tiden för konfigurationen gick ut. Starta om konfigurationen."
+
+msgid "The start date is after the end date."
+msgstr "Startdatumet är efter slutdatumet."
+
+msgid "The switch was not changed."
+msgstr "Reglagets läge ändrades inte."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Plånboken finns redan. Du kan visa dess ord igen under Inställningar → Säkerhet med ditt lösenord."
+
+msgid "The wallet could not be started"
+msgstr "Plånboken kunde inte startas"
+
+msgid "The wallet could not be started."
+msgstr "Plånboken kunde inte startas."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Plånboken kunde inte bekräfta att den har ägarnyckeln. Inget skickades."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Plånboken kunde inte börja skapa tillgången. Inget skickades. Försök igen"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Plånboken känner ännu inte till nätverkets tillgångsavgift. Vänta tills synkroniseringen är klar och försök sedan igen."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Plånboksfilen har ändrats utanför Raptor Lite och stämmer inte längre. Återställ plånboken med återställningsorden eller en säkerhetskopia."
+
+msgid "The wallet is locked"
+msgstr "Plånboken är låst"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Plånboken är låst — lås upp den först"
+
+msgid "The wallet is still locked"
+msgstr "Plånboken är fortfarande låst"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Plånboken synkroniseras fortfarande. Konsolideringen kan starta när synkroniseringen är klar"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Plånboken synkroniseras fortfarande. Konsolideringen kan starta när synkroniseringen är klar."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Plånboken synkroniseras fortfarande. Vänta tills synkroniseringen är klar innan du myntar."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Plånboken synkroniseras fortfarande. Du kan mynta när synkroniseringen är klar."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Plånboken synkroniseras fortfarande. Du kan skicka när synkroniseringen är klar."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Plånboken låstes medan dialogrutan Spara var öppen. Inget sparades."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Plånboken låstes. Inget skickades"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Plånboken låser sig efter detta antal minuter utan aktivitet."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Plånboken öppnas i låst läge och synkroniseras sedan från tidpunkten då säkerhetskopian skapades."
+
+msgid "The wallet runtime is not available"
+msgstr "Plånbokens körmiljö är inte tillgänglig"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Plånbokstjänsten körs inte. Starta om Raptor Lite och försök igen"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Plånboken skapades, men appen fick inga återställningsord. Starta om appen"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Plånbokens mynt ändrades medan du granskade uppgifterna. Inget skickades. Granska igen."
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Den här adressen styr tillgången och signerar varje myntning. Den måste därför finnas kvar i plånboken."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Den här adressen är redan sparad som {}. Vill du ersätta den sparade posten?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Den här adressen har importerats och kan därför inte återställas med din återställningsfras. Spara den privata nyckel som du importerade. Utan den kan ingen mynta den här tillgången."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Säkerhetskopian innehåller 1 obekräftad betalning från {}. Betalningen kan redan ha fallit bort och du kan ha betalat igen sedan dess. Vill du skicka den igen?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Säkerhetskopian innehåller {} obekräftade betalningar från {}. Betalningarna kan redan ha fallit bort och du kan ha betalat igen sedan dess. Vill du skicka dem igen?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Den här säkerhetskopian kommer från en nyare version av Raptor Lite. Uppdatera appen först."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Säkerhetskopian skapades med en nyare version av Raptor Lite. Uppdatera Raptor Lite och återställ sedan säkerhetskopian."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Den här säkerhetskopian skapades med en tidig testversion av Raptor Lite och kan inte användas för att återställa plånboken. Öppna plånboken i Raptor Lite och skapa en ny säkerhetskopia."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Myntet ingår i en konsolidering som håller på att skickas. Lås myntet när konsolideringen är klar."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Utkastet gäller fortfarande en tidslåst transaktion. Slå på reglaget igen för att skicka den. Om du vill skicka utan tidslås väljer du Avbryt och sedan Nästa."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Det här är antingen en annan filtyp än en Raptor Lite-säkerhetskopia eller en skadad fil."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Det här är antingen en annan filtyp än en Raptor Lite-säkerhetskopia eller en skadad fil."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Det här är en bevakningsplånbok. Den kan varken skapa eller mynta tillgångar."
+
+msgid "This is your own address"
+msgstr "Detta är din egen adress"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Detta är inte en Raptoreum-betalningslänk"
+
+msgid "This name is reserved."
+msgstr "Det här namnet är reserverat."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Det här namnet är upptaget. Att kontrollera namn kostar ingenting."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Det här öppnar blockutforskaren i din webbläsare. Webbplatsen får se den här transaktionen eller adressen och din IP-adress. Plånbokens proxyinställning gäller inte i webbläsaren."
+
+msgid "This password is too common. Choose another."
+msgstr "Detta lösenord är för vanligt. Välj ett annat."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Betalningslänken anger noll som betalningsbelopp"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Betalningslänken begär något som plånboken inte stöder"
+
+msgid "This payment link has an invalid address"
+msgstr "Denna betalningslänk har en ogiltig adress"
+
+msgid "This payment link has an invalid amount"
+msgstr "Denna betalningslänk har ett ogiltigt belopp"
+
+msgid "This payment link has more than one amount"
+msgstr "Denna betalningslänk har mer än ett belopp"
+
+msgid "This payment link has no address"
+msgstr "Denna betalningslänk har ingen adress"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Denna betalningslänk är för ett annat Raptoreum-nätverk"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Denna betalning kan fortfarande gå igenom; kontrollera Aktivitet innan du skickar igen"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Denna betalning kan fortfarande gå igenom; kontrollera Aktivitet innan du skickar igen."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Planen är inte längre giltig eller har ersatts. Inget skickades. Granska planen igen"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Denna förhandsvisning är inte en bild som plånboken kan visa"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Den här återställningen kräver {} ord — du har skrivit {}"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Körningen omfattar 1 transaktion som samlar {} i en utgång."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Körningen omfattar {} transaktioner. Varje transaktion samlar högst {} i en utgång."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Överföringen har ett tidslås. Klicka på Nästa så får du välja när den ska låsas upp."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Den här transaktionen spenderar ett mynt som också används i en transaktion som nätverket avvisade. Därför kan högst en av de två transaktionerna gå igenom"
+
+msgid "This wallet can't make new addresses"
+msgstr "Denna plånbok kan inte skapa nya adresser"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Plånboken saknar det unika ID:t #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Plånboken saknar de unika ID:na #3 och #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Plånboken saknar följande unika {}: {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Den här plånboken äger inte tillgången och kan därför inte mynta den."
+
+msgid "This wallet has no coins it can send right now."
+msgstr "Denna plånbok har inga mynt den kan skicka just nu."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Denna plånbok har inga återställningsord. Om du glömmer detta lösenord kan nycklarna i den inte återställas. Spara din ursprungliga nyckel eller fil."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Plånboken har bara importerade nycklar och har därför ingen ny adress att ge dig. Välj en av plånbokens befintliga adresser."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Den här plånboken har för många betalningar för att importeras i snabbt läge. Plånboken använder i stället peer-to-peer-nätverket (långsammare, bättre integritetsskydd)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Plånboken har för många små mynt för att alla ska kunna skickas i en enda transaktion."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Denna plånbok innehåller en privat nyckel som du importerat. Nya adresser kommer inte från den nyckeln: de kommer från plånbokens egna nycklar, och den importerade nyckeln kan inte återställa dem."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Plånboken innehåller bara importerade privata nycklar och har därför inga egna nycklar att skapa nya adresser från. Du kan fortfarande ta emot betalningar till adressen ovan."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Plånboken har inga återställningsord eftersom den återställdes från en nyckel"
+
+msgid "This wallet is already on this computer."
+msgstr "Den här plånboken finns redan på den här datorn."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Plånbokens mottagningsadresser. Mynt som skickas dit kommer till dig."
+
+msgid "Time"
+msgstr "Tid"
+
+msgid "Time format"
+msgstr "Tidsformat"
+
+msgid "Time zone"
+msgstr "Tidszon"
+
+msgid "Time zone: "
+msgstr "Tidszon: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Några slumpmässigt valda ord med en versal, en siffra och en symbol ger ett starkt lösenord som är lätt att skriva."
+
+msgid "To"
+msgstr "Till"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Ange ditt lösenord och koden från autentiseringsappen för att stänga av 2FA."
+
+msgid "To turn this back on, enter your password."
+msgstr "Ange ditt lösenord för att slå på funktionen igen."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Ange ditt lösenord och koden från din autentiseringsapp för att stänga av funktionen."
+
+msgid "To turn this off, enter your password."
+msgstr "Ange ditt lösenord för att stänga av funktionen."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Skapa en ny plånbok med återställningsord och skicka dina mynt dit om du vill använda en ny adress för varje betalning."
+
+msgid "To your own wallet"
+msgstr "Till din egen plånbok"
+
+msgid "Today"
+msgstr "Idag"
+
+msgid "Toggle WIF visibility"
+msgstr "Visa eller dölj WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "De token som myntas till en adress utanför den här plånboken tillhör den som kontrollerar adressen. Plånboken kan varken se eller flytta dem."
+
+msgid "Tools"
+msgstr "Verktyg"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Standardadressen för Tor är 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Totalt"
+
+msgid "Total fee"
+msgstr "Total avgift"
+
+msgid "Total in"
+msgstr "Totalt ingångsbelopp"
+
+msgid "Total leaving your wallet"
+msgstr "Totalt belopp från plånboken"
+
+msgid "Total leaving your wallet {}"
+msgstr "Dras totalt från din plånbok: {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Totalt belopp som dras från plånboken: {} (endast avgifter)"
+
+msgid "Total sent"
+msgstr "Totalt skickat"
+
+msgid "Total sent {}"
+msgstr "Totalt skickat {}"
+
+msgid "Total {}"
+msgstr "Totalt {}"
+
+msgid "Transaction detail"
+msgstr "Transaktionsdetaljer"
+
+msgid "Transaction id "
+msgstr "Transaktions-ID "
+
+msgid "Transaction id copied"
+msgstr "Transaktions-ID kopierat"
+
+msgid "Transaction label "
+msgstr "Transaktionsetikett "
+
+msgid "Transaction not found"
+msgstr "Transaktionen hittades inte"
+
+msgid "Transaction time "
+msgstr "Transaktionstid "
+
+msgid "Transactions"
+msgstr "Transaktioner"
+
+msgid "Trust"
+msgstr "Lita på certifikatet"
+
+msgid "Trust the new certificate"
+msgstr "Lita på det nya certifikatet"
+
+msgid "Trust the new certificate?"
+msgstr "Lita på det nya certifikatet?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Försök att hålla Raptor Lite öppet under importen. Om du stänger appen återupptas importen där den avbröts."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Försök att hålla Raptor Lite öppet under återställningen. Om du stänger appen återupptas återställningen där den avbröts."
+
+msgid "Turn 2FA OFF"
+msgstr "Stäng av 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "Aktivera 2FA"
+
+msgid "Turn off"
+msgstr "Stäng av"
+
+msgid "Turn on"
+msgstr "Aktivera"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Aktivera tvåfaktorsautentisering (2FA)? En autentiseringskod hindrar den som får reda på ditt lösenord från att öppna Raptor Lite på den här datorn."
+
+msgid "Turning it off failed — try again"
+msgstr "Det gick inte att stänga av funktionen. Försök igen"
+
+msgid "Two"
+msgstr "Två"
+
+msgid "Two network peers refused the send"
+msgstr "Två nätverksnoder avvisade transaktionen"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Två nätverksnoder avvisade transaktionen eftersom avgiften var för låg"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Tvåfaktorsautentisering (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Tvåfaktorsautentisering (2FA) är avstängd."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Tvåfaktorsautentisering (2FA) är av. Lås upp med ditt lösenord."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Tvåfaktorsautentisering (2FA) är på. Du måste ange en kod varje gång du låser upp plånboken."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Konfigurera tvåfaktorsautentisering (2FA)"
+
+msgid "Type it again"
+msgstr "Skriv det igen"
+
+msgid "Type the word"
+msgstr "Skriv ordet"
+
+msgid "Type to search"
+msgstr "Skriv för att söka"
+
+msgid "Type to search time zones"
+msgstr "Skriv för att söka efter tidszoner"
+
+msgid "Unconfirmed"
+msgstr "Obekräftad"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Obekräftad 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Obekräftad är en framgång"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Obekräftad n/6 — på nätverket, väntar på 6 block."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Obekräftad {}/{}"
+
+msgid "Unfreeze"
+msgstr "Häv frysningen"
+
+msgid "Unique IDs"
+msgstr "Unika ID:n"
+
+msgid "Unique IDs: {}"
+msgstr "Unika ID:n: {}"
+
+msgid "Unknown script"
+msgstr "Okänt skript"
+
+msgid "Unlock"
+msgstr "Lås upp"
+
+msgid "Unlock after (blocks)"
+msgstr "Lås upp efter (block)"
+
+msgid "Unlock failed: {}"
+msgstr "Upplåsningen misslyckades: {}"
+
+msgid "Unlock rule "
+msgstr "Villkor för upplåsning "
+
+msgid "Unlock the wallet to export."
+msgstr "Lås upp plånboken för att exportera."
+
+msgid "Unlock this coin"
+msgstr "Lås upp det här myntet"
+
+msgid "Unlocked"
+msgstr "Låst upp"
+
+msgid "Unlocked {}"
+msgstr "Olåst {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Olåst: kan spenderas i en transaktion"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Låses upp {} efter bekräftelse"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Låses upp {} eller {} efter bekräftelse (det som kommer först)"
+
+msgid "Unused"
+msgstr "Oanvänd"
+
+msgid "Unused address"
+msgstr "Oanvänd adress"
+
+msgid "Unverified"
+msgstr "Ej verifierad"
+
+msgid "Unverified asset"
+msgstr "Overifierad tillgång"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Overifierad betalning: bara en nätverksnod har sett den. Väntar på ett block."
+
+msgid "Up to 128 characters"
+msgstr "Upp till 128 tecken"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Använd 3 till 128 tecken: A-Z, 0-9, punkt eller understreck."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Använd ID:n som till exempel 5 eller 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Använd en SOCKS5-proxy"
+
+msgid "Use at most 1 decimal place"
+msgstr "Använd högst 1 decimal"
+
+msgid "Use at most {} decimal places"
+msgstr "Använd högst {} decimaler"
+
+msgid "Use this address"
+msgstr "Använd denna adress"
+
+msgid "Used"
+msgstr "Använd"
+
+msgid "Used · 1 payment"
+msgstr "Använd · 1 betalning"
+
+msgid "Used · {} payments"
+msgstr "Använd · {} betalningar"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Med en ny adress för varje betalning blir det svårare att koppla ihop betalningarna."
+
+msgid "Vault password"
+msgstr "Lösenord till valvet"
+
+msgid "Verified"
+msgstr "Verifierad"
+
+msgid "Verify"
+msgstr "Verifiera"
+
+msgid "Verify consent"
+msgstr "Samtycke till verifiering"
+
+msgid "Verify failed"
+msgstr "Verifieringen misslyckades"
+
+msgid "Verify sheet title"
+msgstr "Rubrik för verifieringsdialogen"
+
+msgid "Verify this asset"
+msgstr "Verifiera den här tillgången"
+
+msgid "Verifying"
+msgstr "Verifierar"
+
+msgid "Version and update check"
+msgstr "Version och uppdateringskontroll"
+
+msgid "View in explorer"
+msgstr "Visa i utforskaren"
+
+msgid "WIF private key"
+msgstr "Privat nyckel i WIF-format"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Vänta {} {} och ange sedan en ny kod."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Vänta {} och ange sedan en ny kod."
+
+msgid "Wait {}, then try again."
+msgstr "Vänta {} och försök sedan igen."
+
+msgid "Waiting"
+msgstr "Väntar"
+
+msgid "Waiting for peers"
+msgstr "Väntar på nätverksnoder"
+
+msgid "Waiting for the asset's first block."
+msgstr "Väntar på tillgångens första block."
+
+msgid "Waiting for the first block"
+msgstr "Väntar på första blocket"
+
+msgid "Wallet locked"
+msgstr "Plånboken är låst"
+
+msgid "Wallet name"
+msgstr "Plånboksnamn"
+
+msgid "Wallet password"
+msgstr "Plånbokslösenord"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Plånboken är olåst – klicka för att låsa den"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Varning: Vissa utgångar låg under gränsen du valde för konsolideringen. För att slutföra konsolideringen måste du vänta tills transaktionerna har bekräftats (vanligtvis efter 1 block) och sedan köra konsolideringen igen."
+
+msgid "Warning: {}"
+msgstr "Varning: {}"
+
+msgid "Watch-only notice"
+msgstr "Information om bevakningsläget"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Endast bevakning. Plånboken kan ta emot betalningar och följa saldoförändringar, men du kan inte spendera medlen. De privata nycklarna blir kvar där de är."
+
+msgid "Welcome"
+msgstr "Välkommen"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Välkommen till Raptor Lite"
+
+msgid "What a future is"
+msgstr "Vad är ett tidslås?"
+
+msgid "What an asset is"
+msgstr "Vad är en tillgång?"
+
+msgid "What the statuses mean"
+msgstr "Vad statusarna betyder"
+
+msgid "When was it created?"
+msgstr "När skapades den?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Adress dit de token som skapas vid varje myntning skickas."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Heltal. Exakt så många token skapas vid varje myntning."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Utan den behöver du din ursprungliga nyckel eller fil för att stänga av 2FA om du förlorar din autentiseringsapp."
+
+msgid "Word 1"
+msgstr "Ord 1"
+
+msgid "Word 2"
+msgstr "Ord 2"
+
+msgid "Word 3"
+msgstr "Ord 3"
+
+msgid "Word {}"
+msgstr "Ord {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Ord {} är felaktigt — kontrollera dina anteckningar"
+
+msgid "Word {} isn't in the list"
+msgstr "Ord {} finns inte i listan"
+
+msgid "Words hide in 1 minute"
+msgstr "Orden döljs om 1 minut"
+
+msgid "Words hide in less than a minute"
+msgstr "Orden döljs om mindre än en minut"
+
+msgid "Words hide in {} minutes"
+msgstr "Orden döljs om {} minuter"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Skriv det lägre talet först i varje intervall, till exempel 7-9"
+
+msgid "Write the words down"
+msgstr "Skriv ner orden"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Skriv ner dem nu; du kan se dem igen senare under Inställningar → Säkerhet med ditt lösenord."
+
+msgid "Wrong password"
+msgstr "Fel lösenord"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Fel lösenord eller skadad säkerhetskopia."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Fel lösenord. Försök igen om {}."
+
+msgid "Year"
+msgstr "År"
+
+msgid "Yesterday"
+msgstr "I går"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Du har redan 20 oanvända adresser. Dela en av dem eller vänta på en betalning."
+
+msgid "You own this asset"
+msgstr "Du äger den här tillgången"
+
+msgid "You receive"
+msgstr "Du tar emot"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Du har skrivit 12 ord — byt till 12 ovan (eller fortsätt skriva)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Du har skrivit 24 ord — byt till 24 ovan"
+
+msgid "Your 12 or 24 words"
+msgstr "Dina 12 eller 24 ord"
+
+msgid "Your addresses"
+msgstr "Dina adresser"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Ditt svar sparades inte. Försök igen."
+
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Dina tillgångar stannar i denna plånbok. Om du vill flytta även dem måste du skicka dem innan du skickar dina RTM, eftersom avgiften betalas i RTM."
+
+msgid "Your code"
+msgstr "Din kod"
+
+msgid "Your first address"
+msgstr "Din första adress"
+
+msgid "Your import left some items behind"
+msgstr "Vissa objekt importerades inte"
+
+msgid "Your password"
+msgstr "Ditt lösenord"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Ditt lösenord är kortare än vad Raptor Lite nu rekommenderar. Ändra det nedan."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Ditt lösenord är kortare än vad Raptor Lite nu rekommenderar. Ändra det i Inställningar → Säkerhet."
+
+msgid "Your payment is still being sent"
+msgstr "Din betalning skickas fortfarande"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Du kan fortfarande öppna plånboken med dina återställningsord utan att ange någon kod. Förvara orden säkert."
+
+msgid "Your wallet password"
+msgstr "Ditt plånbokslösenord"
+
+msgid "Your words, separated by spaces"
+msgstr "Dina ord, separerade med mellanslag"
+
+msgid "Yours"
+msgstr "Dina"
+
+msgid "a consent sheet on the first preview"
+msgstr "en dialogruta för samtycke vid första förhandsvisningen"
+
+msgid "a private key from another wallet"
+msgstr "en privat nyckel från en annan plånbok"
+
+msgid "a wallet already exists"
+msgstr "en plånbok finns redan"
+
+msgid "add item"
+msgstr "lägg till objekt"
+
+msgid "are left for the next run"
+msgstr "lämnas till nästa körning"
+
+msgid "are not confirmed yet"
+msgstr "är inte bekräftade ännu"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "är värda mindre än avgiften för att flytta dem, så de stannar kvar"
+
+msgid "around {}"
+msgstr "ungefär {}"
+
+msgid "around {} {}, {}"
+msgstr "ungefär {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "fel vid automatisk låsning"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes måste vara ett heltal"
+
+msgid "available {} RTM"
+msgstr "tillgängligt {} RTM"
+
+msgid "bottom sheet"
+msgstr "dialogruta längst ned"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "kan inte fastställa sökvägen till datamappen: {}"
+
+msgid "change error"
+msgstr "Fel vid lösenordsbyte"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "Kontrollerar tidigare block för adresser som nu ingår i sökningen"
+
+msgid "checking {} withheld transactions"
+msgstr "Kontrollerar {} transaktioner som har hållits tillbaka"
+
+msgid "clipboard unavailable or no address"
+msgstr "Det går inte att komma åt urklippet eller så saknas en adress"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "connect-poster måste vara \"host:port\"-strängar"
+
+msgid "connect entry {} has an empty host"
+msgstr "connect-posten {} saknar värd"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "connect-posten {} måste vara \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "connect-posten {}: porten är inte ett 16-bitars tal"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect måste vara en lista med strängar i formatet \"host:port\""
+
+msgid "could not save the currency — kept the previous value"
+msgstr "kunde inte spara valutan — behöll det tidigare värdet"
+
+msgid "countdown progress"
+msgstr "nedräkningsförlopp"
+
+msgid "creating this asset costs "
+msgstr "att skapa denna tillgång kostar "
+
+msgid "dismiss sheet"
+msgstr "stäng dialogrutan"
+
+msgid "draft is stale"
+msgstr "utkastet är inaktuellt"
+
+msgid "dumpwallet file path"
+msgstr "sökväg till dumpwallet-filen"
+
+msgid "e.g. main"
+msgstr "t.ex. huvud"
+
+msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
+msgstr "återställning i snabbt läge med Electrum: fullständigheten kunde inte dubbelkontrolleras (det gick inte att nå någon annan server) — återställningen behålls"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled måste vara ett booleskt värde"
+
+msgid "electrum.servers entries must be strings"
+msgstr "electrum.servers-poster måste vara strängar"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "avvikelse i historik mellan Electrum och P2P: {}"
+
+msgid "empty if none"
+msgstr "lämna tomt om du inte har någon"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "ange en adress i formatet socks5://host:port (port 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links måste vara ett booleskt värde"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen måste vara ett booleskt värde"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "misslyckades att bygga core tokio-runtime: {}"
+
+msgid "failed to show the window: {}"
+msgstr "misslyckades att visa fönstret: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "misslyckades att starta core-commands-tråden: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "misslyckades att starta core-lane-{}-arbetaren: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "misslyckades att starta core-restart-tråden: {}"
+
+msgid "fee included: total "
+msgstr "avgift ingår: totalt "
+
+msgid "fetch previews without asking"
+msgstr "hämta förhandsvisningar utan att fråga"
+
+msgid "few peers: {}"
+msgstr "få nätverksnoder: {}"
+
+msgid "field"
+msgstr "fält"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml är tom; läser in säkerhetskopieringen (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml är inte giltig TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: kan inte skriva filen: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: okänt nätverk {} (tillåtna värden är \"mainnet\", \"main\" och \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: okänd time_zone; använder den upptäckta tidszonen"
+
+msgid "history re-fetched: {}"
+msgstr "historiken hämtades på nytt: {}"
+
+msgid "import warning {}: {}"
+msgstr "importvarning {}: {}"
+
+msgid "import warnings card"
+msgstr "Kort med importvarningar"
+
+msgid "in {} d {} h"
+msgstr "om {} d {} h"
+
+msgid "in {} h {} min"
+msgstr "om {} h {} min"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "ofullständig: historiken före {} har inte skannats än"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlock kontroller otillgängliga ({}); betalningar kommer fortfarande"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "ogiltig SOCKS5-adress: \"{}\" (ange formatet socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "IPFS-kort"
+
+msgid "is left for the next run"
+msgstr "lämnas till nästa körning"
+
+msgid "is not confirmed yet"
+msgstr "är inte bekräftad ännu"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "är värd mindre än avgiften för att flytta den, så den stannar kvar"
+
+msgid "just now"
+msgstr "just nu"
+
+msgid "kit — address input"
+msgstr "kit — adressfält"
+
+msgid "kit — amount input"
+msgstr "kit — beloppsfält"
+
+msgid "kit — amount text"
+msgstr "kit — beloppstext"
+
+msgid "kit — countdown"
+msgstr "kit — nedräkning"
+
+msgid "kit — date picker"
+msgstr "kit — datumväljare"
+
+msgid "kit — lock button"
+msgstr "kit — låsknapp"
+
+msgid "kit — page header"
+msgstr "kit — sidrubrik"
+
+msgid "kit — qr view"
+msgstr "kit — QR-vy"
+
+msgid "kit — sheet"
+msgstr "kit — dialogruta"
+
+msgid "kit — skeleton"
+msgstr "kit — skelett"
+
+msgid "kit — tooltip"
+msgstr "kit — verktygstips"
+
+msgid "latest release"
+msgstr "senaste utgåva"
+
+msgid "locked"
+msgstr "låst"
+
+msgid "looking for fast peers"
+msgstr "Letar efter snabba nätverksnoder"
+
+msgid "name check card"
+msgstr "Namnkontrollkort"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "nätverksändring misslyckades ({}); plånboken startade om med de tidigare nätverksinställningarna"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "nätverksändring misslyckades ({}){}: plånboken har ingen körande Core"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network måste vara en sträng (\"mainnet\", \"main\" eller \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "hämta aldrig förhandsvisningar"
+
+msgid "no address to copy"
+msgstr "Ingen adress att kopiera"
+
+msgid "no balance yet"
+msgstr "inget saldo ännu"
+
+msgid "no broadcaster wired"
+msgstr "ingen sändare ansluten"
+
+msgid "no gui.toml loaded"
+msgstr "ingen gui.toml har lästs in"
+
+msgid "no peers reported yet"
+msgstr "inga nätverksnoder har rapporterats ännu"
+
+msgid "no resolve door is wired"
+msgstr "Ingen dörr är kopplad"
+
+msgid "no transaction selected"
+msgstr "ingen transaktion vald"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "ingen plånbok ännu — skapa, återställ eller importera en först"
+
+msgid "nothing to copy"
+msgstr "inget att kopiera"
+
+msgid "nothing was sent"
+msgstr "inget skickades"
+
+msgid "panicked (no message)"
+msgstr "panik (inget meddelande)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit måste vara ett positivt heltal"
+
+msgid "prices card"
+msgstr "Priskort"
+
+msgid "qr code"
+msgstr "QR-kod"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: kunde inte skapa avstängningstråden; avslutar utan ren stopp"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: avstängning tog över 5 s; avslutar med varning"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… eller klistra in"
+
+msgid "reading 1 block for futures and assets"
+msgstr "Läser 1 block för att hitta tidslås och tillgångar"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "Läser {} block för att hitta tidslås och tillgångar"
+
+msgid "reconnect failed: {}"
+msgstr "återanslutning misslyckades: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "Länken går utanför blockutforskaren och blockerades: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "avvisade en icke-https Om-länk: {}"
+
+msgid "release notes"
+msgstr "versionsinformation"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme måste vara \"classic\", \"blue\" eller \"ink\" (fick {})"
+
+msgid "scroll position"
+msgstr "rullningsposition"
+
+msgid "second"
+msgstr "sekund"
+
+msgid "seconds"
+msgstr "sekunder"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "ange $RL_DATA_DIR eller $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "ange $RL_DATA_DIR, $XDG_DATA_HOME eller $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home måste vara ett booleskt värde"
+
+msgid "skeleton content"
+msgstr "skelettinnehåll"
+
+msgid "skeleton row"
+msgstr "skelettrad"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: skapandet misslyckades: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: datamappen innehåller redan en plånbok (route Lock); live-testet måste använda en ny mapp"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 måste vara en sträng (en URL i formatet \"socks5://host:port\" eller \"\" om ingen proxy används)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled är sant men socks5 saknar värde (ange en adress i formatet \"socks5://host:port\" eller stäng av proxyn)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled måste vara ett booleskt värde"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "Växelbeloppet i RTM ({} sats) ligger under stoftgränsen och läggs till avgiften"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "Växelbeloppet på {} sats ligger under stoftgränsen och läggs till avgiften"
+
+msgid "subnet"
+msgstr "delnät"
+
+msgid "subnets"
+msgstr "delnät"
+
+msgid "the name contains a control character"
+msgstr "namnet innehåller ett styrtecken"
+
+msgid "the name is empty"
+msgstr "namnet är tomt"
+
+msgid "the name is longer than 64 characters"
+msgstr "namnet är längre än 64 tecken"
+
+msgid "the recovery words"
+msgstr "återställningsorden"
+
+msgid "the reset code"
+msgstr "återställningskoden"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme måste vara \"light\", \"dark\" eller \"system\" (fick {})"
+
+msgid "this future costs "
+msgstr "den tidslåsta transaktionen kostar "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "Det här tidslåset kostar {} RTM i nätverksavgifter utöver avgiften till utvinnaren"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format måste vara \"12h\" eller \"24h\" (fick {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone måste vara ett IANA-tidszonsnamn som \"America/New_York\" (fick {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual måste vara ett booleskt värde"
+
+msgid "toggle"
+msgstr "växla"
+
+msgid "tomorrow around {}"
+msgstr "i morgon ungefär {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge måste vara \"later\" eller \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "låses upp om ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "låses upp om ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "låses upp {} efter bekräftelse"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "låses upp {} eller {} efter bekräftelse (det som kommer först)"
+
+msgid "updates card"
+msgstr "Uppdateringskort"
+
+msgid "waiting for confirmation"
+msgstr "väntar på bekräftelse"
+
+msgid "waiting for confirmation time"
+msgstr "väntar på tidpunkten för bekräftelsen"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "endast bevakning – du kan se saldon men inte skicka"
+
+msgid "word {}"
+msgstr "ord {}"
+
+msgid "word {}: {}"
+msgstr "ord {}: {}"
+
+msgid "words error"
+msgstr "Fel vid visning av återställningsord"
+
+msgid "words warning"
+msgstr "Varning om återställningsorden"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (djup {})"
+
+msgid "your IPFS gateway"
+msgstr "din IPFS-gateway"
+
+msgid "{} (yours) {}"
+msgstr "{} (din) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} gånger)"
+
+msgid "{} blocks"
+msgstr "{} block"
+
+msgid "{} bytes"
+msgstr "{} byte"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} ändrades: skyddet måste neka"
+
+msgid "{} coins too small to move were left"
+msgstr "{} mynt lämnades kvar eftersom deras värde var för lågt för att flyttas"
+
+msgid "{} d ago"
+msgstr "{} d sedan"
+
+msgid "{} days"
+msgstr "{} dagar"
+
+msgid "{} h ago"
+msgstr "{} h sedan"
+
+msgid "{} hours"
+msgstr "{} timmar"
+
+msgid "{} inputs"
+msgstr "{} transaktionsingångar"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} låsta säkerheter för smartnoder ({} RTM) undantas och ligger kvar i plånboken."
+
+msgid "{} min ago"
+msgstr "{} min sedan"
+
+msgid "{} minutes"
+msgstr "{} minuter"
+
+msgid "{} must be a positive integer"
+msgstr "{} måste vara ett positivt heltal"
+
+msgid "{} of {}"
+msgstr "{} av {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} av {} slogs ihop. 1 transaktion accepterades inte"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} av {} kombinerades. 1 transaktion accepterades inte. Dess {} har inte ändrats"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} av {} kombinerades. 1 transaktion accepterades inte. Dess {} har inte ändrats"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} av {} slogs ihop. {} transaktioner accepterades inte"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} av {} kombinerades. {} transaktioner accepterades inte. Deras {} har inte ändrats"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} av {} kombinerades. {} transaktioner accepterades inte. Deras {} har inte ändrats"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} av {} nätverksnoder anslutna, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} av {} ord"
+
+msgid "{} or {}"
+msgstr "{} eller {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} utgångar där utkastet visar {}"
+
+msgid "{} peers"
+msgstr "{} nätverksnoder"
+
+msgid "{} sats · {} RTM"
+msgstr "{} sat · {} RTM"
+
+msgid "{} seconds"
+msgstr "{} sekunder"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} spenderade mynt för {} ingångar"
+
+msgid "{} transactions"
+msgstr "{} transaktioner"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} transaktioner skickade. De visas i Aktivitet som överföringar till dig själv."
+
+msgid "{} units"
+msgstr "{} enheter"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} plånboksdatabaser under {} (v0 kör en plånbok per datakatalog)"
+
+msgid "{} words"
+msgstr "{} ord"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} skulle ge en utgång under minimigränsen. Avgiften till utvinnaren på {} sat lämnar {} sat, vilket är under gränsen på {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT:er)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · overifierade metadata – överföringar avstängda"
+
+msgid "{} · outside this wallet"
+msgstr "{} · utanför denna plånbok"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} myntningar = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. En nätverksnod avvisade transaktionen ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} nätverksnoder – {} {}"
+
+msgid "{}: met"
+msgstr "{}: uppfyllt"
+
+msgid "{}: not met"
+msgstr "{}: inte uppfyllt"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} kan inte kontrolleras eftersom filen med sparade certifikat ({} i datamappen) är skadad. Plånboken använder därför inte den här servern. Flytta filen till en annan plats för att börja om"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} kan inte sparas eftersom det inte går att skriva till filen med sparade certifikat ({} i datamappen). Plånboken använder därför inte den här servern. Kontrollera att du kan skriva till datamappen och att det finns ledigt diskutrymme"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} har ändrats. Plånboken använder därför inte den här servern. Det kan bero på att servern har bytt nyckel eller att någon avlyssnar anslutningen"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Till"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Återställ"

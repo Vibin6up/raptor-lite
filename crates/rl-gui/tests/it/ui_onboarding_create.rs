@@ -18,6 +18,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
+use crate::support::input::{click, press_key, type_into, type_keys_focused};
+use crate::ui_focus;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, WalletInfo};
@@ -610,5 +612,185 @@ fn words_again_button_is_secondary() {
         color_hex(ob().get_words_again_label_color()),
         "1A1A1A",
         "the re-show button carries the text (not on-accent) label (light)"
+    );
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the create form.
+#[test]
+fn create_wrong_repeat_password_stays_in_view_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingCreate, 480.0, 360.0);
+    let screen = "OnboardingCreateScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Create wallet", PASSWORD, |_| {});
+}
+
+/// The three word boxes are one Tab press apart, both ways; Return in a box
+/// verifies, and the first wrong word's box gets the focus, in view.
+#[test]
+fn verify_word_boxes_are_one_tab_press_apart_and_a_wrong_word_takes_the_focus() {
+    let app = app_on_words_step();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    ui_focus::pump();
+    let scroll = "OnboardingCreateScreen::steps-scroll";
+    click(
+        &*app,
+        &ui_focus::wheel_to(&app, scroll, "I wrote them down", -24.0),
+    );
+    ui_focus::pump();
+    let labels: Vec<String> = app
+        .global::<rl_gui::Onboarding>()
+        .get_verify_labels()
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    ui_focus::tab_walk(&app, &labels);
+
+    // "Word 7": the first word is right, the second is wrong, the third empty.
+    let nth: usize = labels[0].trim_start_matches("Word ").parse().expect("n");
+    let right = W24.split_whitespace().nth(nth - 1).expect("the word");
+    type_into(&*app, &ui_focus::control(&*app, labels[0]), right);
+    press_key(&*app, Key::Tab);
+    type_keys_focused(&*app, "wrong");
+    press_key(&*app, Key::Tab);
+    ui_focus::pump();
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(labels[2]));
+    press_key(&*app, Key::Return);
+    ui_focus::pump();
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(labels[1]));
+    let error = ui_focus::control(&*app, labels[1]).accessible_description();
+    assert!(error.unwrap_or_default().contains("is wrong"), "it says so");
+    let view = ElementHandle::find_by_element_id(&*app, scroll)
+        .next()
+        .expect("form");
+    let field = ElementHandle::find_by_element_id(&*app, "OnboardingCreateScreen::v1")
+        .next()
+        .expect("the box");
+    assert!(
+        ui_focus::Bx::of(&view).holds(&ui_focus::Bx::of(&field)),
+        "in view"
+    );
+}
+
+// ── P6-X136: the new-user run findings ─────────────────────────────────────
+
+/// Step 0's `Cancel` button leaves the wizard exactly like Escape does —
+/// back to Welcome — and the typed fields are cleared with it.
+#[test]
+fn create_step_zero_cancel_returns_to_welcome_and_clears_the_fields() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingCreate, 1024.0, 700.0);
+    let field = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    field("Wallet name").set_accessible_value("main");
+    field("Vault password").set_accessible_value(PASSWORD);
+    field("Repeat the password").set_accessible_value(PASSWORD);
+    ui_focus::pump();
+    let cancel =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingCreateScreen::cancel-btn")
+            .next()
+            .expect("the Cancel button");
+    cancel.mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Cancel left the wizard"
+    );
+    let g = app.global::<rl_gui::Onboarding>();
+    assert_eq!(g.get_name().as_str(), "", "the name field is cleared");
+    assert_eq!(g.get_password().as_str(), "", "the password is cleared");
+    assert_eq!(
+        g.get_confirm_password().as_str(),
+        "",
+        "the confirm field is cleared"
+    );
+}
+
+/// Step 3 (verify) opens with its FIRST word field focused: the three words
+/// are asked in ascending grid order, so the first ask is the first box.
+#[test]
+fn create_verify_step_opens_with_the_first_word_focused() {
+    init_no_event_loop();
+    let dir = temp_dir("ui-onboard-x136");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let _stop_guard = StopOnDrop::new(&handle);
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    let g = || app.global::<rl_gui::Onboarding>();
+    let field = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    field("Wallet name").set_accessible_value("x136-focus");
+    field("Vault password").set_accessible_value(PASSWORD);
+    field("Repeat the password").set_accessible_value(PASSWORD);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    field("Create wallet").mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| v.onboarding_create().step() == Step::Words);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    let wrote = ElementHandle::find_by_accessible_label(app.as_ref(), "I wrote them down")
+        .next()
+        .expect("the wrote-down button");
+    wrote.mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(g().get_step(), 2, "the verify step is showing");
+    let labels: Vec<String> = g()
+        .get_verify_labels()
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(
+        ui_focus::focused_box(&app),
+        Some(labels[0].clone()),
+        "the first word field has the focus when the step opens"
+    );
+    handle.stop();
+}
+
+/// At the default 1024x700 the Outbound services screen's `Done` button sits
+/// completely inside the scroll viewport — no scrolling needed (the IPFS rows
+/// kept far more slack than the rows above). Smaller windows scroll as before.
+#[test]
+fn outbound_services_done_button_is_inside_at_default_size() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingServices, 1024.0, 700.0);
+    ui_focus::pump();
+    let view =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::steps-scroll")
+            .next()
+            .expect("the scroll viewport");
+    let done =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::done-btn")
+            .next()
+            .expect("the Done button");
+    assert!(
+        ui_focus::Bx::of(&view).holds(&ui_focus::Bx::of(&done)),
+        "Done is fully inside the scroll viewport at 1024x700 (view {:?}, done {:?})",
+        ui_focus::Bx::of(&view),
+        ui_focus::Bx::of(&done)
     );
 }
