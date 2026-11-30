@@ -263,29 +263,27 @@ sync line (on the restore screen, on Home and in `rl-cli sync`) names the height
 for example "incomplete: history below 1458000 not scanned yet", and never reads Synced. For a
 full-history restore this can last tens of minutes.
 
-**The old-futures note.** Under the **Private** choice the app warns:
-
-> Private can miss futures and assets you created or minted more than about a day ago.
-
-and under the **Fast** choice:
+**Futures and assets.** Under the **Fast** choice the app warns:
 
 > Fast can miss tokens other people sent you. Private finds those.
 
 Here is why, in plain words. A private restore asks the peer-to-peer network for the wallet's
-history, and the network's filtered blocks never carry futures, asset creates or mints — so the
-wallet sees them only through its full-block catch-up, which reaches back about a day. Anything
-older is missed, and a coin an old future spent can still read as spendable. The Fast path asks
-the Electrum servers instead: they list everything that pays the wallet's own scripts, so they
-find the wallet's own futures, creates and mints, and tokens the wallet sent or got back as
-change. But a token someone else sends sits in an output whose script carries the asset's data,
-and the servers index outputs by the hash of the whole script, so that token comes back only if
-the same transaction also paid the wallet RTM.
+history, and the network's filtered blocks never carry futures, asset creates or mints. Only a
+few blocks hold any. The app carries their list up to its release, so after the scan a Private
+restore reads those blocks and every block after the list's end in full: about 33 MB more. The
+sync line says for example `reading 2,638 blocks for futures and assets` meanwhile, and the
+balance is not final before they are read. A wallet with old ones is then scanned again from the
+first of them. The Fast path asks the Electrum servers instead: they list everything that pays
+the wallet's own scripts, so they find the wallet's own futures, creates and mints, and tokens
+the wallet sent or got back as change. But a token someone else sends sits in an output whose
+script carries the asset's data, and the servers index outputs by the hash of the whole script,
+so that token comes back only if the same transaction also paid the wallet RTM.
 
-Which mode to pick: if the wallet used futures or created or minted assets, restore in **Fast** —
-the servers list that older history too, and the wallet still proves each answer against its own
-headers before it uses it (a server cannot fake a transaction, but it can leave one out — a
-better choice, not a guarantee). A wallet that also received tokens from other people, in
-transactions that paid it no RTM, sees those only in a **Private** restore.
+Which mode to pick: both find the wallet's own futures and the assets it created or minted.
+**Fast** is quicker, and the wallet still proves each answer against its own headers before it
+uses it (a server cannot fake a transaction, but it can leave one out). A wallet that also
+received tokens from other people, in transactions that paid it no RTM, sees those only in a
+**Private** restore.
 
 **Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
 **I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
@@ -1267,9 +1265,11 @@ server learns your wallet's addresses.
 
 ### A future looks spendable but isn't (or vice versa)
 
-If a coin was spent by an old future and you restored in **Private** mode, the wallet may still
-show it as spendable (see the old-futures note under *Restore*). Re-restore in **Fast** mode to
-pick up the hidden future and asset transactions.
+If a coin was spent by an old future and you restore in **Private** mode, the wallet shows it as
+spendable until it has read the blocks that hold futures (see *Futures and assets* under
+*Restore*); it does not call the balance final before that. A wallet restored in **Private** mode
+by a version that did not read them (1.0.0-rc.2 and older) keeps showing it: restore it again, in
+either mode.
 
 ### Times differ from the Windows clock
 

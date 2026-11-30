@@ -1023,8 +1023,9 @@ mod tests {
         let mut vm = HomeVm::new();
         vm.apply_flush(&progress(SyncPhase::SteadyState, 1_000, 1_000));
         assert_eq!(
-            vm.sync_pill(Some("verifying the last 720 blocks")).0,
-            "Verifying the last 720 blocks",
+            vm.sync_pill(Some("reading 2,638 blocks for futures and assets"))
+                .0,
+            "Reading 2,638 blocks for futures and assets",
             "the startup catch-up still names its work"
         );
         vm.set_paused_scan(true);

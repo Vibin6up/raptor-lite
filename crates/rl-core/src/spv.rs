@@ -48,6 +48,7 @@ use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProg
 use crate::asset_meta::MetaSource;
 use crate::broadcast::Broadcaster;
 use crate::events::EventBus;
+use crate::hidden_heights::HiddenList;
 use crate::queries::map_balances;
 use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 
@@ -154,7 +155,25 @@ const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
 /// connection (`full_block_probe --batch 16`, 1465775..=1466494,
 /// 2026-11-05): 0.7 MiB in 25.9 s — 45 connections instead of 720, ~28x
 /// faster — so the window comes back to 720 (a day of 10-minute blocks).
+///
+/// P6-X123: mainnet has no window (see [`HiddenList`]); every other chain
+/// keeps this one.
 const CATCHUP_FULL_BLOCKS: u64 = 720;
+
+/// P6-X123: the full-block catch-up's slice, in blocks: what one fetch holds
+/// in memory, and what a pass that is cut loses at most. The first slice
+/// takes every listed height, however many ([`HiddenCatchupPlan::first`]).
+const HIDDEN_SLICE: usize = 4_000;
+
+/// P6-X123: a closing app ends the full-block fetch within this time.
+const HIDDEN_STOP_POLL: Duration = Duration::from_millis(250);
+
+/// P6-X123: a plan this small (a new block or two) shows no step line.
+const HIDDEN_QUIET_PLAN: usize = 2;
+
+/// P6-X123: the wallet db's setting beside `catchup_unchecked_from`
+/// ([`SpvRuntime::hidden_through`], mainnet).
+const HIDDEN_THROUGH_KEY: &str = "hidden_through";
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -398,8 +417,8 @@ fn hidden_fetcher_slot() -> Option<Arc<dyn HiddenBlockFetcher>> {
 
 /// P6-F014b (finding 014 item 5): the SPV side's current long-step
 /// label — what the scan line should show while a full-block pass runs
-/// ("checking 1,720 withheld transactions", "verifying the last 720
-/// blocks") instead of a finished-looking `scanning N/N eta 0s`. The
+/// ("checking 1,720 withheld transactions", "reading 2,638 blocks for
+/// futures and assets") instead of a finished-looking `scanning N/N eta 0s`. The
 /// CLI and GUI read it when they build their lines; the passes
 /// set/clear it around their fetch. A process-global slot like
 /// [`HIDDEN_FETCHER`]: one SPV pass runs at a time (the driver's plain
@@ -1496,6 +1515,13 @@ pub struct SpvRuntime {
     /// and are read once more when no floor stands. Until then they are not
     /// asked for again.
     hidden_reread_from: Option<u64>,
+    /// P6-X123: the mainnet heights whose blocks hold a hidden tx, up to the
+    /// list's end; `None` on a chain without a list.
+    hidden_list: Option<Arc<HiddenList>>,
+    /// P6-X123: every tail height at or below this one is checked
+    /// ([`Self::hidden_checked`]), so no pass walks a long tail twice. Only
+    /// ever too low, never too high: whatever unchecks a height lowers it.
+    tail_checked: u64,
     /// Fable F18 (P4-A4-2): the stored tip's ancestry snapshot — the
     /// last [`TIP_ANCESTRY_WINDOW`] `(height, hash)` pairs of the stored
     /// chain, taken from the header store when the tip was last applied.
@@ -1667,6 +1693,11 @@ pub struct HiddenCatchupPlan {
     /// the waiting txs' ranges and in the full-block catch-up tail, minus
     /// the ones already fetched this session (one height, one fetch).
     pub heights: Vec<(u64, Hash256)>,
+    /// P6-X123: how many of them the first slice takes: every listed height
+    /// and what follows, [`HIDDEN_SLICE`] in all. The listed part stays in
+    /// one slice because each find leaves a growth floor and the tail above it
+    /// waits for that floor's re-check: one slice, one re-check.
+    pub first: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1755,6 +1786,11 @@ impl SpvRuntime {
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
             hidden_reread_from: None,
+            hidden_list: match chain {
+                Chain::Mainnet => Some(HiddenList::mainnet()),
+                Chain::Regtest => None,
+            },
+            tail_checked: 0,
             tip_window: Vec::new(),
             reorg_fork: None,
             pending_rewind: None,
@@ -1897,7 +1933,21 @@ impl SpvRuntime {
             .map(|key| floor.min(key.saturating_sub(1)))
             .unwrap_or(floor);
         self.catchup_range = Some((floor, tip));
+        self.tail_checked = floor;
         self.persist_catchup_unchecked();
+        self
+    }
+
+    /// P6-X123, unit-test seam: the list of heights with a hidden tx, in place
+    /// of the chain's own (`None`: a chain without one, which keeps the
+    /// window).
+    #[must_use]
+    pub fn with_hidden_list(mut self, list: Option<HiddenList>) -> Self {
+        self.hidden_list = list.map(Arc::new);
+        if let Some((floor, _)) = self.catchup_range {
+            self.tail_checked = floor;
+            self.persist_catchup_unchecked();
+        }
         self
     }
 
@@ -2320,6 +2370,14 @@ impl SpvRuntime {
                     // the first batch moves the marker; a present key is
                     // never touched.
                     self.backfill_first_scan_flag();
+                    // P6-X123 (mainnet): known from here on, so no report of
+                    // this start (a wallet at the tip, the re-check below)
+                    // reads as done while a tail is unread. The freeze below
+                    // is the range's own.
+                    if self.hidden_list.is_some() {
+                        let start = self.scan_start();
+                        self.freeze_catchup(start);
+                    }
                     // P6-X19: an earlier pass was cut (killed, paused, failed
                     // or capped) after a batch grew the gap window, so the
                     // blocks it had stored up to the resume point were never
@@ -2477,27 +2535,7 @@ impl SpvRuntime {
                         )));
                     }
                     self.uncovered_below = None;
-                    // P4-B1-F6 decision 1: freeze this session's scan range
-                    // `(scanned_height, tip]` — the full-block catch-up
-                    // fetches its tail (capped at the window). The tip keeps
-                    // growing after this point; those blocks' hidden txs
-                    // arrive through the mempool (F5's waiting path).
-                    // P4-B1-F11 decision 2: extend the floor down to the
-                    // previous session's unfetched tail — a deadline-cut or
-                    // killed pass left `catchup_unchecked_from` below the
-                    // persisted `scanned_height`. The window cap and the
-                    // over-window warning are unchanged: they work off the
-                    // extended floor.
-                    let floor = start.saturating_sub(1);
-                    let floor = self
-                        .catchup_unchecked_from()
-                        .map(|key| floor.min(key.saturating_sub(1)))
-                        .unwrap_or(floor);
-                    self.catchup_range = Some((floor, self.tip.height));
-                    // P4-B1-F11 decision 2: persist the lowest planned
-                    // tail height, so a process killed before its first
-                    // pass leaves the tail set for the next session.
-                    self.persist_catchup_unchecked();
+                    self.freeze_catchup(start);
                     // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
                     // never marks its payee used, so the gap window can
                     // only grow by *observing* a payment to an own
@@ -2534,6 +2572,7 @@ impl SpvRuntime {
                             // when the next session's scan resumes from
                             // `scanned_height` = the server's tip.
                             self.catchup_range = Some((resume, self.tip.height));
+                            self.tail_checked = resume;
                         } else {
                             // P4-B1-F6: the server proved every watched
                             // scripthash's full history up to (or beyond)
@@ -2546,6 +2585,7 @@ impl SpvRuntime {
                         // set; an equal-or-ahead restore clears it
                         // (nothing is left unchecked).
                         self.persist_catchup_unchecked();
+                        self.persist_hidden_through(self.tip.height);
                         // P6-X69f (X93 review F1): the exchange stopped at its
                         // pass cap with addresses it never asked: the range is
                         // owed to them, before anything is booked (the tail's
@@ -2996,8 +3036,15 @@ impl SpvRuntime {
                         // P6-X98 (X69f review C2): the prune drops the headers
                         // a birthday resolves against.
                         self.scan_covered = true;
-                        let floor = wallet.min_tx_height();
-                        self.side.prune_after_scan(floor);
+                        // P6-X123: the full-block tail is proved against the
+                        // headers below; the prune waits for it
+                        // ([`Self::prune_after_pump_scan`]).
+                        if self.tail_owed() {
+                            self.prune_owed = true;
+                        } else {
+                            let floor = wallet.min_tx_height();
+                            self.side.prune_after_scan(floor);
+                        }
                     }
                     self.next_phase = Phase::Mempool;
                 }
@@ -3246,7 +3293,7 @@ impl SpvRuntime {
     fn cover_height(&self) -> Option<u64> {
         let db_path = self.wallet_db.as_deref()?;
         // P6-V41a: one visit, the ledger's connection when it is this file.
-        let [scanned, birthday, scan_from, growth_floor] = self
+        let [scanned, birthday, scan_from, growth_floor, tail, through] = self
             .with_settings(db_path, |c| {
                 let get = |key: &str| settings_get_on(c, key).ok().flatten();
                 Ok([
@@ -3254,6 +3301,8 @@ impl SpvRuntime {
                     get("birthday"),
                     get("scan_from"),
                     get(GROWTH_FLOOR_KEY),
+                    get("catchup_unchecked_from"),
+                    get(HIDDEN_THROUGH_KEY),
                 ])
             })
             .ok()?;
@@ -3264,6 +3313,15 @@ impl SpvRuntime {
             let from = match growth_floor.as_deref().and_then(parse_growth_floor) {
                 Some(f) if f < h => f,
                 _ => h,
+            };
+            // P6-X123: or an unread full-block tail, whose blocks are proved
+            // against their stored headers.
+            let from = match self.reads_hidden_list() {
+                true => [num(tail).map(|t| t.saturating_sub(1)), num(through)]
+                    .into_iter()
+                    .flatten()
+                    .fold(from, u64::min),
+                false => from,
             };
             return Some(from + 1);
         }
@@ -4792,6 +4850,146 @@ impl SpvRuntime {
             .and_then(|value| value.parse::<u64>().ok())
     }
 
+    /// P6-X123: the height up to which the full-block tail is read, or on the
+    /// record as unread (`catchup_unchecked_from`). Absent or unparseable =
+    /// unset.
+    fn hidden_through(&self) -> Option<u64> {
+        let path = self.catchup_db_path()?;
+        self.read_setting(path, HIDDEN_THROUGH_KEY)
+            .and_then(|value| value.parse::<u64>().ok())
+    }
+
+    /// Persist [`Self::hidden_through`] (mainnet); best-effort, like the tail's
+    /// key (a failed write only makes the next session read more). Written
+    /// after that key, never before.
+    fn persist_hidden_through(&self, height: u64) {
+        if self.hidden_list.is_none() {
+            return;
+        }
+        let Some(path) = self.catchup_db_path() else {
+            return;
+        };
+        if let Err(e) = self.write_setting(path, HIDDEN_THROUGH_KEY, &height.to_string()) {
+            eprintln!("spv: persisting {HIDDEN_THROUGH_KEY} failed: {e} (read again = safe)");
+        }
+    }
+
+    /// P4-B1-F6 decision 1: freeze the range `(floor, tip]` of a scan that
+    /// begins at `start` — the full-block catch-up reads its tail
+    /// ([`Self::tail_heights`]). The tip keeps growing after this point; those
+    /// blocks' hidden txs arrive through the mempool (F5's waiting path), and
+    /// on mainnet the range grows with the marker too (P6-X123,
+    /// [`Self::extend_catchup`]).
+    ///
+    /// P4-B1-F11 decision 2: the floor goes down to a previous session's
+    /// unread tail — a deadline-cut or killed pass left
+    /// `catchup_unchecked_from` below the persisted `scanned_height` — and the
+    /// lowest planned tail height is persisted, so a process killed before its
+    /// first pass leaves the tail set for the next session.
+    ///
+    /// P6-X123 (mainnet): and down to [`Self::hidden_through`], for a block a
+    /// session scanned but was closed before reading.
+    fn freeze_catchup(&mut self, start: u64) {
+        let mut floor = start.saturating_sub(1);
+        if let Some(key) = self.catchup_unchecked_from() {
+            floor = floor.min(key.saturating_sub(1));
+        }
+        if self.hidden_list.is_some()
+            && let Some(through) = self.hidden_through()
+        {
+            floor = floor.min(through);
+        }
+        self.catchup_range = Some((floor, self.tip.height));
+        self.tail_checked = floor;
+        self.persist_catchup_unchecked();
+    }
+
+    /// P6-X123 (mainnet): the blocks scanned since the range was frozen belong
+    /// to it too: a hidden tx that was mined while the app had no peer, slept
+    /// or was still in its first scan never came through the mempool. Not in a
+    /// fast-restored session, which keeps its lag span: the next start reads
+    /// them ([`Self::hidden_through`]).
+    fn extend_catchup(&mut self) {
+        if self.hidden_list.is_none() || self.fast_restored {
+            return;
+        }
+        let Some((floor, top)) = self.catchup_range else {
+            return;
+        };
+        let Some(marker) = self.stored_marker().map(|m| m.min(self.tip.height)) else {
+            return;
+        };
+        // Stored with the pass that reads them: until then the next start
+        // begins at the stored height.
+        self.catchup_range = Some((floor, top.max(marker)));
+    }
+
+    /// The heights of the full-block tail of `(floor, tip]` above `after`,
+    /// ascending. P6-X123: on mainnet the listed heights (a block of a future
+    /// or an asset transaction, up to the list's end) and then every height;
+    /// on any other chain the last `catchup_window` heights (P4-B1-F6).
+    fn tail_heights(&self, floor: u64, tip: u64, after: u64) -> impl Iterator<Item = u64> + '_ {
+        let after = after.max(floor);
+        let (listed, dense): (&[u64], u64) = match &self.hidden_list {
+            Some(list) => (list.listed(after, tip), list.end()),
+            None => {
+                let take = tip.saturating_sub(floor).min(self.catchup_window);
+                (&[], tip.saturating_sub(take))
+            }
+        };
+        listed
+            .iter()
+            .copied()
+            .chain(dense.max(after).saturating_add(1)..=tip)
+    }
+
+    /// The lowest tail height that is not checked.
+    fn first_unread(&self) -> Option<u64> {
+        let (floor, tip) = self.catchup_range?;
+        self.tail_heights(floor, tip, self.tail_checked)
+            .find(|height| !self.hidden_checked(*height))
+    }
+
+    /// P6-X123 (mainnet): this runtime has a list and can read blocks.
+    fn reads_hidden_list(&self) -> bool {
+        self.hidden_list.is_some() && self.hidden_fetcher.is_some() && self.chain_dir.is_some()
+    }
+
+    /// P6-X123 (mainnet): blocks of the tail are unread: the wallet may hold a
+    /// coin a future spent, or miss one, so the scan is not settled. A paused
+    /// scan, a runtime that cannot read blocks and a fast restore (the server
+    /// proved the history) owe nothing here.
+    fn tail_owed(&self) -> bool {
+        self.reads_hidden_list()
+            && !self.fast_restored
+            && !rl_spv::scan::scanner::scan_paused()
+            && self.first_unread().is_some()
+    }
+
+    /// The tail heights from `from` up may be unchecked again.
+    fn uncheck_tail(&mut self, from: u64) {
+        self.tail_checked = self.tail_checked.min(from.saturating_sub(1));
+    }
+
+    /// A reorg replaced the blocks above `fork`: their full blocks are unread
+    /// (P6-X98). P6-X123 (mainnet): the new ones are read whether or not this
+    /// session's range held the old ones, and the next session knows.
+    fn hidden_reorged(&mut self, fork: u64) {
+        self.hidden_fetched.retain(|h| *h <= fork);
+        self.uncheck_tail(fork.saturating_add(1));
+        if self.hidden_list.is_none() {
+            return;
+        }
+        if self.fast_restored {
+            if self.hidden_through().is_some_and(|t| t > fork) {
+                self.persist_hidden_through(fork);
+            }
+        } else if let Some((floor, top)) = self.catchup_range {
+            self.catchup_range = Some((floor.min(fork), top));
+            self.persist_catchup_unchecked();
+        }
+    }
+
     /// P4-B1-F11 decision 2: persist (or clear) `catchup_unchecked_from`,
     /// the lowest tail height of the frozen catch-up range not yet in
     /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
@@ -4803,19 +5001,16 @@ impl SpvRuntime {
     /// whole tail is fetched, or with the range itself (a fast restore).
     /// Best-effort, like `persist_scanned_height`: a write failure only
     /// makes the tail re-fetch (safe), never skip.
-    fn persist_catchup_unchecked(&self) {
+    fn persist_catchup_unchecked(&mut self) {
+        let unchecked = self.first_unread();
+        if let Some((floor, tip)) = self.catchup_range {
+            // Everything below is checked: the next walk begins here.
+            let checked = unchecked.map_or(tip, |h| h.saturating_sub(1));
+            self.tail_checked = self.tail_checked.max(checked.max(floor));
+        }
         let Some(path) = self.catchup_db_path() else {
             return;
         };
-        let mut unchecked: Option<u64> = None;
-        if let Some((floor, tip)) = self.catchup_range {
-            let gap = tip.saturating_sub(floor);
-            if gap > 0 {
-                let take = gap.min(self.catchup_window);
-                let lowest = tip - take + 1;
-                unchecked = (lowest..=tip).find(|height| !self.hidden_checked(*height));
-            }
-        }
         let value = unchecked
             .map(|height| height.to_string())
             .unwrap_or_default();
@@ -4823,6 +5018,13 @@ impl SpvRuntime {
             eprintln!(
                 "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
             );
+            return;
+        }
+        // A fast-restored session does not read the blocks that come later.
+        if let Some((_, top)) = self.catchup_range
+            && !self.fast_restored
+        {
+            self.persist_hidden_through(top);
         }
     }
 
@@ -6343,6 +6545,14 @@ impl SpvRuntime {
                     // is paused leaves a marker for the side's scan step
                     // to resume from. P6-X15 (X03-R): NOT best-effort; a
                     // failed write is held in `pending_rewind`.
+                    if self.hidden_list.is_some() {
+                        // P6-X123: an import into the running app scans HERE,
+                        // not in the startup phase: its range is frozen as
+                        // there, or nothing of it is read in full. The blocks
+                        // read before were matched against no wallet.
+                        self.hidden_fetched.clear();
+                        self.freeze_catchup(start);
+                    }
                     self.rollback_scanned_height(start.saturating_sub(1))?;
                     self.appear_scan(wallet, start, grown)?;
                 } else {
@@ -6379,7 +6589,9 @@ impl SpvRuntime {
         // `steady_owed_at_round_end`). One line for both.
         let recheck_ran = std::mem::take(&mut self.recheck_ran);
         let step_moved = std::mem::take(&mut self.steady_owed_at_round_end);
-        if recheck_ran || step_moved {
+        // P6-X123: or an appeared wallet's scan ended and its blocks are still
+        // to be read in full: the pass that reads them owes the report.
+        if recheck_ran || step_moved || (appear_start.is_some() && self.tail_owed()) {
             self.emit_steady(self.tip.height);
         }
         // P6-X77-f1: a round that owes no report can still be the one that
@@ -6390,6 +6602,7 @@ impl SpvRuntime {
         // P4F-5 decision 1: each steady round re-runs the asset-metadata
         // resolution step (throttled per asset inside).
         self.resolve_held_assets();
+        self.note_scan_covered();
         // P6-X52b (X34 review C6): the scan a pump-path header extension
         // was fetched for is done — hand the header space back.
         self.prune_after_pump_scan(wallet);
@@ -6561,6 +6774,8 @@ impl SpvRuntime {
     ///   paused;
     /// - a growth floor is set or cannot be read (its re-check reads the
     ///   blocks from the floor up);
+    /// - blocks of the full-block tail are unread ([`Self::tail_owed`], P6-X123:
+    ///   each is proved against its stored header);
     /// - the stored marker is unset, unreadable or below the tip (a failed
     ///   or withheld batch, a rewind, an appeared wallet's unfinished
     ///   scan), or no tip is known.
@@ -6580,6 +6795,7 @@ impl SpvRuntime {
     /// prunes (P6-X45b, X52b review C1).
     fn prune_after_pump_scan(&mut self, wallet: &impl WalletWatch) {
         if !self.prune_owed
+            || self.tail_owed()
             || self.pump_uncovered
             || self.pending_rewind.is_some()
             || self.pending_growth_floor.is_some()
@@ -6604,6 +6820,26 @@ impl SpvRuntime {
         }
         self.prune_owed = false;
         self.side.prune_after_scan(wallet.min_tx_height());
+    }
+
+    /// P6-X123 (mainnet): [`Self::scan_covered`] for a scan that ended in a
+    /// round (an import into the running app), as the startup phase sets it.
+    /// The first-scan flag now stands until the tail is read too, and a find
+    /// there would otherwise widen its floor to the wallet's start.
+    fn note_scan_covered(&mut self) {
+        if self.hidden_list.is_some()
+            && !self.scan_covered
+            && !self.pump_uncovered
+            && self.pending_rewind.is_none()
+            && self.pending_growth_floor.is_none()
+            && !self.watch.is_empty()
+            && !rl_spv::scan::scanner::scan_paused()
+            && self.tip.height > 0
+            && self.stored_marker().is_some_and(|m| m >= self.tip.height)
+            && matches!(self.growth_floor(), Ok(None))
+        {
+            self.scan_covered = true;
+        }
     }
 
     /// P4F-13 (Fable F017): the own addresses a delivered tx pays — its
@@ -7251,6 +7487,7 @@ impl SpvRuntime {
     /// P6-X98: the full blocks from `height` up are owed a second read.
     fn owe_hidden_reread(&mut self, height: u64) {
         self.hidden_reread_from = min_height(self.hidden_reread_from, Some(height));
+        self.uncheck_tail(height);
     }
 
     /// P6-X98: the growth floor that stands or waits to be written: the
@@ -7317,13 +7554,18 @@ impl SpvRuntime {
     /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: plan the heights to
     /// fetch this session — the union of the waiting hidden txs' ranges
     /// (`[start ..= tip]`, `start` the tip at first sight this session or
-    /// the wallet floor) and the full-block catch-up tail: the last
-    /// `min(gap, window)` heights of this session's scan range
-    /// `(scanned_height, tip]` (decision 1). Each height is fetched at
+    /// the wallet floor) and the full-block catch-up tail of this session's
+    /// scan range `(scanned_height, tip]` (decision 1,
+    /// [`Self::tail_heights`]). Each height is fetched at
     /// most once per session through the one shared cursor; a height
     /// without a stored header (never synced) is skipped — the pass must
-    /// never abort sync (F5 decision 3). A gap longer than the window
-    /// warns once that the older remainder stays unchecked.
+    /// never abort sync (F5 decision 3). On a chain with a window, a gap
+    /// longer than it warns once that the older remainder stays unchecked.
+    ///
+    /// P6-X123 (mainnet): the tail follows the scan: a hidden tx that spends a
+    /// coin the scan has not found yet looks like a stranger's, so only
+    /// heights up to the stored marker are planned, and none while the scan is
+    /// paused.
     ///
     /// P6-X98 (X69f review C1): while a growth floor stands, the tail above it
     /// waits for the re-check, which may find coins its blocks spend. A waiting
@@ -7335,7 +7577,9 @@ impl SpvRuntime {
             && let Some(from) = self.hidden_reread_from.take()
         {
             self.hidden_fetched.retain(|h| *h < from);
+            self.uncheck_tail(from);
         }
+        self.extend_catchup();
         let waiting = self.waiting_hidden()?;
         let mut heights: BTreeSet<u64> = BTreeSet::new();
         if !waiting.is_empty() {
@@ -7360,27 +7604,32 @@ impl SpvRuntime {
             }
         }
         // P4-B1-F6 decision 1: the full-block tail of the scan range —
-        // frozen at this session's scan start, capped at the window.
+        // frozen at this session's scan start.
         if let Some((floor, base_tip)) = self.catchup_range {
+            let mut last = owed.map_or(base_tip, |floor| floor.min(base_tip));
+            if self.hidden_list.is_some() && !self.fast_restored {
+                if rl_spv::scan::scanner::scan_paused() {
+                    last = 0;
+                } else if self.wallet_db.is_some() {
+                    last = last.min(self.stored_marker().unwrap_or(0));
+                }
+            }
+            heights.extend(
+                self.tail_heights(floor, base_tip, self.tail_checked)
+                    .take_while(|h| *h <= last),
+            );
             let gap = base_tip.saturating_sub(floor);
-            if gap > 0 {
-                let take = gap.min(self.catchup_window);
-                let last = owed.map_or(base_tip, |floor| floor.min(base_tip));
-                for h in (base_tip - take + 1)..=last {
-                    heights.insert(h);
-                }
-                if gap > self.catchup_window && !self.catchup_warned {
-                    self.catchup_warned = true;
-                    self.emit(Event::Warning(CoreWarning::Message(format!(
-                        "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
-                         full-block window of {} blocks; hidden payments in heights \
-                         {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
-                         covers them",
-                        self.catchup_window,
-                        floor + 1,
-                        base_tip - self.catchup_window
-                    ))));
-                }
+            if self.hidden_list.is_none() && gap > self.catchup_window && !self.catchup_warned {
+                self.catchup_warned = true;
+                self.emit(Event::Warning(CoreWarning::Message(format!(
+                    "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
+                     full-block window of {} blocks; hidden payments in heights \
+                     {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
+                     covers them",
+                    self.catchup_window,
+                    floor + 1,
+                    base_tip - self.catchup_window
+                ))));
             }
         }
         // P4F-15 (finding 031): the round's shared store — read-only
@@ -7410,7 +7659,17 @@ impl SpvRuntime {
             None => None,
         };
         let out = out.unwrap_or_default();
-        Ok(HiddenCatchupPlan { heights: out })
+        let first = match &self.hidden_list {
+            Some(list) => out
+                .partition_point(|(h, _)| *h <= list.end())
+                .min(list.len().saturating_add(HIDDEN_SLICE))
+                .max(HIDDEN_SLICE),
+            None => HIDDEN_SLICE,
+        };
+        Ok(HiddenCatchupPlan {
+            heights: out,
+            first,
+        })
     }
 
     /// P4-B1-F5 decision 3 + P4-B1-F6 decision 3: prove the fetched
@@ -7524,6 +7783,7 @@ impl SpvRuntime {
             let here: HashSet<u64> = proven.iter().map(|(h, _, _)| *h).collect();
             self.hidden_fetched
                 .retain(|h| *h < from || here.contains(h));
+            self.uncheck_tail(from);
         }
         let confirmed = self.book_hidden(&proven, &members)?;
         // Not settled until that re-check ran: the next round says so again.
@@ -7531,6 +7791,34 @@ impl SpvRuntime {
             self.emit_steady(0);
         }
         Ok(confirmed)
+    }
+
+    /// P6-X123: one slice of a pass ([`run_hidden_slices`]):
+    /// [`Self::catch_up_hidden_batch`], and whether a growth floor stands now
+    /// (the tail above it waits for the re-check: the pass ends).
+    pub fn catch_up_hidden_slice(
+        &mut self,
+        wallet: &impl WalletWatch,
+        fetched: &[(u64, Hash256, Option<Block>)],
+    ) -> Result<(usize, bool), CoreError> {
+        let confirmed = self.catch_up_hidden_batch(wallet, fetched)?;
+        Ok((confirmed, self.owed_floor()?.is_some()))
+    }
+
+    /// The end of a pass. P4-B1-F11 decision 2: persist what it left unfetched
+    /// (the per-batch writes already track it; this covers a pass whose
+    /// batches all failed and never applied). P6-X123 (mainnet): the pass that
+    /// read the last unread blocks settles what the rounds had to leave owed,
+    /// without waiting for the next one.
+    pub fn end_hidden_pass(&mut self) {
+        self.persist_catchup_unchecked();
+        if self.hidden_list.is_none() || self.pump_uncovered || self.tail_owed() {
+            return;
+        }
+        if self.scan_sync_owed {
+            self.emit_steady(self.tip.height);
+        }
+        self.note_settled();
     }
 
     /// The fetched blocks that their STORED headers prove, in the order
@@ -7658,7 +7946,17 @@ impl SpvRuntime {
         for (height, block_hash, block) in proven {
             self.hidden_fetched.insert(*height);
             // F2 invariant: the verified header time lands before `Mined`.
-            self.note_verified_header_time(*height, *block_hash)?;
+            // P6-X123: a block with nothing to book needs none (each is a
+            // write of its own, and the list is thousands of blocks).
+            if relevant.iter().any(|(h, _, _)| h == height)
+                || (!waiting.is_empty()
+                    && block
+                        .transactions
+                        .iter()
+                        .any(|t| waiting_ids.contains(&t.txid())))
+            {
+                self.note_verified_header_time(*height, *block_hash)?;
+            }
             for (id, tx) in &waiting {
                 if block.transactions.iter().any(|t| t.txid() == *id) {
                     self.apply_ledger(&LedgerEvent::Mined {
@@ -8049,7 +8347,7 @@ impl SpvRuntime {
                 if reorg {
                     self.reorg_fork = Some(fork_height);
                     // P6-X98: the blocks that replace these are unread.
-                    self.hidden_fetched.retain(|h| *h <= fork_height);
+                    self.hidden_reorged(fork_height);
                     self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                     self.emit_rolled(&rolled, &|_| true);
                 }
@@ -8101,7 +8399,7 @@ impl SpvRuntime {
                 // hand-over's `.min` in `hand_tip_to_attached_ledger` stays,
                 // harmless: it also covers a tip state set any other way.)
                 self.tip.pow_verified_through = self.tip.pow_verified_through.min(fork_height);
-                self.hidden_fetched.retain(|h| *h <= fork_height);
+                self.hidden_reorged(fork_height);
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                 self.emit_rolled(&rolled, &|_| true);
             }
@@ -8771,8 +9069,10 @@ impl SpvRuntime {
     /// wallet and a settled scan, as the `(height, target)` of a `Scanning`
     /// report; `None` when nothing does. Owed: a growth floor (its re-check
     /// has not finished; the height is the re-check's cursor), a floor or a
-    /// marker rewind that waits to be written, and a stored marker below
-    /// `behind`. A paused scan owes nothing here (P5-FX-004a: the pause has
+    /// marker rewind that waits to be written, a stored marker below
+    /// `behind`, and (P6-X123, mainnet) unread blocks of the full-block tail
+    /// ([`Self::tail_owed`]; the height stays below the tip for them, so
+    /// nothing reads it as done). A paused scan owes nothing here (P5-FX-004a: the pause has
     /// its own fact, and the phase ends steady as before). No wallet, or
     /// no watch: nothing to scan.
     fn scan_owes(&mut self, behind: u64) -> Option<(u64, u64)> {
@@ -8802,6 +9102,7 @@ impl SpvRuntime {
         }
         match marker {
             Some(m) if m < behind => Some((m, tip)),
+            _ if self.tail_owed() => Some((at.min(tip.saturating_sub(1)), tip)),
             _ => None,
         }
     }
@@ -8932,7 +9233,9 @@ impl SpvRuntime {
             self.read_setting(path, crate::send::FIRST_SCAN_PENDING_KEY)
                 .is_some_and(|v| v != "0")
         });
-        match first && self.stored_marker().is_none_or(|m| m < tip) {
+        // P6-X123: nor is it over while its blocks are still read in full.
+        let short = self.stored_marker().is_none_or(|m| m < tip) || self.tail_owed();
+        match first && short {
             true => ScanState::Initial,
             false => ScanState::CatchUp,
         }
@@ -8999,6 +9302,14 @@ impl SpvRuntime {
             (SyncPhase::Scanning, 0)
         } else {
             (phase, height)
+        };
+        // P6-X123: a scan at the tip reads as done (the first-scan screens
+        // settle on it), so no report puts it there while blocks of the
+        // full-block tail are unread.
+        let height = if phase == SyncPhase::Scanning && height >= target && self.tail_owed() {
+            target.saturating_sub(1)
+        } else {
+            height
         };
         self.emit(Event::Sync(SyncProgress {
             phase,
@@ -9727,7 +10038,10 @@ pub(crate) fn publish_round_tokens() -> RoundTokens {
 /// slot and steady). The pump thread's start condition beside the cached
 /// `SteadyState`: a start that ends with a re-check still owed reports
 /// `Scanning`, and the rounds are what finish that re-check.
-pub(crate) fn spv_startup_done() -> bool {
+///
+/// P6-X123: or with full blocks still unread. The CLI's sync loop runs its
+/// rounds on the same condition.
+pub fn spv_startup_done() -> bool {
     crate::core::with_runtime(|rt| Ok(rt.spv.as_ref().is_some_and(|s| s.started))).unwrap_or(false)
 }
 
@@ -10434,13 +10748,14 @@ pub async fn fetch_hidden_blocks(
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch the
-/// whole plan in ONE call (P6-F014b — `fetch_full_blocks` spreads the
-/// the 16-block chunks across the wired peers concurrently, one
+/// tail of the scan range), then runs [`run_hidden_slices`]: fetch one slice
+/// of the plan in ONE call (P6-F014b — `fetch_full_blocks` spreads the
+/// 16-block chunks across the wired peers concurrently, one
 /// kept-open connection per peer; the default trait implementation
 /// degrades to one-by-one fetches), prove every block against the
-/// STORED header's root (`verify_full_block`, F4) and book the result
-/// ([`SpvRuntime::catch_up_hidden_batch`]) — a pass cut short keeps what
+/// STORED header's root (`verify_full_block`, F4), book the result
+/// ([`SpvRuntime::catch_up_hidden_batch`]) and go on to the next slice
+/// (P6-X123) — a pass cut short keeps what
 /// it proved, and an own tx is booked the moment its block lands (P4-B1-F10
 /// decision 2). A failed check or a silent peer leaves that height
 /// unfetched — the next pass retries it on another endpoint; the pass
@@ -10448,59 +10763,122 @@ pub async fn fetch_hidden_blocks(
 /// sync, including the catch-up: once it passes the pass stops fetching
 /// (what booked stays booked) and lets the sync exit as before. `None`
 /// (no `--timeout`, also `restore --fast`) fetches the whole plan exactly
-/// as before. Returns how many txids were confirmed on this pass.
+/// as before. P6-X123: a slice that leaves a growth floor ends the pass (the
+/// tail above it waits for the re-check; the next round plans again), and a
+/// closing app ends it between slices and inside a fetch. Returns how many
+/// txids were confirmed on this pass.
 pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
-    let (heights, fetcher) = crate::core::with_runtime(|rt| {
+    let (plan, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
             .as_mut()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        Ok((
-            spv.plan_hidden_catchup()?.heights,
-            spv.hidden_fetcher.clone(),
-        ))
+        Ok((spv.plan_hidden_catchup()?, spv.hidden_fetcher.clone()))
     })?;
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
+    // An empty plan fetched nothing: the stored tail is already current.
+    if plan.heights.is_empty() {
+        return Ok(0);
+    }
     // P6-F014b (finding 014 item 5): while the full-block pass runs, the
-    // scan line names what is happening ("verifying the last 720
-    // blocks") instead of a finished-looking `scanning N/N eta 0s`.
+    // scan line names what is happening ("reading 2,638 blocks for futures
+    // and assets") instead of a finished-looking `scanning N/N eta 0s`.
     // The step lives in a process slot the CLI and GUI read; the nudge
     // re-emits the progress so both refresh it mid-pass.
-    let has_work = !heights.is_empty();
-    if has_work {
-        set_sync_step(Some(format!(
-            "verifying the last {} blocks",
-            group_digits(heights.len() as u64)
-        )));
-        nudge_sync_progress();
-    }
-    let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
-        crate::core::with_runtime(|rt| {
-            catch_up_held(rt, |spv, held| spv.catch_up_hidden_batch(held, fetched))
-        })
-    })
-    .await;
+    let named = plan.heights.len() > HIDDEN_QUIET_PLAN;
+    let pass = run_hidden_slices(
+        &*fetcher,
+        &plan,
+        deadline,
+        |left| {
+            if named {
+                set_sync_step(Some(hidden_step_line(left)));
+                nudge_sync_progress();
+            }
+        },
+        |fetched| {
+            crate::core::with_runtime(|rt| {
+                catch_up_held(rt, |spv, held| spv.catch_up_hidden_slice(held, fetched))
+            })
+        },
+    );
+    let confirmed = or_stopped(pass, rl_spv::scan::scanner::stop_requested)
+        .await
+        .unwrap_or(Ok(0));
     // P6-X60: cleared on the error path too — the first-scan screens hold
     // their settle while a step shows, so a leaked label would hold them.
-    if has_work {
+    if named {
         set_sync_step(None);
         nudge_sync_progress();
     }
     let confirmed = confirmed?;
-    // P4-B1-F11 decision 2: persist what the pass left unfetched after
-    // the pass (the per-batch writes already track it; this covers a pass
-    // whose batches all failed and never applied). An empty plan fetched
-    // nothing — the stored value is already current.
-    if !heights.is_empty() {
-        crate::core::with_runtime(|rt| {
-            if let Some(spv) = rt.spv.as_ref() {
-                spv.persist_catchup_unchecked();
-            }
-            Ok(())
-        })?;
+    crate::core::with_runtime(|rt| {
+        if let Some(spv) = rt.spv.as_mut() {
+            spv.end_hidden_pass();
+        }
+        Ok(())
+    })?;
+    Ok(confirmed)
+}
+
+/// P6-X123: the step line of the full-block pass, `left` blocks before its
+/// end.
+fn hidden_step_line(left: usize) -> String {
+    let blocks = if left == 1 { "block" } else { "blocks" };
+    format!(
+        "reading {} {blocks} for futures and assets",
+        group_digits(left as u64)
+    )
+}
+
+/// `work`, or `None` when the app is closing before it ends (a full-block
+/// fetch can take minutes on slow peers; what is dropped is asked again).
+async fn or_stopped<T>(work: impl Future<Output = T>, closing: impl Fn() -> bool) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        match tokio::time::timeout(HIDDEN_STOP_POLL, work.as_mut()).await {
+            Ok(done) => return Some(done),
+            Err(_) if closing() => return None,
+            Err(_) => {}
+        }
+    }
+}
+
+/// P6-X123: the plan, one slice after the other ([`run_hidden_catchup`] each:
+/// fetch, prove, book): the first takes [`HiddenCatchupPlan::first`] heights,
+/// every other [`HIDDEN_SLICE`]. `show` is told before each slice how many
+/// blocks are left. `apply` books a slice and returns how many txids it
+/// confirmed and whether a growth floor stands now. The pass ends early on
+/// such a floor, on a slice that brought no block at all, past the `deadline`
+/// and while the app closes; the next round plans what is left.
+pub async fn run_hidden_slices(
+    fetcher: &dyn HiddenBlockFetcher,
+    plan: &HiddenCatchupPlan,
+    deadline: Option<Instant>,
+    mut show: impl FnMut(usize),
+    mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<(usize, bool), CoreError>,
+) -> Result<usize, CoreError> {
+    let mut left = plan.heights.as_slice();
+    let mut take = plan.first.max(1);
+    let mut confirmed = 0usize;
+    while !left.is_empty() && !rl_spv::scan::scanner::stop_requested() {
+        let (slice, rest) = left.split_at(take.min(left.len()));
+        show(left.len());
+        let mut go_on = false;
+        confirmed += run_hidden_catchup(fetcher, slice, deadline, |fetched| {
+            let (booked, floor) = apply(fetched)?;
+            go_on = !floor;
+            Ok(booked)
+        })
+        .await?;
+        if !go_on {
+            break;
+        }
+        left = rest;
+        take = HIDDEN_SLICE;
     }
     Ok(confirmed)
 }
@@ -18178,6 +18556,109 @@ mod v41a_tests {
         assert!(unwound.is_err(), "the panic goes on unwinding");
         let rt = fx.rt.lock().unwrap_or_else(|p| p.into_inner());
         assert!(rt.spv.is_some(), "the runtime was put back");
+    }
+
+    /// P6-X123: the step says what the full-block pass reads while it reads
+    /// it, and is gone when the pass ends (the first-scan screens wait for
+    /// that).
+    #[test]
+    fn the_step_line_names_the_blocks() {
+        let line = "reading 2,638 blocks for futures and assets";
+        assert_eq!(hidden_step_line(2_638), line);
+        assert_eq!(
+            hidden_step_line(1),
+            "reading 1 block for futures and assets"
+        );
+
+        struct Steps(Mutex<Vec<Option<String>>>);
+        impl HiddenBlockFetcher for Steps {
+            fn fetch<'a>(
+                &'a self,
+                _hash: Hash256,
+            ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    self.0.lock().expect("steps lock").push(spv_sync_step());
+                    Err(HiddenFetchError {
+                        endpoint: "none".to_owned(),
+                        reason: "not served".to_owned(),
+                    })
+                })
+            }
+        }
+        let _guard = crate::core::test_guard();
+        let fx = Fixture::new("x123-step");
+        let chain = x52a_store(&fx, "chain", 0, 100);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let steps = Arc::new(Steps(Mutex::new(Vec::new())));
+        let (spv, _rx) = x52a_spv(&fx, side, Some(&chain));
+        let mut spv = spv.with_hidden_fetcher(Some(steps.clone()));
+        spv.startup(&RtWatch::new(fx.rt.clone(), false))
+            .expect("the startup completes");
+        let cfg = fx.rt.lock().expect("runtime lock").cfg.clone();
+        let core = crate::api::Core::start(cfg).expect("the core starts");
+        crate::core::with_runtime(|rt| {
+            rt.spv = Some(spv);
+            Ok(())
+        })
+        .expect("the runtime is in the slot");
+        let confirmed = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime")
+            .block_on(spv_catch_up_hidden(None))
+            .expect("the pass ends");
+        assert_eq!(confirmed, 0);
+        let steps = steps.0.lock().expect("steps lock").clone();
+        assert_eq!(steps.len(), 100);
+        let line = "reading 100 blocks for futures and assets";
+        assert!(
+            steps.iter().all(|s| s.as_deref() == Some(line)),
+            "{steps:?}"
+        );
+        assert_eq!(spv_sync_step(), None);
+        drop(core);
+    }
+
+    /// P6-X123: an import into the running app scans in a round. Its end is
+    /// the scan phase's: a find in the full blocks, made while the first-scan
+    /// flag still stands for them, is checked from its own block, not from
+    /// the wallet's start again.
+    #[test]
+    fn a_first_scan_that_ends_in_a_round_is_covered() {
+        let fx = Fixture::new("x123-covered");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let wallet = X52aLateWallet::new(&fx);
+        let (spv, _rx) = x52a_spv(&fx, side, None);
+        let list = crate::hidden_heights::HiddenList::default();
+        let mut spv = spv.with_hidden_list(Some(list));
+        spv.startup(&wallet).expect("the startup completes");
+        // As the attach of the imported wallet leaves it.
+        spv.scan_covered = false;
+        fx.db()
+            .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1")
+            .expect("write");
+        wallet.open.store(true, Ordering::SeqCst);
+        spv.pump(&wallet).expect("the appear round completes");
+        fx.db()
+            .settings_set(crate::send::FIRST_SCAN_PENDING_KEY, "1")
+            .expect("write");
+        assert_eq!(spv.widened_floor(50).ok(), Some(50));
+    }
+
+    /// P6-X123: a closing app ends a fetch that would go on for minutes.
+    #[test]
+    fn a_closing_app_ends_the_fetch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let asked = AtomicU32::new(0);
+        let closing = || asked.fetch_add(1, Ordering::SeqCst) == 1;
+        let cut = rt.block_on(or_stopped(std::future::pending::<u8>(), closing));
+        assert_eq!((cut, asked.load(Ordering::SeqCst)), (None, 2));
+        let whole = rt.block_on(or_stopped(async { 5u8 }, || true));
+        assert_eq!(whole, Some(5));
     }
 
     /// Item 7b, the other side: an appear scan that reaches its end in the

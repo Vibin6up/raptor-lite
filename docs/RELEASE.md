@@ -79,6 +79,13 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
 Michael 11-25: the P6-G gate tags the release candidate `v1.0.0-rc.1`; after the final gate,
 card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `v1.0.0`.
 
+- [ ] **The futures list (P6-X123).** `cargo xtask hidden-list <blocks dir> <list end>` reads a
+  mainnet Core's `blk*.dat` files (read-only; Core may run) and writes
+  `crates/rl-core/src/hidden_heights_mainnet.bin`: the blocks up to the list's end that hold a
+  future or an asset transaction. Take the node's tip minus 1,000, rounded down to a thousand, as
+  the end, and put the five numbers it prints into `crates/rl-core/src/hidden_heights.rs`
+  (`LIST_END` and the test). An old list is never wrong: a Private import reads every block above
+  its end in full, so it only costs those reads (about 1.6 KB a block, 720 blocks a day).
 - [ ] `CHANGELOG.md` lists the user-visible changes on the commit to tag. Before the P6-G step
   below they sit under `[Unreleased]`, which must not be empty: until then it holds everything in
   v1, and no release heading exists yet.

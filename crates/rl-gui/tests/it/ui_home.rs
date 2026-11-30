@@ -2440,7 +2440,7 @@ mod p6_x110_sync_bar {
             (sp(Scanning, TIP - 5, TIP), none()),
             (
                 sp(Scanning, TIP, TIP),
-                with_step("verifying the last 720 blocks"),
+                with_step("reading 2,638 blocks for futures and assets"),
             ),
             (sp(SteadyState, TIP, TIP), none()),
         ];

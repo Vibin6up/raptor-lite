@@ -1138,8 +1138,8 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
 /// the first-scan screens' lines (P6-UI2g). Title priority mirrors
 /// `format::sync_pill`: a retry is urgent, then a header extension (its
 /// own bar and count: the scan numbers cannot move meanwhile), then the
-/// step ("Verifying the last 720 blocks"), then the growth rescan's pass,
-/// then an uncovered range, then the phase.
+/// step ("Reading 2,638 blocks for futures and assets"), then the growth
+/// rescan's pass, then an uncovered range, then the phase.
 #[must_use]
 pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     let height = u64::from(p.height);
@@ -1846,7 +1846,7 @@ mod tests {
     #[test]
     fn restore_lines_step_beats_the_phase() {
         // P6-F014b's runtime step text reads like the pill's: the first
-        // char uppercased ("Verifying the last 720 blocks").
+        // char uppercased ("Reading 2,638 blocks for futures and assets").
         let p = sp(
             SyncPhase::Scanning,
             412_000,
@@ -1857,8 +1857,8 @@ mod tests {
             None,
         );
         assert_eq!(
-            restore_lines(&p, Some("verifying the last 720 blocks")).title,
-            "Verifying the last 720 blocks"
+            restore_lines(&p, Some("reading 2,638 blocks for futures and assets")).title,
+            "Reading 2,638 blocks for futures and assets"
         );
         // An empty step falls through to the phase.
         assert_eq!(restore_lines(&p, Some("")).title, "Scanning blocks");
@@ -2015,7 +2015,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            restore_lines(&retry, Some("verifying the last 720 blocks")).title,
+            restore_lines(&retry, Some("reading 2,638 blocks for futures and assets")).title,
             "Retrying in 45 s"
         );
         // An uncovered range keeps the pill's wording verbatim.

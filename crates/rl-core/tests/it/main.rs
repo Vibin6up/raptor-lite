@@ -42,6 +42,7 @@ mod futures_triggers;
 mod header_prune_cover;
 mod header_times;
 mod hidden_catchup;
+mod hidden_list;
 mod live_scan;
 mod mainnet_shape;
 mod queries;

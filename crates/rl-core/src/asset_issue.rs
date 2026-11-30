@@ -820,7 +820,7 @@ fn is_synced(rt: &CoreRuntime, db: &WalletDb) -> bool {
 }
 
 /// P6-AS7 (A6 review C5): the full-block catch-up for hidden transactions
-/// still has blocks of the startup scan's last 720 (its window) to fetch.
+/// still has blocks of the scan's tail to fetch.
 /// Its own record says so: `catchup_unchecked_from` holds the lowest height
 /// it has not checked, written before the scan starts and emptied once every
 /// one is (`SpvRuntime::persist_catchup_unchecked`). A record that cannot be read
