@@ -48,7 +48,7 @@ export component KitToggle inherits FocusScope {
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.checked;
-    accessible-label: root.label == "" ? "toggle" : root.label;
+    accessible-label: root.label == "" ? @tr("toggle") : root.label;
     accessible-enabled: !root.disabled;
 
     // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).

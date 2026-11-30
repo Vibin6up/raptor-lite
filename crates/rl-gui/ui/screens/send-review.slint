@@ -134,7 +134,7 @@ export global SendReview {
     in property<bool> unlocked: false;
     // The row's text ("Unlocked 3:10": the window time, or the idle time
     // left with the switch off).
-    in property<string> unlocked-text: "Unlocked";
+    in property<string> unlocked-text: @tr("Unlocked");
     in property<bool> code-shown: false;
     // The code DATA (the code box two-way binds it); read into a
     // SecretString at the press and emptied on every exit path.
@@ -174,7 +174,7 @@ export global SendReview {
 /// (send-review-future.slint, route 11) renders the same panel with its
 /// own title.
 export component SendReviewSheet inherits Rectangle {
-    in property<string> screen-title: "Review send";
+    in property<string> screen-title: @tr("Review send");
     background: Theme.bg;
 
     // P6-V01 (Fable 006): Enter in an expander field presses Build when it
@@ -291,9 +291,9 @@ export component SendReviewSheet inherits Rectangle {
                     // expander hides below — an asset spend can't be a
                     // future).
                     accessible-label: SendReview.is-issue ? SendReview.issue-title
-                        : SendReview.is-asset ? "Review asset send" : root.screen-title;
+                        : SendReview.is-asset ? @tr("Review asset send") : root.screen-title;
                     text: SendReview.is-issue ? SendReview.issue-title
-                        : SendReview.is-asset ? "Review asset send" : root.screen-title;
+                        : SendReview.is-asset ? @tr("Review asset send") : root.screen-title;
                     color: Theme.text;
                     font-size: Theme.t-title;
                     font-weight: 600;
@@ -387,7 +387,7 @@ export component SendReviewSheet inherits Rectangle {
                                 accessible-role: none;
                                 horizontal-stretch: 1;
                                 overflow: elide;
-                                text: "Recipient";
+                                text: @tr("Recipient");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                             }
@@ -454,7 +454,7 @@ export component SendReviewSheet inherits Rectangle {
                 if SendReview.fee-included: Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Recipient gets " + SendReview.recipient-gets;
+                    accessible-label: @tr("Recipient gets {}", SendReview.recipient-gets);
 
                     HorizontalLayout {
                         width: parent.width;
@@ -465,7 +465,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: "Recipient gets";
+                            text: @tr("Recipient gets");
                             color: Theme.muted;
                             font-size: Theme.t-body;
                         }
@@ -483,7 +483,8 @@ export component SendReviewSheet inherits Rectangle {
                 if !SendReview.is-issue: fee-miner := Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: (SendReview.fee-included ? "Fee " : "Miner fee ") + SendReview.miner-fee;
+                    accessible-label: SendReview.fee-included ? @tr("Fee {}", SendReview.miner-fee)
+                        : @tr("Miner fee {}", SendReview.miner-fee);
 
                     HorizontalLayout {
                         width: parent.width;
@@ -494,7 +495,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: SendReview.fee-included ? "Fee" : "Miner fee";
+                            text: SendReview.fee-included ? @tr("Fee") : @tr("Miner fee");
                             color: Theme.muted;
                             font-size: Theme.t-body;
                         }
@@ -514,7 +515,7 @@ export component SendReviewSheet inherits Rectangle {
                 if SendReview.fee-note != "": Rectangle {
                     height: Theme.s4;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Fee " + SendReview.fee-note;
+                    accessible-label: @tr("Fee {}", SendReview.fee-note);
 
                     HorizontalLayout {
                         width: parent.width;
@@ -535,7 +536,8 @@ export component SendReviewSheet inherits Rectangle {
                 if SendReview.special-fee != "" && !SendReview.is-issue: Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: (SendReview.is-asset ? "Special (asset) fee " : "Special (future) fee ") + SendReview.special-fee;
+                    accessible-label: SendReview.is-asset ? @tr("Special (asset) fee {}", SendReview.special-fee)
+                        : @tr("Special (future) fee {}", SendReview.special-fee);
 
                     HorizontalLayout {
                         width: parent.width;
@@ -546,7 +548,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: SendReview.is-asset ? "Special (asset) fee" : "Special (future) fee";
+                            text: SendReview.is-asset ? @tr("Special (asset) fee") : @tr("Special (future) fee");
                             color: Theme.muted;
                             font-size: Theme.t-body;
                         }
@@ -578,7 +580,7 @@ export component SendReviewSheet inherits Rectangle {
                     background: Theme.warning;
                     border-radius: Theme.r-md;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Warning: " + w;
+                    accessible-label: @tr("Warning: {}", w);
 
                     warn-t := Text {
                         accessible-role: none;
@@ -588,7 +590,7 @@ export component SendReviewSheet inherits Rectangle {
                         // The wrap keeps the banner inside the column's
                         // width; the Rectangle above sizes to it.
                         wrap: word-wrap;
-                        text: "Warning: " + w;
+                        text: @tr("Warning: {}", w);
                         color: Theme.bg;
                         font-size: Theme.t-caption;
                     }
@@ -617,7 +619,7 @@ export component SendReviewSheet inherits Rectangle {
                 // future (the rebuild path is RTM-only); hidden for a
                 // same-coins Priority re-draft too (P6-V06-F1). ──
                 if !SendReview.is-asset && !SendReview.fee-included && !SendReview.same-coins: KitToggle {
-                    label: "Make this a Future";
+                    label: @tr("Make this a Future");
                     checked <=> SendReview.future-open;
                     changed => {
                         SendReview.future-toggled(SendReview.future-open);
@@ -636,7 +638,7 @@ export component SendReviewSheet inherits Rectangle {
                         // `validateFutureCoin` (consensus/tx_verify.cpp:109-111):
                         // `canSpend = isBlockMature || isTimeMature`.
                         rule-t := Text {
-                            text: "Set blocks, a time, or both. With both, it unlocks at whichever comes first.";
+                            text: @tr("Set blocks, a time, or both. With both, it unlocks at whichever comes first.");
                             wrap: word-wrap;
                             color: Theme.muted;
                             font-size: Theme.t-caption;
@@ -645,7 +647,7 @@ export component SendReviewSheet inherits Rectangle {
                         }
 
                         blocks-field := KitField {
-                            label: "Unlock after (blocks)";
+                            label: @tr("Unlock after (blocks)");
                             value <=> SendReview.blocks-text;
                             placeholder: "N";
                             edited(t) => {
@@ -665,7 +667,7 @@ export component SendReviewSheet inherits Rectangle {
 
                             days-field := KitField {
                                 horizontal-stretch: 1;
-                                label: "Days";
+                                label: @tr("Days");
                                 value <=> SendReview.days-text;
                                 placeholder: "D";
                                 edited(t) => {
@@ -678,7 +680,7 @@ export component SendReviewSheet inherits Rectangle {
 
                             hours-field := KitField {
                                 horizontal-stretch: 1;
-                                label: "Hours";
+                                label: @tr("Hours");
                                 value <=> SendReview.hours-text;
                                 placeholder: "H";
                                 edited(t) => {
@@ -691,7 +693,7 @@ export component SendReviewSheet inherits Rectangle {
 
                             minutes-field := KitField {
                                 horizontal-stretch: 1;
-                                label: "Minutes";
+                                label: @tr("Minutes");
                                 value <=> SendReview.minutes-text;
                                 placeholder: "M";
                                 edited(t) => {
@@ -712,7 +714,7 @@ export component SendReviewSheet inherits Rectangle {
                         }
 
                         if SendReview.need-one-year: KitToggle {
-                            label: "I understand — locked over one year";
+                            label: @tr("I understand — locked over one year");
                             checked <=> SendReview.ack-one-year;
                             changed => {
                                 SendReview.ack-one-year-changed(SendReview.ack-one-year);
@@ -720,7 +722,7 @@ export component SendReviewSheet inherits Rectangle {
                         }
 
                         if SendReview.need-ten-years: KitToggle {
-                            label: "I understand — locked over ten years";
+                            label: @tr("I understand — locked over ten years");
                             checked <=> SendReview.ack-ten-years;
                             changed => {
                                 SendReview.ack-ten-years-changed(SendReview.ack-ten-years);
@@ -728,7 +730,7 @@ export component SendReviewSheet inherits Rectangle {
                         }
 
                         build-btn := KitButton {
-                            text: SendReview.building ? "Building…" : "Build future send";
+                            text: SendReview.building ? @tr("Building…") : @tr("Build future send");
                             disabled: !SendReview.future-ready || SendReview.building;
                             clicked => {
                                 SendReview.build-future-pressed();
@@ -792,8 +794,10 @@ export component SendReviewSheet inherits Rectangle {
                 // P5-FX-008: what LEAVES the wallet — change and
                 // payments to our own addresses are already excluded
                 // (the VM's math, not the screen's).
-                accessible-label: (SendReview.is-issue ? "Total "
-                    : SendReview.fee-included ? "Total sent " : "Total leaving your wallet ") + SendReview.total;
+                accessible-label: SendReview.is-issue
+                    ? @tr("Total {}", SendReview.total)
+                    : SendReview.fee-included ? @tr("Total sent {}", SendReview.total)
+                    : @tr("Total leaving your wallet {}", SendReview.total);
 
                 HorizontalLayout {
                     width: parent.width;
@@ -807,8 +811,8 @@ export component SendReviewSheet inherits Rectangle {
                         // The label may elide at the narrowest width; the
                         // amount never does.
                         overflow: elide;
-                        text: SendReview.is-issue ? "Total"
-                            : SendReview.fee-included ? "Total sent" : "Total leaving your wallet";
+                        text: SendReview.is-issue ? @tr("Total")
+                            : SendReview.fee-included ? @tr("Total sent") : @tr("Total leaving your wallet");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
@@ -842,7 +846,7 @@ export component SendReviewSheet inherits Rectangle {
                 }
 
                 lock-now := KitButton {
-                    text: "Lock now";
+                    text: @tr("Lock now");
                     secondary: true;
                     disabled: SendReview.confirming;
                     clicked => {
@@ -855,7 +859,7 @@ export component SendReviewSheet inherits Rectangle {
             }
 
             if !SendReview.unlocked && !SendReview.code-shown : password-field := KitField {
-                label: "Password";
+                label: @tr("Password");
                 password: true;
                 value <=> SendReview.password;
                 error: SendReview.confirm-error;
@@ -907,10 +911,10 @@ export component SendReviewSheet inherits Rectangle {
             // P6-V19b: two-step unlock on and the window shut — the code
             // opens the window and the send goes inside it.
             if !SendReview.unlocked && SendReview.code-shown : code-field := KitField {
-                label: "Code";
+                label: @tr("Code");
                 value <=> SendReview.code;
                 error: SendReview.confirm-error;
-                placeholder: "6-digit code";
+                placeholder: @tr("6-digit code");
                 show-error-line: false;
                 // P6-X53: as the password box (no typing while the confirm is out).
                 disabled: SendReview.confirming;
@@ -952,9 +956,9 @@ export component SendReviewSheet inherits Rectangle {
 
             if SendReview.txid != "": Text {
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Sent " + SendReview.txid;
+                accessible-label: @tr("Sent {}", SendReview.txid);
                 height: Theme.s7;
-                text: "Sent " + SendReview.txid;
+                text: @tr("Sent {}", SendReview.txid);
                 color: Theme.muted;
                 font-size: Theme.t-caption;
             }
@@ -970,7 +974,7 @@ export component SendReviewSheet inherits Rectangle {
                 // accent Confirm (the old ghost chip predated
                 // KitButton's `secondary` flag).
                 cancel := KitButton {
-                    text: "Cancel";
+                    text: @tr("Cancel");
                     secondary: true;
                     disabled: SendReview.confirming || SendReview.txid != "";
                     clicked => {
@@ -979,8 +983,8 @@ export component SendReviewSheet inherits Rectangle {
                 }
 
                 confirm-btn := KitButton {
-                    text: SendReview.confirming ? "Sending…"
-                        : SendReview.is-issue ? SendReview.issue-confirm : "Confirm and send";
+                    text: SendReview.confirming ? @tr("Sending…")
+                        : SendReview.is-issue ? SendReview.issue-confirm : @tr("Confirm and send");
                     // The double-submit guard (decision 4): disabled
                     // while confirming, after a result, when the VM
                     // says not-armed or the shown box is empty (P6-V19b:

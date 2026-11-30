@@ -92,15 +92,15 @@ pub fn ceil_secs(d: Duration) -> u64 {
 /// (tests); "" = the button's plain state line.
 #[must_use]
 pub fn lock_detail(locks_in: Option<u64>, sending: Sending) -> String {
-    let locks = locks_in.map(|s| format!("Locks in {}", mmss(s)));
+    let locks = locks_in.map(|s| crate::i18n::tr_args("Locks in {}", &[&mmss(s)]));
     let send = match sending {
-        Sending::Open(s) => Some(format!("Sending open for {}", mmss(s))),
-        Sending::NeedsCode => Some("Sending needs your code".to_owned()),
-        Sending::NeedsPassword => Some("Sending needs your password".to_owned()),
+        Sending::Open(s) => Some(crate::i18n::tr_args("Sending open for {}", &[&mmss(s)])),
+        Sending::NeedsCode => Some(crate::i18n::tr("Sending needs your code").into_owned()),
+        Sending::NeedsPassword => Some(crate::i18n::tr("Sending needs your password").into_owned()),
         Sending::Off | Sending::Unknown => None,
     };
     match (locks, send) {
-        (Some(l), Some(s)) => format!("{l} · {s}"),
+        (Some(l), Some(s)) => crate::i18n::tr_args("{} · {}", &[&l, &s]),
         (Some(l), None) => l,
         (None, Some(s)) => s,
         (None, None) => String::new(),
@@ -112,8 +112,8 @@ pub fn lock_detail(locks_in: Option<u64>, sending: Sending) -> String {
 #[must_use]
 pub fn unlocked_text(secs: Option<u64>) -> String {
     secs.map_or_else(
-        || "Unlocked".to_owned(),
-        |s| format!("Unlocked {}", mmss(s)),
+        || crate::i18n::tr("Unlocked").into_owned(),
+        |s| crate::i18n::tr_args("Unlocked {}", &[&mmss(s)]),
     )
 }
 

@@ -137,7 +137,7 @@ export component ReceiveScreen inherits Rectangle {
 
             header := KitPageHeader {
                 width: parent.width - 2 * Theme.s4;
-                title: "Receive";
+                title: @tr("Receive");
             }
 
             qr-row := HorizontalLayout {
@@ -158,18 +158,18 @@ export component ReceiveScreen inherits Rectangle {
                 spacing: Theme.s2;
                 address-t := Text {
                     vertical-alignment: center;
-                    text: Receive.address-text != "" ? Receive.address-text : "No address yet";
+                    text: Receive.address-text != "" ? Receive.address-text : @tr("No address yet");
                     color: Receive.address-text != "" ? Theme.text : Theme.muted;
                     font-size: Theme.t-body;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
                     accessible-label: Receive.address-text != ""
-                        ? "Receiving address " + Receive.address-text
-                        : "No address yet";
+                        ? @tr("Receiving address {}", Receive.address-text)
+                        : @tr("No address yet");
                 }
                 if Receive.address-text != "": copy-b := KitIconButton {
                     icon: "⧉";
-                    accessible-text: "Copy address";
+                    accessible-text: @tr("Copy address");
                     clicked => {
                         Receive.copy-requested();
                     }
@@ -200,7 +200,7 @@ export component ReceiveScreen inherits Rectangle {
                 width: column-width;
                 alignment: center;
                 link-b := KitButton {
-                    text: "Copy payment link";
+                    text: @tr("Copy payment link");
                     secondary: true;
                     clicked => {
                         Receive.link-copy-requested();
@@ -210,7 +210,7 @@ export component ReceiveScreen inherits Rectangle {
 
             amount := KitAmountInput {
                 width: column-width;
-                label: "Amount (RTM)";
+                label: @tr("Amount (RTM)");
                 value <=> Receive.amount-value;
                 error: Receive.amount-error;
                 placeholder: "0.00";
@@ -223,10 +223,10 @@ export component ReceiveScreen inherits Rectangle {
             // the QR's URI; Enter or leaving the field SAVES it.
             label := KitField {
                 width: column-width;
-                label: "Label";
+                label: @tr("Label");
                 value <=> Receive.label-value;
                 error: Receive.label-error;
-                placeholder: "Optional";
+                placeholder: @tr("Optional");
                 edited(t) => {
                     Receive.label-edited(t);
                 }
@@ -257,7 +257,7 @@ export component ReceiveScreen inherits Rectangle {
                 alignment: center;
 
                 new-address-b := KitButton {
-                    text: "New address";
+                    text: @tr("New address");
                     secondary: true;
                     // P6-X74: also off while its panel asks.
                     disabled: Receive.busy || Receive.panel != "";
@@ -287,7 +287,7 @@ export component ReceiveScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     warn-title-t := Text {
-                        text: "Before you make a new address";
+                        text: @tr("Before you make a new address");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
@@ -297,7 +297,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     warn-body-t := Text {
-                        text: "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back.";
+                        text: @tr("This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back.");
                         color: Theme.text;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -306,7 +306,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     warn-loss-t := Text {
-                        text: "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost.";
+                        text: @tr("If you lose this wallet file and have no backup of it, any coins sent to a new address are lost.");
                         color: Theme.danger;
                         font-size: Theme.t-body;
                         font-weight: 600;
@@ -316,7 +316,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     warn-backup-t := Text {
-                        text: "Back up first:";
+                        text: @tr("Back up first:");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.text;
@@ -328,7 +328,7 @@ export component ReceiveScreen inherits Rectangle {
                         alignment: start;
 
                         if Receive.panel-words: warn-words-b := KitButton {
-                            text: "Show words";
+                            text: @tr("Show words");
                             secondary: true;
                             clicked => {
                                 Receive.panel-backup(true);
@@ -336,7 +336,7 @@ export component ReceiveScreen inherits Rectangle {
                         }
 
                         warn-file-b := KitButton {
-                            text: "Back up the wallet file";
+                            text: @tr("Back up the wallet file");
                             secondary: true;
                             clicked => {
                                 Receive.panel-backup(false);
@@ -349,14 +349,14 @@ export component ReceiveScreen inherits Rectangle {
                         alignment: start;
 
                         warn-confirm-b := KitButton {
-                            text: "I understand, make a new address";
+                            text: @tr("I understand, make a new address");
                             clicked => {
                                 Receive.panel-confirm();
                             }
                         }
 
                         warn-cancel-b := KitButton {
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             secondary: true;
                             clicked => {
                                 Receive.panel-close();
@@ -381,7 +381,7 @@ export component ReceiveScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     none-title-t := Text {
-                        text: "This wallet can't make new addresses";
+                        text: @tr("This wallet can't make new addresses");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
@@ -391,7 +391,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     none-body-t := Text {
-                        text: "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above.";
+                        text: @tr("This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above.");
                         color: Theme.text;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -400,7 +400,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     none-path-t := Text {
-                        text: "To use a new address for each payment, create a new wallet with recovery words and send your coins to it.";
+                        text: @tr("To use a new address for each payment, create a new wallet with recovery words and send your coins to it.");
                         color: Theme.text;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
@@ -412,7 +412,7 @@ export component ReceiveScreen inherits Rectangle {
                         alignment: start;
 
                         none-ok-b := KitButton {
-                            text: "OK";
+                            text: @tr("OK");
                             clicked => {
                                 Receive.panel-close();
                             }
@@ -434,24 +434,24 @@ export component ReceiveScreen inherits Rectangle {
                     visible: Receive.new-address-error != "";
                     accessible-role: AccessibleRole.text;
                     // P6-G33 (062 item 1): the name carries the brake message.
-                    accessible-label: "New address error " + self.text;
+                    accessible-label: @tr("New address error {}", self.text);
                 }
             }
 
             // ── Part 2: "Your addresses" (Fable 015) ─────────────────────
             list-title := Text {
                 width: column-width;
-                text: "Your addresses";
+                text: @tr("Your addresses");
                 color: Theme.text;
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Your addresses";
+                accessible-label: @tr("Your addresses");
             }
 
             privacy-t := Text {
                 width: column-width;
-                text: "Using a new address for each payment keeps your payments harder to link.";
+                text: @tr("Using a new address for each payment keeps your payments harder to link.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
@@ -480,7 +480,7 @@ export component ReceiveScreen inherits Rectangle {
                     meta: item.meta;
                     selectable: true;
                     selected: item.current;
-                    select-accessible: "Show " + item.address-full;
+                    select-accessible: @tr("Show {}", item.address-full);
                     clicked => {
                         Receive.row-selected(item.index);
                     }
@@ -502,7 +502,7 @@ export component ReceiveScreen inherits Rectangle {
 
                     edit-b := KitIconButton {
                         icon: "✎";
-                        accessible-text: "Edit label of " + item.address-full;
+                        accessible-text: @tr("Edit label of {}", item.address-full);
                         clicked => {
                             Receive.row-selected(item.index);
                             flick.content-y = 0;
@@ -512,7 +512,7 @@ export component ReceiveScreen inherits Rectangle {
 
                     row-copy-b := KitIconButton {
                         icon: "⧉";
-                        accessible-text: "Copy " + item.address-full;
+                        accessible-text: @tr("Copy {}", item.address-full);
                         clicked => {
                             Receive.row-copy-requested(item.index);
                         }
@@ -524,7 +524,7 @@ export component ReceiveScreen inherits Rectangle {
                 width: column-width;
                 alignment: center;
                 more-b := KitButton {
-                    text: "Show more";
+                    text: @tr("Show more");
                     secondary: true;
                     clicked => {
                         Receive.more-requested();
