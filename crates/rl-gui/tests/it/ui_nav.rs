@@ -248,7 +248,7 @@ fn welcome_screen_opens_create_restore_import() {
 /// again keeps what was typed.
 #[test]
 fn the_other_import_button_starts_its_own_form() {
-    let (app, vm) = setup_at(Screen::OnboardingWelcome, 1024, 700);
+    let (app, vm) = setup_at(Screen::OnboardingWelcome, 1024, 1200);
     let g = app.global::<rl_gui::OnboardingImport>();
     let pick = |label: &str| {
         by_label(app.as_ref(), label, AccessibleRole::Button)
@@ -260,8 +260,13 @@ fn the_other_import_button_starts_its_own_form() {
         pump();
     };
     pick("Import a dump file");
-    g.set_name("main".into());
-    g.set_dump_path("/tmp/dump.txt".into());
+    for (label, text) in [
+        ("Wallet name", "main"),
+        ("dumpwallet file path", "/tmp/dump.txt"),
+    ] {
+        by_label(app.as_ref(), label, AccessibleRole::TextInput).set_accessible_value(text);
+    }
+    pump();
     vm.lock().unwrap().onboarding_import_mut().mode_selected(0);
     back();
     pick("Import a dump file");

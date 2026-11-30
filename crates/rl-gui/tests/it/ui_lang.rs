@@ -111,9 +111,8 @@ fn pump() {
 /// list shows a few rows at a time, so its search line narrows it first.
 fn pick_language(app: &rl_gui::App, label: &str, name: &str) {
     click(app, label, AccessibleRole::Combobox);
-    let settings = app.global::<rl_gui::Settings>();
-    settings.set_language_search(name.into());
-    settings.invoke_language_search_edited();
+    let search = format!("{}{label}", rl_gui::i18n::tr("Search "));
+    by_label(app, &search, AccessibleRole::TextInput).set_accessible_value(name);
     pump();
     click(app, name, AccessibleRole::RadioButton);
 }
