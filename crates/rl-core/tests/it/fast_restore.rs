@@ -3429,8 +3429,16 @@ fn x113_the_payment_counter_runs_to_the_total_and_resets() {
         let stop = stop.clone();
         thread::spawn(move || {
             let mut seen: Vec<(u64, u64)> = Vec::new();
+            // The slot is the process's: an earlier test's last count may
+            // stand in it until this run's startup resets it.
+            let mut left_over = spv_fast_restore_progress();
             while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                if let Some(n) = spv_fast_restore_progress()
+                let now = spv_fast_restore_progress();
+                if now != left_over {
+                    left_over = None;
+                }
+                if let Some(n) = now
+                    && left_over.is_none()
                     && seen.last() != Some(&n)
                 {
                     seen.push(n);
