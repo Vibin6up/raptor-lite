@@ -557,13 +557,12 @@ fn load_trace_records_wire_bytes_and_delivered_peer() {
 #[test]
 fn forged_pmt_bans_peer_and_refetches() {
     let n = 2200u64;
-    let blocks = build_chain(n);
-    let t100 = blocks[100].txs[0].clone();
+    let (watch, blocks, paid) = paid_chain(n, 1, &[100]);
 
-    let (a, alog) = MemPeer::new();
-    let (b, blog) = MemPeer::new();
-    let (c, clog) = MemPeer::new();
-    let (mut a, mut b, mut c) = (a, b, c);
+    let (mut a, alog) = MemPeer::new();
+    // B and C answer what they are asked, as nodes do.
+    let (b, blog) = FilterPeer::new(blocks.clone());
+    let (c, clog) = FilterPeer::new(blocks.clone());
 
     // A: 50 good blocks, then a forged merkleblock (corrupt PMT hash).
     for h in 0..50u64 {
@@ -577,29 +576,10 @@ fn forged_pmt_bans_peer_and_refetches() {
         &[],
     ))));
 
-    // B: every block; lists t(100,0) at height 100 and delivers it.
-    for h in 0..n {
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            matched_at(h, 100),
-        )));
-        if h == 100 {
-            b.enqueue(ScanMessage::Tx(t100.clone()));
-        }
-    }
-
-    // C: every block, no matches.
-    for h in 0..n {
-        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            &[],
-        )));
-    }
-
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
-        watch_set(),
+        watch,
         PART_KEY,
         StdRng::seed_from_u64(2),
         Box::new(|| NOW),
@@ -640,7 +620,7 @@ fn forged_pmt_bans_peer_and_refetches() {
         })
         .collect();
     assert_eq!(txs.len(), 1);
-    assert_eq!(txs[0].0, t100);
+    assert_eq!(txs[0].0.txid(), paid[0]);
     assert_eq!(txs[0].1, 100);
     assert_eq!(txs[0].2, blocks[100].header.hash());
     assert!(scanner.withheld().is_empty());
@@ -664,29 +644,16 @@ fn forged_pmt_bans_peer_and_refetches() {
     for w in bl.filters.windows(2) {
         assert_ne!(w[0], w[1], "every load uses a fresh nTweak/partition");
     }
-    // Each survivor keeps its initial window (batches 0..3) and tops it
-    // up with batch 4 once its oldest slot frees — every batch is
-    // requested exactly once per peer, no duplicates.
-    let expected: Vec<Vec<u64>> = (0..5)
-        .map(|b| heights(b * 500..(b * 500 + 500).min(n)))
-        .collect();
-    assert_eq!(
-        bl.requested.len(),
-        expected.len(),
-        "B request count: got {:?} want {:?}",
-        bl.requested
-            .iter()
-            .map(|v| (v.first().copied(), v.last().copied()))
-            .collect::<Vec<_>>(),
-        expected
-            .iter()
-            .map(|v| (v.first().copied(), v.last().copied()))
-            .collect::<Vec<_>>()
-    );
-    for (i, (got, exp)) in bl.requested.iter().zip(expected.iter()).enumerate() {
-        assert_eq!(got, exp, "B batch {i}");
-    }
-    assert_eq!(cl.requested, expected);
+    // Each survivor is asked for its initial window (batches 0..3), then
+    // after the ban for what is unfinished of it (the 50 heights A
+    // confirmed are done), under the new filters, and then for batch 4;
+    // the defence and the audit follow.
+    let mut expected: Vec<Vec<u64>> = (0..4).map(|b| heights(b * 500..b * 500 + 500)).collect();
+    expected.push(heights(50..500));
+    expected.extend((1..4).map(|b| heights(b * 500..b * 500 + 500)));
+    expected.push(heights(2000..n));
+    assert_eq!(bl.requested[..9], expected);
+    assert_eq!(cl.requested[..9], expected);
     assert!(bl.requested_txs.is_empty());
     assert_eq!(bl.requested[0].len(), BATCH_SIZE as usize);
 }
@@ -701,9 +668,9 @@ fn forged_pmt_ban_carries_its_reason() {
     let blocks = build_chain(n);
 
     let (a, _alog) = MemPeer::new();
-    let (b, _blog) = MemPeer::new();
-    let (c, _clog) = MemPeer::new();
-    let (mut a, mut b, mut c) = (a, b, c);
+    let (b, _blog) = FilterPeer::new(blocks.clone());
+    let (c, _clog) = FilterPeer::new(blocks.clone());
+    let mut a = a;
 
     // A: five good blocks, then a forged merkleblock (corrupt PMT hash).
     for h in 0..5u64 {
@@ -717,18 +684,7 @@ fn forged_pmt_ban_carries_its_reason() {
         &[],
     ))));
 
-    // B and C: every block each (survivors of the ban — two must stay
-    // live: `MIN_SCAN_PEERS` is 2).
-    for h in 0..n {
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            &[],
-        )));
-        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            &[],
-        )));
-    }
+    // B and C answer what they are asked, as nodes do.
 
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
@@ -958,9 +914,9 @@ fn dead_peer_repartitions_across_two_survivors() {
     let blocks = build_chain(7);
 
     let (a, alog) = MemPeer::new();
-    let (b, blog) = MemPeer::new();
-    let (c, clog) = MemPeer::new();
-    let (mut a, mut b, mut c) = (a, b, c);
+    let (b, blog) = FilterPeer::new(blocks.clone());
+    let (c, clog) = FilterPeer::new(blocks.clone());
+    let mut a = a;
 
     // A "dies" after its first two merkleblocks: the queue simply ends
     // mid-range (exhausted while heights are still unconfirmed).
@@ -970,17 +926,7 @@ fn dead_peer_repartitions_across_two_survivors() {
             &[],
         )));
     }
-    // B and C cover the whole range.
-    for h in 0..7u64 {
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            &[],
-        )));
-        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
-            &blocks[h as usize],
-            &[],
-        )));
-    }
+    // B and C answer what they are asked, as nodes do.
 
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
@@ -1014,10 +960,11 @@ fn dead_peer_repartitions_across_two_survivors() {
     assert!(scanner.withheld().is_empty());
 
     // The dead peer got no reload; each survivor got the retire's fresh
-    // load (a new partition, fresh nTweak) on top of the initial one.
+    // load (a new partition, fresh nTweak) on top of the initial one, then
+    // the defence's and the audit's.
     assert_eq!(alog.lock().unwrap().filters.len(), 1);
-    assert_eq!(blog.lock().unwrap().filters.len(), 2);
-    assert_eq!(clog.lock().unwrap().filters.len(), 2);
+    assert_eq!(blog.lock().unwrap().filters.len(), 4);
+    assert_eq!(clog.lock().unwrap().filters.len(), 4);
     let blog_filters = blog.lock().unwrap().filters.clone();
     assert_ne!(
         blog_filters[0], blog_filters[1],
@@ -1770,8 +1717,8 @@ fn stalled_peer_loses_range_after_ten_seconds() {
     let finished_at =
         drive_until_done(&mut scanner, &time, &mut sink, 50).expect("the retirement ends the scan");
     assert!(
-        finished_at <= 24,
-        "A lost its range at the 10 s mark; the survivors then drained the missing-tx defence and the audit re-check in ~14 more steps, got {finished_at}"
+        finished_at <= 31,
+        "A lost its range at the 10 s mark; the survivors then read it again with its share and drained the missing-tx defence and the audit re-check in ~21 more steps, got {finished_at}"
     );
 
     // The full range was covered, Done last.
@@ -1804,8 +1751,7 @@ fn stalled_peer_loses_range_after_ten_seconds() {
     assert_eq!(scanner.filter_loads(), 4);
 
     // Same events as a scan the two survivors would have run alone
-    // (compared as multisets: the retirement completes several heights
-    // at once, so order between them is not asserted).
+    // (compared as multisets, so order between them is not asserted).
     let (b2, _) = MemPeer::new();
     let (c2, _) = MemPeer::new();
     let (mut b2, mut c2) = (b2, c2);
@@ -2043,8 +1989,9 @@ fn progress_of(sink: &VecSink) -> BTreeSet<u64> {
 ///
 /// On `main` (no lag rule) the dribbler needs ~4792 s to confirm the
 /// full range, so the scan cannot finish inside the budget and this
-/// test fails; with the lag rule it is retired at t≈500 and the whole
-/// scan (main + defence + audit) lands well under 2000 s.
+/// test fails; with the lag rule it is retired at t≈500, the survivors read
+/// what it left open again, and the whole scan (main + defence + audit)
+/// lands well under 2600 s.
 #[test]
 fn dribbling_peer_retired_when_the_group_is_ahead() {
     let blocks = build_chain(600);
@@ -2086,7 +2033,7 @@ fn dribbling_peer_retired_when_the_group_is_ahead() {
     let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 4000)
         .expect("the retirement ends the scan");
     assert!(
-        finished_at < 2000,
+        finished_at < 2600,
         "the dribbler must be retired (at t≈500), not held open — got {finished_at}"
     );
 
@@ -2578,6 +2525,606 @@ fn lag_walk_covers_the_open_heights_not_the_whole_pass() {
         "a lag walk visited {} heights; the in-flight window is {window} (pass: {N})",
         scanner.lag_walk_max()
     );
+}
+
+// --------------------------------------------------------------------
+// P6-X107 — the stall clock starts when a peer begins to owe, and two
+// equally slow peers do not hide each other from the lag rule
+// --------------------------------------------------------------------
+
+/// A [`FilterPeer`] that delivers at most one merkleblock per `gap_ms` of
+/// the test's clock, and at most `answers` in all (then its [`End`] comes).
+struct RatePeer {
+    inner: FilterPeer,
+    clock_ms: Arc<std::sync::atomic::AtomicU64>,
+    rate: Rate,
+    due_ms: u64,
+    disconnected: bool,
+    /// When this peer delivers next (`u64::MAX`: it has nothing to
+    /// deliver), for [`RateScan::step`].
+    next_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl RatePeer {
+    /// Whether the next queued message is one this peer still delivers.
+    fn deliverable(&self) -> Option<bool> {
+        let block = matches!(self.inner.queue.front()?, ScanMessage::MerkleBlock(_));
+        let open = !self.disconnected || self.rate.end == End::TalksOn;
+        let more = self.rate.answers > 0 || self.rate.end == End::Forges;
+        (open && (!block || more)).then_some(block)
+    }
+
+    fn publish_next(&self) {
+        let next = self.deliverable().map_or(u64::MAX, |_| self.due_ms);
+        self.next_ms.store(next, Ordering::Relaxed);
+    }
+}
+
+impl ScanPeer for RatePeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        // A 30 ms round trip.
+        let now = self.clock_ms.load(Ordering::Relaxed);
+        self.due_ms = self.due_ms.max(now + 30);
+        self.inner.request_filtered_blocks(heights)?;
+        self.publish_next();
+        Ok(())
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        let now = self.clock_ms.load(Ordering::Relaxed);
+        let block = self.deliverable()?;
+        if now < self.due_ms {
+            return None;
+        }
+        let mut msg = self.inner.next_message();
+        if block && self.rate.answers == 0 {
+            self.rate.end = End::Silent;
+            if let Some(ScanMessage::MerkleBlock(mb)) = msg {
+                msg = Some(ScanMessage::MerkleBlock(corrupt(mb)));
+            }
+        } else if block {
+            self.rate.answers -= 1;
+            if now < self.rate.fast_after_ms {
+                self.due_ms = now + self.rate.gap_ms;
+            }
+        }
+        self.publish_next();
+        msg
+    }
+    fn exhausted(&self) -> bool {
+        let ended = self.rate.answers == 0 && self.rate.end == End::Dies;
+        self.disconnected || ended && !matches!(self.deliverable(), Some(false))
+    }
+    fn disconnect(&mut self) {
+        self.disconnected = true;
+        self.inner.log.lock().unwrap().disconnected = true;
+        self.publish_next();
+    }
+}
+
+/// What a [`RatePeer`] does when its `answers` are used up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// It says no more; the session stays open.
+    Silent,
+    /// The session closes.
+    Dies,
+    /// It sends one forged block.
+    Forges,
+    /// It never ends, and messages of it still come after it was retired
+    /// (they were read off the socket before).
+    TalksOn,
+}
+
+/// How fast a [`RatePeer`] answers, and how many merkleblocks in all.
+#[derive(Clone, Copy, Debug)]
+struct Rate {
+    gap_ms: u64,
+    /// From this time on there is no gap any more.
+    fast_after_ms: u64,
+    answers: usize,
+    end: End,
+}
+
+/// 100 blocks/s: one message per step of [`RateScan::step`].
+const FAST: Rate = Rate {
+    gap_ms: 0,
+    fast_after_ms: u64::MAX,
+    answers: usize::MAX,
+    end: End::Silent,
+};
+
+const fn slow(gap_ms: u64) -> Rate {
+    Rate { gap_ms, ..FAST }
+}
+
+/// A fast peer that ends after `answers` merkleblocks.
+const fn ends(answers: usize, end: End) -> Rate {
+    Rate {
+        answers,
+        end,
+        ..FAST
+    }
+}
+
+/// A scanner over [`RatePeer`]s on a 10 ms clock.
+struct RateScan {
+    scanner: TestScanner,
+    clock_ms: Arc<std::sync::atomic::AtomicU64>,
+    logs: Vec<Arc<Mutex<PeerLog>>>,
+    next_ms: Vec<Arc<std::sync::atomic::AtomicU64>>,
+    sink: VecSink,
+}
+
+impl RateScan {
+    fn new(nblocks: u64, rates: &[Rate]) -> Self {
+        Self::over(build_chain(nblocks), watch_set(), rates)
+    }
+
+    fn over(blocks: Vec<Block>, watch: WatchSet, rates: &[Rate]) -> Self {
+        let clock_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut logs = Vec::new();
+        let mut nexts = Vec::new();
+        let peers: Vec<Box<dyn ScanPeer>> = rates
+            .iter()
+            .map(|r| {
+                let (inner, log) = FilterPeer::new(blocks.clone());
+                logs.push(log);
+                let next_ms = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+                nexts.push(Arc::clone(&next_ms));
+                Box::new(RatePeer {
+                    inner,
+                    clock_ms: Arc::clone(&clock_ms),
+                    rate: *r,
+                    due_ms: 0,
+                    disconnected: false,
+                    next_ms,
+                }) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let t = Arc::clone(&clock_ms);
+        let scanner = TestScanner::new(
+            mem_headers(&blocks),
+            peers,
+            watch,
+            PART_KEY,
+            StdRng::seed_from_u64(107),
+            Box::new(move || NOW + (t.load(Ordering::Relaxed) / 1000) as u32),
+            0,
+            ScanControl::default(),
+        )
+        .unwrap();
+        Self {
+            scanner,
+            clock_ms,
+            logs,
+            next_ms: nexts,
+            sink: VecSink::default(),
+        }
+    }
+
+    /// One step, 10 ms after the last one, or at the next delivery when
+    /// that is more than a round trip away (at most 500 ms): a step with
+    /// nothing to do waits in real time.
+    fn step(&mut self) -> bool {
+        let now = self.clock_ms.load(Ordering::Relaxed);
+        let next = self.next_ms.iter().map(|n| n.load(Ordering::Relaxed)).min();
+        let at = match next {
+            Some(next) if next > now + 30 => next.min(now + 500),
+            _ => now + 10,
+        };
+        self.clock_ms.store(at, Ordering::Relaxed);
+        self.scanner.step(&mut self.sink).expect("the scan goes on")
+    }
+
+    fn secs(&self) -> f64 {
+        self.clock_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    /// Which peers the scanner has disconnected.
+    fn gone(&self) -> Vec<bool> {
+        self.logs
+            .iter()
+            .map(|l| l.lock().unwrap().disconnected)
+            .collect()
+    }
+
+    /// Step until `until` holds (or the scan is done); panics after
+    /// `max_secs` of the test's clock. Returns the clock.
+    fn run_until(&mut self, max_secs: f64, until: impl Fn(&Self) -> bool) -> f64 {
+        loop {
+            let done = self.step();
+            if done || until(self) {
+                return self.secs();
+            }
+            assert!(
+                self.secs() < max_secs,
+                "nothing happened in {max_secs} s: gone={:?}",
+                self.gone()
+            );
+        }
+    }
+}
+
+/// Mainnet, 11-29: two fast peers (1,551 and 548 blocks/s) and two slow
+/// ones (17 each). The fast ones were retired as "stalled" when the first
+/// batch was complete: they had waited for the slow ones all that time,
+/// and were judged by a clock from before the request. The slow ones stayed
+/// for good. Now the fast ones stay and the slow ones go.
+#[test]
+fn two_fast_two_slow_retires_the_slow_ones() {
+    let mut rs = RateScan::new(4000, &[FAST, FAST, slow(70), slow(70)]);
+    // Batch 0 is complete at 35 s (500 blocks at 70 ms); the fast peers
+    // are through their window of 2,000 blocks at 20 s.
+    let t = rs.run_until(60.0, |rs| rs.gone().contains(&true));
+    assert_eq!(
+        rs.gone(),
+        [false, false, true, true],
+        "the slow peers are retired (at {t} s), both fast ones stay"
+    );
+    assert!(
+        t > 36.0,
+        "the fast peers were asked for batch 4 first ({t} s)"
+    );
+    rs.run_until(200.0, |_| false);
+    assert_eq!(
+        rs.gone(),
+        [false, false, true, true],
+        "to the end of the scan"
+    );
+    assert_eq!(progress_of(&rs.sink), (0..4000).collect::<BTreeSet<_>>());
+}
+
+/// P6-X107-f1: a peer without a pace yet makes nobody far slower, and is
+/// not far slower itself. One that serves a tenth of the others is.
+#[test]
+fn a_peer_without_a_pace_makes_nobody_far_slower() {
+    let mut rs = RateScan::new(4000, &[FAST, slow(14), ends(0, End::Silent)]);
+    rs.run_until(6.0, |rs| rs.secs() >= 5.0);
+    let far = [0, 1, 2].map(|p| rs.scanner.far_slower(p));
+    assert_eq!(far, [false; 3], "71 blocks/s of 100");
+    let mut rs = RateScan::new(4000, &[FAST, FAST, slow(100), ends(0, End::Silent)]);
+    rs.run_until(6.0, |rs| rs.secs() >= 5.0);
+    let far = [0, 1, 2, 3].map(|p| rs.scanner.far_slower(p));
+    assert_eq!(far, [false, false, true, false]);
+}
+
+/// One fast and one slow peer: the floor keeps both, over several batch
+/// boundaries, and the fast one is never disconnected.
+#[test]
+fn one_fast_one_slow_keeps_both() {
+    let mut rs = RateScan::new(3000, &[FAST, slow(50)]);
+    while rs.secs() < 60.0 {
+        assert!(!rs.step());
+        assert_eq!(rs.gone(), [false, false], "at {} s", rs.secs());
+    }
+    let done = rs.scanner.progress().len();
+    assert!(done >= 1000, "two batches went by: {done}");
+}
+
+/// A peer that owes and never answers is retired 10 s after its first
+/// request, as before.
+#[test]
+fn silent_peer_that_owes_is_retired_at_ten_seconds() {
+    let silent = ends(0, End::Silent);
+    let mut rs = RateScan::new(3000, &[FAST, FAST, silent]);
+    let t = rs.run_until(30.0, |rs| rs.gone().contains(&true));
+    assert_eq!(rs.gone(), [false, false, true]);
+    assert!((10.0..11.0).contains(&t), "retired at {t} s");
+}
+
+/// A peer that confirmed its whole window, waited 15 s for a slow one, was
+/// asked for the next batch and then fell silent is retired 10 s after that
+/// request, not at it.
+#[test]
+fn peer_silent_after_an_idle_wait_is_retired_ten_seconds_after_the_request() {
+    let fades = ends(2000, End::Silent);
+    let mut rs = RateScan::new(4000, &[fades, FAST, FAST, slow(70)]);
+    let asked = rs.run_until(60.0, |rs| rs.logs[0].lock().unwrap().requested.len() == 5);
+    assert!((34.0..36.0).contains(&asked), "batch 4 asked at {asked} s");
+    assert_eq!(
+        rs.gone(),
+        [false; 4],
+        "nobody is retired at the request itself"
+    );
+    let t = rs.run_until(60.0, |rs| rs.gone()[0]);
+    assert!(
+        (asked + 9.0..asked + 11.1).contains(&t),
+        "asked at {asked} s, retired at {t} s"
+    );
+}
+
+/// The defence and audit passes start from a fresh clock too: the fast
+/// peer waited 18 s for the slow one at the end of each pass, and stays.
+#[test]
+fn fast_peer_stays_through_the_defence_and_audit() {
+    let mut rs = RateScan::new(600, &[FAST, slow(40)]);
+    let t = rs.run_until(200.0, |_| false);
+    assert_eq!(rs.gone(), [false, false], "done at {t} s");
+    // Main load, its 500-block cadence, the defence, its cadence, the
+    // audit: every pass ran with both peers.
+    assert!(rs.scanner.filter_loads() >= 5);
+    assert!(t > 45.0, "all passes ran at the slow peer's pace: {t} s");
+}
+
+/// In the defence pass a peer that waited at the end of the main pass and
+/// then falls silent loses its place 10 s after the defence request, not
+/// at it.
+#[test]
+fn peer_silent_in_the_defence_is_retired_ten_seconds_after_the_request() {
+    let fades = ends(600, End::Silent);
+    let mut rs = RateScan::new(600, &[fades, FAST, slow(40)]);
+    // The main pass asks for batches 0 and 1; the next request is the
+    // defence's.
+    let asked = rs.run_until(60.0, |rs| rs.logs[0].lock().unwrap().requested.len() >= 3);
+    assert!(asked > 20.0, "the main pass ran at the slow pace: {asked}");
+    assert_eq!(rs.gone(), [false; 3]);
+    let t = rs.run_until(60.0, |rs| rs.gone()[0]);
+    assert!(
+        (asked + 9.0..asked + 11.1).contains(&t),
+        "asked at {asked} s, retired at {t} s"
+    );
+}
+
+/// A watch set of `n` addresses, and a chain of `nblocks` in which a block
+/// pays each of them at every height of `at`.
+fn paid_chain(nblocks: u64, n: u8, at: &[u64]) -> (WatchSet, Vec<Block>, Vec<Hash256>) {
+    let hash160s: Vec<[u8; 20]> = (1..=n).map(|i| [i; 20]).collect();
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); nblocks as usize];
+    let mut txids = Vec::new();
+    for &h in at {
+        for h160 in &hash160s {
+            let mut tx = make_tx(5_000_000 + txids.len() as u32);
+            tx.outputs = vec![TxOut {
+                value: 1000,
+                script: p2pkh_script(h160),
+            }];
+            txids.push(tx.txid());
+            extras[h as usize].push(tx);
+        }
+    }
+    let watch = WatchSet {
+        hash160s: hash160s.into_iter().map(Hash160::from_stored).collect(),
+        outpoints: Vec::new(),
+    };
+    (watch, chain_with_extras(nblocks, &extras), txids)
+}
+
+/// The chain and watch set of `paid_chain` scanned by peers of `rates`, to
+/// the end. Progress past a height means every payment in it was delivered:
+/// progress becomes the saved marker. It never jumps when a peer leaves,
+/// and nobody is banned except who forged. Returns the peers that left.
+fn share_is_never_skipped(nblocks: u64, at: &[u64], rates: &[Rate], forged: &[usize]) -> Vec<bool> {
+    const ADDRESSES: usize = 12;
+    let (watch, blocks, txids) = paid_chain(nblocks, ADDRESSES as u8, at);
+    let mut rs = RateScan::over(blocks, watch, rates);
+    let mut seen = 0;
+    let mut delivered: BTreeSet<Hash256> = BTreeSet::new();
+    let mut left = 0;
+    loop {
+        let before = rs.scanner.progress().len();
+        let done = rs.step();
+        for ev in &rs.sink.0[seen..] {
+            match ev {
+                ScanEvent::Tx { tx, .. } => {
+                    delivered.insert(tx.txid());
+                }
+                ScanEvent::Progress { height } => {
+                    let Some(k) = at.iter().position(|h| h == height) else {
+                        continue;
+                    };
+                    let missing = txids[k * ADDRESSES..][..ADDRESSES]
+                        .iter()
+                        .filter(|t| !delivered.contains(*t))
+                        .count();
+                    assert_eq!(
+                        missing,
+                        0,
+                        "{missing} payments at height {height} never seen, progress at {} s, {rates:?}",
+                        rs.secs()
+                    );
+                }
+                _ => {}
+            }
+        }
+        seen = rs.sink.0.len();
+        let gone = (0..rates.len())
+            .filter(|&i| rs.scanner.banned_until(i).is_some() || rs.gone()[i])
+            .count();
+        if gone > left {
+            left = gone;
+            assert!(
+                rs.scanner.progress().len() <= before + 1,
+                "progress jumped from {before} to {} when a peer left, {rates:?}",
+                rs.scanner.progress().len()
+            );
+        }
+        if done {
+            break;
+        }
+        assert!(rs.secs() < 400.0, "the scan goes on, {rates:?}");
+    }
+    assert_eq!(progress_of(&rs.sink), (0..nblocks).collect::<BTreeSet<_>>());
+    assert_eq!(
+        rs.scanner.bans().map(|(i, _)| i).collect::<Vec<_>>(),
+        forged,
+        "{rates:?}"
+    );
+    (0..rates.len())
+        .map(|i| rs.scanner.banned_until(i).is_some() || rs.gone()[i])
+        .collect()
+}
+
+/// A retired peer's share moves to the others, so a height counts as
+/// scanned only when they have looked at it AGAIN with the share in their
+/// filters: not the heights they had confirmed before (100 and 700), and
+/// not those they had only been asked for (1,100 and 1,800), whose answers
+/// were computed under the old filters. Stall, death, ban and lag alike.
+#[test]
+fn a_retired_peers_share_is_scanned_again_before_progress() {
+    let at = [100, 700, 1100, 1800, 2300];
+    let silent = ends(0, End::Silent);
+    for (rates, forged) in [
+        (vec![FAST, FAST, silent], vec![]),
+        (vec![FAST, FAST, ends(900, End::Dies)], vec![]),
+        (vec![FAST, FAST, ends(900, End::Forges)], vec![2]),
+        (vec![FAST, FAST, slow(70)], vec![]),
+    ] {
+        let left = share_is_never_skipped(2500, &at, &rates, &forged);
+        // A session that closed by itself is not disconnected.
+        assert!(!left[0] && !left[1], "the fast peers stay");
+    }
+}
+
+/// The same when a second peer goes while the survivors still owe answers
+/// from before the first one went.
+#[test]
+fn a_second_peer_leaving_at_once_skips_nothing() {
+    let at = [100, 700, 1100, 1800, 2300];
+    let silent = ends(0, End::Silent);
+    for (rates, forged) in [
+        (vec![FAST, silent, FAST, silent], vec![]),
+        (vec![FAST, FAST, silent, ends(1100, End::Dies)], vec![]),
+        (
+            vec![FAST, FAST, ends(800, End::Forges), ends(900, End::Forges)],
+            vec![2, 3],
+        ),
+    ] {
+        share_is_never_skipped(2500, &at, &rates, &forged);
+    }
+}
+
+/// What a retired peer had already sent is dropped: it is no reason to ban
+/// it (its requests are void, so its blocks would look unasked for).
+#[test]
+fn what_a_retired_peer_still_sends_is_dropped() {
+    let rates = [
+        FAST,
+        FAST,
+        Rate {
+            end: End::TalksOn,
+            ..slow(70)
+        },
+    ];
+    let left = share_is_never_skipped(1000, &[100, 900], &rates, &[]);
+    assert_eq!(left, [false, false, true], "retired for lagging");
+}
+
+/// The last window of a pass: the peer goes when only it still owes, and
+/// the minted-outpoint pass, the defence and the audit follow.
+#[test]
+fn a_peer_leaving_at_the_end_of_the_pass_skips_nothing() {
+    for end in [End::Silent, End::Dies, End::Forges] {
+        let rates = [FAST, FAST, ends(300, end)];
+        let forged: &[usize] = if end == End::Forges { &[2] } else { &[] };
+        share_is_never_skipped(600, &[250, 350, 550], &rates, forged);
+    }
+}
+
+/// A peer that answered all it was asked for and then closes owes nothing,
+/// so nothing notices it until the next request: that one must not go out
+/// without its share.
+#[test]
+fn a_peer_that_closes_owing_nothing_takes_no_share_with_it() {
+    let others = Rate {
+        fast_after_ms: 20_200,
+        ..slow(45)
+    };
+    let rates = [others, others, ends(2000, End::Dies)];
+    share_is_never_skipped(2500, &[2050, 2400], &rates, &[]);
+}
+
+/// A [`FilterPeer`] that keeps one tx back until it is asked for blocks of
+/// the second pass.
+struct LatePeer {
+    inner: FilterPeer,
+    late: Hash256,
+    kept: Option<ScanMessage>,
+    requests: usize,
+}
+
+impl ScanPeer for LatePeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.requests += 1;
+        // Six batches in the main pass; the next request is the second's.
+        if self.requests == 7
+            && let Some(msg) = self.kept.take()
+        {
+            self.inner.queue.push_back(msg);
+        }
+        self.inner.request_filtered_blocks(heights)
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        match self.inner.next_message()? {
+            ScanMessage::Tx(tx) if tx.txid() == self.late && self.requests < 7 => {
+                self.kept = Some(ScanMessage::Tx(tx));
+                None
+            }
+            msg => Some(msg),
+        }
+    }
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
+/// A tx no peer delivered in the main pass comes at the start of the second
+/// one, whose window has not reached its block yet: the block is not done
+/// by that, and the pass goes through.
+#[test]
+fn a_withheld_tx_that_comes_late_does_not_stop_the_next_pass() {
+    let n = 3000;
+    let (watch, blocks, txids) = paid_chain(n, 1, &[100, 2900]);
+    let peers: Vec<Box<dyn ScanPeer>> = (0..2)
+        .map(|_| {
+            Box::new(LatePeer {
+                inner: FilterPeer::new(blocks.clone()).0,
+                late: txids[1],
+                kept: None,
+                requests: 0,
+            }) as Box<dyn ScanPeer>
+        })
+        .collect();
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    assert_eq!(scanner.withheld(), [(txids[1], 2900)], "given up first");
+    let seen: BTreeSet<Hash256> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, txids.into_iter().collect(), "it came after all");
 }
 
 // --------------------------------------------------------------------

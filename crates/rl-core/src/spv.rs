@@ -174,6 +174,14 @@ const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 /// withheld height, the same total the pass-end resolve paid.
 const RESOLVE_GAP_BLOCKS: u64 = 4_000;
 
+/// P6-X108: how far above the stored marker the ledger's highest mined
+/// row must sit before an open without the saved first-scan flag writes
+/// it. An earlier scan booked rows far past the marker — the marker was
+/// set back (an rc.1 restore/import whose scan stopped mid-range). At
+/// most this much above (a withheld payment holding a few blocks down)
+/// the wallet stays what it is.
+const FIRST_SCAN_ROW_GAP: u64 = 2_000;
+
 /// P4F-6 (finding 012): the fast-restore per-reply read timeout. The
 /// ElectrumX server is one hop away and every fast-restore request is
 /// small, so a reply that does not arrive within 20 s is treated as
@@ -395,6 +403,27 @@ pub fn spv_sync_step() -> Option<String> {
 fn set_sync_step(step: Option<String>) {
     let slot = SYNC_STEP.get_or_init(|| Mutex::new(None));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = step;
+}
+
+/// P6-X107: the step while a scan looks for its peers.
+const PEER_SEARCH_STEP: &str = "looking for fast peers";
+
+/// P6-X107: the step [`PEER_SEARCH_STEP`] stands in for (a re-check of
+/// earlier blocks looks for peers too).
+static STEP_BEFORE_SEARCH: Mutex<Option<String>> = Mutex::new(None);
+
+/// P6-X107: show [`PEER_SEARCH_STEP`] while a scan looks for its peers (the
+/// observer [`crate::live::wire_live_side`] registers).
+pub(crate) fn show_peer_search(on: bool) {
+    let mut before = STEP_BEFORE_SEARCH.lock().unwrap_or_else(|p| p.into_inner());
+    if on {
+        *before = spv_sync_step();
+        set_sync_step(Some(PEER_SEARCH_STEP.to_owned()));
+    } else {
+        set_sync_step(before.take());
+    }
+    drop(before);
+    nudge_sync_progress();
 }
 
 /// P6-X60: the running header extension's `(fetched, total)` headers, or
@@ -2112,6 +2141,15 @@ impl SpvRuntime {
                             Err(e) => return Err(e),
                         }
                     }
+                    // P6-X108: a first scan that never finished (an rc.1
+                    // restore/import whose marker was set back below its
+                    // own rows) has no saved flag — only an rc.2 restore
+                    // writes it at file creation — so this open would read
+                    // CatchUp, the "still scanning" note would not show
+                    // and sends would not be refused. Backfill it before
+                    // the first batch moves the marker; a present key is
+                    // never touched.
+                    self.backfill_first_scan_flag();
                     // P6-X19: an earlier pass was cut (killed, paused, failed
                     // or capped) after a batch grew the gap window, so the
                     // blocks it had stored up to the resume point were never
@@ -8563,6 +8601,92 @@ impl SpvRuntime {
                 }
                 self.emit_sync(SyncPhase::SteadyState, tip, tip, None);
             }
+        }
+    }
+
+    /// P6-X108: the ledger's highest mined row — a coin whose status is
+    /// `Confirmed` or `Final` (conflicted and unmined rows never count).
+    /// One aggregate value through the ledger's connection, never the
+    /// whole ledger.
+    fn highest_mined_height(&self) -> Result<Option<u64>, CoreError> {
+        let Some(l) = self.ledger.as_ref() else {
+            return Ok(None);
+        };
+        let conn = l.db().conn();
+        let h = conn
+            .query_row(
+                "SELECT MAX(height) FROM utxos WHERE status IN ('Confirmed', 'Final')",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map_err(|e| {
+                CoreError::Io(format!(
+                    "spv: reading the ledger's highest mined height failed ({e})"
+                ))
+            })?;
+        Ok(h.filter(|h| *h >= 0).map(|h| h as u64))
+    }
+
+    /// P6-X108: does this open find a first scan that never reached the
+    /// tip? (a) The ledger's highest mined row is more than
+    /// [`FIRST_SCAN_ROW_GAP`] blocks above the stored marker — an
+    /// earlier scan booked rows far beyond where the marker sits, so the
+    /// marker was set back (an rc.1 restore/import whose scan stopped
+    /// mid-range). Or (b) the wallet is a restore/import (its `scan_from`
+    /// is exactly 1 — `persist_scan_from` gives every restore 1; a
+    /// created wallet's is its checkpoint base, or 0 on regtest — so a
+    /// created wallet whose first scan was merely cut keeps today's
+    /// CatchUp read) and no scan ever reached this open's tip: the
+    /// marker below it. An unreadable ledger fails closed — the write is
+    /// cleared again when the scan reaches the tip.
+    fn unfinished_first_scan(&self, marker: u64) -> bool {
+        match self.highest_mined_height() {
+            Ok(Some(h)) => {
+                if h > marker.saturating_add(FIRST_SCAN_ROW_GAP) {
+                    return true;
+                }
+            }
+            Err(_) => return true,
+            Ok(None) => {}
+        }
+        let scan_from = self
+            .wallet_db
+            .as_deref()
+            .and_then(|path| self.read_setting(path, "scan_from"))
+            .and_then(|s| s.parse::<u64>().ok());
+        matches!(scan_from, Some(1) if marker < self.tip.height)
+    }
+
+    /// P6-X108: write the saved first-scan flag for a scan that never
+    /// finished. Runs once per open, before the first scan batch. Only a
+    /// MISSING key is written: a present value (`"0"`, `"1"` or anything
+    /// else) is the wallet's own state — settled, pending or fail
+    /// closed — and is never changed here. A wallet that was simply
+    /// closed while catching up (no rows more than [`FIRST_SCAN_ROW_GAP`]
+    /// above its marker, not a restore) stays CatchUp: no write.
+    /// Best-effort: a failed write leaves the pre-flag behaviour (sends
+    /// allowed while the scan runs) and the next open tries again.
+    fn backfill_first_scan_flag(&self) {
+        let Some(path) = self.wallet_db.as_deref() else {
+            return;
+        };
+        if self
+            .read_setting(path, crate::send::FIRST_SCAN_PENDING_KEY)
+            .is_some()
+        {
+            return;
+        }
+        let Some(marker) = self.stored_marker() else {
+            return;
+        };
+        if !self.unfinished_first_scan(marker) {
+            return;
+        }
+        if let Err(e) = self.write_setting(path, crate::send::FIRST_SCAN_PENDING_KEY, "1") {
+            eprintln!(
+                "spv: writing the first-scan flag failed ({e}) — the wallet \
+                 reads pre-flag behaviour until the next open tries again"
+            );
         }
     }
 

@@ -1,5 +1,5 @@
-// Future lock badge (P6-X76b): the ONE lock glyph a future row carries — a
-// closed padlock while the coin is still locked, an open padlock once either
+// Future lock badge (P6-X76b): the ONE lock glyph a future DETAIL carries —
+// a closed padlock while the coin is still locked, an open padlock once either
 // trigger (blocks or time, whichever comes first) has matured it. The view
 // model (src/vm/futures.rs::badge) decides the STATE and the words; this
 // component only draws them (no business logic in .slint).
@@ -7,28 +7,32 @@
 // The 🔒 / 🔓 shapes are the P6-V10 icon paths (icons.slint) — the vector
 // shape, not only the colour, tells locked from unlocked.
 //
+// The ROWS no longer draw this in their corner (P6-X111): Home's and
+// Activity's rows keep their ONE badge in the countdown slot between the text
+// column and the amount — the shared KitHistoryRow's KitRowBadge
+// (row-badge.slint) with the kind's words. Nothing sits in a row's corner any
+// more.
+//
 // Base elements and theme tokens only.
 
 import { Theme } from "../theme.slint";
 import { KitIcon } from "icons.slint";
-import { KitHistoryRow } from "history-row.slint"; // P6-X76b: the shared history row
 
 export component FutureBadge {
     // Locked (either trigger still unmet) vs unlocked (mature — spendable).
     in property<bool> locked: true;
-    // The pill's word: state only — "Future · locked" / "Future · unlocked"
-    // (review P6-X76b r1 C6: the time shows ONCE, in the row's countdown
-    // slot / the detail's badge line — the pill never repeats it; the rows
-    // pass "Future · locked"/"Future · unlocked", the detail passes the long
-    // sentence via its own badge line, not this pill). Empty = icon only.
+    // The words beside the icon (the detail passes "Future locked" /
+    // "Future unlocked"). Empty = icon only.
     in property<string> short: "";
 
     // Test mirrors.
     out property<color> badge-color: root.locked ? Theme.accent-text : Theme.success;
     out property<bool> shows-lock-icon: lock.has-shape;
 
-    width: root.short == "" ? Theme.s3 : (Theme.s3 + Theme.s1 + shortText.width);
-    height: Theme.s3;
+    // P6-X111: a 16 px icon, 6 px, the words side by side (the icon's old
+    // 24 px box sat centred on the 12 px badge, over the words).
+    width: root.short == "" ? Theme.s4 : Theme.s4 + 6px + shortText.width;
+    height: Theme.s4;
 
     accessible-role: AccessibleRole.image;
     accessible-label: root.short == ""
@@ -38,40 +42,19 @@ export component FutureBadge {
     lock := KitIcon {
         key: root.locked ? "🔒" : "🔓";
         color: root.badge-color;
+        size: Theme.s4;
+        x: 0px;
+        y: (root.height - self.height) / 2;
     }
 
     shortText := Text {
         visible: root.short != "";
-        x: Theme.s3 + Theme.s1;
+        x: Theme.s4 + 6px;
         y: (root.height - self.height) / 2;
         text: root.short;
         color: root.badge-color;
         font-size: Theme.t-caption;
         font-weight: 500;
         accessible-role: none;
-    }
-}
-
-// The history row carrying a future's lock badge (P6-X76b): the shared
-// KitHistoryRow plus the badge — a closed padlock while the coin is still
-// locked, an open one once either trigger (blocks or time, whichever comes
-// first) matured it. The view model (src/vm/futures.rs::badge) decides the
-// state and the words; this component only draws them. The badge sits in
-// the row's top-right corner, above the amount line (the shared row exposes
-// no hook for the countdown↔amount gap, so the corner is the one spot that
-// never covers text at any width).
-export component FutureRow inherits KitHistoryRow {
-    // "" = not a future (no badge).
-    in property<string> future-label: "";
-    in property<bool> future-locked: false;
-    // The pill's word: state only ("Future · locked" / "Future · unlocked");
-    // "" = the icon only.
-    in property<string> future-short: "";
-
-    if root.future-label != "": badge := FutureBadge {
-        locked: root.future-locked;
-        short: root.future-short;
-        x: root.width - Theme.s3 - self.width;
-        y: 3px;
     }
 }

@@ -1,0 +1,16 @@
+# P6-X105: the asset-name check on the "Outbound services" screen (a fourth card,
+# reusing the Settings > Services door). The fake-door name-check tests live in
+# ui_asset_create.rs (where the Rig/Fake door and the Settings name-check tests are);
+# the screen's card/label/fit tests live in ui_components.rs.
+.cards/P6-X105*
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/shots/onboarding_services.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/tests/it/ui_asset_create.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+docs/USER-GUIDE.md
+reports/p5-shots/onboarding-services-*.png
+RETRY-NOTES-P6-X105-*.md

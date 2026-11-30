@@ -13,9 +13,10 @@
 // - KitHoverTip, the box: the screen draws it as its LAST child (it then covers the cards
 //   and buttons near the item) and passes the item's box (`anchor-*`) and the area to
 //   stay inside (`area-*`), both in the screen's coordinates. It wraps at
-//   `max-text-width`, sits under the item when it fits there and above it when not, and
-//   slides sideways to stay inside the area: at the 480x360 minimum it never leaves the
-//   window. It appears after KitTooltip's 300 ms (a pointer passing over does not flash
+//   `max-text-width` and opens right beside the item by the shared PopPos rule (pop-pos.slint):
+//   8 px below it, left edges aligned, slid left to stay inside the area, above it when
+//   there is no room below — so even at the 480x360 minimum it never leaves the window.
+//   It appears after KitTooltip's 300 ms (a pointer passing over does not flash
 //   it) and goes at once. Never a PopupWindow (tooltip.slint: the shots capture one window
 //   and a popup would take the focus). Unlike KitTooltip's box it reads as its text while
 //   it shows (a sentence, not a repeat of a button's name).
@@ -25,6 +26,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitFocusRing } from "focus.slint";
+import { PopPos } from "pop-pos.slint";
 
 export component KitHoverZone inherits FocusScope {
     // The sentence (the accessible description; the owner's tip box shows it).
@@ -33,6 +35,9 @@ export component KitHoverZone inherits FocusScope {
     in property<length> ring-gap: Theme.s1;
 
     out property<bool> hovered: touch.has-hover;
+    // The pointer's x inside the zone (P6-X109: a wide zone puts its tip beside the
+    // part the pointer is on).
+    out property<length> pointer-x: touch.mouse-x;
     out property<bool> keyboard-focused: root.has-focus && root.keyboard-focus;
 
     // Keyboard focus (not a pointer click): the ring and the tip follow it.
@@ -99,17 +104,18 @@ export component KitHoverTip inherits Rectangle {
 
     property<length> margin: Theme.s2;
     // One line as long as the text, up to the widest line the area leaves room for.
-    property<length> text-w: min(label.preferred-width,
-        min(root.max-text-width, root.area-width - 2 * root.margin - 2 * Theme.s2));
-    property<bool> fits-below: root.anchor-y + root.anchor-height + Theme.s1 + root.height
-        <= root.area-height - root.margin;
+    property<length> text-w: root.area-width > 0px
+        ? min(label.preferred-width,
+            min(root.max-text-width, root.area-width - 2 * root.margin - 2 * Theme.s2))
+        : min(label.preferred-width, root.max-text-width);
 
     visible: root.shown && root.text != "" && (root.armed || root.delay <= 0ms);
-    // Centred on the item, then slid back inside the area.
-    x: max(root.margin, min(root.anchor-x + (root.anchor-width - root.width) / 2,
-        root.area-width - root.width - root.margin));
-    y: root.fits-below ? root.anchor-y + root.anchor-height + Theme.s1
-        : max(root.margin, root.anchor-y - Theme.s1 - root.height);
+    // P6-X109: beside the item (the shared PopPos rule): 8 px below it, left edges
+    // aligned, slid left to stay inside the area, above when no room below. Never
+    // centred on it — a full-row zone (Available) centred its box over the neighbour
+    // column (the rc.2 report).
+    x: PopPos.x(root.anchor-x, self.width, 0px, root.area-width);
+    y: PopPos.y(root.anchor-y, root.anchor-height, self.height, 0px, root.area-height);
     width: root.text-w + 2 * Theme.s2;
     height: label.preferred-height + 2 * Theme.s1;
     border-radius: Theme.r-sm;

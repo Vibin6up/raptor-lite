@@ -999,6 +999,19 @@ fn import_result_with_two_warnings_shows_both_lines() {
     for _ in 0..10 {
         flush();
     }
+    // P6-X105: the four service cards make the list a little taller than the
+    // 1024×700 design viewport, so the import-warnings card (the last block,
+    // just above Done) sits partly below the fold. Give the window enough height
+    // to show every warning line (the design-size scroll itself is the fit test's
+    // job), then check each warning gets its own line.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 840.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Import warnings heading")
             .next()

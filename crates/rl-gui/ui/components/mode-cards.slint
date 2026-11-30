@@ -138,15 +138,18 @@ export component ModeCards inherits HorizontalLayout {
                 accessible-value: self.text;
             }
 
-            // P5-FX-016i (the owner's 11-14 call, "A for now"): Core never puts
-            // tx types 6-10 (futures, asset txs) in filtered blocks, so a
-            // Private (P2P) scan catches them only through RL's full-block
-            // catch-up — anything older than about a day is missed, and a coin
-            // an old future spent still reads spendable. The note points such
-            // wallets at Fast (Electrum, verified). word-wrap: the sentence
-            // outgrows the half-width card on one line.
+            // P5-FX-016i (the owner's 11-14 call, "A for now"), reworded by
+            // P6-X106: Core never puts futures, creates and mints in filtered
+            // blocks, so a Private (P2P) scan catches them only through RL's
+            // full-block catch-up — anything older than about a day is missed,
+            // and a coin an old future spent still reads spendable. Tokens
+            // someone else sent DO reach a Private restore (the filtered-block
+            // scan (public-key-hash matches) finds the output by its key hash,
+            // asset data or not) — which is why this note says "assets you
+            // created or minted", not "asset transactions". word-wrap: the
+            // sentence outgrows the half-width card on one line.
             futures-note := Text {
-                text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+                text: "Private can miss futures and assets you created or minted more than about a day ago.";
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: TextWrap.word-wrap;
@@ -257,6 +260,24 @@ export component ModeCards inherits HorizontalLayout {
                 width: parent.width - 2 * Theme.s3;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Fast mode privacy note";
+                accessible-value: self.text;
+            }
+
+            // P6-X106: what Fast misses — Electrum lists an output under the
+            // hash of its WHOLE script, and a token output's script carries the
+            // asset data, so a token someone else sent in a transaction that
+            // paid this wallet no RTM never comes back to the wallet; a
+            // Private restore's filtered-block scan (public-key-hash matches)
+            // finds it. The Private notes' style: content width, word-wrap.
+            tokens-note := Text {
+                text: "Fast can miss tokens other people sent you. Private finds those.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: TextWrap.word-wrap;
+                // The content width, as the Private notes'.
+                width: parent.width - 2 * Theme.s3;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Fast mode tokens note";
                 accessible-value: self.text;
             }
         }

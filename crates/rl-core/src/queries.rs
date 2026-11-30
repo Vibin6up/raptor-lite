@@ -27,18 +27,20 @@ use std::sync::{Arc, Mutex};
 use rl_primitives::asset_tx::{MintAssetTx, NewAssetTx};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
+use rl_primitives::network::Params;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{FutureTx, RawTx, Txid};
+use rl_primitives::tx::{FutureTx, RawTx, TxType, Txid};
 use rl_wallet::ledger::{
     FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus, blob_list_json,
     change_counter,
 };
+use rl_wallet::smartnode::reward::{NodeSet, RewardKind, classify_reward};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
 use crate::api::{
     AssetBalance, CoreError, Direction, FutureDirection, FutureLock, HistoryQuery, IssueKind,
-    ScriptView, Settings, TxDetail, TxStatus, TxSummary,
+    RewardTag, ScriptView, Settings, TxDetail, TxStatus, TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -351,6 +353,52 @@ fn issue_kind(tx: &RawTx) -> Option<IssueKind> {
     }
 }
 
+/// P6-X111: the reward tag of a coinbase (tx type 5) that pays this wallet —
+/// the outputs `is_ours` says yes to (the vouts the wallet holds coins from;
+/// asked only for a coinbase with a height, so every other row costs nothing)
+/// are classified with [`classify_reward`] at the tx's height. No known nodes
+/// in v1: an empty [`NodeSet`], so a `SmartnodeLikely` amount (at least the
+/// 20 % share of the block subsidy there, under the miner's share) reads as a
+/// smartnode reward and everything else as the miner's own output. `None`
+/// for every other tx type, for a coinbase without a height (unconfirmed)
+/// and when none of its outputs is ours. A label only — balance, maturity and
+/// coin selection never read it.
+fn reward_tag(
+    params: &Params,
+    tx: &RawTx,
+    height: Option<u32>,
+    is_ours: impl Fn(u32) -> bool,
+) -> Option<RewardTag> {
+    if tx.tx_type != u16::from(TxType::Coinbase.to_u8()) {
+        return None;
+    }
+    let Some(height) = height else {
+        return None; // no height, no subsidy to classify against
+    };
+    let nodes = NodeSet::default(); // v1: no known nodes
+    let (mut mined, mut node) = (false, false);
+    for (i, out) in tx.outputs.iter().enumerate() {
+        let Ok(i) = u32::try_from(i) else {
+            continue;
+        };
+        if !is_ours(i) {
+            continue;
+        }
+        match classify_reward(params, &out.script, out.value, height, &nodes) {
+            RewardKind::Mining => mined = true,
+            // The certain arm is unreachable with an empty NodeSet; both
+            // node arms tag the same way.
+            RewardKind::Smartnode { .. } | RewardKind::SmartnodeLikely => node = true,
+        }
+    }
+    match (mined, node) {
+        (true, true) => Some(RewardTag::MinedAndNode),
+        (true, false) => Some(RewardTag::Mined),
+        (false, true) => Some(RewardTag::Node),
+        (false, false) => None,
+    }
+}
+
 /// Core's limits for a confirmed asset name. A transaction that no block holds
 /// yet can carry any text, which must not reach a row title.
 fn plausible_asset_name(name: &str) -> bool {
@@ -648,6 +696,13 @@ fn history_rows(
             };
             // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
             let issue = raw_tx.as_ref().and_then(issue_kind);
+            // P6-X111: the reward tag (a coinbase paying this wallet), from
+            // the same raw bytes and the cached coins.
+            let reward = raw_tx.as_ref().and_then(|tx| {
+                reward_tag(&rt.params, tx, height.map(|h| h as u32), |v| {
+                    utxo_maps.coins.contains_key(&(txid_bytes.clone(), v))
+                })
+            });
 
             out.push(TxSummary {
                 txid,
@@ -659,6 +714,7 @@ fn history_rows(
                 instant_locked: *instant_locked != 0,
                 consolidation,
                 issue,
+                reward,
             });
         }
         if short {
@@ -794,6 +850,13 @@ pub(crate) fn history_oracle(
         };
         // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
         let issue = raw_tx.as_ref().and_then(issue_kind);
+        // P6-X111: the reward tag (a coinbase paying this wallet), from the
+        // same raw bytes (the oracle's per-row lookups).
+        let reward = raw_tx.as_ref().and_then(|tx| {
+            reward_tag(&rt.params, tx, height.map(|h| h as u32), |v| {
+                matches!(is_tracked_coin(conn, txid_bytes, v), Ok(true))
+            })
+        });
 
         out.push(TxSummary {
             txid,
@@ -805,6 +868,7 @@ pub(crate) fn history_oracle(
             instant_locked: *instant_locked != 0,
             consolidation,
             issue,
+            reward,
         });
         if out.len() >= limit {
             break;
@@ -1065,6 +1129,11 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
     }
 
     let consolidation = consolidation_shape(&raw_tx, &bytes, |t, v| is_tracked_coin(conn, t, v))?;
+    // P6-X111: the reward tag (a coinbase paying this wallet), from the same
+    // raw bytes (one lookup per output of a coinbase).
+    let reward = reward_tag(&rt.params, &raw_tx, height.map(|h| h as u32), |v| {
+        matches!(is_tracked_coin(conn, &bytes, v), Ok(true))
+    });
     // P6-AS8: the issue kind + the special fee (fee × COIN), from the raw bytes.
     let summary = TxSummary {
         txid,
@@ -1076,6 +1145,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         instant_locked: instant_locked != 0,
         consolidation,
         issue: issue_kind(&raw_tx),
+        reward,
     };
     // The special fee is paid out of the inputs too: it is not a miner fee.
     let special_fee = special_fee_sats(&raw_tx).filter(|_| all_inputs_known);
@@ -1715,6 +1785,13 @@ pub(crate) fn summaries_for(
             })?,
             None => false,
         };
+        // P6-X111: the reward tag (a coinbase paying this wallet), from the
+        // same raw bytes and the same coins read.
+        let reward = raw_tx.and_then(|tx| {
+            reward_tag(&params, tx, height.map(|h| h as u32), |v| {
+                coins.contains_key(&(txid_bytes.to_vec(), i64::from(v)))
+            })
+        });
         Ok(TxSummary {
             txid: *txid,
             height: height.map(|h| h as u32),
@@ -1725,6 +1802,7 @@ pub(crate) fn summaries_for(
             instant_locked: *instant_locked != 0,
             consolidation,
             issue,
+            reward,
         })
     };
     Ok(txids
@@ -1773,6 +1851,13 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
     };
     // P6-AS8: the issue kind (asset create / mint), from the raw bytes.
     let issue = raw_tx.as_ref().and_then(issue_kind);
+    // P6-X111: the reward tag (a coinbase paying this wallet), from the same
+    // raw bytes (the oracle's per-output lookups).
+    let reward = raw_tx.as_ref().and_then(|tx| {
+        reward_tag(&ledger.params(), tx, height.map(|h| h as u32), |v| {
+            matches!(is_tracked_coin(conn, &txid_bytes, v), Ok(true))
+        })
+    });
     Ok(TxSummary {
         txid: *txid,
         height: height.map(|h| h as u32),
@@ -1783,6 +1868,7 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
         instant_locked: instant_locked != 0,
         consolidation,
         issue,
+        reward,
     })
 }
 
@@ -3110,5 +3196,74 @@ mod tests {
         );
         drop(ledger);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -------------------------------------------------------------
+    // P6-X111 — the reward tag of a coinbase paying this wallet
+
+    /// A coinbase (type 5) with the given outputs (the miner's output is a
+    /// full subsidy; the smartnode one sits in the window — exactly the
+    /// 20 % share of the subsidy at `h`).
+    fn coinbase(params: &Params, h: u32, node_value: u64) -> RawTx {
+        use rl_wallet::smartnode::reward::block_subsidy;
+        let subsidy = block_subsidy(params, h);
+        RawTx {
+            version: 1,
+            tx_type: u16::from(TxType::Coinbase.to_u8()),
+            inputs: vec![zero_input(0)],
+            outputs: vec![
+                TxOut {
+                    value: node_value,
+                    script: p2pkh([0x11; 20]),
+                },
+                TxOut {
+                    value: subsidy,
+                    script: p2pkh([0x22; 20]),
+                },
+            ],
+            nlocktime: 0,
+            extra_payload: vec![],
+        }
+    }
+
+    #[test]
+    fn reward_tag_classifies_a_coinbase_paying_the_wallet() {
+        use rl_wallet::smartnode::reward::{block_subsidy, smartnode_share};
+        let params = Params::REGTEST;
+        let h = 10u32;
+        let subsidy = block_subsidy(&params, h);
+        let share = smartnode_share(subsidy); // exactly the 20 % share
+        assert!(
+            share < subsidy * 75 / 100,
+            "the share sits under the miner's"
+        );
+
+        let tx = coinbase(&params, h, share);
+
+        // A coinbase paying the 20 % share = a smartnode reward (v1 reads
+        // `SmartnodeLikely` as Node: no known nodes).
+        assert_eq!(
+            reward_tag(&params, &tx, Some(h), |v| v == 0),
+            Some(RewardTag::Node)
+        );
+        // The miner's own output (the full subsidy, over the 75 % cap) = Mined.
+        assert_eq!(
+            reward_tag(&params, &tx, Some(h), |v| v == 1),
+            Some(RewardTag::Mined)
+        );
+        // Both outputs pay the wallet = MinedAndNode.
+        assert_eq!(
+            reward_tag(&params, &tx, Some(h), |_| true),
+            Some(RewardTag::MinedAndNode)
+        );
+        // A coinbase that pays the wallet nothing = None (no paying output
+        // classifies).
+        assert_eq!(reward_tag(&params, &tx, Some(h), |_| false), None);
+        // An unconfirmed coinbase (no height, no subsidy) = None.
+        assert_eq!(reward_tag(&params, &tx, None, |v| v == 0), None);
+        // A NORMAL (type 0) tx with the same outputs and amounts = None.
+        let mut normal = tx.clone();
+        normal.tx_type = 0;
+        assert_eq!(reward_tag(&params, &normal, Some(h), |v| v == 0), None);
     }
 }

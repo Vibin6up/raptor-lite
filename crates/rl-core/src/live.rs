@@ -331,6 +331,14 @@ impl LiveSide {
     fn note_handshake(&self, peers: usize, eps: Vec<Endpoint>) {
         *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = Some((peers, eps));
     }
+
+    /// P6-X107: record the peers of a refill round that ran since the last
+    /// call (the tip probe's or the scan's), as a header pass's.
+    fn note_refill(&self) {
+        if let Some(eps) = self.net.take_refilled() {
+            self.note_handshake(eps.len(), eps);
+        }
+    }
 }
 
 fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
@@ -551,10 +559,9 @@ impl SpvSide for LiveSide {
             let mut g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
             *g = watch.clone();
         }
-        let sc = self
-            .net
-            .scan_batch(watch, start)
-            .map_err(|e| phase("scan", e))?;
+        let sc = self.net.scan_batch(watch, start);
+        self.note_refill();
+        let sc = sc.map_err(|e| phase("scan", e))?;
         let events = Self::scan_batch_events(&sc);
         Ok(ScanBatch {
             scanned: sc.scanned,
@@ -643,6 +650,9 @@ impl SpvSide for LiveSide {
                 None
             }
         };
+        // P6-X107: a probe that filled up the peer slots refreshes the
+        // published count, like a header pass.
+        self.note_refill();
         let stored = self.net.tip_height();
         // P6-A2q: the round's plan — the first round after a completed
         // startup header pass does not force its own pass (a higher announced
@@ -893,6 +903,8 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     // step of it re-sends the cached progress so the screens read
     // `spv_header_extension` again.
     rl_spv::live::set_extension_observer(Some(Arc::new(crate::spv::nudge_sync_progress)));
+    // P6-X107: the same while a scan looks for its peers.
+    rl_spv::live::set_peer_search_observer(Some(Arc::new(crate::spv::show_peer_search)));
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())

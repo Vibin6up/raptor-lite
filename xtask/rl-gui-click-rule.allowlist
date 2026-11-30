@@ -70,6 +70,9 @@ invoke crates/rl-gui/tests/ui_send_live.rs send_phase confirm_pressed removed-by
 invoke crates/rl-gui/tests/ui_settings.rs a_failed_network_save_leaves_gui_toml_unchanged save_now removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_settings.rs currency_picker_round_trips_and_theme_switches_at_once select_currency removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_settings.rs electrum_list_round_trips_through_the_save save_now removed-by P6-W6d
+# P6-X109: PopPos.x / PopPos.y are pure functions of a global, not callbacks; no element fires them.
+invoke crates/rl-gui/tests/it/ui_pop_pos.rs x x removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_pop_pos.rs y y removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_address_book.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_activity.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_assets.rs removed-by P6-W6d

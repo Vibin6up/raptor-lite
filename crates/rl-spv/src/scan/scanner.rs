@@ -60,7 +60,7 @@
 //! Filters are reloaded on every ban-triggered reload and at every 500
 //! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -179,6 +179,68 @@ pub fn set_scan_pause(flag: Option<Arc<AtomicBool>>) {
 pub fn scan_paused() -> bool {
     let flag = PAUSE_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+}
+
+/// P6-X107: a live peer that holds the main pass up, kept by the floor of
+/// [`policy::MIN_SCAN_PEERS`] (see [`Scanner::held_peers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldPeer {
+    /// The peer's index in the scanner's list.
+    pub peer: usize,
+    /// Since when (the scanner's clock).
+    pub since: u32,
+    /// It owes and says nothing, so no batch will complete.
+    pub silent: bool,
+}
+
+/// P6-X107: how long a peer needed for the heights it served: the time it
+/// owed something. Not wall time: a fast peer waits for a slow one.
+#[derive(Clone, Debug, Default)]
+struct Pace {
+    /// The milliseconds it owed something, up to `since`.
+    owed_ms: u64,
+    /// It owes something since then.
+    since: Option<u64>,
+    /// `owed_ms` when it confirmed every [`PACE_STEP`]th height, ascending,
+    /// the last [`PACE_STEPS`] of them.
+    ends: VecDeque<(u64, u64)>,
+}
+
+impl Pace {
+    /// It owes something from `now` on, or nothing.
+    fn owes(&mut self, owes: bool, now: u64) {
+        self.owed_ms = self.owed_ms(now);
+        self.since = owes.then_some(now);
+    }
+
+    /// The milliseconds it owed something by `now`.
+    fn owed_ms(&self, now: u64) -> u64 {
+        self.owed_ms + self.since.map_or(0, |t| now.saturating_sub(t))
+    }
+
+    /// The milliseconds it needed for the heights `from + 1 ..= to`.
+    fn needed(&self, (from, to): (u64, u64)) -> Option<u64> {
+        let at = |height: u64| {
+            let i = self.ends.binary_search_by_key(&height, |(h, _)| *h).ok()?;
+            Some(self.ends[i].1)
+        };
+        Some(at(to)? - at(from)?)
+    }
+}
+
+/// See [`Pace`].
+const PACE_STEP: u64 = 10;
+const PACE_STEPS: usize = 64 * (BATCH_SIZE / PACE_STEP) as usize;
+
+/// Blocks in 1,000 s, for `heights` served in `ms`.
+fn pace_rate((from, to): (u64, u64), ms: u64) -> u64 {
+    (to - from) * 1_000_000 / ms.max(1)
+}
+
+/// P6-X107: whether a peer in reserve that serves `reserve` blocks in 1,000 s
+/// is worth more than one that serves `rate`: 1.5 times as fast.
+pub(crate) fn outdone(rate: u64, reserve: u64) -> bool {
+    reserve > 0 && reserve * 2 >= rate * 3
 }
 
 /// Per-scanner stop and pause control (P6-F017b, finding 017 item 2): the
@@ -484,6 +546,11 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// (its range moves to the survivors, see [`Self::retire_stalled`]);
     /// the initial value is the construction time, so a peer that never
     /// answers stalls STALL_SECS seconds after its first request.
+    /// P6-X107: the clock of a peer that owes nothing starts anew when
+    /// it begins to owe ([`Self::note_owing`]). A fast peer confirms its
+    /// window, then waits for a slow one; the time it waited is not a
+    /// stall of its own, and judging it by that retired the fast peers
+    /// the moment the next batch was requested.
     last_advance: Vec<u32>,
     /// Per peer: the clock time at which the peer first stood lagging
     /// the group — every other confirming peer had already confirmed
@@ -497,6 +564,26 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// [`Self::rebuild_counters`]). [`Self::retire_lagging`] retires a
     /// peer whose mark has stood for [`policy::LAG_SECS`] seconds.
     lagging_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): how long it has kept the others waiting in the
+    /// main pass, and since when that counts as holding the scan up — see
+    /// [`Self::note_held`].
+    waited_for: Vec<u32>,
+    held_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): silent for [`policy::STALL_SECS`] seconds while
+    /// another live peer is not, and kept only by the floor of
+    /// [`policy::MIN_SCAN_PEERS`]. Cleared when it advances.
+    silent_since: Vec<Option<u32>>,
+    /// Per peer (P6-X107): retired in the main pass for a stall or a lag,
+    /// and whether it is far slower than the rest (see
+    /// [`Self::far_slower`]; a stalled one is).
+    slow_retired: Vec<Option<bool>>,
+    /// Per peer (P6-X107): how fast it serves.
+    pace: Vec<Pace>,
+    /// [`Self::clock`] in milliseconds, where seconds are too coarse.
+    ms_clock: Option<Box<dyn Fn() -> u64>>,
+    /// What the fastest peer that the caller has in reserve serves (blocks
+    /// in 1,000 s); 0: none (P6-X107, [`Self::set_reserve`]).
+    reserve: u64,
     /// The clock second in which [`Self::retire_lagging`] last walked the
     /// open heights (P6-A2o-F1). The walk is O(heights in `mask`), and
     /// `mask` keeps every height of the pass, so a walk on every step made
@@ -540,6 +627,14 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     expected: HashMap<Hash256, Expectation>,
     /// Per peer: txids it still owes delivery of.
     pending_from: HashMap<usize, Vec<Hash256>>,
+    /// Blocks each peer was asked for BEFORE the last re-partition and has
+    /// not answered yet (P6-X107), with how often: those answers come first
+    /// on the wire and were computed under the filter of that time, which
+    /// did not hold the moved share, so they confirm nothing.
+    stale_answers: Vec<HashMap<u64, u32>>,
+    /// Peers retired or banned mid-pass (P6-X107): what still arrives from
+    /// them is dropped ([`Self::reassign`] asked the others for it again).
+    out: Vec<bool>,
     /// Txids delivered at least once (dedupes a second peer's copy).
     delivered: HashSet<Hash256>,
     /// Each delivered txid → the peer that FIRST delivered it (P4-A2-4):
@@ -817,6 +912,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             next_batch: vec![0; n],
             last_advance: vec![t0; n],
             lagging_since: vec![None; n],
+            waited_for: vec![0; n],
+            held_since: vec![None; n],
+            silent_since: vec![None; n],
+            slow_retired: vec![None; n],
+            pace: vec![Pace::default(); n],
+            ms_clock: None,
+            reserve: 0,
             lag_checked_at: None,
             lag_walks: 0,
             quiet_walks: 0,
@@ -828,6 +930,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             batch_cache: HashMap::new(),
             expected: HashMap::new(),
             pending_from: HashMap::new(),
+            stale_answers: vec![HashMap::new(); n],
+            out: vec![false; n],
             delivered: HashSet::new(),
             delivered_by: HashMap::new(),
             withheld: Vec::new(),
@@ -909,6 +1013,20 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     pub fn attach_inbound(mut self, inbound: Arc<super::tcp::BoundedInbox>) -> Self {
         self.inbound = Some(inbound);
         self
+    }
+
+    /// P6-X107: the scanner's clock in milliseconds.
+    #[must_use]
+    pub(crate) fn with_ms_clock(mut self, clock: Box<dyn Fn() -> u64>) -> Self {
+        self.ms_clock = Some(clock);
+        self
+    }
+
+    fn now_ms(&self) -> u64 {
+        match &self.ms_clock {
+            Some(clock) => clock(),
+            None => u64::from((self.clock)()) * 1000,
+        }
     }
 
     /// Whether the scanner drains a session's shared inbound channel
@@ -1103,14 +1221,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 let Some((i, msg)) = inbox.try_pop() else {
                     break;
                 };
-                if i < self.inbound_stage.len() && self.banned[i].is_none() {
+                if i < self.inbound_stage.len() && self.banned[i].is_none() && !self.out[i] {
                     self.inbound_stage[i].push_back(msg);
                     staged += 1;
                 }
             }
         }
         for i in 0..self.peers.len() {
-            if self.banned[i].is_some() {
+            if self.banned[i].is_some() || self.out[i] {
                 continue;
             }
             // Shared-channel peers deliver their scan payloads through
@@ -1127,8 +1245,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     match msg {
                         ScanMessage::MerkleBlock(mb) => self.handle_merkle_block(i, mb, sink)?,
                         ScanMessage::Tx(tx) => self.handle_tx(i, tx, sink)?,
-                        ScanMessage::NotFound(txid) => {
-                            acted |= self.resolve_lost(i, txid, false, sink)?;
+                        ScanMessage::NotFound(hash) => {
+                            // A block it was asked for before a
+                            // re-partition is answered by this too.
+                            let height = self.inflight_height(i, &hash);
+                            if let Some(height) = height {
+                                self.take_stale_answer(i, height);
+                            }
+                            acted |= self.resolve_lost(i, hash, false, sink)?;
                         }
                         // inv / islock (PLAN §5.9): the mempool watcher's
                         // surface, not the scanner's — the scanner drives
@@ -1139,9 +1263,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 None => acted |= self.flush_dry_peer(i, sink)?,
             }
         }
-        self.retire_dead(sink)?;
-        self.retire_stalled(sink)?;
-        self.retire_lagging(sink)?;
+        self.retire_dead()?;
+        self.retire_stalled()?;
+        self.retire_lagging()?;
         if self.done {
             // The current pass just finished — by a confirming
             // round-trip above, or because a retirement (a dead or a
@@ -1557,6 +1681,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for q in self.inflight.iter_mut() {
             q.clear();
         }
+        self.stale_answers.iter_mut().for_each(HashMap::clear);
         self.next_batch = vec![0; self.peers.len()];
         self.audit_cursor = vec![0; self.peers.len()];
         self.pass_done.clear();
@@ -1626,7 +1751,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 // stripped a match out of its PMT. `MalformedMessage` is
                 // the closest reason rl-p2p's enum offers — the PMT lied
                 // by omission (its four reasons predate the audit).
-                self.ban(h, BadData::MalformedMessage, sink)?;
+                self.ban(h, BadData::MalformedMessage)?;
             } else {
                 sink.event(ScanEvent::Warning {
                     message: format!(
@@ -1716,6 +1841,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for q in self.inflight.iter_mut() {
             q.clear();
         }
+        self.stale_answers.iter_mut().for_each(HashMap::clear);
         self.next_batch = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
@@ -1859,15 +1985,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// deliver ([`ScanPeer::exhausted`] is false). A dead or drained
     /// peer can no longer confirm new heights, so it carries no mask
     /// bit for future requests and receives none.
-    fn live_peers(&self) -> Vec<usize> {
+    pub(crate) fn live_peers(&self) -> Vec<usize> {
         (0..self.peers.len())
             .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
             .collect()
-    }
-
-    /// Bitmask of the live peers.
-    fn live_mask(&self) -> u8 {
-        self.live_peers().iter().fold(0u8, |m, &i| m | (1 << i))
     }
 
     /// The confirmation mask of the current pass: in the defence
@@ -1875,15 +1996,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// (`defence_peers` — every live peer at the pass's start); a peer
     /// that connected later holds no defence filter and confirms
     /// nothing. In the audit (phase 4) the audit-load peers
-    /// (`audit_peers`, same shape). In every other phase the live set.
+    /// (`audit_peers`, same shape). In every other phase the peers of the
+    /// current load, dead or not (P6-X107): each holds a share nobody else
+    /// does, so a height asked for after one of them died must wait for
+    /// the re-partition ([`Self::retire_dead`]), not go without its share.
     fn defence_mask(&self) -> u8 {
-        if self.phase == 3 {
-            self.defence_peers.iter().fold(0u8, |m, &i| m | (1 << i))
-        } else if self.phase == 4 {
-            self.audit_peers.iter().fold(0u8, |m, &i| m | (1 << i))
-        } else {
-            self.live_mask()
-        }
+        let peers = match self.phase {
+            3 => &self.defence_peers,
+            4 => &self.audit_peers,
+            _ => &self.last_load_peers,
+        };
+        peers.iter().fold(0u8, |m, &i| m | (1 << i))
     }
 
     /// The height range of batch `b` (clamped at the pass end).
@@ -1982,6 +2105,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             let conf = self.confirmed.get(h).copied().unwrap_or(0);
             for i in 0..self.peers.len() {
                 if add & (1 << i) != 0 && conf & (1 << i) == 0 {
+                    if self.owed[i] == 0 {
+                        self.note_owing(i);
+                    }
                     self.owed[i] += 1;
                 }
             }
@@ -2082,17 +2208,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Ban peer `p` for 24 h (bad data) and move its ranges to the
     /// survivors: a fresh load across them (the banned peer's element
     /// share is re-partitioned into survivors, and the banned peer never
-    /// sees the elements again), everything not yet confirmed loses its
-    /// old confirmations (the old load no longer applies), and the
-    /// survivors' in-flight window already covers those heights. Only
+    /// sees the elements again) and every unfinished height starts over
+    /// under it ([`Self::reassign`]). Only
     /// live peers can survive: a dead session cannot confirm and is
     /// retired separately (without a ban) by [`Self::retire_dead`].
-    fn ban(
-        &mut self,
-        p: usize,
-        reason: BadData,
-        sink: &mut impl ScanSink,
-    ) -> Result<(), ScanError> {
+    fn ban(&mut self, p: usize, reason: BadData) -> Result<(), ScanError> {
         tlog!("TRACE ban peer={p} reason={}", reason.as_str());
         let now = (self.clock)();
         self.banned[p] = Some((now.saturating_add(BAN_DURATION_SECS), reason));
@@ -2111,23 +2231,36 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             });
         }
 
-        self.reassign(&[p], &survivors, sink)
+        self.reassign(&[p], &survivors)
     }
 
-    /// Move the unfinished work of `deads` (peers whose sessions died or
-    /// drained) onto `survivors`: a fresh filter partition across the
-    /// survivors only (each dead peer's element share is re-partitioned
-    /// into them), every not-yet-confirmed height loses its old
-    /// confirmations (the old load no longer applies), and the dead
-    /// peers' in-flight windows and owed txids are void (the
-    /// survivors' window already covers those heights, and the re-fetch
-    /// re-establishes tx delivery).
-    fn reassign(
-        &mut self,
-        deads: &[usize],
-        survivors: &[usize],
-        sink: &mut impl ScanSink,
-    ) -> Result<(), ScanError> {
+    /// Move the unfinished work of `deads` (peers whose sessions died, were
+    /// retired or banned) onto `survivors`: a fresh filter partition across
+    /// the survivors only, so each dead peer's element share is in one of
+    /// theirs, and every unfinished height starts over under it: it loses
+    /// ALL its confirmations and is requested again from every survivor.
+    ///
+    /// P6-X107: a survivor's old confirmation must not stand. It proves the
+    /// block, but the survivor looked at it with a filter that did not hold
+    /// the moved share, so a payment to it would be passed over with the
+    /// height reported as scanned. For the same reason the survivors'
+    /// answers still on the way (asked before the new filters) are counted
+    /// in `stale_answers` and confirm nothing. Finished heights keep their
+    /// state: every share was looked at there.
+    ///
+    /// The cost is at most one window ([`MAX_INFLIGHT_BATCHES`]) per
+    /// re-partition.
+    fn reassign(&mut self, deads: &[usize], survivors: &[usize]) -> Result<(), ScanError> {
+        // What a survivor was asked for and has not answered.
+        for &i in survivors {
+            let bit = 1u8 << i;
+            for h in self.inflight[i].iter().flat_map(|b| &b.heights) {
+                if self.confirmed.get(h).is_none_or(|c| c & bit == 0) {
+                    *self.stale_answers[i].entry(*h).or_insert(0) += 1;
+                }
+            }
+        }
+
         // Fresh partition across the survivors only, under the CURRENT
         // pass's key (the audit pass re-partitions its re-salt, not the
         // session key).
@@ -2138,39 +2271,75 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             self.audit_peers.retain(|&i| survivors.contains(&i));
         }
 
-        // The dead peers' confirmation bits are void for every
-        // unfinished height: their shares were re-partitioned into the
-        // survivors. The survivors' own confirmations stand (PMT
-        // verification does not depend on the filter load), and their
-        // queues may already have consumed those blocks — there is no
-        // way to make them re-verify, so those bits are kept.
+        // Every unfinished height starts over.
         let survivor_mask: u8 = survivors.iter().fold(0, |m, &j| m | (1 << j));
-        let unfinished: Vec<u64> = self
+        let unfinished: BTreeSet<u64> = self
             .mask
             .keys()
             .copied()
             .filter(|h| !self.pass_done.contains(h))
             .collect();
         for h in &unfinished {
-            let conf = self.confirmed.get(h).copied().unwrap_or(0) & survivor_mask;
-            self.confirmed.insert(*h, conf);
+            self.confirmed.insert(*h, 0);
             self.mask.insert(*h, survivor_mask);
         }
         // P4F-15 (finding 032): the rewrite changed who owes what —
         // rebuild the debt/completion counters from the maps.
         self.rebuild_counters();
 
-        // The dead peers' in-flight work and owed txids are void.
+        // The dead peers' in-flight work and owed txids are void. A txid no
+        // survivor owes is listed anew by the block's next answer if it is
+        // the wallet's; a false positive of a dead peer's filter is not, and
+        // the height must not wait for it.
+        let mut batches: BTreeMap<usize, std::sync::Arc<Batch>> = BTreeMap::new();
+        for q in &self.inflight {
+            batches.extend(q.iter().map(|b| (b.idx, std::sync::Arc::clone(b))));
+        }
         for &p in deads {
+            self.out[p] = true;
+            if let Some(stage) = self.inbound_stage.get_mut(p) {
+                stage.clear();
+            }
             self.inflight[p] = VecDeque::new();
-            self.pending_from.remove(&p);
+            for txid in self.pending_from.remove(&p).unwrap_or_default() {
+                let owed = self.pending_from.values().any(|v| v.contains(&txid));
+                if let Some(e) = self.expected.get(&txid)
+                    && !e.delivered
+                    && !owed
+                {
+                    let height = e.height;
+                    self.expected.remove(&txid);
+                    if let Some(c) = self.remaining.get_mut(&height) {
+                        *c = c.saturating_sub(1);
+                    }
+                }
+            }
         }
 
-        // Unfinished heights may complete immediately if the survivors
-        // had already confirmed them under the new load (no-op check,
-        // cheap for the few heights involved).
-        for h in unfinished {
-            self.complete_if_done(h, sink);
+        // Ask every survivor again, batch by batch.
+        let mut again: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+        for h in &unfinished {
+            if let Some(b) = self.batch_index(*h) {
+                again.entry(b).or_default().push(*h);
+            }
+        }
+        for (&b, heights) in &again {
+            let batch = match batches.get(&b) {
+                Some(batch) => std::sync::Arc::clone(batch),
+                None => std::sync::Arc::new(self.build_batch(b)?),
+            };
+            for &i in survivors {
+                let q = &mut self.inflight[i];
+                if let Err(at) = q.binary_search_by_key(&b, |x| x.idx) {
+                    q.insert(at, std::sync::Arc::clone(&batch));
+                }
+                match self.peers[i].request_filtered_blocks(heights) {
+                    // Dead on the send: it owes these heights now, so
+                    // `retire_dead` takes it next.
+                    Ok(()) | Err(PeerError::Dead(_)) => {}
+                    Err(e) => return Err(ScanError::from(e)),
+                }
+            }
         }
         Ok(())
     }
@@ -2186,14 +2355,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// caller reconnects and resumes). A peer that confirmed everything
     /// it was asked for and only owes tx deliveries is not retired: the
     /// tx re-request path handles it.
-    fn retire_dead(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_dead(&mut self) -> Result<(), ScanError> {
         if self.phase == 3 || self.phase == 4 {
             // The defence/audit is best-effort: a dead pass peer simply
             // stops confirming. Its mask bits move to the surviving
             // pass peers (a PMT from another partition still
             // verifies the same heights); when none survive, `step`'s
             // quiet round abandons the pass — the main scan already
-            // finished, and hardening must not stall it.
+            // finished, and hardening must not stall it. So the dead
+            // peer's share is NOT looked at a second time there (nor when
+            // one stalls or lags in these passes): best effort, unlike the
+            // main passes, where `reassign` scans the share again (P6-X107).
             let pass_peers = if self.phase == 3 {
                 &self.defence_peers
             } else {
@@ -2276,7 +2448,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 reason,
             });
         }
-        self.reassign(&deads, &survivors, sink)
+        self.reassign(&deads, &survivors)
     }
 
     /// Retire peers that stalled without advancing (PLAN §5.3): a
@@ -2294,7 +2466,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// [`Self::retire_dead`]. In the defence phase the same rule applies
     /// to the defence peers, whose mask bits move to the surviving
     /// defence peers as in the dead case.
-    fn retire_stalled(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_stalled(&mut self) -> Result<(), ScanError> {
         let now = (self.clock)();
         let stalled: Vec<usize> = if self.phase == 3 || self.phase == 4 {
             let pass_peers = if self.phase == 3 {
@@ -2380,12 +2552,25 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // still advance, and a true death still goes through
             // `retire_dead` (which may then stop the scan with
             // TooFewPeersAfterDeath).
+            // P6-X107: the live layer may replace them. Not when every
+            // live peer is silent: that is the user's own line.
+            if survivors.iter().any(|i| !stalled.contains(i)) {
+                for &d in &stalled {
+                    self.silent_since[d].get_or_insert(now);
+                }
+            }
             return Ok(());
         }
         for &d in &stalled {
+            self.slow_retired[d] = Some(true);
             tlog!(
                 "TRACE stall-retire peer={d} stalled_s={}",
                 now.saturating_sub(self.last_advance[d])
+            );
+            // One plain stderr line, as for a lag retirement (P6-X107).
+            eprintln!(
+                "rl-spv retire_stalled: peer={d} height={}",
+                self.open.iter().min().copied().unwrap_or(self.tip)
             );
             self.peers[d].disconnect();
         }
@@ -2393,14 +2578,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .into_iter()
             .filter(|&i| !stalled.contains(&i))
             .collect();
-        self.reassign(&stalled, &survivors, sink)
+        self.reassign(&stalled, &survivors)
     }
 
     /// Retire a peer that lags the group (P6-A2o, PLAN §5.3 companion):
-    /// a non-banned peer that still owes confirmations while every
-    /// other confirming peer has already confirmed
+    /// a non-banned peer that still owes confirmations while enough of
+    /// the others ([`policy::MIN_SCAN_PEERS`], or every one of them when
+    /// there are fewer) have each already confirmed
     /// [`policy::LAG_SHARE_PERCENT`] percent of the heights it owes is
-    /// behind the group, not mid round-trip. This is the dribble hole
+    /// behind the group, not mid round-trip. P6-X107: it used to take
+    /// EVERY other peer, so two equally slow peers hid each other and
+    /// the scan ran at their pace for good; the peers that are ahead are
+    /// as many as a scan needs, so the ones behind are retired together.
+    /// This is the dribble hole
     /// [`Self::retire_stalled`] leaves open: a peer that confirms once
     /// every few seconds resets its [`policy::STALL_SECS`] total-silence
     /// clock on every confirmation and never stalls, so its unconfirmed
@@ -2416,7 +2606,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// same rule applies to the pass peers, whose mask bits move to the
     /// surviving pass peers as in the dead case (best-effort: when none
     /// survive, `step`'s quiet round abandons the pass).
-    fn retire_lagging(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn retire_lagging(&mut self) -> Result<(), ScanError> {
         let now = (self.clock)();
         // P6-A2o-F1: at most one walk per clock second (see
         // `lag_checked_at`). The marks and `LAG_SECS` count whole seconds,
@@ -2438,8 +2628,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             (0..self.peers.len()).collect()
         };
         // One walk over the open heights: for each peer still owing a
-        // confirmation there, count how many of those heights EVERY
-        // other confirming peer has already confirmed. The denominator
+        // confirmation there, count per OTHER peer how many of those
+        // heights that one has already confirmed. The denominator
         // is the per-peer `owed` counter mirror (O(1)); debug builds
         // re-derive it in `owes_confirmation` against the same maps.
         //
@@ -2453,20 +2643,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             "open set diverged from the open-height counter"
         );
         self.lag_walk_max = self.lag_walk_max.max(self.open.len() as u64);
-        let mut all_others_confirmed = vec![0u64; self.peers.len()];
+        let n = self.peers.len();
+        let mut confirmed_by = vec![vec![0u64; n]; n];
         for h in &self.open {
             let Some(mask) = self.mask.get(h) else {
                 continue;
             };
             let conf = self.confirmed.get(h).copied().unwrap_or(0);
-            for (p, _) in self.peers.iter().enumerate() {
+            for (p, by) in confirmed_by.iter_mut().enumerate() {
                 let bit = 1u8 << p;
                 if *mask & bit == 0 || conf & bit != 0 {
                     continue;
                 }
-                let others = *mask & !bit;
-                if others != 0 && conf & others == others {
-                    all_others_confirmed[p] += 1;
+                let others = *mask & conf;
+                for (q, count) in by.iter_mut().enumerate() {
+                    *count += u64::from((others >> q) & 1);
                 }
             }
         }
@@ -2474,27 +2665,39 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // the group's share, cleared when it catches back up. The mark
         // is NOT touched by a confirmation in between — that is what
         // keeps a dribbler's mark alive across its trickles.
-        for &p in &scope {
-            if self.banned[p].is_some() || self.peers[p].exhausted() {
-                continue;
-            }
+        let live: Vec<usize> = scope
+            .iter()
+            .copied()
+            .filter(|&p| self.banned[p].is_none() && !self.peers[p].exhausted())
+            .collect();
+        for &p in &live {
             let owed = self.owed[p];
-            let behind = owed > 0
-                && all_others_confirmed[p].saturating_mul(100)
-                    >= owed.saturating_mul(policy::LAG_SHARE_PERCENT as u64);
+            let others = live.len() - 1;
+            let ahead = live
+                .iter()
+                .filter(|&&q| {
+                    q != p
+                        && confirmed_by[p][q].saturating_mul(100)
+                            >= owed.saturating_mul(policy::LAG_SHARE_PERCENT as u64)
+                })
+                .count();
+            let behind = owed > 0 && others > 0 && ahead >= policy::MIN_SCAN_PEERS.min(others);
             match (behind, self.lagging_since[p]) {
                 (true, None) => self.lagging_since[p] = Some(now),
                 (false, Some(_)) => self.lagging_since[p] = None,
                 _ => {}
             }
         }
-        let lagging: Vec<usize> = scope
+        if self.phase == 0 {
+            self.note_held(&live, now);
+        }
+        let lagging: Vec<usize> = live
             .iter()
             .copied()
-            .filter(|&p| self.banned[p].is_none() && !self.peers[p].exhausted())
             .filter(|&p| {
-                self.lagging_since[p]
-                    .is_some_and(|since| now.saturating_sub(since) >= policy::LAG_SECS)
+                let since = self.lagging_since[p].unwrap_or(now);
+                let lags = now.saturating_sub(since);
+                lags >= 2 * policy::LAG_SECS || lags >= policy::LAG_SECS && !self.replaceable(p)
             })
             .collect();
         if lagging.is_empty() {
@@ -2566,7 +2769,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // TooFewPeersAfterDeath).
             return Ok(());
         }
-        for &d in &lagging {
+        let far: Vec<bool> = lagging.iter().map(|&d| self.far_slower(d)).collect();
+        for (&d, far) in lagging.iter().zip(far) {
+            self.slow_retired[d] = Some(far);
             tlog!(
                 "TRACE lag-retire peer={d} lagging_s={}",
                 self.lagging_since[d]
@@ -2579,7 +2784,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // laggard (P6-A2o measurement; neither value is a secret).
             eprintln!(
                 "rl-spv retire_lagging: peer={d} height={}",
-                self.mask.keys().min().copied().unwrap_or(self.tip)
+                self.open.iter().min().copied().unwrap_or(self.tip)
             );
             self.peers[d].disconnect();
         }
@@ -2587,7 +2792,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .into_iter()
             .filter(|&i| !lagging.contains(&i))
             .collect();
-        self.reassign(&lagging, &survivors, sink)
+        self.reassign(&lagging, &survivors)
     }
 
     /// Record that peer `i` just advanced a height it owes (a verified
@@ -2595,6 +2800,229 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// PLAN §5.3 stall clock.
     fn note_advance(&mut self, i: usize) {
         self.last_advance[i] = (self.clock)();
+        self.silent_since[i] = None;
+    }
+
+    /// P6-X107: which live peers hold the main pass up, one sample per clock
+    /// second. [`Self::retire_lagging`] needs [`policy::MIN_SCAN_PEERS`]
+    /// peers that are ahead, so it cannot help a scan with ONE good peer:
+    /// the slow ones hide each other, or the floor keeps them. Here a peer
+    /// is measured against the fastest one alone: while that one owes
+    /// nothing (its whole window is confirmed) and this one still owes, it
+    /// waits for this one. A peer it waits for three seconds out of four,
+    /// adding up to [`policy::LAG_SECS`] more than the rest, is several times
+    /// slower than the fastest — a RELATIVE rule, with no block rate in it:
+    /// peers that are all slow (a slow line, Tor) do not wait for each
+    /// other. Nothing is retired here; [`Self::held_peers`] reports it.
+    fn note_held(&mut self, live: &[usize], now: u32) {
+        let waiting = live.iter().any(|&q| self.owed[q] == 0);
+        for &p in live {
+            if waiting && self.owed[p] > 0 {
+                self.waited_for[p] = (self.waited_for[p] + 1).min(policy::LAG_SECS);
+                if self.waited_for[p] == policy::LAG_SECS {
+                    self.held_since[p].get_or_insert(now);
+                }
+            } else {
+                self.waited_for[p] = self.waited_for[p].saturating_sub(3);
+                if self.waited_for[p] == 0 {
+                    self.held_since[p] = None;
+                }
+            }
+        }
+    }
+
+    /// P6-X107: the heights (`from + 1 ..= to`) that all of `live` served
+    /// under the current load. Peers are only compared over the same heights:
+    /// some stretches of the chain take several times as long as others, and
+    /// a fast peer is up to a window ahead.
+    fn same_heights(&self, live: &[usize]) -> Option<(u64, u64)> {
+        let (mut from, mut to) = (0, u64::MAX);
+        for &q in live {
+            let ends = &self.pace[q].ends;
+            from = from.max(ends.front()?.0);
+            to = to.min(ends.back()?.0);
+        }
+        (from < to).then_some((from, to))
+    }
+
+    /// P6-X107: whether peer `p` serves `heights` less than half as fast as
+    /// the second-fastest of `live`.
+    fn trails(&self, p: usize, live: &[usize], heights: (u64, u64)) -> bool {
+        let needed = |q: usize| self.pace[q].needed(heights);
+        let mut ms: Vec<u64> = live.iter().filter_map(|&q| needed(q)).collect();
+        ms.sort_unstable();
+        match (ms.get(1), needed(p)) {
+            (Some(second), Some(mine)) => mine > 2 * second,
+            _ => false,
+        }
+    }
+
+    /// P6-X107: the live peers that serve less than half as fast as the
+    /// second-fastest one, the slowest first, and what they serve (blocks in
+    /// 1,000 s). Judged over the last heights they owed for
+    /// [`policy::LAG_SECS`], three batches or more. Empty outside the main
+    /// pass.
+    #[must_use]
+    pub fn trailing_peers(&self) -> Vec<(usize, u64)> {
+        let live = self.live_peers();
+        let Some((first, to)) = self.same_heights(&live).filter(|_| self.in_main_pass()) else {
+            return Vec::new();
+        };
+        let judge = |p: usize| {
+            let mut ends = self.pace[p].ends.iter().rev();
+            let (_, end) = ends.find(|(h, _)| *h == to)?;
+            let enough = |(h, ms): &&(u64, u64)| {
+                h + 3 * BATCH_SIZE <= to && ms + u64::from(policy::LAG_SECS) * 1000 <= *end
+            };
+            let (from, ms) = ends.find(enough).filter(|(h, _)| *h >= first)?;
+            let heights = (*from, to);
+            let trails = self.trails(p, &live, heights);
+            trails.then(|| (p, pace_rate(heights, end - ms)))
+        };
+        let mut trailing: Vec<(usize, u64)> = live.iter().filter_map(|&p| judge(p)).collect();
+        trailing.sort_by_key(|(_, rate)| *rate);
+        trailing
+    }
+
+    /// P6-X107: whether peer `p` serves less than a fifth of the median of
+    /// the live peers. One without a pace yet (since the last re-partition)
+    /// says nothing, about itself or the others.
+    #[must_use]
+    pub fn far_slower(&self, p: usize) -> bool {
+        let mut live = self.live_peers();
+        live.retain(|&q| self.pace[q].ends.len() > 1);
+        let heights = self.same_heights(&live);
+        let Some(heights) = heights.filter(|_| live.contains(&p)) else {
+            return false;
+        };
+        let rate = |q: usize| Some(pace_rate(heights, self.pace[q].needed(heights)?));
+        let mut rates: Vec<u64> = live.iter().filter_map(|&q| rate(q)).collect();
+        let median = super::speed::median(&mut rates);
+        rate(p).is_none_or(|mine| mine * 5 < median)
+    }
+
+    /// P6-X107: what the fastest peer that the caller has in reserve serves
+    /// (blocks in 1,000 s); 0: there is none.
+    pub(crate) fn set_reserve(&mut self, rate: u64) {
+        self.reserve = rate;
+    }
+
+    /// P6-X107: whether the caller is likely to replace peer `p` (see
+    /// [`Self::trailing_peers`]), so its lag may stand longer, until enough
+    /// is known and a batch boundary comes. Not near the end, where the
+    /// caller keeps its peers.
+    fn replaceable(&self, p: usize) -> bool {
+        let near_end = || {
+            let next = self.open.iter().min();
+            next.is_none_or(|h| h + DEFENSE_WINDOW > self.tip)
+        };
+        if self.phase != 0 || self.reserve == 0 || near_end() {
+            return false;
+        }
+        let live = self.live_peers();
+        let Some(heights) = self.same_heights(&live) else {
+            return false;
+        };
+        let ms = self.pace[p].needed(heights);
+        self.trails(p, &live, heights)
+            && ms.is_some_and(|ms| outdone(pace_rate(heights, ms), self.reserve))
+    }
+
+    /// P6-X107: the live peers that hold the main pass up but stay (see
+    /// `note_held` and `retire_stalled`): the caller, which
+    /// knows other peers, may replace them. Empty outside the main pass.
+    #[must_use]
+    pub fn held_peers(&self) -> Vec<HeldPeer> {
+        if !self.in_main_pass() {
+            return Vec::new();
+        }
+        self.live_peers()
+            .into_iter()
+            .filter_map(|peer| {
+                let silent = self.silent_since[peer];
+                let since = [silent, self.held_since[peer]]
+                    .into_iter()
+                    .flatten()
+                    .min()?;
+                Some(HeldPeer {
+                    peer,
+                    since,
+                    silent: silent.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// P6-X107: the peers retired in the main pass for a stall or a lag, and
+    /// whether they were far slower than the rest (a stalled one is).
+    #[must_use]
+    pub fn slow_retired(&self) -> Vec<(usize, bool)> {
+        (0..self.peers.len())
+            .filter_map(|i| Some((i, self.slow_retired[i]?)))
+            .collect()
+    }
+
+    /// P6-X107: whether a silent peer holds the main pass up (cheap: the
+    /// live layer asks at every step).
+    pub(crate) fn has_silent(&self) -> bool {
+        self.in_main_pass() && self.silent_since.iter().any(Option::is_some)
+    }
+
+    /// P6-X107-f1: the caller was busy for `secs` seconds and read nothing
+    /// from the peers: no stall clock counts them.
+    pub(crate) fn not_polled(&mut self, secs: u32) {
+        for t in &mut self.last_advance {
+            *t = t.saturating_add(secs);
+        }
+    }
+
+    /// P6-X107: whether the main pass (pass 1) is in flight.
+    #[must_use]
+    pub fn in_main_pass(&self) -> bool {
+        self.phase == 0 && !self.done
+    }
+
+    /// P6-X107: the scan's upper bound.
+    pub(crate) fn tip(&self) -> u64 {
+        self.tip
+    }
+
+    /// P6-X107: the scan's clock.
+    pub(crate) fn now(&self) -> u32 {
+        (self.clock)()
+    }
+
+    /// P6-X107: the scan's stop/pause control (shared tokens).
+    pub(crate) fn control(&self) -> ScanControl {
+        self.control.clone()
+    }
+
+    /// Record that peer `i`, which owed nothing until now, begins to owe
+    /// confirmations (P6-X107): its PLAN §5.3 stall clock starts here. A
+    /// peer that owes all the time never passes here, so a silent one is
+    /// still retired [`policy::STALL_SECS`] seconds after it stopped.
+    fn note_owing(&mut self, i: usize) {
+        self.last_advance[i] = (self.clock)();
+        let now = self.now_ms();
+        self.pace[i].owes(true, now);
+    }
+
+    /// Record that peer `i` confirmed `height` (P6-X107, see [`Pace`]).
+    fn note_served(&mut self, i: usize, height: u64) {
+        let owes = self.owed[i] > 0;
+        let step = height.is_multiple_of(PACE_STEP);
+        if owes && !step {
+            return;
+        }
+        let now = self.now_ms();
+        let pace = &mut self.pace[i];
+        pace.owes(owes, now);
+        if step && pace.ends.back().is_none_or(|(last, _)| *last < height) {
+            pace.ends.push_back((height, pace.owed_ms));
+            if pace.ends.len() > PACE_STEPS {
+                pace.ends.pop_front();
+            }
+        }
     }
 
     /// Whether peer `i` still owes a confirmation: some not-yet-scanned
@@ -2628,51 +3056,57 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // 1. The payload header must decode.
         let mut d = Decoder::new(&mb.header);
         let Ok(hdr) = BlockHeader::decode(&mut d) else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+            return self.ban(p, BadData::MalformedMessage);
         };
         // 2. It must be one of the heights we asked this peer for (its
         //    hash equals our stored header at that height).
-        let Some(height) = self.inflight[p]
-            .iter()
-            .find_map(|b| b.by_hash.get(&hdr.hash()).copied())
-        else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+        let Some(height) = self.inflight_height(p, &hdr.hash()) else {
+            return self.ban(p, BadData::MalformedMessage);
         };
         let Some(stored) = self.headers.header_at(height) else {
-            return self.ban(p, BadData::MalformedMessage, sink);
+            return self.ban(p, BadData::MalformedMessage);
         };
         // 3. The PMT must extract cleanly and reproduce the stored
         //    merkle root (the proof the txids ride on).
         let Ok(prim) = decode_pmt(&mb.mtree) else {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         };
         let Ok(matches) = prim.extract_matches() else {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         };
         if matches.root != stored.merkle_root {
-            return self.ban(p, BadData::InvalidPmt, sink);
+            return self.ban(p, BadData::InvalidPmt);
         }
 
         // 4. Record the confirmation under the current load — and mark
         //    the advance (PLAN §5.3): this peer just confirmed a height
-        //    it owes, so its stall clock resets.
+        //    it owes, so its stall clock resets. An answer asked for before
+        //    a re-partition is an advance too, but no confirmation: its
+        //    filter did not hold the share that moved (P6-X107).
         let bit = 1u8 << p;
-        let old_conf = *self.confirmed.entry(height).or_insert(0);
-        if old_conf & bit == 0 {
-            // P4F-15 (finding 032): the counters move with the bit.
-            let m = self.mask.get(&height).copied().unwrap_or(0);
-            if m & bit != 0 && !self.pass_done.contains(&height) {
-                self.owed[p] = self.owed[p].saturating_sub(1);
-                if let Some(b) = self.batch_index(height)
-                    && (old_conf & m) != m
-                    && ((old_conf | bit) & m) == m
-                {
-                    self.batch_done[b] += 1;
+        let mut served = true;
+        if !self.take_stale_answer(p, height) {
+            let old_conf = *self.confirmed.entry(height).or_insert(0);
+            served = old_conf & bit == 0;
+            if served {
+                // P4F-15 (finding 032): the counters move with the bit.
+                let m = self.mask.get(&height).copied().unwrap_or(0);
+                if m & bit != 0 && !self.pass_done.contains(&height) {
+                    self.owed[p] = self.owed[p].saturating_sub(1);
+                    if let Some(b) = self.batch_index(height)
+                        && (old_conf & m) != m
+                        && ((old_conf | bit) & m) == m
+                    {
+                        self.batch_done[b] += 1;
+                    }
                 }
             }
+            *self.confirmed.entry(height).or_insert(0) |= bit;
         }
-        *self.confirmed.entry(height).or_insert(0) |= bit;
         self.note_advance(p);
+        if served {
+            self.note_served(p, height);
+        }
 
         // 5. Register the matched txids we are owed.
         tlog!(
@@ -2743,6 +3177,27 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
         self.complete_if_done(height, sink);
         self.maybe_release()
+    }
+
+    /// The height peer `p` was asked for whose block has `hash`.
+    fn inflight_height(&self, p: usize, hash: &Hash256) -> Option<u64> {
+        self.inflight[p]
+            .iter()
+            .find_map(|b| b.by_hash.get(hash).copied())
+    }
+
+    /// Is peer `p`'s answer for `height` one it was asked for before the
+    /// last re-partition ([`Self::reassign`])? Counts it off.
+    fn take_stale_answer(&mut self, p: usize, height: u64) -> bool {
+        let stale = &mut self.stale_answers[p];
+        let Some(n) = stale.get_mut(&height) else {
+            return false;
+        };
+        *n -= 1;
+        if *n == 0 {
+            stale.remove(&height);
+        }
+        true
     }
 
     /// Process one full `tx` from peer `p`.
@@ -3080,7 +3535,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if self.pass_done.contains(&height) {
             return;
         }
-        let mask = self.mask.get(&height).copied().unwrap_or(0);
+        // P6-X107: a height this pass has not asked for is not done (a tx
+        // given up as withheld in an earlier pass came after all; marked
+        // done here, its batch would never count as complete and the
+        // window would stand still).
+        let Some(mask) = self.mask.get(&height).copied() else {
+            return;
+        };
         let conf = self.confirmed.get(&height).copied().unwrap_or(0);
         if (conf & mask) != mask {
             return;
@@ -3222,7 +3683,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// at pass boundaries and after a peer death rewrites the mask bits
     /// — rare events, so the O(heights) walk there is cheap.
     fn rebuild_counters(&mut self) {
-        self.owed = vec![0; self.peers.len()];
+        let owed_before = std::mem::replace(&mut self.owed, vec![0; self.peers.len()]);
         self.batch_done = vec![0; self.nbatches];
         // P6-F013 (finding 013, item 1): re-derive the open-height
         // counter in the same walk (a pass boundary or a peer-death
@@ -3238,6 +3699,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         for ts in self.lagging_since.iter_mut() {
             *ts = None;
         }
+        // P6-X107: so do the marks of a peer that holds the scan up.
+        self.waited_for.fill(0);
+        self.held_since.fill(None);
+        self.silent_since.fill(None);
+        self.pace.fill(Pace::default());
         for (h, m) in &self.mask {
             // P6-F013 (finding 013, item 1): an open height — in `mask`,
             // not yet in `pass_done`.
@@ -3259,6 +3725,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 && let Some(b) = self.batch_index(*h)
             {
                 self.batch_done[b] += 1;
+            }
+        }
+        // P6-X107: a peer the rewrite gave its first debt (a retired
+        // peer's heights moved to it) starts its stall clock now.
+        let now = self.now_ms();
+        for (i, before) in owed_before.into_iter().enumerate() {
+            self.pace[i].owes(self.owed[i] > 0, now);
+            if before == 0 && self.owed[i] > 0 {
+                self.note_owing(i);
             }
         }
     }

@@ -15,7 +15,7 @@
 //! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
 //! for confirmation" with no countdown (the format helper decides).
 
-use rl_core::api::{FutureDirection, FutureLock};
+use rl_core::api::{FutureDirection, FutureLock, RewardTag};
 
 use crate::vm::{format, home, router::Screen};
 use crate::{App, FutureRow, Futures as FuturesGlobal};
@@ -239,7 +239,7 @@ pub const UNLOCKED_LABEL: &str = "Future unlocked";
 pub struct FutureBadge {
     /// Still locked: the closed padlock. `false` = the open one.
     pub locked: bool,
-    /// The badge words ([`LOCKED_LABEL`] / [`UNLOCKED_LABEL`]).
+    /// The detail badge's words ([`LOCKED_LABEL`] / [`UNLOCKED_LABEL`]).
     pub label: String,
     /// The time left while locked, the Detail screen's long text:
     /// `"unlocks in ~9 blocks (~18 min)"`, `"unlocks in ~3 h 20 min"`, or
@@ -248,16 +248,56 @@ pub struct FutureBadge {
     /// `"locked"` once the tx is confirmed but no estimate exists yet.
     /// `""` once unlocked.
     pub time_left: String,
-    /// The same time left in the row's short form (review C1): the rows'
-    /// countdown slot is narrower than the Detail, so the unconfirmed text
-    /// drops the sentence wrapper — `"after confirmation: 10 blocks / 1 h"`,
-    /// `"after confirmation: 10 blocks"`, `"after confirmation: 1 h"`;
-    /// while confirmed it equals [`FutureBadge::time_left`].
-    pub time_left_short: String,
-    /// The narrow rows' one-pill form (review C6): only
-    /// `"Future · locked"` or `"Future · unlocked"` — the time shows once,
-    /// in the row's countdown slot, so the pill never repeats it.
-    pub short: String,
+    /// The ROWS' badge word (P6-X111), the pill in the countdown slot:
+    /// `"Unlocked"` once matured; while locked `"Locked: 10 blocks"`,
+    /// `"Locked: 1 h"`, both triggers `"Locked: 10 blocks / 1 h"` before
+    /// confirmation and the NEARER trigger's count while confirmed
+    /// (`"Locked: 9 blocks"`, `"Locked: 45 min"`); bare `"Locked"` when no
+    /// estimate exists yet. The detail keeps [`FutureBadge::time_left`].
+    pub word: String,
+}
+
+/// The ONE badge of a history row (P6-X111): Home's and Activity's rows both
+/// ask here. `Default` (an empty kind) = a normal payment, no badge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowBadge {
+    /// `"future"` (the lock), `"mined"` (the pickaxe), `"node"` (the server).
+    pub kind: &'static str,
+    /// The pill's words.
+    pub word: String,
+    /// `"future"` only: the coin is matured (the open lock).
+    pub unlocked: bool,
+}
+
+/// The row's badge: a future's lock wins over a reward tag (the unlock state
+/// is what the row needs first); a coinbase that pays both the miner's and a
+/// node's share reads as the pickaxe (one pill per row — the detail names
+/// both).
+#[must_use]
+pub fn row_badge(
+    lock: Option<&FutureLock>,
+    reward: Option<RewardTag>,
+    tip: Option<u32>,
+    now: i64,
+) -> RowBadge {
+    if let Some(l) = lock {
+        let b = badge(l, tip, now);
+        return RowBadge {
+            kind: "future",
+            word: b.word,
+            unlocked: !b.locked,
+        };
+    }
+    let (kind, word) = match reward {
+        Some(RewardTag::Mined | RewardTag::MinedAndNode) => ("mined", "Mined"),
+        Some(RewardTag::Node) => ("node", "Node reward"),
+        None => return RowBadge::default(),
+    };
+    RowBadge {
+        kind,
+        word: word.to_owned(),
+        unlocked: false,
+    }
 }
 
 /// The badge for `lock` at the latest `tip` and the wall clock `now` (Unix
@@ -283,10 +323,11 @@ pub struct FutureBadge {
 #[must_use]
 pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
     if !is_locked(lock, tip, now) {
-        // The rows' established word for a mature INCOMING coin (the green
-        // "Spendable" the row's countdown slot already showed — the owner's
-        // words stay). An outgoing future pays the recipient, so the wallet
-        // has nothing left to count: no word.
+        // The detail keeps the rows' established word for a mature INCOMING
+        // coin (the green "Spendable" the row's slot already showed — the
+        // owner's words stay). An outgoing future pays the recipient, so the
+        // wallet has nothing left to count: no word. The ROW badge word is
+        // the same either way: an outgoing future keeps the same badge.
         let time_left = if matches!(lock.direction, FutureDirection::Incoming) {
             "Spendable".to_owned()
         } else {
@@ -295,52 +336,42 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
         return FutureBadge {
             locked: false,
             label: UNLOCKED_LABEL.to_owned(),
-            time_left_short: time_left.clone(),
             time_left,
-            short: "Future · unlocked".to_owned(),
+            word: "Unlocked".to_owned(),
         };
     }
-    let (time_left, short) = match left(lock, tip, now) {
+    let (time_left, word) = match left(lock, tip, now) {
         Some(Left::Blocks(b)) => (
             format!(
                 "unlocks in ~{} (~{})",
                 format::blocks_word(b),
                 duration_word(b * BLOCK_SECS)
             ),
-            // The pill says only the state (review C6): the time shows once,
-            // in the row's countdown slot.
-            "Future · locked".to_owned(),
+            // P6-X111: the row's pill says the state with the count — the
+            // nearer trigger when both are running.
+            format!("Locked: {}", format::blocks_word(b)),
         ),
         Some(Left::Secs(s)) => (
             format!("unlocks in ~{}", duration_word(s)),
-            "Future · locked".to_owned(),
+            format!("Locked: {}", duration_word(s)),
         ),
-        // No estimate yet. The after-confirmation text only for an
+        // No estimate yet. The after-confirmation words only for an
         // UNCONFIRMED tx (review C4) — a confirmed one with no trigger to
-        // count reads plain "locked" (Core would fire the block trigger on
+        // count reads bare "Locked" (Core would fire the block trigger on
         // confirmation, so this is the unknown-tip corner).
-        None => (
+        None => {
             if lock.confirmed_height.is_none() {
-                after_confirmation(lock)
+                (after_confirmation(lock), locked_rule_word(lock))
             } else {
-                "locked".to_owned()
-            },
-            "Future · locked".to_owned(),
-        ),
-    };
-    let time_left_short = if lock.confirmed_height.is_none() {
-        // The row's slot is narrow: the short form drops the sentence
-        // wrapper (review C1).
-        after_confirmation_short(lock)
-    } else {
-        time_left.clone()
+                ("locked".to_owned(), "Locked".to_owned())
+            }
+        }
     };
     FutureBadge {
         locked: true,
         label: LOCKED_LABEL.to_owned(),
         time_left,
-        time_left_short,
-        short,
+        word,
     }
 }
 
@@ -459,26 +490,27 @@ fn after_confirmation(lock: &FutureLock) -> String {
     }
 }
 
-/// The ROWS' short form of [`after_confirmation`] (review C1): the same
-/// content without the sentence wrapper — `"after confirmation: 10 blocks /
-/// 1 h"`, `"after confirmation: 10 blocks"`, `"after confirmation: 1 h"`,
-/// `"locked"`.
-fn after_confirmation_short(lock: &FutureLock) -> String {
+/// The rows' badge word for a locked future while confirmed with no count
+/// yet ([`badge`]'s `"Locked"`), and for an UNCONFIRMED one: how long AFTER
+/// confirmation it unlocks, in the pill's form — `"Locked: 10 blocks / 1 h"`
+/// (both triggers), `"Locked: 10 blocks"`, `"Locked: 1 h"`; neither trigger
+/// reads bare `"Locked"`.
+fn locked_rule_word(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
         (Some(m), Some(t)) => format!(
-            "after confirmation: {} / {}",
+            "Locked: {} / {}",
             format::blocks_word(i64::from(m)),
             duration_word(i64::from(t))
         ),
         (Some(m), None) => {
-            format!("after confirmation: {}", format::blocks_word(i64::from(m)))
+            format!("Locked: {}", format::blocks_word(i64::from(m)))
         }
         (None, Some(t)) => {
-            format!("after confirmation: {}", duration_word(i64::from(t)))
+            format!("Locked: {}", duration_word(i64::from(t)))
         }
-        (None, None) => "locked".to_owned(),
+        (None, None) => "Locked".to_owned(),
     }
 }
 
@@ -804,7 +836,8 @@ mod tests {
         let b = badge(&l, Some(102), 1_700_000_000);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks in ~1 block (~2 min)");
-        assert_eq!(b.time_left_short, b.time_left, "confirmed: the forms agree");
+        // P6-X111: the row's pill says the state with the count.
+        assert_eq!(b.word, "Locked: 1 block");
         // One tip earlier the count is honest: raw 1.
         assert_eq!(
             badge(&l, Some(101), 1_700_000_000).time_left,
@@ -945,8 +978,8 @@ mod tests {
         assert!(b.locked);
         assert_eq!(b.label, LOCKED_LABEL);
         assert_eq!(b.time_left, "unlocks in ~5 blocks (~10 min)");
-        assert_eq!(b.time_left_short, b.time_left, "confirmed: the forms agree");
-        assert_eq!(b.short, "Future · locked");
+        // P6-X111: the row's pill — state with the count.
+        assert_eq!(b.word, "Locked: 5 blocks");
     }
 
     #[test]
@@ -969,7 +1002,9 @@ mod tests {
         assert_eq!(b.label, UNLOCKED_LABEL);
         // The rows' established word for a mature incoming coin.
         assert_eq!(b.time_left, "Spendable");
-        assert_eq!(b.short, "Future · unlocked");
+        // P6-X111: the row's pill reads the state only — one word, once
+        // unlocked (an outgoing future keeps the same badge).
+        assert_eq!(b.word, "Unlocked");
     }
 
     #[test]
@@ -1034,7 +1069,8 @@ mod tests {
         let b = badge(&l, Some(110), 1_700_000_600);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks in ~10 min");
-        assert_eq!(b.short, "Future · locked");
+        // P6-X111: the nearer trigger's count in the row's pill.
+        assert_eq!(b.word, "Locked: 10 min");
         // A LONGER time trigger (6 h): the block count is the sooner one —
         // it shows (89 blocks ≈ 2 h 58 min beats the 5 h 50 min of lock time
         // left — review C3 counts from the NEXT block).
@@ -1058,21 +1094,17 @@ mod tests {
         let l = lock(6, 100, Some(10), None, None, None, false);
         let b = badge(&l, Some(104), 1_700_000_000);
         assert!(b.locked);
+        // The Detail keeps the long sentence; the row's pill says the rule
+        // compactly (P6-X111).
         assert_eq!(b.time_left, "unlocks 10 blocks after confirmation");
-        // Review C1: the row's narrow slot gets the short form (the Detail
-        // keeps the sentence above).
-        assert_eq!(b.time_left_short, "after confirmation: 10 blocks");
-        assert_eq!(b.short, "Future · locked");
+        assert_eq!(b.word, "Locked: 10 blocks");
         // Time-only: the duration word.
         let t = lock(7, 100, None, Some(3600), None, None, false);
         assert_eq!(
             badge(&t, Some(104), 1_700_000_000).time_left,
             "unlocks 1 h after confirmation"
         );
-        assert_eq!(
-            badge(&t, Some(104), 1_700_000_000).time_left_short,
-            "after confirmation: 1 h"
-        );
+        assert_eq!(badge(&t, Some(104), 1_700_000_000).word, "Locked: 1 h");
         // Both: the rule words, lowercase, "whichever comes first".
         let both = lock(8, 100, Some(10), Some(3600), None, None, false);
         assert_eq!(
@@ -1080,9 +1112,35 @@ mod tests {
             "unlocks 10 blocks or 1 h after confirmation (whichever comes first)"
         );
         assert_eq!(
-            badge(&both, Some(104), 1_700_000_000).time_left_short,
-            "after confirmation: 10 blocks / 1 h"
+            badge(&both, Some(104), 1_700_000_000).word,
+            "Locked: 10 blocks / 1 h"
         );
+        // No trigger at all: bare "Locked" (no estimate exists yet).
+        let none = lock(9, 100, None, None, None, None, false);
+        assert_eq!(badge(&none, Some(104), 1_700_000_000).word, "Locked");
+    }
+
+    /// P6-X111: the one badge per row — a normal payment has none, a reward
+    /// tag picks the pickaxe or the server, a future's lock wins over a tag.
+    #[test]
+    fn row_badge_words_per_kind() {
+        let rb = |lock: Option<&FutureLock>, reward| {
+            let b = row_badge(lock, reward, Some(104), 1_700_000_000);
+            (b.kind, b.word, b.unlocked)
+        };
+        assert_eq!(rb(None, None), ("", String::new(), false));
+        let mined = ("mined", "Mined".to_owned(), false);
+        assert_eq!(rb(None, Some(RewardTag::Mined)), mined);
+        assert_eq!(rb(None, Some(RewardTag::MinedAndNode)), mined);
+        assert_eq!(
+            rb(None, Some(RewardTag::Node)),
+            ("node", "Node reward".to_owned(), false)
+        );
+        let mut l = lock(6, 100, Some(10), None, None, None, false);
+        let locked = ("future", "Locked: 10 blocks".to_owned(), false);
+        assert_eq!(rb(Some(&l), Some(RewardTag::Node)), locked);
+        l.spendable = true;
+        assert_eq!(rb(Some(&l), None), ("future", "Unlocked".to_owned(), true));
     }
 
     #[test]
@@ -1101,7 +1159,7 @@ mod tests {
         let b = badge(&l, Some(200), 1_700_090_000);
         assert!(b.locked);
         assert_eq!(b.time_left, "unlocks in ~1 block (~2 min)");
-        assert_eq!(b.short, "Future · locked");
+        assert_eq!(b.word, "Locked: 1 block");
     }
 
     #[test]
