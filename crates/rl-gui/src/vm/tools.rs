@@ -1347,7 +1347,10 @@ impl ToolsVm {
             1 => crate::i18n::tr(ONE_PEER_WARNING).into_owned(),
             n => {
                 let t = n.to_string();
-                crate::i18n::tr_args("{} ({} times)", &[ONE_PEER_WARNING, &t])
+                crate::i18n::tr_args(
+                    "{} ({} times)",
+                    &[crate::i18n::tr(ONE_PEER_WARNING).as_ref(), &t],
+                )
             }
         }
     }
@@ -1534,17 +1537,24 @@ fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) 
         ConsolidationEnd::Partial => {
             let k = total.saturating_sub(sent);
             let coins = count(coins_unchanged);
-            let verb = if coins_unchanged == 1 { "is" } else { "are" };
-            if k == 1 {
-                crate::i18n::tr_args(
-                    "{} of {} combined; 1 transaction was not accepted: its {} {} unchanged",
-                    &[&sent_s, &total_s, &coins, verb],
-                )
-            } else {
-                crate::i18n::tr_args(
-                    "{} of {} combined; {} transactions were not accepted: their {} {} unchanged",
-                    &[&sent_s, &total_s, &k.to_string(), &coins, verb],
-                )
+            let k_s = k.to_string();
+            match (k == 1, coins_unchanged == 1) {
+                (true, true) => crate::i18n::tr_args(
+                    "{} of {} combined; 1 transaction was not accepted: its {} is unchanged",
+                    &[&sent_s, &total_s, &coins],
+                ),
+                (true, false) => crate::i18n::tr_args(
+                    "{} of {} combined; 1 transaction was not accepted: its {} are unchanged",
+                    &[&sent_s, &total_s, &coins],
+                ),
+                (false, true) => crate::i18n::tr_args(
+                    "{} of {} combined; {} transactions were not accepted: their {} is unchanged",
+                    &[&sent_s, &total_s, &k_s, &coins],
+                ),
+                (false, false) => crate::i18n::tr_args(
+                    "{} of {} combined; {} transactions were not accepted: their {} are unchanged",
+                    &[&sent_s, &total_s, &k_s, &coins],
+                ),
             }
         }
         ConsolidationEnd::Stopped if coins_unchanged == 0 => crate::i18n::tr_args(
@@ -1621,10 +1631,8 @@ pub fn cap_reason(s: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    let caution = format!(
-        " {}.",
-        crate::i18n::tr(rl_core::broadcast::MAY_STILL_GO_THROUGH).as_ref()
-    );
+    // Core's own (English) sentence: it is looked for in Core's text.
+    let caution = format!(" {}.", rl_core::broadcast::MAY_STILL_GO_THROUGH);
     if let Some(head) = line.strip_suffix(caution.as_str())
         && line.chars().count() > REASON_CAP
     {
