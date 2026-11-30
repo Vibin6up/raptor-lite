@@ -1,0 +1,18 @@
+# P6-X122 (fast import: a payment mined above our tip must not fail the exchange)
+.cards/P6-X122.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+# [P6-X113] fc74fb33 (predecessor on this branch, unmerged: the gate scopes main...HEAD)
+.cards/P6-X113.owns
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/tests/it/ui_home.rs

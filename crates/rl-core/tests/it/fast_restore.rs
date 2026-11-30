@@ -357,6 +357,11 @@ struct FakeState {
     /// client hashes it; the disagreement test swaps it for a tampered
     /// header, the lagging test for our block TIP-1).
     server_tip_header_hex: String,
+    /// Headers the server holds at heights other than `server_tip`,
+    /// `height → 160-hex` — served by `block.header` for them. A
+    /// server AHEAD of us answers the tip check's
+    /// `block.header(our tip)` with our own tip header from here.
+    header_at: BTreeMap<u64, String>,
     tables: Tables,
 }
 
@@ -369,6 +374,7 @@ fn honest_state(sc: &Scenario, tables: Tables) -> FakeState {
         subscribe_error: None,
         reply_delay: Duration::ZERO,
         server_tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
+        header_at: BTreeMap::new(),
         tables,
     }
 }
@@ -566,10 +572,10 @@ fn respond(method: &str, req: &Value, state: &FakeState) -> Result<Value, (i64, 
                 .and_then(|p| p.get(0))
                 .and_then(Value::as_u64)
                 .unwrap_or(u64::MAX);
-            if h == state.server_tip {
-                Value::String(state.server_tip_header_hex.clone())
-            } else {
-                Value::Null
+            match state.header_at.get(&h) {
+                Some(hex) => Value::String(hex.clone()),
+                None if h == state.server_tip => Value::String(state.server_tip_header_hex.clone()),
+                None => Value::Null,
             }
         }
         "blockchain.scripthash.get_history" => {
@@ -3544,4 +3550,199 @@ fn x113_a_closing_app_ends_a_long_exchange() {
         fe2.history_requests()
     );
     assert_eq!(scanned_height(&db), None);
+}
+
+/// P6-X122: the server is one block AHEAD of us (a block arrived while
+/// our finality checks ran), and its history lists a payment to a watched
+/// address in that newest block. Before P6-X122 the proof burst refused
+/// that entry (no held header above our tip — `HeaderNotHeld`) and failed
+/// the whole exchange, so the import fell back to the slow P2P scan —
+/// although the events above our tip are dropped a few lines later anyway
+/// (`entry.height <= self.tip.height`) and the normal catch-up reads
+/// those blocks from the resume point `server_tip.min(self.tip.height)`.
+/// Now the above-tip entries are dropped before the burst: the import
+/// completes through Fast, the below-tip payment is booked, and the one
+/// above our tip is left for the catch-up.
+#[test]
+fn a_payment_above_our_tip_does_not_fail_the_exchange() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    // Block TIP+1 on top of our chain: the server has indexed it. It
+    // holds one more payment to watched address `a` (at pos 1). Our
+    // side and chain dir stay at TIP — only the server sees the new
+    // block.
+    let above_pay = pay_tx(&a, 78);
+    let txs_above = [pay_tx(&addr(9), 200 + TIP as u8), above_pay.clone()];
+    let txids_above: Vec<Hash256> = txs_above.iter().map(RawTx::txid).collect();
+    let h_above = BlockHeader {
+        version: 0,
+        prev_block: sc.blocks[TIP as usize].hash(),
+        merkle_root: merkle_root(&txids_above),
+        time: ((TIP + 1) * 10) as u32,
+        bits: 0x207_ffff,
+        nonce: (TIP + 1) as u32,
+    };
+    // The extended scenario (one more block) exists only to build the
+    // server's tables and served header — the runtime runs on `sc`.
+    let mut sc_ext = scenario();
+    sc_ext.blocks.push(h_above);
+    sc_ext.block_txids.push(txids_above);
+
+    // The server's tables: the usual payments plus the one in ITS newest
+    // block; `a`'s history carries both its old and the new payment.
+    let mut tables = Tables::default();
+    tables_for(&sc_ext, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc_ext, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables_for(&sc_ext, &above_pay, TIP + 1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    tables
+        .histories
+        .get_mut(&sh_of(&a))
+        .unwrap()
+        .push((above_pay.txid().to_display_hex(), (TIP + 1) as i64));
+    // The server claims block TIP+1: subscribe serves that header, and
+    // the ahead-of tip check's `block.header(our tip)` is answered with
+    // our own tip header (the server has it — it built on it).
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP + 1;
+    st.server_tip_header_hex = header_hex(&sc_ext.blocks[TIP as usize + 1]);
+    st.header_at
+        .insert(TIP, header_hex(&sc.blocks[TIP as usize]));
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "x122-above",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "a server one block ahead must still serve the restore (the \
+         above-tip entry is dropped, not a disagreement): {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no ElectrumDisagreement: {:?}",
+        disagreements(&events)
+    );
+    let rows = utxo_rows(&db);
+    assert_eq!(
+        rows.len(),
+        2,
+        "the two below-tip payments landed, the above-tip one did not: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(t, _, _, h, _)| t == &sc.pay_a.0.txid().to_display_hex() && *h == Some(3)),
+        "the first payment is booked: {rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|(t, ..)| t == &above_pay.txid().to_display_hex()),
+        "the payment above our tip is not booked by the exchange (the \
+         catch-up owns it): {rows:?}"
+    );
+    assert_eq!(
+        scanned_height(&db),
+        Some("11".to_string()),
+        "the resume point is our own tip when the server is ahead"
+    );
+}
+
+/// P6-X122 boundary: an entry at EXACTLY our tip height is proved as
+/// before — the drop above the tip is strict.
+#[test]
+fn a_payment_at_our_tip_is_still_proved() {
+    let sc0 = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    // Rewrite the tip block so it pays `a`: its tx list gains the
+    // payment and its merkle root follows. It is the last block, so
+    // nothing links on.
+    let tip_pay = pay_tx(&a, 79);
+    let txs_tip = [pay_tx(&addr(9), 10 + TIP as u8), tip_pay.clone()];
+    let txids_tip: Vec<Hash256> = txs_tip.iter().map(RawTx::txid).collect();
+    let mut h_tip = sc0.blocks[TIP as usize];
+    h_tip.merkle_root = merkle_root(&txids_tip);
+    let mut sc = sc0;
+    sc.blocks[TIP as usize] = h_tip;
+    sc.block_txids[TIP as usize] = txids_tip;
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables_for(&sc, &tip_pay, TIP, &mut tables);
+    tables.histories.insert(
+        sh_of(&a),
+        vec![
+            (sc.pay_a.0.txid().to_display_hex(), 3),
+            (tip_pay.txid().to_display_hex(), TIP as i64),
+        ],
+    );
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let st = honest_state(&sc, tables);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    side.queue_payment(tip_pay.clone(), TIP);
+    let (calls, events, _dir, db) = run_runtime(
+        "x122-at-tip",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "a server at our tip serves the restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no disagreement: {:?}",
+        disagreements(&events)
+    );
+    let rows = utxo_rows(&db);
+    assert_eq!(
+        rows.len(),
+        3,
+        "both histories' payments plus the tip-block one: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(t, _, _, h, _)| t == &tip_pay.txid().to_display_hex() && *h == Some(TIP)),
+        "the payment in the tip block is booked: {rows:?}"
+    );
+    assert_eq!(
+        scanned_height(&db),
+        Some("11".to_string()),
+        "the resume point is our tip"
+    );
 }
