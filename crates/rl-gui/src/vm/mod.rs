@@ -1392,7 +1392,7 @@ fn scan_step_model(rows: &[scan_steps::StepRow]) -> slint::ModelRc<crate::ScanSt
     let items: Vec<crate::ScanStep> = rows
         .iter()
         .map(|r| crate::ScanStep {
-            name: r.kind.name().into(),
+            name: crate::i18n::tr(r.kind.name()).as_ref().into(),
             state: r.state as i32,
         })
         .collect();
@@ -8050,7 +8050,7 @@ impl AppVm {
         // The D3 cost hint (P5-FX-004b, the owner D3): shown only while
         // "I don't know" is selected — a full-history scan is costly, so
         // the choice must be informed.
-        o.set_birthday_hint(or_.birthday_hint().into());
+        o.set_birthday_hint(or_.birthday_hint().as_ref().into());
         // P6-V41b (finding 069 item 7): the month list is constant for
         // the month — built once per month, not on every pass (each new
         // model made Slint re-create the list's rows).
@@ -8081,7 +8081,7 @@ impl AppVm {
         o.set_peers_line(or_.peers_line().into());
         // P6-X63b: the step list and the fallback line.
         o.set_steps(scan_step_model(&or_.step_rows()));
-        o.set_note_line(or_.note_line().into());
+        o.set_note_line(crate::i18n::tr(or_.note_line()).as_ref().into());
         o.set_created(or_.created());
     }
 
@@ -8120,7 +8120,7 @@ impl AppVm {
             onboarding_restore::Mode::Fast => 1,
         });
         o.set_steps(scan_step_model(&oi.step_rows()));
-        o.set_note_line(oi.note_line().into());
+        o.set_note_line(crate::i18n::tr(oi.note_line()).as_ref().into());
         o.set_created(oi.created());
         // P5-FX-021: the xpub placeholder (chain-derived).
         o.set_xpub_hint(oi.xpub_hint().into());
@@ -8227,7 +8227,7 @@ impl AppVm {
             let o = self.app.global::<OnboardingGlobal>();
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
-            o.set_step_subtitle(oc.step_subtitle().into());
+            o.set_step_subtitle(oc.step_subtitle().as_ref().into());
             o.set_checks(oc.checklist().to_ui());
             o.set_name_error(oc.name_error().into());
             o.set_password_error(oc.password_error().into());

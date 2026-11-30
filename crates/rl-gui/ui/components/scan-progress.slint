@@ -74,7 +74,7 @@ export component ScanProgress inherits VerticalLayout {
         visible: root.note-line != "";
         height: root.note-line != "" ? self.preferred-height : 0;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Fallback note";
+        accessible-label: @tr("Fallback note");
         accessible-value: self.text;
     }
 
@@ -147,7 +147,7 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Blocks line";
+        accessible-label: @tr("Blocks line");
         accessible-value: self.text;
     }
 
@@ -160,7 +160,7 @@ export component ScanProgress inherits VerticalLayout {
         visible: root.eta-line != "";
         height: root.eta-line != "" ? self.preferred-height : 0;
         accessible-role: AccessibleRole.text;
-        accessible-label: "ETA line";
+        accessible-label: @tr("ETA line");
         accessible-value: self.text;
     }
 
@@ -171,7 +171,7 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Peers line";
+        accessible-label: @tr("Peers line");
         accessible-value: self.text;
     }
 
@@ -183,7 +183,7 @@ export component ScanProgress inherits VerticalLayout {
         width: parent.width;
         horizontal-alignment: center;
         accessible-role: AccessibleRole.text;
-        accessible-label: "Close window note";
+        accessible-label: @tr("Close window note");
         accessible-value: self.text;
     }
 
@@ -196,7 +196,7 @@ export component ScanProgress inherits VerticalLayout {
         cross-axis-alignment: center;
 
         cancel-btn := KitButton {
-            text: "Cancel";
+            text: @tr("Cancel");
             secondary: true;
             clicked => {
                 root.cancel();

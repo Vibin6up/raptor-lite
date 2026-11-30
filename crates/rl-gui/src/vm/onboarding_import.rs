@@ -476,7 +476,7 @@ impl OnboardingImportVm {
         self.confirm_error = if password == confirm {
             String::new()
         } else {
-            "The passwords don't match".to_owned()
+            crate::i18n::tr("The passwords don't match").into_owned()
         };
     }
 
@@ -586,7 +586,7 @@ impl OnboardingImportVm {
         let name_err = name_error_for(name);
         self.name_error = name_err.map(ToOwned::to_owned).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "Choose a password".to_string();
+            self.password_error = crate::i18n::tr("Choose a password").to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
@@ -598,15 +598,16 @@ impl OnboardingImportVm {
         self.source_error.clear();
         let source = match self.source_sel {
             Source::DumpFile if dump_path.trim().is_empty() => {
-                self.source_error = "Enter the path to your dumpwallet file".to_string();
+                self.source_error =
+                    crate::i18n::tr("Enter the path to your dumpwallet file").to_string();
                 None
             }
             Source::Wif if wif.trim().is_empty() => {
-                self.source_error = "Enter your WIF private key".to_string();
+                self.source_error = crate::i18n::tr("Enter your WIF private key").to_string();
                 None
             }
             Source::Xpub if xpub.trim().is_empty() => {
-                self.source_error = "Enter your account xpub".to_string();
+                self.source_error = crate::i18n::tr("Enter your account xpub").to_string();
                 None
             }
             Source::DumpFile => Some(RestoreSource::DumpFile(PathBuf::from(dump_path.trim()))),
@@ -705,7 +706,7 @@ impl OnboardingImportVm {
         // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
         // path / xpub / password stay for the retry — only the secret key
         // material wipes; the AppVm wipes the LineEdit itself).
-        self.error = "Import cancelled — the WIF was cleared".to_string();
+        self.error = crate::i18n::tr("Import cancelled — the WIF was cleared").to_string();
         CancelImportOutcome::PreVault
     }
 

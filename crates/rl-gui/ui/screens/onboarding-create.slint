@@ -51,7 +51,11 @@ export global Onboarding {
     // button — paper backup only (decision 2).
     in property<[string]> words: [];
     // Step 2: the three verify fields, labelled by 1-based grid position.
-    in property<[string]> verify-labels: ["Word 1", "Word 2", "Word 3"];
+    in property<[string]> verify-labels: [
+        @tr("Word 1"),
+        @tr("Word 2"),
+        @tr("Word 3")
+    ];
     in-out property<string> verify-a0: "";
     in-out property<string> verify-a1: "";
     in-out property<string> verify-a2: "";
@@ -224,14 +228,14 @@ export component OnboardingCreateScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: "Create a wallet";
+            text: @tr("Create a wallet");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             width: root.col-w;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Create a wallet";
+            accessible-label: @tr("Create a wallet");
         }
 
         subtitle-t := Text {
@@ -293,10 +297,10 @@ export component OnboardingCreateScreen inherits FocusScope {
                             cross-axis-alignment: start;
 
                             name-field := KitField {
-                                label: "Wallet name";
+                                label: @tr("Wallet name");
                                 value <=> Onboarding.name;
                                 error: Onboarding.name-error;
-                                placeholder: "e.g. main";
+                                placeholder: @tr("e.g. main");
                                 width: parent.width;
                                 // P6-V20: the name matters to the rule (a
                                 // password containing it is refused).
@@ -318,11 +322,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 cross-axis-alignment: center;
 
                                 pw-field := KitField {
-                                    label: "Vault password";
+                                    label: @tr("Vault password");
                                     password: true;
                                     value <=> Onboarding.password;
                                     error: Onboarding.password-error;
-                                    placeholder: "Choose a strong password";
+                                    placeholder: @tr("Choose a strong password");
                                     width: (parent.width - Theme.s2) / 2;
                                     reveal-toggle: true;
                                     // P6-V20: the live checklist (the VM runs
@@ -340,11 +344,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 }
 
                                 cf-field := KitField {
-                                    label: "Repeat the password";
+                                    label: @tr("Repeat the password");
                                     password: true;
                                     value <=> Onboarding.confirm-password;
                                     error: Onboarding.confirm-error;
-                                    placeholder: "Type it again";
+                                    placeholder: @tr("Type it again");
                                     width: (parent.width - Theme.s2) / 2;
                                     // Clears a stale mismatch line as the user types.
                                     edited => {
@@ -380,7 +384,7 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                                 create-btn := KitButton {
                                     x: 0;
-                                    text: "Create wallet";
+                                    text: @tr("Create wallet");
                                     // P6-V20: enabled only when Core's rule passes.
                                     disabled: Onboarding.create-in-flight || !Onboarding.checks.ok;
                                     clicked => {
@@ -393,7 +397,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 // clears the fields as it pops).
                                 cancel-btn := KitButton {
                                     x: create-btn.x + create-btn.width + Theme.s3;
-                                    text: "Cancel";
+                                    text: @tr("Cancel");
                                     secondary: true;
                                     disabled: Onboarding.create-in-flight;
                                     clicked => {
@@ -406,7 +410,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                                     width: parent.width - self.x;
                                     height: parent.height;
                                     vertical-alignment: center;
-                                    text: "Check the fields marked in red.";
+                                    text: @tr("Check the fields marked in red.");
                                     color: Theme.danger;
                                     font-size: Theme.t-caption;
                                     wrap: TextWrap.word-wrap;
@@ -431,13 +435,13 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                             note-t := Text {
                                 // Fable 031 (B6): the line above the grid.
-                                text: "Write them down now; you can see them again later in Settings → Security with your password.";
+                                text: @tr("Write them down now; you can see them again later in Settings → Security with your password.");
                                 color: Theme.text;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
                                 width: parent.width;
                                 accessible-role: AccessibleRole.text;
-                                accessible-label: "Write the words down";
+                                accessible-label: @tr("Write the words down");
                             }
 
                             // Fable 031 (B6): the numbered grid — every word visible at
@@ -473,7 +477,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                                     background: Theme.surface;
                                     border-radius: Theme.r-sm;
                                     accessible-role: AccessibleRole.content-info;
-                                    accessible-label: "word \{i + 1}";
+                                    accessible-label: @tr("word {}", i + 1);
 
                                     HorizontalLayout {
                                         width: parent.width;
@@ -500,7 +504,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                             }
 
                 wrote-btn := KitButton {
-                    text: "I wrote them down";
+                    text: @tr("I wrote them down");
                     clicked => {
                         Onboarding.wrote-down();
                     }
@@ -526,7 +530,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 submitted => { root.submit(); }
                                 // The wrong position is flagged IN its field (decision 3).
                                 error: Onboarding.wrong-slot == 0 ? Onboarding.error : "";
-                                placeholder: "Type the word";
+                                placeholder: @tr("Type the word");
                                 // P6-UI2f: fill the capped, centred column (the step-0 name
                                 // field pattern). Before, the min-width let the field sit at
                                 // its ~235 px natural width inside the 560 px column.
@@ -538,7 +542,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 value <=> Onboarding.verify-a1;
                                 submitted => { root.submit(); }
                                 error: Onboarding.wrong-slot == 1 ? Onboarding.error : "";
-                                placeholder: "Type the word";
+                                placeholder: @tr("Type the word");
                                 width: parent.width;
                             }
 
@@ -547,19 +551,19 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 value <=> Onboarding.verify-a2;
                                 submitted => { root.submit(); }
                                 error: Onboarding.wrong-slot == 2 ? Onboarding.error : "";
-                                placeholder: "Type the word";
+                                placeholder: @tr("Type the word");
                                 width: parent.width;
                             }
 
                             verify-btn := KitButton {
-                                text: "Verify";
+                                text: @tr("Verify");
                                 clicked => {
                                     root.submit();
                                 }
                             }
 
                             words-again-btn := KitButton {
-                                text: "Show the words again";
+                                text: @tr("Show the words again");
                                 // P6-UI2f: the secondary look (surface fill + border +
                                 // text label) — it re-opens a review of already-shown
                                 // words, so it must not read as the primary action next
@@ -622,16 +626,16 @@ export component OnboardingCreateScreen inherits FocusScope {
                     cross-axis-alignment: center;
 
                     ask-title-t := Text {
-                        text: "Leave onboarding?";
+                        text: @tr("Leave onboarding?");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Leave onboarding?";
+                        accessible-label: @tr("Leave onboarding?");
                     }
 
                     ask-body-t := Text {
-                        text: "The wallet already exists. You can show its words again in Settings → Security with your password.";
+                        text: @tr("The wallet already exists. You can show its words again in Settings → Security with your password.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: TextWrap.word-wrap;
@@ -643,14 +647,14 @@ export component OnboardingCreateScreen inherits FocusScope {
                         cross-axis-alignment: center;
 
                         stay-btn := KitButton {
-                            text: "Stay";
+                            text: @tr("Stay");
                             clicked => {
                                 Onboarding.dismiss-leave-ask();
                             }
                         }
 
                         leave-btn := KitButton {
-                            text: "Leave";
+                            text: @tr("Leave");
                             clicked => {
                                 Onboarding.confirm-leave();
                             }

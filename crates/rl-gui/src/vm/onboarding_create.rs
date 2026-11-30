@@ -207,12 +207,12 @@ impl OnboardingCreateVm {
 
     /// The subtitle line under the title (one per step).
     #[must_use]
-    pub fn step_subtitle(&self) -> &'static str {
+    pub fn step_subtitle(&self) -> std::borrow::Cow<'static, str> {
         match self.step {
-            Step::NamePassword => "Step 1 of 3 — name and vault password.",
-            Step::Words => "Step 2 of 3 — write down the words.",
-            Step::Verify => "Step 3 of 3 — verify three words.",
-            Step::Done => "",
+            Step::NamePassword => crate::i18n::tr("Step 1 of 3 — name and vault password."),
+            Step::Words => crate::i18n::tr("Step 2 of 3 — write down the words."),
+            Step::Verify => crate::i18n::tr("Step 3 of 3 — verify three words."),
+            Step::Done => "".into(),
         }
     }
 
@@ -222,7 +222,7 @@ impl OnboardingCreateVm {
     pub fn verify_labels(&self) -> [String; VERIFY_SLOTS] {
         let mut out = std::array::from_fn(|_| String::new());
         for (slot, pos) in out.iter_mut().zip(self.verify_positions.iter()) {
-            *slot = format!("Word {}", pos + 1);
+            *slot = crate::i18n::tr_args("Word {}", &[&(pos + 1).to_string()]);
         }
         out
     }
@@ -275,7 +275,7 @@ impl OnboardingCreateVm {
         self.confirm_error = if password == confirm {
             String::new()
         } else {
-            "Passwords do not match".to_owned()
+            crate::i18n::tr("Passwords do not match").into_owned()
         };
     }
 
@@ -298,7 +298,7 @@ impl OnboardingCreateVm {
         }
         self.name_error = name_error_for(name).unwrap_or_default().to_owned();
         if password.is_empty() {
-            self.password_error = "Choose a password".to_owned();
+            self.password_error = crate::i18n::tr("Choose a password").into_owned();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes;
             // Return still reaches here).
@@ -352,9 +352,11 @@ impl OnboardingCreateVm {
                     // Core returns the words on create (PLAN §4.7); a missing
                     // list is surfaced, not swallowed.
                     None => {
-                        self.error = "The wallet was created but no words were \
-                                      returned — restart the app"
-                            .to_owned();
+                        self.error = crate::i18n::tr(
+                            "The wallet was created but no words were \
+                                                  returned — restart the app",
+                        )
+                        .into_owned();
                         false
                     }
                 }
@@ -465,7 +467,10 @@ impl OnboardingCreateVm {
             if !answer.trim().eq_ignore_ascii_case(want.as_str()) {
                 self.wrong_slot = Some(slot);
                 let pos = self.verify_positions[slot] + 1;
-                self.error = format!("Word {pos} is wrong — check your notes");
+                self.error = crate::i18n::tr_args(
+                    "Word {} is wrong — check your notes",
+                    &[&pos.to_string()],
+                );
                 return false;
             }
         }
