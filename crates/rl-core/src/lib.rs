@@ -34,6 +34,7 @@ mod lock_tests;
 pub mod password_rule;
 mod queries;
 // P6-X78: a retry of a send the network refused spends a coin of it.
+pub mod password_reset;
 mod refused_sends;
 mod second_factor;
 mod send;

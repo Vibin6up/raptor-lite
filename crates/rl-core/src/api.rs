@@ -1943,6 +1943,28 @@ impl Core {
         })
     }
 
+    /// A forgotten password (P6-X140): the recovery words, and the
+    /// passphrase when the wallet has one, set a new password. The wallet
+    /// must be locked and stays locked; two-step unlock goes off. Refused
+    /// with nothing changed when the words are not this wallet's, when the
+    /// wallet holds imported keys (the words cannot bring those back), or
+    /// when the new password breaks the rule. See [`crate::password_reset`].
+    pub async fn reset_password_with_words(
+        &self,
+        words: SecretString,
+        passphrase: Option<SecretString>,
+        new_password: SecretString,
+    ) -> Result<(), crate::password_reset::PasswordResetError> {
+        let passphrase = passphrase.unwrap_or_default();
+        crate::core::with_runtime(|rt| {
+            Ok(rt.reset_password_with_words(
+                words.as_str(),
+                passphrase.as_str(),
+                new_password.as_str(),
+            ))
+        })?
+    }
+
     /// Lost the authenticator, a wallet made only from imported keys
     /// (P6-V17b; the owner, 11-22): the password and the one reset code shown
     /// at setup turn two-step unlock off. Only the code's hash is stored,

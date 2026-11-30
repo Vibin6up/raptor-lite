@@ -1070,6 +1070,9 @@ msgstr "Zadejte své heslo"
 msgid "Enter your password first"
 msgstr "Nejprve zadejte heslo"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Zadejte svá slova pro obnovu a zvolte nové heslo. Vaše mince, historie a popisky zůstanou beze změny. Dříve uložené záložní soubory si ponechají staré heslo."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Zadejte svá slova pro obnovu a své heslo. Tím se dvoufaktorové ověření (2FA) vypne. Peněženka zůstane zamčená."
 
@@ -1186,6 +1189,9 @@ msgstr "Dokončování"
 
 msgid "First transaction"
 msgstr "První transakce"
+
+msgid "Forgot your password?"
+msgstr "Zapomněli jste heslo?"
 
 msgid "From"
 msgstr "Od"
@@ -2381,6 +2387,9 @@ msgstr "Nastavte počet bloků, čas nebo obojí. Pokud nastavíte obojí, platb
 msgid "Set it up"
 msgstr "Nastavit"
 
+msgid "Set new password"
+msgstr "Nastavit nové heslo"
+
 msgid "Set up now"
 msgstr "Nastavit nyní"
 
@@ -2756,6 +2765,9 @@ msgstr "Heslo musí obsahovat velké písmeno."
 msgid "The password needs at least 12 characters."
 msgstr "Heslo musí mít alespoň 12 znaků."
 
+msgid "The password was not changed. Try again."
+msgstr "Heslo nebylo změněno. Zkuste to znovu."
+
 msgid "The password you use now"
 msgstr "Heslo, které nyní používáte"
 
@@ -2870,6 +2882,9 @@ msgstr "Mince v peněžence se během kontroly změnily. Nic nebylo odesláno. Z
 msgid "Theme"
 msgstr "Motiv"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Tato slova nepatří k této peněžence. Pokud má heslovou frázi, zadejte i tu."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Tato adresa ovládá aktivum a podepisuje každé vydání, takže musí zůstat v této peněžence."
 
@@ -2878,6 +2893,9 @@ msgstr "Tato adresa je už uložená pod jménem {}. Nahradit záznam?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Tato adresa byla importována, takže ji nelze obnovit pomocí slov pro obnovu. Uschovejte si importovaný soukromý klíč. Bez něj nebude moci nikdo vydávat další jednotky tohoto aktiva."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Tím se vypne také dvoufaktorové ověření (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Tato záloha obsahuje 1 nepotvrzenou platbu z {}. Síť ji už mohla vyřadit a možná jste mezitím zaplatili znovu. Odeslat ji znovu?"
@@ -3010,6 +3028,9 @@ msgstr "Tato peněženka obsahuje soukromý klíč, který jste importovali. Nov
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Tato peněženka obsahuje pouze importované soukromé klíče, takže nemá vlastní klíče pro tvorbu nových adres. Platby můžete dál přijímat na výše uvedenou adresu."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Tato peněženka obsahuje importované soukromé klíče. Tyto klíče nelze obnovit pomocí slov pro obnovu, proto nelze nastavit nové heslo. V uživatelské příručce je popsáno, jak získat mince zpět pomocí soukromého klíče, souboru s exportem peněženky nebo záložního souboru."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Tato peněženka neobsahuje slova pro obnovu, protože byla obnovena z klíče"
@@ -3490,6 +3511,12 @@ msgstr "Vaše první adresa"
 
 msgid "Your import left some items behind"
 msgstr "Některé položky nebyly importovány"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Nové heslo je nastaveno a dvoufaktorové ověření (2FA) je vypnuté. Odemkněte peněženku novým heslem."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Nové heslo je nastaveno. Odemkněte jím peněženku."
 
 msgid "Your password"
 msgstr "Vaše heslo"

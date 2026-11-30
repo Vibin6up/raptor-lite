@@ -1070,6 +1070,9 @@ msgstr "Saisissez votre mot de passe"
 msgid "Enter your password first"
 msgstr "Saisissez d'abord votre mot de passe"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Saisissez vos mots de récupération et choisissez un nouveau mot de passe. Vos fonds, votre historique et vos libellés restent inchangés. Les fichiers de sauvegarde enregistrés auparavant gardent leur ancien mot de passe."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Saisissez vos mots de récupération et votre mot de passe. Cela désactive l'authentification à deux facteurs (2FA) ; le portefeuille reste verrouillé."
 
@@ -1186,6 +1189,9 @@ msgstr "Finalisation"
 
 msgid "First transaction"
 msgstr "Première transaction"
+
+msgid "Forgot your password?"
+msgstr "Mot de passe oublié ?"
 
 msgid "From"
 msgstr "De"
@@ -2375,6 +2381,9 @@ msgstr "Indiquez un nombre de blocs, un délai ou les deux. Si vous indiquez les
 msgid "Set it up"
 msgstr "La configurer"
 
+msgid "Set new password"
+msgstr "Définir le nouveau mot de passe"
+
 msgid "Set up now"
 msgstr "Configurer maintenant"
 
@@ -2753,6 +2762,9 @@ msgstr "Le mot de passe doit contenir une majuscule."
 msgid "The password needs at least 12 characters."
 msgstr "Le mot de passe doit contenir au moins 12 caractères."
 
+msgid "The password was not changed. Try again."
+msgstr "Le mot de passe n'a pas été modifié. Réessayez."
+
 msgid "The password you use now"
 msgstr "Le mot de passe que vous utilisez actuellement"
 
@@ -2867,6 +2879,9 @@ msgstr "Les pièces du portefeuille ont changé pendant votre vérification. Rie
 msgid "Theme"
 msgstr "Thème"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Ces mots n'appartiennent pas à ce portefeuille. S'il a une phrase secrète, saisissez-la aussi."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Cette adresse contrôle l’actif et signe chaque émission. Elle doit donc rester dans ce portefeuille."
 
@@ -2875,6 +2890,9 @@ msgstr "Cette adresse est déjà enregistrée sous le nom {}. Remplacer l’entr
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Cette adresse a été importée et ne peut pas être restaurée à l'aide de vos mots de récupération. Conservez la clé privée que vous avez importée : sans elle, personne ne pourra émettre d'unités de cet actif."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Cela désactive aussi l'authentification à deux facteurs (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Cette sauvegarde contient 1 paiement non confirmé (datant de {}). Le paiement a peut-être déjà été retiré des transactions en attente, et vous avez peut-être payé de nouveau depuis. Renvoyer ce paiement ?"
@@ -3007,6 +3025,9 @@ msgstr "Ce portefeuille contient une clé privée que vous avez importée. Les n
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Ce portefeuille ne contient que des clés privées importées et ne dispose donc pas de clés propres pour créer de nouvelles adresses. Vous pouvez continuer à recevoir des fonds à l’adresse ci-dessus."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Ce portefeuille contient des clés privées importées. Les mots de récupération ne permettent pas de restaurer ces clés. Le mot de passe du portefeuille ne peut donc pas être réinitialisé. Le guide d’utilisation explique comment récupérer vos fonds à l’aide de la clé privée, du fichier d’exportation ou d’un fichier de sauvegarde."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Ce portefeuille ne contient aucun mot de récupération — il a été restauré à partir d'une clé"
@@ -3475,6 +3496,12 @@ msgstr "Votre première adresse"
 
 msgid "Your import left some items behind"
 msgstr "Certains éléments n’ont pas été importés"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Votre nouveau mot de passe est défini et l'authentification à deux facteurs (2FA) est désactivée. Déverrouillez le portefeuille avec le nouveau mot de passe."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Votre nouveau mot de passe est défini. Utilisez-le pour déverrouiller le portefeuille."
 
 msgid "Your password"
 msgstr "Votre mot de passe"

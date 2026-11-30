@@ -1073,6 +1073,9 @@ msgstr "Introduceți parola"
 msgid "Enter your password first"
 msgstr "Introduceți mai întâi parola"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Introduceți cuvintele de recuperare și alegeți o parolă nouă. Monedele, istoricul și etichetele rămân neschimbate. Fișierele cu copii de rezervă salvate anterior își păstrează parola veche."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Introduceți cuvintele de recuperare și parola portofelului. Astfel dezactivați autentificarea cu doi factori (2FA). Portofelul rămâne blocat."
 
@@ -1186,6 +1189,9 @@ msgstr "Finalizare"
 
 msgid "First transaction"
 msgstr "Prima tranzacție"
+
+msgid "Forgot your password?"
+msgstr "Ați uitat parola?"
 
 msgid "From"
 msgstr "De la"
@@ -2378,6 +2384,9 @@ msgstr "Stabiliți un număr de blocuri, un interval de timp sau ambele. Dacă l
 msgid "Set it up"
 msgstr "Configureaz-o"
 
+msgid "Set new password"
+msgstr "Setează o parolă nouă"
+
 msgid "Set up now"
 msgstr "Configurează acum"
 
@@ -2753,6 +2762,9 @@ msgstr "Parola trebuie să conțină o literă mare."
 msgid "The password needs at least 12 characters."
 msgstr "Parola trebuie să aibă cel puțin 12 caractere."
 
+msgid "The password was not changed. Try again."
+msgstr "Parola nu a fost schimbată. Încercați din nou."
+
 msgid "The password you use now"
 msgstr "Parola pe care o folosiți acum"
 
@@ -2867,6 +2879,9 @@ msgstr "Monedele din portofel s-au schimbat în timpul verificării. Nu s-a trim
 msgid "Theme"
 msgstr "Temă"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Aceste cuvinte nu aparțin acestui portofel. Dacă are o frază de acces, introduceți-o și pe aceea."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Această adresă controlează activul și semnează fiecare emitere, deci trebuie să rămână în acest portofel."
 
@@ -2875,6 +2890,9 @@ msgstr "Această adresă este deja salvată sub numele {}. Înlocuiți această 
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Această adresă a fost importată, așa că nu o puteți restaura cu fraza de recuperare. Păstrați cheia privată pe care ați importat-o. Fără ea, nimeni nu poate emite unități noi din acest activ."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Astfel dezactivați și autentificarea cu doi factori (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Copia de rezervă conține o plată neconfirmată din {}. Este posibil ca rețeaua să nu mai aibă plata în așteptare și să fi făcut deja aceeași plată între timp. O trimiteți din nou?"
@@ -3007,6 +3025,9 @@ msgstr "Acest portofel conține o cheie privată importată. Adresele noi nu pro
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Acest portofel conține doar chei private importate, deci nu are chei proprii pentru a crea adrese noi. Puteți primi în continuare fonduri la adresa de mai sus."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Acest portofel conține chei private importate. Aceste chei nu pot fi restaurate folosind cuvintele de recuperare, așa că parola portofelului nu poate fi resetată. Ghidul utilizatorului explică cum vă recuperați monedele cu cheia privată, fișierul de export sau un fișier cu o copie de rezervă."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Acest portofel nu conține cuvinte de recuperare. A fost restaurat dintr-o cheie."
@@ -3478,6 +3499,12 @@ msgstr "Prima dvs. adresă"
 
 msgid "Your import left some items behind"
 msgstr "Unele elemente nu au fost importate"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Parola nouă a fost setată, iar autentificarea cu doi factori (2FA) este dezactivată. Deblocați portofelul cu parola nouă."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Parola nouă a fost setată. Deblocați portofelul cu ea."
 
 msgid "Your password"
 msgstr "Parola dvs."

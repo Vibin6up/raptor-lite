@@ -1076,6 +1076,9 @@ msgstr "パスワードを入力してください"
 msgid "Enter your password first"
 msgstr "先にパスワードを入力してください"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "リカバリーワードを入力し、新しいパスワードを設定してください。コイン、履歴、ラベルはそのまま残ります。以前に保存したバックアップファイルのパスワードは変わりません。"
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "リカバリーワードとパスワードを入力してください。これにより二段階認証（2FA）は無効になりますが、ウォレットはロックされたままです。"
 
@@ -1192,6 +1195,9 @@ msgstr "完了処理中"
 
 msgid "First transaction"
 msgstr "最初の取引"
+
+msgid "Forgot your password?"
+msgstr "パスワードをお忘れですか？"
 
 msgid "From"
 msgstr "開始日"
@@ -2399,6 +2405,9 @@ msgstr "ブロック数、時間、または両方を設定します。両方を
 msgid "Set it up"
 msgstr "セットアップする"
 
+msgid "Set new password"
+msgstr "新しいパスワードを設定"
+
 msgid "Set up now"
 msgstr "今すぐセットアップ"
 
@@ -2774,6 +2783,9 @@ msgstr "パスワードには大文字が必要です。"
 msgid "The password needs at least 12 characters."
 msgstr "パスワードは少なくとも12文字必要です。"
 
+msgid "The password was not changed. Try again."
+msgstr "パスワードは変更されませんでした。もう一度お試しください。"
+
 msgid "The password you use now"
 msgstr "現在使用しているパスワード"
 
@@ -2888,6 +2900,9 @@ msgstr "確認中にウォレットで使用できるコインが変わりまし
 msgid "Theme"
 msgstr "テーマ"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "入力したリカバリーワードは、このウォレットのものではありません。パスフレーズがある場合は、それも入力してください。"
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "アセットの管理と、発行のたびに行う署名に使うアドレスです。必ずこのウォレットに残してください。"
 
@@ -2896,6 +2911,9 @@ msgstr "このアドレスは、すでに「{}」という名前で保存され�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "このアドレスはインポートされたため、リカバリーワードでは復元できません。インポートした秘密鍵を保管してください。それがないと、誰もこのアセットを発行できません。"
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "これにより二段階認証（2FA）も無効になります。"
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "このバックアップには、{} に行った未確定の支払いが1件含まれています。その支払いはすでにネットワークに残っていない可能性があり、その後、同じ支払いを済ませている可能性もあります。再送信しますか？"
@@ -3028,6 +3046,9 @@ msgstr "このウォレットにはインポートした秘密鍵が保存され
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "このウォレットにはインポートした秘密鍵しかないため、新しいアドレスの生成に使える独自の鍵がありません。上のアドレスでは引き続きコインを受け取れます。"
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "このウォレットにはインポートした秘密鍵が含まれています。リカバリーワードではその秘密鍵を復元できないため、パスワードを再設定できません。秘密鍵、ダンプファイル、またはバックアップファイルからコインを取り戻す方法は、ユーザーガイドに記載されています。"
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "このウォレットは鍵から復元されたため、リカバリーワードがありません"
@@ -3505,6 +3526,12 @@ msgstr "最初のアドレス"
 
 msgid "Your import left some items behind"
 msgstr "インポートされなかった項目があります"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "新しいパスワードを設定し、二段階認証（2FA）をオフにしました。新しいパスワードでロックを解除してください。"
+
+msgid "Your new password is set. Unlock with it."
+msgstr "新しいパスワードを設定しました。新しいパスワードでロックを解除してください。"
 
 msgid "Your password"
 msgstr "パスワード"

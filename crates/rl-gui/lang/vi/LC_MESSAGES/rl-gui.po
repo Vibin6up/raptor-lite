@@ -1073,6 +1073,9 @@ msgstr "Nhập mật khẩu của bạn"
 msgid "Enter your password first"
 msgstr "Nhập mật khẩu trước"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Nhập cụm từ khôi phục và chọn mật khẩu mới. Coin, lịch sử và nhãn của bạn được giữ nguyên. Mật khẩu của từng tệp sao lưu bạn đã lưu trước đây không thay đổi."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Nhập cụm từ khôi phục và mật khẩu của bạn. Thao tác này tắt Xác thực hai yếu tố (2FA). Ví vẫn ở trạng thái khóa."
 
@@ -1192,6 +1195,9 @@ msgstr "Đang hoàn tất"
 
 msgid "First transaction"
 msgstr "Giao dịch đầu tiên"
+
+msgid "Forgot your password?"
+msgstr "Quên mật khẩu?"
 
 msgid "From"
 msgstr "Từ"
@@ -2396,6 +2402,9 @@ msgstr "Chọn số khối, thời gian hoặc cả hai. Nếu chọn cả hai, 
 msgid "Set it up"
 msgstr "Thiết lập"
 
+msgid "Set new password"
+msgstr "Đặt mật khẩu mới"
+
 msgid "Set up now"
 msgstr "Thiết lập ngay"
 
@@ -2771,6 +2780,9 @@ msgstr "Mật khẩu cần một chữ hoa."
 msgid "The password needs at least 12 characters."
 msgstr "Mật khẩu cần ít nhất 12 ký tự."
 
+msgid "The password was not changed. Try again."
+msgstr "Mật khẩu chưa được thay đổi. Hãy thử lại."
+
 msgid "The password you use now"
 msgstr "Mật khẩu bạn đang dùng"
 
@@ -2885,6 +2897,9 @@ msgstr "Các coin trong ví đã thay đổi trong lúc bạn kiểm tra. Không
 msgid "Theme"
 msgstr "Giao diện"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Cụm từ này không thuộc về ví này. Nếu ví có cụm mật khẩu, hãy nhập cả cụm mật khẩu đó."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Địa chỉ này kiểm soát tài sản và được dùng để ký mọi lần phát hành, nên phải được giữ trong ví này."
 
@@ -2893,6 +2908,9 @@ msgstr "Địa chỉ này đã được lưu với tên {}. Thay thế mục đ�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Địa chỉ này được nhập vào ví nên cụm từ khôi phục không thể khôi phục địa chỉ đó. Hãy giữ lại khóa riêng tư đã nhập. Không có khóa này, không ai có thể phát hành tài sản này."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Thao tác này cũng tắt Xác thực hai yếu tố (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Bản sao lưu này có 1 khoản thanh toán chưa được xác nhận từ thời điểm {}. Giao dịch có thể đã bị loại bỏ, và bạn có thể đã thanh toán lại kể từ đó. Bạn có muốn gửi lại giao dịch này không?"
@@ -3025,6 +3043,9 @@ msgstr "Ví này chứa khóa riêng tư bạn đã nhập. Địa chỉ mới �
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Ví này chỉ chứa các khóa riêng tư đã nhập nên không có bộ khóa của chính ví để tạo địa chỉ mới. Bạn vẫn có thể nhận tiền qua địa chỉ ở trên."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Ví này chứa khóa riêng tư đã nhập. Không thể dùng cụm từ khôi phục để lấy lại các khóa này, nên không thể đặt lại mật khẩu của ví. Hướng dẫn sử dụng cho biết cách lấy lại coin của bạn bằng khóa riêng tư, tệp xuất ví hoặc tệp sao lưu."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Ví được khôi phục từ khóa nên không có từ khôi phục."
@@ -3505,6 +3526,12 @@ msgstr "Địa chỉ đầu tiên của bạn"
 
 msgid "Your import left some items behind"
 msgstr "Một số mục đã bị bỏ qua khi nhập ví"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Đã đặt mật khẩu mới và Xác thực hai yếu tố (2FA) đang tắt. Hãy mở khóa bằng mật khẩu mới."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Đã đặt mật khẩu mới. Hãy mở khóa bằng mật khẩu này."
 
 msgid "Your password"
 msgstr "Mật khẩu của bạn"

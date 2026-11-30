@@ -1076,6 +1076,9 @@ msgstr "Введите пароль"
 msgid "Enter your password first"
 msgstr "Сначала введите пароль"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Введите слова восстановления и придумайте новый пароль. Ваши монеты, история и метки останутся без изменений. У каждого ранее сохранённого файла резервной копии останется его прежний пароль."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Введите ваши слова восстановления и пароль. Это отключит двухфакторную аутентификацию (2FA); кошелёк останется заблокированным."
 
@@ -1192,6 +1195,9 @@ msgstr "Завершение"
 
 msgid "First transaction"
 msgstr "Первая транзакция"
+
+msgid "Forgot your password?"
+msgstr "Забыли пароль?"
 
 msgid "From"
 msgstr "С"
@@ -2399,6 +2405,9 @@ msgstr "Укажите число блоков, длительность или 
 msgid "Set it up"
 msgstr "Настроить"
 
+msgid "Set new password"
+msgstr "Установить новый пароль"
+
 msgid "Set up now"
 msgstr "Настроить сейчас"
 
@@ -2774,6 +2783,9 @@ msgstr "Пароль должен содержать заглавную букв
 msgid "The password needs at least 12 characters."
 msgstr "Пароль должен содержать минимум 12 символов."
 
+msgid "The password was not changed. Try again."
+msgstr "Пароль не изменён. Попробуйте ещё раз."
+
 msgid "The password you use now"
 msgstr "Пароль, который вы используете сейчас"
 
@@ -2888,6 +2900,9 @@ msgstr "Набор монет в кошельке изменился во вре
 msgid "Theme"
 msgstr "Тема"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Эти слова не соответствуют этому кошельку. Если для него задана парольная фраза, введите и её."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Этот адрес используется для управления активом и подписи каждого выпуска, поэтому он должен оставаться в этом кошельке."
 
@@ -2896,6 +2911,9 @@ msgstr "Этот адрес уже сохранён под именем «{}». 
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Этот адрес импортирован, поэтому восстановить его с помощью слов восстановления нельзя. Сохраните импортированный приватный ключ: без него никто не сможет выпускать этот актив."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Это также отключит двухфакторную аутентификацию (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "В этой резервной копии есть 1 неподтверждённый платёж от {}. Возможно, он уже выбыл из очереди на подтверждение, а вы с тех пор заплатили повторно. Отправить его снова?"
@@ -3028,6 +3046,9 @@ msgstr "В этом кошельке хранится импортированн
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "В этом кошельке хранятся только импортированные приватные ключи, поэтому у него нет собственных ключей для создания новых адресов. Вы можете продолжать получать средства на адрес выше."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "В этом кошельке есть импортированные приватные ключи. Эти ключи нельзя восстановить с помощью слов восстановления, поэтому сбросить пароль кошелька нельзя. В руководстве пользователя описано, как вернуть монеты с помощью приватного ключа, файла дампа или файла резервной копии."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Этот кошелёк восстановлен из ключа, поэтому слов восстановления в нём нет"
@@ -3508,6 +3529,12 @@ msgstr "Ваш первый адрес"
 
 msgid "Your import left some items behind"
 msgstr "Некоторые элементы не были импортированы"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Новый пароль установлен, двухфакторная аутентификация (2FA) выключена. Разблокируйте кошелёк новым паролем."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Новый пароль установлен. Разблокируйте кошелёк этим паролем."
 
 msgid "Your password"
 msgstr "Ваш пароль"

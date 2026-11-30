@@ -1076,6 +1076,9 @@ msgstr "Digite sua senha"
 msgid "Enter your password first"
 msgstr "Digite sua senha primeiro"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Digite suas palavras de recuperação e escolha uma nova senha. Suas moedas, seu histórico e seus rótulos permanecem como estão. Cada arquivo de backup salvo anteriormente mantém a senha que já tinha."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Digite suas palavras de recuperação e a senha da carteira. Isso desativa a autenticação de dois fatores (2FA) e mantém a carteira bloqueada."
 
@@ -1189,6 +1192,9 @@ msgstr "Finalizando"
 
 msgid "First transaction"
 msgstr "Primeira transação"
+
+msgid "Forgot your password?"
+msgstr "Esqueceu sua senha?"
 
 msgid "From"
 msgstr "De"
@@ -2369,6 +2375,9 @@ msgstr "Defina um número de blocos, um prazo ou os dois. Se definir os dois, o 
 msgid "Set it up"
 msgstr "Configurar"
 
+msgid "Set new password"
+msgstr "Definir nova senha"
+
 msgid "Set up now"
 msgstr "Configurar agora"
 
@@ -2744,6 +2753,9 @@ msgstr "A senha precisa de uma letra maiúscula."
 msgid "The password needs at least 12 characters."
 msgstr "A senha precisa de pelo menos 12 caracteres."
 
+msgid "The password was not changed. Try again."
+msgstr "A senha não foi alterada. Tente novamente."
+
 msgid "The password you use now"
 msgstr "A senha que você usa agora"
 
@@ -2858,6 +2870,9 @@ msgstr "As moedas da carteira mudaram enquanto você estava revisando. Nada foi 
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Estas palavras não pertencem a esta carteira. Se ela tiver uma frase-senha, digite-a também."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Este endereço controla o ativo e assina cada cunhagem, então deve permanecer nesta carteira."
 
@@ -2866,6 +2881,9 @@ msgstr "Este endereço já está salvo como {}. Substituir o contato existente?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Este endereço foi importado, por isso suas palavras de recuperação não podem restaurá-lo. Guarde a chave privada que você importou. Sem ela, ninguém pode cunhar este ativo."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Isso também desativa a Autenticação de Dois Fatores (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Este backup tem 1 pagamento não confirmado de {}. O pagamento pode já ter sido descartado, e você pode ter pago novamente desde então. Reenviar?"
@@ -2998,6 +3016,9 @@ msgstr "Esta carteira contém uma chave privada importada. Novos endereços não
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Esta carteira contém apenas chaves privadas importadas, então não tem chaves próprias para criar novos endereços. Você pode continuar recebendo no endereço acima."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Esta carteira contém chaves privadas importadas. Não é possível restaurar essas chaves com as palavras de recuperação, por isso a senha da carteira não pode ser redefinida. O guia do usuário explica como recuperar suas moedas com a chave privada, o arquivo de exportação ou um arquivo de backup."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Esta carteira não tem palavras de recuperação — foi restaurada a partir de uma chave"
@@ -3472,6 +3493,12 @@ msgstr "Seu primeiro endereço"
 
 msgid "Your import left some items behind"
 msgstr "Alguns itens não foram importados"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Sua nova senha foi definida e a Autenticação de Dois Fatores (2FA) está desativada. Desbloqueie com a nova senha."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Sua nova senha foi definida. Desbloqueie com ela."
 
 msgid "Your password"
 msgstr "Sua senha"

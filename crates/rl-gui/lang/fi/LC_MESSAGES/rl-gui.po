@@ -1076,6 +1076,9 @@ msgstr "Syötä salasanasi"
 msgid "Enter your password first"
 msgstr "Syötä ensin salasanasi"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Syötä palautussanat ja valitse uusi salasana. Kolikot, historia ja nimikkeet säilyvät ennallaan. Aiemmin tallentamiesi varmuuskopiotiedostojen salasanat pysyvät ennallaan."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Syötä palautussanat ja salasanasi. Tämä poistaa kaksivaiheisen todennuksen (2FA) käytöstä; lompakko pysyy lukittuna."
 
@@ -1195,6 +1198,9 @@ msgstr "Viimeistellään"
 
 msgid "First transaction"
 msgstr "Ensimmäinen tapahtuma"
+
+msgid "Forgot your password?"
+msgstr "Unohditko salasanan?"
 
 msgid "From"
 msgstr "Alkaen"
@@ -2402,6 +2408,9 @@ msgstr "Määritä lohkomäärä, aika tai molemmat. Jos määrität molemmat, l
 msgid "Set it up"
 msgstr "Ota käyttöön"
 
+msgid "Set new password"
+msgstr "Aseta uusi salasana"
+
 msgid "Set up now"
 msgstr "Ota käyttöön nyt"
 
@@ -2777,6 +2786,9 @@ msgstr "Salasanassa on oltava iso kirjain."
 msgid "The password needs at least 12 characters."
 msgstr "Salasanassa on oltava vähintään 12 merkkiä."
 
+msgid "The password was not changed. Try again."
+msgstr "Salasanaa ei vaihdettu. Yritä uudelleen."
+
 msgid "The password you use now"
 msgstr "Salasana, jota käytät nyt"
 
@@ -2891,6 +2903,9 @@ msgstr "Lompakon käytettävissä olevat kolikot vaihtuivat tarkistuksen aikana.
 msgid "Theme"
 msgstr "Teema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Nämä sanat eivät kuulu tähän lompakkoon. Jos lompakolla on salalause, syötä myös se."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Tämä osoite ohjaa omaisuuserää ja allekirjoittaa jokaisen liikkeeseenlaskun, joten sen on oltava tässä lompakossa."
 
@@ -2899,6 +2914,9 @@ msgstr "Tämä osoite on jo tallennettu nimellä {}. Korvataanko se?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Palautussanasi eivät palauta tätä osoitetta, koska osoite on tuotu lompakkoon. Säilytä tuomasi yksityinen avain. Ilman sitä kukaan ei voi laskea tätä omaisuuserää liikkeeseen."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Tämä poistaa myös kaksivaiheisen todennuksen (2FA) käytöstä."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Tässä varmuuskopiossa on yksi vahvistamaton maksu ({}). Maksu on voinut jo poistua verkon jonosta, ja olet ehkä maksanut sen jälkeen uudelleen. Lähetetäänkö maksu uudelleen?"
@@ -3031,6 +3049,9 @@ msgstr "Tässä lompakossa on tuomasi yksityinen avain. Uudet osoitteet luodaan 
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Tämä lompakko sisältää vain tuotuja yksityisiä avaimia, joten sillä ei ole omia avaimia, joista uusia osoitteita voitaisiin luoda. Voit jatkaa vastaanottamista yllä olevaan osoitteeseen."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Tässä lompakossa on tuotuja yksityisiä avaimia. Näitä avaimia ei voi palauttaa palautussanoilla, joten salasanaa ei voi nollata. Käyttöoppaassa kerrotaan, miten saat kolikkosi takaisin yksityisellä avaimella, avainvientitiedostolla tai varmuuskopiotiedostolla."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Tässä lompakossa ei ole palautussanoja — se palautettiin avaimesta"
@@ -3511,6 +3532,12 @@ msgstr "Ensimmäinen osoitteesi"
 
 msgid "Your import left some items behind"
 msgstr "Osa kohteista jäi tuomatta"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Uusi salasana on asetettu ja kaksivaiheinen todennus (2FA) on poissa käytöstä. Avaa lompakon lukitus uudella salasanalla."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Uusi salasana on asetettu. Avaa lompakon lukitus sillä."
 
 msgid "Your password"
 msgstr "Salasanasi"

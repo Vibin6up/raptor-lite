@@ -1076,6 +1076,9 @@ msgstr "Wpisz hasło"
 msgid "Enter your password first"
 msgstr "Najpierw wpisz hasło"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Wpisz słowa odzyskiwania i wybierz nowe hasło. Monety, historia i etykiety pozostaną bez zmian. Każdy wcześniej zapisany plik kopii zapasowej zachowa swoje dotychczasowe hasło."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Wpisz słowa odzyskiwania i hasło. To wyłączy uwierzytelnianie dwuskładnikowe (2FA); portfel pozostanie zablokowany."
 
@@ -1189,6 +1192,9 @@ msgstr "Kończenie skanowania"
 
 msgid "First transaction"
 msgstr "Pierwsza transakcja"
+
+msgid "Forgot your password?"
+msgstr "Nie pamiętasz hasła?"
 
 msgid "From"
 msgstr "Od"
@@ -2381,6 +2387,9 @@ msgstr "Ustaw liczbę bloków, czas lub oba warunki. Jeśli ustawisz oba, środk
 msgid "Set it up"
 msgstr "Skonfiguruj"
 
+msgid "Set new password"
+msgstr "Ustaw nowe hasło"
+
 msgid "Set up now"
 msgstr "Skonfiguruj teraz"
 
@@ -2756,6 +2765,9 @@ msgstr "Hasło musi zawierać wielką literę."
 msgid "The password needs at least 12 characters."
 msgstr "Hasło musi mieć co najmniej 12 znaków."
 
+msgid "The password was not changed. Try again."
+msgstr "Hasło nie zostało zmienione. Spróbuj ponownie."
+
 msgid "The password you use now"
 msgstr "Hasło, którego teraz używasz"
 
@@ -2870,6 +2882,9 @@ msgstr "Zestaw monet w portfelu zmienił się podczas sprawdzania danych. Nic ni
 msgid "Theme"
 msgstr "Motyw"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Te słowa nie należą do tego portfela. Jeśli portfel ma frazę hasłową, wpisz ją również."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Ten adres daje kontrolę nad aktywem, a powiązany z nim klucz służy do podpisywania każdej emisji. Adres musi pozostać w tym portfelu."
 
@@ -2878,6 +2893,9 @@ msgstr "Ten adres jest już zapisany jako {}. Zastąpić istniejący wpis?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Ten adres został zaimportowany. Nie można go przywrócić za pomocą słów odzyskiwania. Zachowaj zaimportowany klucz prywatny. Bez niego nikt nie może emitować jednostek tego aktywa."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "To wyłączy także uwierzytelnianie dwuskładnikowe (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Ta kopia zapasowa zawiera 1 niepotwierdzoną płatność z {}. Mogła już zostać odrzucona, a od tamtej pory mogło dojść do ponownej zapłaty. Wysłać ją ponownie?"
@@ -3010,6 +3028,9 @@ msgstr "Ten portfel zawiera zaimportowany klucz prywatny. Nowe adresy są tworzo
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Ten portfel zawiera wyłącznie zaimportowane klucze prywatne, więc nie ma własnych kluczy do tworzenia nowych adresów. Nadal możesz odbierać monety na podany wyżej adres."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Ten portfel zawiera zaimportowane klucze prywatne. Słowa odzyskiwania nie mogą ich przywrócić, dlatego hasła nie można zresetować. Podręcznik użytkownika opisuje, jak odzyskać monety za pomocą klucza prywatnego, pliku eksportu lub pliku kopii zapasowej."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Ten portfel nie zawiera słów odzyskiwania — został przywrócony z klucza"
@@ -3490,6 +3511,12 @@ msgstr "Twój pierwszy adres"
 
 msgid "Your import left some items behind"
 msgstr "Podczas importu pominięto niektóre elementy"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Nowe hasło zostało ustawione, a uwierzytelnianie dwuskładnikowe (2FA) jest wyłączone. Odblokuj portfel nowym hasłem."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Nowe hasło zostało ustawione. Odblokuj nim portfel."
 
 msgid "Your password"
 msgstr "Twoje hasło"

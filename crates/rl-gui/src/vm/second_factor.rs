@@ -41,9 +41,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{CoreError, LockStatus, ResetKind, SecretString};
+use rl_core::password_reset::PasswordResetError;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use zeroize::Zeroizing;
 
+use super::onboarding_restore::word_error_text;
+use super::password_checklist::{self, PasswordChecklist};
 use super::router::Screen;
 use super::settings_security::code_error_message;
 use super::{AppVm, Toast, ToastKind, VmResult, flatten_result, with_vm};
@@ -70,6 +73,23 @@ pub const RESET_FAILED: &str = "That did not match this wallet.";
 /// The lock screen's line after a reset (D5: it asks only the password).
 pub const LOCK_LINE: &str = "Two-Factor Authentication (2FA) is off. Unlock with your password.";
 
+/// The lock screen's line after the recovery words set a new password
+/// (P6-X140), and the same when two-step unlock went off with it.
+pub const NEW_PASSWORD_LINE: &str = "Your new password is set. Unlock with it.";
+/// See [`NEW_PASSWORD_LINE`].
+pub const NEW_PASSWORD_2FA_LINE: &str = "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password.";
+
+/// The forgotten-password form: words of another wallet (P6-X140).
+pub const NOT_THIS_WALLET: &str =
+    "These words do not belong to this wallet. If it has a passphrase, enter that too.";
+
+/// The forgotten-password form: a wallet the words cannot bring back whole
+/// (the same sentence the form shows instead of its boxes).
+pub const RESET_NOT_POSSIBLE: &str = "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file.";
+
+/// The forgotten-password form: any other refusal. Nothing was changed.
+pub const RESET_PROBLEM: &str = "The password was not changed. Try again.";
+
 /// The toast after Turn on succeeds.
 pub const TURNED_ON: &str =
     "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code.";
@@ -93,7 +113,7 @@ const PASSWORD_EMPTY: &str = "Enter your password first";
 const SAVE_FIRST: &str = "Save the reset code, then switch on \"I have saved this\".";
 
 /// The reset form's validation lines (no call, no strike).
-const WORDS_EMPTY: &str = "Enter your recovery words.";
+pub const WORDS_EMPTY: &str = "Enter your recovery words.";
 const CODE_EMPTY: &str = "Enter the reset code.";
 
 /// "1 second" / "N seconds" (V19a's wording).
@@ -163,6 +183,8 @@ pub enum SfResult {
     Disable(Result<LockStatus, CoreError>),
     /// `reset_second_factor_with_words` / `_with_code`.
     Reset(Result<(), CoreError>),
+    /// `reset_password_with_words` (P6-X140).
+    PasswordReset(Result<(), PasswordResetError>),
 }
 
 impl fmt::Debug for SfResult {
@@ -176,6 +198,7 @@ impl fmt::Debug for SfResult {
             Self::Confirm { res, .. } => write!(f, "Confirm({res:?})"),
             Self::Disable(res) => write!(f, "Disable({res:?})"),
             Self::Reset(res) => write!(f, "Reset({res:?})"),
+            Self::PasswordReset(res) => write!(f, "PasswordReset({res:?})"),
         }
     }
 }
@@ -490,6 +513,49 @@ impl ResetVm {
         }
     }
 
+    /// P6-X140: "Set new password" fired: whether to call Core. A missing or
+    /// refused box shows its line.
+    #[must_use]
+    pub fn begin_password(&mut self, words_typed: bool, new: &str, repeat: &str) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        self.error.clear();
+        if !words_typed {
+            self.error = crate::i18n::tr(WORDS_EMPTY).into_owned();
+        } else if let Some(problem) = password_checklist::problem_message(new, "") {
+            self.error = problem;
+        } else if new != repeat {
+            self.error = crate::i18n::tr("The passwords don't match").into_owned();
+        }
+        self.in_flight = self.error.is_empty();
+        self.in_flight
+    }
+
+    /// The answer: `true` when the new password is set.
+    pub fn apply_password(&mut self, res: &Result<(), PasswordResetError>) -> bool {
+        self.in_flight = false;
+        let Err(e) = res else {
+            self.error.clear();
+            return true;
+        };
+        self.error = match e {
+            PasswordResetError::Words(e) => word_error_text(e),
+            PasswordResetError::NotThisWallet => crate::i18n::tr(NOT_THIS_WALLET).into_owned(),
+            PasswordResetError::NotPossible => crate::i18n::tr(RESET_NOT_POSSIBLE).into_owned(),
+            // The name rule is Core's alone: the app does not know the
+            // wallet's name while it is locked.
+            PasswordResetError::Core(CoreError::WeakPassword(_)) => {
+                crate::i18n::tr(password_checklist::TOO_COMMON).into_owned()
+            }
+            PasswordResetError::Core(CoreError::Io(_)) => {
+                crate::i18n::tr(crate::vm::messages::FILE_PROBLEM).into_owned()
+            }
+            PasswordResetError::Core(_) => crate::i18n::tr(RESET_PROBLEM).into_owned(),
+        };
+        false
+    }
+
     /// The form closed: its line goes (a running wait stays — Core keeps
     /// it on disk anyway).
     pub fn clear(&mut self) {
@@ -511,6 +577,17 @@ impl ResetVm {
     }
 }
 
+/// The lock screen's line after a reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LockLine {
+    #[default]
+    None,
+    /// Two-step unlock was turned off.
+    TwoStepOff,
+    /// The words set a new password (P6-X140).
+    NewPassword { two_step_off: bool },
+}
+
 /// Everything P6-V21 keeps in the app VM.
 #[derive(Debug, Default)]
 pub struct SecondFactorVm {
@@ -527,8 +604,16 @@ pub struct SecondFactorVm {
     two_step_on: Option<bool>,
     /// Core's hint: which reset form applies.
     reset_kind: Option<ResetKind>,
-    /// After a reset: the lock screen says two-step unlock is off.
-    lock_line: bool,
+    /// After a reset: what the lock screen says.
+    lock_line: LockLine,
+    /// P6-X140: the form on screen is the forgotten-password one.
+    forgot: bool,
+    /// P6-X140: Core's last word: the words can set a new password.
+    password_possible: Option<bool>,
+    /// P6-X140: the form opened for a wallet whose words cannot do it.
+    forgot_blocked: bool,
+    /// P6-X140: the checklist under the new password.
+    new_password_checks: PasswordChecklist,
     /// What the window was last asked: excluded from screen capture.
     content_protected: bool,
     /// P6-X22 (a5 whole-Gemini F4): Turn on succeeded while the lock screen
@@ -591,7 +676,26 @@ impl SecondFactorVm {
     /// The lock screen's line after a reset.
     #[must_use]
     pub fn lock_line(&self) -> bool {
-        self.lock_line
+        self.lock_line != LockLine::None
+    }
+
+    /// The form on screen is the forgotten-password one (P6-X140).
+    #[must_use]
+    pub fn forgot(&self) -> bool {
+        self.forgot
+    }
+
+    /// P6-X140: Core's last word on whether the words can set a new
+    /// password (`None`: no status yet).
+    #[must_use]
+    pub fn password_possible(&self) -> Option<bool> {
+        self.password_possible
+    }
+
+    /// P6-X140: the lock screen's line is good news.
+    #[must_use]
+    pub fn lock_line_good(&self) -> bool {
+        matches!(self.lock_line, LockLine::NewPassword { .. })
     }
 
     /// A `lock_status` landed: the reset form's kind always, the two-step
@@ -601,6 +705,7 @@ impl SecondFactorVm {
             return;
         }
         self.reset_kind = Some(st.reset_kind);
+        self.password_possible = Some(st.words_reset_password);
         if st.unlocked {
             self.two_step_on = Some(st.second_factor);
         }
@@ -899,6 +1004,13 @@ impl AppVm {
                 self.sync_security();
                 self.sync_second_factor();
             }
+            SfResult::PasswordReset(res) => {
+                if self.second_factor.reset.apply_password(&res) {
+                    self.password_reset_done();
+                } else {
+                    self.sync_lock_reset();
+                }
+            }
             SfResult::Reset(res) => {
                 let ok = self.second_factor.reset.apply_at(&res, now);
                 if ok {
@@ -1033,8 +1145,85 @@ impl AppVm {
         if self.router.current() != Screen::Lock || self.lock.unlock_in_flight() {
             return;
         }
+        self.second_factor.forgot = false;
         self.clear_lock_reset();
         self.navigate(Screen::LockReset);
+    }
+
+    /// P6-X140: "Forgot your password?" on the lock screen: the reset form
+    /// asks the recovery words and a new password. The same rule as above
+    /// while an unlock runs. Whether the words can do it is decided here,
+    /// from Core's last word (read when the lock screen came up), so no box
+    /// goes away under the user; Core refuses on its own in any case.
+    pub fn forgot_password(&mut self) {
+        self.note_activity();
+        if self.router.current() != Screen::Lock || self.lock.unlock_in_flight() {
+            return;
+        }
+        self.second_factor.forgot = true;
+        self.second_factor.forgot_blocked = self.second_factor.password_possible == Some(false);
+        self.clear_lock_reset();
+        self.navigate(Screen::LockReset);
+    }
+
+    /// P6-X140: the new password box changed.
+    pub fn reset_new_password_edited(&mut self, password: &str) {
+        self.note_activity();
+        self.second_factor.new_password_checks.edited(password, "");
+        self.sync_lock_reset();
+    }
+
+    /// P6-X140: "Set new password". The boxes are read once into
+    /// `SecretString`s; they stay for a retry until the form is left.
+    fn request_password_reset(&mut self) {
+        if self.second_factor.forgot_blocked {
+            return;
+        }
+        let (words, passphrase, new, repeat) = {
+            let g = self.app.global::<LockResetGlobal>();
+            let passphrase = g.get_passphrase();
+            (
+                normalize_reset_words(&g.get_words()),
+                (!passphrase.is_empty()).then(|| Zeroizing::new(passphrase.to_string())),
+                Zeroizing::new(g.get_new_password().to_string()),
+                Zeroizing::new(g.get_repeat_password().to_string()),
+            )
+        };
+        let go = self
+            .second_factor
+            .reset
+            .begin_password(!words.is_empty(), &new, &repeat);
+        if go {
+            let tx = self.results_tx.clone();
+            match &self.handle {
+                Some(h) => h.call(
+                    move |core, rt| {
+                        rt.block_on(core.reset_password_with_words(words, passphrase, new))
+                    },
+                    move |res| {
+                        let res = res.unwrap_or_else(|e| Err(PasswordResetError::Core(e)));
+                        let _ = tx.send(VmResult::SecondFactor(SfResult::PasswordReset(res)));
+                    },
+                ),
+                None => {
+                    let _ = tx.send(VmResult::SecondFactor(SfResult::PasswordReset(Err(
+                        PasswordResetError::Core(CoreError::NotStarted),
+                    ))));
+                }
+            }
+        }
+        self.sync_lock_reset();
+    }
+
+    /// P6-X140: the new password is set: the lock screen comes back (it asks
+    /// only that password) and says so, as after a two-step reset.
+    fn password_reset_done(&mut self) {
+        let two_step_off = self.lock.code_shown();
+        self.lock.password_replaced();
+        self.lock_reset_done();
+        self.second_factor.lock_line = LockLine::NewPassword { two_step_off };
+        self.sections.lock.dirty = true;
+        self.sync_all();
     }
 
     /// P6-X22: the reset form goes (its boxes empty) and the lock screen
@@ -1063,6 +1252,10 @@ impl AppVm {
     /// once; the words / code stay for a retry until the form is left.
     pub fn request_lock_reset(&mut self) {
         self.note_activity();
+        if self.second_factor.forgot {
+            self.request_password_reset();
+            return;
+        }
         let kind = self.second_factor.reset_kind();
         let (password, secret, passphrase) = {
             let g = self.app.global::<LockResetGlobal>();
@@ -1124,7 +1317,7 @@ impl AppVm {
     /// Core's status is read again.
     fn lock_reset_done(&mut self) {
         self.second_factor.two_step_on = Some(false);
-        self.second_factor.lock_line = true;
+        self.second_factor.lock_line = LockLine::TwoStepOff;
         // A Turn on toast still waiting would contradict the reset.
         self.second_factor.turned_on_while_locked = false;
         // P6-X31 (fix-check a2 Fable F2): a send's refusal kept for the
@@ -1152,6 +1345,9 @@ impl AppVm {
         g.set_passphrase(SharedString::new());
         g.set_reset_code(SharedString::new());
         g.set_password(SharedString::new());
+        g.set_new_password(SharedString::new());
+        g.set_repeat_password(SharedString::new());
+        self.second_factor.new_password_checks.clear();
         self.sync_lock_reset();
     }
 
@@ -1160,19 +1356,35 @@ impl AppVm {
         let sf = &self.second_factor;
         let g = self.app.global::<LockResetGlobal>();
         g.set_code_kind(sf.reset_kind() == ResetKind::Code);
-        g.set_error(crate::i18n::tr_dyn(&sf.reset.error()).into());
+        g.set_password_kind(sf.forgot);
+        g.set_blocked(sf.forgot && sf.forgot_blocked);
+        g.set_two_step(sf.forgot && self.lock.code_shown());
+        g.set_checks(sf.new_password_checks.to_ui());
+        // The wait is about authenticator codes: it does not hold up a new
+        // password.
+        g.set_error(if sf.forgot {
+            sf.reset.error.as_str().into()
+        } else {
+            crate::i18n::tr_dyn(&sf.reset.error()).into()
+        });
         g.set_in_flight(sf.reset.in_flight());
-        g.set_waiting(sf.reset.waiting());
+        g.set_waiting(!sf.forgot && sf.reset.waiting());
     }
 
     /// The lock screen's notice: its own (the wallet file changed) first,
     /// else the line after a reset.
     pub(super) fn lock_notice_text(&self) -> SharedString {
         let own = self.lock.notice();
-        if own.is_empty() && self.second_factor.lock_line {
-            crate::i18n::tr(LOCK_LINE).into_owned().into()
-        } else {
-            own.into()
+        if !own.is_empty() {
+            return own.into();
+        }
+        match self.second_factor.lock_line {
+            LockLine::None => SharedString::new(),
+            LockLine::TwoStepOff => crate::i18n::tr(LOCK_LINE).into_owned().into(),
+            LockLine::NewPassword { two_step_off: true } => {
+                crate::i18n::tr(NEW_PASSWORD_2FA_LINE).into_owned().into()
+            }
+            LockLine::NewPassword { .. } => crate::i18n::tr(NEW_PASSWORD_LINE).into_owned().into(),
         }
     }
 
@@ -1199,7 +1411,7 @@ impl AppVm {
     /// A successful unlock: the reset line has done its job, and a Turn on
     /// that landed behind the lock screen says so now (P6-X22).
     pub(super) fn second_factor_on_unlock(&mut self) {
-        self.second_factor.lock_line = false;
+        self.second_factor.lock_line = LockLine::None;
         if std::mem::take(&mut self.second_factor.turned_on_while_locked) {
             self.push_toast(Toast {
                 kind: ToastKind::Success,
@@ -1277,6 +1489,8 @@ pub fn wire_second_factor(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let r = app.global::<LockResetGlobal>();
     let v = vm.clone();
     r.on_reset_requested(move || with_vm(&v, AppVm::request_lock_reset));
+    let v = vm.clone();
+    r.on_new_password_edited(move |t| with_vm(&v, |vm| vm.reset_new_password_edited(&t)));
     let s = app.global::<SecurityGlobal>();
     let v = vm.clone();
     s.on_two_step_turn_on(move || with_vm(&v, AppVm::two_step_turn_on_pressed));

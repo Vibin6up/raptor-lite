@@ -69,6 +69,7 @@ pub mod home_tips; // P6-X109
 pub mod kit_1;
 pub mod kit_2;
 pub mod lock;
+pub mod lock_forgot; // P6-X140
 pub mod lock_wrong_password; // P6-W6b
 pub mod onboarding_create;
 pub mod onboarding_create_verify; // P6-W6b
@@ -502,6 +503,14 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Locked,
         world: ShotWorld::Mainnet,
         render: lock_wrong_password::render,
+    },
+    Shot {
+        // P6-X140: the forgotten-password form over the lock screen (same
+        // relaunched app).
+        name: "lock-forgot",
+        phase: Phase::Locked,
+        world: ShotWorld::Mainnet,
+        render: lock_forgot::render,
     },
     Shot {
         // P6-W6b security state: the create flow's VERIFY step (three "Word N"

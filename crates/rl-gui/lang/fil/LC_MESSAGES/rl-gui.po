@@ -989,6 +989,9 @@ msgstr "Ilagay ang iyong password"
 msgid "Enter your password first"
 msgstr "Ilagay muna ang iyong password"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Ilagay ang iyong mga salita sa pag-recover at pumili ng bagong password. Mananatiling pareho ang iyong mga coin, history at label. Hindi magbabago ang password ng bawat backup file na na-save mo dati."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Ilagay ang iyong mga salita sa pag-recover at ang iyong password. Mao-off ang Two-Factor Authentication (2FA) at mananatiling naka-lock ang wallet."
 
@@ -1096,6 +1099,9 @@ msgstr "Tinatapos na ang proseso"
 
 msgid "First transaction"
 msgstr "Unang transaksyon"
+
+msgid "Forgot your password?"
+msgstr "Nakalimutan ang password?"
 
 msgid "From"
 msgstr "Mula"
@@ -2195,6 +2201,9 @@ msgstr "Magtakda ng bilang ng mga block, oras, o pareho. Kapag pareho ang itinak
 msgid "Set it up"
 msgstr "I-set up"
 
+msgid "Set new password"
+msgstr "Itakda ang bagong password"
+
 msgid "Set up now"
 msgstr "I-set up na"
 
@@ -2561,6 +2570,9 @@ msgstr "Dapat may malaking titik ang password."
 msgid "The password needs at least 12 characters."
 msgstr "Dapat may hindi bababa sa 12 karakter ang password."
 
+msgid "The password was not changed. Try again."
+msgstr "Hindi napalitan ang password. Subukan ulit."
+
 msgid "The password you use now"
 msgstr "Ang password na ginagamit mo ngayon"
 
@@ -2672,6 +2684,9 @@ msgstr "Nagawa ang wallet pero hindi lumabas ang mga salita sa pag-recover — i
 msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
 msgstr "Nagbago ang mga coin ng wallet habang nirerepaso mo ang transaksyon. Walang ipinadala. Suriin ulit."
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Hindi para sa wallet na ito ang mga salitang ito. Kung may passphrase ito, ilagay rin iyon."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Ang address na ito ang kumokontrol sa asset at pumipirma sa bawat mint, kaya dapat itong manatili sa wallet na ito."
 
@@ -2680,6 +2695,9 @@ msgstr "Na-save na ang address na ito bilang {}. Palitan ba ito?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Na-import ang address na ito, kaya hindi ito maibabalik gamit ang mga salita sa pag-recover. Itago ang private key na in-import mo. Kung wala ito, walang makakapag-mint ng asset na ito."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Mao-off din nito ang Two-Factor Authentication (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "May 1 bayad noong {} na hindi pa kumpirmado sa backup na ito. Maaaring wala na ito sa mga nakabinbing transaksyon sa network at baka nakapagbayad ka na ulit mula noon. Ipadala ulit?"
@@ -2812,6 +2830,9 @@ msgstr "May in-import kang private key sa wallet na ito. Hindi mula sa key na iy
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Mga in-import na private key lang ang nasa wallet na ito, kaya wala itong sariling mga key na magagamit sa paggawa ng bagong address. Maaari ka pa ring tumanggap ng mga coin sa address sa itaas."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "May mga na-import na pribadong key ang wallet na ito. Hindi maibabalik ng mga salita sa pag-recover ang mga iyon, kaya hindi mare-reset ang password nito. Nakasaad sa user guide kung paano maibabalik ang iyong mga coin gamit ang pribadong key, ang dump file o isang backup file."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Walang mga salita sa pag-recover ang wallet na ito — na-restore ito mula sa isang key"
@@ -3280,6 +3301,12 @@ msgstr "Ang iyong unang address"
 
 msgid "Your import left some items behind"
 msgstr "May ilang item na hindi naisama sa pag-import mo"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Naitakda na ang bago mong password at naka-off ang Two-Factor Authentication (2FA). I-unlock ang wallet gamit ang bagong password."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Naitakda na ang bago mong password. I-unlock ang wallet gamit ang password na ito."
 
 msgid "Your password"
 msgstr "Ang iyong password"

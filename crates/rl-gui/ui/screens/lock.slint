@@ -35,7 +35,7 @@
 // two-step column with a three-line notice still fits.
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitField } from "../components/kit.slint";
+import { KitButton, KitField, KitTextButton } from "../components/kit.slint";
 
 /// The lock screen's view state (the VM writes; the boxes read/write
 /// `password` and `code`).
@@ -49,11 +49,15 @@ export global Lock {
     in-out property<string> code: "";
     in-out property<string> code-error: "";
     in-out property<string> notice: "";
+    // P6-X140: the notice is good news (a new password was set).
+    in property<bool> notice-good: false;
     in-out property<int> wait-secs: 0;
     // Fired when Unlock is pressed (pointer click, Space or Return).
     callback unlock-requested;
     // "Lost your authenticator?" (P6-V19a; the reset form is V21's).
     callback lost-authenticator;
+    // "Forgot your password?" (P6-X140).
+    callback forgot-password;
 }
 
 export component LockScreen inherits FocusScope {
@@ -126,7 +130,7 @@ export component LockScreen inherits FocusScope {
         // locked" and wraps inside the boxes' width.
         if Lock.notice != "" : notice-t := Text {
             text: Lock.notice;
-            color: Theme.danger;
+            color: Lock.notice-good ? Theme.text : Theme.danger;
             font-size: Theme.t-body;
             wrap: word-wrap;
             horizontal-alignment: center;
@@ -190,6 +194,18 @@ export component LockScreen inherits FocusScope {
                 clicked => {
                     Lock.lost-authenticator();
                 }
+            }
+        }
+
+        // P6-X140: opens the reset form's third kind (the recovery words set a
+        // new password). Waits for a running unlock like the link above; in a
+        // short window it makes room for the code box and a notice (a changed
+        // wallet file cannot be reset either).
+        if !(root.short && Lock.code-shown && Lock.notice != "") : forgot := KitTextButton {
+            text: @tr("Forgot your password?");
+            disabled: Lock.unlock-in-flight;
+            clicked => {
+                Lock.forgot-password();
             }
         }
     }

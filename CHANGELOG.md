@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Futures page has a history of the futures you received and sent.
 - The welcome screen has **Import a dump file** beside **Import a private key**.
 - The time left for every step of an import or restore, and how many payments were read.
+- **Forgot your password?** on the lock screen: the recovery words set a new one. Coins, history and labels stay as they
+  are; 2FA goes off. Not for wallets with imported private keys.
 - Badges for mined coins, smartnode rewards and futures on a transaction's row, with a sentence on hover.
 
 ### Changed

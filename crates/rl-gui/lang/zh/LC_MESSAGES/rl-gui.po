@@ -1079,6 +1079,9 @@ msgstr "输入您的密码"
 msgid "Enter your password first"
 msgstr "请先输入密码"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "输入您的助记词并设置新密码。您的币、历史记录和标签保持不变。之前保存的备份文件各自保留原密码。"
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "输入您的助记词和密码。这将关闭双因素认证（2FA）；钱包保持锁定状态。"
 
@@ -1198,6 +1201,9 @@ msgstr "正在执行最后步骤"
 
 msgid "First transaction"
 msgstr "首笔交易"
+
+msgid "Forgot your password?"
+msgstr "忘记密码？"
 
 msgid "From"
 msgstr "从"
@@ -2411,6 +2417,9 @@ msgstr "可设置区块数、时长，或同时设置两项。两项都设置时
 msgid "Set it up"
 msgstr "进行设置"
 
+msgid "Set new password"
+msgstr "设置新密码"
+
 msgid "Set up now"
 msgstr "立即设置"
 
@@ -2786,6 +2795,9 @@ msgstr "密码必须包含至少一个大写字母。"
 msgid "The password needs at least 12 characters."
 msgstr "密码至少需要 12 个字符。"
 
+msgid "The password was not changed. Try again."
+msgstr "密码未更改。请重试。"
+
 msgid "The password you use now"
 msgstr "您现在使用的密码"
 
@@ -2900,6 +2912,9 @@ msgstr "您核对交易时，钱包中的币发生了变化。未发送任何内
 msgid "Theme"
 msgstr "主题"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "这些助记词不属于此钱包。如果此钱包设有密码短语，请一并输入。"
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "此地址控制该资产，每次铸造都需用其对应的密钥签名，因此必须将此地址保留在本钱包中。"
 
@@ -2908,6 +2923,9 @@ msgstr "该地址已保存为 {}。是否替换？"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "此地址是导入的，因此您的助记词无法恢复它。请保留您导入的私钥：没有它，任何人都无法铸造此资产。"
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "这也会关闭双因素认证（2FA）。"
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "此备份包含 1 笔 {} 的未确认付款。这笔付款可能已被网络丢弃，您也可能在那之后已重新付款。要重新发送吗？"
@@ -3040,6 +3058,9 @@ msgstr "此钱包包含您导入的私钥。新地址由此钱包自身的密钥
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "此钱包仅包含导入的私钥，没有可用于生成新地址的自身密钥。您仍可通过上方的地址收款。"
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "此钱包包含导入的私钥。助记词无法找回这些私钥，因此无法重置密码。用户指南说明了如何通过私钥、转储文件或备份文件找回您的币。"
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "此钱包没有助记词——它是从密钥恢复的"
@@ -3520,6 +3541,12 @@ msgstr "您的首个地址"
 
 msgid "Your import left some items behind"
 msgstr "有些项目未导入"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "新密码已设置，双因素认证（2FA）已关闭。请使用新密码解锁。"
+
+msgid "Your new password is set. Unlock with it."
+msgstr "新密码已设置。请使用新密码解锁。"
 
 msgid "Your password"
 msgstr "您的密码"

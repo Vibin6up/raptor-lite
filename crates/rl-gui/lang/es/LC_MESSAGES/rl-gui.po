@@ -1076,6 +1076,9 @@ msgstr "Introduzca su contraseña"
 msgid "Enter your password first"
 msgstr "Introduzca primero su contraseña"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Introduzca sus palabras de recuperación y elija una contraseña nueva. Sus monedas, su historial y sus etiquetas no cambian. Los archivos de copia de seguridad que guardó antes conservan su contraseña anterior."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Introduzca sus palabras de recuperación y su contraseña. Esto desactiva la autenticación de dos factores (2FA). La billetera permanece bloqueada."
 
@@ -1186,6 +1189,9 @@ msgstr "Finalizando"
 
 msgid "First transaction"
 msgstr "Primera transacción"
+
+msgid "Forgot your password?"
+msgstr "¿Olvidó su contraseña?"
 
 msgid "From"
 msgstr "Desde"
@@ -2384,6 +2390,9 @@ msgstr "Indique un número de bloques, un plazo o ambos. Si indica ambos, el env
 msgid "Set it up"
 msgstr "Configúrela"
 
+msgid "Set new password"
+msgstr "Establecer contraseña nueva"
+
 msgid "Set up now"
 msgstr "Configurar ahora"
 
@@ -2759,6 +2768,9 @@ msgstr "La contraseña debe contener una letra mayúscula."
 msgid "The password needs at least 12 characters."
 msgstr "La contraseña debe tener al menos 12 caracteres."
 
+msgid "The password was not changed. Try again."
+msgstr "No se cambió la contraseña. Inténtelo de nuevo."
+
 msgid "The password you use now"
 msgstr "La contraseña que usa ahora"
 
@@ -2873,6 +2885,9 @@ msgstr "Las monedas de la billetera cambiaron mientras revisaba la operación. N
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Estas palabras no pertenecen a esta billetera. Si la billetera tiene una frase de contraseña, introdúzcala también."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Esta dirección controla el activo y firma cada acuñación, por lo que debe permanecer en esta billetera."
 
@@ -2881,6 +2896,9 @@ msgstr "Esta dirección ya está guardada como {}. ¿Reemplazarla?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Esta dirección fue importada, por lo que sus palabras de recuperación no pueden restaurarla. Guarde la clave privada que importó: sin ella, nadie puede acuñar este activo."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Esto también desactiva la autenticación de dos factores (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Esta copia de seguridad tiene 1 pago sin confirmar de {}. Es posible que ya se haya descartado y que haya pagado de nuevo desde entonces. ¿Enviarlo de nuevo?"
@@ -3013,6 +3031,9 @@ msgstr "Esta billetera contiene una clave privada que usted importó. Las nuevas
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Esta billetera solo contiene claves privadas importadas, por lo que no tiene claves propias para crear nuevas direcciones. Puede seguir recibiendo fondos en la dirección que aparece arriba."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Esta billetera contiene claves privadas importadas. No es posible restaurar estas claves con las palabras de recuperación, por lo que no se puede restablecer la contraseña de la billetera. La guía del usuario explica cómo recuperar sus monedas con la clave privada, el archivo de volcado o un archivo de copia de seguridad."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Esta billetera no tiene palabras de recuperación porque se restauró a partir de una clave"
@@ -3487,6 +3508,12 @@ msgstr "Su primera dirección"
 
 msgid "Your import left some items behind"
 msgstr "Algunos elementos no se importaron"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Se ha establecido su nueva contraseña y se ha desactivado la autenticación de dos factores (2FA). Desbloquee la billetera con la nueva contraseña."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Se ha establecido su nueva contraseña. Desbloquee la billetera con ella."
 
 msgid "Your password"
 msgstr "Su contraseña"

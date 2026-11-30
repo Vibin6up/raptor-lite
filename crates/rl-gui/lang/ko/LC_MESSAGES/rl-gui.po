@@ -1076,6 +1076,9 @@ msgstr "비밀번호를 입력하세요"
 msgid "Enter your password first"
 msgstr "먼저 비밀번호를 입력하세요"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "복구 단어를 입력하고 새 비밀번호를 설정하세요. 코인, 내역, 라벨은 그대로 유지됩니다. 이전에 저장한 백업 파일의 비밀번호는 바뀌지 않습니다."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "복구 단어와 비밀번호를 입력하세요. 2단계 인증(2FA)이 꺼지고 지갑은 잠긴 상태로 유지됩니다."
 
@@ -1192,6 +1195,9 @@ msgstr "마무리 중"
 
 msgid "First transaction"
 msgstr "첫 번째 거래"
+
+msgid "Forgot your password?"
+msgstr "비밀번호를 잊으셨나요?"
 
 msgid "From"
 msgstr "시작일"
@@ -2402,6 +2408,9 @@ msgstr "블록 수와 시간 중 하나 또는 둘 다 설정할 수 있습니�
 msgid "Set it up"
 msgstr "설정하기"
 
+msgid "Set new password"
+msgstr "새 비밀번호 설정"
+
 msgid "Set up now"
 msgstr "지금 설정"
 
@@ -2777,6 +2786,9 @@ msgstr "비밀번호에는 대문자가 필요합니다."
 msgid "The password needs at least 12 characters."
 msgstr "비밀번호는 12자 이상이어야 합니다."
 
+msgid "The password was not changed. Try again."
+msgstr "비밀번호가 변경되지 않았습니다. 다시 시도하세요."
+
 msgid "The password you use now"
 msgstr "지금 사용하는 비밀번호"
 
@@ -2891,6 +2903,9 @@ msgstr "확인하는 동안 지갑의 코인이 변경되었습니다. 아무것
 msgid "Theme"
 msgstr "테마"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "이 지갑의 복구 단어가 아닙니다. 패스프레이즈가 있다면 함께 입력하세요."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "이 주소가 자산을 제어하고 모든 발행에 서명하므로, 이 지갑에 남아 있어야 합니다."
 
@@ -2899,6 +2914,9 @@ msgstr "이 주소는 이미 저장되어 있습니다. 기존 이름은 ‘{}�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "가져온 주소는 복구 단어로 복원할 수 없습니다. 가져올 때 사용한 개인 키를 보관하세요. 이 키가 없으면 누구도 이 자산을 발행할 수 없습니다."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "2단계 인증(2FA)도 함께 꺼집니다."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "이 백업에는 {}에 보낸 미확인 결제 1건이 있습니다. 이 결제는 이미 네트워크에서 제외되었을 수 있고, 그사이에 다시 결제했을 수도 있습니다. 다시 보내시겠습니까?"
@@ -3031,6 +3049,9 @@ msgstr "이 지갑에는 가져온 개인 키가 있습니다. 새 주소는 지
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "이 지갑에는 가져온 개인 키만 들어 있어 새 주소를 만들 자체 키가 없습니다. 위 주소로 계속 코인을 받을 수 있습니다."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "이 지갑에는 가져온 개인 키가 있습니다. 복구 단어로는 이 개인 키를 복구할 수 없으므로 지갑의 비밀번호를 재설정할 수 없습니다. 개인 키, 덤프 파일 또는 백업 파일로 코인을 되찾는 방법은 사용자 안내서에 나와 있습니다."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "이 지갑은 키로 복원되어 저장된 복구 단어가 없습니다"
@@ -3511,6 +3532,12 @@ msgstr "내 첫 번째 주소"
 
 msgid "Your import left some items behind"
 msgstr "일부 항목을 가져오지 못했습니다"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "새 비밀번호가 설정되었고 2단계 인증(2FA)이 꺼졌습니다. 새 비밀번호로 잠금을 해제하세요."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "새 비밀번호가 설정되었습니다. 새 비밀번호로 잠금을 해제하세요."
 
 msgid "Your password"
 msgstr "비밀번호"

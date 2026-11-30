@@ -695,22 +695,9 @@ impl OnboardingRestoreVm {
                 self.words_ok = true;
                 self.word_error.clear();
             }
-            Err(WordError::Unknown { position }) => {
-                // Core positions are 0-indexed; the user counts from 1.
+            Err(e) => {
                 self.words_ok = false;
-                self.word_error = crate::i18n::tr_args(
-                    "Word {} isn't in the list",
-                    &[&(position + 1).to_string()],
-                );
-            }
-            Err(WordError::Checksum) => {
-                self.words_ok = false;
-                self.word_error =
-                    crate::i18n::tr("The checksum doesn't match — re-check the words").to_string();
-            }
-            Err(WordError::Count) => {
-                self.words_ok = false;
-                self.word_error = crate::i18n::tr("The phrase needs 12 or 24 words").to_string();
+                self.word_error = word_error_text(&e);
             }
         }
         self.refresh_word_counter();
@@ -1316,6 +1303,21 @@ pub fn first_scan_settled(p: &SyncProgress, ctx: &ScanContext) -> bool {
     matches!(p.phase, SyncPhase::Scanning | SyncPhase::SteadyState)
         && scan_settled(p)
         && !ctx.busy()
+}
+
+/// What is wrong with typed recovery words, in the user's words (the
+/// position only, never a word).
+pub(super) fn word_error_text(e: &WordError) -> String {
+    match e {
+        // Core positions are 0-indexed; the user counts from 1.
+        WordError::Unknown { position } => {
+            crate::i18n::tr_args("Word {} isn't in the list", &[&(position + 1).to_string()])
+        }
+        WordError::Checksum => {
+            crate::i18n::tr("The checksum doesn't match — re-check the words").into_owned()
+        }
+        WordError::Count => crate::i18n::tr("The phrase needs 12 or 24 words").into_owned(),
+    }
 }
 
 #[cfg(test)]

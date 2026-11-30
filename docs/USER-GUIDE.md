@@ -164,7 +164,8 @@ takes three steps.
    Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
    The same rule and checklist apply to restore, import and **Change password**, and
    `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
-   words: if you forget its password, keep your original key or file.
+   words: keep your original key or file, because without it a forgotten password can't be
+   reset (see [If you forget your password](#if-you-forget-your-password)).
 
    *Existing wallets are never locked out.* If you unlock with a password made before this
    rule and it does not meet it, the app says so once and **Settings → Security** shows a
@@ -314,8 +315,9 @@ source:
 
 Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
 and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
-and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: if you forget its password,
-keep your original key or file.
+and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: keep your
+original key or file, because without it a forgotten password can't be reset (see
+[If you forget your password](#if-you-forget-your-password)).
 
 ### From the command line
 ```
@@ -1202,6 +1204,35 @@ further try waits a little ("Wrong password. Try again in 2 seconds."), up to 30
 [Two-Factor Authentication (2FA)](#two-factor-authentication-2fa)). If the wallet file was changed outside Raptor Lite so
 that it no longer matches its keys, the screen says so and does not unlock: restore the wallet
 from its words or a backup file.
+
+### If you forget your password
+
+Nobody can look the password up: it is the key of the wallet file. But the recovery words are
+everything the wallet protects, so they can set a new one. On the lock screen, press **Forgot
+your password?** and enter your **Recovery words**, the **Passphrase (optional)** if the wallet
+has one, and the new password twice (**New password**, **Repeat the new password**; the password
+rule applies). Press **Set new password**. The lock screen says "Your new password is set. Unlock
+with it."
+
+- Your coins, history, labels, contacts and settings stay as they are: nothing is restored or
+  rescanned.
+- If Two-Factor Authentication (2FA) was on, it is off afterwards, because its secret was locked
+  with the old password. Remove the old entry from your authenticator app and set 2FA up again.
+- Backup files you saved before keep their old password. Make a new one.
+- After 5 minutes without input the page closes itself and its boxes empty.
+
+*A wallet with imported private keys can't do this*, whether it was made from a private key or a
+dump file or a key was imported into it: those keys were only in the locked file, and words can't
+bring them back. The page says so. What gets your coins back there is what you kept:
+
+1. Close Raptor Lite and move its data folder somewhere safe (don't delete it: you may remember
+   the password; see [Data directory](#data-directory)).
+2. Start Raptor Lite and, on the Welcome page, use **Import a private key**, **Import a dump
+   file** or **Restore from a backup file** (a backup file asks for the password it was made
+   with).
+
+Labels and contacts of the old folder don't come with a private key or a dump file; a backup
+file has them.
 
 What the vault password protects at rest: the seed words and private keys (the vault blob in
 `wallet.sqlite`) are encrypted. What it does not protect: the account xpub (every address the

@@ -8241,6 +8241,7 @@ impl AppVm {
             g.set_code_shown(self.lock.code_shown());
             g.set_code_error(crate::i18n::tr_dyn(&self.lock.code_error()).into());
             g.set_notice(self.lock_notice_text());
+            g.set_notice_good(self.lock.notice().is_empty() && self.second_factor.lock_line_good());
             g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
         // Onboarding create (P5-A2-1): step + line state. The name /
@@ -8633,6 +8634,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<LockGlobal>().on_lost_authenticator(move || {
         with_vm(&v, |vm| vm.lost_authenticator());
+    });
+    let v = vm.clone();
+    app.global::<LockGlobal>().on_forgot_password(move || {
+        with_vm(&v, |vm| vm.forgot_password());
     });
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {

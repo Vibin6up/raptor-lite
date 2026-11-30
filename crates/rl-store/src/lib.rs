@@ -51,4 +51,4 @@ pub mod testing {
 pub use db::WalletDb;
 pub use error::{BackupError, StoreError, VaultError};
 pub use second_factor::{ResetKind, SecondFactorState};
-pub use vault::{NONCE_LEN, SALT_LEN, VaultSecrets};
+pub use vault::{NONCE_LEN, SALT_LEN, VaultSecrets, VaultSnapshot};

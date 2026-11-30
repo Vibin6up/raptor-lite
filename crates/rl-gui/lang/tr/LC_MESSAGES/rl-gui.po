@@ -1079,6 +1079,9 @@ msgstr "Parolanızı girin"
 msgid "Enter your password first"
 msgstr "Önce parolanızı girin"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Kurtarma kelimelerinizi girin ve yeni bir parola seçin. Coinleriniz, geçmişiniz ve etiketleriniz olduğu gibi kalır. Daha önce kaydettiğiniz yedek dosyalarının parolası değişmez."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Kurtarma kelimelerinizi ve parolanızı girin. Bu işlem İki Faktörlü Kimlik Doğrulama (2FA) özelliğini kapatır. Cüzdan kilitli kalır."
 
@@ -1195,6 +1198,9 @@ msgstr "Tamamlanıyor"
 
 msgid "First transaction"
 msgstr "İlk işlem"
+
+msgid "Forgot your password?"
+msgstr "Parolanızı mı unuttunuz?"
 
 msgid "From"
 msgstr "Başlangıç"
@@ -2396,6 +2402,9 @@ msgstr "Blok sayısını, süreyi veya her ikisini belirleyin. İkisini de belir
 msgid "Set it up"
 msgstr "Kur"
 
+msgid "Set new password"
+msgstr "Yeni parolayı ayarla"
+
 msgid "Set up now"
 msgstr "Şimdi kur"
 
@@ -2771,6 +2780,9 @@ msgstr "Parola büyük harf içermelidir."
 msgid "The password needs at least 12 characters."
 msgstr "Parolanın en az 12 karakter olması gerekir."
 
+msgid "The password was not changed. Try again."
+msgstr "Parola değiştirilmedi. Tekrar deneyin."
+
 msgid "The password you use now"
 msgstr "Şu an kullandığınız parola"
 
@@ -2885,6 +2897,9 @@ msgstr "İnceleme sırasında cüzdanın coinleri değişti. Hiçbir şey gönde
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Bu kelimeler bu cüzdana ait değil. Cüzdanın ek parolası varsa onu da girin."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Varlığı yönetmek ve her basımı imzalamak için bu adres kullanılır. Bu nedenle adres bu cüzdanda kalmalıdır."
 
@@ -2893,6 +2908,9 @@ msgstr "Bu adres zaten {} adıyla kayıtlı. Mevcut kayıt değiştirilsin mi?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Bu adres içe aktarıldığı için kurtarma ifadenizle geri yüklenemez. İçe aktardığınız özel anahtarı saklayın. Bu anahtar olmadan kimse bu varlık için basım yapamaz."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Bu işlem İki Faktörlü Kimlik Doğrulama (2FA) özelliğini de kapatır."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Bu yedekte {} tarihinden kalma 1 onaylanmamış ödeme var. Ödeme ağdan düşmüş olabilir. O zamandan beri aynı ödemeyi yeniden yapmış olabilirsiniz. Tekrar gönderilsin mi?"
@@ -3025,6 +3043,9 @@ msgstr "Bu cüzdanda içe aktardığınız bir özel anahtar var. Yeni adresler 
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Bu cüzdanda yalnızca içe aktarılmış özel anahtarlar bulunur. Yeni adres oluşturmak için kendine ait anahtarları yoktur. Yukarıdaki adrese ödeme almaya devam edebilirsiniz."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Bu cüzdan içe aktarılmış özel anahtarlar içeriyor. Bu anahtarlar kurtarma kelimeleriyle geri yüklenemez, bu nedenle cüzdanın parolası sıfırlanamaz. Kullanım kılavuzu, özel anahtarı, döküm dosyasını veya bir yedek dosyasını kullanarak coinlerinizi nasıl geri alacağınızı açıklar."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Bu cüzdanda kurtarma kelimeleri yok. Cüzdan bir anahtardan geri yüklendi"
@@ -3505,6 +3526,12 @@ msgstr "İlk adresiniz"
 
 msgid "Your import left some items behind"
 msgstr "Bazı öğeler içe aktarılmadı"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Yeni parolanız ayarlandı ve İki Faktörlü Kimlik Doğrulama (2FA) kapalı. Cüzdanın kilidini yeni parolayla açın."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Yeni parolanız ayarlandı. Cüzdanın kilidini bu parolayla açın."
 
 msgid "Your password"
 msgstr "Parolanız"

@@ -1046,6 +1046,9 @@ msgstr "Voer uw wachtwoord in"
 msgid "Enter your password first"
 msgstr "Voer eerst uw wachtwoord in"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Voer uw herstelwoorden in en kies een nieuw wachtwoord. Uw munten, geschiedenis en labels blijven zoals ze zijn. Eerder opgeslagen back-upbestanden houden hun oude wachtwoord."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Voer uw herstelwoorden en uw wachtwoord in. Hiermee schakelt u tweefactorauthenticatie (2FA) uit. De wallet blijft vergrendeld."
 
@@ -1162,6 +1165,9 @@ msgstr "Afronden"
 
 msgid "First transaction"
 msgstr "Eerste transactie"
+
+msgid "Forgot your password?"
+msgstr "Wachtwoord vergeten?"
 
 msgid "From"
 msgstr "Van"
@@ -2327,6 +2333,9 @@ msgstr "Stel een aantal blokken, een tijdsduur of beide in. Stelt u beide in, da
 msgid "Set it up"
 msgstr "Instellen"
 
+msgid "Set new password"
+msgstr "Nieuw wachtwoord instellen"
+
 msgid "Set up now"
 msgstr "Nu instellen"
 
@@ -2699,6 +2708,9 @@ msgstr "Het wachtwoord moet een hoofdletter bevatten."
 msgid "The password needs at least 12 characters."
 msgstr "Het wachtwoord moet minimaal 12 tekens hebben."
 
+msgid "The password was not changed. Try again."
+msgstr "Het wachtwoord is niet gewijzigd. Probeer het opnieuw."
+
 msgid "The password you use now"
 msgstr "Het wachtwoord dat u nu gebruikt"
 
@@ -2813,6 +2825,9 @@ msgstr "De munten in de wallet zijn gewijzigd terwijl u de gegevens controleerde
 msgid "Theme"
 msgstr "Thema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Deze woorden horen niet bij deze wallet. Heeft de wallet een wachtzin, voer die dan ook in."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Dit adres beheert de asset en ondertekent elke mint. Het moet daarom in deze wallet blijven."
 
@@ -2821,6 +2836,9 @@ msgstr "Dit adres is al opgeslagen als {}. Vervangen?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Dit adres is geïmporteerd, dus uw herstelwoorden kunnen het niet herstellen. Bewaar de privésleutel die u hebt geïmporteerd: zonder deze kan niemand deze asset minten."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Hiermee schakelt u ook tweefactorauthenticatie (2FA) uit."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Deze back-up bevat 1 onbevestigde betaling van {}. Die is mogelijk al uit de wachtrij verwijderd en misschien hebt u inmiddels opnieuw betaald. Opnieuw verzenden?"
@@ -2953,6 +2971,9 @@ msgstr "Deze wallet bevat een privésleutel die u hebt geïmporteerd. De wallet 
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Deze wallet bevat alleen geïmporteerde privésleutels en heeft daarom geen eigen sleutels om nieuwe adressen af te leiden. U kunt betalingen blijven ontvangen op het adres hierboven."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Deze wallet bevat geïmporteerde privésleutels. Herstelwoorden kunnen die niet terughalen, dus het wachtwoord kan niet opnieuw worden ingesteld. In de gebruikershandleiding staat hoe u uw munten terugkrijgt met de privésleutel, het dumpbestand of een back-upbestand."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Deze wallet bevat geen herstelwoorden. De wallet is hersteld met een sleutel"
@@ -3433,6 +3454,12 @@ msgstr "Uw eerste adres"
 
 msgid "Your import left some items behind"
 msgstr "Sommige items zijn niet geïmporteerd"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Uw nieuwe wachtwoord is ingesteld en tweefactorauthenticatie (2FA) staat uit. Ontgrendel de wallet met het nieuwe wachtwoord."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Uw nieuwe wachtwoord is ingesteld. Ontgrendel de wallet ermee."
 
 msgid "Your password"
 msgstr "Uw wachtwoord"

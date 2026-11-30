@@ -1076,6 +1076,9 @@ msgstr "Skriv inn passordet ditt"
 msgid "Enter your password first"
 msgstr "Skriv inn passordet ditt først"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Skriv inn gjenopprettingsordene dine og velg et nytt passord. Myntene, historikken og etikettene dine forblir som de er. Hver sikkerhetskopi du har lagret tidligere, beholder passordet den hadde fra før."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Skriv inn gjenopprettingsordene dine og passordet ditt. Dette slår av tofaktorautentisering (2FA). Lommeboken forblir låst."
 
@@ -1189,6 +1192,9 @@ msgstr "Fullfører"
 
 msgid "First transaction"
 msgstr "Første transaksjon"
+
+msgid "Forgot your password?"
+msgstr "Har du glemt passordet?"
 
 msgid "From"
 msgstr "Fra"
@@ -2384,6 +2390,9 @@ msgstr "Angi antall blokker, en tidsperiode eller begge deler. Angir du begge, l
 msgid "Set it up"
 msgstr "Sett den opp"
 
+msgid "Set new password"
+msgstr "Angi nytt passord"
+
 msgid "Set up now"
 msgstr "Sett opp nå"
 
@@ -2756,6 +2765,9 @@ msgstr "Passordet må ha en stor bokstav."
 msgid "The password needs at least 12 characters."
 msgstr "Passordet må ha minst 12 tegn."
 
+msgid "The password was not changed. Try again."
+msgstr "Passordet ble ikke endret. Prøv igjen."
+
 msgid "The password you use now"
 msgstr "Passordet du bruker nå"
 
@@ -2870,6 +2882,9 @@ msgstr "Lommebokens mynter endret seg mens du så over utkastet. Ingenting ble s
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Disse ordene hører ikke til denne lommeboken. Hvis lommeboken har en passordfrase, må du også skrive den inn."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Denne adressen styrer aktivumet og brukes til å signere hver utstedelse. Derfor må den beholdes i denne lommeboken."
 
@@ -2878,6 +2893,9 @@ msgstr "Denne adressen er allerede lagret som {}. Erstatte den?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Denne adressen er importert og kan derfor ikke gjenopprettes med gjenopprettingsordene dine. Ta vare på den private nøkkelen du importerte. Uten den kan ingen utstede nye enheter av dette aktivumet."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Dette slår også av tofaktorautentisering (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Sikkerhetskopien inneholder 1 ubekreftet betaling fra {}. Betalingen kan allerede ha blitt forkastet, og du kan ha betalt på nytt siden da. Vil du sende den på nytt?"
@@ -3010,6 +3028,9 @@ msgstr "Lommeboken inneholder en privat nøkkel du har importert. Nye adresser o
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Lommeboken inneholder bare importerte private nøkler. Den har derfor ingen egne nøkler å opprette nye adresser med. Du kan fortsatt motta betalinger på adressen ovenfor."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Denne lommeboken inneholder importerte private nøkler. Du kan ikke gjenopprette disse nøklene med gjenopprettingsordene. Derfor kan du ikke tilbakestille passordet. Brukerveiledningen forklarer hvordan du får tilbake myntene dine med den private nøkkelen, dumpfilen eller en sikkerhetskopi."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Denne lommeboken har ingen gjenopprettingsord — den ble gjenopprettet fra en nøkkel"
@@ -3490,6 +3511,12 @@ msgstr "Den første adressen din"
 
 msgid "Your import left some items behind"
 msgstr "Noe ble utelatt under importen"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Det nye passordet er angitt, og tofaktorautentisering (2FA) er av. Lås opp med det nye passordet."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Det nye passordet er angitt. Lås opp med det."
 
 msgid "Your password"
 msgstr "Passordet ditt"

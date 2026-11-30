@@ -1058,6 +1058,9 @@ msgstr "Masukkan kata sandi Anda"
 msgid "Enter your password first"
 msgstr "Masukkan kata sandi Anda terlebih dahulu"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Masukkan semua kata pemulihan Anda dan pilih kata sandi baru. Koin, riwayat, dan label Anda tetap seperti semula. Setiap file cadangan yang Anda simpan sebelumnya tetap memakai kata sandinya masing-masing."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Masukkan kata pemulihan dan kata sandi Anda. Langkah ini menonaktifkan Autentikasi Dua Faktor (2FA) dan dompet tetap terkunci."
 
@@ -1165,6 +1168,9 @@ msgstr "Menyelesaikan pemulihan"
 
 msgid "First transaction"
 msgstr "Transaksi pertama"
+
+msgid "Forgot your password?"
+msgstr "Lupa kata sandi?"
 
 msgid "From"
 msgstr "Dari"
@@ -2336,6 +2342,9 @@ msgstr "Tentukan jumlah blok, jangka waktu, atau keduanya. Jika keduanya ditetap
 msgid "Set it up"
 msgstr "Atur"
 
+msgid "Set new password"
+msgstr "Tetapkan kata sandi baru"
+
 msgid "Set up now"
 msgstr "Atur sekarang"
 
@@ -2708,6 +2717,9 @@ msgstr "Kata sandi harus memiliki huruf kapital."
 msgid "The password needs at least 12 characters."
 msgstr "Kata sandi harus minimal 12 karakter."
 
+msgid "The password was not changed. Try again."
+msgstr "Kata sandi tidak diubah. Coba lagi."
+
 msgid "The password you use now"
 msgstr "Kata sandi yang Anda gunakan sekarang"
 
@@ -2822,6 +2834,9 @@ msgstr "Koin dalam dompet berubah selama peninjauan. Tidak ada yang dikirim. Tin
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Kata-kata ini bukan milik dompet ini. Jika dompet memiliki frasa sandi, masukkan juga."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Alamat ini mengendalikan aset dan menandatangani setiap transaksi pencetakan, jadi harus tetap ada di dompet ini."
 
@@ -2830,6 +2845,9 @@ msgstr "Alamat ini sudah tersimpan dengan nama {}. Ganti kontak yang tersimpan?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Alamat ini diimpor, jadi kata pemulihan Anda tidak dapat memulihkannya. Simpan kunci privat yang Anda impor: tanpanya, tidak ada yang dapat mencetak aset ini."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Langkah ini juga menonaktifkan Autentikasi Dua Faktor (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Cadangan ini memuat 1 pembayaran dari {} yang belum terkonfirmasi. Pembayaran itu mungkin sudah dikeluarkan dari antrean transaksi, dan Anda mungkin sudah membayar lagi sejak itu. Kirim ulang?"
@@ -2962,6 +2980,9 @@ msgstr "Dompet ini menyimpan kunci privat yang Anda impor. Alamat baru tidak ber
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Dompet ini hanya menyimpan kunci privat hasil impor dan tidak memiliki kunci sendiri untuk membuat alamat baru. Anda tetap dapat menerima koin di alamat di atas."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Dompet ini berisi kunci privat yang diimpor. Kunci tersebut tidak dapat dipulihkan dengan kata pemulihan, sehingga kata sandi dompet ini tidak dapat diatur ulang. Panduan pengguna menjelaskan cara mendapatkan kembali koin Anda dengan kunci privat, file dump, atau file cadangan."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Dompet ini tidak menyimpan kata pemulihan karena dipulihkan dari kunci"
@@ -3436,6 +3457,12 @@ msgstr "Alamat pertama Anda"
 
 msgid "Your import left some items behind"
 msgstr "Beberapa item tidak ikut terimpor"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Kata sandi baru Anda sudah ditetapkan dan Autentikasi Dua Faktor (2FA) nonaktif. Buka kunci dompet dengan kata sandi baru."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Kata sandi baru Anda sudah ditetapkan. Buka kunci dompet dengan kata sandi itu."
 
 msgid "Your password"
 msgstr "Kata sandi Anda"

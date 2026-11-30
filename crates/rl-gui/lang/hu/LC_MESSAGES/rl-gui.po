@@ -1079,6 +1079,9 @@ msgstr "Adja meg a jelszavát"
 msgid "Enter your password first"
 msgstr "Először adja meg a jelszavát"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Adja meg a visszaállítási szavakat, és válasszon új jelszót. Az érméi, az előzmények és a címkék változatlanok maradnak. A korábban mentett biztonsági mentési fájlok jelszava a régi marad."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Adja meg a visszaállítási szavakat és a jelszavát. Ezzel kikapcsolja a kétfaktoros hitelesítést (2FA), a tárca pedig zárolva marad."
 
@@ -1198,6 +1201,9 @@ msgstr "Befejezés"
 
 msgid "First transaction"
 msgstr "Első tranzakció"
+
+msgid "Forgot your password?"
+msgstr "Elfelejtette a jelszavát?"
 
 msgid "From"
 msgstr "Kezdődátum"
@@ -2402,6 +2408,9 @@ msgstr "Adja meg a blokkok számát, az időtartamot vagy mindkettőt. Ha mindke
 msgid "Set it up"
 msgstr "Beállítás"
 
+msgid "Set new password"
+msgstr "Új jelszó beállítása"
+
 msgid "Set up now"
 msgstr "Beállítás most"
 
@@ -2777,6 +2786,9 @@ msgstr "A jelszónak tartalmaznia kell egy nagybetűt."
 msgid "The password needs at least 12 characters."
 msgstr "A jelszónak legalább 12 karakterből kell állnia."
 
+msgid "The password was not changed. Try again."
+msgstr "A jelszó nem változott meg. Próbálja újra."
+
 msgid "The password you use now"
 msgstr "A most használt jelszó"
 
@@ -2891,6 +2903,9 @@ msgstr "A tárca érméi megváltoztak, miközben áttekintette. Semmi nem lett 
 msgid "Theme"
 msgstr "Téma"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Ezek a szavak nem ehhez a tárcához tartoznak. Ha a tárcához jelmondat tartozik, azt is adja meg."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Ez a cím vezérli az eszközt, és a hozzá tartozó kulccsal kell aláírni minden kibocsátást. A címnek ezért ebben a tárcában kell maradnia."
 
@@ -2899,6 +2914,9 @@ msgstr "Ez a cím már szerepel a címkönyvben ezen a néven: {}. Felülírja a
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Ez egy importált cím, ezért a visszaállítási szavaival nem állítható vissza. Őrizze meg az importált privát kulcsot. Enélkül senki sem bocsáthat ki új egységeket ebből az eszközből."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Ezzel a kétfaktoros hitelesítést (2FA) is kikapcsolja."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Ebben a biztonsági mentésben 1 nem megerősített fizetés szerepel, a következő időpontból: {}. Lehet, hogy a hálózat már elvetette, és Ön azóta újra fizetett. Újraküldi?"
@@ -3031,6 +3049,9 @@ msgstr "Ez a tárca egy importált privát kulcsot tartalmaz. Az új címek a t�
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Ez a tárca csak importált privát kulcsokat tartalmaz, így nincsenek saját kulcsai új címek létrehozásához. A fenti címre továbbra is fogadhat érméket."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Ez a tárca importált privát kulcsokat tartalmaz. A visszaállítási szavakból ezek a kulcsok nem állíthatók helyre, ezért a tárca jelszava nem állítható vissza. A felhasználói útmutató leírja, hogyan kaphatja vissza az érméit a privát kulccsal, a tárcaexportfájllal vagy egy biztonsági mentési fájllal."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Ebben a tárcában nincsenek visszaállítási szavak, mert kulcsból állították vissza"
@@ -3511,6 +3532,12 @@ msgstr "Az első címe"
 
 msgid "Your import left some items behind"
 msgstr "Néhány elem kimaradt az importálásból"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Az új jelszó be van állítva, és a kétfaktoros hitelesítés (2FA) ki van kapcsolva. Oldja fel a tárcát az új jelszóval."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Az új jelszó be van állítva. Oldja fel vele a tárcát."
 
 msgid "Your password"
 msgstr "A jelszava"

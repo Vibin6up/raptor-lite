@@ -1079,6 +1079,9 @@ msgstr "Εισαγάγετε τον κωδικό πρόσβασής σας"
 msgid "Enter your password first"
 msgstr "Εισάγετε πρώτα τον κωδικό πρόσβασής σας"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Εισαγάγετε τις λέξεις ανάκτησης και επιλέξτε νέο κωδικό πρόσβασης. Τα νομίσματα, το ιστορικό και οι ετικέτες σας παραμένουν ως έχουν. Κάθε αρχείο αντιγράφου ασφαλείας που αποθηκεύσατε παλαιότερα διατηρεί τον δικό του κωδικό πρόσβασης."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Εισαγάγετε τις λέξεις ανάκτησης και τον κωδικό πρόσβασής σας. Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) απενεργοποιείται, ενώ το πορτοφόλι παραμένει κλειδωμένο."
 
@@ -1195,6 +1198,9 @@ msgstr "Ολοκλήρωση"
 
 msgid "First transaction"
 msgstr "Πρώτη συναλλαγή"
+
+msgid "Forgot your password?"
+msgstr "Ξεχάσατε τον κωδικό σας;"
 
 msgid "From"
 msgstr "Από"
@@ -2399,6 +2405,9 @@ msgstr "Ορίστε αριθμό μπλοκ, χρονική διάρκεια ή
 msgid "Set it up"
 msgstr "Ρύθμιση"
 
+msgid "Set new password"
+msgstr "Ορισμός νέου κωδικού"
+
 msgid "Set up now"
 msgstr "Ρύθμιση τώρα"
 
@@ -2774,6 +2783,9 @@ msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει 
 msgid "The password needs at least 12 characters."
 msgstr "Ο κωδικός πρόσβασης πρέπει να έχει τουλάχιστον 12 χαρακτήρες."
 
+msgid "The password was not changed. Try again."
+msgstr "Ο κωδικός πρόσβασης δεν άλλαξε. Δοκιμάστε ξανά."
+
 msgid "The password you use now"
 msgstr "Ο κωδικός πρόσβασης που χρησιμοποιείτε τώρα"
 
@@ -2888,6 +2900,9 @@ msgstr "Τα νομίσματα του πορτοφολιού άλλαξαν ό�
 msgid "Theme"
 msgstr "Θέμα"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Αυτές οι λέξεις δεν ανήκουν σε αυτό το πορτοφόλι. Αν έχει φράση πρόσβασης, εισαγάγετε και αυτήν."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Αυτή η διεύθυνση ελέγχει το περιουσιακό στοιχείο και υπογράφει κάθε έκδοση, οπότε πρέπει να παραμείνει σε αυτό το πορτοφόλι."
 
@@ -2896,6 +2911,9 @@ msgstr "Αυτή η διεύθυνση είναι ήδη αποθηκευμέν�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Η διεύθυνση αυτή έχει εισαχθεί στο πορτοφόλι, γι’ αυτό η φράση ανάκτησης δεν μπορεί να την επαναφέρει. Φυλάξτε το ιδιωτικό κλειδί που εισαγάγατε. Χωρίς αυτό, κανείς δεν μπορεί να εκδώσει μονάδες αυτού του περιουσιακού στοιχείου."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Έτσι απενεργοποιείται και ο έλεγχος ταυτότητας δύο παραγόντων (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Το αντίγραφο ασφαλείας περιέχει 1 ανεπιβεβαίωτη πληρωμή από {}. Η πληρωμή μπορεί να έχει ήδη αφαιρεθεί από τις εκκρεμείς συναλλαγές του δικτύου και μπορεί να έχετε ξαναπληρώσει στο μεταξύ. Θέλετε να τη στείλετε ξανά;"
@@ -3028,6 +3046,9 @@ msgstr "Αυτό το πορτοφόλι περιέχει ένα ιδιωτικ�
 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Αυτό το πορτοφόλι περιέχει μόνο εισαγόμενα ιδιωτικά κλειδιά, οπότε δεν έχει δικά του κλειδιά από τα οποία να δημιουργήσει νέες διευθύνσεις. Μπορείτε να συνεχίσετε να λαμβάνετε πληρωμές στην παραπάνω διεύθυνση."
+
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Αυτό το πορτοφόλι περιέχει ιδιωτικά κλειδιά που έχουν εισαχθεί. Αυτά τα κλειδιά δεν μπορούν να ανακτηθούν με τις λέξεις ανάκτησης, επομένως δεν είναι δυνατή η επαναφορά του κωδικού πρόσβασης. Ο οδηγός χρήσης εξηγεί πώς να ανακτήσετε τα νομίσματά σας με το ιδιωτικό κλειδί, το αρχείο dump ή ένα αρχείο αντιγράφου ασφαλείας."
 
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Αυτό το πορτοφόλι δεν περιέχει λέξεις ανάκτησης — επαναφέρθηκε από κλειδί"
@@ -3508,6 +3529,12 @@ msgstr "Η πρώτη σας διεύθυνση"
 
 msgid "Your import left some items behind"
 msgstr "Ορισμένα στοιχεία δεν εισήχθησαν"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Ο νέος κωδικός πρόσβασης ορίστηκε και ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος. Ξεκλειδώστε το πορτοφόλι με τον νέο κωδικό."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Ο νέος κωδικός πρόσβασης ορίστηκε. Ξεκλειδώστε το πορτοφόλι με αυτόν."
 
 msgid "Your password"
 msgstr "Ο κωδικός πρόσβασής σας"
