@@ -31,6 +31,10 @@
 //! (mid session) and continues with a fresh one from the last returned
 //! `scanned + 1`.
 //!
+//! A truth transaction that pays no watched address and spends no watched
+//! coin received inside the range (a sweep of older coins) is listed apart: a
+//! scan of the range alone can't know those coins.
+//!
 //! Exit 0 with `RESULT: OK` only if both missing counts are 0; otherwise
 //! `RESULT: MISSING n` with up to 20 txids, exit 1. A missing payment is a
 //! result, not a bug of this tool.
@@ -1089,6 +1093,23 @@ struct CompareOut {
     asset_extras: Vec<(Txid, u64)>,
 }
 
+/// Split the missing union into what a scan of the range must find and what
+/// it can't: a transaction that pays no watched hash160 (`truth_paying`) and
+/// spends none of `range_coins` (the watched coins received in the range).
+fn split_older_spends(
+    missing: &[(Txid, u64)],
+    raws: &BTreeMap<Txid, RawTx>,
+    truth_paying: &BTreeSet<Txid>,
+    range_coins: &HashSet<OutPoint>,
+) -> (Vec<(Txid, u64)>, Vec<(Txid, u64)>) {
+    missing.iter().copied().partition(|(t, _)| {
+        truth_paying.contains(t)
+            || raws
+                .get(t)
+                .is_none_or(|tx| tx.inputs.iter().any(|i| range_coins.contains(&i.prev_out)))
+    })
+}
+
 /// Compare the passes with the truth. `hi` is the range's upper end: finds
 /// above it (the tail down to the tip) are extras by construction.
 fn compare(
@@ -1588,7 +1609,13 @@ fn run() -> Result<u8, String> {
     }
 
     // --- Compare and report.
-    let cmp = compare(&p1.found, &p2.found, &truth, &truth_paying, &asset_form, hi);
+    let mut cmp = compare(&p1.found, &p2.found, &truth, &truth_paying, &asset_form, hi);
+    let range_coins: HashSet<OutPoint> = outpoints_paying_watched(&raws, &watch160s)
+        .into_iter()
+        .collect();
+    let (must_find, older) =
+        split_older_spends(&cmp.missing_union, &raws, &truth_paying, &range_coins);
+    cmp.missing_union = must_find;
     let asset_ids: BTreeSet<Txid> = cmp.asset_extras.iter().map(|(t, _)| *t).collect();
     let plain_extras: Vec<(Txid, u64)> = cmp
         .extras
@@ -1654,6 +1681,12 @@ fn run() -> Result<u8, String> {
     );
     println!("  missing payments in pass 1: {}", cmp.missing1.len());
     println!("  missing in the union: {}", cmp.missing_union.len());
+    for (t, h) in &older {
+        println!(
+            "  spends only coins from before the range (not an error): {} @ {h}",
+            t.to_display_hex()
+        );
+    }
     println!(
         "  extras: {} ({} asset-form, listed apart — not errors)",
         cmp.extras.len(),
@@ -1807,6 +1840,48 @@ mod tests {
         assert_eq!(hs.first().copied(), Some(961));
         assert_eq!(hs.last().copied(), Some(1000));
         assert!(hs.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn a_spend_of_older_coins_is_split_off_the_missing() {
+        let h = Hash160::from_stored([9u8; 20]);
+        let other = Hash160::from_stored([8u8; 20]);
+        let spend = |op: OutPoint| {
+            let mut tx = synth_tx(vec![p2pkh_bytes(other)]);
+            tx.inputs.push(rl_primitives::tx::TxIn {
+                prev_out: op,
+                script_sig: Vec::new(),
+                sequence: u32::MAX,
+            });
+            tx
+        };
+        let coin = synth_tx(vec![p2pkh_bytes(h)]);
+        let in_range = OutPoint {
+            txid: coin.txid(),
+            vout: 0,
+        };
+        let before = OutPoint {
+            txid: coin.txid(),
+            vout: 7,
+        };
+        let (new, old) = (spend(in_range), spend(before));
+        let unknown = synth_tx(vec![p2pkh_bytes(other), p2pkh_bytes(other)]).txid();
+        let missing = [
+            (coin.txid(), 1),
+            (new.txid(), 2),
+            (old.txid(), 3),
+            (unknown, 4),
+        ];
+        let paying = BTreeSet::from([coin.txid()]);
+        let raws = BTreeMap::from([
+            (coin.txid(), coin.clone()),
+            (new.txid(), new.clone()),
+            (old.txid(), old.clone()),
+        ]);
+        let (must, older) =
+            split_older_spends(&missing, &raws, &paying, &HashSet::from([in_range]));
+        assert_eq!(must, vec![missing[0], missing[1], missing[3]]);
+        assert_eq!(older, vec![missing[2]]);
     }
 
     #[test]
