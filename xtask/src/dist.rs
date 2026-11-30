@@ -1766,7 +1766,9 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     check_licenses(&root, &target)?;
     signing_preflight(true)?;
     let builder = builder_paths(&root, &target)?;
-    let rustflags = dist_rustflags(&process_env, &remap_flags(&builder));
+    let mut own_flags = remap_flags(&builder);
+    own_flags.push(WINDOWS_STACK_FLAG.into());
+    let rustflags = dist_rustflags(&process_env, &own_flags);
     let cflags = dist_cflags(&process_env, &builder)?;
 
     // 1. Cross-build both binaries with the dist profile. As on linux, only
@@ -1825,6 +1827,7 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     // 2b. P6-M6: the GUI exe must be a GUI-subsystem exe — a console exe
     //     opens a console window full of diagnostics beside the app.
     check_gui_subsystem(&gui_bin)?;
+    check_stack_reserve(&gui_bin)?;
     // 2c. P6-BRAND: rl-gui.exe carries the feather icon (build.rs's windres
     //     step, PLAN §9.6 exception) — without it Explorer, the taskbar and
     //     pinned shortcuts show the generic exe icon.
@@ -1939,6 +1942,12 @@ fn setup_name(version: &str) -> String {
     format!("raptor-lite-{version}-setup.exe")
 }
 
+/// P6-X138: the main thread's stack on Windows. Building the app's window takes
+/// about 1.4 MB of it in a release build and mingw-ld reserves 2 MB; Linux gives
+/// 8 MB. A reserve is address space, not memory.
+const WINDOWS_STACK_BYTES: u32 = 8 << 20;
+const WINDOWS_STACK_FLAG: &str = "-Clink-arg=-Wl,--stack,8388608";
+
 /// PE optional-header `Subsystem` values (winnt.h `IMAGE_SUBSYSTEM_*`).
 const PE_SUBSYSTEM_GUI: u16 = 2;
 const PE_SUBSYSTEM_CONSOLE: u16 = 3;
@@ -1976,6 +1985,34 @@ fn pe_subsystem(b: &[u8]) -> Result<u16, String> {
         return Err(format!("unknown optional-header magic {magic:#x}"));
     }
     le_u16(b, opt + 68).ok_or_else(|| "truncated optional header (no Subsystem)".into())
+}
+
+/// The low half of a PE image's `SizeOfStackReserve` (P6-X138): 72 bytes into the
+/// optional header in both PE32 and PE32+ (little endian, so a PE32+ image's
+/// eight bytes start with it).
+fn pe_stack_reserve(b: &[u8]) -> Result<u32, String> {
+    pe_subsystem(b)?; // MZ, the PE signature and a known magic
+    let pe = le_u32(b, 0x3c).ok_or("truncated DOS header")? as usize;
+    le_u32(b, pe + 4 + 20 + 72).ok_or_else(|| "truncated optional header (no stack size)".into())
+}
+
+/// `dist windows` step 2b (P6-X138): the exe reserves the stack it needs.
+fn check_stack_reserve(exe: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(exe)
+        .and_then(|f| f.take(PE_HEAD_BYTES).read_to_end(&mut head))
+        .map_err(|e| format!("read {}: {e}", exe.display()))?;
+    let got = pe_stack_reserve(&head).map_err(|e| format!("{}: {e}", exe.display()))?;
+    if got < WINDOWS_STACK_BYTES {
+        return Err(format!(
+            "{}: the main thread's stack is {got} bytes, expected {WINDOWS_STACK_BYTES} (P6-X138 — \
+             {WINDOWS_STACK_FLAG} did not reach the linker)",
+            exe.display()
+        ));
+    }
+    println!("dist: main thread stack ok — {} MB", got >> 20);
+    Ok(())
 }
 
 /// The verdict on rl-gui.exe's head: GUI (2) passes with the line `dist`
@@ -4456,6 +4493,30 @@ mod tests {
         b[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
         b[opt + 68..opt + 70].copy_from_slice(&subsystem.to_le_bytes());
         b
+    }
+
+    /// P6-X138: the flag names the size the check asks for, and the check reads
+    /// the header field.
+    #[test]
+    fn the_windows_stack_flag_and_check_agree() {
+        assert!(WINDOWS_STACK_FLAG.ends_with(&format!(",{WINDOWS_STACK_BYTES}")));
+        let dir = std::env::temp_dir().join(format!("xtask-stack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rl-gui.exe");
+        for (magic, bytes, ok) in [
+            (0x20b, 2_u32 << 20, false),
+            (0x20b, WINDOWS_STACK_BYTES, true),
+            (0x10b, WINDOWS_STACK_BYTES, true),
+        ] {
+            let mut b = synthetic_pe(magic, 2);
+            let at = 0x80 + 24 + 72;
+            b[at..at + 4].copy_from_slice(&bytes.to_le_bytes());
+            std::fs::write(&exe, &b).unwrap();
+            assert_eq!(check_stack_reserve(&exe).is_ok(), ok, "{magic:#x} {bytes}");
+        }
+        std::fs::write(&exe, &synthetic_pe(0x20b, 2)[..0x80 + 24 + 72]).unwrap();
+        assert!(check_stack_reserve(&exe).unwrap_err().contains("stack"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
