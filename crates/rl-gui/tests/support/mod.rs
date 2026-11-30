@@ -586,6 +586,20 @@ pub fn navigate(
     pump.pass(app, vm, send_vm);
 }
 
+/// The route an unlock or a page button sets, without a pump (the caller
+/// settles): for tests with no Core behind the VM (P6-X110).
+#[allow(dead_code)]
+pub fn route_to(vm: &Mutex<AppVm>, screen: Screen) {
+    vm.lock().expect("vm lock").navigate(screen);
+}
+
+/// The sync bar at a percent no sync line gives (a first scan starts at
+/// 25 %): for its width alone (P6-X110).
+#[allow(dead_code)]
+pub fn set_bar_percent(app: &rl_gui::App, percent: i32) {
+    app.global::<rl_gui::Home>().set_bar_percent(percent);
+}
+
 /// Fund `addr` from the harness faucet, mine the payment (`mine-tx`: waits
 /// for the IS lock), settle the ChainLock up to the tip (the coin is final
 /// on Home). Returns the funded txid.

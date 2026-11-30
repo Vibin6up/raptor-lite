@@ -92,3 +92,6 @@ reports/p5-shots/onboarding-services-dark-1024x700.png
 reports/p5-shots/onboarding-services-dark-480x360.png
 reports/p5-shots/onboarding-services-light-1024x700.png
 reports/p5-shots/onboarding-services-light-480x360.png
+xtask/rl-gui-click-rule.allowlist
+crates/rl-gui/tests/support/mod.rs
+xtask/rl-gui-invoke-rule.allowlist

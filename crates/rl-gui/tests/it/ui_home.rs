@@ -3043,14 +3043,13 @@ mod p6_x110_sync_bar {
     /// The fill grows from the left edge, and 1 % is still a whole round cap.
     #[test]
     fn the_fill_starts_at_the_left_edge() {
-        use rl_gui::Home;
         let (app, vm) = app_on_home();
         flush_at(&vm, 0, &sp(Scanning, 1, TIP));
         flush_at(&vm, SHOW, &sp(Scanning, 1, TIP));
         for w in [480.0_f32, 1024.0] {
             resize(&app, w, 700.0);
             for percent in [0, 1, 2, 26, 60, 95, 100] {
-                app.global::<Home>().set_bar_percent(percent);
+                crate::support::set_bar_percent(&app, percent);
                 settle();
                 let (t, f) = (track(&app), by_id(&app, "KitSyncBar::fill"));
                 assert_eq!(f.absolute_position(), t.absolute_position(), "{percent}");
@@ -3097,18 +3096,13 @@ mod p6_x110_sync_bar {
         assert_eq!(vm.lock().expect("vm lock").route(), Screen::Lock);
         flush_at(&vm, 5_000, &sp(Scanning, TIP - 500, TIP));
         let unlock = || {
-            let mut v = vm.lock().expect("vm lock");
-            v.navigate(Screen::Home);
-            drop(v);
+            crate::support::route_to(&vm, Screen::Home);
             settle();
         };
         unlock();
         assert_eq!(track(&app).accessible_value().as_deref(), Some("60%"));
         // It ends behind the lock screen.
-        {
-            let mut v = vm.lock().expect("vm lock");
-            v.navigate(Screen::Settings);
-        }
+        crate::support::route_to(&vm, Screen::Settings);
         flush_at(&vm, 6_000, &sp(SteadyState, TIP, TIP));
         tick_at(&vm, 6_000 + SYNC_BAR_DONE_MS);
         tick_at(&vm, 6_000 + SYNC_BAR_DONE_MS + SYNC_BAR_FADE_MS);
