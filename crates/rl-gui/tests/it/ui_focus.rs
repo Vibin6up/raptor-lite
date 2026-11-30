@@ -53,10 +53,10 @@ pub(crate) fn pump() {
 /// read the focus with these helpers too).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bx {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 impl Bx {
@@ -1013,9 +1013,16 @@ pub(crate) fn wrong_repeat_case(
     assert!(said.contains("match"), "the blur says it: {said:?}");
     rest(&scroll);
 
-    // The button: in the form, or in the footer below it.
+    // The button: in the form, or in the fixed footer below it (the restore
+    // screen's bar, and P6-X135's import bar) — then it never needs a wheel.
     let press = || {
-        if ElementHandle::find_by_element_id(app, "OnboardingRestoreScreen::footer").count() > 0 {
+        let in_footer = [
+            "OnboardingRestoreScreen::footer",
+            "OnboardingImportScreen::footer",
+        ]
+        .iter()
+        .any(|id| ElementHandle::find_by_element_id(app, id).count() > 0);
+        if in_footer {
             control(app, button)
         } else {
             wheel_to(app, &scroll, button, -24.0)

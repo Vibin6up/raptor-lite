@@ -40,6 +40,7 @@ use super::scan_steps::{FirstSync, StepRow};
 use rl_core::Chain;
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
+    import_source_reads,
 };
 use std::fmt;
 use std::path::PathBuf;
@@ -179,6 +180,11 @@ pub struct OnboardingImportVm {
     first: FirstSync,
     /// Field error for the SELECTED source ("" = none).
     source_error: String,
+    /// P6-X135: the source field's focus sequence — bumped when a source
+    /// error lands from a RESULT (the submit's own rejection is driven by
+    /// the screen's `submit()`); the screen focuses + scrolls the field on
+    /// every bump.
+    source_focus_seq: i32,
     /// Step-level error (import failure / cancel note).
     error: String,
     import_in_flight: bool,
@@ -218,6 +224,7 @@ impl OnboardingImportVm {
             mode: Mode::Fast,
             first: FirstSync::new(true),
             source_error: String::new(),
+            source_focus_seq: 0,
             error: String::new(),
             import_in_flight: false,
             scan_in_progress: false,
@@ -267,6 +274,13 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn source_error(&self) -> &str {
         &self.source_error
+    }
+
+    /// P6-X135: the source field's focus sequence (the screen focuses +
+    /// scrolls the field on every bump; bumped from a RESULT landing).
+    #[must_use]
+    pub const fn source_focus_seq(&self) -> i32 {
+        self.source_focus_seq
     }
 
     /// The step-level error line ("" = none).
@@ -461,7 +475,7 @@ impl OnboardingImportVm {
         self.confirm_error = if password == confirm {
             String::new()
         } else {
-            "the passwords don't match".to_owned()
+            "The passwords don't match".to_owned()
         };
     }
 
@@ -474,6 +488,60 @@ impl OnboardingImportVm {
     /// P6-X121: the source field was edited: its error goes.
     pub fn source_edited(&mut self) {
         self.source_error.clear();
+    }
+
+    /// P6-X135: a pasted key (or xpub) that Core's own parser cannot read
+    /// is refused **before anything is cleared** — called by the AppVm
+    /// where `import-requested` is wired, before `begin_import` and before
+    /// the password is read out. An unreadable key sets the field's error
+    /// (the same sentence a failed import shows for that kind) and the
+    /// answer is `false`: the passwords and the key stay as typed. Empty
+    /// fields (and the dump-file row — the file itself is judged by Core)
+    /// pass to `begin_import`, which says them.
+    #[must_use]
+    pub fn source_precheck(&mut self, wif: &str, xpub: &str) -> bool {
+        let source = match self.source_sel {
+            Source::DumpFile => return true,
+            Source::Wif if wif.trim().is_empty() => return true,
+            Source::Xpub if xpub.trim().is_empty() => return true,
+            Source::Wif => RestoreSource::Wif(wif.trim().to_string()),
+            Source::Xpub => RestoreSource::Xpub(xpub.trim().to_string()),
+        };
+        let reads = import_source_reads(&source, self.chain);
+        if !reads {
+            self.source_error = messages::unreadable_source_sentence(&source).to_owned();
+            // The form scrolls the field into view and focuses it.
+            self.source_focus_seq += 1;
+        }
+        reads
+    }
+
+    /// P6-X135: the WIF / xpub field lost focus while not empty — judged
+    /// like the submit pre-check (`kind` is the row index; a blur from a
+    /// non-selected row — the row changed before it landed — is ignored).
+    /// An empty field has nothing to say yet; the dump path is judged by
+    /// Core at the import, like the file itself.
+    pub fn source_blurred(&mut self, kind: i32, text: &str) {
+        let sel = Source::from_discriminant(kind);
+        if self.source_sel != sel {
+            return;
+        }
+        let t = text.trim();
+        if t.is_empty() {
+            return;
+        }
+        let source = match sel {
+            Source::Wif => RestoreSource::Wif(t.to_string()),
+            Source::Xpub => RestoreSource::Xpub(t.to_string()),
+            // The dump path is judged by Core at the import, like the
+            // file itself.
+            Source::DumpFile => return,
+        };
+        if !import_source_reads(&source, self.chain) {
+            self.source_error = messages::unreadable_source_sentence(&source).to_owned();
+            // The form scrolls the field into view and focuses it.
+            self.source_focus_seq += 1;
+        }
     }
 
     /// The password field was cleared (leaving the screen, a result).
@@ -508,7 +576,7 @@ impl OnboardingImportVm {
         let name_err = name_error_for(name);
         self.name_error = name_err.map(ToOwned::to_owned).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "choose a password".to_string();
+            self.password_error = "Choose a password".to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
@@ -520,21 +588,27 @@ impl OnboardingImportVm {
         self.source_error.clear();
         let source = match self.source_sel {
             Source::DumpFile if dump_path.trim().is_empty() => {
-                self.source_error = "enter the path to your dumpwallet file".to_string();
+                self.source_error = "Enter the path to your dumpwallet file".to_string();
                 None
             }
             Source::Wif if wif.trim().is_empty() => {
-                self.source_error = "enter your WIF private key".to_string();
+                self.source_error = "Enter your WIF private key".to_string();
                 None
             }
             Source::Xpub if xpub.trim().is_empty() => {
-                self.source_error = "enter your account xpub".to_string();
+                self.source_error = "Enter your account xpub".to_string();
                 None
             }
             Source::DumpFile => Some(RestoreSource::DumpFile(PathBuf::from(dump_path.trim()))),
             Source::Wif => Some(RestoreSource::Wif(wif.trim().to_string())),
             Source::Xpub => Some(RestoreSource::Xpub(xpub.trim().to_string())),
         };
+        if !self.source_error.is_empty() {
+            // P6-X135: the sentence landed (the empty-field case, judged
+            // again on every submit) — the form scrolls the field into view
+            // and focuses it (the screen drives this from the global seq).
+            self.source_focus_seq += 1;
+        }
         let ready = self.name_error.is_empty()
             && self.password_error.is_empty()
             && self.confirm_error.is_empty()
@@ -621,7 +695,7 @@ impl OnboardingImportVm {
         // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
         // path / xpub / password stay for the retry — only the secret key
         // material wipes; the AppVm wipes the LineEdit itself).
-        self.error = "import cancelled — the WIF was cleared".to_string();
+        self.error = "Import cancelled — the WIF was cleared".to_string();
         CancelImportOutcome::PreVault
     }
 
@@ -675,8 +749,25 @@ impl OnboardingImportVm {
             Err(e) => {
                 self.step = Step::Form;
                 self.lines = None;
-                // Kind-only log: an import error must never carry key text.
-                self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                match messages::import_source_rejection(&e) {
+                    // P6-X135: the refusal is about the source (a key, an
+                    // xpub, a file unreadable or not a dump): the same
+                    // fixed sentence goes to the source's own field — red,
+                    // scrolled to, focused — not the bar. (The passwords
+                    // were cleared above on the send; that stays.)
+                    // Kind-only log: an import error must never carry key
+                    // text.
+                    Some(s) => {
+                        tracing::warn!(kind = messages::kind(&e), "import refused at the source");
+                        self.error.clear();
+                        self.source_error = s.to_owned();
+                        self.source_focus_seq += 1;
+                    }
+                    None => {
+                        // Anything else keeps the form's red line.
+                        self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                    }
+                }
                 ImportOutcome::None
             }
         }
@@ -815,7 +906,7 @@ mod tests {
             vm.begin_import("imp", "", "", "", "Kabc", "").is_none(),
             "empty password"
         );
-        assert_eq!(vm.password_error(), "choose a password");
+        assert_eq!(vm.password_error(), "Choose a password");
 
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
@@ -824,7 +915,7 @@ mod tests {
                 .is_none(),
             "mismatched confirm"
         );
-        assert_eq!(vm.confirm_error(), "the passwords don't match");
+        assert_eq!(vm.confirm_error(), "The passwords don't match");
         assert_eq!(vm.step(), Step::Form, "no request was fired");
     }
 
@@ -832,9 +923,9 @@ mod tests {
     fn begin_import_empty_selected_source_is_a_field_error() {
         // Each row's own empty-field message (decision 3's error paths).
         for (sel, dp, w, x, msg) in [
-            (0_i32, "", "", "", "enter the path to your dumpwallet file"),
-            (1, "", "", "", "enter your WIF private key"),
-            (2, "", "", "", "enter your account xpub"),
+            (0_i32, "", "", "", "Enter the path to your dumpwallet file"),
+            (1, "", "", "", "Enter your WIF private key"),
+            (2, "", "", "", "Enter your account xpub"),
         ] {
             let mut vm = OnboardingImportVm::new();
             vm.source_selected(sel);
@@ -853,7 +944,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "");
-        assert_eq!(vm.source_error(), "enter your WIF private key");
+        assert_eq!(vm.source_error(), "Enter your WIF private key");
         vm.source_selected(2);
         assert_eq!(
             vm.source_error(),
@@ -938,7 +1029,7 @@ mod tests {
         assert!(vm.progress().is_empty() && vm.blocks_line().is_empty());
         // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
         // the VM itself holds no WIF copy).
-        assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
+        assert_eq!(vm.error(), "Import cancelled — the WIF was cleared");
         assert!(!vm.created());
         // Cancel at the form is a no-op.
         assert_eq!(vm.cancel_import(), CancelImportOutcome::None);
@@ -989,8 +1080,155 @@ mod tests {
         assert!(vm.progress().is_empty(), "no progress line at the form");
     }
 
-    /// An importing VM whose import result has landed (the first scan
-    /// runs).
+    /// P6-X135: a pasted key the parser cannot read is refused BEFORE
+    /// anything is cleared (the AppVm calls this where `import-requested`
+    /// is wired, before `begin_import` and before the password is read
+    /// out): the field says it there — the same fixed sentence a failed
+    /// import shows — nothing is sent, and the passwords and the key stay
+    /// as typed.
+    #[test]
+    fn x135_a_wrong_key_is_caught_before_anything_is_cleared() {
+        // The WIF row.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(!vm.source_precheck("Kabc123", ""));
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(vm.step(), Step::Form, "nothing is sent");
+        assert!(!vm.import_in_flight());
+        assert!(
+            vm.password.as_str().is_empty(),
+            "the password stays as typed"
+        );
+        // The xpub row: the account xpub gets its own sentence.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(2);
+        assert!(!vm.source_precheck("", "tpubABC"));
+        assert_eq!(
+            vm.source_error(),
+            "That extended key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(vm.step(), Step::Form, "nothing is sent");
+        assert!(!vm.import_in_flight());
+        // Empty fields are not judged here — begin_import says them.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        assert!(vm.source_precheck("", ""));
+        assert!(vm.source_error().is_empty());
+        // The dump-file row passes to Core (the file itself is judged there).
+        let mut vm = OnboardingImportVm::new();
+        assert!(vm.source_precheck("", ""));
+        assert!(vm.source_error().is_empty());
+    }
+
+    /// P6-X135: a good WIF (throwaway, generated in the test) passes the
+    /// pre-check and goes on to be sent.
+    #[test]
+    fn x135_a_good_wif_passes_the_precheck() {
+        let mut vm = OnboardingImportVm::new(); // the production default chain
+        vm.source_selected(1);
+        // A valid mainnet WIF for a throwaway key (the all-0x07 key the
+        // rl-core vector uses; test data, not a secret).
+        let wif = "KwTNVQ9B4wXUfnTF6e1EQkTHJwbzeFGYyK7NdopxuJjQYvQkAxtA";
+        assert!(vm.source_precheck(wif, ""), "a readable key passes");
+        assert!(vm.source_error().is_empty());
+        let req = vm
+            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", wif, "")
+            .expect("ready");
+        assert!(matches!(req.source, RestoreSource::Wif(_)));
+    }
+
+    /// P6-X135: a Core refusal about the source lands in the source's own
+    /// field (red, scrolled to, focused — the seq bump); a refusal about
+    /// something else stays in the bar's red line.
+    #[test]
+    fn x135_a_core_refusal_is_routed_to_the_source_field() {
+        // A key Core cannot read: the field gets the same fixed sentence.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .expect("ready");
+        assert!(vm.import_in_flight());
+        let out = vm.apply_import(Err(CoreError::Other(
+            "WIF at line 0: base58 check failed".to_string(),
+        )));
+        assert_eq!(out, ImportOutcome::None);
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert!(vm.error().is_empty(), "the bar line stays quiet");
+        assert_eq!(
+            vm.source_focus_seq(),
+            1,
+            "the form scrolls to the field and focuses it"
+        );
+        // A file Core cannot read as a dump: the same routing.
+        let mut vm = OnboardingImportVm::new();
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "/tmp/dump.txt", "", "")
+            .expect("ready");
+        let out = vm.apply_import(Err(CoreError::Io(
+            "failed to read dump file /tmp/dump.txt: No such file".to_string(),
+        )));
+        assert_eq!(out, ImportOutcome::None);
+        assert_eq!(
+            vm.source_error(),
+            "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+        );
+        assert!(vm.error().is_empty());
+        // Anything else (not about the source) stays in the bar.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .expect("ready");
+        let out = vm.apply_import(Err(CoreError::AlreadyRunning));
+        assert_eq!(out, ImportOutcome::None);
+        assert!(vm.source_error().is_empty());
+        assert!(!vm.error().is_empty());
+        assert_eq!(vm.source_focus_seq(), 0);
+    }
+
+    /// P6-X135: the WIF / xpub field blurred while not empty is judged
+    /// like the submit pre-check (P6-X121-f1's blur path); an empty blur
+    /// says nothing; a blur from a non-selected row (the row changed
+    /// before it landed) is ignored.
+    #[test]
+    fn x135_blurring_a_key_field_judges_it() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.source_blurred(1, "   ");
+        assert!(
+            vm.source_error().is_empty(),
+            "an empty field says nothing yet"
+        );
+        vm.source_blurred(1, "Kabc123");
+        assert_eq!(
+            vm.source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        // The row switched to xpub before the WIF blur landed: the
+        // selection cleared the field's error, and the stale blur changes
+        // nothing (it is from the row that is no longer selected).
+        vm.source_selected(2);
+        assert!(vm.source_error().is_empty());
+        vm.source_blurred(1, "Kabc123");
+        assert!(
+            vm.source_error().is_empty(),
+            "the stale blur changes nothing"
+        );
+        // An edited field clears its error (P6-X121).
+        vm.source_edited();
+        assert!(vm.source_error().is_empty());
+        // The xpub field, while not empty.
+        vm.source_blurred(2, "tpubABC");
+        assert_eq!(
+            vm.source_error(),
+            "That extended key can't be read. Paste it again, complete and without changes"
+        );
+    }
+
     fn x60_importing() -> OnboardingImportVm {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
@@ -1023,7 +1261,11 @@ mod tests {
         assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none));
         assert_eq!(vm.progress(), "Downloading headers");
         assert!(!vm.bar_visible(), "no bar before the target is known");
-        assert_eq!(vm.blocks_line(), "Block 0");
+        assert_eq!(
+            vm.blocks_line(),
+            "",
+            "the done height is 0 — the line is not shown (P6-X135)"
+        );
         assert_eq!(vm.eta_line(), "");
         assert_eq!(
             vm.step(),

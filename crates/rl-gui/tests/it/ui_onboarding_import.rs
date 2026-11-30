@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::core_guard::StopOnDrop;
 use crate::support::input::{click, press_key, type_into, type_keys_focused};
 use crate::ui_focus;
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
 use rl_core::driver::LiveDriver;
@@ -371,8 +371,10 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         cf.set_accessible_value(PASSWORD);
     }
 
-    // 6. (c) A malformed WIF reaches Core and its typed error comes back to
-    //    the form (the password clears when the call is in flight).
+    // 6. (c) A malformed WIF is caught BEFORE anything is cleared (P6-X135):
+    //    Core's own parser judges it where import-requested is wired — the
+    //    form stays on the form step, the password and the key stay as typed,
+    //    and the field gets the same sentence a failed import shows.
     pick_row("WIF");
     {
         let v = vm.lock().expect("vm lock");
@@ -385,48 +387,65 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     fill_import_form(&name, &pw, &cf);
     flush();
     import_btn.mock_single_click(PointerEventButton::Left);
-    assert_eq!(gi().get_step(), 1, "submit moves to the importing step");
-    assert_eq!(
-        gi().get_password().as_str(),
-        "",
-        "the typed password clears when the call is in flight"
-    );
-    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
     {
         let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_import().step(),
+            Step::Form,
+            "the wrong key is caught before anything is cleared"
+        );
+        assert!(
+            !v.onboarding_import().import_in_flight(),
+            "nothing was sent"
+        );
         assert!(!v.onboarding_import().created());
         assert_eq!(
-            v.onboarding_import().error(),
+            v.onboarding_import().source_error(),
             "That private key can't be read. Paste it again, complete and without changes",
-            "the malformed WIF gets the private-key sentence (P6-X127)"
+            "the malformed WIF gets the private-key sentence in its field (P6-X127)"
+        );
+        assert_eq!(
+            v.onboarding_import().error(),
+            "",
+            "the bar line stays quiet"
+        );
+        assert_eq!(
+            gi().get_password().as_str(),
+            PASSWORD,
+            "the typed password stays as typed (nothing is cleared)"
+        );
+        assert_eq!(
+            gi().get_wif().as_str(),
+            BAD_WIF,
+            "the key stays as typed (nothing is cleared)"
         );
     }
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant(),
-        "a failed import does not route on"
+        "a wrong key does not route on"
     );
 
-    // (c') An ADDRESS pasted as the WIF key: it decodes through the same WIF
-    //    path, so Core's typed error names the line and the form shows the
-    //    private-key sentence — never the raw address (P6-X127).
+    // (c') An ADDRESS pasted as the WIF key: judged by the same parser at
+    //    the pre-check — the private-key sentence lands in the field, never
+    //    the raw address (P6-X127 / P6-X135).
     pick_row("WIF");
     wif_field.set_accessible_value(PASTED_ADDR);
-    fill_import_form(&name, &pw, &cf);
     flush();
     import_btn.mock_single_click(PointerEventButton::Left);
-    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
         assert_eq!(
-            v.onboarding_import().error(),
+            v.onboarding_import().source_error(),
             "That private key can't be read. Paste it again, complete and without changes",
             "an address pasted as the key shows the private-key sentence (P6-X127)"
         );
+        assert_eq!(v.onboarding_import().error(), "");
     }
 
-    // 7. (d) A malformed xpub: same shape, the extended-key error comes back.
+    // 7. (d) A malformed xpub: the same pre-check shape — the extended-key
+    //    sentence lands in the field before anything is cleared.
     pick_row("xpub");
     let xpub_field =
         ElementHandle::find_by_accessible_label(app.as_ref(), "Account xpub (watch-only)")
@@ -437,14 +456,19 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     cf.set_accessible_value(PASSWORD);
     flush();
     import_btn.mock_single_click(PointerEventButton::Left);
-    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
         assert_eq!(
-            v.onboarding_import().error(),
+            v.onboarding_import().source_error(),
             "That extended key can't be read. Paste it again, complete and without changes",
-            "the malformed xpub gets the extended-key sentence (P6-X127)"
+            "the malformed xpub gets the extended-key sentence in its field (P6-X127)"
+        );
+        assert_eq!(v.onboarding_import().error(), "");
+        assert_eq!(
+            gi().get_password().as_str(),
+            PASSWORD,
+            "the typed password stays as typed (nothing is cleared)"
         );
     }
 
@@ -822,116 +846,40 @@ fn import_form_at(source: i32) -> Rc<rl_gui::App> {
     app
 }
 
-/// The picked source's field label (its accessible label is the label text).
-fn field_label(source: i32) -> &'static str {
-    match source {
-        0 => "dumpwallet file path",
-        1 => "WIF private key",
-        2 => "Account xpub (watch-only)",
-        _ => panic!("bad source {source}"),
-    }
-}
-
-/// P5-V-F5 (F7): at 1024×700 the gap between the picked source field's
-/// bottom and the Import button's top is at most one layout spacing
-/// (Theme.s2 = 8 — the form's layout spacing); for the xpub pick the
-/// watch-only caveat line sits in between and counts. For the default
-/// (dump) source the Import button's bottom is ≤ 700 — above the fold
-/// (before the fix, two phantom rows of ~96 px each pushed the button
-/// ~180 px past the fold).
+/// P6-X135: the bar at the bottom of the import form (Cancel + Import
+/// wallet) never scrolls — at 1024×700 both buttons are inside the window
+/// BEFORE and AFTER the form is scrolled. The source field itself may scroll
+/// out of view (that is normal); the bar does not move.
 fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
-    // The whole field, by element id (the accessible label matches only its
-    // inner TextInput).
-    // P6-V20: the password checklist and the no-words sentence made the
-    // form taller; the form scrolls (as it always did at small sizes), so
-    // wheel down until the button is in view, then measure.
     let steps =
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
             .next()
             .expect("the steps Flickable");
-    // P6-X63b: until the whole button is in view (the mode cards above it
-    // made the form taller; a sliver in view is findable but not enough).
-    for _ in 0..80 {
-        if ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-            .next()
-            .is_some_and(|b| b.absolute_position().y + b.size().height <= 700.0)
-        {
-            break;
+    let _ = source; // the bar is source-independent; keep the signature
+    // the three callers share.
+    let bar_buttons_in_window = || {
+        for label in ["Cancel", "Import wallet"] {
+            let btn = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() != Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("the {label} button of the import bar"));
+            let b = ui_focus::Bx::of(&btn);
+            assert!(
+                b.y >= 0.0 && b.y + b.h <= 700.0,
+                "the {label} button (y {y:.1}, h {h:.1}) is outside the 700 px window before scrolling",
+                y = b.y,
+                h = b.h
+            );
         }
+    };
+    // Before any scroll: both buttons are inside the window.
+    bar_buttons_in_window();
+    // Scroll the form down hard (as far as it goes) and re-check: the bar
+    // never moved, the fields scrolled above it.
+    for _ in 0..40 {
         steps.scroll(0.0, -24.0);
         flush();
     }
-    let field = ElementHandle::find_by_element_id(app.as_ref(), field_id(source))
-        .next()
-        .unwrap_or_else(|| panic!("the {} field shows for the picked row", field_label(source)));
-    let btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-        .next()
-        .expect("the Import button");
-    let btn_top = btn.absolute_position().y;
-    let s2 = 8.0; // Theme.s2 — the form's layout spacing
-    let field_bottom = field.absolute_position().y + field.size().height;
-    // P6-X63b: the restore screen's Private / Fast cards sit right above
-    // the button (as on the restore screen): the phantom-row gaps are
-    // measured to the cards' top, and the cards sit one spacing above the
-    // button.
-    let cards = ElementHandle::find_by_element_id(app.as_ref(), "ModeCards::private-card")
-        .next()
-        .expect("the mode cards show on the import form");
-    let cards_top = cards.absolute_position().y;
-    assert!(
-        btn_top - (cards_top + cards.size().height) <= s2 + 0.5,
-        "gap from the mode cards to the Import button {:.1} px exceeds one layout spacing",
-        btn_top - (cards_top + cards.size().height)
-    );
-    let btn_top_raw = btn_top;
-    let btn_top = cards_top;
-    if source == 2 {
-        // The caveat line renders between the xpub field and the button.
-        let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Watch-only notice")
-            .next()
-            .expect("the watch-only caveat shows for the xpub pick");
-        let note_top = note.absolute_position().y;
-        let note_bottom = note_top + note.size().height;
-        assert!(
-            note_top >= field_bottom - 0.5,
-            "the caveat renders above the xpub field (caveat top {:.1}, field bottom {:.1})",
-            note_top,
-            field_bottom
-        );
-        assert!(
-            btn_top - note_bottom <= s2 + 0.5,
-            "gap from the caveat's bottom to the Import button {0:.1} px exceeds one \
-             layout spacing (s2 = {s2:.0}) at 1024×700",
-            btn_top - note_bottom
-        );
-    } else {
-        assert!(
-            btn_top - field_bottom <= s2 + 0.5,
-            "gap from the {} field's bottom to the Import button {1:.1} px exceeds \
-             one layout spacing (s2 = {s2:.0}) at 1024×700 — the unpicked source \
-             fields still hold their layout slots",
-            field_label(source),
-            btn_top - field_bottom
-        );
-    }
-    // P6-V20: the button is inside the window once scrolled to (it was above
-    // the fold before the checklist; the gap checks above still catch the
-    // phantom rows P5-V-F5 fixed).
-    let btn_bottom = btn_top_raw + btn.size().height;
-    assert!(
-        btn_bottom <= 700.0,
-        "the Import button's bottom {btn_bottom:.1} px is outside the window at 1024×700"
-    );
-}
-
-/// The picked source's field element id.
-fn field_id(source: i32) -> &'static str {
-    match source {
-        0 => "OnboardingImportScreen::dump-field",
-        1 => "OnboardingImportScreen::wif-field",
-        2 => "OnboardingImportScreen::xpub-field",
-        _ => panic!("bad source {source}"),
-    }
+    bar_buttons_in_window();
 }
 
 #[test]
@@ -956,6 +904,17 @@ fn import_form_compact_xpub_source() {
 #[test]
 fn wif_field_masked_by_default_and_the_toggle_reveals_it() {
     let app = import_form_at(1); // the WIF source: the WIF field shows
+    // P6-X135: the fixed bar owns the window bottom, so at 700 px the WIF
+    // field sits below the fold; grow the window until the whole form is
+    // visible (the P5-A2-3 pattern) before addressing the field's toggle.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        flush();
+    }
 
     // Masked by default: the reveal flag is false → `password: true`.
     assert!(
@@ -1098,10 +1057,13 @@ fn back_wipes_the_pasted_private_key() {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
+    // P6-X135: the fixed bar owns the window bottom, so at the default
+    // 700 px the WIF field sits below the fold; the test uses a tall
+    // window where the whole form is visible (P5-A2-3 pattern).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 700.0,
+            height: 900.0,
         }));
     let vm = Rc::new(Mutex::new(AppVm::new(
         app.clone(),
@@ -1430,11 +1392,8 @@ fn import_empty_source_takes_the_focus_and_is_judged_again() {
     type_into(&*app, &box_("Vault password"), PASSWORD);
     type_into(&*app, &box_("Repeat the password"), PASSWORD);
     ui_focus::pump();
-    let scroll = "OnboardingImportScreen::steps-scroll";
-    click(
-        &*app,
-        &ui_focus::wheel_to(&app, scroll, "Import wallet", -24.0),
-    );
+    // The Import button sits in the fixed footer (P6-X135) — always in view.
+    click(&*app, &ui_focus::control(&*app, "Import wallet"));
     ui_focus::pump();
     ui_focus::pump();
     let path = "dumpwallet file path";
@@ -1460,4 +1419,210 @@ fn import_empty_source_takes_the_focus_and_is_judged_again() {
             .is_empty(),
         "the form was accepted (its password boxes empty then)"
     );
+}
+
+// ── P6-X135 ────────────────────────────────────────────────────────────────
+
+/// P6-X135 item 1: the form's Cancel is its Escape — every secret field
+/// clears and the form comes back to Welcome; reopening the form shows the
+/// fields EMPTY (a wrong entry is not a reason to be stuck).
+#[test]
+fn import_cancel_returns_to_welcome_and_the_reopen_is_empty() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingWelcome, 1024.0, 700.0);
+
+    // Open the form from Welcome (the real route: [Welcome, OnboardingImport]).
+    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the welcome row opens the import form"
+    );
+
+    // Type the secrets in: pick the WIF row and fill the form. The key
+    // field sits below the 700 px fold (the bar owns the bottom), so the
+    // key is set through the global the field binds to; the passwords go
+    // through their (visible) fields, the real UI path.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
+        .next()
+        .expect("the WIF row")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif(slint::SharedString::from(BAD_WIF));
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field")
+        .set_accessible_value(PASSWORD);
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the repeat field")
+        .set_accessible_value(PASSWORD);
+    flush();
+    {
+        let g = app.global::<rl_gui::OnboardingImport>();
+        assert_eq!(
+            g.get_password().as_str(),
+            PASSWORD,
+            "the password is in the form"
+        );
+        assert_eq!(g.get_wif().as_str(), BAD_WIF, "the key is in the form");
+    }
+
+    // Cancel (the footer's button): the form's Escape.
+    ui_focus::control(&*app, "Cancel").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Cancel comes back to Welcome (this form's Escape)"
+    );
+
+    // Reopen: every secret field is empty (the left route wiped them).
+    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the form reopens"
+    );
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(
+        g.get_password().is_empty(),
+        "the password field is empty on the reopen"
+    );
+    assert!(
+        g.get_confirm_password().is_empty(),
+        "the repeat field is empty on the reopen"
+    );
+    assert!(
+        g.get_wif().is_empty(),
+        "the key field is empty on the reopen"
+    );
+}
+
+/// P6-X135 item 2 (UI side): a wrong key with Import pressed — the key
+/// field's error is INSIDE the visible part of the 1024×700 window (the bar
+/// never scrolls it away), and the password field still has its text
+/// (nothing was cleared).
+#[test]
+fn import_a_wrong_key_keeps_its_error_in_view_and_the_password_kept() {
+    let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 1024.0, 700.0);
+
+    // The key field is below the 700 px fold (the bar owns the bottom), so
+    // the key is set through the global the field binds to; the passwords
+    // go through their (visible) fields — the real UI path.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
+        .next()
+        .expect("the WIF row")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif(slint::SharedString::from(BAD_WIF));
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field")
+        .set_accessible_value(PASSWORD);
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the repeat field")
+        .set_accessible_value(PASSWORD);
+    flush();
+
+    ui_focus::control(&*app, "Import wallet").mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    ui_focus::pump();
+
+    // The pre-check caught it before anything was cleared: the sentence is
+    // in the field (not the bar), nothing went to Core.
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_import().step(),
+            Step::Form,
+            "the form stays on its form step"
+        );
+        assert!(
+            !v.onboarding_import().import_in_flight(),
+            "nothing was sent"
+        );
+        assert_eq!(
+            v.onboarding_import().source_error(),
+            "That private key can't be read. Paste it again, complete and without changes"
+        );
+        assert_eq!(
+            v.onboarding_import().error(),
+            "",
+            "the bar line stays quiet"
+        );
+    }
+
+    // The field's own error is announced WITH the field, and the whole field
+    // (box + its reserved error line) sits inside the window.
+    let wif = ui_focus::control(&*app, "WIF private key");
+    assert_eq!(
+        wif.accessible_description().as_deref(),
+        Some("That private key can't be read. Paste it again, complete and without changes"),
+        "the key field says the sentence in view"
+    );
+    let field =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::wif-field")
+            .next()
+            .expect("the WIF field (whole row, incl. its error line)");
+    let b = ui_focus::Bx::of(&field);
+    assert!(
+        b.y >= 0.0 && b.y + b.h <= 700.0,
+        "the key field and its error line (y {y:.1}, h {h:.1}) are outside the 700 px window",
+        y = b.y,
+        h = b.h
+    );
+
+    // The password stayed as typed (the pre-check reads the key BEFORE the
+    // password is even read out).
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_password()
+            .as_str(),
+        PASSWORD,
+        "the password field still has its text"
+    );
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>().get_wif().as_str(),
+        BAD_WIF,
+        "the key stayed as typed"
+    );
+}
+
+/// P6-X135 item 1 (compact): at 480×360 the fixed bar's two buttons stay
+/// inside the window — before and after the form is scrolled (the bar
+/// never moves; the fields scroll above it).
+#[test]
+fn import_bar_fits_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
+
+    let bar_buttons_in_window = |app: &rl_gui::App| {
+        for label in ["Cancel", "Import wallet"] {
+            let btn = ui_focus::control(app, label);
+            let b = ui_focus::Bx::of(&btn);
+            assert!(
+                b.y >= 0.0 && b.y + b.h <= 360.0,
+                "the {label} button (y {y:.1}, h {h:.1}) is outside the 360 px window",
+                y = b.y,
+                h = b.h
+            );
+        }
+    };
+    bar_buttons_in_window(app.as_ref());
+
+    // Scroll the form down hard (as far as it goes): the fields move, the
+    // bar does not.
+    let scroll =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    for _ in 0..40 {
+        scroll.scroll(0.0, -24.0);
+        flush();
+    }
+    bar_buttons_in_window(app.as_ref());
 }

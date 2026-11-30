@@ -25,7 +25,7 @@
 //! a shown string built from `{e}` / `e.to_string()` outside this module and
 //! the log calls fails the test.
 
-use rl_core::api::CoreError;
+use rl_core::api::{CoreError, RestoreSource};
 use rl_core::{Address, Chain, MetaSource, Params};
 
 // ---------------------------------------------------------------------------
@@ -322,14 +322,49 @@ const DUMP_FILE_PREFIXES: &[&str] = &[
 /// for the WIF / extended-key / dump-file beginnings above, else the import
 /// catch-all. Never returns the raw text (it could hold the pasted input).
 fn import_sentence(m: &str) -> &'static str {
+    import_source_prefix(m)
+        .unwrap_or("Couldn't import the wallet. Check what you entered and try again")
+}
+
+/// P6-X135: the sentence an unreadable source says in its own field — the
+/// SAME fixed sentence a failed import shows for that kind of source (the
+/// WIF / xpub / dump branches of [`import_sentence`], by kind).
+#[must_use]
+pub fn unreadable_source_sentence(source: &RestoreSource) -> &'static str {
+    match source {
+        RestoreSource::Wif(_) => IMPORT_WIF_BAD,
+        RestoreSource::Xpub(_) => IMPORT_EXTENDED_KEY_BAD,
+        RestoreSource::DumpFile(_) => IMPORT_DUMP_FILE_BAD,
+        // Words are judged by check_words on the restore screen, not here.
+        RestoreSource::Mnemonic { .. } => "Enter a valid 12 or 24 word phrase",
+    }
+}
+
+/// P6-X135: a Core refusal of the import — when it is about the SOURCE (a
+/// key, an xpub, a file unreadable or not a dump), the same fixed sentence
+/// goes to the source's own field; `None` stays in the form's red line.
+/// No key text ever crosses this.
+#[must_use]
+pub fn import_source_rejection(e: &CoreError) -> Option<&'static str> {
+    match e {
+        CoreError::Other(m) => import_source_prefix(m),
+        CoreError::Io(m) if m.starts_with("failed to read dump file") => Some(IMPORT_DUMP_FILE_BAD),
+        _ => None,
+    }
+}
+
+/// The prefix check behind [`import_sentence`] and
+/// [`import_source_rejection`]: which import source this message names, if
+/// any.
+fn import_source_prefix(m: &str) -> Option<&'static str> {
     if m.starts_with("WIF at line ") {
-        IMPORT_WIF_BAD
+        Some(IMPORT_WIF_BAD)
     } else if EXTENDED_KEY_PREFIXES.iter().any(|p| m.starts_with(p)) {
-        IMPORT_EXTENDED_KEY_BAD
+        Some(IMPORT_EXTENDED_KEY_BAD)
     } else if DUMP_FILE_PREFIXES.iter().any(|p| m.starts_with(p)) {
-        IMPORT_DUMP_FILE_BAD
+        Some(IMPORT_DUMP_FILE_BAD)
     } else {
-        "Couldn't import the wallet. Check what you entered and try again"
+        None
     }
 }
 
