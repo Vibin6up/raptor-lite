@@ -63,7 +63,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr "，且备用重启也失败了（{}）"
 
 msgid ", ready {}"
-msgstr "，就绪 {}"
+msgstr "，{} 就绪"
 
 msgid ", whichever comes first"
 msgstr "，以先达到的条件为准"
@@ -590,9 +590,6 @@ msgstr "设置高强度密码"
 msgid "Choose a wallet name"
 msgstr "选择钱包名称"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "请选择一种方式开始使用：创建新钱包、从助记词或备份文件恢复钱包，或导入私钥或转储文件。"
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "请从此钱包的自有地址中选择"
 
@@ -633,7 +630,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "锁定付款中的币会在经过设定的区块数或时长后解锁。"
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "锁定在锁定付款中的币保留在此钱包中。"
+msgstr "因锁定付款而被锁定的币保留在此钱包中。"
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "目前无法花费的币保留在此钱包中。"
@@ -805,6 +802,9 @@ msgstr "无法生成合并方案。请重试"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "无法连接 Electrum 服务器。改用点对点网络（较慢，更私密）。"
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "无法连接网络，因此未发送任何内容。请检查您的互联网连接并重试"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "无法读取或保存钱包文件。请检查文件夹和磁盘剩余空间，然后重试"
@@ -1554,7 +1554,7 @@ msgid "Maturing balance "
 msgstr "未成熟余额 "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "即将到期的币保留在此钱包中。"
+msgstr "尚未成熟的币保留在此钱包中。"
 
 msgid "Max 0.01 RTM"
 msgstr "最多 0.01 RTM"
@@ -1596,7 +1596,7 @@ msgid "Miner fee "
 msgstr "矿工手续费 "
 
 msgid "Miner fee {}"
-msgstr "矿工费 {}"
+msgstr "矿工手续费 {}"
 
 msgid "Minimize"
 msgstr "最小化"
@@ -2324,6 +2324,9 @@ msgstr "发送全部"
 msgid "Send all instead"
 msgstr "改为发送全部"
 
+msgid "Send failed: "
+msgstr "发送失败："
+
 msgid "Send failed: {}"
 msgstr "发送失败：{}"
 
@@ -2634,13 +2637,13 @@ msgid "The certificate of "
 msgstr "服务器 "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "无法验证 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）已损坏，因此钱包不再使用此服务器：请将该文件移开以重新开始"
+msgstr "无法验证 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）已损坏，因此钱包不会使用此服务器。请将该文件移开以重新开始"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "无法记录 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）无法写入，因此钱包不再使用此服务器：请检查数据文件夹是否可写且未已满"
+msgstr "无法记录 {} 的证书，因为保存的证书文件（数据文件夹中的 {}）无法写入，因此钱包不会使用此服务器。请检查数据文件夹是否可写，以及所在存储位置是否有剩余空间"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "{} 的证书已更改，因此钱包不再使用此服务器：服务器可能拥有新密钥，或者有人正在拦截连接"
+msgstr "{} 的证书已更改，因此钱包不会使用此服务器。服务器可能更换了密钥，也可能有人正在截取此连接上的通信"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "无法确认密码是否已更改。请尝试使用新密码解锁。如果新密码不被接受，旧密码仍然有效。"
@@ -3024,7 +3027,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "此钱包仅包含导入的密钥，无法生成新地址。请选择一个现有地址。"
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "此钱包的付款记录过多，无法使用快速导入模式。改用点对点网络（速度较慢，隐私保护更好）。"
+msgstr "此钱包的付款记录过多，无法在快速模式下导入。改用点对点网络（速度较慢，隐私保护更好）。"
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "此钱包有太多小额币，无法在一笔交易中发送。"
@@ -3506,8 +3509,8 @@ msgstr "您的地址"
 msgid "Your answer was not saved. Try again."
 msgstr "您的答案未保存。请重试。"
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "您的资产保留在此钱包中。请在资产页面发送。"
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "您的资产仍保留在此钱包中。若要一并转移，请先发送它们，再发送 RTM，因为发送资产需要 RTM 作为手续费。"
 
 msgid "Your code"
 msgstr "您的验证码"
@@ -3633,7 +3636,7 @@ msgid "e.g. main"
 msgstr "例如 main"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Electrum 快速恢复：完整性未交叉验证（无法连接第二个服务器）——保留恢复结果"
+msgstr "Electrum 恢复（快速模式）：完整性未交叉验证（无法连接第二个服务器）——保留恢复结果"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled 必须是布尔值"
@@ -3849,10 +3852,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… 或粘贴"
 
 msgid "reading 1 block for futures and assets"
-msgstr "正在读取 1 个区块以获取锁定付款和资产"
+msgstr "正在读取 1 个区块，查找锁定付款和资产"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "正在读取 {} 个区块以获取锁定付款和资产"
+msgstr "正在读取 {} 个区块，查找锁定付款和资产"
 
 msgid "reconnect failed: {}"
 msgstr "重连失败：{}"
@@ -3942,7 +3945,7 @@ msgid "this future costs "
 msgstr "这笔锁定付款需支出 "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "此锁定付款除矿工费外，还需支付 {} RTM 的网络手续费"
+msgstr "此锁定付款除矿工手续费外，还需支付 {} RTM 的网络手续费"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format 必须是 \"12h\" 或 \"24h\"（当前为 {}）"

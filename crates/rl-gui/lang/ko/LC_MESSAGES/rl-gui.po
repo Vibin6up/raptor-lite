@@ -63,7 +63,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr ", 그리고 폴백 재시작도 실패했습니다({})"
 
 msgid ", ready {}"
-msgstr ", 준비 완료 {}"
+msgstr ", 준비 완료 시점: {}"
 
 msgid ", whichever comes first"
 msgstr "(두 조건 중 먼저 충족되는 쪽)"
@@ -587,9 +587,6 @@ msgstr "강력한 비밀번호를 설정하세요"
 msgid "Choose a wallet name"
 msgstr "지갑 이름을 선택하세요"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "시작 방법을 선택하세요. 새 지갑을 만들거나, 복구 단어 또는 백업 파일로 지갑을 복원하거나, 개인 키 또는 덤프 파일을 가져올 수 있습니다."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "이 지갑에 속한 주소를 선택하세요"
 
@@ -630,10 +627,10 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "잠금 거래에 묶인 코인입니다. 지정된 수의 블록이 쌓이거나 설정된 시간이 지나면 잠금이 해제됩니다."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "미래에 잠긴 코인은 이 지갑에 남습니다."
+msgstr "잠금 거래에 잠긴 코인은 이 지갑에 남습니다."
 
 msgid "Coins that can't be spent yet stay in this wallet."
-msgstr "아직 쓸 수 없는 코인은 이 지갑에 남습니다."
+msgstr "아직 사용할 수 없는 코인은 이 지갑에 남습니다."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "전송 비용에 비해 금액이 너무 작은 코인은 받는 즉시 동결됩니다. 다른 코인과 함께 사용하려면 해당 코인의 동결을 해제하세요."
@@ -802,6 +799,9 @@ msgstr "통합을 계획할 수 없습니다. 다시 시도하세요"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum 서버에 연결할 수 없습니다. 대신 피어 투 피어 네트워크를 사용합니다. 더 느리지만 개인정보 보호에 더 유리합니다."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "네트워크에 연결할 수 없어 아무것도 전송되지 않았습니다. 인터넷 연결을 확인한 후 다시 시도하세요"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "지갑 파일을 읽거나 저장할 수 없습니다. 폴더와 디스크 여유 공간을 확인한 후 다시 시도하세요"
@@ -1443,7 +1443,7 @@ msgid "Load preview?"
 msgstr "미리보기를 불러올까요?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "{}에서 미리보기를 불러올까요? 게이트웨이는 사용자의 IP 주소와 어떤 자산을 열었는지 알게 됩니다."
+msgstr "{}에서 미리보기를 불러올까요? 게이트웨이는 사용자의 IP 주소를 알게 되며, 사용자가 어떤 자산을 열었는지도 알게 됩니다."
 
 msgid "Loading activity…"
 msgstr "활동 불러오는 중…"
@@ -1548,7 +1548,7 @@ msgid "Maturing balance "
 msgstr "성숙 대기 잔액 "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "만기된 코인은 이 지갑에 남습니다."
+msgstr "성숙 대기 중인 코인은 이 지갑에 남습니다."
 
 msgid "Max 0.01 RTM"
 msgstr "최대 0.01 RTM"
@@ -2130,7 +2130,7 @@ msgid "Recipient gets"
 msgstr "받는 수량"
 
 msgid "Recipient gets {}"
-msgstr "수신자가 받는 금액 {}"
+msgstr "수신자가 받는 수량 {}"
 
 msgid "Reconnecting"
 msgstr "재연결 중"
@@ -2314,6 +2314,9 @@ msgstr "전액 전송"
 
 msgid "Send all instead"
 msgstr "대신 전액 전송"
+
+msgid "Send failed: "
+msgstr "전송 실패: "
 
 msgid "Send failed: {}"
 msgstr "전송 실패: {}"
@@ -2625,10 +2628,10 @@ msgid "The certificate of "
 msgstr "서버 "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "저장된 인증서 파일(데이터 폴더의 {})이 손상되어 {}의 인증서를 확인할 수 없으므로 지갑이 이 서버를 사용하지 않습니다: 처음부터 시작하려면 해당 파일을 다른 곳으로 이동하세요"
+msgstr "{}의 인증서를 확인할 수 없습니다. 저장된 인증서 파일(데이터 폴더의 {})이 손상되어 지갑이 이 서버를 사용하지 않습니다: 처음부터 시작하려면 해당 파일을 다른 곳으로 이동하세요"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "저장된 인증서 파일(데이터 폴더의 {})에 기록할 수 없어 {}의 인증서를 기록할 수 없으므로 지갑이 이 서버를 사용하지 않습니다: 데이터 폴더가 쓰기 가능하고 공간이 충분한지 확인하세요"
+msgstr "{}의 인증서를 기록할 수 없습니다. 저장된 인증서 파일(데이터 폴더의 {})에 기록할 수 없어 지갑이 이 서버를 사용하지 않습니다: 데이터 폴더가 쓰기 가능하고 공간이 충분한지 확인하세요"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}의 인증서가 변경되어 지갑이 이 서버를 사용하지 않습니다: 서버에 새 키가 있거나 누군가가 연결을 가로채고 있을 수 있습니다"
@@ -2637,7 +2640,7 @@ msgid "The change could not be confirmed. Unlock with your new password; if it i
 msgstr "변경 여부를 확인하지 못했습니다. 새 비밀번호로 잠금을 해제해 보세요. 새 비밀번호가 받아들여지지 않으면 기존 비밀번호로 잠금을 해제할 수 있습니다."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "체크섬이 일치하지 않습니다 — 단어를 다시 확인하세요"
+msgstr "체크섬이 일치하지 않습니다 — 복구 단어를 다시 확인하세요"
 
 msgid "The code you saved"
 msgstr "저장한 코드"
@@ -3015,7 +3018,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "이 지갑에는 가져온 키만 있어 새 주소를 만들 수 없습니다. 기존 주소 중 하나를 선택하세요."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "이 지갑은 결제 건수가 너무 많아 빠른 가져오기를 사용할 수 없습니다. 대신 피어 투 피어 네트워크를 사용합니다. 속도는 더 느리지만 개인정보 보호에 더 유리합니다."
+msgstr "이 지갑은 결제 건수가 너무 많아 빠른 모드로 가져올 수 없습니다. 대신 피어 투 피어 네트워크를 사용합니다. 속도는 더 느리지만 개인정보 보호에 더 유리합니다."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "이 지갑에는 소액 코인이 너무 많아 한 번의 거래로 전송할 수 없습니다."
@@ -3497,8 +3500,8 @@ msgstr "내 주소"
 msgid "Your answer was not saved. Try again."
 msgstr "답변이 저장되지 않았습니다. 다시 시도해 주세요."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "자산은 이 지갑에 남습니다. 자산 페이지에서 보내세요."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "자산은 이 지갑에 남습니다. 자산도 옮기려면 RTM을 보내기 전에 자산부터 보내세요. 자산 전송 수수료는 RTM으로 지불해야 합니다."
 
 msgid "Your code"
 msgstr "코드"
@@ -3624,7 +3627,7 @@ msgid "e.g. main"
 msgstr "예: main"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "electrum 빠른 복원: 완전성 교차 확인 불가(두 번째 서버에 연결할 수 없음) — 복원이 유지됩니다"
+msgstr "Electrum 빠른 모드 복원 — 두 번째 서버에 연결할 수 없어 누락 여부를 교차 확인하지 못했습니다. 복원 결과는 유지됩니다."
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled는 부울 값이어야 합니다"
@@ -3690,7 +3693,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: 알 수 없는 time_zone; 감지된 시간대를 사용합니다"
 
 msgid "history re-fetched: {}"
-msgstr "이력 다시 가져옴: {}"
+msgstr "내역 다시 가져옴: {}"
 
 msgid "import warning {}: {}"
 msgstr "가져오기 경고 {}: {}"

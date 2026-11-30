@@ -102,7 +102,7 @@ msgid "1 to 65535. This cannot be raised later."
 msgstr "1–65535. Tätä ei voi nostaa myöhemmin."
 
 msgid "1 transaction"
-msgstr "1 transaktio"
+msgstr "1 tapahtuma"
 
 msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
 msgstr "Yksi tapahtuma lähetettiin. Se näkyy Toiminta-näkymässä siirtona itsellesi."
@@ -300,10 +300,10 @@ msgid "Amount (fiat)"
 msgstr "Määrä (fiat-valuutta)"
 
 msgid "Amount ({})"
-msgstr "Määrä ({})"
+msgstr "Summa ({})"
 
 msgid "Amount copied"
-msgstr "Määrä kopioitu"
+msgstr "Summa kopioitu"
 
 msgid "Amount is too large"
 msgstr "Summa on liian suuri"
@@ -516,7 +516,7 @@ msgid "Cannot copy due to multiple addresses"
 msgstr "Kopiointi ei onnistu, koska osoitteita on useita"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Kopiointi ei onnistu, koska transaktiotulosteita on useita"
+msgstr "Kopiointi ei onnistu, koska tapahtumassa on useita lähtöjä"
 
 msgid "Catching up 1 new block"
 msgstr "Synkronoidaan 1 uusi lohko"
@@ -589,9 +589,6 @@ msgstr "Valitse vahva salasana"
 
 msgid "Choose a wallet name"
 msgstr "Valitse lompakon nimi"
-
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Valitse, miten aloitat: luo uusi lompakko, palauta lompakko sen palautussanoilla tai varmuuskopiosta tai tuo yksityinen avain tai lompakkovedos."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Valitse yksi tämän lompakon omista osoitteista"
@@ -720,7 +717,7 @@ msgid "Copy address"
 msgstr "Kopioi osoite"
 
 msgid "Copy amount"
-msgstr "Kopioi määrä"
+msgstr "Kopioi summa"
 
 msgid "Copy contact address"
 msgstr "Kopioi yhteystiedon osoite"
@@ -747,7 +744,7 @@ msgid "Copy payment link"
 msgstr "Kopioi maksulinkki"
 
 msgid "Copy transaction ID"
-msgstr "Kopioi transaktion tunniste"
+msgstr "Kopioi tapahtuman tunnus"
 
 msgid "Copy transaction id"
 msgstr "Kopioi tapahtuman tunnus"
@@ -805,6 +802,9 @@ msgstr "Yhdistämistä ei voitu suunnitella. Yritä uudelleen"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum-palvelimiin ei saatu yhteyttä. Käytetään vertaisverkkoa (hitaampi, yksityisempi)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Yhteys verkkoon ei onnistunut, joten mitään ei lähetetty. Tarkista internet-yhteys ja yritä uudelleen"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Lompakkotiedostoa ei voitu lukea tai tallentaa. Tarkista kansio ja vapaa levytila ja yritä sitten uudelleen"
@@ -972,7 +972,7 @@ msgid "Edit label"
 msgstr "Muokkaa tunnistetta"
 
 msgid "Edit label of {}"
-msgstr "Muokkaa kohteen {} nimeä"
+msgstr "Muokkaa kohteen {} selitettä"
 
 msgid "Edit transaction label"
 msgstr "Muokkaa tapahtuman tunnistetta"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "Syötä salasana."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Syötä kelvollinen 12 tai 24 sanan palautuslause"
+msgstr "Syötä kelvollinen palautussanojen sarja, jossa on 12 tai 24 sanaa"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Syötä kelvollinen RTM-osoite, johon liikkeeseen laskettavat yksiköt lähetetään."
@@ -1050,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Syötä salasana, jolla varmuuskopio tehtiin."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Syötä dumpwallet-komennolla luodun lompakkovedoksen polku"
+msgstr "Syötä dumpwallet-komennolla luodun avainvientitiedoston polku"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Syötä nollauskoodi, jonka tallensit, kun otit kaksivaiheisen todennuksen (2FA) käyttöön, sekä salasanasi. Tämä poistaa 2FA:n käytöstä; lompakko pysyy lukittuna."
@@ -1062,7 +1062,7 @@ msgid "Enter the wallet password."
 msgstr "Syötä lompakon salasana."
 
 msgid "Enter your WIF private key"
-msgstr "Syötä yksityinen avain WIF-muodossa"
+msgstr "Syötä yksityinen avaimesi WIF-muodossa"
 
 msgid "Enter your account xpub"
 msgstr "Syötä tilin xpub"
@@ -1173,7 +1173,7 @@ msgid "Fee must be {} sat/vB"
 msgstr "Kulun on oltava {} sat/vB"
 
 msgid "Fee {}"
-msgstr "Siirtomaksu {}"
+msgstr "Kulu {}"
 
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Hakee ajantasaisen RTM-hinnan CoinGeckosta. Pyyntö paljastaa IP-osoitteesi CoinGeckolle."
@@ -1218,7 +1218,7 @@ msgid "Futures"
 msgstr "Future-maksut"
 
 msgid "Futures history"
-msgstr "Aikalukittujen maksujen historia"
+msgstr "Future-maksujen historia"
 
 msgid "General"
 msgstr "Yleiset"
@@ -1296,7 +1296,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Jos poistat tämän käytöstä, kuka tahansa tätä tietokonetta käyttävä voi lähettää varoja, kun lompakon lukitus on avattu."
 
 msgid "Import a dump file"
-msgstr "Tuo lompakkovedos"
+msgstr "Tuo avainvientitiedosto"
 
 msgid "Import a private key"
 msgstr "Tuo yksityinen avain"
@@ -1593,7 +1593,7 @@ msgid "Miner fee "
 msgstr "Kulu louhijalle "
 
 msgid "Miner fee {}"
-msgstr "Louhintamaksu {}"
+msgstr "Kulu louhijalle {}"
 
 msgid "Minimize"
 msgstr "Pienennä"
@@ -1626,7 +1626,7 @@ msgid "Mint to another wallet?"
 msgstr "Lasketaanko tokenit liikkeeseen toiseen lompakkoon?"
 
 msgid "Mint to {}"
-msgstr "Laske liikkeelle osoitteeseen {}"
+msgstr "Laske liikkeeseen osoitteeseen {}"
 
 msgid "Mint {}"
 msgstr "Laske liikkeeseen {}"
@@ -1641,7 +1641,7 @@ msgid "Minted to"
 msgstr "Kohdeosoite"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Laskettu liikkeelle osoitteeseen {} · tämän lompakon ulkopuolella"
+msgstr "Laskettu liikkeeseen osoitteeseen {} · tämän lompakon ulkopuolella"
 
 msgid "Minted {}"
 msgstr "Laskettu liikkeeseen {}"
@@ -1764,7 +1764,7 @@ msgid "No frozen dust"
 msgstr "Ei jäädytettyä pölyä"
 
 msgid "No futures yet"
-msgstr "Ei vielä aikalukittuja maksuja"
+msgstr "Ei vielä Future-maksuja"
 
 msgid "No incoming locks"
 msgstr "Ei saapuvia lukituksia"
@@ -2315,6 +2315,9 @@ msgstr "Lähetä kaikki"
 msgid "Send all instead"
 msgstr "Lähetä sittenkin kaikki"
 
+msgid "Send failed: "
+msgstr "Lähetys epäonnistui: "
+
 msgid "Send failed: {}"
 msgstr "Lähetys epäonnistui: {}"
 
@@ -2475,13 +2478,13 @@ msgid "Special (asset) fee"
 msgstr "Erikoiskulu (omaisuuserä)"
 
 msgid "Special (asset) fee {}"
-msgstr "Omaisuuserän lisämaksu {}"
+msgstr "Omaisuuserän lisäkulu {}"
 
 msgid "Special (future) fee"
 msgstr "Erikoiskulu (Future-maksu)"
 
 msgid "Special (future) fee {}"
-msgstr "Aikalukitun maksun lisämaksu {}"
+msgstr "Future-maksun lisäkulu {}"
 
 msgid "Special fee"
 msgstr "Erikoiskulu"
@@ -2583,7 +2586,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Laajennettua avainta ei voi lukea. Liitä se uudelleen kokonaisena ja muuttamattomana"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Tiedostoa ei voi lukea Raptoreum Core -lompakkovedoksena. Valitse dumpwallet-komennon luoma tiedosto"
+msgstr "Tiedostoa ei voi lukea Raptoreum Core -avainvientitiedostona. Valitse dumpwallet-komennon luoma tiedosto"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Tämä ei ole Raptoreum-osoite. Tarkista ja yritä uudelleen"
@@ -2625,13 +2628,13 @@ msgid "The certificate of "
 msgstr "Palvelimen "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Sertifikaattia osoitteessa {} ei voi tarkistaa, koska tallennettu sertifikaattitiedosto ({} datakansiosta) on vaurioitunut, joten lompakko ei käytä tätä palvelinta: siirrä tiedosto pois aloittaaksesi alusta"
+msgstr "Palvelimen {} varmennetta ei voi tarkistaa, koska tallennettujen varmenteiden tiedosto ({} datakansiossa) on vaurioitunut. Lompakko ei siksi käytä tätä palvelinta. Siirrä tiedosto sivuun, jotta voit aloittaa alusta"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Sertifikaattia osoitteessa {} ei voi tallentaa, koska tallennettua sertifikaattitiedostoa ({} datakansiosta) ei voi kirjoittaa, joten lompakko ei käytä tätä palvelinta: tarkista, että datakansio on kirjoitettavissa ja ei ole täynnä"
+msgstr "Palvelimen {} varmennetta ei voi tallentaa, koska tallennettujen varmenteiden tiedostoon ({} datakansiossa) ei voi kirjoittaa. Lompakko ei siksi käytä tätä palvelinta. Tarkista, että datakansioon voi kirjoittaa ja että siellä on tilaa"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Sertifikaatti osoitteessa {} muuttui, joten lompakko ei käytä tätä palvelinta: palvelimella saattaa olla uusi avain tai joku saattaa keskeyttää yhteyden"
+msgstr "Palvelimen {} varmenne on muuttunut. Lompakko ei siksi käytä tätä palvelinta. Palvelimella saattaa olla uusi avain tai joku saattaa siepata yhteyden"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Salasanan vaihtoa ei voitu vahvistaa. Avaa lompakon lukitus uudella salasanallasi. Jos uutta salasanaa ei hyväksytä, vanha salasanasi toimii edelleen."
@@ -2778,7 +2781,7 @@ msgid "The passwords don't match"
 msgstr "Salasanat eivät täsmää"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Palautuslauseessa on oltava 12 tai 24 sanaa"
+msgstr "Palautussanoja on oltava 12 tai 24"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Esikatselua ei voitu ladata. Yritä myöhemmin uudelleen"
@@ -3015,7 +3018,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Tässä lompakossa on vain tuotuja avaimia, joten uutta osoitetta ei ole saatavilla. Valitse jokin lompakon nykyisistä osoitteista."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Lompakossa on liian monta maksua Nopea tuonti -toiminnon käyttöön. Siirrytään vertaisverkkoon, joka on hitaampi ja suojaa yksityisyyttä paremmin."
+msgstr "Tässä lompakossa on liian monta maksua, jotta sen voisi tuoda nopeassa tilassa. Siirrytään vertaisverkkoon, joka on hitaampi ja suojaa yksityisyyttä paremmin."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Tässä lompakossa on liian monta pientä kolikkoa, jotta ne voisi lähettää yhdessä tapahtumassa."
@@ -3225,7 +3228,7 @@ msgid "Unique IDs"
 msgstr "Yksilölliset tunnukset"
 
 msgid "Unique IDs: {}"
-msgstr "Yksilölliset tunnisteet: {}"
+msgstr "Yksilölliset tunnukset: {}"
 
 msgid "Unknown script"
 msgstr "Tuntematon skripti"
@@ -3497,8 +3500,8 @@ msgstr "Osoitteesi"
 msgid "Your answer was not saved. Try again."
 msgstr "Vastaustasi ei tallennettu. Yritä uudelleen."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Omaisuuserät pysyvät tässä lompakossa. Lähetä ne Omaisuuserät-sivulta."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Omaisuuseräsi pysyvät tässä lompakossa. Jos haluat siirtää nekin, lähetä ne ennen RTM:n lähettämistä, koska niiden lähettämisestä perittävä kulu maksetaan RTM:nä."
 
 msgid "Your code"
 msgstr "Koodisi"
@@ -3582,7 +3585,7 @@ msgid "checking earlier blocks for newly covered addresses"
 msgstr "tarkistetaan aiempia lohkoja juuri seurantaan lisättyjen osoitteiden varalta"
 
 msgid "checking {} withheld transactions"
-msgstr "tarkistetaan {} sivuun jätettyä transaktiota"
+msgstr "tarkistetaan {} sivuun jätettyä tapahtumaa"
 
 msgid "clipboard unavailable or no address"
 msgstr "leikepöytä ei ole käytettävissä tai osoitetta ei ole"
@@ -3624,7 +3627,7 @@ msgid "e.g. main"
 msgstr "esim. päälompakko"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "electrum nopea palautus: eheyttä ei ole ristitarkistettu (toinen palvelin ei ole tavoitettavissa) — palautus säilytetään"
+msgstr "Nopea palautus Electrum-palvelimelta: palautuksen kattavuutta ei voitu varmistaa toiselta palvelimelta, koska sellaista ei tavoitettu. Palautus säilytetään"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled-arvon on oltava totuusarvo"
@@ -3669,7 +3672,7 @@ msgid "fetch previews without asking"
 msgstr "hanki esikatselut kysymättä"
 
 msgid "few peers: {}"
-msgstr "vähän vertaissolmuja: {}"
+msgstr "vähän vertaisia: {}"
 
 msgid "field"
 msgstr "kenttä"
@@ -3771,7 +3774,7 @@ msgid "locked"
 msgstr "lukittu"
 
 msgid "looking for fast peers"
-msgstr "etsitään nopeita vertaissolmuja"
+msgstr "etsitään nopeita vertaisia"
 
 msgid "name check card"
 msgstr "nimien tarkistuskortti"
@@ -3840,10 +3843,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… tai liitä"
 
 msgid "reading 1 block for futures and assets"
-msgstr "luetaan 1 lohko aikalukittujen maksujen ja omaisuuserien löytämiseksi"
+msgstr "luetaan 1 lohko Future-maksujen ja omaisuuserien löytämiseksi"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "luetaan {} lohkoa aikalukittujen maksujen ja omaisuuserien löytämiseksi"
+msgstr "luetaan {} lohkoa Future-maksujen ja omaisuuserien löytämiseksi"
 
 msgid "reconnect failed: {}"
 msgstr "yhteyden muodostaminen uudelleen epäonnistui: {}"
@@ -3900,10 +3903,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled-arvon on oltava totuusarvo"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "pölyrajan alittava RTM-vaihtoraha ({} sat) lisättiin siirtomaksuun"
+msgstr "pölyrajan alittava RTM-vaihtoraha ({} sat) lisättiin kuluun"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "pölyrajan alittava vaihtoraha ({} sat) lisättiin siirtomaksuun"
+msgstr "pölyrajan alittava vaihtoraha ({} sat) lisättiin kuluun"
 
 msgid "subnet"
 msgstr "aliverkko"
@@ -3933,7 +3936,7 @@ msgid "this future costs "
 msgstr "tämä Future-maksu maksaa "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Tästä aikalukitusta maksusta peritään louhintamaksun lisäksi {} RTM verkkomaksuja"
+msgstr "Tästä Future-maksusta peritään {} RTM verkkokuluja louhijalle maksettavan kulun lisäksi"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format:n on oltava \"12h\" tai \"24h\" (saatiin {})"
@@ -4053,19 +4056,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} / {} yhdistetty. Yksi transaktio jäi hyväksymättä, ja sen {} ovat ennallaan."
+msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä, ja sen {} ovat ennallaan."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} / {} yhdistetty. Yksi transaktio jäi hyväksymättä, ja sen {} on ennallaan."
+msgstr "{} / {} yhdistetty. Yksi tapahtuma jäi hyväksymättä, ja sen {} on ennallaan."
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} / {} yhdistetty; {} tapahtumaa ei hyväksytty"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} / {} yhdistetty; {} transaktiota ei hyväksytty: niiden {} pysyvät muuttumattomina"
+msgstr "{} / {} yhdistetty. {} tapahtumaa ei hyväksytty. Niiden {} pysyvät muuttumattomina"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} / {} yhdistetty; {} transaktiota ei hyväksytty: niiden {} pysyy muuttumattomana"
+msgstr "{} / {} yhdistetty. {} tapahtumaa ei hyväksytty. Niiden {} pysyy muuttumattomana"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "Yhteys {} / {} vertaiseen, {} {}"

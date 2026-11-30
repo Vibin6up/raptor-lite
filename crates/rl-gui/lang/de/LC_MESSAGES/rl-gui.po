@@ -572,9 +572,6 @@ msgstr "Starkes Passwort"
 msgid "Choose a wallet name"
 msgstr "Namen für das Wallet eingeben"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Wählen Sie, wie Sie beginnen möchten: ein neues Wallet erstellen, ein Wallet mit seinen Wiederherstellungswörtern oder einer Sicherungsdatei wiederherstellen oder einen privaten Schlüssel oder eine Dump-Datei importieren."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Wählen Sie eine Adresse aus diesem Wallet"
 
@@ -784,6 +781,9 @@ msgstr "Die Zusammenfassung konnte nicht geplant werden. Versuchen Sie es erneut
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Die Electrum-Server konnten nicht erreicht werden. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet. Das dauert länger, schützt aber Ihre Privatsphäre besser."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Das Netzwerk konnte nicht erreicht werden, daher wurde nichts gesendet. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Wallet-Datei konnte nicht gelesen oder gespeichert werden. Prüfen Sie den Ordner und den freien Speicherplatz, dann versuchen Sie es erneut"
@@ -1173,7 +1173,7 @@ msgid "From"
 msgstr "Von"
 
 msgid "Frozen coins stay in this wallet."
-msgstr "Gefrorene Coins verbleiben in diesem Wallet."
+msgstr "Eingefrorene Coins verbleiben in diesem Wallet."
 
 msgid "Full history cost"
 msgstr "Aufwand für den vollständigen Transaktionsverlauf"
@@ -1275,7 +1275,7 @@ msgid "Import a wallet"
 msgstr "Wallet importieren"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Import abgebrochen – die WIF-Eingabe wurde verworfen"
+msgstr "Import abgebrochen – das Eingabefeld für den privaten Schlüssel im WIF-Format wurde geleert"
 
 msgid "Import progress"
 msgstr "Importfortschritt"
@@ -1506,7 +1506,7 @@ msgid "Maturing balance "
 msgstr "Guthaben in der Reifezeit "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Reifende Coins verbleiben in diesem Wallet."
+msgstr "Coins in der Reifezeit verbleiben in diesem Wallet."
 
 msgid "Max 0.01 RTM"
 msgstr "Max. 0,01 RTM"
@@ -2112,7 +2112,7 @@ msgid "Restore a wallet"
 msgstr "Wallet wiederherstellen"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Wiederherstellung abgebrochen – die eingegebenen Wörter wurden verworfen"
+msgstr "Wiederherstellung abgebrochen – die Wiederherstellungswörter wurden aus der Eingabe entfernt"
 
 msgid "Restore from a backup file"
 msgstr "Aus Sicherungsdatei wiederherstellen"
@@ -2248,6 +2248,9 @@ msgstr "Alles senden"
 
 msgid "Send all instead"
 msgstr "Stattdessen alles senden"
+
+msgid "Send failed: "
+msgstr "Senden fehlgeschlagen: "
 
 msgid "Send failed: {}"
 msgstr "Senden fehlgeschlagen: {}"
@@ -2550,13 +2553,13 @@ msgid "The certificate of "
 msgstr "Das Zertifikat von "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Das Zertifikat von {} kann nicht geprüft werden, da die gespeicherte Zertifikatsdatei ({} im Datenordner) beschädigt ist, daher verwendet die Wallet diesen Server nicht: Verschieben Sie diese Datei, um neu zu beginnen."
+msgstr "Das Zertifikat von {} kann nicht geprüft werden, da die Datei mit den gespeicherten Zertifikaten ({} im Datenordner) beschädigt ist. Daher verwendet das Wallet diesen Server nicht. Verschieben Sie diese Datei aus dem Datenordner, um neu zu beginnen."
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Das Zertifikat von {} kann nicht gespeichert werden, da die gespeicherte Zertifikatsdatei ({} im Datenordner) nicht beschrieben werden kann, daher verwendet die Wallet diesen Server nicht: Prüfen Sie, ob der Datenordner beschreibbar und nicht voll ist."
+msgstr "Das Zertifikat von {} kann nicht gespeichert werden, da die Datei mit den gespeicherten Zertifikaten ({} im Datenordner) nicht beschrieben werden kann, daher verwendet das Wallet diesen Server nicht: Prüfen Sie, ob der Datenordner beschreibbar und nicht voll ist."
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Das Zertifikat von {} hat sich geändert, daher verwendet die Wallet diesen Server nicht: Der Server hat möglicherweise einen neuen Schlüssel oder jemand fängt die Verbindung ab"
+msgstr "Das Zertifikat von {} hat sich geändert. Daher verwendet das Wallet diesen Server nicht. Der Server hat möglicherweise einen neuen Schlüssel, oder jemand könnte die Verbindung abfangen."
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Die Änderung konnte nicht bestätigt werden. Entsperren Sie das Wallet mit dem neuen Passwort. Wird es abgelehnt, funktioniert das alte Passwort weiterhin."
@@ -2940,7 +2943,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Dieses Wallet enthält nur importierte Schlüssel und kann deshalb keine neue Adresse erzeugen. Wählen Sie eine seiner vorhandenen Adressen."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Dieses Wallet enthält zu viele Zahlungen für den Schnellimport. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet (langsamer, privater)."
+msgstr "Dieses Wallet enthält zu viele Zahlungen für einen Import im Schnellmodus. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet (langsamer, privater)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Dieses Wallet hat zu viele kleine Coins, um sie in einer Transaktion zu senden."
@@ -3419,8 +3422,8 @@ msgstr "Ihre Adressen"
 msgid "Your answer was not saved. Try again."
 msgstr "Ihre Antwort wurde nicht gespeichert. Versuchen Sie es erneut."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Ihre Assets verbleiben in diesem Wallet. Senden Sie sie von der Assets-Seite aus."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Ihre Assets verbleiben in diesem Wallet. Wenn Sie sie ebenfalls übertragen möchten, senden Sie zuerst die Assets und danach Ihre RTM. Für die Gebühr der Asset-Zahlung benötigen Sie RTM."
 
 msgid "Your code"
 msgstr "Ihr Code"
@@ -3501,10 +3504,10 @@ msgid "change error"
 msgstr "Fehler beim Ändern"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "Frühere Blöcke auf neu erfasste Adressen prüfen"
+msgstr "Prüfe frühere Blöcke auf neu erfasste Adressen"
 
 msgid "checking {} withheld transactions"
-msgstr "{} zurückgehaltene Transaktionen prüfen"
+msgstr "Prüfe {} zurückgehaltene Transaktionen"
 
 msgid "clipboard unavailable or no address"
 msgstr "Zwischenablage nicht verfügbar oder keine Adresse"
@@ -3546,7 +3549,7 @@ msgid "e.g. main"
 msgstr "z. B. main"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Electrum-Schnellwiederherstellung: Vollständigkeit nicht gegengeprüft (kein zweiter Server erreichbar) — die Wiederherstellung wird beibehalten."
+msgstr "Electrum-Wiederherstellung im Schnellmodus: Vollständigkeit nicht gegengeprüft (kein zweiter Server erreichbar) – die Wiederherstellung wird beibehalten."
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled muss ein boolescher Wert sein"
@@ -3681,7 +3684,7 @@ msgid "locked"
 msgstr "gesperrt"
 
 msgid "looking for fast peers"
-msgstr "Schnelle Peers suchen"
+msgstr "Suche nach schnellen Peers"
 
 msgid "name check card"
 msgstr "Karte zur Namensprüfung"
@@ -3750,10 +3753,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… oder einfügen"
 
 msgid "reading 1 block for futures and assets"
-msgstr "1 Block auf Futures und Assets prüfen"
+msgstr "Durchsuche 1 Block nach Futures und Assets"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "{} Blöcke auf Futures und Assets prüfen"
+msgstr "Durchsuche {} Blöcke nach Futures und Assets"
 
 msgid "reconnect failed: {}"
 msgstr "Neuverbindung fehlgeschlagen: {}"
@@ -3810,10 +3813,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled muss ein boolescher Wert sein"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "Sub-Dust-RTM-Wechselgeld {} Sats in die Gebühr aufgenommen"
+msgstr "Das RTM-Wechselgeld von {} Sats lag unter der Grenze für Kleinstbeträge und wurde der Gebühr zugeschlagen."
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Sub-Dust-Wechselgeld {} Sats in die Gebühr aufgenommen"
+msgstr "Das Wechselgeld von {} Sats lag unter der Grenze für Kleinstbeträge und wurde der Gebühr zugeschlagen."
 
 msgid "subnet"
 msgstr "Subnetz"
@@ -3843,7 +3846,7 @@ msgid "this future costs "
 msgstr "dieses Future kostet "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Die Netzwerkgebühren für dieses Future betragen {} RTM und kommen zur Minergebühr hinzu"
+msgstr "Die Netzwerkgebühren für dieses Future betragen {} RTM und kommen zur Miner-Gebühr hinzu"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format muss \"12h\" oder \"24h\" sein (erhalten: {})"

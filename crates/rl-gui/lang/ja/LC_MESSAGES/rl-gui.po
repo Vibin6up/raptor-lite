@@ -297,7 +297,7 @@ msgid "Amount (fiat)"
 msgstr "金額 (法定通貨)"
 
 msgid "Amount ({})"
-msgstr "数量 ({})"
+msgstr "金額 ({})"
 
 msgid "Amount copied"
 msgstr "金額をコピーしました"
@@ -357,16 +357,16 @@ msgid "Ask the Electrum servers"
 msgstr "Electrumサーバーに問い合わせ"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "{}にこのアセットのメタデータを要求しますか？サーバーには、あなたがこのアセットに関心を持っていることが伝わります。"
+msgstr "このアセットのメタデータを取得するため、{} に問い合わせますか？サーバーには、このアセットに関心があることが伝わります。"
 
 msgid "Asking the Electrum servers"
 msgstr "Electrumサーバーに問い合わせ中"
 
 msgid "Asking the server…"
-msgstr "サーバーに要求中…"
+msgstr "サーバーに問い合わせ中…"
 
 msgid "Asking {}…"
-msgstr "{} に要求中…"
+msgstr "{} に問い合わせ中…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Electrumサーバーに問い合わせます。サーバーにはあなたのIPアドレスと、照会するアドレスが伝わります（VPNで送信元のIPアドレスを隠せます）。"
@@ -587,9 +587,6 @@ msgstr "強固なパスワードを設定"
 msgid "Choose a wallet name"
 msgstr "ウォレット名を選択してください"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "新しいウォレットの作成、リカバリーワードまたはバックアップファイルからの復元、秘密鍵またはダンプファイルのインポートのいずれかを選択してください。"
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "このウォレットのアドレスを1つ選択してください"
 
@@ -630,7 +627,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "所定の数のブロックが追加されるか、所定の時間が経過するとロックが解除されるフューチャーのコインです。"
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "未来にロックされたコインはこのウォレットに留まります。"
+msgstr "フューチャーでロックされたコインはこのウォレットに留まります。"
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "まだ使用できないコインはこのウォレットに留まります。"
@@ -802,6 +799,9 @@ msgstr "統合の計画を作成できませんでした。もう一度お試し
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum サーバーに接続できなかったため、ピアツーピアネットワークを使用します（時間はかかりますが、プライバシー保護が強まります）。"
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "ネットワークに接続できなかったため、何も送信されませんでした。インターネット接続を確認して、もう一度お試しください"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "ウォレットファイルを読み取ったり保存したりできません。フォルダと空きディスク容量を確認して、再試行してください"
@@ -1302,7 +1302,7 @@ msgid "Import a wallet"
 msgstr "ウォレットをインポート"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "インポートはキャンセルされました。入力されたWIF秘密鍵を消去しました"
+msgstr "インポートはキャンセルされました。入力された WIF 秘密鍵を消去しました"
 
 msgid "Import progress"
 msgstr "インポートの進捗"
@@ -1443,7 +1443,7 @@ msgid "Load preview?"
 msgstr "プレビューを読み込みますか？"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "{}からプレビューを読み込みますか？ゲートウェイには、あなたのIPアドレスと、どのアセットを開いたかが伝わります。"
+msgstr "{} からプレビューを読み込みますか？ゲートウェイには、接続元のIPアドレスと、どのアセットを開いたかが伝わります。"
 
 msgid "Loading activity…"
 msgstr "アクティビティを読み込み中…"
@@ -1548,7 +1548,7 @@ msgid "Maturing balance "
 msgstr "解禁待ちの報酬残高 "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "満期を迎えるコインはこのウォレットに留まります。"
+msgstr "解禁待ちの報酬コインはこのウォレットに留まります。"
 
 msgid "Max 0.01 RTM"
 msgstr "最大 0.01 RTM"
@@ -1623,7 +1623,7 @@ msgid "Mint to another wallet?"
 msgstr "他のウォレットに発行しますか？"
 
 msgid "Mint to {}"
-msgstr "{}に発行"
+msgstr "発行先：{}"
 
 msgid "Mint {}"
 msgstr "{} を発行"
@@ -2127,7 +2127,7 @@ msgid "Recipient gets"
 msgstr "受取額"
 
 msgid "Recipient gets {}"
-msgstr "受取額 {}"
+msgstr "受取人が受け取る金額 {}"
 
 msgid "Reconnecting"
 msgstr "再接続中"
@@ -2311,6 +2311,9 @@ msgstr "全額送金"
 
 msgid "Send all instead"
 msgstr "代わりに全額送金"
+
+msgid "Send failed: "
+msgstr "送信失敗: "
 
 msgid "Send failed: {}"
 msgstr "送信に失敗しました: {}"
@@ -2580,7 +2583,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "その拡張鍵は読み取れません。省略や変更をせずに、全体を貼り付け直してください"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "そのファイルは Raptoreum Core のダンプとして読み取れません。dumpwallet が作成したファイルを選択してください"
+msgstr "そのファイルは Raptoreum Core のダンプファイルとして読み取れません。dumpwallet が作成したファイルを選択してください"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Raptoreum アドレスではありません。確認して再試行してください"
@@ -2592,7 +2595,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "Electrumサーバーには、このウォレットのアドレスが伝わります。プロキシが無効の場合は、あなたのIPアドレスも伝わります。Raptor Liteはサーバーからの情報を、自ら検証したブロックヘッダーと照合します。"
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Electrum サーバーでリクエストを完了できませんでした。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
+msgstr "Electrumサーバーがリクエストを完了できませんでした。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum サーバーの応答が遅いため、ピアツーピアネットワークを使用します（時間はかかりますが、プライバシー保護が強まります）。"
@@ -2622,10 +2625,10 @@ msgid "The certificate of "
 msgstr "証明書（ "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "保存された証明書ファイル（データフォルダ内の {}）が破損しているため、{} の証明書を照合できません。ウォレットはこのサーバーを使用しません。ファイルを移動してやり直してください"
+msgstr "{} の証明書を照合できません。保存された証明書ファイル（データフォルダ内の {}）が破損しているため、ウォレットはこのサーバーを使用しません。ファイルを移動してやり直してください"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "保存された証明書ファイル（データフォルダ内の {}）に書き込めないため、{} の証明書を記録できません。ウォレットはこのサーバーを使用しません。データフォルダが書き込み可能で、容量が満杯でないことを確認してください"
+msgstr "{} の証明書を記録できません。保存された証明書ファイル（データフォルダ内の {}）に書き込めないため、ウォレットはこのサーバーを使用しません。データフォルダに書き込めることと、空き容量があることを確認してください"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{} の証明書が変更されたため、ウォレットはこのサーバーを使用しません。サーバーに新しい鍵があるか、誰かが接続を傍受している可能性があります"
@@ -2964,7 +2967,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "この支払いはまだ成立する可能性があります。再送する前にアクティビティを確認してください"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "この送金はまだ成立する可能性があります。再度送金する前に、アクティビティを確認してください。"
+msgstr "この支払いはまだ成立する可能性があります。再度送金する前に、アクティビティを確認してください。"
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "この計画は期限切れまたは差し替えられました。何も送信されませんでした。もう一度確認してください"
@@ -3003,7 +3006,7 @@ msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "このウォレットはこのアセットの所有者ではないため、発行できません。"
 
 msgid "This wallet has no coins it can send right now."
-msgstr "このウォレットには、現在送信できるコインがありません。"
+msgstr "このウォレットには、現在送金できるコインがありません。"
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "このウォレットにはリカバリーワードがありません。このパスワードを忘れると、このウォレットに保存した鍵は復元できません。元の鍵またはファイルを保管してください。"
@@ -3012,7 +3015,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "このウォレットにはインポートした鍵しかないため、新しいアドレスはありません。このウォレットにあるアドレスから選んでください。"
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "支払い件数が多すぎるため、このウォレットは高速インポートを利用できません。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
+msgstr "支払い件数が多すぎるため、このウォレットは高速モードでインポートできません。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "このウォレットには少額のコインが多すぎるため、1件の取引では送金できません。"
@@ -3491,8 +3494,8 @@ msgstr "あなたのアドレス"
 msgid "Your answer was not saved. Try again."
 msgstr "回答が保存されませんでした。もう一度お試しください。"
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "アセットはこのウォレットに留まります。アセットページから送信してください。"
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "アセットはこのウォレットに留まります。アセットも移動する場合は、RTM より先にアセットを送金してください。アセットの送金には手数料として RTM が必要です。"
 
 msgid "Your code"
 msgstr "コード"
@@ -3618,7 +3621,7 @@ msgid "e.g. main"
 msgstr "例: main"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Electrum 高速復元：完全性のクロスチェックなし（第2のサーバーに到達不能）— 復元は保持されます"
+msgstr "Electrum を使った高速モードでの復元：照合に使う別のサーバーに接続できなかったため、復元結果に漏れがないか確認できませんでした。復元結果は保持されます"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled はブール値である必要があります"
@@ -3663,7 +3666,7 @@ msgid "fetch previews without asking"
 msgstr "確認せずにプレビューを取得"
 
 msgid "few peers: {}"
-msgstr "ピアが少数: {}"
+msgstr "ピアが少ない：{}"
 
 msgid "field"
 msgstr "フィールド"
@@ -4035,19 +4038,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} / {} を統合しました。1件の取引が受理されませんでした"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{1}件中{0}件を統合しました。1件の取引は受理されず、その取引の{2}は変更されていません。"
+msgstr "{}件（全{}件中）を統合しました。1件の取引は受理されず、その取引の{}は変更されていません。"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{1}件中{0}件を統合しました。1件の取引は受理されず、その取引の{2}は変更されていません。"
+msgstr "{}件（全{}件中）を統合しました。1件の取引は受理されず、その取引の{}は変更されていません。"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} / {} を統合しました。{} 件の取引が受理されませんでした"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{1}件中{0}件を統合しました。{2}件の取引は受理されず、該当する取引の{3}は変更されていません。"
+msgstr "{}件（全{}件中）を統合しました。{}件の取引は受理されず、該当する取引の{}は変更されていません。"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{1}件中{0}件を統合しました。{2}件の取引は受理されず、該当する取引の{3}は変更されていません。"
+msgstr "{}件（全{}件中）を統合しました。{}件の取引は受理されず、該当する取引の{}は変更されていません。"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "接続中のピア {}/{} · {} {}"

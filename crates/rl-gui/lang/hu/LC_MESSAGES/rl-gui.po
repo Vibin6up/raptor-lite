@@ -360,7 +360,7 @@ msgid "Ask the Electrum servers"
 msgstr "Lekérdezés az Electrum-szerverektől"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Lekéri a kriptoeszköz metaadatait erről a szerverről: {}? A szerver így megtudja, hogy érdekli a kriptoeszköz."
+msgstr "Lekéri az eszköz metaadatait a következő szervertől: {}? A szerver így megtudja, hogy érdekli az eszköz."
 
 msgid "Asking the Electrum servers"
 msgstr "Lekérdezés az Electrum-szerverektől"
@@ -593,9 +593,6 @@ msgstr "Erős jelszó"
 msgid "Choose a wallet name"
 msgstr "Válasszon nevet a tárcának"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Válassza ki, hogyan szeretne kezdeni: létrehozhat új tárcát, visszaállíthat egy meglévőt a hozzá tartozó helyreállítási szavakból vagy egy biztonsági mentési fájlból, illetve importálhat privát kulcsot vagy dumpfájlt."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Válasszon egyet a tárca saját címei közül"
 
@@ -636,10 +633,10 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Időzárolt utalásokban lévő érmék, amelyek megadott számú blokk vagy megadott időtartam elteltével válnak elkölthetővé."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "A jövőbeli ügyletekben zárolt érmék ebben a tárcában maradnak."
+msgstr "Az időzárolt utalásokban zárolt érmék ebben a tárcában maradnak."
 
 msgid "Coins that can't be spent yet stay in this wallet."
-msgstr "A még nem költöthető érmék ebben a tárcában maradnak."
+msgstr "A még nem elkölthető érmék ebben a tárcában maradnak."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "A gazdaságosan meg nem mozgatható kis értékű érméket a tárca beérkezéskor befagyasztja. Ha valamelyiket a többi érmével együtt szeretné elkölteni, oldja fel a befagyasztását."
@@ -741,7 +738,7 @@ msgid "Copy my address"
 msgstr "Címem másolása"
 
 msgid "Copy my address {}"
-msgstr "Saját cím másolása: {}"
+msgstr "Címem másolása: {}"
 
 msgid "Copy output address"
 msgstr "Kimeneti cím másolása"
@@ -808,6 +805,9 @@ msgstr "Nem sikerült megtervezni az egyesítést. Próbálja újra"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Nem sikerült elérni az Electrum-szervereket. A tárca a P2P-hálózatot használja, amely lassabb, de jobban védi az adatokat."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Nem sikerült elérni a hálózatot, így semmi nem lett elküldve. Ellenőrizze az internetkapcsolatot, és próbálja újra"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Nem sikerült beolvasni vagy menteni egy tárcafájlt. Ellenőrizze a mappát és a szabad lemezterületet, majd próbálja újra"
@@ -1026,7 +1026,7 @@ msgid "Enter a password."
 msgstr "Adjon meg egy jelszót."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Adjon meg egy érvényes, 12 vagy 24 szóból álló helyreállítási kifejezést"
+msgstr "Adjon meg egy érvényes, 12 vagy 24 visszaállítási szóból álló sorozatot"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Adjon meg egy érvényes RTM-címet az újonnan kibocsátott egységek fogadásához."
@@ -1053,7 +1053,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Adja meg azt a jelszót, amellyel a mentés készült."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Adja meg a dumpwallet paranccsal létrehozott fájl útvonalát"
+msgstr "Adja meg a dumpwallet paranccsal létrehozott tárcaexportfájl útvonalát"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Adja meg a kétfaktoros hitelesítés (2FA) bekapcsolásakor elmentett visszaállítási kódot és a jelszavát. Ezzel kikapcsolja a 2FA-t, a tárca pedig zárolva marad."
@@ -1065,7 +1065,7 @@ msgid "Enter the wallet password."
 msgstr "Adja meg a tárca jelszavát."
 
 msgid "Enter your WIF private key"
-msgstr "Adja meg a WIF-formátumú privát kulcsát"
+msgstr "Adja meg a WIF formátumú privát kulcsát"
 
 msgid "Enter your account xpub"
 msgstr "Adja meg a fiókja xpub-kulcsát"
@@ -1221,7 +1221,7 @@ msgid "Futures"
 msgstr "Időzárolt utalások"
 
 msgid "Futures history"
-msgstr "Időzárolt tranzakciók előzményei"
+msgstr "Időzárolt utalások előzményei"
 
 msgid "General"
 msgstr "Általános"
@@ -1299,7 +1299,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Ha kikapcsolja ezt a beállítást, a számítógép bármely használója küldhet a tárcából, amíg az fel van oldva."
 
 msgid "Import a dump file"
-msgstr "Dumpfájl importálása"
+msgstr "Tárcaexportfájl importálása"
 
 msgid "Import a private key"
 msgstr "Privát kulcs importálása"
@@ -1308,7 +1308,7 @@ msgid "Import a wallet"
 msgstr "Tárca importálása"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Az importálás megszakítva. A WIF-formátumú privát kulcsot töröltük a beviteli mezőből."
+msgstr "Az importálás megszakítva. A megadott WIF formátumú privát kulcs törölve."
 
 msgid "Import progress"
 msgstr "Az importálás előrehaladása"
@@ -1449,7 +1449,7 @@ msgid "Load preview?"
 msgstr "Előnézet betöltése?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Betölti az előnézetet innen: {}? Az átjáró így megtudja az IP-címét és azt, hogy melyik kriptoeszközt nyitotta meg."
+msgstr "Betölti az előnézetet innen: {}? Az átjáró így megtudja az IP-címét és azt, hogy melyik eszközt nyitotta meg."
 
 msgid "Loading activity…"
 msgstr "Tevékenység betöltése…"
@@ -1554,7 +1554,7 @@ msgid "Maturing balance "
 msgstr "Érés alatt álló egyenleg "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Az érettségre váró érmék ebben a tárcában maradnak."
+msgstr "Az érés alatt álló érmék ebben a tárcában maradnak."
 
 msgid "Max 0.01 RTM"
 msgstr "Max. 0,01 RTM"
@@ -1626,7 +1626,7 @@ msgid "Mint to another wallet?"
 msgstr "Másik tárcába bocsátja ki a tokeneket?"
 
 msgid "Mint to {}"
-msgstr "Kibocsátás erre a címre: {}"
+msgstr "Kibocsátási célcím: {}"
 
 msgid "Mint {}"
 msgstr "Kibocsátás: {}"
@@ -1764,7 +1764,7 @@ msgid "No frozen dust"
 msgstr "Nincs befagyasztott tranzakciós por"
 
 msgid "No futures yet"
-msgstr "Még nincs időzárolt tranzakció"
+msgstr "Még nincs időzárolt utalás"
 
 msgid "No incoming locks"
 msgstr "Nincs bejövő zárolás"
@@ -2175,7 +2175,7 @@ msgid "Restore a wallet"
 msgstr "Tárca visszaállítása"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "A visszaállítás megszakítva. A helyreállítási szavakat töröltük a beviteli mezőből."
+msgstr "A visszaállítás megszakítva. A megadott visszaállítási szavak törölve."
 
 msgid "Restore from a backup file"
 msgstr "Visszaállítás biztonsági mentési fájlból"
@@ -2314,6 +2314,9 @@ msgstr "Teljes egyenleg küldése"
 
 msgid "Send all instead"
 msgstr "Inkább a teljes egyenleg küldése"
+
+msgid "Send failed: "
+msgstr "A küldés sikertelen: "
 
 msgid "Send failed: {}"
 msgstr "A küldés sikertelen: {}"
@@ -2475,13 +2478,13 @@ msgid "Special (asset) fee"
 msgstr "Különleges díj (eszközküldés)"
 
 msgid "Special (asset) fee {}"
-msgstr "Különdíj (kriptoeszköz): {}"
+msgstr "Különdíj (eszköz): {}"
 
 msgid "Special (future) fee"
 msgstr "Különleges díj (időzárolt utalás)"
 
 msgid "Special (future) fee {}"
-msgstr "Különdíj (időzárolt tranzakció): {}"
+msgstr "Különdíj (időzárolt utalás): {}"
 
 msgid "Special fee"
 msgstr "Különleges díj"
@@ -2583,7 +2586,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Ezt a kiterjesztett kulcsot nem lehet beolvasni. Illessze be újra, teljes egészében és módosítás nélkül."
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "A fájl nem olvasható be Raptoreum Core-tárcaexportként. Válassza ki a dumpwallet paranccsal létrehozott fájlt."
+msgstr "A fájl nem olvasható be Raptoreum Core-tárcaexportfájlként. Válassza ki a dumpwallet paranccsal létrehozott fájlt."
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Ez nem Raptoreum-cím. Ellenőrizze, és próbálja újra"
@@ -2625,13 +2628,13 @@ msgid "The certificate of "
 msgstr "A(z) "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "A(z) {} tanúsítványa nem ellenőrizhető, mert a mentett tanúsítványok fájlja ({} a mappában) sérült, ezért a tárca nem használja ezt a szervert: tedd félre a fájlt az újrakezdéshez"
+msgstr "A(z) {} tanúsítványa nem ellenőrizhető, mert a mentett tanúsítványokat tartalmazó fájl ({} az adatmappában) sérült. A tárca ezért nem használja ezt a szervert. Az újrakezdéshez helyezze át a fájlt egy másik mappába."
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "A(z) {} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok fájlja ({} a mappában) nem írható, ezért a tárca nem használja ezt a szervert: ellenőrizd, hogy a mappa írható-e és nem-e tele"
+msgstr "A(z) {} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok fájlja ({} az adatmappában) nem írható, ezért a tárca nem használja ezt a szervert: ellenőrizze, hogy az adatmappa írható-e és nincs-e tele"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "A(z) {} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert: a szervernek új kulcsa lehet, vagy valaki lehallgathatja a kapcsolatot"
+msgstr "A(z) {} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert. Lehet, hogy a szerver új kulcsot használ, vagy valaki a tárca és a szerver közé ékelődött."
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Nem sikerült megerősíteni a módosítást. Oldja fel a tárcát az új jelszavával. Ha a tárca nem fogadja el, a régi jelszava továbbra is működik."
@@ -2778,7 +2781,7 @@ msgid "The passwords don't match"
 msgstr "A jelszavak nem egyeznek"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "A helyreállítási kifejezésnek 12 vagy 24 szóból kell állnia"
+msgstr "A visszaállítási szavak száma 12 vagy 24 lehet"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Nem sikerült betölteni az előnézetet. Próbálja újra később"
@@ -3497,8 +3500,8 @@ msgstr "Saját címek"
 msgid "Your answer was not saved. Try again."
 msgstr "A válasz mentése nem sikerült. Próbálja újra."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Az eszközök ebben a tárcában maradnak. Küldje el őket az Eszközök oldalon."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Az eszközei ebben a tárcában maradnak. Ha ezeket is át szeretné helyezni, az RTM elküldése előtt küldje el őket, mert az eszközök küldési díját RTM-ben kell fizetni."
 
 msgid "Your code"
 msgstr "A kódja"
@@ -3579,7 +3582,7 @@ msgid "change error"
 msgstr "módosítási hiba"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "Korábbi blokkok ellenőrzése az újonnan figyelt címek alapján"
+msgstr "Korábbi blokkok ellenőrzése az újonnan figyelt címek tranzakcióinak kereséséhez"
 
 msgid "checking {} withheld transactions"
 msgstr "{} visszatartott tranzakció ellenőrzése"
@@ -3624,7 +3627,7 @@ msgid "e.g. main"
 msgstr "pl. fő"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "electrum gyors visszaállítás: a teljesség nem ellenőrzött (nincs elérhető második szerver) — a visszaállítás megtartásra kerül"
+msgstr "Gyors visszaállítás Electrum használatával: a teljességet nem ellenőrizték másik szerverrel (nem érhető el második szerver) — a visszaállítás eredménye megmarad"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "Az electrum.enabled-nek logikai értéket kell tartalmaznia"
@@ -3669,7 +3672,7 @@ msgid "fetch previews without asking"
 msgstr "előnézetek letöltése kérdezés nélkül"
 
 msgid "few peers: {}"
-msgstr "keves társ: {}"
+msgstr "kevés hálózati partner: {}"
 
 msgid "field"
 msgstr "mező"
@@ -3690,7 +3693,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: ismeretlen időzóna; a felismert időzóna használata"
 
 msgid "history re-fetched: {}"
-msgstr "előzmények újrafogadva: {}"
+msgstr "előzmények újra lekérve: {}"
 
 msgid "import warning {}: {}"
 msgstr "{}. importálási figyelmeztetés: {}"
@@ -3771,7 +3774,7 @@ msgid "locked"
 msgstr "zárolva"
 
 msgid "looking for fast peers"
-msgstr "Gyors hálózati csomópontok keresése"
+msgstr "Gyors hálózati partnerek keresése"
 
 msgid "name check card"
 msgstr "Névellenőrzési kártya"
@@ -3840,13 +3843,13 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… vagy illessze be"
 
 msgid "reading 1 block for futures and assets"
-msgstr "1 blokk beolvasása időzáras tranzakciók és eszközök kereséséhez"
+msgstr "1 blokk beolvasása időzárolt utalások és eszközök kereséséhez"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "{} blokk beolvasása időzáras tranzakciók és eszközök kereséséhez"
+msgstr "{} blokk beolvasása időzárolt utalások és eszközök kereséséhez"
 
 msgid "reconnect failed: {}"
-msgstr "újra csatlakozás sikertelen: {}"
+msgstr "újracsatlakozás sikertelen: {}"
 
 msgid "refused a link outside the explorer: {}"
 msgstr "A blokkböngészőn kívülre mutató link elutasítva: {}"
@@ -3900,10 +3903,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "A socks5_enabled-nek logikai értéket kell tartalmaznia"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "A minimális kimeneti összegnél kisebb RTM-visszajáró ({} sat) hozzáadódott a díjhoz"
+msgstr "A tranzakciós por küszöbértéke alatti RTM-visszajáró ({} sat) hozzáadódott a díjhoz"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "A minimális kimeneti összegnél kisebb visszajáró ({} sat) hozzáadódott a díjhoz"
+msgstr "A tranzakciós por küszöbértéke alatti visszajáró ({} sat) hozzáadódott a díjhoz"
 
 msgid "subnet"
 msgstr "alhálózat"
@@ -3912,7 +3915,7 @@ msgid "subnets"
 msgstr "alhálózatok"
 
 msgid "the name contains a control character"
-msgstr "a név vezérlő karaktert tartalmaz"
+msgstr "a név vezérlőkaraktert tartalmaz"
 
 msgid "the name is empty"
 msgstr "a név üres"
@@ -3933,7 +3936,7 @@ msgid "this future costs "
 msgstr "ennek az időzárolt utalásnak a díja "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Az időzáras tranzakció hálózati díja {} RTM a bányászdíjon felül"
+msgstr "Az időzárolt utalás hálózati díja {} RTM a bányászdíjon felül"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "A time_format-nek \"12h\" vagy \"24h\" kell lennie (érték: {})"

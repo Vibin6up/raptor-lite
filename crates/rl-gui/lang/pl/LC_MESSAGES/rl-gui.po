@@ -513,10 +513,10 @@ msgid "Cancel"
 msgstr "Anuluj"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Nie można skopiować ze względu na wiele adresów"
+msgstr "Nie można skopiować, ponieważ jest więcej niż jeden adres"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Nie można skopiować ze względu na wiele wyjść"
+msgstr "Nie można skopiować, ponieważ jest więcej niż jedno wyjście"
 
 msgid "Catching up 1 new block"
 msgstr "Synchronizowanie 1 nowego bloku"
@@ -587,9 +587,6 @@ msgstr "Wybierz silne hasło"
 msgid "Choose a wallet name"
 msgstr "Wybierz nazwę portfela"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Wybierz sposób rozpoczęcia: utwórz nowy portfel, przywróć istniejący portfel za pomocą słów odzyskiwania lub z pliku kopii zapasowej albo zaimportuj klucz prywatny lub plik zrzutu."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Wybierz jeden z adresów tego portfela"
 
@@ -630,7 +627,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Monety w płatnościach Future odblokowywane po określonej liczbie bloków lub po upływie określonego czasu."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Monety zablokowane w future pozostają w tym portfelu."
+msgstr "Monety zablokowane w płatnościach Future pozostają w tym portfelu."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Monety, których nie można jeszcze wydać, pozostają w tym portfelu."
@@ -744,7 +741,7 @@ msgid "Copy payment link"
 msgstr "Kopiuj link do płatności"
 
 msgid "Copy transaction ID"
-msgstr "Kopiuj ID transakcji"
+msgstr "Kopiuj identyfikator transakcji"
 
 msgid "Copy transaction id"
 msgstr "Kopiuj identyfikator transakcji"
@@ -802,6 +799,9 @@ msgstr "Nie udało się zaplanować konsolidacji. Spróbuj ponownie"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Nie udało się połączyć z serwerami Electrum. Portfel korzysta z sieci peer-to-peer, co trwa dłużej, ale zapewnia większą prywatność."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Nie udało się połączyć z siecią, więc nic nie zostało wysłane. Sprawdź połączenie z internetem i spróbuj ponownie"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Nie można odczytać ani zapisać pliku portfela. Sprawdź folder i wolne miejsce na dysku, a następnie spróbuj ponownie"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "Wpisz hasło."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Wpisz prawidłową frazę odzyskiwania złożoną z 12 lub 24 słów"
+msgstr "Wpisz prawidłowy zestaw 12 lub 24 słów odzyskiwania"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Wpisz prawidłowy adres RTM, aby odebrać wyemitowane jednostki."
@@ -1050,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Wpisz hasło użyte do utworzenia kopii zapasowej."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Wpisz ścieżkę do pliku utworzonego przez dumpwallet"
+msgstr "Wpisz ścieżkę do pliku eksportu utworzonego przez dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Wpisz kod resetowania zapisany przy włączaniu uwierzytelniania dwuskładnikowego (2FA) oraz hasło. Spowoduje to wyłączenie 2FA. Portfel pozostanie zablokowany."
@@ -1062,7 +1062,7 @@ msgid "Enter the wallet password."
 msgstr "Wpisz hasło portfela."
 
 msgid "Enter your WIF private key"
-msgstr "Wpisz swój klucz prywatny w formacie WIF"
+msgstr "Wpisz swój klucz prywatny WIF"
 
 msgid "Enter your account xpub"
 msgstr "Wpisz klucz xpub swojego konta"
@@ -1212,7 +1212,7 @@ msgid "Futures"
 msgstr "Płatności Future"
 
 msgid "Futures history"
-msgstr "Historia futures"
+msgstr "Historia płatności Future"
 
 msgid "General"
 msgstr "Ogólne"
@@ -1290,7 +1290,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Jeśli wyłączysz tę opcję, każda osoba przy tym komputerze może wysyłać środki, gdy portfel jest odblokowany."
 
 msgid "Import a dump file"
-msgstr "Importuj plik zrzutu"
+msgstr "Importuj plik eksportu"
 
 msgid "Import a private key"
 msgstr "Zaimportuj klucz prywatny"
@@ -1299,7 +1299,7 @@ msgid "Import a wallet"
 msgstr "Importuj portfel"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Anulowano import. Wyczyszczono pole klucza prywatnego w formacie WIF"
+msgstr "Anulowano import. Wyczyszczono pole klucza prywatnego WIF"
 
 msgid "Import progress"
 msgstr "Postęp importu"
@@ -1437,7 +1437,7 @@ msgid "Load preview?"
 msgstr "Wczytać podgląd?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Wczytać podgląd z {}? Bramka pozna Twój adres IP i dowie się, które aktywo otwierasz."
+msgstr "Wczytać podgląd z {}? Bramka pozna twój adres IP i dowie się, które aktywo zostało przez ciebie otwarte."
 
 msgid "Loading activity…"
 msgstr "Ładowanie aktywności…"
@@ -1539,7 +1539,7 @@ msgid "Maturing balance "
 msgstr "Saldo dojrzewające "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Monety dojrzałe pozostają w tym portfelu."
+msgstr "Monety dojrzewające pozostają w tym portfelu."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks. 0,01 RTM"
@@ -1746,7 +1746,7 @@ msgid "No frozen dust"
 msgstr "Brak zamrożonego pyłu"
 
 msgid "No futures yet"
-msgstr "Brak futures"
+msgstr "Brak płatności Future"
 
 msgid "No incoming locks"
 msgstr "Brak przychodzących blokad"
@@ -2160,7 +2160,7 @@ msgid "Restore a wallet"
 msgstr "Przywróć portfel"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Anulowano przywracanie. Usunięto wpisane słowa odzyskiwania"
+msgstr "Anulowano przywracanie. Słowa odzyskiwania usunięto z formularza"
 
 msgid "Restore from a backup file"
 msgstr "Przywróć z pliku kopii zapasowej"
@@ -2293,6 +2293,9 @@ msgstr "Wyślij wszystko"
 
 msgid "Send all instead"
 msgstr "Zamiast tego wyślij wszystko"
+
+msgid "Send failed: "
+msgstr "Wysyłka nie powiodła się: "
 
 msgid "Send failed: {}"
 msgstr "Wysyłka nie powiodła się: {}"
@@ -2460,7 +2463,7 @@ msgid "Special (future) fee"
 msgstr "Opłata specjalna (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Opłata specjalna (futures) {}"
+msgstr "Opłata specjalna (płatność Future) {}"
 
 msgid "Special fee"
 msgstr "Opłata specjalna"
@@ -2562,7 +2565,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Nie można odczytać tego rozszerzonego klucza. Wklej go ponownie, w całości i bez zmian"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Nie można odczytać tego pliku jako zrzutu Raptoreum Core. Wybierz plik zapisany przez dumpwallet"
+msgstr "Nie można odczytać tego pliku jako pliku eksportu z Raptoreum Core. Wybierz plik zapisany przez dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "To nie jest adres Raptoreum. Sprawdź i spróbuj ponownie"
@@ -2607,7 +2610,7 @@ msgid "The certificate of {} can't be checked because the saved certificates fil
 msgstr "Nie można zweryfikować certyfikatu {}, ponieważ plik zapisanych certyfikatów ({} w folderze danych) jest uszkodzony, więc portfel nie używa tego serwera: przenieś ten plik, aby zacząć od nowa"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Nie można zapisać certyfikatu {}, ponieważ nie można zapisać do pliku zapisanych certyfikatów ({} w folderze danych), więc portfel nie używa tego serwera: sprawdź, czy folder danych jest zapisywalny i nie jest pełny"
+msgstr "Nie można zapisać certyfikatu {}, ponieważ nie można zapisać danych w pliku zapisanych certyfikatów ({} w folderze danych), więc portfel nie używa tego serwera: sprawdź, czy masz uprawnienia do zapisu w folderze danych i czy jest w nim wolne miejsce"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "Certyfikat {} uległ zmianie, więc portfel nie używa tego serwera: serwer może mieć nowy klucz lub ktoś może przechwytywać połączenie"
@@ -2757,7 +2760,7 @@ msgid "The passwords don't match"
 msgstr "Hasła nie są identyczne"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Fraza musi zawierać 12 lub 24 słowa"
+msgstr "Zestaw słów odzyskiwania musi zawierać 12 lub 24 słowa"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Nie udało się wczytać podglądu. Spróbuj ponownie później"
@@ -2955,7 +2958,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Ten podgląd nie jest obrazem, który portfel może wyświetlić"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Wymagana liczba słów: {}. Wpisano: {}"
+msgstr "Liczba słów wymagana przy tym przywracaniu: {}. Wpisano: {}"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Ta operacja obejmie 1 transakcję, która połączy {} w jedno wyjście."
@@ -2994,7 +2997,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Ten portfel zawiera wyłącznie zaimportowane klucze, więc nie może wygenerować nowego adresu. Wybierz jeden z istniejących adresów portfela."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Ten portfel zawiera zbyt wiele płatności, by użyć trybu szybkiego importu. Portfel korzysta teraz z wolniejszej sieci peer-to-peer, która zapewnia większą prywatność."
+msgstr "Ten portfel zawiera zbyt wiele płatności, by zaimportować go w trybie szybkim. Portfel korzysta teraz z wolniejszej sieci peer-to-peer, która zapewnia większą prywatność."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Ten portfel ma zbyt wiele małych monet, aby wysłać je w jednej transakcji."
@@ -3476,8 +3479,8 @@ msgstr "Twoje adresy"
 msgid "Your answer was not saved. Try again."
 msgstr "Twoja odpowiedź nie została zapisana. Spróbuj ponownie."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Twoje aktywa pozostają w tym portfelu. Wyślij je ze strony Aktywa."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Twoje aktywa pozostają w tym portfelu. Aby je również przenieść, wyślij je przed RTM, ponieważ ich wysłanie wymaga RTM na opłatę."
 
 msgid "Your code"
 msgstr "Twój kod"
@@ -3603,7 +3606,7 @@ msgid "e.g. main"
 msgstr "np. główny"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "szybkie przywracanie Electrum: kompletność nie została skrzyżowana (brak drugiego osiągalnego serwera) — przywracanie jest zachowane"
+msgstr "przywracanie w trybie szybkim przez Electrum: nie sprawdzono kompletności na drugim serwerze (nie można było się z nim połączyć) — zachowano wynik przywracania"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled musi być wartością logiczną"
@@ -3807,10 +3810,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… lub wklej"
 
 msgid "reading 1 block for futures and assets"
-msgstr "sprawdzanie 1 bloku pod kątem futures i aktywów"
+msgstr "sprawdzanie 1 bloku pod kątem płatności Future i aktywów"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "sprawdzanie {} bloków pod kątem futures i aktywów"
+msgstr "sprawdzanie {} bloków pod kątem płatności Future i aktywów"
 
 msgid "reconnect failed: {}"
 msgstr "ponowne połączenie nie powiodło się: {}"
@@ -3900,7 +3903,7 @@ msgid "this future costs "
 msgstr "ta płatność Future kosztuje "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "oprócz opłaty dla górników ta transakcja futures wymaga opłat sieciowych w wysokości {} RTM"
+msgstr "oprócz opłaty dla górników ta płatność Future wymaga opłat sieciowych w wysokości {} RTM"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format musi być \"12h\" lub \"24h\" (otrzymano {})"

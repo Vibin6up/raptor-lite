@@ -63,7 +63,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr "— önceki ayarlarla yeniden başlatma da başarısız oldu ({})"
 
 msgid ", ready {}"
-msgstr ", hazır {}"
+msgstr ", {} hazır olacak"
 
 msgid ", whichever comes first"
 msgstr ", hangisi önce olursa"
@@ -114,7 +114,7 @@ msgid "12 words"
 msgstr "12 kelime"
 
 msgid "12-hour"
-msgstr "12 saat"
+msgstr "12 saatlik biçim"
 
 msgid "12.5 RTM"
 msgstr "12,5 RTM"
@@ -123,7 +123,7 @@ msgid "24 words"
 msgstr "24 kelime"
 
 msgid "24-hour"
-msgstr "24 saat"
+msgstr "24 saatlik biçim"
 
 msgid "2FA code"
 msgstr "2FA kodu"
@@ -590,9 +590,6 @@ msgstr "Güçlü parola"
 msgid "Choose a wallet name"
 msgstr "Bir cüzdan adı seçin"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Nasıl başlamak istediğinizi seçin: Yeni bir cüzdan oluşturun, mevcut bir cüzdanı kurtarma kelimeleriyle veya yedek dosyasından geri yükleyin ya da bir özel anahtarı veya döküm dosyasını içe aktarın."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Bu cüzdana ait adreslerden birini seçin"
 
@@ -633,7 +630,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Belirlenen sayıda blok geçince veya süre dolunca kilidi açılan vadeli gönderimlerdeki coinler."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Geleceklerde kilitli coinler bu cüzdanda kalır."
+msgstr "Vadeli gönderimlerde kilitli coinler bu cüzdanda kalır."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Henüz harcanamayan coinler bu cüzdanda kalır."
@@ -805,6 +802,9 @@ msgstr "Birleştirme planlanamadı. Tekrar deneyin"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum sunucularına ulaşılamadı. Eşler arası ağ kullanılıyor (daha yavaş, gizliliği daha iyi korur)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Ağa ulaşılamadı, bu nedenle hiçbir şey gönderilmedi. İnternet bağlantınızı kontrol edin ve tekrar deneyin"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Cüzdan dosyası okunamadı veya kaydedilemedi. Klasörü ve boş disk alanını kontrol edin, ardından tekrar deneyin"
@@ -1026,7 +1026,7 @@ msgid "Enter a password."
 msgstr "Bir parola girin."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "12 veya 24 kelimelik geçerli bir kurtarma ifadesi girin"
+msgstr "12 veya 24 kurtarma kelimesinden oluşan geçerli bir dizi girin"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Basılan birimleri almak için geçerli bir RTM adresi girin."
@@ -1065,7 +1065,7 @@ msgid "Enter the wallet password."
 msgstr "Cüzdan parolasını girin."
 
 msgid "Enter your WIF private key"
-msgstr "WIF biçimindeki özel anahtarınızı girin"
+msgstr "WIF özel anahtarınızı girin"
 
 msgid "Enter your account xpub"
 msgstr "Hesabınızın xpub anahtarını girin"
@@ -1218,7 +1218,7 @@ msgid "Futures"
 msgstr "Vadeli gönderimler"
 
 msgid "Futures history"
-msgstr "Vadeli transfer geçmişi"
+msgstr "Vadeli gönderim geçmişi"
 
 msgid "General"
 msgstr "Genel"
@@ -1617,7 +1617,7 @@ msgid "Mint to another wallet?"
 msgstr "Basılan tokenler başka bir cüzdana gönderilsin mi?"
 
 msgid "Mint to {}"
-msgstr "Varlığı {} adresine bas"
+msgstr "Basım alıcısı: {}"
 
 msgid "Mint {}"
 msgstr "{} bas"
@@ -1755,7 +1755,7 @@ msgid "No frozen dust"
 msgstr "Dondurulmuş toz yok"
 
 msgid "No futures yet"
-msgstr "Henüz vadeli transfer yok"
+msgstr "Henüz vadeli gönderim yok"
 
 msgid "No incoming locks"
 msgstr "Gelen kilit yok"
@@ -2309,6 +2309,9 @@ msgstr "Tümünü gönder"
 msgid "Send all instead"
 msgstr "Bunun yerine tümünü gönder"
 
+msgid "Send failed: "
+msgstr "Gönderim başarısız oldu: "
+
 msgid "Send failed: {}"
 msgstr "Gönderim başarısız oldu: {}"
 
@@ -2475,7 +2478,7 @@ msgid "Special (future) fee"
 msgstr "Vadeli gönderime özel ücret"
 
 msgid "Special (future) fee {}"
-msgstr "Özel ücret (vadeli transfer): {}"
+msgstr "Özel ücret (vadeli gönderim): {}"
 
 msgid "Special fee"
 msgstr "Özel ücret"
@@ -2619,13 +2622,13 @@ msgid "The certificate of "
 msgstr "Sunucu sertifikası ( "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "{} sertifikası, veri klasöründeki ({}) kayıtlı sertifikalar dosyası hasarlı olduğu için doğrulanamıyor, bu yüzden cüzdan bu sunucuyu kullanmıyor: baştan başlamak için o dosyayı başka yere taşıyın"
+msgstr "{} sertifikası doğrulanamıyor çünkü veri klasöründeki kayıtlı sertifikalar dosyası ({}) hasarlı. Bu yüzden cüzdan bu sunucuyu kullanmıyor. Baştan başlamak için dosyayı başka bir yere taşıyın"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "{} sertifikası, veri klasöründeki ({}) kayıtlı sertifikalar dosyasına yazılamadığı için kaydedilemiyor, bu yüzden cüzdan bu sunucuyu kullanmıyor: veri klasörünün yazılabilir ve dolu olmadığını kontrol edin"
+msgstr "{} sertifikası, veri klasöründeki kayıtlı sertifikalar dosyasına ({}) yazılamadığı için kaydedilemiyor. Bu yüzden cüzdan bu sunucuyu kullanmıyor. Veri klasörüne yazılabildiğini ve yeterli boş alan olduğunu kontrol edin"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "{} sertifikası değişti, bu yüzden cüzdan bu sunucuyu kullanmıyor: sunucunun yeni bir anahtarı olabilir veya bağlantıyı biri kesiyor olabilir"
+msgstr "{} sertifikası değiştiği için cüzdan bu sunucuyu kullanmıyor. Sunucunun yeni bir anahtarı olabilir veya biri araya girerek bağlantı trafiğini yakalıyor olabilir"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Değişiklik doğrulanamadı. Cüzdanın kilidini yeni parolanızla açmayı deneyin. Yeni parola kabul edilmezse eski parolanız hâlâ geçerlidir."
@@ -2772,7 +2775,7 @@ msgid "The passwords don't match"
 msgstr "Parolalar uyuşmuyor"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Kurtarma ifadesi 12 veya 24 kelimeden oluşmalıdır"
+msgstr "Kurtarma kelimelerinin sayısı 12 veya 24 olmalıdır"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Önizleme yüklenemedi. Daha sonra tekrar deneyin"
@@ -3000,7 +3003,7 @@ msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Bu cüzdan varlığın sahibi olmadığı için basım yapamaz."
 
 msgid "This wallet has no coins it can send right now."
-msgstr "Bu cüzdanda şu an gönderebileceği coin yok."
+msgstr "Bu cüzdanda şu an gönderilebilecek coin yok."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Bu cüzdanda kurtarma kelimeleri yok. Bu parolayı unutursanız cüzdandaki anahtarlar kurtarılamaz. Orijinal anahtarınızı veya dosyanızı saklayın."
@@ -3491,8 +3494,8 @@ msgstr "Adresleriniz"
 msgid "Your answer was not saved. Try again."
 msgstr "Cevabınız kaydedilmedi. Tekrar deneyin."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Varlıklarınız bu cüzdanda kalır. Varlıklar sayfasından gönderin."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Varlıklarınız bu cüzdanda kalır. Bunları da taşımak istiyorsanız önce varlıklarınızı, ardından RTM’nizi gönderin. Varlık gönderim ücretini ödemek için RTM gerekir."
 
 msgid "Your code"
 msgstr "Kodunuz"
@@ -3576,7 +3579,7 @@ msgid "checking earlier blocks for newly covered addresses"
 msgstr "tarama kapsamına yeni giren adresler için önceki bloklar kontrol ediliyor"
 
 msgid "checking {} withheld transactions"
-msgstr "{} bekletilen işlem kontrol ediliyor"
+msgstr "bekletilen {} işlem kontrol ediliyor"
 
 msgid "clipboard unavailable or no address"
 msgstr "pano kullanılamıyor veya adres yok"
@@ -3618,7 +3621,7 @@ msgid "e.g. main"
 msgstr "örn. ana"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "electrum hızlı geri yükleme: bütünlük çapraz doğrulanmadı (ikinci sunucuya ulaşılamıyor) — geri yükleme korundu"
+msgstr "Electrum ile Hızlı geri yüklemenin eksiksiz olup olmadığı başka bir sunucuyla kontrol edilmedi (ikinci bir sunucuya ulaşılamadı) — geri yükleme sonucu korundu"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled bir mantıksal değer olmalıdır"
@@ -3834,10 +3837,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… veya yapıştır"
 
 msgid "reading 1 block for futures and assets"
-msgstr "vadeli transferler ve varlıklar için 1 blok okunuyor"
+msgstr "vadeli gönderimler ve varlıklar için 1 blok okunuyor"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "vadeli transferler ve varlıklar için {} blok okunuyor"
+msgstr "vadeli gönderimler ve varlıklar için {} blok okunuyor"
 
 msgid "reconnect failed: {}"
 msgstr "yeniden bağlanma başarısız: {}"
@@ -3894,10 +3897,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled bir mantıksal değer olmalıdır"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "Toz eşiğinin altındaki RTM para üstü ({} sat) işlem ücretine eklendi"
+msgstr "Toz eşiğinin altındaki RTM para üstü ({} sat) ücrete eklendi"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Toz eşiğinin altındaki para üstü ({} sat) işlem ücretine eklendi"
+msgstr "Toz eşiğinin altındaki para üstü ({} sat) ücrete eklendi"
 
 msgid "subnet"
 msgstr "alt ağ"
@@ -3906,13 +3909,13 @@ msgid "subnets"
 msgstr "alt ağlar"
 
 msgid "the name contains a control character"
-msgstr "isim bir kontrol karakteri içeriyor"
+msgstr "ad bir kontrol karakteri içeriyor"
 
 msgid "the name is empty"
-msgstr "isim boş"
+msgstr "ad boş"
 
 msgid "the name is longer than 64 characters"
-msgstr "isim 64 karakterden uzun"
+msgstr "ad 64 karakterden uzun"
 
 msgid "the recovery words"
 msgstr "kurtarma kelimeleri"
@@ -3927,7 +3930,7 @@ msgid "this future costs "
 msgstr "bu vadeli gönderimin maliyeti "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Bu vadeli transfer için madenci ücretine ek olarak {} RTM ağ ücreti alınır"
+msgstr "Bu vadeli gönderim için madenci ücretine ek olarak {} RTM ağ ücreti alınır"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format \"12h\" veya \"24h\" olmalıdır (alınan: {})"

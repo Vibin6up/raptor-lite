@@ -354,7 +354,7 @@ msgid "Ask the Electrum servers"
 msgstr "Interrogazione dei server Electrum"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Chiedere a {} i metadati di questo asset? Il server saprà che sei interessato a questo asset."
+msgstr "Interrogare {} per ottenere i metadati di questo asset? Il server saprà che sei interessato a questo asset."
 
 msgid "Asking the Electrum servers"
 msgstr "Interrogazione dei server Electrum"
@@ -581,9 +581,6 @@ msgstr "Password robusta"
 msgid "Choose a wallet name"
 msgstr "Scegli un nome per il portafoglio"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Scegli come iniziare: crea un nuovo portafoglio, ripristina un portafoglio usando le sue parole di recupero o un file di backup, oppure importa una chiave privata o un file di dump."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Scegli uno degli indirizzi di questo portafoglio"
 
@@ -796,6 +793,9 @@ msgstr "Impossibile pianificare il consolidamento. Riprova"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Impossibile raggiungere i server Electrum. Il portafoglio usa la rete peer-to-peer, più lenta ma più rispettosa della privacy."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Impossibile raggiungere la rete, quindi non è stato inviato nulla. Controlla la connessione internet e riprova"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Impossibile leggere o salvare un file del portafoglio. Controlla la cartella e lo spazio libero su disco, poi riprova"
@@ -1203,7 +1203,7 @@ msgid "Futures"
 msgstr "Futuri"
 
 msgid "Futures history"
-msgstr "Cronologia dei future"
+msgstr "Cronologia dei futuri"
 
 msgid "General"
 msgstr "Generale"
@@ -1563,7 +1563,7 @@ msgid "Miner fee "
 msgstr "Commissione per i miner "
 
 msgid "Miner fee {}"
-msgstr "Commissione per i minatori {}"
+msgstr "Commissione per i miner {}"
 
 msgid "Minimize"
 msgstr "Riduci a icona"
@@ -1596,7 +1596,7 @@ msgid "Mint to another wallet?"
 msgstr "Coniare token per un altro portafoglio?"
 
 msgid "Mint to {}"
-msgstr "Conia all'indirizzo {}"
+msgstr "Destinazione dei token: {}"
 
 msgid "Mint {}"
 msgstr "Conia {}"
@@ -1734,7 +1734,7 @@ msgid "No frozen dust"
 msgstr "Nessun dust congelato"
 
 msgid "No futures yet"
-msgstr "Nessun future per ora"
+msgstr "Nessun futuro per ora"
 
 msgid "No incoming locks"
 msgstr "Nessun fondo bloccato in entrata"
@@ -2276,6 +2276,9 @@ msgstr "Invia tutto"
 msgid "Send all instead"
 msgstr "Invia invece tutto"
 
+msgid "Send failed: "
+msgstr "Invio non riuscito: "
+
 msgid "Send failed: {}"
 msgstr "Invio non riuscito: {}"
 
@@ -2442,7 +2445,7 @@ msgid "Special (future) fee"
 msgstr "Commissione speciale (futuro)"
 
 msgid "Special (future) fee {}"
-msgstr "Commissione speciale (future) {}"
+msgstr "Commissione speciale (futuro) {}"
 
 msgid "Special fee"
 msgstr "Commissione speciale"
@@ -2538,7 +2541,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Impossibile leggere questa chiave estesa. Incollala di nuovo, completa e senza modifiche"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Impossibile leggere questo file come dump di Raptoreum Core. Seleziona il file scritto da dumpwallet"
+msgstr "Impossibile leggere questo file come dump di Raptoreum Core. Scegli il file scritto da dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Non è un indirizzo Raptoreum. Controllalo e riprova"
@@ -2970,7 +2973,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Questo portafoglio contiene solo chiavi importate e non può generare nuovi indirizzi. Scegli uno degli indirizzi esistenti."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Questo portafoglio contiene troppi pagamenti per la modalità Rapida. Si passa alla rete peer-to-peer, più lenta ma più rispettosa della privacy."
+msgstr "Questo portafoglio contiene troppi pagamenti per l'importazione in modalità veloce. Si passa alla rete peer-to-peer, più lenta ma più rispettosa della privacy."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Questo portafoglio contiene troppe monete di piccolo importo per poterle inviare tutte in un'unica transazione."
@@ -3452,8 +3455,8 @@ msgstr "I tuoi indirizzi"
 msgid "Your answer was not saved. Try again."
 msgstr "La risposta non è stata salvata. Riprova."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "I tuoi asset restano in questo portafoglio. Inviarli dalla pagina Asset."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "I tuoi asset restano in questo portafoglio. Per spostarli anche, inviali prima dei tuoi RTM, perché per inviarli serve RTM per la commissione."
 
 msgid "Your code"
 msgstr "Il tuo codice"
@@ -3522,7 +3525,7 @@ msgid "auto_lock_minutes must be an integer"
 msgstr "auto_lock_minutes deve essere un intero"
 
 msgid "available {} RTM"
-msgstr "disponibili {} RTM"
+msgstr "saldo disponibile {} RTM"
 
 msgid "bottom sheet"
 msgstr "pannello inferiore"
@@ -3579,7 +3582,7 @@ msgid "e.g. main"
 msgstr "es. principale"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "ripristino rapido electrum: completezza non verificata (nessun secondo server raggiungibile) — il ripristino viene mantenuto"
+msgstr "ripristino in modalità veloce con Electrum: completezza non verificata in modo incrociato (nessun secondo server raggiungibile) — il ripristino viene mantenuto"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled deve essere un booleano"
@@ -3780,10 +3783,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… o incolla"
 
 msgid "reading 1 block for futures and assets"
-msgstr "lettura di 1 blocco per rilevare transazioni Future e asset"
+msgstr "lettura di 1 blocco per rilevare futuri e asset"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "lettura di {} blocchi per rilevare transazioni Future e asset"
+msgstr "lettura di {} blocchi per rilevare futuri e asset"
 
 msgid "reconnect failed: {}"
 msgstr "riconnessione non riuscita: {}"
@@ -3873,7 +3876,7 @@ msgid "this future costs "
 msgstr "questo futuro costa "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Questa transazione Future costa {} RTM in commissioni di rete oltre alla commissione per il miner"
+msgstr "Questo futuro costa {} RTM in commissioni di rete oltre alla commissione per i miner"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format deve essere \"12h\" o \"24h\" (ricevuto {})"

@@ -348,7 +348,7 @@ msgid "Ask the Electrum servers"
 msgstr "Electrum-servers raadplegen"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Bij {} de metagegevens van dit asset opvragen? De server komt te weten dat u geïnteresseerd bent in dit asset."
+msgstr "Bij {} de metagegevens van deze asset opvragen? De server komt te weten dat u geïnteresseerd bent in deze asset."
 
 msgid "Asking the Electrum servers"
 msgstr "Electrum-servers raadplegen"
@@ -572,9 +572,6 @@ msgstr "Sterk wachtwoord"
 msgid "Choose a wallet name"
 msgstr "Kies een walletnaam"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Kies hoe u wilt beginnen: maak een nieuwe wallet aan, herstel een wallet met de herstelwoorden of een back-upbestand, of importeer een privésleutel of een dumpbestand."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Kies een van de eigen adressen van deze wallet"
 
@@ -781,6 +778,9 @@ msgstr "De consolidatie kon niet worden gepland. Probeer het opnieuw"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "De Electrum-servers konden niet worden bereikt. De wallet gebruikt nu het peer-to-peernetwerk. Dat is langzamer en biedt meer privacy."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Het netwerk kon niet worden bereikt, dus er is niets verzonden. Controleer uw internetverbinding en probeer het opnieuw"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Een walletbestand kon niet worden gelezen of opgeslagen. Controleer de map en de vrije schijfruimte en probeer het opnieuw"
@@ -1020,7 +1020,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Voer het wachtwoord in waarmee de back-up is gemaakt."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Voer het pad naar uw dumpwallet-bestand in"
+msgstr "Voer het pad in naar het dumpbestand dat dumpwallet heeft aangemaakt"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Voer uw wachtwoord in, samen met de resetcode die u hebt bewaard toen u tweefactorauthenticatie (2FA) inschakelde. Hiermee schakelt u 2FA uit. De wallet blijft vergrendeld."
@@ -1392,7 +1392,7 @@ msgid "Load preview?"
 msgstr "Voorbeeld laden?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "De preview van {} laden? De gateway komt uw IP-adres te weten en ziet welk asset u hebt geopend."
+msgstr "De preview van {} laden? De gateway komt uw IP-adres te weten en ziet welke asset u hebt geopend."
 
 msgid "Loading activity…"
 msgstr "Activiteit laden…"
@@ -1497,7 +1497,7 @@ msgid "Maturing balance "
 msgstr "Saldo in rijping "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Munten die rijpen blijven in deze wallet."
+msgstr "Munten in rijping blijven in deze wallet."
 
 msgid "Max 0.01 RTM"
 msgstr "Max 0,01 RTM"
@@ -1536,7 +1536,7 @@ msgid "Miner fee "
 msgstr "Miningkosten "
 
 msgid "Miner fee {}"
-msgstr "Minerkosten {}"
+msgstr "Miningkosten {}"
 
 msgid "Minimize"
 msgstr "Minimaliseren"
@@ -2243,6 +2243,9 @@ msgstr "Alles verzenden"
 msgid "Send all instead"
 msgstr "Toch alles verzenden"
 
+msgid "Send failed: "
+msgstr "Verzenden mislukt: "
+
 msgid "Send failed: {}"
 msgstr "Verzenden mislukt: {}"
 
@@ -2547,13 +2550,13 @@ msgid "The certificate of "
 msgstr "Het certificaat van "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Het certificaat van {} kan niet worden gecontroleerd omdat het opgeslagen certificatenbestand ({} in de map met gegevens) beschadigd is, dus de wallet gebruikt deze server niet: verplaats dat bestand om opnieuw te beginnen"
+msgstr "Het certificaat van {} kan niet worden gecontroleerd omdat het opgeslagen certificatenbestand ({} in de datamap) beschadigd is, dus de wallet gebruikt deze server niet: verplaats dat bestand naar een andere map om opnieuw te beginnen"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Het certificaat van {} kan niet worden opgeslagen omdat het opgeslagen certificatenbestand ({} in de map met gegevens) niet kan worden geschreven, dus de wallet gebruikt deze server niet: controleer of de map met gegevens schrijfbaar is en niet vol is"
+msgstr "Het certificaat van {} kan niet worden opgeslagen omdat de wallet niet naar het opgeslagen certificatenbestand ({} in de datamap) kan schrijven, dus de wallet gebruikt deze server niet: controleer of de datamap schrijfbaar is en voldoende vrije schijfruimte heeft"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Het certificaat van {} is gewijzigd, dus de wallet gebruikt deze server niet: de server heeft mogelijk een nieuwe sleutel, of iemand intercepteert mogelijk de verbinding"
+msgstr "Het certificaat van {} is gewijzigd, dus de wallet gebruikt deze server niet: de server heeft mogelijk een nieuwe sleutel, of iemand onderschept mogelijk de verbinding"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "De wijziging kon niet worden bevestigd. Ontgrendel met uw nieuwe wachtwoord; als dit wordt geweigerd, werkt uw oude wachtwoord nog steeds."
@@ -2889,7 +2892,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Deze betaling kan alsnog doorgaan. Controleer Activiteit voordat u opnieuw verzendt"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Deze betaling kan alsnog worden verwerkt. Kijk bij Activiteit voordat u de betaling opnieuw verstuurt."
+msgstr "Deze betaling kan alsnog doorgaan. Kijk bij Activiteit voordat u de betaling opnieuw verzendt."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Dit plan is verlopen of vervangen. Er is niets verzonden. Controleer het plan opnieuw"
@@ -3419,8 +3422,8 @@ msgstr "Uw adressen"
 msgid "Your answer was not saved. Try again."
 msgstr "Uw antwoord is niet opgeslagen. Probeer het opnieuw."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Uw assets blijven in deze wallet. Stuur ze vanaf de Assets-pagina."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Uw assets blijven in deze wallet. Wilt u ze ook verplaatsen, verzend ze dan voordat u uw RTM verzendt. U hebt RTM nodig om de verzendkosten voor uw assets te betalen."
 
 msgid "Your code"
 msgstr "Uw code"
@@ -3546,7 +3549,7 @@ msgid "e.g. main"
 msgstr "bijv. Hoofdwallet"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Snel herstel via Electrum: volledigheid niet gecontroleerd (geen tweede server bereikbaar) — het herstel blijft behouden"
+msgstr "Herstellen via Electrum in de modus Snel: volledigheid niet onafhankelijk gecontroleerd (geen tweede server bereikbaar) — het herstel blijft behouden"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled moet een booleaanse waarde zijn"
@@ -3612,7 +3615,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: onbekende time_zone; de gedetecteerde tijdzone wordt gebruikt"
 
 msgid "history re-fetched: {}"
-msgstr "historie opnieuw opgehaald: {}"
+msgstr "geschiedenis opnieuw opgehaald: {}"
 
 msgid "import warning {}: {}"
 msgstr "importwaarschuwing {}: {}"
@@ -3846,7 +3849,7 @@ msgid "this future costs "
 msgstr "deze Future-transactie kost "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Deze future kost {} RTM aan netwerkkosten boven op de minerkosten"
+msgstr "deze Future-transactie kost {} RTM aan netwerkkosten boven op de miningkosten"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format moet \"12h\" of \"24h\" zijn (ontvangen: {})"
@@ -4015,9 +4018,6 @@ msgstr "{} · metadata niet geverifieerd — verzenden uitgeschakeld"
 
 msgid "{} · outside this wallet"
 msgstr "{} · buiten deze wallet"
-
-msgid "{} × {} mints = {} {}"
-msgstr "{} × {} mintacties = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Een peer weigerde het ({}). {}. {}"

@@ -590,9 +590,6 @@ msgstr "Sterkt passord"
 msgid "Choose a wallet name"
 msgstr "Velg et lommeboknavn"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Velg hvordan du vil starte. Opprett en ny lommebok, gjenopprett en lommebok fra gjenopprettingsordene eller en sikkerhetskopifil, eller importer en privat nøkkel eller en dumpfil."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Velg en av lommebokens egne adresser"
 
@@ -633,7 +630,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mynter i tidslåste betalinger som låses opp etter et bestemt antall blokker eller en bestemt tid."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Mynter låst i future-betalinger forblir i denne lommeboken."
+msgstr "Mynter låst i tidslåste betalinger forblir i denne lommeboken."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Mynter som ennå ikke kan brukes, forblir i denne lommeboken."
@@ -805,6 +802,9 @@ msgstr "Kunne ikke planlegge sammenslåingen. Prøv igjen"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Kunne ikke nå Electrum-serverne. Bruker node-til-node-nettverket i stedet. Det er tregere, men gir bedre personvern."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Kunne ikke nå nettverket, så ingenting ble sendt. Sjekk internettforbindelsen og prøv igjen"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Kunne ikke lese eller lagre en lommebokfil. Sjekk mappen og ledig diskplass, og prøv deretter igjen"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "Skriv inn et passord."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Skriv inn en gyldig gjenopprettingsfrase på 12 eller 24 ord"
+msgstr "Skriv inn en gyldig sekvens på 12 eller 24 gjenopprettingsord"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Skriv inn en gyldig RTM-adresse for å motta de utstedte enhetene."
@@ -1062,7 +1062,7 @@ msgid "Enter the wallet password."
 msgstr "Skriv inn passordet for lommeboken."
 
 msgid "Enter your WIF private key"
-msgstr "Skriv inn den private nøkkelen din i WIF-format"
+msgstr "Skriv inn WIF-privatnøkkelen din"
 
 msgid "Enter your account xpub"
 msgstr "Skriv inn xpub for kontoen din"
@@ -1542,7 +1542,7 @@ msgid "Maturing balance "
 msgstr "Saldo under modning "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Mynter som modner forblir i denne lommeboken."
+msgstr "Mynter som modner, forblir i denne lommeboken."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks 0,01 RTM"
@@ -1584,7 +1584,7 @@ msgid "Miner fee "
 msgstr "Gebyr til utvinner "
 
 msgid "Miner fee {}"
-msgstr "Utvinningsgebyr {}"
+msgstr "Gebyr til utvinner {}"
 
 msgid "Minimize"
 msgstr "Minimer"
@@ -2300,6 +2300,9 @@ msgstr "Send alt"
 msgid "Send all instead"
 msgstr "Send alt i stedet"
 
+msgid "Send failed: "
+msgstr "Sending mislyktes: "
+
 msgid "Send failed: {}"
 msgstr "Sending mislyktes: {}"
 
@@ -2604,13 +2607,13 @@ msgid "The certificate of "
 msgstr "Sertifikatet til "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Sertifikatet for {} kan ikke kontrolleres fordi filen med lagrede sertifikater ({} i data-mappen) er skadet, så lommeboken bruker ikke denne serveren: flytt filen til siden for å starte på nytt"
+msgstr "Sertifikatet for {} kan ikke kontrolleres fordi filen med lagrede sertifikater ({} i datamappen) er skadet, så lommeboken bruker ikke denne serveren. Flytt filen ut av datamappen for å starte på nytt"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Sertifikatet for {} kan ikke registreres fordi filen med lagrede sertifikater ({} i data-mappen) ikke kan skrives, så lommeboken bruker ikke denne serveren: sjekk at data-mappen er skrivbar og ikke full"
+msgstr "Sertifikatet for {} kan ikke registreres fordi filen med lagrede sertifikater ({} i datamappen) ikke kan skrives til, så lommeboken bruker ikke denne serveren: sjekk at datamappen er skrivbar og ikke full"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Sertifikatet for {} har endret seg, så lommeboken bruker ikke denne serveren: serveren kan ha en ny nøkkel, eller noen kan avlytte forbindelsen"
+msgstr "Sertifikatet for {} har endret seg, så lommeboken bruker ikke denne serveren. Serveren kan ha en ny nøkkel, eller noen kan ha plassert seg mellom lommeboken og serveren for å fange opp trafikken"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Endringen kunne ikke bekreftes. Lås opp med det nye passordet ditt. Hvis det ikke godtas, fungerer det gamle passordet fortsatt."
@@ -2757,7 +2760,7 @@ msgid "The passwords don't match"
 msgstr "Passordene er ikke like"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Gjenopprettingsfrasen må bestå av 12 eller 24 ord"
+msgstr "Det må være 12 eller 24 gjenopprettingsord"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Forhåndsvisningen kunne ikke lastes. Prøv igjen senere"
@@ -2994,7 +2997,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Denne lommeboken har bare importerte nøkler og kan derfor ikke opprette en ny adresse. Velg en av de eksisterende adressene."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Denne lommeboken har for mange betalinger til å kunne importeres med «Rask import». Lommeboken bruker node-til-node-nettverket i stedet. Det går saktere, men gir bedre personvern."
+msgstr "Denne lommeboken har for mange betalinger til å kunne importeres i rask modus. Lommeboken bruker node-til-node-nettverket i stedet. Det går saktere, men gir bedre personvern."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Lommeboken har for mange mynter med små beløp til at alle kan sendes i én transaksjon."
@@ -3476,8 +3479,8 @@ msgstr "Adressene dine"
 msgid "Your answer was not saved. Try again."
 msgstr "Svaret ditt ble ikke lagret. Prøv igjen."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Aktivene dine forblir i denne lommeboken. Send dem fra Aktivum-siden."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Aktivaene dine forblir i denne lommeboken. Hvis du også vil flytte dem, må du sende dem før du sender RTM. Du trenger RTM for å betale gebyret."
 
 msgid "Your code"
 msgstr "Koden din"
@@ -3603,7 +3606,7 @@ msgid "e.g. main"
 msgstr "f.eks. hoved"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Electrum rask gjenoppretting: fullstendighet ikke krysskontrollert (ingen andre serverer tilgjengelig) — gjenopprettingen beholdes"
+msgstr "Electrum-gjenoppretting i rask modus: Fullstendigheten er ikke krysskontrollert (fikk ikke kontakt med en annen server) — gjenopprettingen beholdes"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled må være en boolsk verdi"
@@ -3648,7 +3651,7 @@ msgid "fetch previews without asking"
 msgstr "henter forhåndsvisninger uten å spørre"
 
 msgid "few peers: {}"
-msgstr "få noder: {}"
+msgstr "få nettverksnoder: {}"
 
 msgid "field"
 msgstr "felt"
@@ -3750,7 +3753,7 @@ msgid "locked"
 msgstr "låst"
 
 msgid "looking for fast peers"
-msgstr "søker etter raske noder"
+msgstr "søker etter raske nettverksnoder"
 
 msgid "name check card"
 msgstr "navnekontrollkort"
@@ -3879,10 +3882,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled må være en boolsk verdi"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "Vekselbeløpet på {} sats i RTM er under minstegrensen og inngår derfor i gebyret"
+msgstr "Vekselbeløpet på {} sats i RTM er under støvgrensen og inngår derfor i gebyret"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Vekselbeløpet på {} sats er under minstegrensen og inngår derfor i gebyret"
+msgstr "Vekselbeløpet på {} sats er under støvgrensen og inngår derfor i gebyret"
 
 msgid "subnet"
 msgstr "subnett"
@@ -3912,7 +3915,7 @@ msgid "this future costs "
 msgstr "denne betalingen med tidslås koster "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Denne tidslåste betalingen koster {} RTM i nettverksgebyr i tillegg til utvinningsgebyret"
+msgstr "Denne tidslåste betalingen koster {} RTM i nettverksgebyr i tillegg til gebyret til utvinner"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format må være \"12h\" eller \"24h\" (fikk {})"

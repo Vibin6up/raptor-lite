@@ -581,9 +581,6 @@ msgstr "Kata laluan kuat"
 msgid "Choose a wallet name"
 msgstr "Pilih nama dompet"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Pilih cara untuk bermula: cipta dompet baharu, pulihkan dompet menggunakan perkataan pemulihan atau fail sandaran, atau import kunci peribadi atau fail dump."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pilih salah satu alamat milik dompet ini"
 
@@ -624,10 +621,10 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Syiling dalam Future yang dibuka kuncinya selepas bilangan blok atau tempoh yang ditetapkan berlalu."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Syiling yang dikunci dalam masa depan kekal dalam dana ini."
+msgstr "Syiling yang dikunci dalam Future kekal dalam dompet ini."
 
 msgid "Coins that can't be spent yet stay in this wallet."
-msgstr "Syiling yang belum boleh dibelanjakan kekal dalam dana ini."
+msgstr "Syiling yang belum boleh dibelanjakan kekal dalam dompet ini."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Syiling yang terlalu kecil nilainya untuk dipindahkan secara berbaloi dibekukan apabila diterima. Nyahbekukan satu syiling untuk membelanjakannya bersama syiling anda yang lain."
@@ -796,6 +793,9 @@ msgstr "Gagal merancang penyatuan. Cuba lagi"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Tidak dapat menghubungi pelayan Electrum. Kini menggunakan rangkaian rakan setara (lebih perlahan, tetapi lebih menjaga privasi)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Gagal menghubungi rangkaian, jadi tiada apa yang dihantar. Semak sambungan internet anda dan cuba lagi"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Gagal membaca atau menyimpan fail dompet. Semak folder dan ruang kosong pada cakera, kemudian cuba lagi"
@@ -1041,7 +1041,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Masukkan kata laluan yang digunakan untuk membuat salinan sandaran."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Masukkan laluan ke fail dumpwallet anda"
+msgstr "Masukkan laluan ke fail eksport anda yang dihasilkan oleh dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Masukkan kod set semula yang anda simpan semasa menghidupkan Pengesahan Dua Faktor (2FA), serta kata laluan anda. Tindakan ini mematikan 2FA. Dompet kekal terkunci."
@@ -1158,7 +1158,7 @@ msgid "Fee must be {} sat/vB"
 msgstr "Kadar yuran mestilah {} sat/vB"
 
 msgid "Fee {}"
-msgstr "Fi {}"
+msgstr "Yuran {}"
 
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Mendapatkan harga semasa RTM daripada CoinGecko. Permintaan itu mendedahkan alamat IP anda kepada CoinGecko."
@@ -1182,7 +1182,7 @@ msgid "From"
 msgstr "Dari"
 
 msgid "Frozen coins stay in this wallet."
-msgstr "Syiling beku kekal dalam dana ini."
+msgstr "Syiling beku kekal dalam dompet ini."
 
 msgid "Full history cost"
 msgstr "Kos mengimbas seluruh sejarah"
@@ -1200,7 +1200,7 @@ msgid "Futures"
 msgstr "Future"
 
 msgid "Futures history"
-msgstr "Sejarah transaksi berjangka"
+msgstr "Sejarah Future"
 
 msgid "General"
 msgstr "Am"
@@ -1278,7 +1278,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Jika anda mematikan tetapan ini, sesiapa yang menggunakan komputer ini boleh menghantar semasa dompet tidak dikunci."
 
 msgid "Import a dump file"
-msgstr "Import fail dump"
+msgstr "Import fail eksport"
 
 msgid "Import a private key"
 msgstr "Import kunci peribadi"
@@ -1521,7 +1521,7 @@ msgid "Maturing balance "
 msgstr "Baki belum matang "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Syiling yang matang kekal dalam dana ini."
+msgstr "Syiling yang belum matang kekal dalam dompet ini."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks 0.01 RTM"
@@ -1560,7 +1560,7 @@ msgid "Miner fee "
 msgstr "Yuran pelombong "
 
 msgid "Miner fee {}"
-msgstr "Fi pelombong {}"
+msgstr "Yuran pelombong {}"
 
 msgid "Minimize"
 msgstr "Minimumkan"
@@ -1728,7 +1728,7 @@ msgid "No frozen dust"
 msgstr "Tiada habuk beku"
 
 msgid "No futures yet"
-msgstr "Belum ada transaksi berjangka"
+msgstr "Belum ada Future"
 
 msgid "No incoming locks"
 msgstr "Tiada Future masuk yang dikunci"
@@ -2279,6 +2279,9 @@ msgstr "Hantar semua"
 msgid "Send all instead"
 msgstr "Hantar semua sebagai ganti"
 
+msgid "Send failed: "
+msgstr "Penghantaran gagal: "
+
 msgid "Send failed: {}"
 msgstr "Penghantaran gagal: {}"
 
@@ -2433,13 +2436,13 @@ msgid "Special (asset) fee"
 msgstr "Yuran khas (aset)"
 
 msgid "Special (asset) fee {}"
-msgstr "Fi khas (aset) {}"
+msgstr "Yuran khas (aset) {}"
 
 msgid "Special (future) fee"
 msgstr "Yuran khas (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Fi khas (transaksi berjangka) {}"
+msgstr "Yuran khas (Future) {}"
 
 msgid "Special fee"
 msgstr "Yuran khas"
@@ -2541,7 +2544,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Kunci lanjutan itu tidak boleh dibaca. Tampal semula, lengkap dan tanpa perubahan"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Fail itu tidak boleh dibaca sebagai dump Raptoreum Core. Pilih fail yang ditulis oleh dumpwallet"
+msgstr "Fail itu tidak boleh dibaca sebagai fail eksport Raptoreum Core. Pilih fail yang dihasilkan oleh dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Bukan alamat Raptoreum. Semak dan cuba lagi"
@@ -2583,13 +2586,13 @@ msgid "The certificate of "
 msgstr "Sijil bagi "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Sijil {} tidak dapat disemak kerana fail sijil tersimpan ({} dalam folder data) rosak, jadi dana tidak menggunakan pelayan ini: alihkan fail itu untuk bermula semula"
+msgstr "Sijil {} tidak dapat disemak kerana fail sijil tersimpan ({} dalam folder data) rosak, jadi dompet tidak menggunakan pelayan ini: alihkan fail itu untuk bermula semula"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Sijil {} tidak dapat direkodkan kerana fail sijil tersimpan ({} dalam folder data) tidak boleh ditulis, jadi dana tidak menggunakan pelayan ini: semak bahawa folder data boleh ditulis dan tidak penuh"
+msgstr "Sijil {} tidak dapat direkodkan kerana fail sijil tersimpan ({} dalam folder data) tidak boleh ditulis, jadi dompet tidak menggunakan pelayan ini: semak bahawa folder data boleh ditulis dan tidak penuh"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Sijil {} telah berubah, jadi dana tidak menggunakan pelayan ini: pelayan mungkin mempunyai kunci baharu, atau seseorang mungkin sedang memintas sambungan"
+msgstr "Sijil {} telah berubah, jadi dompet tidak menggunakan pelayan ini: pelayan mungkin mempunyai kunci baharu, atau seseorang mungkin sedang memintas sambungan"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Penukaran kata laluan tidak dapat disahkan. Buka kunci dengan kata laluan baharu anda. Jika kata laluan baharu ditolak, kata laluan lama anda masih boleh digunakan."
@@ -2964,7 +2967,7 @@ msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dompet ini tidak memiliki aset ini dan tidak boleh menempanya."
 
 msgid "This wallet has no coins it can send right now."
-msgstr "Dana ini tiada syiling yang boleh dihantar sekarang."
+msgstr "Dompet ini tiada syiling yang boleh dihantar sekarang."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Dompet ini tiada perkataan pemulihan. Jika anda terlupa kata laluan ini, kunci dalam dompet tidak dapat dipulihkan. Simpan kunci atau fail asal anda."
@@ -2973,7 +2976,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Dompet ini hanya menyimpan kunci yang diimport, jadi tiada alamat baharu. Pilih salah satu alamat dompet ini."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Dompet ini mempunyai terlalu banyak bayaran untuk diimport dalam mod Pantas. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
+msgstr "Dompet ini mempunyai terlalu banyak bayaran untuk diimport dalam mod cepat. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Dompet ini mempunyai terlalu banyak syiling kecil untuk dihantar dalam satu transaksi."
@@ -3455,8 +3458,8 @@ msgstr "Alamat anda"
 msgid "Your answer was not saved. Try again."
 msgstr "Jawapan anda tidak disimpan. Cuba lagi."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Aset anda kekal dalam dana ini. Hantarkan dari halaman Aset."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Aset anda kekal dalam dompet ini. Untuk memindahkannya juga, hantar aset tersebut sebelum menghantar RTM anda kerana yuran penghantaran aset perlu dibayar dalam RTM."
 
 msgid "Your code"
 msgstr "Kod anda"
@@ -3540,7 +3543,7 @@ msgid "checking earlier blocks for newly covered addresses"
 msgstr "menyemak blok terdahulu untuk alamat yang baru termasuk dalam imbasan"
 
 msgid "checking {} withheld transactions"
-msgstr "memeriksa {} transaksi yang ditahan"
+msgstr "menyemak {} transaksi yang ditahan"
 
 msgid "clipboard unavailable or no address"
 msgstr "papan klip tidak tersedia atau tiada alamat"
@@ -3582,7 +3585,7 @@ msgid "e.g. main"
 msgstr "cth. utama"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "pulih pantas electrum: kelengkapan tidak disemak silang (tiada pelayan kedua boleh dicapai) — pulih disimpan"
+msgstr "pemulihan mod cepat Electrum: kelengkapan hasil pemulihan tidak disemak silang (pelayan kedua tidak dapat dicapai) — hasil pemulihan dikekalkan"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled mestilah nilai Boolean"
@@ -3795,10 +3798,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… atau tampal"
 
 msgid "reading 1 block for futures and assets"
-msgstr "membaca 1 blok untuk transaksi berjangka dan aset"
+msgstr "membaca 1 blok untuk mengesan Future dan aset"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "membaca {} blok untuk transaksi berjangka dan aset"
+msgstr "membaca {} blok untuk mengesan Future dan aset"
 
 msgid "reconnect failed: {}"
 msgstr "penyambungan semula gagal: {}"
@@ -3855,10 +3858,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled mestilah nilai Boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "Baki pulangan RTM sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada fi"
+msgstr "Baki pulangan RTM sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada yuran"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Baki pulangan sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada fi"
+msgstr "Baki pulangan sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada yuran"
 
 msgid "subnet"
 msgstr "subrangkaian"
@@ -3888,7 +3891,7 @@ msgid "this future costs "
 msgstr "kos Future ini ialah "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "Transaksi berjangka ini dikenakan fi rangkaian sebanyak {} RTM sebagai tambahan kepada fi pelombong"
+msgstr "Future ini dikenakan yuran rangkaian sebanyak {} RTM sebagai tambahan kepada yuran pelombong"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format mestilah \"12h\" atau \"24h\" (nilai semasa: {})"

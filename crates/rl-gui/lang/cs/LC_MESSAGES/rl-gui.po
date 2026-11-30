@@ -584,9 +584,6 @@ msgstr "Zvolte silné heslo"
 msgid "Choose a wallet name"
 msgstr "Vyberte název peněženky"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Jak chcete začít? Vytvořte novou peněženku, obnovte ji pomocí slov pro obnovu nebo ze záložního souboru, případně importujte soukromý klíč nebo výpis peněženky."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Vyberte jednu z vlastních adres této peněženky"
 
@@ -627,7 +624,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mince v platbách Future se odemknou po určeném počtu bloků nebo po uplynutí stanovené doby."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Mince uzamčené ve future platbách zůstávají v této peněžence."
+msgstr "Mince zamčené v platbách Future zůstávají v této peněžence."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Mince, které zatím nelze utratit, zůstávají v této peněžence."
@@ -799,6 +796,9 @@ msgstr "Sloučení se nepodařilo naplánovat. Zkuste to znovu"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Nepodařilo se spojit se servery Electrum. Používá se síť peer-to-peer, která je pomalejší, ale lépe chrání soukromí."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Nepodařilo se připojit k síti, nic tedy nebylo odesláno. Zkontrolujte připojení k internetu a zkuste to znovu"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Soubor peněženky se nepodařilo přečíst nebo uložit. Zkontrolujte složku a volné místo na disku a zkuste to znovu"
@@ -1044,7 +1044,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Zadejte heslo použité při vytvoření zálohy."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Zadejte cestu k souboru vytvořenému příkazem dumpwallet"
+msgstr "Zadejte cestu k souboru s exportem peněženky vytvořenému příkazem dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Zadejte resetovací kód, který jste si uložili při zapnutí dvoufaktorového ověření (2FA), a své heslo. Tím se 2FA vypne. Peněženka zůstane zamčená."
@@ -1209,7 +1209,7 @@ msgid "Futures"
 msgstr "Platby Future"
 
 msgid "Futures history"
-msgstr "Historie odložených plateb"
+msgstr "Historie plateb Future"
 
 msgid "General"
 msgstr "Obecné"
@@ -1287,7 +1287,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Pokud tuto volbu vypnete, může kdokoli u tohoto počítače odesílat platby, dokud je peněženka odemčená."
 
 msgid "Import a dump file"
-msgstr "Importovat výpis peněženky"
+msgstr "Importovat soubor s exportem peněženky"
 
 msgid "Import a private key"
 msgstr "Importovat soukromý klíč"
@@ -1539,7 +1539,7 @@ msgid "Maturing balance "
 msgstr "Zůstatek dozrávajících odměn "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Mince dosahující splatnosti zůstávají v této peněžence."
+msgstr "Dozrávající mince zůstávají v této peněžence."
 
 msgid "Max 0.01 RTM"
 msgstr "Max 0,01 RTM"
@@ -1578,7 +1578,7 @@ msgid "Miner fee "
 msgstr "Poplatek těžaři "
 
 msgid "Miner fee {}"
-msgstr "Poplatek pro těžaře {}"
+msgstr "Poplatek těžaři {}"
 
 msgid "Minimize"
 msgstr "Minimalizovat"
@@ -1746,7 +1746,7 @@ msgid "No frozen dust"
 msgstr "Žádný zmrazený prach"
 
 msgid "No futures yet"
-msgstr "Zatím žádné odložené platby"
+msgstr "Zatím žádné platby Future"
 
 msgid "No incoming locks"
 msgstr "Žádné příchozí platby Future"
@@ -2100,7 +2100,7 @@ msgid "Received {}"
 msgstr "Přijato {}"
 
 msgid "Receiving address {}"
-msgstr "Přijímací adresa {}"
+msgstr "Adresa pro příjem {}"
 
 msgid "Recent activity"
 msgstr "Poslední aktivita"
@@ -2294,6 +2294,9 @@ msgstr "Odeslat vše"
 msgid "Send all instead"
 msgstr "Místo toho odeslat vše"
 
+msgid "Send failed: "
+msgstr "Odeslání selhalo: "
+
 msgid "Send failed: {}"
 msgstr "Odeslání selhalo: {}"
 
@@ -2460,7 +2463,7 @@ msgid "Special (future) fee"
 msgstr "Speciální poplatek za platbu Future"
 
 msgid "Special (future) fee {}"
-msgstr "Zvláštní poplatek za odloženou platbu {}"
+msgstr "Zvláštní poplatek za platbu Future {}"
 
 msgid "Special fee"
 msgstr "Speciální poplatek"
@@ -2562,7 +2565,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Tento rozšířený klíč nelze přečíst. Vložte ho znovu celý a beze změn"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Tento soubor nelze načíst jako výpis peněženky z Raptoreum Core. Vyberte soubor vytvořený příkazem dumpwallet"
+msgstr "Tento soubor nelze načíst jako soubor s exportem peněženky z Raptoreum Core. Vyberte soubor vytvořený příkazem dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "To není adresa Raptoreum. Zkontrolujte ji a zkuste to znovu"
@@ -2604,13 +2607,13 @@ msgid "The certificate of "
 msgstr "Certifikát serveru "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Certifikát serveru {} nelze ověřit, protože soubor uložených certifikátů ({}) v datové složce je poškozený, takže peněženka tento server nepoužívá: přesuňte tento soubol do jiné složky pro restart"
+msgstr "Certifikát serveru {} nelze ověřit, protože soubor uložených certifikátů ({}) v datové složce je poškozený, takže peněženka tento server nepoužívá: přesuňte tento soubor jinam, abyste mohli začít znovu"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
 msgstr "Certifikát serveru {} nelze zaznamenat, protože do souboru uložených certifikátů ({}) v datové složce nelze zapisovat, takže peněženka tento server nepoužívá: zkontrolujte, zda je datová složka zapisatelná a není plná"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Certifikát serveru {} se změnil, takže peněženka tento server nepoužívá: server může mít nový klíč, nebo může někdo přerušovat připojení"
+msgstr "Certifikát serveru {} se změnil, takže peněženka tento server nepoužívá: server může mít nový klíč, nebo může někdo zachycovat připojení"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Změnu se nepodařilo potvrdit. Zkuste peněženku odemknout novým heslem. Pokud ho peněženka nepřijme, stále platí původní heslo."
@@ -2994,7 +2997,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Tato peněženka má pouze importované klíče, takže nemůže vygenerovat novou adresu. Vyberte jednu z adres této peněženky."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Tato peněženka má příliš mnoho plateb pro režim Rychlý import. Použije se síť peer-to-peer (pomalejší, s lepší ochranou soukromí)."
+msgstr "Tato peněženka má příliš mnoho plateb pro import v rychlém režimu. Použije se síť peer-to-peer (pomalejší, s lepší ochranou soukromí)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Tato peněženka má příliš mnoho malých mincí na odeslání v jedné transakci."
@@ -3363,7 +3366,7 @@ msgid "Warning: Some outputs were below your chosen consolidation threshold. If 
 msgstr "Některé výstupy měly hodnotu nižší než zvolená hranice pro sloučení. K dokončení sloučení počkejte na potvrzení těchto transakcí (obvykle stačí jeden blok) a pak sloučení spusťte znovu."
 
 msgid "Warning: {}"
-msgstr "Upozornění: {}"
+msgstr "Varování: {}"
 
 msgid "Watch-only notice"
 msgstr "Upozornění k režimu pouze ke sledování"
@@ -3476,8 +3479,8 @@ msgstr "Vaše adresy"
 msgid "Your answer was not saved. Try again."
 msgstr "Vaše odpověď nebyla uložena. Zkuste to znovu."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Vaše aktiva zůstávají v této peněžence. Pošlete je ze stránky Aktivum."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Vaše aktiva zůstávají v této peněžence. Chcete-li je také přesunout, odešlete je dříve, než odešlete RTM, protože k odeslání aktiv potřebujete RTM na poplatek."
 
 msgid "Your code"
 msgstr "Váš kód"
@@ -3603,7 +3606,7 @@ msgid "e.g. main"
 msgstr "např. hlavní"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "rychlá obnova Electrum: úplnost nebyla zkřížově ověřena (nedostupný druhý server) — obnova je zachována"
+msgstr "rychlá obnova pomocí serverů Electrum: úplnost nebyla ověřena u druhého serveru (žádný další server nebyl dostupný) — výsledek obnovy zůstává zachován"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled musí být boolean"
@@ -3648,7 +3651,7 @@ msgid "fetch previews without asking"
 msgstr "Stahovat náhledy bez dotazu"
 
 msgid "few peers: {}"
-msgstr "málo uzlů: {}"
+msgstr "málo peerů: {}"
 
 msgid "field"
 msgstr "pole"
@@ -3738,7 +3741,7 @@ msgid "locked"
 msgstr "zamčeno"
 
 msgid "looking for fast peers"
-msgstr "hledají se rychlé uzly"
+msgstr "hledají se rychlé peery"
 
 msgid "name check card"
 msgstr "Karta kontroly názvů"
@@ -3807,13 +3810,13 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… nebo vložit"
 
 msgid "reading 1 block for futures and assets"
-msgstr "načítá se 1 blok kvůli odloženým platbám a aktivům"
+msgstr "načítá se 1 blok a hledají se v něm platby Future a aktiva"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "načítají se bloky kvůli odloženým platbám a aktivům (počet: {})"
+msgstr "načítají se bloky a hledají se v nich platby Future a aktiva (počet: {})"
 
 msgid "reconnect failed: {}"
-msgstr "připojení se nezdařilo: {}"
+msgstr "opětovné připojení se nezdařilo: {}"
 
 msgid "refused a link outside the explorer: {}"
 msgstr "odkaz mimo průzkumník blockchainu byl odmítnut: {}"
@@ -3867,10 +3870,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled musí být boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "Vratka v RTM ({} sat) byla pod minimálním limitem, a proto se přičetla k poplatku"
+msgstr "Vratka v RTM ({} sat) byla pod prachovým limitem, a proto se přičetla k poplatku"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Vratka ({} sat) byla pod minimálním limitem, a proto se přičetla k poplatku"
+msgstr "Vratka ({} sat) byla pod prachovým limitem, a proto se přičetla k poplatku"
 
 msgid "subnet"
 msgstr "podsíť"
@@ -3879,7 +3882,7 @@ msgid "subnets"
 msgstr "podsítě"
 
 msgid "the name contains a control character"
-msgstr "název obsahuje ovládací znak"
+msgstr "název obsahuje řídicí znak"
 
 msgid "the name is empty"
 msgstr "název je prázdný"
@@ -3900,7 +3903,7 @@ msgid "this future costs "
 msgstr "tato platba Future stojí "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "K poplatku pro těžaře se u této odložené platby připočítají síťové poplatky ve výši {} RTM"
+msgstr "K poplatku těžaři se u této platby Future připočítají síťové poplatky ve výši {} RTM"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format musí být \"12h\" nebo \"24h\" (získáno {})"

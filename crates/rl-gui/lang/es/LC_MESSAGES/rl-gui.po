@@ -587,9 +587,6 @@ msgstr "Contraseña segura"
 msgid "Choose a wallet name"
 msgstr "Elija un nombre para la billetera"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Elija cómo empezar: crear una billetera nueva, restaurar una con sus palabras de recuperación o con un archivo de copia de seguridad, o importar una clave privada o un archivo de volcado."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Elija una de las direcciones propias de esta billetera"
 
@@ -744,7 +741,7 @@ msgid "Copy payment link"
 msgstr "Copiar enlace de pago"
 
 msgid "Copy transaction ID"
-msgstr "Copiar ID de transacción"
+msgstr "Copiar ID de la transacción"
 
 msgid "Copy transaction id"
 msgstr "Copiar ID de la transacción"
@@ -802,6 +799,9 @@ msgstr "No se pudo planificar la consolidación. Inténtelo de nuevo"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "No se pudo conectar con los servidores de Electrum. Se está usando la red entre pares, que es más lenta y ofrece más privacidad."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "No se pudo conectar a la red, por lo que no se envió nada. Compruebe su conexión a Internet e inténtelo de nuevo"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "No se pudo leer ni guardar un archivo de la billetera. Compruebe la carpeta y el espacio libre en disco y vuelva a intentarlo"
@@ -1533,7 +1533,7 @@ msgid "Maturing balance "
 msgstr "Saldo en maduración "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Las monedas que maduran permanecen en esta billetera."
+msgstr "Las monedas en maduración permanecen en esta billetera."
 
 msgid "Max 0.01 RTM"
 msgstr "Máx. 0.01 RTM"
@@ -1575,7 +1575,7 @@ msgid "Miner fee "
 msgstr "Comisión de minería "
 
 msgid "Miner fee {}"
-msgstr "Comisión del minero {}"
+msgstr "Comisión de minería {}"
 
 msgid "Minimize"
 msgstr "Minimizar"
@@ -1608,7 +1608,7 @@ msgid "Mint to another wallet?"
 msgstr "¿Acuñar para otra billetera?"
 
 msgid "Mint to {}"
-msgstr "Acuñar con destino a {}"
+msgstr "Destino de acuñación: {}"
 
 msgid "Mint {}"
 msgstr "Acuñar {}"
@@ -2297,6 +2297,9 @@ msgstr "Enviar todo"
 msgid "Send all instead"
 msgstr "Enviar todo el saldo"
 
+msgid "Send failed: "
+msgstr "Error al enviar: "
+
 msgid "Send failed: {}"
 msgstr "Error al enviar: {}"
 
@@ -2607,10 +2610,10 @@ msgid "The certificate of "
 msgstr "El certificado de "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "No se puede verificar el certificado de {} porque el archivo de certificados guardados ({} en la carpeta de datos) está dañado, por lo que la billetera no usa este servidor: mueva ese archivo a un lado para empezar de nuevo"
+msgstr "No se puede verificar el certificado de {} porque el archivo de certificados guardados ({} en la carpeta de datos) está dañado, por lo que la billetera no usa este servidor: mueva ese archivo a otra carpeta para empezar de nuevo"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "No se puede registrar el certificado de {} porque el archivo de certificados guardados ({} en la carpeta de datos) no se puede escribir, por lo que la billetera no usa este servidor: compruebe que la carpeta de datos es escribible y no está llena"
+msgstr "No se puede registrar el certificado de {} porque no se puede escribir en el archivo de certificados guardados ({} en la carpeta de datos), por lo que la billetera no usa este servidor: compruebe que puede escribir en la carpeta de datos y que hay espacio disponible"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "El certificado de {} cambió, por lo que la billetera no usa este servidor: el servidor puede tener una nueva clave, o alguien puede estar interceptando la conexión"
@@ -2997,7 +3000,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Esta billetera solo tiene claves importadas, por lo que no tiene ninguna dirección nueva. Elija una de sus direcciones."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Esta billetera tiene demasiados pagos para una importación rápida. Ahora se usa la red entre pares (más lenta, con mayor privacidad)."
+msgstr "Esta billetera tiene demasiados pagos para importarla en modo rápido. Ahora se usa la red entre pares (más lenta, con mayor privacidad)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Esta billetera tiene demasiadas entradas de bajo importe para enviarlas en una sola transacción."
@@ -3473,8 +3476,8 @@ msgstr "Sus direcciones"
 msgid "Your answer was not saved. Try again."
 msgstr "Su respuesta no se guardó. Inténtelo de nuevo."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Sus activos permanecen en esta billetera. Envíelos desde la página Activos."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Sus activos permanecen en esta billetera. Para moverlos también, envíelos antes de su RTM, ya que enviarlos requiere RTM para la comisión."
 
 msgid "Your code"
 msgstr "Su código"
@@ -3600,7 +3603,7 @@ msgid "e.g. main"
 msgstr "p. ej. principal"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "restauración rápida de electrum: la integridad no se verificó cruzadamente (no hay un segundo servidor accesible) — se mantiene la restauración"
+msgstr "restauración mediante Electrum en modo rápido: no se verificó con otro servidor que estuviera completa (no hay un segundo servidor accesible) — se mantiene la restauración"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled debe ser un booleano"
@@ -3810,10 +3813,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… o pegue aquí"
 
 msgid "reading 1 block for futures and assets"
-msgstr "leyendo 1 bloque para futuros y activos"
+msgstr "leyendo 1 bloque para pagos con bloqueo y activos"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "leyendo {} bloques para futuros y activos"
+msgstr "leyendo {} bloques para pagos con bloqueo y activos"
 
 msgid "reconnect failed: {}"
 msgstr "error de reconexión: {}"
@@ -3906,7 +3909,7 @@ msgid "this future costs "
 msgstr "este pago con bloqueo cuesta "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "este futuro cuesta {} RTM en comisiones de red además de la comisión del minero"
+msgstr "este pago con bloqueo cuesta {} RTM en comisiones de red además de la comisión de minería"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format debe ser \"12h\" o \"24h\" (se recibió {})"
@@ -4017,19 +4020,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "Se combinaron {} de {}. No se aceptó 1 transacción"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} de {} combinados; 1 transacción no fue aceptada: sus {} no han cambiado"
+msgstr "Se combinaron {} de {}. No se aceptó 1 transacción y sus {} siguen sin cambios"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} de {} combinados; 1 transacción no fue aceptada: su {} no ha cambiado"
+msgstr "Se combinaron {} de {}. No se aceptó 1 transacción y su {} sigue sin cambios"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "Se combinaron {} de {}. No se aceptaron {} transacciones"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} de {} combinados; {} transacciones no fueron aceptadas: sus {} no han cambiado"
+msgstr "Se combinaron {} de {}. No se aceptaron {} transacciones y sus {} siguen sin cambios"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} de {} combinados; {} transacciones no fueron aceptadas: su {} no ha cambiado"
+msgstr "Se combinaron {} de {}. No se aceptaron {} transacciones y su {} sigue sin cambios"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} de {} pares conectados, {} {}"

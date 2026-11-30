@@ -327,10 +327,10 @@ msgid "Asking the Electrum servers"
 msgstr "Nagtatanong sa mga server ng Electrum"
 
 msgid "Asking the server…"
-msgstr "Naghahiling sa server…"
+msgstr "Humihiling sa server…"
 
 msgid "Asking {}…"
-msgstr "Naghahiling sa {}…"
+msgstr "Humihiling sa {}…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Kumukuha ng impormasyon sa mga Electrum server. Nakikita ng mga ito ang iyong IP address at ang mga address na itinatanong mo. Itinatago ng VPN ang iyong IP address sa mga server na ito."
@@ -530,9 +530,6 @@ msgstr "Matibay na password"
 msgid "Choose a wallet name"
 msgstr "Pumili ng pangalan ng wallet"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Piliin kung paano magsisimula: gumawa ng bagong wallet, i-restore ang wallet gamit ang mga salita o backup file nito, o mag-import ng private key o dump file."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pumili ng isa sa mga sariling address ng wallet na ito"
 
@@ -570,10 +567,10 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mga coin sa mga Future na mag-a-unlock pagkalipas ng itinakdang bilang ng mga block o sa takdang oras."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Mananatili ang mga coin na nakalock sa future sa purse na ito."
+msgstr "Mananatili sa wallet na ito ang mga coin na naka-lock sa mga Future."
 
 msgid "Coins that can't be spent yet stay in this wallet."
-msgstr "Mananatili ang mga coin na hindi pa maaaring gastusin sa purse na ito."
+msgstr "Mananatili sa wallet na ito ang mga coin na hindi pa maaaring gastusin."
 
 msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
 msgstr "Fini-freeze pagkatanggap ang mga coin na hindi sulit ilipat dahil napakaliit ng halaga. I-unfreeze ang isa para magastos ito kasama ng iba mong coin."
@@ -736,6 +733,9 @@ msgstr "Hindi makagawa ng plano para sa consolidation. Subukan ulit"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Hindi maabot ang mga server ng Electrum. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Hindi maabot ang network, kaya wala nang naipadala. Suriin ang iyong koneksyon sa internet at subukan ulit"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Hindi nabasa o na-save ang wallet file. Suriin ang folder at ang libreng espasyo sa disk, saka subukang muli"
@@ -1101,7 +1101,7 @@ msgid "From"
 msgstr "Mula"
 
 msgid "Frozen coins stay in this wallet."
-msgstr "Mananatili ang mga frozen coin sa purse na ito."
+msgstr "Mananatili ang mga naka-freeze na coin sa wallet na ito."
 
 msgid "Full history cost"
 msgstr "Oras ng buong pag-scan"
@@ -1119,7 +1119,7 @@ msgid "Futures"
 msgstr "Mga Future"
 
 msgid "Futures history"
-msgstr "Kasaysayan ng futures"
+msgstr "Kasaysayan ng mga Future"
 
 msgid "General"
 msgstr "Pangkalahatan"
@@ -1416,7 +1416,7 @@ msgid "Maturing balance "
 msgstr "Balanse na nagma-mature "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Mananatili ang mga maturing coin sa purse na ito."
+msgstr "Mananatili ang mga coin na nagma-mature sa wallet na ito."
 
 msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
 msgstr "Hindi pa puwedeng gamitin ang Max sa pagpapadalang may Future lock. Maglagay ng tiyak na halaga"
@@ -1473,7 +1473,7 @@ msgid "Mint to another wallet?"
 msgstr "Mint sa ibang wallet?"
 
 msgid "Mint to {}"
-msgstr "I-mint sa {}"
+msgstr "Mint sa {}"
 
 msgid "Minted asset"
 msgstr "Na-mint ang asset"
@@ -1602,7 +1602,7 @@ msgid "No frozen dust"
 msgstr "Walang naka-freeze na dust"
 
 msgid "No futures yet"
-msgstr "Wala pang futures"
+msgstr "Wala pang Future"
 
 msgid "No incoming locks"
 msgstr "Walang papasok na lock"
@@ -1923,7 +1923,7 @@ msgid "Received {}"
 msgstr "Natanggap {}"
 
 msgid "Receiving address {}"
-msgstr "Address para sa pagtanggap {}"
+msgstr "Address para sa pagtanggap ng bayad {}"
 
 msgid "Recent activity"
 msgstr "Kamakailang aktibidad"
@@ -1965,7 +1965,7 @@ msgid "Requests {} RTM"
 msgstr "Humihingi ng {} RTM"
 
 msgid "Requests {} RTM for {}"
-msgstr "Naghihingi ng {} RTM para sa {}"
+msgstr "Humihingi ng {} RTM para sa {}"
 
 msgid "Reset network settings"
 msgstr "I-reset ang mga setting ng network"
@@ -2107,6 +2107,9 @@ msgstr "Ipadala ang lahat"
 
 msgid "Send all instead"
 msgstr "Ipadala na lang ang lahat"
+
+msgid "Send failed: "
+msgstr "Nabigo ang pagpapadala: "
 
 msgid "Send failed: {}"
 msgstr "Nabigo ang pagpapadala: {}"
@@ -2268,7 +2271,7 @@ msgid "Special (future) fee"
 msgstr "Espesyal na bayad (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Espesyal na bayad (future) {}"
+msgstr "Espesyal na bayad (Future) {}"
 
 msgid "Special fee"
 msgstr "Espesyal na Bayad"
@@ -2409,13 +2412,13 @@ msgid "The certificate of "
 msgstr "Ang sertipiko ng "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Hindi ma-check ang sertipiko ng {} dahil nasira ang file ng mga natatagong sertipiko ({} sa data folder), kaya hindi ginagamit ng purse ang server na ito: ilipat ang file na iyon upang magsimula muli"
+msgstr "Hindi ma-check ang sertipiko ng {} dahil nasira ang file ng mga naka-save na sertipiko ({} sa data folder), kaya hindi ginagamit ng wallet ang server na ito: ilipat ang file na iyon upang magsimula muli"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Hindi ma-record ang sertipiko ng {} dahil hindi maaaring isulat ang file ng mga natatagong sertipiko ({} sa data folder), kaya hindi ginagamit ng purse ang server na ito: suriin kung maaaring isulat at hindi puno ang data folder"
+msgstr "Hindi ma-record ang sertipiko ng {} dahil hindi maaaring sulatan ang file ng mga naka-save na sertipiko ({} sa data folder), kaya hindi ginagamit ng wallet ang server na ito: suriin kung maaaring sulatan at hindi puno ang data folder"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Nagbago ang sertipiko ng {}, kaya hindi ginagamit ng purse ang server na ito: maaaring may bagong key ang server, o maaaring may nag-i-intercept ng koneksyon"
+msgstr "Nagbago ang sertipiko ng {}, kaya hindi ginagamit ng wallet ang server na ito: maaaring may bagong key ang server, o maaaring may nag-i-intercept ng koneksyon"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Hindi nakumpirma ang pagbabago. I-unlock ang wallet gamit ang bago mong password. Kung hindi ito tanggapin, gagana pa rin ang luma mong password."
@@ -2559,7 +2562,7 @@ msgid "The password you use now"
 msgstr "Ang password na ginagamit mo ngayon"
 
 msgid "The passwords don't match"
-msgstr "Hindi tumutugma ang mga password"
+msgstr "Hindi magkatugma ang mga password"
 
 msgid "The phrase needs 12 or 24 words"
 msgstr "Dapat may 12 o 24 na salita ang parirala"
@@ -2787,7 +2790,7 @@ msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Hindi pag-aari ng wallet na ito ang asset, kaya hindi nito ito puwedeng i-mint."
 
 msgid "This wallet has no coins it can send right now."
-msgstr "Walang coin ang purse na itong maaaring ipadala ngayon."
+msgstr "Walang coin ang wallet na ito na maaaring ipadala ngayon."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Ang wallet na ito ay walang mga salita sa pag-recover. Kapag nakalimutan mo ang password na ito, hindi na mare-recover ang mga key na nasa wallet. Itago ang orihinal mong key o file."
@@ -2796,7 +2799,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Mga na-import na key lang ang nasa wallet na ito, kaya hindi ito makagawa ng bagong address. Pumili ng isa sa mga address nito."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Masyadong maraming pagbabayad sa wallet na ito para sa Mabilis na pag-import. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+msgstr "Masyadong maraming bayad sa wallet na ito para sa pag-import sa mode na Mabilis. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Napakaraming maliliit na coin sa wallet na ito para maipadala lahat sa iisang transaksyon."
@@ -3266,8 +3269,8 @@ msgstr "Ang iyong mga address"
 msgid "Your answer was not saved. Try again."
 msgstr "Hindi na-save ang iyong sagot. Subukan ulit."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Mananatili ang iyong mga asset sa purse na ito. Ipadala mula sa Assets page."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Mananatili sa wallet na ito ang iyong mga asset. Kung gusto mo ring ilipat ang mga ito, ipadala ang mga ito bago mo ipadala ang iyong RTM, dahil kailangan ng RTM para sa bayad sa pagpapadala."
 
 msgid "Your code"
 msgstr "Ang iyong code"
@@ -3390,7 +3393,7 @@ msgid "e.g. main"
 msgstr "hal. main"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "electrum fast restore: hindi cross-check ang kumpleto (walang maabot na ikalawang server) — pinapanatili ang restore"
+msgstr "Pag-restore gamit ang Electrum sa mode na Mabilis: hindi na-cross-check kung kumpleto ito (walang maabot na ikalawang server) — pinapanatili ang resulta ng pag-restore"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "Ang electrum.enabled ay dapat boolean"
@@ -3489,7 +3492,7 @@ msgid "latest release"
 msgstr "pinakabagong release"
 
 msgid "locked"
-msgstr "nakakandado"
+msgstr "naka-lock"
 
 msgid "looking for fast peers"
 msgstr "naghahanap ng mabibilis na peer"
@@ -3561,10 +3564,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… o i-paste"
 
 msgid "reading 1 block for futures and assets"
-msgstr "binabasa ang 1 block para sa mga futures at asset"
+msgstr "binabasa ang 1 block para sa mga Future at asset"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "binabasa ang {} block para sa mga futures at asset"
+msgstr "binabasa ang {} block para sa mga Future at asset"
 
 msgid "reconnect failed: {}"
 msgstr "nabigo ang muling pagkonekta: {}"
@@ -3627,10 +3630,10 @@ msgid "the name contains a control character"
 msgstr "ang pangalan ay may control character"
 
 msgid "the name is empty"
-msgstr "ang pangalan ay walang laman"
+msgstr "blangko ang pangalan"
 
 msgid "the name is longer than 64 characters"
-msgstr "ang pangalan ay mas mahaba kaysa 64 na karakter"
+msgstr "higit sa 64 na karakter ang haba ng pangalan"
 
 msgid "the recovery words"
 msgstr "ang mga salita sa pag-recover"
@@ -3645,7 +3648,7 @@ msgid "this future costs "
 msgstr "ang gastos sa Future na ito ay "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "may karagdagang bayad sa network na {} RTM para sa future na ito, bukod sa bayad sa miner"
+msgstr "may karagdagang bayad sa network na {} RTM para sa Future na ito, bukod sa bayad sa miner"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "Dapat \"12h\" o \"24h\" ang time_format (nakalagay ang {})"

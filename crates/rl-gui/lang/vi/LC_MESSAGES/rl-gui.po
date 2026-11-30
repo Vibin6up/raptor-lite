@@ -584,9 +584,6 @@ msgstr "Chọn mật khẩu mạnh"
 msgid "Choose a wallet name"
 msgstr "Chọn tên ví"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Chọn cách bắt đầu: tạo ví mới, khôi phục ví bằng cụm từ khôi phục hoặc tệp sao lưu, hoặc nhập khóa riêng tư hay tệp kết xuất."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Chọn một trong các địa chỉ của ví này"
 
@@ -627,7 +624,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Coin trong các khoản Future sẽ mở khóa sau số khối hoặc khoảng thời gian đã định."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Coin bị khóa trong các khoản future vẫn nằm trong ví này."
+msgstr "Coin bị khóa trong các khoản Future vẫn nằm trong ví này."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Coin chưa thể chi tiêu vẫn nằm trong ví này."
@@ -799,6 +796,9 @@ msgstr "Không thể lập kế hoạch gộp. Thử lại"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Không thể kết nối với máy chủ Electrum. Đang chuyển sang dùng mạng ngang hàng (chậm hơn, riêng tư hơn)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Không thể kết nối mạng, nên không có gì được gửi. Kiểm tra kết nối internet và thử lại"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Không thể đọc hoặc lưu tệp ví. Kiểm tra thư mục và dung lượng trống trên ổ đĩa, sau đó thử lại"
@@ -1047,7 +1047,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Nhập mật khẩu đã dùng để tạo bản sao lưu."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Nhập đường dẫn đến tệp do lệnh dumpwallet tạo"
+msgstr "Nhập đường dẫn đến tệp xuất ví do lệnh dumpwallet tạo"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Nhập mã đặt lại bạn đã lưu khi bật Xác thực hai yếu tố (2FA) và mật khẩu của bạn. Thao tác này tắt 2FA; ví vẫn ở trạng thái khóa."
@@ -1215,7 +1215,7 @@ msgid "Futures"
 msgstr "Khoản Future"
 
 msgid "Futures history"
-msgstr "Lịch sử giao dịch khóa có thời hạn"
+msgstr "Lịch sử các khoản Future"
 
 msgid "General"
 msgstr "Chung"
@@ -1293,7 +1293,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Nếu tắt tùy chọn này, bất kỳ ai sử dụng máy tính này đều có thể gửi tiền khi ví đang mở khóa."
 
 msgid "Import a dump file"
-msgstr "Nhập tệp kết xuất"
+msgstr "Nhập tệp xuất ví"
 
 msgid "Import a private key"
 msgstr "Nhập khóa riêng tư"
@@ -1302,7 +1302,7 @@ msgid "Import a wallet"
 msgstr "Nhập ví"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Đã hủy nhập ví — khóa WIF bạn nhập đã được xóa"
+msgstr "Đã hủy nhập — đã xóa nội dung trong ô nhập khóa riêng tư WIF"
 
 msgid "Import progress"
 msgstr "Tiến độ nhập"
@@ -1548,7 +1548,7 @@ msgid "Maturing balance "
 msgstr "Số dư chờ đủ xác nhận "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Coin đến hạn vẫn nằm trong ví này."
+msgstr "Coin chờ đủ xác nhận vẫn nằm trong ví này."
 
 msgid "Max 0.01 RTM"
 msgstr "Tối đa 0.01 RTM"
@@ -1587,7 +1587,7 @@ msgid "Miner fee "
 msgstr "Phí cho thợ đào "
 
 msgid "Miner fee {}"
-msgstr "Phí trả cho thợ đào {}"
+msgstr "Phí cho thợ đào {}"
 
 msgid "Minimize"
 msgstr "Thu nhỏ"
@@ -1620,7 +1620,7 @@ msgid "Mint to another wallet?"
 msgstr "Phát hành token cho ví khác?"
 
 msgid "Mint to {}"
-msgstr "Đúc tài sản cho {}"
+msgstr "Phát hành cho {}"
 
 msgid "Mint {}"
 msgstr "Phát hành {}"
@@ -1635,7 +1635,7 @@ msgid "Minted to"
 msgstr "Đã phát hành cho"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Đã đúc tài sản cho {} · địa chỉ ngoài ví này"
+msgstr "Đã phát hành cho {} · địa chỉ ngoài ví này"
 
 msgid "Minted {}"
 msgstr "Đã phát hành {}"
@@ -1758,7 +1758,7 @@ msgid "No frozen dust"
 msgstr "Không có coin bụi bị đóng băng"
 
 msgid "No futures yet"
-msgstr "Chưa có giao dịch khóa có thời hạn nào"
+msgstr "Chưa có khoản Future nào"
 
 msgid "No incoming locks"
 msgstr "Không có khoản Future nào nhận được"
@@ -2309,6 +2309,9 @@ msgstr "Gửi tất cả"
 msgid "Send all instead"
 msgstr "Chuyển sang gửi tất cả"
 
+msgid "Send failed: "
+msgstr "Gửi thất bại: "
+
 msgid "Send failed: {}"
 msgstr "Gửi thất bại: {}"
 
@@ -2475,7 +2478,7 @@ msgid "Special (future) fee"
 msgstr "Phí đặc biệt (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Phí đặc biệt (giao dịch khóa có thời hạn) {}"
+msgstr "Phí đặc biệt (khoản Future) {}"
 
 msgid "Special fee"
 msgstr "Phí đặc biệt"
@@ -2577,7 +2580,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Không thể đọc khóa mở rộng đó. Hãy dán lại toàn bộ khóa, giữ nguyên nội dung"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Không thể đọc tệp đó dưới dạng bản kết xuất của Raptoreum Core. Hãy chọn tệp do lệnh dumpwallet tạo"
+msgstr "Không thể đọc tệp đó dưới dạng tệp xuất ví của Raptoreum Core. Hãy chọn tệp do lệnh dumpwallet tạo"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Đó không phải là địa chỉ Raptoreum. Hãy kiểm tra và thử lại"
@@ -2622,10 +2625,10 @@ msgid "The certificate of {} can't be checked because the saved certificates fil
 msgstr "Không thể kiểm tra chứng chỉ của {} vì tệp chứng chỉ đã lưu ({} trong thư mục dữ liệu) bị hỏng, vì vậy ví không sử dụng máy chủ này: hãy di chuyển tệp đó sang nơi khác để bắt đầu lại"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Không thể ghi lại chứng chỉ của {} vì tệp chứng chỉ đã lưu ({} trong thư mục dữ liệu) không thể ghi được, vì vậy ví không sử dụng máy chủ này: hãy kiểm tra xem thư mục dữ liệu có thể ghi được và không đầy đủ"
+msgstr "Không thể ghi lại chứng chỉ của {} vì tệp chứng chỉ đã lưu ({} trong thư mục dữ liệu) không thể ghi được, vì vậy ví không sử dụng máy chủ này: hãy kiểm tra xem thư mục dữ liệu có quyền ghi và chưa đầy hay không"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Chứng chỉ của {} đã thay đổi, vì vậy ví không sử dụng máy chủ này: máy chủ có thể có khóa mới, hoặc ai đó có thể đang chặn kết nối"
+msgstr "Chứng chỉ của {} đã thay đổi, vì vậy ví không sử dụng máy chủ này: máy chủ có thể có khóa mới, hoặc ai đó có thể đang chặn bắt kết nối"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Không thể xác nhận việc đổi mật khẩu. Hãy mở khóa bằng mật khẩu mới. Nếu mật khẩu mới không được chấp nhận, bạn vẫn có thể dùng mật khẩu cũ."
@@ -3009,7 +3012,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Ví này chỉ có các khóa đã nhập nên không thể tạo địa chỉ mới. Hãy chọn một địa chỉ có sẵn trong ví."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Ví này có quá nhiều khoản thanh toán để dùng chế độ Nhập nhanh. Đang chuyển sang dùng mạng ngang hàng (chậm hơn, bảo vệ quyền riêng tư tốt hơn)."
+msgstr "Ví này có quá nhiều khoản thanh toán để nhập ở chế độ Nhanh. Đang chuyển sang dùng mạng ngang hàng (chậm hơn, bảo vệ quyền riêng tư tốt hơn)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Ví này có quá nhiều khoản coin nhỏ nên không thể gửi hết trong một giao dịch."
@@ -3491,8 +3494,8 @@ msgstr "Địa chỉ của bạn"
 msgid "Your answer was not saved. Try again."
 msgstr "Câu trả lời của bạn không được lưu. Hãy thử lại."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Tài sản của bạn vẫn nằm trong ví này. Gửi chúng từ trang Tài sản."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Tài sản của bạn vẫn nằm trong ví này. Để chuyển cả tài sản, hãy gửi tài sản trước khi gửi RTM, vì bạn cần RTM để trả phí gửi tài sản."
 
 msgid "Your code"
 msgstr "Mã của bạn"
@@ -3618,7 +3621,7 @@ msgid "e.g. main"
 msgstr "Ví dụ: ví chính"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "khôi phục nhanh electrum: tính toàn vẹn không được đối chiếu chéo (không có máy chủ thứ hai nào có thể truy cập) — quá trình khôi phục được giữ nguyên"
+msgstr "khôi phục qua Electrum ở chế độ Nhanh: chưa đối chiếu tính đầy đủ của kết quả (không thể kết nối với máy chủ thứ hai) — vẫn giữ kết quả khôi phục"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled phải là boolean"
@@ -3822,10 +3825,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… hoặc dán"
 
 msgid "reading 1 block for futures and assets"
-msgstr "đang đọc 1 khối để tìm giao dịch Future và tài sản"
+msgstr "đang đọc 1 khối để tìm các khoản Future và tài sản"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "đang đọc {} khối để tìm giao dịch Future và tài sản"
+msgstr "đang đọc {} khối để tìm các khoản Future và tài sản"
 
 msgid "reconnect failed: {}"
 msgstr "kết nối lại thất bại: {}"
@@ -3882,10 +3885,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled phải là boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "khoản tiền thừa bằng RTM ({} sats) thấp hơn ngưỡng tối thiểu của đầu ra nên đã được cộng vào phí"
+msgstr "khoản tiền thừa bằng RTM ({} sats) dưới ngưỡng bụi nên đã được cộng vào phí"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "khoản tiền thừa ({} sats) thấp hơn ngưỡng tối thiểu của đầu ra nên đã được cộng vào phí"
+msgstr "khoản tiền thừa ({} sats) dưới ngưỡng bụi nên đã được cộng vào phí"
 
 msgid "subnet"
 msgstr "mạng con"
@@ -3915,7 +3918,7 @@ msgid "this future costs "
 msgstr "chi phí của giao dịch Future này là "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "giao dịch Future này có phí mạng là {} RTM, chưa tính phí thợ đào"
+msgstr "phí mạng cho khoản Future này là {} RTM, ngoài phí cho thợ đào"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format phải là \"12h\" hoặc \"24h\" (có {})"
@@ -4098,7 +4101,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · ngoài ví này"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} lượt đúc = {} {}"
+msgstr "{} × {} lượt phát hành = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Một nút ngang hàng đã từ chối ({}). {}. {}"

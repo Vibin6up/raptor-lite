@@ -51,7 +51,7 @@ msgid "#{} is listed twice"
 msgstr "#{} er opført to gange"
 
 msgid "#{} is not held"
-msgstr "#{} findes ikke i din tegnebog"
+msgstr "Du har ikke #{} i denne tegnebog"
 
 msgid "(unknown)"
 msgstr "(ukendt)"
@@ -584,9 +584,6 @@ msgstr "Stærk adgangskode"
 msgid "Choose a wallet name"
 msgstr "Vælg et tegnebogsnavn"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Vælg, hvordan du vil starte. Du kan oprette en ny tegnebog, gendanne en tegnebog ud fra dens gendannelsesord eller en sikkerhedskopifil eller importere en privat nøgle eller en dumpfil."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Vælg en af tegnebogens egne adresser"
 
@@ -627,7 +624,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Mønter i Future-betalinger, der låses op efter et fastsat antal blokke eller et fastsat tidsrum."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "Mønter låst i future-betalinger forbliver i denne tegnebog."
+msgstr "Mønter låst i Future-betalinger forbliver i denne tegnebog."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "Mønter, der ikke kan bruges endnu, forbliver i denne tegnebog."
@@ -741,7 +738,7 @@ msgid "Copy payment link"
 msgstr "Kopiér betalingslink"
 
 msgid "Copy transaction ID"
-msgstr "Kopiér transaktions-ID"
+msgstr "Kopiér transaktions-id"
 
 msgid "Copy transaction id"
 msgstr "Kopiér transaktions-id"
@@ -799,6 +796,9 @@ msgstr "Kunne ikke planlægge samlingen. Prøv igen"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Kunne ikke nå Electrum-serverne. Bruger peer-to-peer-netværket i stedet (langsommere, mere privat)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Kunne ikke nå netværket, så intet blev sendt. Tjek din internetforbindelse og prøv igen"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Kunne ikke læse eller gemme en tegnebogsfil. Tjek mappen og ledig plads på disken, og prøv derefter igen"
@@ -1017,7 +1017,7 @@ msgid "Enter a password."
 msgstr "Indtast en adgangskode."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Indtast en gyldig gendannelsesfrase på 12 eller 24 ord"
+msgstr "Indtast en gyldig række på 12 eller 24 gendannelsesord"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Indtast en gyldig RTM-adresse for at modtage de udstedte enheder."
@@ -1056,7 +1056,7 @@ msgid "Enter the wallet password."
 msgstr "Indtast tegnebogens adgangskode."
 
 msgid "Enter your WIF private key"
-msgstr "Indtast din private nøgle i WIF-format"
+msgstr "Indtast din WIF-privatnøgle"
 
 msgid "Enter your account xpub"
 msgstr "Indtast din kontos xpub-nøgle"
@@ -1185,7 +1185,7 @@ msgid "From"
 msgstr "Fra"
 
 msgid "Frozen coins stay in this wallet."
-msgstr "Frøse mønter forbliver i denne tegnebog."
+msgstr "Frosne mønter forbliver i denne tegnebog."
 
 msgid "Full history cost"
 msgstr "Hvad det kræver at hente hele historikken"
@@ -1200,7 +1200,7 @@ msgid "Future unlocked"
 msgstr "Oplåst Future"
 
 msgid "Futures history"
-msgstr "Historik for futures"
+msgstr "Historik for Futures"
 
 msgid "General"
 msgstr "Generelt"
@@ -1287,7 +1287,7 @@ msgid "Import a wallet"
 msgstr "Importér en tegnebog"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Importen blev annulleret. WIF-feltet blev tømt"
+msgstr "Importen blev annulleret. Den indtastede WIF-privatnøgle blev fjernet"
 
 msgid "Import progress"
 msgstr "Importstatus"
@@ -1527,7 +1527,7 @@ msgid "Maturing balance "
 msgstr "Saldo under modning "
 
 msgid "Maturing coins stay in this wallet."
-msgstr "Mønter, der modnes, forbliver i denne tegnebog."
+msgstr "Mønter under modning forbliver i denne tegnebog."
 
 msgid "Max 0.01 RTM"
 msgstr "Maks 0,01 RTM"
@@ -1686,7 +1686,7 @@ msgid "New address"
 msgstr "Ny adresse"
 
 msgid "New address error {}"
-msgstr "Fejl ved oprettelse af ny adresse {}"
+msgstr "Fejl ved oprettelse af ny adresse: {}"
 
 msgid "New contact"
 msgstr "Ny kontakt"
@@ -1734,7 +1734,7 @@ msgid "No frozen dust"
 msgstr "Intet frosset støv"
 
 msgid "No futures yet"
-msgstr "Ingen futures endnu"
+msgstr "Ingen Futures endnu"
 
 msgid "No incoming locks"
 msgstr "Ingen indgående låse"
@@ -2279,6 +2279,9 @@ msgstr "Send alt"
 msgid "Send all instead"
 msgstr "Send alt i stedet"
 
+msgid "Send failed: "
+msgstr "Afsendelsen mislykkedes: "
+
 msgid "Send failed: {}"
 msgstr "Afsendelsen mislykkedes: {}"
 
@@ -2445,7 +2448,7 @@ msgid "Special (future) fee"
 msgstr "Særligt gebyr (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Særgebyr (future) {}"
+msgstr "Særgebyr (Future) {}"
 
 msgid "Special fee"
 msgstr "Særligt gebyr"
@@ -2583,13 +2586,13 @@ msgid "The certificate of "
 msgstr "Certifikatet for "
 
 msgid "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
-msgstr "Certifikatet for {} kan ikke kontrolleres, fordi filen med gemte certifikater ({} i data-mappen) er beskadiget, så tegnebogen bruger ikke denne server: flyt filen til side for at starte forfra"
+msgstr "Certifikatet for {} kan ikke kontrolleres, fordi filen med gemte certifikater ({} i datamappen) er beskadiget, så tegnebogen bruger ikke denne server. Flyt filen til side for at starte forfra"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "Certifikatet for {} kan ikke registreres, fordi filen med gemte certifikater ({} i data-mappen) ikke kan skrives, så tegnebogen bruger ikke denne server: kontroller, at data-mappen kan skrives til og ikke er fuld"
+msgstr "Certifikatet for {} kan ikke registreres, fordi der ikke kan skrives til filen med gemte certifikater ({} i datamappen), så tegnebogen bruger ikke denne server: kontroller, at der kan skrives til datamappen, og at den ikke er fuld"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
-msgstr "Certifikatet for {} ændredes, så tegnebogen bruger ikke denne server: serveren kan have en ny nøgle, eller nogen kan aflytte forbindelsen"
+msgstr "Certifikatet for {} er ændret, så tegnebogen bruger ikke denne server. Serveren kan have fået en ny nøgle, eller nogen kan være i gang med at opsnappe trafikken på forbindelsen"
 
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Ændringen kunne ikke bekræftes. Lås op med din nye adgangskode. Hvis den afvises, virker din gamle adgangskode stadig."
@@ -2736,7 +2739,7 @@ msgid "The passwords don't match"
 msgstr "Adgangskoderne er ikke ens"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Gendannelsesfrasen skal bestå af 12 eller 24 ord"
+msgstr "Der skal være 12 eller 24 gendannelsesord"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Forhåndsvisningen kunne ikke indlæses. Prøv igen senere"
@@ -2973,7 +2976,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Tegnebogen har kun importerede nøgler og kan derfor ikke give dig en ny adresse. Vælg en af dens adresser."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Denne tegnebog har for mange betalinger til at bruge Hurtig import. Bruger peer-to-peer-netværket i stedet (langsommere, med bedre beskyttelse af privatlivet)."
+msgstr "Denne tegnebog har for mange betalinger til import i tilstanden Hurtig. Bruger peer-to-peer-netværket i stedet (langsommere, med bedre beskyttelse af privatlivet)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Tegnebogen indeholder for mange små mønter til, at de kan sendes i én transaktion."
@@ -3452,8 +3455,8 @@ msgstr "Dine adresser"
 msgid "Your answer was not saved. Try again."
 msgstr "Dit svar blev ikke gemt. Prøv igen."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Dine aktiver forbliver i denne tegnebog. Send dem fra siden Aktiver."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Dine aktiver forbliver i denne tegnebog. Hvis du også vil flytte dem, skal du sende dem, før du sender dine RTM, da gebyret skal betales i RTM."
 
 msgid "Your code"
 msgstr "Din kode"
@@ -3579,7 +3582,7 @@ msgid "e.g. main"
 msgstr "f.eks. Primær"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "Electrum hurtig gendannelse: fuldstændighed ikke krydschecket (ingen anden server tilgængelig) — gendannelsen beholdes"
+msgstr "Gendannelse via Electrum i tilstanden Hurtig: Fuldstændigheden blev ikke kontrolleret mod en anden server (ingen anden server kunne nås) — gendannelsen beholdes"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled skal være en boolsk værdi"
@@ -3789,10 +3792,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… eller indsæt"
 
 msgid "reading 1 block for futures and assets"
-msgstr "læser 1 blok for futures og aktiver"
+msgstr "læser 1 blok for Futures og aktiver"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "læser {} blokke for futures og aktiver"
+msgstr "læser {} blokke for Futures og aktiver"
 
 msgid "reconnect failed: {}"
 msgstr "genforbindelse mislykkedes: {}"
@@ -3849,10 +3852,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled skal være en boolsk værdi"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "RTM-restbeløbet på {} sat er under støvgrænsen og lægges til gebyret"
+msgstr "Byttepengene i RTM ({} sat) er under støvgrænsen og lægges til gebyret"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "Restbeløbet på {} sat er under støvgrænsen og lægges til gebyret"
+msgstr "Byttepengene på {} sat er under støvgrænsen og lægges til gebyret"
 
 msgid "subnets"
 msgstr "subnet"
@@ -3879,7 +3882,7 @@ msgid "this future costs "
 msgstr "denne Future-betaling koster "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "denne future koster {} RTM i netværksgebyrer ud over gebyret til minere"
+msgstr "denne Future-betaling koster {} RTM i netværksgebyrer ud over gebyret til minere"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format skal være \"12h\" eller \"24h\" (angivet værdi: {})"

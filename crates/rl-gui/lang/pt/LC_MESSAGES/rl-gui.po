@@ -587,9 +587,6 @@ msgstr "Escolha uma senha forte"
 msgid "Choose a wallet name"
 msgstr "Escolha um nome para a carteira"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Escolha como começar: crie uma nova carteira, restaure uma carteira a partir das palavras de recuperação ou de um arquivo de backup, ou importe uma chave privada ou um arquivo de exportação de chaves."
-
 msgid "Choose one of this wallet's own addresses"
 msgstr "Escolha um endereço que pertença a esta carteira"
 
@@ -630,7 +627,7 @@ msgid "Coins in futures that unlock after a set number of blocks or a set time."
 msgstr "Moedas em futuros que são desbloqueadas após um número definido de blocos ou um prazo definido."
 
 msgid "Coins locked in futures stay in this wallet."
-msgstr "As moedas travadas em futuros permanecem nesta carteira."
+msgstr "As moedas bloqueadas em futuros permanecem nesta carteira."
 
 msgid "Coins that can't be spent yet stay in this wallet."
 msgstr "As moedas que ainda não podem ser gastas permanecem nesta carteira."
@@ -802,6 +799,9 @@ msgstr "Não foi possível planejar a consolidação. Tente novamente"
 
 msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Não foi possível acessar os servidores Electrum. Usando a rede ponto a ponto (mais lenta e mais privada)."
+
+msgid "Couldn't reach the network, so nothing was sent. Check your internet connection and try again"
+msgstr "Não foi possível acessar a rede, portanto nada foi enviado. Verifique sua conexão com a internet e tente novamente"
 
 msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
 msgstr "Não foi possível ler ou salvar um arquivo de carteira. Verifique a pasta e o espaço livre em disco. Depois, tente novamente"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "Digite uma senha."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Insira uma frase válida de 12 ou 24 palavras"
+msgstr "Digite uma frase válida de 12 ou 24 palavras"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Digite um endereço RTM válido para receber as unidades cunhadas."
@@ -1050,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "Digite a senha com a qual o backup foi feito."
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "Insira o caminho do arquivo de exportação de chaves gerado pelo comando dumpwallet"
+msgstr "Insira o caminho do arquivo de exportação gerado pelo comando dumpwallet"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Digite o código de redefinição que você salvou ao ativar a autenticação de dois fatores (2FA) e a senha da carteira. Isso desativa a 2FA e mantém a carteira bloqueada."
@@ -1290,7 +1290,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Se você desativar essa opção, qualquer pessoa que usar este computador poderá enviar fundos enquanto a carteira estiver desbloqueada."
 
 msgid "Import a dump file"
-msgstr "Importar arquivo de exportação de chaves"
+msgstr "Importar um arquivo de exportação"
 
 msgid "Import a private key"
 msgstr "Importar uma chave privada"
@@ -2282,6 +2282,9 @@ msgstr "Enviar tudo"
 msgid "Send all instead"
 msgstr "Enviar tudo em vez disso"
 
+msgid "Send failed: "
+msgstr "Falha no envio: "
+
 msgid "Send failed: {}"
 msgstr "Falha no envio: {}"
 
@@ -2550,7 +2553,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Essa chave estendida não pode ser lida. Cole-a novamente, completa e sem alterações"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Não foi possível ler esse arquivo como uma exportação de chaves do Raptoreum Core. Escolha o arquivo gerado pelo comando dumpwallet"
+msgstr "Não foi possível ler esse arquivo como um arquivo de exportação do Raptoreum Core. Escolha o arquivo gerado pelo comando dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Isso não é um endereço Raptoreum. Verifique e tente novamente"
@@ -2595,7 +2598,7 @@ msgid "The certificate of {} can't be checked because the saved certificates fil
 msgstr "O certificado de {} não pode ser verificado porque o arquivo de certificados salvos ({} na pasta de dados) está danificado, então a carteira não usa este servidor: mova esse arquivo para outro lugar para recomeçar"
 
 msgid "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
-msgstr "O certificado de {} não pode ser registrado porque o arquivo de certificados salvos ({} na pasta de dados) não pode ser gravado, então a carteira não usa este servidor: verifique se a pasta de dados é gravável e não está cheia"
+msgstr "O certificado de {} não pode ser registrado porque o arquivo de certificados salvos ({} na pasta de dados) não pode ser gravado, então a carteira não usa este servidor: verifique se a pasta de dados tem permissão de gravação e não está cheia"
 
 msgid "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "O certificado de {} mudou, então a carteira não usa este servidor: o servidor pode ter uma nova chave, ou alguém pode estar interceptando a conexão"
@@ -2982,7 +2985,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Esta carteira só tem chaves importadas, por isso não há um endereço novo. Escolha um dos endereços existentes."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Esta carteira tem pagamentos demais para uma importação rápida. A importação será feita pela rede ponto a ponto, que é mais lenta e oferece mais privacidade."
+msgstr "Esta carteira tem pagamentos demais para uma importação no modo rápido. A importação será feita pela rede ponto a ponto, que é mais lenta e oferece mais privacidade."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Esta carteira tem moedas de baixo valor demais para enviá-las em uma única transação."
@@ -3458,8 +3461,8 @@ msgstr "Seus endereços"
 msgid "Your answer was not saved. Try again."
 msgstr "Sua resposta não foi salva. Tente novamente."
 
-msgid "Your assets stay in this wallet. Send them from the Assets page."
-msgstr "Seus ativos permanecem nesta carteira. Envie-os pela página Ativos."
+msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
+msgstr "Seus ativos permanecem nesta carteira. Para movê-los também, envie-os antes do seu RTM, pois enviá-los exige RTM para a taxa."
 
 msgid "Your code"
 msgstr "Seu código"
@@ -3585,7 +3588,7 @@ msgid "e.g. main"
 msgstr "ex.: principal"
 
 msgid "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept"
-msgstr "restauração rápida electrum: completude não verificada (nenhum segundo servidor acessível) — a restauração é mantida"
+msgstr "restauração no modo rápido via Electrum: não foi possível confirmar com outro servidor se todos os dados foram recuperados (nenhum segundo servidor acessível) — a restauração é mantida"
 
 msgid "electrum.enabled must be a boolean"
 msgstr "electrum.enabled deve ser um booleano"
@@ -3858,10 +3861,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled deve ser um booleano"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "o troco em RTM ({} sats) ficou abaixo do mínimo e foi somado à taxa"
+msgstr "o troco em RTM ({} sats) ficou abaixo do limite de poeira e foi somado à taxa"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "o troco ({} sats) ficou abaixo do mínimo e foi somado à taxa"
+msgstr "o troco ({} sats) ficou abaixo do limite de poeira e foi somado à taxa"
 
 msgid "subnet"
 msgstr "sub-rede"
