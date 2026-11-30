@@ -2477,9 +2477,15 @@ mod p6_x110_sync_bar {
             fast: Some(FastRestoreStatus::Asking),
             ..ScanContext::default()
         };
+        // P6-X113: the payments, once a server has listed them.
+        let checking = ScanContext {
+            payments: Some((1_200, 3_815)),
+            ..electrum.clone()
+        };
         for (ctx, left) in [
             (headers, "Downloading headers, 12,000 of 400,000"),
             (electrum, "Asking the Electrum servers"),
+            (checking, "Checking payment 1,200 of 3,815"),
         ] {
             let mut vm = HomeVm::new();
             at(&mut vm, 0, &sp(Scanning, 0, TIP), &ctx);

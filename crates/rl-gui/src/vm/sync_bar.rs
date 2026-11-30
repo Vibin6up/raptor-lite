@@ -393,7 +393,11 @@ impl SyncBar {
             return "Waiting for peers".to_owned();
         }
         if self.ctx.fast == Some(FastRestoreStatus::Asking) {
-            return "Asking the Electrum servers".to_owned();
+            // P6-X113: with the payments counted, once they are listed.
+            return self
+                .ctx
+                .checking_line()
+                .unwrap_or_else(|| "Asking the Electrum servers".to_owned());
         }
         if let Some((done, total)) = self.ctx.extension.filter(|&(_, t)| t > 0) {
             return format!("Downloading headers, {}", of(done, total));

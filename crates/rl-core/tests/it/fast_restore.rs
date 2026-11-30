@@ -52,8 +52,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rl_core::api::{CoreWarning, Event, SyncPhase};
 use rl_core::electrum_pins::{ElectrumPins, Refusal};
 use rl_core::spv::{
-    ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
-    SpvSide, WalletWatch,
+    ClPhase, ELECTRUM_TOO_SLOW, ElectrumConfig, FastRestoreStatus, HeaderPhase, MempoolPhase,
+    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch, spv_fast_restore_progress,
+    spv_fast_restore_status,
 };
 use rl_core::{Address, Chain, Params};
 use rl_electrum::scripthash_of_script;
@@ -1980,6 +1981,9 @@ fn stalled_server_hits_the_exchange_deadline() {
         "the warning names the cause: {}",
         warns[0]
     );
+    // P6-X113: in the class a display says in plain words.
+    assert!(warns[0].starts_with(ELECTRUM_TOO_SLOW), "{}", warns[0]);
+    assert_eq!(spv_fast_restore_status(), Some(FastRestoreStatus::Failed));
     assert_eq!(calls.len(), 1, "the P2P fallback scan ran once: {calls:?}");
     assert!(
         elapsed < Duration::from_secs(90),
@@ -3194,7 +3198,13 @@ fn x113_a_refused_recheck_runs_the_header_pass_again() {
         );
     });
     let d = WalletDb::open(&db).unwrap();
-    assert_eq!(d.settings_get("scan_growth_floor").unwrap(), None);
+    assert_eq!(
+        d.settings_get("scan_growth_floor")
+            .unwrap()
+            .unwrap_or_default(),
+        "",
+        "the re-check ran, so the floor is cleared"
+    );
 }
 
 /// Running the finality phases a second time: an outage in the first run
@@ -3280,15 +3290,26 @@ struct X113Run {
     took: Duration,
 }
 
-fn x113_run(tag: &str, sc: &Scenario, servers: &[&FakeElectrum]) -> X113Run {
+/// A runtime with the short budget over `servers`, its P2P side, its event
+/// stream and its wallet db.
+fn x113_runtime(
+    tag: &str,
+    sc: &Scenario,
+    servers: &[&FakeElectrum],
+) -> (
+    SpvRuntime,
+    Arc<FakeSide>,
+    broadcast::Receiver<Event>,
+    PathBuf,
+) {
     let a = addr(1);
     let (dir, db) = make_wallet_db(tag, &[]);
     let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
     note_address(&ledger, &a, 0);
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
-    let (tx, mut rx) = broadcast::channel::<Event>(64);
-    let mut rt = SpvRuntime::new(
+    let (tx, rx) = broadcast::channel::<Event>(64);
+    let rt = SpvRuntime::new(
         Chain::Regtest,
         side.clone(),
         None,
@@ -3303,8 +3324,13 @@ fn x113_run(tag: &str, sc: &Scenario, servers: &[&FakeElectrum]) -> X113Run {
         socks5: None,
     }))
     .with_electrum_exchange_base(X113_BASE);
+    (rt, side, rx, db)
+}
+
+fn x113_run(tag: &str, sc: &Scenario, servers: &[&FakeElectrum]) -> X113Run {
+    let (mut rt, side, mut rx, db) = x113_runtime(tag, sc, servers);
     let started = Instant::now();
-    rt.startup(&ScriptedWallet::new(vec![a])).unwrap();
+    rt.startup(&ScriptedWallet::new(vec![addr(1)])).unwrap();
     X113Run {
         scans: side.scan_calls(),
         events: drain_events(&mut rx),
@@ -3379,4 +3405,143 @@ fn x113_the_cross_check_has_time_after_a_late_exchange() {
     assert!(disagreements(&run.events).is_empty());
     assert!(run.scans.is_empty(), "no P2P scan: {:?}", run.scans);
     assert_eq!(status_asks(&fe2), 1);
+}
+
+// ---------------------------------------------------------------------------
+// P6-X113 D + E: the counter, the failure classes, and a closing app.
+// ---------------------------------------------------------------------------
+
+/// The counter runs from 0 to the listed payments, never past them, never
+/// back, and the next startup begins without one.
+#[test]
+fn x113_the_payment_counter_runs_to_the_total_and_resets() {
+    let sc = scenario();
+    let fe1 = x113_server(&sc, x113_tables(&sc, 75), Duration::from_millis(5));
+    let fe2 = x113_server(&sc, x113_tables(&sc, 75), Duration::ZERO);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sampler = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            let mut seen: Vec<(u64, u64)> = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Some(n) = spv_fast_restore_progress()
+                    && seen.last() != Some(&n)
+                {
+                    seen.push(n);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            seen
+        })
+    };
+    let run = x113_run("x113-counter", &sc, &[&fe1, &fe2]);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let seen = sampler.join().unwrap();
+    assert!(disagreements(&run.events).is_empty());
+    assert_eq!(spv_fast_restore_status(), Some(FastRestoreStatus::Done));
+    assert_eq!(spv_fast_restore_progress(), Some((75, 75)));
+    assert!(seen.len() > 10, "the counter moved: {seen:?}");
+    assert!(seen[0].0 < 10, "from the start: {seen:?}");
+    assert!(
+        seen.iter().all(|&(done, total)| total == 75 && done <= 75),
+        "{seen:?}"
+    );
+    assert!(seen.windows(2).all(|w| w[0].0 < w[1].0), "{seen:?}");
+
+    // The next startup (here one without a server) starts with no counter.
+    let (mut rt, _side, _rx, _db) = x113_runtime("x113-counter-2", &sc, &[]);
+    rt.startup(&ScriptedWallet::new(vec![addr(1)])).unwrap();
+    assert_eq!(spv_fast_restore_progress(), None);
+}
+
+/// A payment in a grown window is counted on top of the earlier ones.
+#[test]
+fn x113_a_grown_window_adds_its_payments() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let mut tables = x113_tables(&sc, 3);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let fe = x113_server(&sc, tables, Duration::ZERO);
+    let (mut rt, _side, _rx, _db) = x113_runtime("x113-grown", &sc, &[&fe]);
+    let wallet = ScriptedWallet::new(vec![a]);
+    wallet.grow(a, b);
+    rt.startup(&wallet).unwrap();
+    assert_eq!(spv_fast_restore_progress(), Some((4, 4)));
+}
+
+/// A trickling server is reported in the "too slow" class; the P2P scan
+/// runs.
+#[test]
+fn x113_a_slow_exchange_is_reported_as_slow() {
+    let sc = scenario();
+    let fe = x113_server(&sc, x113_tables(&sc, 75), Duration::from_millis(200));
+    let run = x113_run("x113-slow", &sc, &[&fe]);
+    let warns = disagreements(&run.events);
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(warns[0].starts_with(ELECTRUM_TOO_SLOW), "{}", warns[0]);
+    assert_eq!(spv_fast_restore_status(), Some(FastRestoreStatus::Failed));
+    assert_eq!(run.scans.len(), 1, "{:?}", run.scans);
+    assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
+}
+
+/// A server that contradicts us is what the user is told, also when the
+/// next one is too slow.
+#[test]
+fn x113_a_contradiction_is_not_hidden_behind_a_slow_server() {
+    let sc = scenario();
+    let mut bad = honest_state(&sc, x113_tables(&sc, 1));
+    let mut tip = sc.blocks[TIP as usize];
+    tip.nonce += 1;
+    bad.server_tip_header_hex = header_hex(&tip);
+    let fe1 = FakeElectrum::start(bad);
+    let fe2 = x113_server(&sc, x113_tables(&sc, 75), Duration::from_millis(200));
+    let run = x113_run("x113-contra", &sc, &[&fe1, &fe2]);
+    let warns = disagreements(&run.events);
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(
+        warns[0].starts_with("electrum tip disagreement"),
+        "{}",
+        warns[0]
+    );
+    assert_eq!(run.scans.len(), 1, "{:?}", run.scans);
+}
+
+/// An app that closes during a long exchange does not wait it out: the
+/// startup ends as a stopped one, nothing is reported as failed and nothing
+/// is kept.
+#[test]
+fn x113_a_closing_app_ends_a_long_exchange() {
+    let sc = scenario();
+    let fe1 = x113_server(&sc, x113_tables(&sc, 400), Duration::from_millis(10));
+    let fe2 = x113_server(&sc, x113_tables(&sc, 400), Duration::from_millis(10));
+    let (mut rt, side, mut rx, db) = x113_runtime("x113-close", &sc, &[&fe1, &fe2]);
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    rl_spv::scan::scanner::set_stop_flag(Some(flag.clone()));
+    let closer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let outcome = rt.startup(&ScriptedWallet::new(vec![addr(1)]));
+    let took = started.elapsed();
+    rl_spv::scan::scanner::set_stop_flag(None);
+    closer.join().unwrap();
+    let err = outcome.expect_err("a stopped startup is not done");
+    assert!(err.to_string().contains("scan stopped"), "{err}");
+    assert!(
+        took < Duration::from_secs(3),
+        "8 s of replies were left: {took:?}"
+    );
+    assert!(disagreements(&drain_events(&mut rx)).is_empty());
+    assert_eq!(spv_fast_restore_status(), None);
+    assert!(side.scan_calls().is_empty(), "{:?}", side.scan_calls());
+    assert!(
+        fe2.history_requests().is_empty(),
+        "no further server is asked: {:?}",
+        fe2.history_requests()
+    );
+    assert_eq!(scanned_height(&db), None);
 }

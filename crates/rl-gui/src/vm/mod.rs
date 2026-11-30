@@ -245,7 +245,9 @@ impl ToastQueue {
 pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
-/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
+/// `ElectrumDisagreement` error (sticky until dismissed; P6-X113: a fast
+/// restore that ran out of time is a plain warning, `is_slow_fallback`),
+/// `Message` info
 /// (a send's lone-peer caveat sticky, `is_send_caveat`; P6-X65: the
 /// attach failure a warning),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
@@ -261,6 +263,11 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
         CoreWarning::Rescan(m) => Toast {
             kind: ToastKind::Warning,
             message: m.clone(),
+            sticky: false,
+        },
+        CoreWarning::ElectrumDisagreement(_) if is_slow_fallback(w) => Toast {
+            kind: ToastKind::Warning,
+            message: scan_steps::SLOW_LINE.to_owned(),
             sticky: false,
         },
         CoreWarning::ElectrumDisagreement(m) => Toast {
@@ -1245,6 +1252,15 @@ pub struct SectionWrites {
 pub fn is_unreachable_fallback(w: &CoreWarning) -> bool {
     matches!(w, CoreWarning::ElectrumDisagreement(d)
         if d.starts_with(rl_core::spv::ELECTRUM_UNREACHABLE))
+}
+
+/// P6-X113: the fallback warning of a fast restore that ran out of time
+/// (`rl_core::spv::ELECTRUM_TOO_SLOW`): nobody disagreed, the P2P scan just
+/// takes over, so the toast says that in plain words.
+#[must_use]
+pub fn is_slow_fallback(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.starts_with(rl_core::spv::ELECTRUM_TOO_SLOW))
 }
 
 /// P6-X63b: the step rows as the screens' `ScanStep` model.
@@ -8805,6 +8821,31 @@ mod tests {
         ));
         assert_eq!(t.kind, ToastKind::Error);
         assert!(t.sticky, "ElectrumDisagreement is sticky until dismissed");
+
+        // P6-X113: out of time is a plain warning that leaves on its own;
+        // every other class keeps Core's own words, sticky.
+        let t = warning_toast(&CoreWarning::ElectrumDisagreement(format!(
+            "{}: electrum exchange deadline (60s and 20ms per proof reply) exceeded: a server was too slow or trickled",
+            rl_core::spv::ELECTRUM_TOO_SLOW
+        )));
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(
+            t.message,
+            "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+        );
+        for text in [
+            "no reachable electrum server: a:1: refused",
+            "electrum tip disagreement: the server's tip is another block",
+            "electrum exchange failed: electrum completeness cross-check disagreed: status differs",
+            "unproven electrum fact",
+            "electrum exchange failed: prove burst: electrum server closed the connection",
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Error, "{text}");
+            assert!(t.sticky, "{text}");
+            assert_eq!(t.message, text);
+        }
 
         let t = warning_toast(&CoreWarning::Message("note".to_owned()));
         assert_eq!(t.kind, ToastKind::Info);

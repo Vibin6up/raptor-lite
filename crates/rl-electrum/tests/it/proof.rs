@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use rl_electrum::{
     CheckpointAnchor, ElectrumClient, ElectrumError, Endpoint, HeldHeaders, HistoryEntry,
-    UnprovenKind, VerifiedEntry, VerifiedHistory, fold_branch, raw_tx_id, verify_checkpoint_header,
-    verify_raw_tx_id, verify_tx_merkle,
+    PROOF_REPLY_CREDIT, UnprovenKind, VerifiedEntry, VerifiedHistory, fold_branch, raw_tx_id,
+    verify_checkpoint_header, verify_raw_tx_id, verify_tx_merkle,
 };
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Encodable, Encoder};
@@ -1147,6 +1147,60 @@ async fn x113_the_history_burst_earns_no_time() {
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(950), "{took:?}");
     assert!(took < Duration::from_millis(1_700), "{took:?}");
+}
+
+/// The progress report runs from 0 to the mined entries, one step an entry;
+/// an error from it ends the burst; and the time the replies earned stays
+/// on the connection's deadline.
+#[tokio::test]
+async fn x113_the_proofs_report_their_progress_and_keep_the_earned_time() {
+    let (t, store, anchor, mut history) = paced_proof(20);
+    // A mempool row is not a payment to prove.
+    history.push(HistoryEntry {
+        tx_hash: t.txid,
+        height: 0,
+    });
+    let addr = spawn_paced(Duration::from_millis(1), usize::MAX, proof_answers(&t, 5)).await;
+    let mut client = client_with_base(addr, BASE).await;
+    let before = client.read_deadline().expect("a deadline is set");
+    let mut seen = Vec::new();
+    VerifiedHistory::prove_many_with(&mut client, &store, &anchor, &[&history], |done, total| {
+        seen.push((done, total));
+        Ok(())
+    })
+    .await
+    .expect("20 entries are proven");
+    let want: Vec<(usize, usize)> = (0..=20).map(|n| (n, 20)).collect();
+    assert_eq!(seen, want);
+    assert_eq!(
+        client.read_deadline().expect("still set") - before,
+        40 * PROOF_REPLY_CREDIT,
+        "40 replies earned their time"
+    );
+
+    let addr = spawn_paced(Duration::from_millis(1), usize::MAX, proof_answers(&t, 5)).await;
+    let mut client = client_with_base(addr, BASE).await;
+    let err =
+        VerifiedHistory::prove_many_with(&mut client, &store, &anchor, &[&history], |done, _| {
+            if done == 3 {
+                Err(ElectrumError::Stopped)
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .expect_err("the caller ended it");
+    assert!(matches!(err, ElectrumError::Stopped), "{err:?}");
+
+    // Without a deadline of its own a burst leaves none behind.
+    let addr = spawn_paced(Duration::from_millis(1), usize::MAX, proof_answers(&t, 5)).await;
+    let mut client = ElectrumClient::connect(&Endpoint::tcp("127.0.0.1", addr.port()))
+        .await
+        .expect("connect");
+    VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&history])
+        .await
+        .expect("proven");
+    assert_eq!(client.read_deadline(), None);
 }
 
 // ---------------------------------------------------------------------------

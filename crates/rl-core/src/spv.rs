@@ -230,6 +230,11 @@ pub const ELECTRUM_CONNECT_BUDGET: Duration = Duration::from_secs(10);
 /// apart from a disagreement mid-exchange.
 pub const ELECTRUM_UNREACHABLE: &str = "no reachable electrum server";
 
+/// P6-X113: the start of the message a fast restore that failed for TIME
+/// carries (the exchange deadline or a reply's read timeout), so a display
+/// can say it in plain words; see [`ELECTRUM_UNREACHABLE`].
+pub const ELECTRUM_TOO_SLOW: &str = "the electrum servers were too slow";
+
 /// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
 /// completeness cross-check's subscribe burst to the other server —
 /// the same small-reply shape as the exchange, so the same 20 s bound.
@@ -507,6 +512,49 @@ fn set_fast_restore_status(status: Option<FastRestoreStatus>) {
         Some(FastRestoreStatus::Failed) => 4,
     };
     FAST_RESTORE_STATUS.store(n, Ordering::Release);
+}
+
+/// P6-X113: how far the running fast restore's proofs are: payments
+/// proven (high 32 bits) of the payments the server listed (low 32 bits);
+/// 0 while nothing is listed yet. Process-global like
+/// [`FAST_RESTORE_STATUS`], one slot so a reader never sees the count of
+/// one update with the total of another.
+static FAST_RESTORE_PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+/// P6-X113: the fast restore's `(payments proven, payments listed)`,
+/// `None` while no server has listed one in this startup. Every further
+/// look at a grown address window adds its own payments to both.
+pub fn spv_fast_restore_progress() -> Option<(u64, u64)> {
+    unpack_progress(FAST_RESTORE_PROGRESS.load(Ordering::Acquire))
+}
+
+fn set_fast_restore_progress(done: usize, total: usize) {
+    FAST_RESTORE_PROGRESS.store(pack_progress(done, total), Ordering::Release);
+}
+
+/// The slot's value; a count above the total is the total. (Both are far
+/// below u32 through the history caps, clamped all the same.)
+fn pack_progress(done: usize, total: usize) -> u64 {
+    let cap = |n: usize| u64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    (cap(done.min(total)) << 32) | cap(total)
+}
+
+fn unpack_progress(slot: u64) -> Option<(u64, u64)> {
+    let (done, total) = (slot >> 32, slot & u64::from(u32::MAX));
+    (total > 0).then_some((done, total))
+}
+
+/// P6-X113: the proof counter re-emits the sync line at most this often.
+const PROGRESS_NUDGE_GAP: Duration = Duration::from_millis(250);
+
+/// P6-X113: whether the proof counter's change at `now` is shown: the
+/// first one, then one per [`PROGRESS_NUDGE_GAP`].
+fn progress_nudge_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = last.is_none_or(|t| now.saturating_duration_since(t) >= PROGRESS_NUDGE_GAP);
+    if due {
+        *last = Some(now);
+    }
+    due
 }
 
 /// P6-X60: the pass slot for pass index `pass` of a pass loop (0-based),
@@ -1206,9 +1254,81 @@ enum FastRestoreError {
     TipMismatch(String),
     /// A reply failed verification against what we hold.
     Unproven(rl_electrum::Unproven),
-    /// A transport, JSON or decode failure mid-exchange.
+    /// The other server's statuses differ (the completeness cross-check).
+    Disagreed(String),
+    /// P6-X113: out of time — the exchange's deadline or a reply's read
+    /// timeout ([`ELECTRUM_TOO_SLOW`]).
+    TooSlow(String),
+    /// Another transport, JSON or decode failure mid-exchange.
     Exchange(String),
 }
+
+impl FastRestoreError {
+    /// The class of a client failure at `what`.
+    fn from_client(what: &str, e: rl_electrum::ElectrumError) -> Self {
+        match e {
+            rl_electrum::ElectrumError::Unproven(u) => Self::Unproven(u),
+            e @ rl_electrum::ElectrumError::Timeout => Self::TooSlow(format!("{what}: {e}")),
+            e => Self::Exchange(format!("{what}: {e}")),
+        }
+    }
+
+    /// The class says the server told something else than we hold (or than
+    /// the other server): never hidden behind a later one's slowness.
+    fn is_contradiction(&self) -> bool {
+        matches!(
+            self,
+            Self::TipMismatch(_) | Self::Unproven(_) | Self::Disagreed(_)
+        )
+    }
+
+    /// The reported error after `next`: the latest one, but running out of
+    /// time does not replace a contradiction.
+    fn after(last: Option<Self>, next: Self) -> Self {
+        match (last, next) {
+            (Some(last), Self::TooSlow(_)) if last.is_contradiction() => last,
+            (_, next) => next,
+        }
+    }
+
+    /// P6-X113: the log's line for one failed try of `server`. The text a
+    /// server or a proof check wrote can name a txid or a scripthash (or
+    /// the cut-off start of one): every long word and every longer mix of
+    /// letters and digits is masked, anything but plain ASCII dropped, and
+    /// the line is capped.
+    fn log_line(&self, server: &str) -> String {
+        let mut reason = String::new();
+        let text = self.to_string();
+        for word in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+            let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            let digit = letters.bytes().any(|b| b.is_ascii_digit());
+            let alpha = letters.bytes().any(|b| b.is_ascii_alphabetic());
+            if letters.len() >= LOG_WORD_MAX || (letters.len() >= LOG_MIXED_MAX && digit && alpha) {
+                reason.push_str("<...>");
+                reason.push_str(&word[letters.len()..]);
+            } else {
+                reason.push_str(word);
+            }
+        }
+        let reason: String = reason
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .take(LOG_REASON_MAX)
+            .collect();
+        format!("spv: electrum fast restore from {server} failed: {reason}")
+    }
+}
+
+/// Where a logged reason's words are masked: an address is 34 characters,
+/// a hash 64 ([`FastRestoreError::log_line`]).
+const LOG_WORD_MAX: usize = 20;
+
+/// The same for a word that mixes letters and digits (the cut-off start of
+/// a hash in a quoted reply).
+const LOG_MIXED_MAX: usize = 8;
+
+/// The longest logged reason.
+const LOG_REASON_MAX: usize = 300;
 
 impl std::fmt::Display for FastRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1216,6 +1336,11 @@ impl std::fmt::Display for FastRestoreError {
             Self::Unreachable(d) => write!(f, "{ELECTRUM_UNREACHABLE}: {d}"),
             Self::TipMismatch(d) => write!(f, "electrum tip disagreement: {d}"),
             Self::Unproven(u) => write!(f, "{u}"),
+            Self::Disagreed(d) => write!(
+                f,
+                "electrum exchange failed: electrum completeness cross-check disagreed: {d}"
+            ),
+            Self::TooSlow(d) => write!(f, "{ELECTRUM_TOO_SLOW}: {d}"),
             Self::Exchange(d) => write!(f, "electrum exchange failed: {d}"),
         }
     }
@@ -1905,6 +2030,7 @@ impl SpvRuntime {
         // P6-X63b: a new startup has not tried the fast path yet (a
         // restart after an earlier attempt must not show its outcome).
         set_fast_restore_status(None);
+        set_fast_restore_progress(0, 0);
         // P5-FX-011 (the owner's D8): a fresh process has an empty
         // rebroadcast registry — the ledger's unmined `OwnBroadcast`
         // rows are the persistent record of what is still owed. Reload
@@ -2267,6 +2393,12 @@ impl SpvRuntime {
                         set_fast_restore_status(Some(FastRestoreStatus::Asking));
                         nudge_sync_progress();
                         let outcome = self.electrum_fast_restore(wallet, &watch, start);
+                        // P6-X113: the app is closing (the exchange was cut
+                        // for it): nothing failed, nothing is said.
+                        if outcome.is_err() && rl_spv::scan::scanner::stop_requested() {
+                            set_fast_restore_status(None);
+                            return Err(CoreError::Other("scan stopped".into()));
+                        }
                         set_fast_restore_status(Some(match &outcome {
                             Ok(_) => FastRestoreStatus::Done,
                             Err(FastRestoreError::Unreachable(_)) => FastRestoreStatus::Unreachable,
@@ -2276,6 +2408,10 @@ impl SpvRuntime {
                         match outcome {
                             Ok(r) => Some(r),
                             Err(e) => {
+                                // The exchanges wrote their own lines.
+                                if matches!(e, FastRestoreError::Unreachable(_)) {
+                                    eprintln!("{}", e.log_line("any server"));
+                                }
                                 self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
                                     e.to_string(),
                                 )));
@@ -4887,7 +5023,7 @@ impl SpvRuntime {
         let (server_tip, server_tip_hash) = client
             .headers_subscribe()
             .await
-            .map_err(|e| FastRestoreError::Exchange(format!("headers.subscribe: {e}")))?;
+            .map_err(|e| FastRestoreError::from_client("headers.subscribe", e))?;
         // Best effort: end the subscription (see the doc above).
         let _ = client.headers_unsubscribe().await;
 
@@ -4945,9 +5081,7 @@ impl SpvRuntime {
                 let proof = client
                     .block_header_proof(self.tip.height, 0)
                     .await
-                    .map_err(|e| {
-                        FastRestoreError::Exchange(format!("block.header at our tip: {e}"))
-                    })?;
+                    .map_err(|e| FastRestoreError::from_client("block.header at our tip", e))?;
                 let hex = proof.header_hex.ok_or_else(|| {
                     FastRestoreError::Exchange("tip header proof carried no header".into())
                 })?;
@@ -5043,6 +5177,10 @@ impl SpvRuntime {
         // below the store's base (the checkpoint-proven headers' time).
         let mut header_times: Vec<(u64, i64)> = Vec::new();
         let mut queried: HashSet<String> = HashSet::new();
+        // P6-X113: payments the earlier passes proved, and when the counter
+        // was last shown.
+        let mut checked = 0usize;
+        let mut nudged: Option<Instant> = None;
         for pass in 0..SCAN_GROWTH_MAX_PASSES {
             // This pass's newly-marked scripthashes, in watch order.
             let fresh: Vec<String> = Self::electrum_scripthashes(&watch)
@@ -5059,17 +5197,36 @@ impl SpvRuntime {
             let histories = client
                 .scripthash_get_histories(&sh_refs)
                 .await
-                .map_err(|e| FastRestoreError::Exchange(format!("history burst: {e}")))?;
+                .map_err(|e| FastRestoreError::from_client("history burst", e))?;
             // P4F-7 (finding 014): ONE proof burst over every fresh
             // history's mined entries — same proofs, same window —
             // instead of one round trip per paid scripthash.
             let hist_slices: Vec<_> = histories.iter().map(Vec::as_slice).collect();
-            let vhs = VerifiedHistory::prove_many(client, &held, &anchor, &hist_slices)
-                .await
-                .map_err(|e| match e {
-                    rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
-                    other => FastRestoreError::Exchange(format!("prove burst: {other}")),
-                })?;
+            let vhs = VerifiedHistory::prove_many_with(
+                client,
+                &held,
+                &anchor,
+                &hist_slices,
+                // P6-X113: the counter the screens show; and a closing app
+                // does not wait out a long burst.
+                |done, total| {
+                    if rl_spv::scan::scanner::stop_requested() {
+                        return Err(rl_electrum::ElectrumError::Stopped);
+                    }
+                    set_fast_restore_progress(checked + done, checked + total);
+                    if progress_nudge_due(&mut nudged, Instant::now()) {
+                        nudge_sync_progress();
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| FastRestoreError::from_client("prove burst", e))?;
+            checked += vhs.iter().map(|vh| vh.entries().len()).sum::<usize>();
+            // The burst's last count, shown while the cross-check runs.
+            if checked > 0 {
+                nudge_sync_progress();
+            }
             for vh in &vhs {
                 for entry in vh.entries() {
                     if entry.height >= start
@@ -5226,7 +5383,7 @@ impl SpvRuntime {
             let base = self.electrum_exchange_base;
             let mut deadline = Instant::now() + base;
             let deadline_err = || {
-                FastRestoreError::Exchange(format!(
+                FastRestoreError::TooSlow(format!(
                     "electrum exchange deadline ({base:?} and {:?} per proof reply) exceeded: a server was too slow or trickled",
                     rl_electrum::PROOF_REPLY_CREDIT
                 ))
@@ -5237,8 +5394,12 @@ impl SpvRuntime {
             let connect_deadline = Instant::now() + ELECTRUM_CONNECT_BUDGET;
             let mut connected_once = false;
             for (idx, server) in cfg.servers.iter().enumerate() {
+                // P6-X113: the app is closing: no further server.
+                if rl_spv::scan::scanner::stop_requested() {
+                    break;
+                }
                 if Instant::now() >= deadline {
-                    last_error = Some(deadline_err());
+                    last_error = Some(FastRestoreError::after(last_error, deadline_err()));
                     break;
                 }
                 let connect_left = connect_deadline.saturating_duration_since(Instant::now());
@@ -5306,6 +5467,8 @@ impl SpvRuntime {
                 }
                 .with_read_timeout(ELECTRUM_FAST_READ_TIMEOUT)
                 .with_read_deadline(deadline);
+                // P6-X113: each server's proofs are counted from 0.
+                set_fast_restore_progress(0, 0);
                 let outcome = self
                     .electrum_exchange_one(&mut client, wallet, initial_watch, start)
                     .await;
@@ -5345,9 +5508,9 @@ impl SpvRuntime {
                                 // server has failed the scan phase warns
                                 // `ElectrumDisagreement` and the P2P
                                 // fallback runs.
-                                last_error = Some(FastRestoreError::Exchange(format!(
-                                    "electrum completeness cross-check disagreed: {detail}"
-                                )));
+                                let e = FastRestoreError::Disagreed(detail);
+                                eprintln!("{}", e.log_line(server));
+                                last_error = Some(e);
                                 continue;
                             }
                         }
@@ -5356,9 +5519,11 @@ impl SpvRuntime {
                         // are applied (they feed the futures trigger).
                         self.note_proven_header_times(&r.3)
                             .map_err(|e| {
-                                FastRestoreError::Exchange(format!(
+                                let e = FastRestoreError::Exchange(format!(
                                     "note proven header times: {e}"
-                                ))
+                                ));
+                                eprintln!("{}", e.log_line(server));
+                                e
                             })?;
                         return Ok((r.0, r.1, r.2, r.4));
                     }
@@ -5368,11 +5533,17 @@ impl SpvRuntime {
                     // returned. (Buffered events are discarded on any
                     // failure, so nothing unproven is kept.)
                     Err(e) => {
-                        if Instant::now() >= deadline {
-                            last_error = Some(deadline_err());
+                        // P6-X113: past the deadline the reason is the time,
+                        // unless the server contradicted us in it.
+                        let e = if Instant::now() >= deadline {
+                            FastRestoreError::after(Some(e), deadline_err())
                         } else {
-                            last_error = Some(e);
+                            e
+                        };
+                        if !rl_spv::scan::scanner::stop_requested() {
+                            eprintln!("{}", e.log_line(server));
                         }
+                        last_error = Some(FastRestoreError::after(last_error, e));
                     }
                 }
             }
@@ -19014,5 +19185,112 @@ mod x80_tests {
         for bad in ["ask", "ask x", "keep -1", "later 5", "1781000000"] {
             assert_eq!(parse_sends_hold(Some(bad)), SendsHold::All, "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod x113_tests {
+    use super::*;
+
+    fn slow(d: &str) -> FastRestoreError {
+        FastRestoreError::TooSlow(d.into())
+    }
+
+    /// A read timeout anywhere in the exchange is "too slow"; a failure
+    /// that is not about time, and a contradiction, keep their own words.
+    #[test]
+    fn a_timeout_is_too_slow_and_nothing_else_is() {
+        use rl_electrum::ElectrumError as E;
+        let text = |e: E| FastRestoreError::from_client("history burst", e).to_string();
+        assert_eq!(
+            text(E::Timeout),
+            format!(
+                "{ELECTRUM_TOO_SLOW}: history burst: electrum read timeout while waiting for a reply"
+            )
+        );
+        for e in [E::Disconnected, E::Stopped, E::Malformed("x".into())] {
+            let t = text(e);
+            assert!(
+                t.starts_with("electrum exchange failed: history burst: "),
+                "{t}"
+            );
+        }
+        assert_eq!(
+            FastRestoreError::Disagreed("status differs".into()).to_string(),
+            "electrum exchange failed: electrum completeness cross-check disagreed: status differs"
+        );
+    }
+
+    /// The last error is the one told, but a slow server does not hide an
+    /// earlier contradiction.
+    #[test]
+    fn a_slow_server_does_not_hide_a_contradiction() {
+        let tip = || FastRestoreError::TipMismatch("t".into());
+        let gone = || FastRestoreError::Exchange("g".into());
+        let is = |e: FastRestoreError, want: &FastRestoreError| {
+            assert_eq!(e.to_string(), want.to_string());
+        };
+        is(FastRestoreError::after(None, slow("a")), &slow("a"));
+        is(FastRestoreError::after(Some(gone()), slow("a")), &slow("a"));
+        is(FastRestoreError::after(Some(tip()), slow("a")), &tip());
+        is(
+            FastRestoreError::after(Some(FastRestoreError::Disagreed("d".into())), slow("a")),
+            &FastRestoreError::Disagreed("d".into()),
+        );
+        is(FastRestoreError::after(Some(slow("a")), tip()), &tip());
+        is(FastRestoreError::after(Some(tip()), gone()), &gone());
+    }
+
+    /// The log's line says the reason without naming a tx, a scripthash or
+    /// an address, whatever text the server sent.
+    #[test]
+    fn the_log_line_names_no_hash_and_no_address() {
+        let sh = "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161";
+        let addr = "RMrpKvgkVFcuJXFTdKnGiLKNvGEPTZWmvg";
+        let line = FastRestoreError::Disagreed(format!(
+            "scripthash {sh} status differs: primary reports Hash(\"{sh}\"),\n{addr} 1459940 {}",
+            &sh[..10]
+        ))
+        .log_line("x1.example.org:50002");
+        for secret in [sh, addr, &sh[..10]] {
+            assert!(!line.contains(secret), "{line}");
+        }
+        assert!(
+            line.starts_with("spv: electrum fast restore from x1.example.org:50002 failed: "),
+            "{line}"
+        );
+        assert!(line.contains("cross-check disagreed: scripthash <...> status differs"));
+        assert!(line.contains("1459940"), "a height is said: {line}");
+        assert!(!line.contains('\n'), "{line}");
+        let long = FastRestoreError::Exchange("word ".repeat(500)).log_line("s:1");
+        assert!(long.len() < 400, "{}", long.len());
+    }
+
+    /// The counter's slot: nothing listed is `None`, and a count above the
+    /// total is never handed out.
+    #[test]
+    fn the_counter_slot_never_passes_its_total() {
+        let slot = |done, total| unpack_progress(pack_progress(done, total));
+        assert_eq!(slot(0, 0), None);
+        assert_eq!(slot(0, 3_815), Some((0, 3_815)));
+        assert_eq!(slot(1_200, 3_815), Some((1_200, 3_815)));
+        assert_eq!(slot(4_000, 3_815), Some((3_815, 3_815)));
+        let top = usize::try_from(u32::MAX).unwrap();
+        assert_eq!(
+            slot(top, top),
+            Some((u64::from(u32::MAX), u64::from(u32::MAX)))
+        );
+    }
+
+    /// The counter is shown at once, then at most every 250 ms.
+    #[test]
+    fn the_counter_is_shown_at_most_every_quarter_second() {
+        let t0 = Instant::now();
+        let mut last = None;
+        let shown: Vec<u64> = (0..1_000u64)
+            .step_by(10)
+            .filter(|ms| progress_nudge_due(&mut last, t0 + Duration::from_millis(*ms)))
+            .collect();
+        assert_eq!(shown, vec![0, 250, 500, 750]);
     }
 }

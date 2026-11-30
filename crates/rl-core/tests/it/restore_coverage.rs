@@ -705,12 +705,10 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         None,
         "a refused scan must not persist scanned_height"
     );
-    // The side was told the birthday's cover height before the first
-    // header pass. (A required phase retries FROM THERE, so the runtime
-    // does not re-emit the cover on retry: in production the LIVE side
-    // re-attempts the extension in its own background header passes —
-    // the gate then admits the scan once the store covers the start.)
-    assert_eq!(side.cover_requests.lock().unwrap().first(), Some(&COVER));
+    // The side was told the birthday's cover height before EACH header
+    // pass: the refused start goes back to the header phase (P6-X113), so
+    // every retry asks for the cover and tries the extension again.
+    assert_eq!(*side.cover_requests.lock().unwrap(), vec![COVER, COVER]);
 
     core.stop();
 }

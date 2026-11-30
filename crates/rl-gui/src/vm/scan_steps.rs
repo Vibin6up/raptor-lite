@@ -20,6 +20,10 @@ use rl_core::spv::FastRestoreStatus;
 /// question — P6-X63b).
 pub const FALLBACK_LINE: &str = "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private).";
 
+/// P6-X113: the toast of a fast restore that ran out of time (a server
+/// answered, but too slowly): the P2P scan runs instead.
+pub const SLOW_LINE: &str = "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private).";
+
 /// One step of the first sync.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepKind {
@@ -234,7 +238,9 @@ impl ScanSteps {
         let height = u64::from(p.height);
         let target = u64::from(p.target_height);
         match kind {
-            StepKind::Connect | StepKind::Electrum | StepKind::Finish => 0.0,
+            StepKind::Connect | StepKind::Finish => 0.0,
+            // P6-X113: the payments proven of those listed.
+            StepKind::Electrum => ctx.checking_fraction().unwrap_or(0.0),
             StepKind::Headers => match ctx.extension.filter(|&(_, t)| t > 0) {
                 Some((done, total)) => done as f64 / total as f64,
                 None if p.phase == SyncPhase::Headers && target > 0 => {
@@ -414,5 +420,44 @@ mod tests {
         assert_eq!(f.rows().len(), 4);
         assert!(!f.unreachable());
         assert_eq!(f.note_line(), "");
+    }
+
+    /// P6-X113: the total bar moves inside the Electrum step's own share
+    /// while the payments are counted, and reaches the share's end only
+    /// when the exchange is done.
+    #[test]
+    fn x113_the_electrum_step_fills_its_share() {
+        let mut s = ScanSteps::new(true);
+        let counted = |done| ScanContext {
+            payments: Some((done, 3_815)),
+            ..with_fast(FastRestoreStatus::Asking)
+        };
+        let p = sync(SyncPhase::Scanning, 0, 1_475_836);
+        s.update(&p, &with_fast(FastRestoreStatus::Asking));
+        assert_eq!(s.current(), StepKind::Electrum);
+        let start = s.total();
+        assert!((start - 0.35).abs() < 1e-9, "{start}");
+        s.update(&p, &counted(0));
+        assert!((s.total() - start).abs() < 1e-9);
+        s.update(&p, &counted(1_200));
+        let mid = s.total();
+        assert!(
+            (mid - (0.35 + 0.35 * 1_200.0 / 3_815.0)).abs() < 1e-9,
+            "{mid}"
+        );
+        s.update(&p, &counted(3_815));
+        assert!(s.total() > mid && s.total() < 0.70, "{}", s.total());
+        assert_eq!(s.current(), StepKind::Electrum);
+        // A second server starts over: the total holds.
+        let held = s.total();
+        s.update(&p, &counted(10));
+        assert!((s.total() - held).abs() < 1e-9);
+        // Done: the scan step, past the Electrum share.
+        s.update(
+            &sync(SyncPhase::Scanning, 1_475_000, 1_475_836),
+            &with_fast(FastRestoreStatus::Done),
+        );
+        assert_eq!(s.current(), StepKind::Scan);
+        assert!(s.total() >= 0.70 - 1e-9, "{}", s.total());
     }
 }

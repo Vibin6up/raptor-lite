@@ -34,6 +34,10 @@ pub enum ElectrumError {
     /// (default [`crate::READ_TIMEOUT`]).
     #[error("electrum read timeout while waiting for a reply")]
     Timeout,
+    /// The caller ended the burst itself (P6-X113: the app is closing
+    /// while a long proof burst runs).
+    #[error("the electrum exchange was stopped")]
+    Stopped,
     /// The server closed the connection before answering.
     #[error("electrum server closed the connection")]
     Disconnected,

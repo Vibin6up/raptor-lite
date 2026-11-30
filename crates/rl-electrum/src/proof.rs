@@ -192,6 +192,21 @@ impl VerifiedHistory {
         anchor: &CheckpointAnchor,
         histories: &[&[HistoryEntry]],
     ) -> Result<Vec<Self>, ElectrumError> {
+        Self::prove_many_with(client, headers, anchor, histories, |_, _| Ok(())).await
+    }
+
+    /// [`Self::prove_many`] with a progress report (P6-X113): `progress`
+    /// is told `(proven entries, mined entries)` before the burst and
+    /// after each entry that proved; an error from it ends the burst
+    /// ([`ElectrumError::Stopped`]), like one of a reply. A call with no
+    /// mined entry reports nothing.
+    pub async fn prove_many_with(
+        client: &mut ElectrumClient,
+        headers: &dyn HeldHeaders,
+        anchor: &CheckpointAnchor,
+        histories: &[&[HistoryEntry]],
+        mut progress: impl FnMut(usize, usize) -> Result<(), ElectrumError>,
+    ) -> Result<Vec<Self>, ElectrumError> {
         // Finding 041 (P6-V40a): an over-cap history is refused before
         // anything is sent; the restore falls back to the P2P scan.
         let mut listed = 0usize;
@@ -265,6 +280,9 @@ impl VerifiedHistory {
         // one arrives; then the entry runs the very same checks as
         // [`VerifiedEntry::prove`] and only the proven entry is kept.
         let mut partial: HashMap<usize, [Option<Value>; 3]> = HashMap::new();
+        let total = mined.len();
+        let mut done = 0usize;
+        progress(done, total)?;
         let on_reply = |i: usize, result: Value| -> Result<(), ElectrumError> {
             let (k, part) = entry_of(i);
             let (hi, slot, e) = mined[k];
@@ -295,7 +313,8 @@ impl VerifiedHistory {
                 anchor,
             )?;
             proven[hi][slot] = Some(entry);
-            Ok(())
+            done += 1;
+            progress(done, total)
         };
         let cap = reply_cap("blockchain.transaction.get")
             .max(reply_cap("blockchain.transaction.get_merkle"))

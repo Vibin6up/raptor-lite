@@ -1009,7 +1009,16 @@ pub struct ScanContext {
     pub extension: Option<(u64, u64)>,
     /// P6-X63b: the startup fast restore's status (`None` before it ran).
     pub fast: Option<FastRestoreStatus>,
+    /// P6-X113: the fast restore's `(payments proven, payments listed)`
+    /// (`None` while no server has listed one); read it through
+    /// [`Self::checking`].
+    pub payments: Option<(u64, u64)>,
 }
+
+/// P6-X113: how full the Electrum step's bar gets while the servers are
+/// still being asked: the last payment proven is not the end of the step
+/// (the cross-check and the booking follow).
+const CHECKING_FULL: f64 = 0.99;
 
 impl ScanContext {
     /// The live slots (rl-core's `spv_sync_step` / `spv_scan_pass` /
@@ -1021,7 +1030,36 @@ impl ScanContext {
             pass: rl_core::spv::spv_scan_pass(),
             extension: rl_core::spv::spv_header_extension(),
             fast: rl_core::spv::spv_fast_restore_status(),
+            payments: rl_core::spv::spv_fast_restore_progress(),
         }
+    }
+
+    /// P6-X113: the payment counter of a running Electrum exchange, once a
+    /// server has listed any: `(proven, listed)`, proven never above listed.
+    #[must_use]
+    pub fn checking(&self) -> Option<(u64, u64)> {
+        self.payments
+            .filter(|&(_, total)| total > 0 && self.fast == Some(FastRestoreStatus::Asking))
+            .map(|(done, total)| (done.min(total), total))
+    }
+
+    /// The fill of the Electrum step's bar, below 1 while the exchange runs.
+    #[must_use]
+    pub fn checking_fraction(&self) -> Option<f64> {
+        self.checking()
+            .map(|(done, total)| (done as f64 / total as f64).min(CHECKING_FULL))
+    }
+
+    /// The Electrum step's detail line ("Checking payment 1,200 of 3,815").
+    #[must_use]
+    pub fn checking_line(&self) -> Option<String> {
+        self.checking().map(|(done, total)| {
+            format!(
+                "Checking payment {} of {}",
+                super::format::group_digits(done),
+                super::format::group_digits(total)
+            )
+        })
     }
 
     /// Core is in the middle of something the numbers do not show.
@@ -1050,10 +1088,12 @@ pub struct RestoreLines {
     /// total), clamped to 0..=1.
     pub bar_fraction: f64,
     /// The bar is up while the target height is known (target > 0) or a
-    /// header extension runs.
+    /// header extension runs; while the Electrum servers are asked, once
+    /// the payments are counted.
     pub bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; "Block 412,000" while
-    /// the target is 0); "Header 12,000 of 400,000" during an extension.
+    /// the target is 0); "Header 12,000 of 400,000" during an extension;
+    /// "Checking payment 1,200 of 3,815" during the Electrum exchange.
     pub blocks: String,
     /// The ETA line (`humanize_secs`, carries "in …"); "" while `None`.
     pub eta: String,
@@ -1147,7 +1187,15 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         "Downloading older headers".to_string()
     } else if ctx.fast == Some(FastRestoreStatus::Asking) {
         // P6-X63b: the Fast exchange runs (the scan numbers wait for it).
+        // P6-X113: once a server has listed the payments, the bar and the
+        // line count them.
         bar_visible = false;
+        if let (Some(line), Some(fraction)) = (ctx.checking_line(), ctx.checking_fraction()) {
+            bar_visible = true;
+            bar_fraction = fraction;
+            blocks = line;
+            eta = String::new();
+        }
         "Asking the Electrum servers".to_string()
     } else if let Some(step) = ctx.step.as_deref().filter(|s| !s.is_empty()) {
         let mut chars = step.chars();
@@ -1859,6 +1907,7 @@ mod tests {
             pass: Some(2),
             extension: None,
             fast: None,
+            payments: None,
         };
         assert_eq!(
             scan_lines(&s, &both).title,
@@ -2116,5 +2165,56 @@ mod tests {
         assert_eq!(f.note_line(), crate::vm::scan_steps::FALLBACK_LINE);
         assert_eq!(f.step_rows().len(), 4);
         assert!(f.total_fraction() >= t2);
+    }
+
+    /// P6-X113: while the Electrum servers are asked, the step's line and
+    /// bar count the payments once they are listed: at 0, in the middle,
+    /// at the last one (the bar is not full before the exchange is done),
+    /// and not any more after it.
+    #[test]
+    fn x113_the_electrum_step_counts_the_payments() {
+        let p = SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 0,
+            target_height: 1_475_836,
+            peers: 2,
+            eta_secs: Some(90),
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        };
+        let ctx = |fast, payments| ScanContext {
+            fast: Some(fast),
+            payments,
+            ..ScanContext::default()
+        };
+        // Nothing listed yet: as before.
+        let l = scan_lines(&p, &ctx(FastRestoreStatus::Asking, None));
+        assert_eq!(l.title, "Asking the Electrum servers");
+        assert!(!l.bar_visible);
+        for (done, line, fill) in [
+            (0, "Checking payment 0 of 3,815", 0.0),
+            (1_200, "Checking payment 1,200 of 3,815", 1_200.0 / 3_815.0),
+            (3_815, "Checking payment 3,815 of 3,815", 0.99),
+            // A count above the total is never shown.
+            (4_000, "Checking payment 3,815 of 3,815", 0.99),
+        ] {
+            let l = scan_lines(&p, &ctx(FastRestoreStatus::Asking, Some((done, 3_815))));
+            assert_eq!(l.title, "Asking the Electrum servers");
+            assert_eq!(l.blocks, line);
+            assert!(l.bar_visible, "{line}");
+            assert!((l.bar_fraction - fill).abs() < 1e-9, "{}", l.bar_fraction);
+            assert_eq!(l.eta, "", "the scan's estimate is not the exchange's");
+        }
+        // The exchange is over: the scan's own numbers again.
+        for over in [
+            FastRestoreStatus::Done,
+            FastRestoreStatus::Failed,
+            FastRestoreStatus::Unreachable,
+        ] {
+            let l = scan_lines(&p, &ctx(over, Some((3_815, 3_815))));
+            assert_eq!(l.title, "Scanning blocks");
+            assert_eq!(l.blocks, "Block 0 of 1,475,836");
+        }
     }
 }
