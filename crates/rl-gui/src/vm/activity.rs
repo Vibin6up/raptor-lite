@@ -1095,6 +1095,7 @@ impl ActivityVm {
             asset_id: ctx.as_ref().map(|a| a.asset_id.clone()),
             direction: chip.then(|| self.filter.direction()).flatten(),
             futures_only: chip && self.filter.futures_only(),
+            futures_history: false,
             before,
             limit: Some(PAGE_SIZE),
         }

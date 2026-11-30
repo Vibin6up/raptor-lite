@@ -588,7 +588,9 @@ fn futures_at(size: (f32, f32), n: usize) -> (Rc<App>, Last) {
         .map(|i| lock(i, FutureDirection::Incoming))
         .collect();
     locks.extend((1..=n).map(|i| lock(10 + i, FutureDirection::Outgoing)));
-    vm.lock().expect("vm lock").apply_futures(locks, 1_002);
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(locks, 1_002, Vec::new());
     settle();
     let out = app.global::<rl_gui::Futures>().get_outgoing();
     assert_eq!(out.row_count(), n);

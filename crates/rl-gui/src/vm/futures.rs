@@ -14,8 +14,16 @@
 //! "Ready" is `FutureLock::spendable` — Core's flag, never recomputed here
 //! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
 //! for confirmation" with no countdown (the format helper decides).
+//!
+//! P6-X130: below the two lock lists the screen also shows the page's
+//! futures **history** — this wallet's type-7 transactions (received and
+//! sent futures), newest first, the newest 100, read with
+//! `HistoryQuery { futures_history: true, .. }`. The rows are formatted by
+//! the SAME `home::format_rows` Home's recent activity uses (no second
+//! formatter): badge, date, label, signed amount, row tip. They clear on
+//! lock like the two lock lists do.
 
-use rl_core::api::{FutureDirection, FutureLock, RewardTag};
+use rl_core::api::{FutureDirection, FutureLock, RewardTag, TxSummary};
 
 use crate::vm::{format, home, router::Screen};
 use crate::{App, FutureRow, Futures as FuturesGlobal};
@@ -41,25 +49,39 @@ pub struct FuturesRowView {
     pub countdown: String,
 }
 
-/// The screen view: the two sections (incoming, outgoing).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The screen view: the two lock sections plus the futures history
+/// (P6-X130).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FuturesView {
     /// Locks paying this wallet (`FutureDirection::Incoming`).
     pub incoming: Vec<FuturesRowView>,
     /// Futures this wallet sent for another address
     /// (`FutureDirection::Outgoing`; P6-FUT-1).
     pub outgoing: Vec<FuturesRowView>,
+    /// P6-X130: the page's futures history rows — this wallet's type-7
+    /// transactions, newest first (the read caps at [`HISTORY_LIMIT`]),
+    /// formatted by the shared [`home::format_rows`] (the same rows Home's
+    /// recent activity shows).
+    pub history: Vec<home::Row>,
 }
+
+/// How many futures-history rows the page shows (P6-X130) — the newest 100;
+/// no paging, no list view (the page scrolls as it does today).
+pub const HISTORY_LIMIT: usize = 100;
 
 /// The screen VM (P5-B1-4): the locks (each carrying its
 /// [`FutureDirection`] and, for outgoing rows, its recipient), the tip and
-/// the wall clock.
+/// the wall clock. P6-X130: plus the page's futures history.
 #[derive(Debug)]
 pub struct FuturesVm {
     /// The route this screen occupies.
     _screen: Screen,
     /// The ledger's future locks (`Core::futures`, Core's txid order).
     locks: Vec<FutureLock>,
+    /// P6-X130: the page's futures history — this wallet's type-7
+    /// transactions (received AND sent futures), newest first, the read
+    /// capped at [`HISTORY_LIMIT`]. Cleared on lock like the lock lists.
+    history: Vec<TxSummary>,
     /// The last seen tip height (the height-countdown reference).
     tip_height: Option<u32>,
     /// The wall-clock time in Unix seconds (the time-countdown reference).
@@ -75,6 +97,7 @@ impl FuturesVm {
         Self {
             _screen: Screen::Futures,
             locks: Vec::new(),
+            history: Vec::new(),
             tip_height: None,
             now: home::unix_now(),
             last_view: FuturesView::default(),
@@ -85,6 +108,23 @@ impl FuturesVm {
     /// same data straight in).
     pub fn set_locks(&mut self, locks: Vec<FutureLock>) {
         self.locks = locks;
+    }
+
+    /// P6-X130: the page's futures history (newest first — the read already
+    /// caps at [`HISTORY_LIMIT`]; the cap is kept here too so a longer feed
+    /// can never overflow the screen's "the newest 100").
+    pub fn set_history(&mut self, rows: Vec<TxSummary>) {
+        let mut capped = rows;
+        capped.truncate(HISTORY_LIMIT);
+        self.history = capped;
+    }
+
+    /// P6-X130: a wallet lock empties the page's rows — the two lock lists
+    /// AND the history (the same as the other pages: locked, nothing on
+    /// screen). Re-entering the page after unlock re-reads everything.
+    pub fn on_lock(&mut self) {
+        self.locks.clear();
+        self.history.clear();
     }
 
     /// The latest tip (the height-countdown reference; a `Tip` flush).
@@ -114,8 +154,10 @@ impl FuturesVm {
         self.tip_height
     }
 
-    /// The two sections (Core's txid order preserved within each; the
-    /// split is the lock's own [`FutureDirection`] — P6-FUT-1).
+    /// The two lock sections plus the futures history (Core's txid order
+    /// preserved within each; the split is the lock's own
+    /// [`FutureDirection`] — P6-FUT-1. P6-X130: the history rows are the
+    /// shared [`home::format_rows`]).
     #[must_use]
     pub fn view(&self) -> FuturesView {
         let mut incoming = Vec::new();
@@ -142,7 +184,11 @@ impl FuturesVm {
                 incoming.push(row);
             }
         }
-        FuturesView { incoming, outgoing }
+        FuturesView {
+            incoming,
+            outgoing,
+            history: home::format_rows(&self.history, &self.locks, self.tip_height, self.now),
+        }
     }
 }
 
@@ -539,8 +585,9 @@ pub fn confirmations(height: Option<u32>, tip: Option<u32>) -> Option<u64> {
     }
 }
 
-/// Write the `Futures` global from the VM state (the rows of both sections).
-/// An identical view is not re-written (the Timer ticks often).
+/// Write the `Futures` global from the VM state (the rows of both lock
+/// sections plus the futures history — P6-X130). An identical view is not
+/// re-written (the Timer ticks often).
 pub fn sync_to_global(app: &App, vm: &mut FuturesVm) {
     let v = vm.view();
     if v == vm.last_view {
@@ -549,6 +596,14 @@ pub fn sync_to_global(app: &App, vm: &mut FuturesVm) {
     let g = app.global::<FuturesGlobal>();
     g.set_incoming(rows_model(&v.incoming));
     g.set_outgoing(rows_model(&v.outgoing));
+    // P6-X130: the history rows (the same ActivityRow Home binds).
+    let history = v
+        .history
+        .iter()
+        .cloned()
+        .map(crate::vm::home::row_to_activity)
+        .collect::<Vec<_>>();
+    g.set_history(ModelRc::new(slint::VecModel::from(history)));
     vm.last_view = v;
 }
 
@@ -608,6 +663,48 @@ mod tests {
         }
         vm.set_now(now);
         vm
+    }
+
+    /// A history row for the VM test (P6-X130): a mined future.
+    fn tx(id: u8, timestamp: i64, net: i64) -> TxSummary {
+        TxSummary {
+            txid: txid(id),
+            height: Some(100 + id as u32),
+            timestamp,
+            status: rl_core::api::TxStatus::Confirmed,
+            net_sats: net,
+            label: None,
+            instant_locked: false,
+            consolidation: false,
+            reward: None,
+            issue: None,
+        }
+    }
+
+    /// P6-X130: three history rows in → three rows out, in the feed's order
+    /// (newest first); a wallet lock empties them (the same as the lock
+    /// lists).
+    #[test]
+    fn history_rows_round_trip_and_lock_clears() {
+        let mut vm = FuturesVm::new();
+        // Three futures, newest first (the read's order): 3, 2, 1.
+        vm.set_history(vec![
+            tx(3, 1_700_000_003, 100),
+            tx(2, 1_700_000_002, -200),
+            tx(1, 1_700_000_001, 300),
+        ]);
+        let v = vm.view();
+        assert_eq!(v.history.len(), 3, "three rows in, three out");
+        let got: Vec<String> = v.history.iter().map(|r| r.txid.clone()).collect();
+        let want: Vec<String> = [3u8, 2, 1]
+            .iter()
+            .map(|n| txid(*n).to_display_hex())
+            .collect();
+        assert_eq!(got, want, "newest first, in the feed's order");
+
+        // A wallet lock empties the page's history (like the lock lists).
+        vm.on_lock();
+        assert!(vm.view().history.is_empty(), "lock clears the history");
     }
 
     /// An outgoing lock fixture (P6-FUT-2): a future sent FOR another

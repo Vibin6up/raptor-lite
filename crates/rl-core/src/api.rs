@@ -784,6 +784,12 @@ pub struct HistoryQuery {
     /// The Futures chip (Fable 020 item 1): keep only rows whose txid has an
     /// unspent future-locked utxo — exactly the set [`Core::futures`] lists.
     pub futures_only: bool,
+    /// The Futures page's history (P6-X130): keep exactly the wallet's
+    /// transactions that ARE futures — transaction type 7 (the version
+    /// field's upper 16 bits; bytes 3-4 of `transactions.raw`,
+    /// `x'0700'`). A row without `raw` (a legacy NULL) is kept only when it
+    /// is in the [`Self::futures_only`] keep-set of today.
+    pub futures_history: bool,
     /// Keyset cursor (Fable 020 item 3): the `(time, txid)` of the last row
     /// of the previous page. Keep only rows strictly after it in the existing
     /// order (time DESC, txid DESC) — exclusive, so pages never overlap and a

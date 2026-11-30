@@ -19,15 +19,16 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use crate::support::input::{click, press_key};
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
 use rl_core::Txid;
-use rl_core::api::{FutureDirection, FutureLock};
+use rl_core::api::{FutureDirection, FutureLock, TxStatus, TxSummary};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -133,6 +134,22 @@ fn spendable_incoming(
     )
 }
 
+/// A futures-history row (P6-X130): a mined future transaction.
+fn hist_tx(id: u8, timestamp: i64, net: i64) -> TxSummary {
+    TxSummary {
+        txid: txid(id),
+        height: Some(100 + id as u32),
+        timestamp,
+        status: TxStatus::Confirmed,
+        net_sats: net,
+        label: None,
+        instant_locked: false,
+        consolidation: false,
+        reward: None,
+        issue: None,
+    }
+}
+
 fn tip_flush(height: u32) -> UiFlush {
     UiFlush {
         tip: Some(TipInfo {
@@ -211,6 +228,7 @@ fn height_lock_renders_rule_and_countdown() {
             Some(1_700_000_000),
         )],
         105,
+        Vec::new(),
     );
 
     let incoming = section(&app, false);
@@ -248,6 +266,7 @@ fn time_lock_renders_rule_and_countdown() {
             Some(now - 3600),
         )],
         105,
+        Vec::new(),
     );
 
     let incoming = section(&app, false);
@@ -267,9 +286,11 @@ fn unconfirmed_lock_shows_waiting_state() {
     let (app, vm) = app_on_futures();
 
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    vm.lock()
-        .expect("vm lock")
-        .apply_futures(vec![lock(3, 50_000_000, Some(5), None, None, None)], 105);
+    vm.lock().expect("vm lock").apply_futures(
+        vec![lock(3, 50_000_000, Some(5), None, None, None)],
+        105,
+        Vec::new(),
+    );
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1);
@@ -297,6 +318,7 @@ fn countdown_changes_when_tip_advances() {
             Some(1_700_000_000),
         )],
         105,
+        Vec::new(),
     );
     assert_eq!(section(&app, false)[0].4, "in 4 blocks");
 
@@ -346,6 +368,7 @@ fn both_sections_happy_path() {
             ),
         ],
         105,
+        Vec::new(),
     );
 
     let outgoing = section(&app, true);
@@ -393,6 +416,7 @@ fn incoming_only_shows_empty_outgoing() {
             Some(1_700_000_000),
         )],
         105,
+        Vec::new(),
     );
 
     assert_eq!(section(&app, false).len(), 1, "the incoming row renders");
@@ -415,6 +439,7 @@ fn matured_incoming_lock_is_spendable() {
     vm.lock().expect("vm lock").apply_futures(
         vec![spendable_incoming(1, 150_000_000, Some(10), Some(100))],
         115,
+        Vec::new(),
     );
 
     let incoming = section(&app, false);
@@ -434,7 +459,9 @@ fn empty_wallet_shows_empty_sections() {
     let (app, vm) = app_on_futures();
 
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    vm.lock().expect("vm lock").apply_futures(Vec::new(), 105);
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(Vec::new(), 105, Vec::new());
 
     assert!(section(&app, false).is_empty(), "no incoming rows");
     assert!(section(&app, true).is_empty(), "no outgoing rows");
@@ -473,7 +500,9 @@ fn one_send_a_future_button_opens_send() {
         ],
     ] {
         let rows = locks.len();
-        vm.lock().expect("vm lock").apply_futures(locks, 105);
+        vm.lock()
+            .expect("vm lock")
+            .apply_futures(locks, 105, Vec::new());
         flush();
         let found: Vec<ElementHandle> =
             ElementHandle::find_by_accessible_label(app.as_ref(), "Send a future").collect();
@@ -541,6 +570,7 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
             ),
         ],
         105,
+        Vec::new(),
     );
     assert_eq!(section(&app, false).len(), 1, "one incoming row");
     assert_eq!(section(&app, true).len(), 1, "one outgoing row");
@@ -629,4 +659,126 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
             top(&rows[0]) - bottom(&incoming_h)
         );
     }
+}
+
+// ── P6-X130: the history ────────────────────────────────────────────────────
+
+/// Pump the loop a tick: fire timers + change handlers so route and layout
+/// settle.
+fn pump() {
+    mock_elapsed_time(Duration::from_millis(10));
+}
+
+/// P6-X130: the history rows render below the Outgoing section.
+#[test]
+fn history_rows_render_below_outgoing() {
+    let (app, vm) = app_on_futures();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock().expect("vm lock").apply_futures(
+        vec![],
+        105,
+        vec![
+            hist_tx(3, 1_700_000_003, 100),
+            hist_tx(2, 1_700_000_002, -200),
+            hist_tx(1, 1_700_000_001, 300),
+        ],
+    );
+    pump();
+
+    let rows: Vec<ElementHandle> =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details").collect();
+    assert_eq!(rows.len(), 3, "the three history rows render");
+
+    let out_y = ElementHandle::find_by_accessible_label(app.as_ref(), "Outgoing locks")
+        .next()
+        .expect("the Outgoing heading")
+        .absolute_position()
+        .y;
+    for r in &rows {
+        assert!(
+            r.absolute_position().y > out_y,
+            "a history row (top y {:.0}) sits above the Outgoing heading (top y {:.0})",
+            r.absolute_position().y,
+            out_y
+        );
+    }
+}
+
+/// P6-X130: an empty history reads "No futures yet" and shows no rows.
+#[test]
+fn empty_history_reads_no_futures_yet() {
+    let (app, vm) = app_on_futures();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(vec![], 105, Vec::new());
+    pump();
+
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No futures yet")
+            .next()
+            .is_some(),
+        "the empty sentence"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+            .collect::<Vec<_>>()
+            .is_empty(),
+        "no history rows when the history is empty"
+    );
+}
+
+/// P6-X130: clicking a history row opens the transaction page; Back returns
+/// to Futures.
+#[test]
+fn history_row_click_opens_tx_detail_and_back_returns() {
+    let (app, vm) = app_on_futures();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(vec![], 105, vec![hist_tx(1, 1_700_000_001, 300)]);
+    pump();
+
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+        .next()
+        .expect("the history row");
+    click(app.as_ref(), &row);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::TxDetail.discriminant(),
+        "the row opens the transaction page"
+    );
+
+    press_key(app.as_ref(), Key::Escape);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Futures.discriminant(),
+        "Back returns to Futures"
+    );
 }
