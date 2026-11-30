@@ -248,18 +248,24 @@ the arrow keys switch between them (Left or Up for Private, Right or Down for Fa
 reader reads them as two radio buttons and can pick one.
 
 Press **Restore wallet** to start. The restore shows its progress: the steps (**Connect to the
-network**, **Download block headers**, **Ask the Electrum servers** for Fast, **Scan blocks for
-this wallet**, **Finish up**), each marked done, now or next; the current step's bar with its
-numbers; and an overall progress bar that only moves forward. If no Electrum server answers within
+network**, **Download block headers**, **Ask the Electrum servers** for Fast), each marked done,
+now or next; and the current step's bar with its numbers. While the block headers download, it
+also shows the time left, and the bar only moves forward. If no Electrum server answers within
 about 10 seconds, Fast switches to the peer-to-peer scan by itself and says so: *Couldn't reach
-the Electrum servers. Using the peer-to-peer network instead (slower, more private).* You can
-close the window, and it picks up where it left off when you open the wallet again. If the app closes or fails
-while it is storing a block's payments, it scans that block again next time, so no payment is
-skipped.
+the Electrum servers. Using the peer-to-peer network instead (slower, more private).* **Cancel**
+stops it here. Try not to close Raptor Lite while it restores. If you do, the restore picks up
+where it left off. If the app closes or fails while it is storing a block's payments, it scans
+that block again next time, so no payment is skipped.
+
+When the scan of the blocks begins, the app shows the Services screen and then Home, and the scan
+goes on there: Home shows its bar and the time left, and your coins appear as they are found. If
+more than 20,000 blocks are left, a notice says so once: **Scanning the blockchain**. You can look
+around and change settings meanwhile. Sending, minting and consolidating stay off until the scan
+is done, and the balance is not final before that.
 
 When a restore or an import reaches back before the block headers the app has already stored, it
 first downloads and checks the older headers, then scans that history. Until it is scanned, the
-sync line (on the restore screen, on Home and in `rl-cli sync`) names the height,
+sync line (on Home and in `rl-cli sync`) names the height,
 for example "incomplete: history below 1458000 not scanned yet", and never reads Synced. For a
 full-history restore this can last tens of minutes.
 
@@ -307,7 +313,7 @@ source:
 
 Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
 and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
-and bars as a restore. An imported wallet has no recovery words: if you forget its password,
+and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: if you forget its password,
 keep your original key or file.
 
 ### From the command line

@@ -21,7 +21,7 @@ use rl_core::Txid;
 use rl_core::api::{
     Balances, FiatPrice, FutureLock, HeldSends, PeerSummary, SyncPhase, SyncProgress, TxSummary,
 };
-use rl_core::spv::ScanState;
+use rl_core::spv::{FastRestoreStatus, ScanState};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -30,7 +30,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::format;
 use super::onboarding_restore::ScanContext;
-use super::sync_bar::{SyncBar, scan_owed};
+use super::sync_bar::{SyncBar, bar_synced, scan_owed};
 
 /// How many recent-activity rows the home shows (decision 3).
 pub const RECENT_LIMIT: usize = 5;
@@ -95,16 +95,20 @@ pub const HELD_SENDS_NOT_SAVED: &str = "Your answer was not saved. Try again.";
 /// settled-state slot (`rl_core::spv::spv_scan_state`) is unsettled — the
 /// balance is what the scan has found SO FAR, not final (design §2: "Home
 /// shows what is found so far under a plain note"; §8 item 4, the owner's
-/// words).
-pub const UNSETTLED_NOTE: &str = "Still scanning. This balance is not final yet.";
+/// words), and that nothing can be sent meanwhile (P6-X118).
+pub const UNSETTLED_NOTE: &str =
+    "Still scanning. This balance is not final yet. Sending is off until the scan is done.";
+
+/// P6-X118: more blocks than this left to scan when a restore or an import
+/// comes to Home, and a notice says what goes on.
+pub const SCAN_NOTICE_BLOCKS: u32 = 20_000;
 
 /// P6-X69c: Home's two status lines under the balance, from X69's
 /// settled-state slot — NEVER inferred from a timer or the balance (design
 /// §3.3):
 ///
-/// - `Initial`: the first scan is running → [`UNSETTLED_NOTE`] only (the
-///   scan's own progress words belong to the onboarding screens — X60/X63b
-///   own those, not Home).
+/// - `Initial`: the first scan is running → [`UNSETTLED_NOTE`] only (its
+///   progress is the sync bar's, P6-X110).
 /// - `Recheck`: the balance is not final → [`UNSETTLED_NOTE`], plus the
 ///   re-check's real numbers "Checking for spent coins, X of Y" (X = the
 ///   cursor, Y = the marker — the sync progress the re-check emits per
@@ -182,6 +186,11 @@ pub struct HomeVm {
     /// paused scan exits to `SteadyState`, so without the flag the pill
     /// would read "Synced" for a paused wallet (Fable 020 item 4).
     paused_scan: bool,
+    /// P6-X118: a restore or import came to its end: the scan notice is
+    /// decided once, on Home, from the first line with a scan height.
+    scan_notice_due: bool,
+    /// P6-X118: the scan notice is up (until OK, Escape, or the scan's end).
+    scan_notice: bool,
     /// P6-M15 (the owner, 11-21): the wallet has reached a settled steady
     /// state this session — `SteadyState` at the target with nothing
     /// running (no step, pause, retry, error or uncovered range). From then
@@ -248,6 +257,8 @@ impl HomeVm {
             txs: Vec::new(),
             time_minute: 0,
             paused_scan: false,
+            scan_notice_due: false,
+            scan_notice: false,
             steady_seen: Cell::new(false),
             peers: None,
             show_peers: true,
@@ -474,6 +485,13 @@ impl HomeVm {
         {
             self.steady_seen.set(true);
         }
+        // P6-X118: no check's words while a scan pass runs.
+        let words = ScanContext {
+            step: step.map(str::to_owned),
+            pass: self.bar.pass(),
+            ..ScanContext::default()
+        }
+        .step_words(s);
         format::sync_pill(
             s.phase,
             s.height,
@@ -482,10 +500,57 @@ impl HomeVm {
             s.last_error.as_deref(),
             s.next_retry_secs,
             self.paused_scan,
-            step,
+            words.as_deref(),
             (self.steady_seen.get() && !self.bar.space()) || self.bar.done(),
             self.bar.percent(),
         )
+    }
+
+    /// P6-X118: a restore or an import is over on its own screen.
+    pub fn arm_scan_notice(&mut self) {
+        self.scan_notice_due = true;
+        self.scan_notice = false;
+    }
+
+    /// P6-X118: the scan notice is up.
+    #[must_use]
+    pub const fn scan_notice_shown(&self) -> bool {
+        self.scan_notice
+    }
+
+    /// P6-X118: OK or Escape.
+    pub fn close_scan_notice(&mut self) {
+        self.scan_notice = false;
+    }
+
+    /// P6-X118: run the scan notice while Home is shown. It is decided once,
+    /// on the first line that knows where the scan stands, and it goes when
+    /// the scan it talks about is over.
+    pub fn scan_notice_update(&mut self, ctx: &ScanContext) {
+        let Some(s) = self.sync.as_ref() else { return };
+        if self.scan_notice {
+            self.scan_notice = !bar_synced(s, ctx, self.scan_state);
+            return;
+        }
+        if !self.scan_notice_due {
+            return;
+        }
+        let known = match s.phase {
+            SyncPhase::Scanning => {
+                s.height > 0
+                    && s.uncovered_below.is_none()
+                    && ctx.extension.is_none()
+                    && ctx.fast != Some(FastRestoreStatus::Asking)
+            }
+            SyncPhase::SteadyState => true,
+            SyncPhase::Idle | SyncPhase::Headers => false,
+        };
+        if known || self.paused_scan {
+            self.scan_notice_due = false;
+            self.scan_notice = !self.paused_scan
+                && s.phase == SyncPhase::Scanning
+                && s.target_height.saturating_sub(s.height) > SCAN_NOTICE_BLOCKS;
+        }
     }
 
     /// P6-X110: run the sync bar (after each flush, and on the 200 ms tick
@@ -632,6 +697,7 @@ pub fn write_sync_lines(app: &App, vm: &HomeVm) {
     // in the bar's line while the bar is up; the note stays.
     let (note, words) = scan_note_lines(vm.scan_state(), vm.sync.as_ref());
     let words = if bar.space() { String::new() } else { words };
+    g.set_scan_notice_shown(vm.scan_notice_shown());
     g.set_scan_note_text(SharedString::from(note));
     g.set_scan_progress_text(SharedString::from(words));
 }

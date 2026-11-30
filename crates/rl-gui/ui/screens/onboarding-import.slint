@@ -6,7 +6,7 @@
 //           xpub (watch-only: the UI says it can't send) + the restore
 //           screen's Private / Fast cards (P6-X63b, Fast by default)
 //   step 1  importing: the restore screen's progress block (P6-X60; the
-//           steps + total bar, P6-X63b) + Cancel
+//           steps, P6-X63b) up to the block scan (P6-X118) + Cancel
 //   done    the services screen (P5-A2-3 decision 2)
 //
 // The WIF / passphrase / vault password never leave the SecretString lane:
@@ -56,10 +56,9 @@ export global OnboardingImport {
     in property<string> eta-line: "";
     in property<string> peers-line: "";
     // P6-X63b: the restore screen's Private / Fast choice (Fast by default)
-    // and its step list, total bar and P2P fallback line.
+    // and its step list and P2P fallback line.
     in property<int> mode-sel: 1; // 0 = Private, 1 = Fast
     in property<[ScanStep]> steps;
-    in property<float> total-fraction: 0.0;
     in property<string> note-line: "";
     in property<bool> created: false;
     // P5-FX-021: the xpub field's placeholder, derived from the chain by the
@@ -370,9 +369,8 @@ export component OnboardingImportScreen inherits FocusScope {
                         eta-line: OnboardingImport.eta-line;
                         peers-line: OnboardingImport.peers-line;
                         steps: OnboardingImport.steps;
-                        total-fraction: OnboardingImport.total-fraction;
                         note-line: OnboardingImport.note-line;
-                        close-note: "You can close the window. The import picks up where it left off when you open the wallet again.";
+                        close-note: "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off.";
                         cancel => {
                             OnboardingImport.cancel-requested();
                         }

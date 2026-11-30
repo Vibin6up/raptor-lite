@@ -24,8 +24,9 @@
 //! blocks / ETA / peers lines — filled from the real `Sync` numbers
 //! (`sync_progress` + `restore_lines`, P5-FX-020c) and the runtime step
 //! (P6-F014b, as `vm/home.rs` reads it); once the vault exists the screen
-//! stays up through the FIRST scan and routes on only when that scan
-//! settles. Cancel PAUSES the scan through
+//! stays up until the block scan BEGINS (P6-X118: the headers, and in Fast
+//! the Electrum check, are its whole work) and Home shows the scan.
+//! Cancel PAUSES the scan through
 //! `LiveDriver::cancel_scan` (never the shutdown flag — P5-FX-004b): once
 //! the vault exists it KEEPS the wallet (the UI converges on it: Home + the
 //! "Scan paused — Resume" banner, the owner D5); before that it returns to
@@ -33,7 +34,7 @@
 
 use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
-use super::scan_steps::{ScanSteps, StepRow};
+use super::scan_steps::{FirstSync, StepRow};
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
     WordError,
@@ -311,10 +312,10 @@ pub struct OnboardingRestoreVm {
     birthday_sel: i32,
     mode: Mode,
     restore_in_flight: bool,
-    /// The first scan of the created wallet is still running on this
-    /// screen (progress line + Cancel up — P5-FX-004b item 2). Set when
-    /// the vault result lands with the screen still up; cleared when the
-    /// scan settles (route on) or a cancel leaves the screen.
+    /// The created wallet's first sync is on this screen (progress line +
+    /// Cancel up — P5-FX-004b item 2). Set when the vault result lands with
+    /// the screen still up; cleared when the block scan begins (P6-X118:
+    /// route on) or a cancel leaves the screen.
     scan_in_progress: bool,
     error: String,
     /// The restoring step's phase title (P6-UI2g: "Downloading headers" /
@@ -327,12 +328,10 @@ pub struct OnboardingRestoreVm {
     bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; no "of" at target 0).
     blocks_line: String,
-    /// The ETA line (`humanize_secs`; "" = hidden).
-    eta_line: String,
     /// The peers line ("6 peers" / "1 peer").
     peers_line: String,
-    /// P6-X63b: the restoring step's step list and total bar.
-    steps: ScanSteps,
+    /// The restoring step's step list, bar and time left (P6-X63b, P6-X118).
+    first: FirstSync,
     created: bool,
 }
 
@@ -375,9 +374,8 @@ impl OnboardingRestoreVm {
             bar_fraction: 0.0,
             bar_visible: false,
             blocks_line: String::new(),
-            eta_line: String::new(),
             peers_line: String::new(),
-            steps: ScanSteps::new(true),
+            first: FirstSync::new(true),
             created: false,
         }
     }
@@ -396,19 +394,9 @@ impl OnboardingRestoreVm {
     #[must_use]
     pub fn step_rows(&self) -> Vec<StepRow> {
         if self.step == Step::Restoring {
-            self.steps.rows()
+            self.first.rows()
         } else {
             Vec::new()
-        }
-    }
-
-    /// P6-X63b: the total bar's fill, 0..=1.
-    #[must_use]
-    pub fn total_fraction(&self) -> f64 {
-        if self.step == Step::Restoring {
-            self.steps.total()
-        } else {
-            0.0
         }
     }
 
@@ -417,16 +405,28 @@ impl OnboardingRestoreVm {
     #[must_use]
     pub fn note_line(&self) -> &'static str {
         if self.step == Step::Restoring {
-            self.steps.note_line()
+            self.first.note_line()
         } else {
             ""
         }
     }
 
+    /// P6-X118: this restore's Fast pick reached no Electrum server (it
+    /// outlives the screen).
+    #[must_use]
+    pub const fn fell_back_unreachable(&self) -> bool {
+        self.first.unreachable()
+    }
+
     /// P6-X63b: the restore runs P2P only after all (a Fast pick with no
     /// startup config to restart on): the step list is the Private one.
     pub fn scan_as_private(&mut self) {
-        self.steps = ScanSteps::new(false);
+        self.first = FirstSync::new(false);
+    }
+
+    /// Test seam: the clock of the time left (`None` = the real one).
+    pub fn set_time_ms(&mut self, ms: Option<i64>) {
+        self.first.set_time_ms(ms);
     }
 
     pub fn word_count_sel(&self) -> usize {
@@ -521,7 +521,7 @@ impl OnboardingRestoreVm {
         self.bar_fraction
     }
 
-    /// The bar is up while the target height is known.
+    /// The running step's bar is up ([`FirstSync::bar`]).
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -531,9 +531,13 @@ impl OnboardingRestoreVm {
         &self.blocks_line
     }
 
-    /// The ETA line ("" = hidden).
-    pub fn eta_line(&self) -> &str {
-        &self.eta_line
+    /// The header download's time left ("" = hidden; P6-X118).
+    pub fn eta_line(&self) -> String {
+        if self.step == Step::Restoring {
+            self.first.time_line()
+        } else {
+            String::new()
+        }
     }
 
     /// The peers line ("6 peers" / "1 peer").
@@ -767,7 +771,7 @@ impl OnboardingRestoreVm {
             // P6-UI2g: seed the block with the idle lines ("Starting"
             // title, no bar, zero lines) until the first real `Sync`.
             self.apply_lines(Self::placeholder_lines());
-            self.steps = ScanSteps::new(self.mode == Mode::Fast);
+            self.first = FirstSync::new(self.mode == Mode::Fast);
             self.step = Step::Restoring;
             self.restore_in_flight = true;
             return Some(RestoreRequest {
@@ -800,44 +804,44 @@ impl OnboardingRestoreVm {
         self.bar_fraction = l.bar_fraction;
         self.bar_visible = l.bar_visible;
         self.blocks_line = l.blocks;
-        self.eta_line = l.eta;
         self.peers_line = l.peers;
     }
 
-    /// Clear the restoring step's lines (the settle and cancel paths).
+    /// Clear the restoring step's lines (the end and cancel paths).
     fn clear_progress_lines(&mut self) {
         self.progress_title.clear();
         self.bar_fraction = 0.0;
         self.bar_visible = false;
         self.blocks_line.clear();
-        self.eta_line.clear();
         self.peers_line.clear();
     }
 
     /// A real `Sync` reached the app (AppVm forwards the `UiFlush`):
     /// drives the restoring step's lines from the numbers (P6-UI2g) — the
-    /// phase title, the bar, the blocks / ETA / peers lines — via
+    /// phase title, the bar, the blocks / time left / peers lines — via
     /// `restore_lines` (the retry / incomplete words mirror
     /// `format::sync_pill`'s verbatim; the step text is P6-F014b's slot,
-    /// read as `vm/home.rs` does). While the screen is up for the FIRST
-    /// scan of a created wallet (`scan_in_progress`), the lines track the
-    /// scan and the screen routes on once it settles — returns `true` on
-    /// that tick (the AppVm routes Home… services; P5-FX-004b item 2).
+    /// read as `vm/home.rs` does). Once the wallet exists
+    /// (`scan_in_progress`) the screen routes on when the block scan begins
+    /// — returns `true` on that tick (the AppVm routes services, then Home;
+    /// P5-FX-004b item 2, P6-X118).
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         self.sync_progress_in(p, &ScanContext::read())
     }
 
     /// [`Self::sync_progress`] with what Core is doing beside the numbers
     /// given (P6-X60; the seam for tests — the live path reads rl-core's
-    /// slots). The screen settles only on [`first_scan_settled`]: never
-    /// during a growth rescan, a step or a header extension.
+    /// slots). The screen is over when the scan has begun, or (a wallet with
+    /// nothing to scan) on [`first_scan_settled`].
     pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Restoring {
             return false;
         }
-        self.apply_lines(scan_lines(p, ctx));
-        self.steps.update(p, ctx);
-        if self.scan_in_progress && first_scan_settled(p, ctx) {
+        self.first.update(p, ctx);
+        let mut lines = scan_lines(p, ctx);
+        (lines.bar_visible, lines.bar_fraction) = self.first.bar(&lines);
+        self.apply_lines(lines);
+        if self.scan_in_progress && (self.first.began() || first_scan_settled(p, ctx)) {
             self.scan_in_progress = false;
             self.step = Step::Done;
             self.clear_progress_lines();
@@ -936,11 +940,12 @@ impl OnboardingRestoreVm {
                 self.created = true;
                 self.error.clear();
                 if in_flight {
-                    // The screen is still up: keep it through the first
-                    // scan — the real progress line + Cancel (P5-FX-020c
-                    // numbers, P5-FX-004b item 2).
+                    // The screen is still up: keep it until the block scan
+                    // begins — the real progress line + Cancel (P5-FX-020c
+                    // numbers, P5-FX-004b item 2, P6-X118).
                     self.step = Step::Restoring;
                     self.scan_in_progress = true;
+                    self.first.wallet_exists();
                     if self.progress_title.is_empty() {
                         self.apply_lines(Self::placeholder_lines());
                     }
@@ -1015,6 +1020,9 @@ pub struct ScanContext {
     pub payments: Option<(u64, u64)>,
 }
 
+/// P6-X118: Core's "checking 114 withheld transactions", in plain words.
+pub const WITHHELD_WORDS: &str = "Checking a few blocks once more";
+
 /// P6-X113: how full the Electrum step's bar gets while the servers are
 /// still being asked: the last payment proven is not the end of the step
 /// (the cross-check and the booking follow).
@@ -1062,6 +1070,28 @@ impl ScanContext {
         })
     }
 
+    /// The step's words for the line `p` (P6-X118). A check that runs in
+    /// between (withheld transactions, the last blocks once more) has none
+    /// while a scan pass runs: it came and went with every batch, and the
+    /// scan is what is happening. A step that IS the pass (the peer search, a
+    /// re-check's label) keeps its words.
+    #[must_use]
+    pub fn step_words(&self, p: &SyncProgress) -> Option<String> {
+        let step = self.step.as_deref().filter(|s| !s.is_empty())?;
+        let withheld = step.contains("withheld transaction");
+        let check = withheld || step.starts_with("verifying the last");
+        let in_pass =
+            self.pass.is_some() || (p.phase == SyncPhase::Scanning && p.height < p.target_height);
+        if check && in_pass {
+            return None;
+        }
+        Some(if withheld {
+            WITHHELD_WORDS.to_owned()
+        } else {
+            super::sync_bar::capitalize_first(step)
+        })
+    }
+
     /// Core is in the middle of something the numbers do not show.
     fn busy(&self) -> bool {
         self.step.as_deref().is_some_and(|s| !s.is_empty())
@@ -1072,7 +1102,7 @@ impl ScanContext {
 }
 
 /// The restoring step's line-set for one `SyncProgress` (P6-UI2g): the
-/// phase title, the bar state, and the blocks / ETA / peers lines. The
+/// phase title, the bar state, and the blocks / peers lines. The
 /// retry and uncovered words reuse the Home sync pill's wording
 /// (`format::sync_pill`) verbatim — the "Restoring…" prefix goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -1095,8 +1125,6 @@ pub struct RestoreLines {
     /// the target is 0); "Header 12,000 of 400,000" during an extension;
     /// "Checking payment 1,200 of 3,815" during the Electrum exchange.
     pub blocks: String,
-    /// The ETA line (`humanize_secs`, carries "in …"); "" while `None`.
-    pub eta: String,
     /// "6 peers" / "1 peer".
     pub peers: String,
 }
@@ -1159,10 +1187,6 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     } else {
         format!("Block {}", super::format::group_digits(height))
     };
-    let mut eta = match p.eta_secs {
-        Some(secs) => super::format::humanize_secs(i64::try_from(secs).unwrap_or(0)),
-        None => String::new(),
-    };
     let peers = if p.peers == 1 {
         "1 peer".to_string()
     } else {
@@ -1179,7 +1203,6 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
             super::format::group_digits(done.min(total)),
             super::format::group_digits(total)
         );
-        eta = String::new();
     }
     let title = if let Some(secs) = p.next_retry_secs {
         format!("Retrying in {secs} s")
@@ -1194,15 +1217,10 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
             bar_visible = true;
             bar_fraction = fraction;
             blocks = line;
-            eta = String::new();
         }
         "Asking the Electrum servers".to_string()
-    } else if let Some(step) = ctx.step.as_deref().filter(|s| !s.is_empty()) {
-        let mut chars = step.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => String::new(),
-        }
+    } else if let Some(words) = ctx.step_words(p) {
+        words
     } else if let Some(pass) = ctx.pass {
         // P6-X60: the watch set grew during the last pass (a new coin, whose
         // spends need another look, or a new address), so the scan goes over
@@ -1224,7 +1242,6 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         bar_fraction,
         bar_visible,
         blocks,
-        eta,
         peers,
     }
 }
@@ -1700,19 +1717,22 @@ mod tests {
             next_retry_secs: None,
             uncovered_below: None,
         };
-        assert!(!vm.sync_progress(&p), "mid-scan does not settle");
-        assert_eq!(vm.progress_title(), "Scanning blocks");
-        assert!(vm.bar_visible());
-        assert!((vm.bar_fraction() - 1_000.0 / 120_000.0).abs() < 1e-12);
+        assert!(!vm.sync_progress(&p), "a first scan line settles nothing");
         assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000");
-        assert_eq!(vm.eta_line(), "in 1 h 10 min");
+        assert_eq!(
+            vm.eta_line(),
+            "",
+            "Core's scan estimate is Home's (P6-X118)"
+        );
         assert_eq!(vm.peers_line(), "3 peers");
 
         p.phase = SyncPhase::Headers;
         p.height = 500;
         assert!(!vm.sync_progress(&p));
         assert_eq!(vm.progress_title(), "Downloading headers");
+        assert!(vm.bar_visible());
         assert_eq!(vm.blocks_line(), "Block 500 of 120,000");
+        assert_eq!(vm.eta_line(), "Estimating time left");
 
         // An uncovered range below the store base blocks the settle gate,
         // whatever the heights say (Fable 016 D3).
@@ -1771,7 +1791,7 @@ mod tests {
         assert_eq!(h.blocks, "Block 500 of 120,000");
         assert_eq!(h.peers, "3 peers");
 
-        // Scanning: the ETA line shows once Core has a rate.
+        // Scanning.
         let s = restore_lines(
             &sp(
                 SyncPhase::Scanning,
@@ -1786,7 +1806,6 @@ mod tests {
         );
         assert_eq!(s.title, "Scanning blocks");
         assert_eq!(s.blocks, "Block 412,000 of 1,475,836");
-        assert_eq!(s.eta, "in 1 h 10 min");
         assert_eq!(s.peers, "6 peers");
 
         // Idle and SteadyState.
@@ -1811,14 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_lines_eta_none_is_hidden() {
-        // No ETA line until Core has a rate (the screen hides the empty line).
-        let l = restore_lines(
-            &sp(SyncPhase::Headers, 500, 120_000, 3, None, None, None),
-            None,
-        );
-        assert_eq!(l.eta, "");
-        // One peer reads "1 peer".
+    fn restore_lines_one_peer_reads_one_peer() {
         assert_eq!(
             restore_lines(
                 &sp(SyncPhase::Headers, 500, 120_000, 1, None, None, None),
@@ -1843,25 +1855,54 @@ mod tests {
         assert_eq!(l.peers, "0 peers");
     }
 
+    /// P6-F014b's runtime step text reads like the pill's: the first char
+    /// uppercased. P6-X118: a check has words only outside a scan pass; a
+    /// withheld check has plain ones; the pass's own step keeps its words.
     #[test]
     fn restore_lines_step_beats_the_phase() {
-        // P6-F014b's runtime step text reads like the pill's: the first
-        // char uppercased ("Verifying the last 720 blocks").
-        let p = sp(
-            SyncPhase::Scanning,
-            412_000,
-            1_475_836,
-            6,
-            Some(4_200),
-            None,
-            None,
+        let scan = |height| sp(SyncPhase::Scanning, height, 1_475_836, 6, None, None, None);
+        for check in [
+            "checking 114 withheld transactions",
+            "checking 1 withheld transaction",
+            "verifying the last 720 blocks",
+        ] {
+            assert_eq!(
+                restore_lines(&scan(412_000), Some(check)).title,
+                "Scanning blocks",
+                "{check}"
+            );
+        }
+        let top = scan(1_475_836);
+        assert_eq!(
+            restore_lines(&top, Some("checking 114 withheld transactions")).title,
+            "Checking a few blocks once more"
         );
         assert_eq!(
-            restore_lines(&p, Some("verifying the last 720 blocks")).title,
+            restore_lines(&top, Some("verifying the last 720 blocks")).title,
             "Verifying the last 720 blocks"
         );
+        let steady = sp(SyncPhase::SteadyState, 99, 99, 2, None, None, None);
+        assert_eq!(
+            restore_lines(&steady, Some("checking 1 withheld transaction")).title,
+            "Checking a few blocks once more"
+        );
+        // A pass slot without a height below the target is a pass too.
+        let pass = ScanContext {
+            step: Some("checking 2 withheld transactions".to_owned()),
+            pass: Some(2),
+            ..ScanContext::default()
+        };
+        assert!(pass.step_words(&top).is_none());
+        // What the pass itself is doing stays.
+        assert_eq!(
+            restore_lines(&scan(412_000), Some("looking for fast peers")).title,
+            "Looking for fast peers"
+        );
         // An empty step falls through to the phase.
-        assert_eq!(restore_lines(&p, Some("")).title, "Scanning blocks");
+        assert_eq!(
+            restore_lines(&scan(412_000), Some("")).title,
+            "Scanning blocks"
+        );
     }
 
     /// P6-X60: the extension and the second pass have their own titles;
@@ -1879,7 +1920,6 @@ mod tests {
         assert!(l.bar_visible);
         assert!((l.bar_fraction - 0.25).abs() < 1e-12);
         assert_eq!(l.blocks, "Header 250 of 1,000");
-        assert_eq!(l.eta, "", "the scan ETA does not describe the extension");
         assert_eq!(l.peers, "2 peers");
         let ext0 = ScanContext {
             extension: Some((0, 0)),
@@ -1911,7 +1951,8 @@ mod tests {
         };
         assert_eq!(
             scan_lines(&s, &both).title,
-            "Checking 2 withheld transactions"
+            "Pass 2: checking again for spent coins and new addresses",
+            "P6-X118: no check's words during a pass"
         );
         let retry = sp(SyncPhase::Scanning, 40, 100, 0, None, Some(45), None);
         assert_eq!(scan_lines(&retry, &ext).title, "Retrying in 45 s");
@@ -1967,38 +2008,36 @@ mod tests {
         );
     }
 
-    /// P6-X60: the restore screen stays (no route-on) through a growth
-    /// rescan and says it is a second pass; it settles on the line after.
+    /// P6-X118 (owner decision 11-29): the restore screen is over when the
+    /// block scan begins (the pass slot of a growth rescan is a scan too), and
+    /// says so once.
     #[test]
-    fn x60_restore_finishes_only_after_the_growth_rescan() {
-        let mut vm = vm_with_phrase(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        );
-        vm.begin_check();
-        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
-            .expect("submit");
-        let info = WalletInfo {
-            name: "m".to_string(),
-            created_at: 0,
-            words: None,
-            xpub: None,
-            warnings: Vec::new(),
-        };
-        assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
-        let pass = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        let top = sp(SyncPhase::Scanning, 120_000, 120_000, 3, None, None, None);
-        assert!(!vm.sync_progress_in(&top, &pass), "the rescan still runs");
-        assert_eq!(
-            vm.progress_title(),
-            "Pass 2: checking again for spent coins and new addresses"
-        );
-        assert_eq!(vm.step(), Step::Restoring);
-        assert!(vm.sync_progress_in(&top, &ScanContext::default()));
-        assert_eq!(vm.step(), Step::Done);
+    fn x118_the_restore_screen_ends_when_the_scan_begins() {
+        for pass in [None, Some(2)] {
+            let mut vm = x63b_restoring(false);
+            let info = WalletInfo {
+                name: "m".to_string(),
+                created_at: 0,
+                words: None,
+                xpub: None,
+                warnings: Vec::new(),
+            };
+            assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+            let none = ScanContext::default();
+            let at = |height| sp(SyncPhase::Scanning, height, 120_000, 3, None, None, None);
+            assert!(!vm.sync_progress_in(&at(0), &none));
+            assert!(!vm.sync_progress_in(&at(1_000), &none));
+            assert_eq!(vm.step(), Step::Restoring);
+            let ctx = ScanContext {
+                pass,
+                ..ScanContext::default()
+            };
+            let height = if pass.is_some() { 1_000 } else { 5_000 };
+            assert!(vm.sync_progress_in(&at(height), &ctx), "{pass:?}");
+            assert_eq!(vm.step(), Step::Done);
+            assert!(!vm.scan_in_progress());
+            assert!(!vm.sync_progress_in(&at(120_000), &none), "once");
+        }
     }
 
     #[test]
@@ -2122,49 +2161,35 @@ mod tests {
         let vm = OnboardingRestoreVm::with_now(NOW);
         assert_eq!(vm.mode(), Mode::Fast);
         let vm = x63b_restoring(true);
-        assert_eq!(vm.step_rows().len(), 5, "the Fast list");
+        assert_eq!(vm.step_rows().len(), 3, "the Fast list, up to the scan");
     }
 
-    /// P6-X63b: the restoring step's rows and total follow the phases for
-    /// both picks; the total never drops; the fallback line shows only for
-    /// a Fast restore that reached no server.
+    /// P6-X63b: the restoring step's rows follow the phases for both picks;
+    /// the fallback line shows only for a Fast restore that reached no server.
     #[test]
-    fn x63b_restore_steps_total_and_fallback_line() {
+    fn x63b_restore_steps_and_fallback_line() {
         use rl_core::spv::FastRestoreStatus;
-        let sync = |phase, height, target_height| SyncProgress {
-            phase,
-            height,
-            target_height,
-            peers: 2,
-            eta_secs: None,
-            last_error: None,
-            next_retry_secs: None,
-            uncovered_below: None,
-        };
+        let sync = |phase, height, target| sp(phase, height, target, 2, None, None, None);
         let none = ScanContext::default();
         let unreachable = ScanContext {
             fast: Some(FastRestoreStatus::Unreachable),
             ..ScanContext::default()
         };
-        // Private: four steps, the scan carries the bar, no line ever.
+        // Private: no Electrum step, no line ever.
         let mut p = x63b_restoring(false);
-        assert_eq!(p.step_rows().len(), 4);
+        assert_eq!(p.step_rows().len(), 2);
         p.sync_progress_in(&sync(SyncPhase::Headers, 50, 100), &none);
         assert_eq!(x63b_now(&p), Some("Download block headers"));
-        let t1 = p.total_fraction();
-        p.sync_progress_in(&sync(SyncPhase::Scanning, 0, 1000), &unreachable);
         p.sync_progress_in(&sync(SyncPhase::Scanning, 500, 1000), &unreachable);
-        assert_eq!(x63b_now(&p), Some("Scan blocks for this wallet"));
-        assert!(p.total_fraction() > t1);
         assert_eq!(p.note_line(), "");
-        // Fast, unreachable: the line, the Private list, the total holds.
+        // Fast, unreachable: the line, the Private list.
         let mut f = x63b_restoring(true);
         f.sync_progress_in(&sync(SyncPhase::Headers, 100, 100), &none);
-        let t2 = f.total_fraction();
+        assert_eq!(f.step_rows().len(), 3);
         f.sync_progress_in(&sync(SyncPhase::Scanning, 1, 1000), &unreachable);
         assert_eq!(f.note_line(), crate::vm::scan_steps::FALLBACK_LINE);
-        assert_eq!(f.step_rows().len(), 4);
-        assert!(f.total_fraction() >= t2);
+        assert_eq!(f.step_rows().len(), 2);
+        assert!(f.fell_back_unreachable());
     }
 
     /// P6-X113: while the Electrum servers are asked, the step's line and
@@ -2204,7 +2229,6 @@ mod tests {
             assert_eq!(l.blocks, line);
             assert!(l.bar_visible, "{line}");
             assert!((l.bar_fraction - fill).abs() < 1e-9, "{}", l.bar_fraction);
-            assert_eq!(l.eta, "", "the scan's estimate is not the exchange's");
         }
         // The exchange is over: the scan's own numbers again.
         for over in [

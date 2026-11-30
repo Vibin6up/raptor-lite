@@ -38,7 +38,7 @@ export { OnboardingServices } from "screens/onboarding-services.slint"; // same 
 import { OnboardingRestoreScreen } from "screens/onboarding-restore.slint";
 import { OnboardingImportScreen } from "screens/onboarding-import.slint";
 import { OnboardingServicesScreen } from "screens/onboarding-services.slint";
-import { HomeScreen } from "screens/home.slint";
+import { Home, HomeScreen } from "screens/home.slint";
 import { ActivityScreen, Activity } from "screens/activity.slint";
 import { TxDetailScreen } from "screens/tx-detail.slint";
 import { FuturesScreen } from "screens/futures.slint";
@@ -54,6 +54,7 @@ import { SettingsScreen } from "screens/settings.slint";
 import { SettingsNetworkScreen } from "screens/settings-network.slint";
 import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
+import { KitNotice } from "components/notice.slint"; // P6-X118
 import { ToolsScreen, ToolsCloseWarning, ToolsRunNotice } from "screens/tools.slint"; // P6-V26, P6-X44
 export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
 import { SecondFactorSetupScreen } from "screens/second-factor-setup.slint"; // P6-V21
@@ -263,6 +264,9 @@ export component App inherits Window {
         else if (Router.route == 21) { tools-screen.focus-sheet(); }
         // P6-AS9a: the create-asset form's first field (its root's forward-focus).
         else if (Router.route == 25) { asset-create-screen.focus-first(); }
+        // P6-X118: the scan notice on Home (its route and the notice can come in
+        // either order).
+        else if (scan-notice.shown) { scan-notice.focus-ok(); }
     }
     property<int> route-seen: Router.route;
     property<int> route-from: 0;
@@ -324,10 +328,19 @@ export component App inherits Window {
             }
         }
     }
+    // P6-X118: the same for the scan notice.
+    property<bool> scan-notice-seen: scan-notice.shown;
+    changed scan-notice-seen => {
+        if (!root.scan-notice-seen && Router.route == 5) {
+            root.focus-current();
+        }
+    }
     // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
     out property<bool> root-focused: scope.has-focus;
     // P6-X44: test mirror — the notice's OK button holds the focus.
     out property<bool> run-notice-ok-focused: run-notice.ok-focused;
+    // P6-X118: the same of the scan notice.
+    out property<bool> scan-notice-ok-focused: scan-notice.ok-focused;
 
     // The router: every screen lives here; exactly one is visible. Each screen
     // card later edits only its own two files (ui/screens/<name>.slint +
@@ -511,6 +524,20 @@ export component App inherits Window {
         y: root.chrome-h;
         width: parent.width;
         height: parent.height - root.chrome-h;
+    }
+
+    // P6-X118: a restore or import comes to Home with a long scan still to go.
+    // On Home only (a lock hides it until the unlock); OK or Escape ends it.
+    scan-notice := KitNotice {
+        y: root.chrome-h;
+        width: parent.width;
+        height: parent.height - root.chrome-h;
+        shown: Home.scan-notice-shown && Router.route == 5;
+        title: "Scanning the blockchain";
+        text: "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done.";
+        closed => {
+            Home.scan-notice-closed();
+        }
     }
 
     // P6-M16: the Windows title bar (only when Rust turned it on — never on Linux).

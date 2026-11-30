@@ -55,9 +55,8 @@ export global OnboardingRestore {
     in property<string> blocks-line: "";
     in property<string> eta-line: "";
     in property<string> peers-line: "";
-    // P6-X63b: the step list, the total bar and the P2P fallback line.
+    // P6-X63b: the step list and the P2P fallback line.
     in property<[ScanStep]> steps;
-    in property<float> total-fraction: 0.0;
     in property<string> note-line: "";
     in property<bool> created: false;
     callback words-edited(t: string);
@@ -369,9 +368,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
                         eta-line: OnboardingRestore.eta-line;
                         peers-line: OnboardingRestore.peers-line;
                         steps: OnboardingRestore.steps;
-                        total-fraction: OnboardingRestore.total-fraction;
                         note-line: OnboardingRestore.note-line;
-                        close-note: "You can close the window. The restore picks up where it left off when you open the wallet again.";
+                        close-note: "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off.";
                         cancel => {
                             OnboardingRestore.cancel-requested();
                         }

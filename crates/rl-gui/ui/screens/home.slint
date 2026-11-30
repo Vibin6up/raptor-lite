@@ -97,10 +97,13 @@ export global Home {
     // P6-X69c: the two status lines under the balance, while X69's
     // settled-state slot is unsettled (the VM owns the strings —
     // `home::scan_note_lines`; "" removes the line): the plain note ("Still
-    // scanning. This balance is not final yet.") and the reopen words
-    // ("Checking for spent coins, X of Y" / "Catching up N new blocks").
+    // scanning. This balance is not final yet. …", home::UNSETTLED_NOTE) and the
+    // reopen words ("Checking for spent coins, X of Y" / "Catching up N new blocks").
     in property<string> scan-note-text: "";
     in property<string> scan-progress-text: "";
+    // P6-X118: the notice of a long first scan (app.slint draws it over Home).
+    in property<bool> scan-notice-shown: false;
+    callback scan-notice-closed();
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;
     // Fired by the Send / Receive buttons (forward navigation — the VM pushes
@@ -762,7 +765,7 @@ export component HomeScreen inherits Rectangle {
 
                 // P6-X69c: the status lines under the balance while X69's
                 // settled-state slot is unsettled — the plain note ("Still
-                // scanning. This balance is not final yet.") and the reopen
+                // scanning. This balance is not final yet. …") and the reopen
                 // words ("Checking for spent coins, X of Y" / "Catching up N
                 // new blocks"). The VM owns the strings (home::scan_note_lines,
                 // from the slot only — never a timer or the balance); an empty
@@ -772,7 +775,8 @@ export component HomeScreen inherits Rectangle {
                 if Home.scan-note-text != "" : scan-note-line := Text {
                     text: Home.scan-note-text;
                     color: Theme.muted;
-                    font-size: Theme.t-body;
+                    // P6-X118: two lines there, and whole at 480x360 under the bar.
+                    font-size: page-col.width < 560px ? Theme.t-caption : Theme.t-body;
                     horizontal-stretch: 1;
                     wrap: word-wrap;
                     accessible-role: AccessibleRole.text;

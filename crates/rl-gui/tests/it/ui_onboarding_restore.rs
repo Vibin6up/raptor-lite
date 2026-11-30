@@ -60,8 +60,11 @@ use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, SyncPhase, SyncProgress, WalletInfo};
 use rl_core::driver::LiveDriver;
+use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
-use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, Step};
+use rl_gui::events::UiFlush;
+use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, ScanContext, Step};
+use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
@@ -754,6 +757,63 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         "the words field clears on success"
     );
 
+    // P6-X118: the Fast restore's end. The servers' step is this screen's;
+    // the scan above what they proved goes on at Home, by the same route.
+    let feed = |height: u32, status: FastRestoreStatus| {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_scan_context(Some(ScanContext {
+            fast: Some(status),
+            ..ScanContext::default()
+        }));
+        v.handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase: SyncPhase::Scanning,
+                height,
+                target_height: 1_475_836,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+        drop(v);
+        flush();
+    };
+    for status in [FastRestoreStatus::Asking, FastRestoreStatus::Done] {
+        feed(1_100_000, status);
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingRestore.discriminant(),
+            "{status:?}: the servers' step is this screen's"
+        );
+    }
+    feed(1_455_836, FastRestoreStatus::Done);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant(),
+        "the scan begins above what the servers proved"
+    );
+    pump_until(&vm, |v| {
+        v.onboarding_services().load_state() == LoadState::Loaded
+    });
+    let done = ElementHandle::find_by_accessible_label(app.as_ref(), "Done")
+        .next()
+        .expect("the Done button");
+    crate::support::input::click(app.as_ref(), &done);
+    pump_until(&vm, |v| v.route() == Screen::Home);
+    assert!(
+        !vm.lock().expect("vm lock").home().scan_notice_shown(),
+        "20,000 blocks to go: no notice"
+    );
+    feed(1_475_836, FastRestoreStatus::Done);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the scan's end ends no screen a second time"
+    );
+
     pump_until(&vm, |_| true); // drain any remaining results
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir1);
@@ -1191,16 +1251,27 @@ fn seed_restoring_mid_sync(vm: &Rc<Mutex<AppVm>>) {
         warnings: Vec::new(),
     };
     assert_eq!(r.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
-    r.sync_progress(&SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 412_000,
-        target_height: 1_475_836,
-        peers: 6,
-        eta_secs: Some(4_200),
-        last_error: None,
-        next_retry_secs: None,
-        uncovered_below: None,
-    });
+    // P6-X118: the header step, 60 s into the older headers.
+    for i in 0..=30_u64 {
+        r.set_time_ms(Some(i64::try_from(i).expect("small") * 2_000));
+        let ended = r.sync_progress_in(
+            &SyncProgress {
+                phase: SyncPhase::Headers,
+                height: 1_475_836,
+                target_height: 1_475_836,
+                peers: 6,
+                eta_secs: Some(4_200),
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            },
+            &ScanContext {
+                extension: Some((i * 10_000, 1_000_000)),
+                ..ScanContext::default()
+            },
+        );
+        assert!(!ended);
+    }
     // Push the mirrors once (the pump would do it on the next tick).
     v.start();
 }
@@ -1223,8 +1294,8 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .expect("the restoring step's title");
     assert_eq!(
         title.accessible_value().as_deref(),
-        Some("Scanning blocks"),
-        "the phase title (seeded mid-scan)"
+        Some("Downloading older headers"),
+        "the phase title (seeded in the header step)"
     );
 
     // The bar: the track spans the column (and the title's width) and sits
@@ -1258,21 +1329,37 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .next()
         .expect("the bar fill");
     assert!(
-        fill.size().width > 0.5 && fill.size().width < bs.width,
-        "the fill sits between 0 and the track (got {:.1} of {:.1})",
+        (fill.size().width - bs.width * 0.3).abs() < 1.0,
+        "300,000 of 1,000,000 headers (got {:.1} of {:.1})",
         fill.size().width,
         bs.width
     );
+    assert_eq!(
+        fill.absolute_position(),
+        bp,
+        "P6-X118: from the left edge, not from the middle"
+    );
 
-    // P6-X63b: the steps list (Fast, the default: five steps), centred
-    // under the title; the earlier steps done, the scan now, the finish next.
+    // P6-X63b: the steps list (Fast, the default), centred under the title;
+    // P6-X118: up to the scan, which is Home's, and one bar.
     let steps = [
         ("Connect to the network", "done"),
-        ("Download block headers", "done"),
-        ("Ask the Electrum servers", "done"),
-        ("Scan blocks for this wallet", "now"),
-        ("Finish up", "next"),
+        ("Download block headers", "now"),
+        ("Ask the Electrum servers", "next"),
     ];
+    for label in [
+        "Scan blocks for this wallet",
+        "Finish up",
+        "Total progress",
+        "Total progress bar",
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_none(),
+            "{label:?} is not on the restore screen"
+        );
+    }
     let (mut col_l, mut col_r) = (f32::MAX, f32::MIN);
     for (name, state) in steps {
         let row = ElementHandle::find_by_accessible_label(app.as_ref(), name)
@@ -1313,42 +1400,20 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         panic!("{label:?} never came fully into view at {window_w:.0}x{window_h:.0}");
     };
 
-    // P6-X63b: the weighted total bar, as wide as the step's bar, under it,
-    // its percent the "Overall" line's.
-    let total_bar = reveal("Total progress bar");
-    assert!(
-        (total_bar.size().width - bs.width).abs() < 1.0,
-        "the total bar spans the column"
-    );
-    let pct: u32 = total_bar
-        .accessible_value()
-        .and_then(|v| v.trim_end_matches('%').parse().ok())
-        .expect("the total bar carries a percent");
-    assert!(pct > 0 && pct < 100, "mid-restore total {pct}%");
-    let total_line = reveal("Total progress");
-    assert_eq!(
-        total_line.accessible_value().as_deref(),
-        Some(format!("Overall: {pct}%").as_str())
-    );
-    let total_fill =
-        ElementHandle::find_by_element_id(app.as_ref(), "ScanProgress::total-bar-fill")
-            .next()
-            .expect("the total bar fill");
-    assert!(
-        total_fill.size().width > 0.5 && total_fill.size().width < total_bar.size().width,
-        "the total fill sits between 0 and the track"
-    );
-
     // The blocks line, grouped digits.
     let blocks = reveal("Blocks line");
     assert_eq!(
         blocks.accessible_value().as_deref(),
-        Some("Block 412,000 of 1,475,836")
+        Some("Header 300,000 of 1,000,000")
     );
 
-    // The ETA + peers lines.
+    // The time left (P6-X118: Home's words) and the peers line.
     let eta = reveal("ETA line");
-    assert_eq!(eta.accessible_value().as_deref(), Some("in 1 h 10 min"));
+    let text = eta.accessible_value().unwrap_or_default();
+    assert!(
+        text.starts_with("About 2 min left, ready "),
+        "70 % at 1 % per 2 s: {text}"
+    );
     let peers = reveal("Peers line");
     assert_eq!(peers.accessible_value().as_deref(), Some("6 peers"));
 
@@ -1357,7 +1422,7 @@ fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     assert_eq!(
         note.accessible_value().as_deref(),
         Some(
-            "You can close the window. The restore picks up where it left off when you open the wallet again.",
+            "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off.",
         )
     );
 

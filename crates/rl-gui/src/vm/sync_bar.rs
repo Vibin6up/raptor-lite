@@ -3,9 +3,9 @@
 //!
 //! One [`SyncBar`] lives in the home VM. It is fed on every flush and, while
 //! it is up, on the app's 200 ms tick; a hidden bar costs nothing (the tick
-//! skips it, and there is no timer of its own). Its fill is the restore
-//! screen's weighted total (`vm/scan_steps.rs`), and the sync pill reads the
-//! same number. A round ends when the wallet is synced: the next one starts
+//! skips it, and there is no timer of its own). Its fill is the first sync's
+//! weighted total (`vm/scan_steps.rs`), and the sync pill reads the same
+//! number. A round ends when the wallet is synced: the next one starts
 //! with fresh steps, so an old round's 95 % never shows on a new scan.
 //!
 //! No I/O here: the caller hands in the sync line, Core's process slots and
@@ -347,6 +347,12 @@ impl SyncBar {
         matches!(self.stage, BarStage::Done | BarStage::Fading)
     }
 
+    /// The scan pass (2 and up) that ran at the last update.
+    #[must_use]
+    pub const fn pass(&self) -> Option<u32> {
+        self.ctx.pass
+    }
+
     /// The fade runs.
     #[must_use]
     pub const fn fading(&self) -> bool {
@@ -405,8 +411,8 @@ impl SyncBar {
         if !recheck.is_empty() {
             return recheck.to_owned();
         }
-        if let Some(step) = self.ctx.step.as_deref().filter(|s| !s.is_empty()) {
-            return capitalize_first(step);
+        if let Some(words) = self.ctx.step_words(sync) {
+            return words;
         }
         match sync.phase {
             SyncPhase::Idle => "Connecting".to_owned(),
