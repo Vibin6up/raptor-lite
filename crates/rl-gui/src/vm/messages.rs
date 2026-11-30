@@ -517,6 +517,18 @@ pub fn asset_draft_refusal(e: &CoreError) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// row menu (P6-X132)
+
+/// The right-click row menu's greyed "Copy address" second line: the row's
+/// tx pays several addresses that are not ours — there is no single one to
+/// copy (the owner's words, 11-30).
+pub const CANNOT_COPY_MULTIPLE_OUTPUTS: &str = "Cannot copy due to multiple outputs";
+/// The right-click row menu's greyed "Copy address" second line: the row's
+/// tx landed on several of our addresses — there is no single one to copy
+/// (the owner's words, 11-30).
+pub const CANNOT_COPY_MULTIPLE_ADDRESSES: &str = "Cannot copy due to multiple addresses";
+
 #[cfg(test)]
 mod tests {
     use super::*;

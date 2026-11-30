@@ -46,6 +46,7 @@ pub mod password_checklist;
 pub mod price; // P6-X39: the fiat price lookup (and its test seam)
 pub mod receive;
 pub mod router;
+pub mod row_menu; // P6-X132: the right-click row menu (one global, every row screen)
 pub mod scan_steps; // P6-X63b: the first-scan screens' step list + total bar
 pub mod second_factor;
 pub mod send;
@@ -87,11 +88,24 @@ use crate::{
     Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
     OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
-    Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
-    Tools as ToolsGlobal, TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, RowMenu, RowMenuItemId,
+    Security as SecurityGlobal, SendReview, Settings as SettingsGlobal,
+    SettingsNetwork as SettingsNetworkGlobal, Toasts, Tools as ToolsGlobal,
+    TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
 use zeroize::{Zeroize, Zeroizing};
+
+/// P6-X132: which row-menu clipboard write this is — the toast words differ
+/// (the transaction-ID copy reuses the transaction page's own toast).
+#[derive(Clone, Copy)]
+enum RowMenuCopyTarget {
+    /// "Transaction id copied" (`VmResult::TxidCopy`).
+    Txid,
+    /// "Address copied".
+    Address,
+    /// "Amount copied".
+    Amount,
+}
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -505,6 +519,23 @@ pub enum VmResult {
     /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
     /// FULL txid write ran on the command thread.
     TxidCopy(Result<(), ClipboardError>),
+    /// P6-X132: a `Core::tx_detail` result for an OPEN row menu landed: the
+    /// row's txid (a result for a different row, or one after the menu
+    /// closed, is dropped by the pump) and the detail (`None` = unknown —
+    /// Copy address stays greyed with no reason).
+    RowMenuDetail {
+        /// The row the fetch was for (the open flag's value at open time).
+        txid: rl_core::Txid,
+        /// The detail, or `None` when the ledger does not know the txid.
+        detail: Option<TxDetail>,
+    },
+    /// P6-X132: the row menu's Copy-address / Copy-amount clipboard write
+    /// finished on the command thread (`which` picks the toast words).
+    RowMenuCopy {
+        /// Copy address (the "Address copied" toast) or copy amount.
+        which: row_menu::CopyWhich,
+        result: Result<(), ClipboardError>,
+    },
     /// The `Core::address_book` load landed (P5-B2-2 decision 2): the saved
     /// name + address pairs (book order). A corrupt book panics on the
     /// command thread — `flatten_result` turns that into a typed error here.
@@ -775,6 +806,10 @@ impl fmt::Debug for VmResult {
             Self::ReceiveList { page: Err(e), .. } => write!(f, "ReceiveList(Err({e:?}))"),
             Self::ReceiveLabel { result, .. } => write!(f, "ReceiveLabel({result:?})"),
             Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
+            Self::RowMenuDetail { txid, .. } => write!(f, "RowMenuDetail({txid})"),
+            Self::RowMenuCopy { which, result } => {
+                write!(f, "RowMenuCopy({which:?}, {result:?})")
+            }
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
@@ -896,6 +931,15 @@ pub struct AppVm {
     /// The tx detail screen state (P5-B1-3): the selected txid, the
     /// `Core::tx_detail` result, the tip and the gui.toml settings.
     tx_detail: tx_detail::TxDetailVm,
+    /// P6-X132: the right-click row menu's state (the open row's txid, the
+    /// open point, the copy items' states). One global (`RowMenu`) serves
+    /// every row screen, so the state lives on the AppVm, not per screen.
+    row_menu: row_menu::RowMenuState,
+    /// P6-X132: a row menu's "Edit label" / "View in explorer" was chosen:
+    /// the tx to act on once its detail lands (the editor opens / the link
+    /// fires — the same paths the transaction page uses). `None` = none.
+    row_menu_edit_label_pending: Option<Txid>,
+    row_menu_explorer_pending: Option<Txid>,
     /// The futures screen state (P5-B1-4): the ledger's future locks, the
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
@@ -1444,6 +1488,9 @@ impl AppVm {
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
+            row_menu: row_menu::RowMenuState::default(),
+            row_menu_edit_label_pending: None,
+            row_menu_explorer_pending: None,
             futures: futures::FuturesVm::new(),
             settings: settings::SettingsVm::new(),
             cert_pins: settings_network::CertPinVm::default(),
@@ -2218,6 +2265,9 @@ impl AppVm {
         // P6-V19b: every lock (manual, timer, Core-pushed) cancels an open
         // send sheet first — the draft drops, the boxes empty.
         self.spend_on_lock();
+        // P6-X132: the row menu goes with the lock — closed BEFORE the lock
+        // screen covers the app, so once the wallet locks no item can run.
+        self.close_row_menu();
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
@@ -3628,6 +3678,36 @@ impl AppVm {
                         });
                     }
                 },
+                VmResult::RowMenuDetail { txid, detail } => {
+                    self.apply_row_menu_detail(&txid, detail);
+                }
+                VmResult::RowMenuCopy { which, result } => {
+                    use row_menu::CopyWhich;
+                    match (which, result) {
+                        (CopyWhich::Address, Ok(())) => {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Success,
+                                message: "Address copied".into(),
+                                sticky: false,
+                            });
+                        }
+                        (CopyWhich::Amount, Ok(())) => {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Success,
+                                message: "Amount copied".into(),
+                                sticky: false,
+                            });
+                        }
+                        (which, Err(e)) => {
+                            tracing::error!("row menu copy failed ({which:?}): {e}");
+                            self.push_toast(Toast {
+                                kind: ToastKind::Error,
+                                message: "Copy failed".into(),
+                                sticky: false,
+                            });
+                        }
+                    }
+                }
                 VmResult::AddressBook(res) => {
                     self.sections.address_book.dirty = true;
                     self.apply_address_book(res);
@@ -3983,7 +4063,26 @@ impl AppVm {
         if let Some(d) = &detail {
             self.activity.refresh_tx(&d.summary);
         }
+        // P6-X132: a row menu's Edit label / View in explorer was chosen just
+        // before this load — it fires once the detail is here (a "not found"
+        // drops it: there is no detail to act on).
+        let landed = detail.is_some();
         self.tx_detail.apply(detail);
+        if landed {
+            if let Some(t) = self.row_menu_edit_label_pending.take()
+                && self.tx_detail.txid() == Some(t)
+            {
+                self.on_tx_label_edit_requested();
+            }
+            if let Some(t) = self.row_menu_explorer_pending.take()
+                && self.tx_detail.txid() == Some(t)
+            {
+                self.on_explorer_link(None);
+            }
+        } else {
+            self.row_menu_edit_label_pending = None;
+            self.row_menu_explorer_pending = None;
+        }
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -6293,6 +6392,228 @@ impl AppVm {
         );
     }
 
+    // ── P6-X132: the right-click row menu (one global, every row screen) ──
+
+    /// A row (a right click, or the Menu key / Shift+F10) opened the menu for
+    /// `txid_hex` at window point `(x, y)` (`RowMenu.opened`). The copy states
+    /// start greyed until the address answer lands (the read is started ONLY
+    /// now — nothing is read before a menu opens); the first item is focused
+    /// (the keyboard opens it that way). Opening counts as activity, like a
+    /// click.
+    pub fn row_menu_opened(&mut self, txid_hex: &str, x: f32, y: f32) {
+        let Ok(txid) = Txid::from_display_hex(txid_hex) else {
+            return; // a row without a usable txid opens nothing
+        };
+        self.note_activity();
+        // Edit label: base RTM rows only. Home rows are always base RTM; an
+        // activity row is one unless it came from an asset-history call.
+        let edit_label_visible = match self.route() {
+            Screen::Home => true,
+            Screen::Activity => self
+                .activity
+                .view_rows()
+                .iter()
+                .find(|r| r.summary.txid == txid)
+                .is_some_and(|r| r.asset.is_none()),
+            _ => false,
+        };
+        // View in explorer: the "Explorer links" setting on and the network
+        // has an explorer (mainnet) — the tx detail's own condition.
+        let explorer_visible = self.tx_detail.links_live();
+        // Copy amount: the row's OWN amount (its trailing) as plain digits —
+        // known from the row model the moment the menu opens (no read: the
+        // detail answer re-derives the same figure in apply_row_menu_detail).
+        let amount_plain = match self.route() {
+            Screen::Home => self
+                .home
+                .rows(home::unix_now())
+                .iter()
+                .find(|r| r.txid == txid.to_display_hex())
+                .map(|r| row_menu::plain_amount(&r.trailing)),
+            Screen::Activity => self
+                .activity
+                .view_rows()
+                .iter()
+                .find(|r| r.summary.txid == txid)
+                .map(|r| row_menu::plain_amount(&format::browse_net(r.summary.net_sats))),
+            _ => None,
+        };
+        self.row_menu.open(txid, x, y);
+        self.row_menu.edit_label_visible = edit_label_visible;
+        self.row_menu.explorer_visible = explorer_visible;
+        self.row_menu.amount_plain = amount_plain.unwrap_or_default();
+        self.write_row_menu();
+        self.app.global::<RowMenu>().set_focused_item(0);
+        self.issue_row_menu_detail(txid);
+    }
+
+    /// Issue the `Core::tx_detail` read for an open menu (the SAME read the
+    /// transaction page uses); the answer lands as [`VmResult::RowMenuDetail`].
+    /// A `None` handle (node-less UI tests) issues nothing — those feed
+    /// [`Self::apply_row_menu_detail`] directly.
+    fn issue_row_menu_detail(&mut self, txid: Txid) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.tx_detail(txid)),
+            move |res| {
+                let _ = tx.send(VmResult::RowMenuDetail {
+                    txid,
+                    detail: res.and_then(|r| r).ok().flatten(),
+                });
+            },
+        );
+    }
+
+    /// The `Core::tx_detail` answer for an open menu landed: an answer for a
+    /// different row, or one after the menu closed, is dropped (the open
+    /// flag is the row's txid). Otherwise the Copy-address rule applies and
+    /// the amount's plain digits are computed.
+    pub fn apply_row_menu_detail(&mut self, txid: &Txid, detail: Option<TxDetail>) {
+        if self.row_menu.txid != Some(*txid) {
+            return;
+        }
+        if let Some(d) = &detail {
+            self.row_menu
+                .apply_detail(Some(d), params_for(self.tx_detail.network()));
+            self.row_menu.amount_plain =
+                row_menu::plain_amount(&format::browse_net(d.summary.net_sats));
+        }
+        self.write_row_menu();
+    }
+
+    /// `RowMenu.closed` (Esc, a press outside, a scroll, a choice, a lock):
+    /// the menu is gone; no item can run after.
+    pub fn row_menu_closed(&mut self) {
+        if self.row_menu.txid.is_some() {
+            self.close_row_menu();
+        }
+    }
+
+    /// The keyboard's Up/Down stepped the menu's cursor (`RowMenu.moved`):
+    /// the VM moves to the next VISIBLE slot and writes it back (the overlay
+    /// shows the focus ring on it). A closed menu moves nothing.
+    pub fn row_menu_moved(&mut self, delta: i32) {
+        if self.row_menu.txid.is_none() {
+            return;
+        }
+        self.row_menu.move_focused(delta);
+        self.app
+            .global::<RowMenu>()
+            .set_focused_item(self.row_menu.focused_item);
+    }
+
+    /// Close the menu and write it (the overlay hides on `txid = ""`).
+    fn close_row_menu(&mut self) {
+        self.row_menu.close();
+        // A cancelled/abandoned deferred action is dropped with the menu.
+        self.row_menu_edit_label_pending = None;
+        self.row_menu_explorer_pending = None;
+        self.write_row_menu();
+    }
+
+    /// An item was chosen (`RowMenu.chosen`). The menu closes FIRST, then the
+    /// action runs — so while the menu is open and the wallet locks, the close
+    /// wins and no item runs.
+    pub fn row_menu_choose(&mut self, item: RowMenuItemId) {
+        let Some(txid) = self.row_menu.txid else {
+            return; // closed (a lock won the race) — nothing runs
+        };
+        let edit_label = self.row_menu.edit_label_visible;
+        let explorer = self.row_menu.explorer_visible;
+        let address_enabled = self.row_menu.address_enabled;
+        let address_value = self.row_menu.address_value.clone();
+        let amount_plain = self.row_menu.amount_plain.clone();
+        self.row_menu.close();
+        let hex = txid.to_display_hex();
+        match item {
+            RowMenuItemId::ShowDetails => {
+                self.open_tx_detail(hex);
+            }
+            RowMenuItemId::CopyTxid => {
+                self.copy_row_menu_text(RowMenuCopyTarget::Txid, hex);
+                self.sync_all();
+            }
+            RowMenuItemId::CopyAddress => {
+                if address_enabled {
+                    self.copy_row_menu_text(RowMenuCopyTarget::Address, address_value);
+                }
+                self.sync_all();
+            }
+            RowMenuItemId::CopyAmount => {
+                self.copy_row_menu_text(RowMenuCopyTarget::Amount, amount_plain);
+                self.sync_all();
+            }
+            RowMenuItemId::EditLabel => {
+                if edit_label {
+                    self.row_menu_edit_label_pending = Some(txid);
+                    self.open_tx_detail(hex);
+                } else {
+                    self.sync_all();
+                }
+            }
+            RowMenuItemId::ViewExplorer => {
+                if explorer {
+                    self.row_menu_explorer_pending = Some(txid);
+                    self.open_tx_detail(hex);
+                } else {
+                    self.sync_all();
+                }
+            }
+        }
+    }
+
+    /// The row menu's clipboard write (pattern 25, the tx-detail copy's):
+    /// through [`Self::write_clipboard`] — the test clipboard when one is
+    /// installed (the node-less UI tests read it there), else `ArboardClipboard`
+    /// on the command thread; with neither the copy cannot run — a typed error
+    /// toasts. `target` picks the outcome's toast words (txid reuses the
+    /// transaction page's own `TxidCopy` toast).
+    fn copy_row_menu_text(&mut self, target: RowMenuCopyTarget, text: String) {
+        let wrap = match target {
+            RowMenuCopyTarget::Txid => Self::wrap_txid_copy,
+            RowMenuCopyTarget::Address => Self::wrap_address_copy,
+            RowMenuCopyTarget::Amount => Self::wrap_amount_copy,
+        };
+        self.write_clipboard(Some(text), wrap);
+    }
+
+    fn wrap_txid_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::TxidCopy(res)
+    }
+
+    fn wrap_address_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::RowMenuCopy {
+            which: row_menu::CopyWhich::Address,
+            result: res,
+        }
+    }
+
+    fn wrap_amount_copy(res: Result<(), ClipboardError>) -> VmResult {
+        VmResult::RowMenuCopy {
+            which: row_menu::CopyWhich::Amount,
+            result: res,
+        }
+    }
+
+    /// Write the `RowMenu` global from the VM state (the overlay shows while
+    /// `txid != ""`). `focused-item` is written only at open (the keyboard's
+    /// `move` owns it while open), so this touches every other property.
+    fn write_row_menu(&mut self) {
+        let g = self.app.global::<RowMenu>();
+        let rm = &self.row_menu;
+        let txid = rm.txid.map(|t| t.to_display_hex()).unwrap_or_default();
+        g.set_txid(SharedString::from(txid));
+        g.set_pos_x(rm.pos_x);
+        g.set_pos_y(rm.pos_y);
+        g.set_address_enabled(rm.address_enabled);
+        g.set_address_reason(SharedString::from(rm.address_reason.as_str()));
+        g.set_edit_label_visible(rm.edit_label_visible);
+        g.set_explorer_visible(rm.explorer_visible);
+    }
+
     /// A tx-detail input/output row's copy press (P6-M9, the txid row's
     /// pattern): the row's FULL address (the VM put it in the row) goes to
     /// the clipboard THROUGH the Clipboard trait on the command thread; the
@@ -7678,6 +7999,13 @@ impl AppVm {
                 self.cert_pins.refresh();
             }
         }
+        // P6-X132: the lock screen closes an open row menu — while the wallet
+        // is locked, no item can run. Written on every sync (idempotent; the
+        // overlay shows only while its txid is non-empty).
+        if matches!(cur, Screen::Lock | Screen::LockReset) && self.row_menu.txid.is_some() {
+            self.close_row_menu();
+        }
+        self.write_row_menu();
         if cur == Screen::AssetCreate {
             // P6-AS9b: Review follows a send that is still out.
             self.sync_asset_create();
@@ -8154,6 +8482,31 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().note_activity(),
             Err(std::sync::TryLockError::WouldBlock) => {}
         });
+    // P6-X132: the row menu (one global, every row screen). The three
+    // callbacks carry the UI's intent to the VM; the item states come back
+    // through `write_row_menu` (called from sync_all and the open/detail
+    // paths). Each syncs after the VM mutates so the globals follow in the
+    // same tick.
+    let v = vm.clone();
+    app.global::<RowMenu>()
+        .on_opened(move |txid: SharedString, x: f32, y: f32| {
+            with_vm(&v, |vm| {
+                vm.row_menu_opened(txid.as_str(), x, y);
+            });
+        });
+    let v = vm.clone();
+    app.global::<RowMenu>()
+        .on_chosen(move |item: RowMenuItemId| {
+            with_vm(&v, |vm| vm.row_menu_choose(item));
+        });
+    let v = vm.clone();
+    app.global::<RowMenu>().on_closed(move || {
+        with_vm(&v, |vm| vm.row_menu_closed());
+    });
+    let v = vm.clone();
+    app.global::<RowMenu>().on_moved(move |delta: i32| {
+        with_vm(&v, |vm| vm.row_menu_moved(delta));
+    });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
     let v = vm.clone();

@@ -21,6 +21,7 @@ import { KitTooltip } from "../components/kit.slint"; // P6-X39
 import { KitAmountFit } from "../components/amount-fit.slint"; // P6-X133
 import { KitHoverZone, KitHoverTip } from "../components/kit.slint"; // P6-X71: balance tips
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
+import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -886,9 +887,27 @@ export component HomeScreen inherits Rectangle {
                     moved(i) => {
                         root.reveal-row(i);
                     }
+                    // P6-X132: the Menu key / Shift+F10 opens the row menu for
+                    // the current row, at its visible position (the same clamp
+                    // `moved` scrolls with: row pitch s8 + s3 spacing).
+                    menu-opened(i) => {
+                        RowMenu.open(Home.rows[i].txid,
+                            rows-flick.absolute-position.x + Theme.s2,
+                            rows-flick.absolute-position.y
+                                + Math.max(0px,
+                                    Math.min(i * (Theme.s8 + Theme.s3) + rows-flick.content-y,
+                                        rows-flick.height - Theme.s8))
+                                + Theme.s8 / 2);
+                    }
 
                 rows-flick := Flickable {
-                    flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
+                    flicked => {
+                        AutoLock.activity(); // P6-V34b: a user scroll is input
+                        // P6-X132: a scroll closes the row menu.
+                        if (RowMenu.txid != "") {
+                            RowMenu.close();
+                        }
+                    }
                     width: parent.width;
                     height: parent.height;
 
@@ -914,6 +933,11 @@ export component HomeScreen inherits Rectangle {
                             clicked => {
                                 rows-nav.pick(idx);
                                 Home.row-clicked(row.txid);
+                            }
+                            // P6-X132: the right click opens the row menu at the pointer.
+                            menu-requested(x, y) => {
+                                rows-nav.pick(idx);
+                                RowMenu.open(row.txid, x, y);
                             }
                             badge-status: row.badge-status;
                             badge-label: row.badge-label;

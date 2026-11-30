@@ -16,6 +16,7 @@
 // tab stop and takes no focus (a programmatic focus then stays where it was).
 
 import { Theme } from "../theme.slint";
+import { RowMenu } from "row-menu.slint"; // P6-X132: the row menu takes the keys while open
 
 export component KitFocusRing inherits Rectangle {
     in property<bool> shown: false;
@@ -49,6 +50,10 @@ export component KitRowNav inherits FocusScope {
     out property<bool> ring-shown: root.has-focus && root.keyboard-focus;
     callback activate(index: int);
     callback moved(index: int);
+    // P6-X132: the Menu key / Shift+F10 with this list focused opens the row
+    // menu for the current row (the screen wires it to RowMenu.open at the
+    // row's position).
+    callback menu-opened(index: int);
 
     property<bool> keyboard-focus: false;
 
@@ -82,6 +87,28 @@ export component KitRowNav inherits FocusScope {
         if (root.count == 0) {
             return reject;
         }
+        // P6-X132: while a row menu is open, the keys drive the menu (Esc
+        // closes, Up/Down move, Return/Space choose) — and nothing else sees
+        // them (the menu is modal for the keyboard).
+        if (RowMenu.txid != "") {
+            if (event.text == Key.Escape) {
+                RowMenu.close();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                RowMenu.move(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                RowMenu.move(1);
+                return accept;
+            }
+            if (event.text == Key.Space || event.text == Key.Return) {
+                RowMenu.choose-focused();
+                return accept;
+            }
+            return accept;
+        }
         if (event.text == Key.DownArrow) {
             root.keyboard-focus = true;
             if (root.current < root.count - 1) {
@@ -100,6 +127,14 @@ export component KitRowNav inherits FocusScope {
         }
         if (event.text == Key.Space || event.text == Key.Return) {
             root.activate(Math.min(root.current, root.count - 1));
+            return accept;
+        }
+        // P6-X132: the Menu key, or Shift+F10, with the list focused opens the
+        // row menu for the current row (the first item is focused when the
+        // keyboard opened it — the VM resets RowMenu.focused-item).
+        if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+            root.keyboard-focus = true;
+            root.menu-opened(Math.min(root.current, root.count - 1));
             return accept;
         }
         return reject;
