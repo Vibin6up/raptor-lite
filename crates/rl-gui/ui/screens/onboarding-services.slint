@@ -21,6 +21,10 @@ export global OnboardingServices {
     in property<int> load-state: 0; // 0 = loading, 1 = loaded, 2 = error
     in property<bool> fiat-price: true; // PLAN §6.10 default: on
     in property<bool> update-check: true; // PLAN §6.10 default: on
+    // P6-X105: the asset-name check's switch (on by default, P6-AS9b) — the
+    // same door value as Settings > Services, so the first-run list is
+    // complete. Read once when this screen's settings land.
+    in property<bool> name-check: true;
     in property<int> ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off (PLAN §6.10 default: ask)
     in property<string> error: "";
     in property<bool> save-in-flight: false;
@@ -34,6 +38,9 @@ export global OnboardingServices {
     in property<bool> has-import-warnings: false;
     callback fiat-price-changed(v: bool);
     callback update-check-changed(v: bool);
+    // P6-X105: the name-check switch moved — written at once (the same door
+    // write as Settings > Services).
+    callback name-check-changed(v: bool);
     callback ipfs-selected(n: int);
     callback done-requested;
 }
@@ -229,7 +236,63 @@ export component OnboardingServicesScreen inherits FocusScope {
                         }
                     }
 
-                    // ── IPFS asset previews ──────────────────────────────────────────
+                    // ── Check asset names with the explorer (P6-X105) ─────────────
+                    name-check-card := Rectangle {
+                        width: parent.width - Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        accessible-role: AccessibleRole.groupbox;
+                        accessible-label: "name check card";
+
+                        VerticalLayout {
+                            width: parent.width;
+                            height: self.preferred-height;
+                            spacing: Theme.s1;
+                            padding: Theme.s3;
+
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                name-check-title-t := Text {
+                                    text: "Check asset names with the Raptoreum explorer";
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    // P6-X105: the title is long — wrap it (this
+                                    // screen's house rule) so it never pushes the
+                                    // toggle off at 480×360.
+                                    wrap: TextWrap.word-wrap;
+                                }
+
+                                // The card title is the visible label — the
+                                // toggle repeats none of it (label ""). The
+                                // switch announces the title through its own
+                                // accessible-label, like the other cards'
+                                // toggles (P6-MT1a a11y grant).
+                                name-check-toggle := KitToggle {
+                                    label: "";
+                                    accessible-label: "Check asset names with the Raptoreum explorer";
+                                    checked <=> OnboardingServices.name-check;
+                                    changed => {
+                                        OnboardingServices.name-check-changed(self.checked);
+                                    }
+                                }
+                            }
+
+                            name-check-note-t := Text {
+                                text: "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com.";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                            }
+                        }
+                    }
+
+                    // ── IPFS asset previews ────────────────────────────────────────
                     ipfs-card := Rectangle {
                         width: parent.width - Theme.s8;
                         background: Theme.surface;

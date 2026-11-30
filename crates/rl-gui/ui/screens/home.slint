@@ -13,8 +13,8 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
-import { FutureRow } from "../components/future-badge.slint"; // P6-X76b
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
+import { KitSyncBar } from "../components/sync-bar.slint"; // P6-X110
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
@@ -30,14 +30,12 @@ export struct ActivityRow {
     instant-locked: bool,
     title: string,
     subtitle: string,
-    // P6-X76b: the future row's countdown slot ("unlocks in ~6 blocks
-    // (~12 min)" / "Spendable" / "Waiting for confirmation" — empty on
-    // non-future rows; the VM joins the Futures page lock by txid).
-    countdown: string,
-    // P6-X76b: the row's lock badge words ("" = not a future).
-    future-label: string,
-    future-locked: bool,
-    future-short: string,
+    // P6-X111: the row badge in the countdown slot ("" = none): "future"
+    // (the lock — badge-unlocked picks the shape and colour), "mined" (the
+    // pickaxe), "node" (the server); badge-word carries its words.
+    badge-kind: string,
+    badge-word: string,
+    badge-unlocked: bool,
     trailing: string,
     // P6-V28: the row opens this transaction (display hex), as an Activity row does.
     txid: string,
@@ -79,6 +77,15 @@ export global Home {
     in property<string> peers-text: "Connecting…";
     in property<StatusTone> peers-tone: StatusTone.off;
     in property<string> peers-label: "Connecting to peers";
+    // P6-X110: the sync progress bar (vm/sync_bar.rs; one percent with the
+    // pill). `bar-space` false: no element, no space.
+    in property<bool> bar-space: false;
+    in property<int> bar-percent: 0;
+    in property<bool> bar-done: false;
+    in property<bool> bar-fading: false;
+    in property<string> bar-left: "";
+    in property<string> bar-right: "";
+    in property<string> bar-right-tail: "";
     // The "Scan paused — Resume" banner (P5-FX-004b, the owner D5): true after
     // a restore/import cancel kept the wallet — the scan is PAUSED (never
     // stopped) and Home shows the banner until Resume continues it or the
@@ -337,9 +344,12 @@ component AvailableCard inherits Rectangle {
         : root.tip-item == 2 ? root.maturing-tip
         : root.tip-item == 3 ? root.pending-tip
         : "";
+    // P6-X109: Available's zone is the whole row (title left, amount right), so
+    // the box opens under the part the pointer is on.
     out property<length> tip-x: root.tip-item == 1 ? locked-fig.absolute-position.x
         : root.tip-item == 2 ? maturing-fig.absolute-position.x
         : root.tip-item == 3 ? pending-fig.absolute-position.x
+        : avail-zone.hovered && avail-zone.pointer-x >= amount-t.x ? amount-t.absolute-position.x
         : avail-zone.absolute-position.x;
     out property<length> tip-y: root.tip-item == 1 ? locked-fig.absolute-position.y
         : root.tip-item == 2 ? maturing-fig.absolute-position.y
@@ -502,11 +512,15 @@ component AvailableCard inherits Rectangle {
     // P6-X39: the fiat placeholder's tip (the kit tooltip, after its 300 ms delay),
     // drawn here as the card's LAST child so it sits over the big amount and the
     // Pending row instead of under them (a child draws before its later siblings).
-    // Under row 1, from the title column's left edge. Its explicit x/y keep it out
-    // of the card's size.
+    // P6-X109: beside the line by the shared PopPos rule — 8 px below it, left edge
+    // aligned. Its anchor is the title column (the line is its last child: same left
+    // edge, same bottom); no area — the line sits at the card's left edge and the box
+    // is narrower than the smallest window, so it never needs clamping. Its explicit
+    // anchor keeps it out of the card's size.
     fiat-tip-box := KitTooltip {
-        x: Theme.s5;
-        y: body.y + body.height + Theme.s1;
+        anchor-x: title-col.absolute-position.x - root.absolute-position.x;
+        anchor-y: title-col.absolute-position.y - root.absolute-position.y;
+        anchor-height: title-col.height;
         text: root.fiat-tip;
         shown: root.fiat-hovered && root.fiat != "";
     }
@@ -650,6 +664,20 @@ export component HomeScreen inherits Rectangle {
                             label: Home.peers-label;
                         }
                     }
+                }
+
+                // P6-X110 (owner decision 11-29): the sync progress bar, full
+                // content width, with its one line; while it is up the moving
+                // words under the card stay away (vm/home.rs).
+                if Home.bar-space : sync-bar := KitSyncBar {
+                    horizontal-stretch: 1;
+                    percent: Home.bar-percent;
+                    done: Home.bar-done;
+                    fading: Home.bar-fading;
+                    left: Home.bar-left;
+                    right: Home.bar-right;
+                    right-tail: Home.bar-right-tail;
+                    narrow: page-col.width < 560px;
                 }
 
                 // Scan paused banner (P5-FX-004b, the owner D5): a restore/import
@@ -868,9 +896,10 @@ export component HomeScreen inherits Rectangle {
                             : 0px;
 
                         // The five newest rows (the VM keeps them sorted and
-                        // capped — decision 3). P6-X76b: a future row carries
-                        // its lock badge and time left (FutureRow).
-                        for row[idx] in Home.rows: FutureRow {
+                        // capped — decision 3). P6-X111: a special row
+                        // (future / mined / node reward) carries its badge in
+                        // the countdown slot (the shared KitHistoryRow).
+                        for row[idx] in Home.rows: KitHistoryRow {
                             // P6-V35 (Fable 036): the shared history row —
                             // Activity uses the same component, so the two
                             // can no longer drift. P6-V28: it opens the
@@ -886,10 +915,9 @@ export component HomeScreen inherits Rectangle {
                             instant-locked: row.instant-locked;
                             title: row.title;
                             subtitle: row.subtitle;
-                            countdown: row.countdown;
-                            future-label: row.future-label;
-                            future-locked: row.future-locked;
-                            future-short: row.future-short;
+                            badge-kind: row.badge-kind;
+                            badge-word: row.badge-word;
+                            badge-unlocked: row.badge-unlocked;
                             trailing: row.trailing;
                             // The row's width is the page column's inner
                             // width (an explicit width, outside the rows'

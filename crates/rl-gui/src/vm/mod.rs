@@ -54,6 +54,8 @@ pub mod settings;
 pub mod settings_network;
 pub mod settings_security;
 pub mod spend_window;
+pub mod sync_bar; // P6-X110
+pub mod sync_eta; // P6-X110
 pub mod time_settings;
 pub mod tools;
 pub mod tx_detail;
@@ -1991,6 +1993,10 @@ impl AppVm {
             self.sections.futures.dirty = true;
             self.sections.settings.dirty = true;
             self.home.apply_flush(flush);
+            // P6-X110: on every screen, so a round begun on another one is
+            // measured from its start.
+            self.home
+                .bar_update(&onboarding_restore::ScanContext::read());
             self.sync_home();
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
@@ -2831,6 +2837,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2934,6 +2942,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -2987,6 +2997,8 @@ impl AppVm {
         self.services_retry.reset();
         // P6-AS9b: the create form starts over with it.
         self.asset_create_forget_wallet();
+        // P6-X110: and the sync bar.
+        self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
@@ -3228,6 +3240,10 @@ impl AppVm {
                     // showing, after the back-off (P6-V41b).
                     if res.is_ok() {
                         self.services_retry.reset();
+                        // P6-X105: the settings landed — read the name-check
+                        // switch for the screen's new card (once per entry:
+                        // the load guard keeps this arm one-shot per visit).
+                        self.read_name_check();
                     } else {
                         self.services_retry.failed();
                     }
@@ -4019,6 +4035,16 @@ impl AppVm {
         // check also rolls "Today" into "Yesterday" at local midnight — on
         // Home and, while it is shown, on Activity (its one model is
         // mutated in place; a hidden Activity is rewritten when entered).
+        // P6-X110: the sync bar's gates and its time left; nothing to do
+        // while it is hidden.
+        if self.home.bar().active() {
+            self.home.set_scan_state(rl_core::spv::spv_scan_state());
+            self.home
+                .bar_update(&onboarding_restore::ScanContext::read());
+            if self.route() == Screen::Home {
+                home::write_sync_lines(&self.app, &self.home);
+            }
+        }
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
             if self.route() == Screen::Activity {
@@ -8113,6 +8139,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-X105: the name-check switch — the same door write as Settings >
+    // Services (saved at once; "Done" does not save it again).
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_name_check_changed(move |checked: bool| {
+            with_vm(&v, |vm| vm.set_name_check(checked));
+        });
     let v = vm.clone();
     app.global::<OnboardingServicesGlobal>()
         .on_ipfs_selected(move |n: i32| {
@@ -9202,6 +9235,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         });
         let lock = FutureLock {
@@ -9217,8 +9251,10 @@ mod tests {
         };
         vm.apply_future_badges(vec![lock.clone()]);
         let r = vm.home().rows(now).into_iter().next().expect("the row");
-        assert_eq!(r.future_label, "Future locked");
-        assert_eq!(r.countdown, "unlocks in ~1 block (~2 min)");
+        // P6-X111: the future's lock is the row's one badge.
+        assert_eq!(r.badge_kind, "future");
+        assert!(!r.badge_unlocked);
+        assert_eq!(r.badge_word, "Locked: 1 block");
 
         // A new tip arrives (the flush's moved-wallet path — it asks for the
         // read, which issues nothing node-less). Mirror its flight state:
@@ -9257,8 +9293,9 @@ mod tests {
         assert!(vm.pump_results(), "the result is dispatched");
 
         let r = vm.home().rows(now).into_iter().next().expect("the row");
-        assert_eq!(r.future_label, "Future unlocked");
-        assert!(!r.future_locked, "the padlock opens");
-        assert_eq!(r.countdown, "Spendable");
+        // P6-X111: the padlock opens — the same badge, unlocked state.
+        assert_eq!(r.badge_kind, "future");
+        assert!(r.badge_unlocked, "the padlock opens");
+        assert_eq!(r.badge_word, "Unlocked");
     }
 }

@@ -56,6 +56,7 @@ mod ui_onboarding_create;
 mod ui_onboarding_import;
 mod ui_onboarding_restore;
 mod ui_password_checklist;
+mod ui_pop_pos;
 mod ui_receive;
 mod ui_router;
 mod ui_scrollbars_main;

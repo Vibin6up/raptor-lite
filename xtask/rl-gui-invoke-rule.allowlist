@@ -68,3 +68,5 @@ invoke crates/rl-gui/tests/ui_send_live.rs send_phase confirm_pressed reason the
 invoke crates/rl-gui/tests/ui_settings.rs a_failed_network_save_leaves_gui_toml_unchanged save_now reason the file's Save-button helper is the element path; ui_settings.rs is being edited by P6-V19c (in flight), so the switch waits
 invoke crates/rl-gui/tests/ui_settings.rs currency_picker_round_trips_and_theme_switches_at_once select_currency reason no chip can produce index 99: pins the global's defensive guard (unit-level, finding 010 item 5)
 invoke crates/rl-gui/tests/ui_settings.rs electrum_list_round_trips_through_the_save save_now reason the file's Save-button helper is the element path; ui_settings.rs is being edited by P6-V19c (in flight), so the switch waits
+invoke crates/rl-gui/tests/it/ui_pop_pos.rs x x reason PopPos.x is a pure function of a global: no element fires it
+invoke crates/rl-gui/tests/it/ui_pop_pos.rs y y reason PopPos.y is a pure function of a global: no element fires it

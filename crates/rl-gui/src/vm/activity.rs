@@ -235,17 +235,15 @@ pub struct Row {
     pub title: String,
     /// The relative-time subtitle.
     pub subtitle: String,
-    /// The countdown for a future row ("" for non-future rows).
-    pub countdown: String,
-    /// P6-X76b: the future badge's words ("Future locked" / "Future
-    /// unlocked"); "" = not a future.
-    pub future_label: String,
-    /// P6-X76b: the future is still locked (the closed padlock).
-    pub future_locked: bool,
-    /// P6-X76b: the narrow rows' one-pill form — state only ("Future ·
-    /// locked" / "Future · unlocked"; review r1 C6: the time shows once, in
-    /// the countdown slot).
-    pub future_short: String,
+    /// P6-X111: the row badge's kind in the countdown slot — "" = a normal
+    /// payment: "future" (the lock), "mined" (the pickaxe), "node" (the
+    /// server). A future wins over a reward tag.
+    pub badge_kind: String,
+    /// P6-X111: the badge's words ("Locked: 10 blocks", "Unlocked", "Mined",
+    /// "Node reward"); "" with an empty kind.
+    pub badge_word: String,
+    /// P6-X111: "future" only — the coin is matured (the open lock).
+    pub badge_unlocked: bool,
     /// The signed net amount.
     pub trailing: String,
     /// The txid (hex, natural order) — the tap opens the tx detail (P5-B1-3).
@@ -330,10 +328,12 @@ impl Default for RowModel {
 }
 
 /// The legend behind the info button (P6-BADGE-2 item 2): the three status
-/// words the user reads, one line each, explaining what the badges mean. The
-/// InstantSend fact (the third line) is carried by the lock icon on the badges
-/// themselves — the internal Instant/Final states are gone from what the user sees.
-pub const LEGEND_LINES: [&str; 4] = [
+/// words the user reads, one line each, explaining what the badges mean, and
+/// the row badges in the countdown slot (P6-X111): lock = future, pickaxe =
+/// mined, server = node reward. The InstantSend fact (the third line) is
+/// carried by the lock icon on the badges themselves — the internal
+/// Instant/Final states are gone from what the user sees.
+pub const LEGEND_LINES: [&str; 7] = [
     "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
     "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
     "InstantSend locked — the network has locked this payment.",
@@ -341,6 +341,10 @@ pub const LEGEND_LINES: [&str; 4] = [
     // confirmation (PLAN 6.4, the chain allows it), so Available counts a
     // payment that still reads "Unconfirmed 1/6"; the legend says so.
     "Received funds can be spent after 1 block, before they read Confirmed.",
+    // P6-X111: the row badges in the countdown slot.
+    "Lock — a future: locked until its block or time, then unlocked.",
+    "Pickaxe — a mining reward.",
+    "Server — a smartnode reward.",
 ];
 
 impl ActivityVm {
@@ -1017,22 +1021,15 @@ impl ActivityVm {
                     _ => (r.asset.as_ref().map(|a| a.name.as_str()), None),
                 };
                 let title = format::row_title(s, name, amount.as_deref());
-                // P6-X76b: a future row's lock badge — the SAME
-                // [`super::futures::badge`] as Home and the detail (Core's
-                // own `spendable` flag decides locked/unlocked). Its
-                // time-left REPLACES the plain countdown the slot showed
-                // ("in 6 blocks" → "unlocks in ~6 blocks (~12 min)",
-                // "waiting for confirmation" → "unlocks 6 blocks after
-                // confirmation"; the mature incoming coin keeps "Spendable").
-                // P6-X76b (review C1): the countdown slot is narrower than
-                // the Detail's — the row shows the SHORT time-left form
-                // ("after confirmation: 5 blocks / 1 h"; the long sentence
-                // stays in the Detail, where it wraps). The locked/unlocked
-                // words and "Spendable" are identical in both forms.
-                let fb = futures_by_txid
-                    .get(&s.txid)
-                    .map(|l| super::futures::badge(l, self.tip_height, now))
-                    .unwrap_or_default();
+                // P6-X111: the ONE badge per row — the SAME
+                // [`super::futures::row_badge`] as Home (Core's own
+                // `spendable` flag decides locked/unlocked).
+                let rb = super::futures::row_badge(
+                    futures_by_txid.get(&s.txid).copied(),
+                    s.reward,
+                    self.tip_height,
+                    now,
+                );
                 Row {
                     badge: sb.badge,
                     badge_label: sb.label,
@@ -1041,10 +1038,9 @@ impl ActivityVm {
                     // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
                     // row's timestamp is its first-seen time).
                     subtitle: times.row_time(s.timestamp, now),
-                    countdown: fb.time_left_short,
-                    future_label: fb.label,
-                    future_locked: fb.locked,
-                    future_short: fb.short,
+                    badge_kind: rb.kind.to_owned(),
+                    badge_word: rb.word,
+                    badge_unlocked: rb.unlocked,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
@@ -1115,10 +1111,9 @@ fn items_same(a: &ActivityItem, b: &ActivityItem) -> bool {
         && a.instant_locked == b.instant_locked
         && a.title == b.title
         && a.subtitle == b.subtitle
-        && a.countdown == b.countdown
-        && a.future_label == b.future_label
-        && a.future_locked == b.future_locked
-        && a.future_short == b.future_short
+        && a.badge_kind == b.badge_kind
+        && a.badge_word == b.badge_word
+        && a.badge_unlocked == b.badge_unlocked
         && a.trailing == b.trailing
         && a.txid == b.txid
 }
@@ -1180,10 +1175,9 @@ pub(crate) fn item_of(r: Row) -> ActivityItem {
         instant_locked: r.instant_locked,
         title: SharedString::from(r.title),
         subtitle: SharedString::from(r.subtitle),
-        countdown: SharedString::from(r.countdown),
-        future_label: SharedString::from(r.future_label),
-        future_locked: r.future_locked,
-        future_short: SharedString::from(r.future_short),
+        badge_kind: SharedString::from(r.badge_kind),
+        badge_word: SharedString::from(r.badge_word),
+        badge_unlocked: r.badge_unlocked,
         trailing: SharedString::from(r.trailing),
         txid: SharedString::from(r.txid),
     }
@@ -1238,6 +1232,9 @@ mod tests {
                 "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
                 "InstantSend locked — the network has locked this payment.",
                 "Received funds can be spent after 1 block, before they read Confirmed.",
+                "Lock — a future: locked until its block or time, then unlocked.",
+                "Pickaxe — a mining reward.",
+                "Server — a smartnode reward.",
             ]
         );
         // The internal states are gone from the legend's words…
@@ -1270,6 +1267,7 @@ mod tests {
             label: label.map(str::to_owned),
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }
     }
@@ -1369,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn futures_filter_and_countdown_rows() {
+    fn futures_filter_and_badge_rows() {
         let mut vm = ActivityVm::new();
         let core = FakeCore {
             txs: vec![
@@ -1381,35 +1379,35 @@ mod tests {
         };
         core.seed(&mut vm);
         vm.set_tip(104);
-        // Futures: only the lock's txid, with its countdown (maturity 10 from
+        // Futures: only the lock's txid, with its badge (maturity 10 from
         // confirmation at 100, tip at 104 → 5 blocks left — the spend lands
-        // in the NEXT block, the Futures page's count; P6-X76b: the lock
-        // badge's words and ~2 min a block).
+        // in the NEXT block, the Futures page's count).
         vm.set_filter(Filter::Futures);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].countdown, "unlocks in ~5 blocks (~10 min)");
-        assert_eq!(v[0].future_label, "Future locked");
-        assert!(v[0].future_locked);
-        // The countdown renders on future rows in EVERY view (decision 2).
+        // P6-X111: the future row carries its lock badge (the pill's words).
+        assert_eq!(v[0].badge_kind, "future");
+        assert!(!v[0].badge_unlocked);
+        assert_eq!(v[0].badge_word, "Locked: 5 blocks");
+        // The badge renders on future rows in EVERY view (decision 2).
         vm.set_filter(Filter::All);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         let fut = v
             .iter()
-            .find(|r| !r.countdown.is_empty())
-            .expect("the future row keeps its countdown");
-        assert_eq!(fut.countdown, "unlocks in ~5 blocks (~10 min)");
+            .find(|r| !r.badge_word.is_empty())
+            .expect("the future row keeps its badge");
+        assert_eq!(fut.badge_word, "Locked: 5 blocks");
         // Review P6-X76b r1 (the restored check): a NON-future row carries
-        // neither the badge's words nor a countdown.
+        // no badge at all (P6-X111: one badge per row, only for special rows).
         v.iter().filter(|r| r.txid != fut.txid).for_each(|r| {
-            assert!(r.future_label.is_empty(), "a non-future row's words: {r:?}");
-            assert!(!r.future_locked, "a non-future row's padlock: {r:?}");
             assert!(
-                r.countdown.is_empty(),
-                "a non-future row's countdown: {r:?}"
+                r.badge_kind.is_empty(),
+                "a non-future row's badge kind: {r:?}"
             );
+            assert!(r.badge_word.is_empty(), "a non-future row's words: {r:?}");
+            assert!(!r.badge_unlocked, "a non-future row's padlock: {r:?}");
         });
     }
 
@@ -1733,6 +1731,7 @@ mod tests {
             label: None,
             instant_locked: true,
             consolidation: false,
+            reward: None,
             issue: None,
         };
         let mut v2 = ActivityVm::new();

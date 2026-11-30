@@ -45,6 +45,7 @@ fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         label: None,
         instant_locked: false,
         consolidation: false,
+        reward: None,
         issue: None,
     }
 }
@@ -212,16 +213,16 @@ fn activity_countdown_reads_as_its_own_text() {
         .apply_aux(vec![future_lock(90, 3_600, 3_600)], vec![]);
 
     let rows = activity(&app).get_rows();
-    let countdown = rows.row_data(0).expect("row 0").countdown.clone();
+    let word = rows.row_data(0).expect("row 0").badge_word.clone();
     assert!(
-        !countdown.as_str().is_empty(),
-        "the future row carries a countdown ({countdown})"
+        !word.as_str().is_empty(),
+        "the future row carries a badge word ({word})"
     );
     assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), countdown.as_str())
+        ElementHandle::find_by_accessible_label(app.as_ref(), word.as_str())
             .next()
             .is_some(),
-        "the unlock countdown is announced by its own text ({countdown})"
+        "the row badge is announced by its own word ({word})"
     );
 }
 

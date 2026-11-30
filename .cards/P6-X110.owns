@@ -1,0 +1,16 @@
+# P6-X110 (rl-gui: Home's sync progress bar with time left)
+.cards/P6-X110.owns
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/src/vm/sync_eta.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/ui/components/sync-bar.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/tests/it/ui_home.rs
+# P6-X110: sync_pill/sync_text gained a `percent: Option<u8>` argument — the
+# pill reads the bar's number. The shared format test file's call sites got
+# `None` (their height/target percent behaviour is unchanged).
+crates/rl-gui/tests/it/format.rs
+crates/rl-gui/src/shots/sync_bar.rs
+crates/rl-gui/src/shots/mod.rs

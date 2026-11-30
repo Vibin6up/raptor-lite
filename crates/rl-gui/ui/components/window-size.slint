@@ -1,0 +1,13 @@
+// Kit WindowSize (P6-X109): the app window's logical size, readable from any
+// component. PopPos needs the window as the clamp area for every help popup,
+// and Slint 1.18.1 has no window() builtin — so the App's root element keeps
+// this global in step with itself (app.slint's init and changed-width/height)
+// and the popups read it wherever they sit in the tree.
+//
+// 0 × 0 means "no App window running" (standalone kit windows, test hosts):
+// there PopPos treats the area as absent and places the popup beside its item
+// without clamping.
+export global WindowSize {
+    in property<length> width: 0px;
+    in property<length> height: 0px;
+}

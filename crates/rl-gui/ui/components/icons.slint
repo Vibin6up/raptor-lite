@@ -25,11 +25,13 @@ export component KitIcon {
     in property<string> key;
     // Stroke colour: always a Theme token from the caller.
     in property<color> color: Theme.text;
+    // The drawn size (default s5 = 24 px; the row's reward badge draws 16 px).
+    in property<length> size: Theme.s5;
     // True when `key` has a shape (an unknown key draws nothing).
     out property<bool> has-shape: root.commands-for(root.key) != "";
 
-    width: Theme.s5;
-    height: Theme.s5;
+    width: root.size;
+    height: root.size;
 
     // SVG path data per key, in a 24 × 24 view box.
     pure function commands-for(k: string) -> string {
@@ -86,6 +88,17 @@ export component KitIcon {
         // (the shape, not only the colour, tells the two apart).
         if (k == "🔓") {
             return "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8.5 11 L 8.5 7.5 C 8.5 3.5 15.5 3.5 15.5 6.5 M 12 14.5 L 12 16.5";
+        }
+        // "⛏" (U+26CF) pickaxe (P6-X111): the mining-reward badge — a crescent
+        // blade (its two tips and the curve between) over the diagonal handle.
+        if (k == "⛏") {
+            return "M 7 6 C 11 4 16 5 19 10 M 7 6 L 10 9 M 19 10 L 16 7 M 14 8 L 5 19";
+        }
+        // "🖧" (U+1F5A7) server (P6-X111): the node-reward badge — two stacked
+        // boxes with a dot each (the short vertical dashes, the lock's keyhole
+        // stroke).
+        if (k == "🖧") {
+            return "M 5 5 L 19 5 L 19 10 L 5 10 Z M 5 14 L 19 14 L 19 19 L 5 19 Z M 16 7 L 16 8 M 16 16 L 16 17";
         }
         return "";
     }

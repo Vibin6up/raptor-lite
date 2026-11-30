@@ -45,7 +45,8 @@ pub mod verifier;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -111,7 +112,7 @@ use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, Sy
 use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use crate::scan::scanner::{
-    MAX_SCAN_PEERS, ScanControl, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
+    MAX_SCAN_PEERS, ScanControl, ScanError, ScanEvent, ScanSink, Scanner, outdone, stop_requested,
 };
 use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{
@@ -181,6 +182,40 @@ const PROBE_SUBSET: usize = MIN_TIP_PEERS;
 /// spread by ≤ 2 blocks). A wider spread widens the next round to all
 /// endpoints.
 const PROBE_SPREAD: u64 = 2;
+
+/// P6-X107: outbound peers a handshake round keeps (PLAN §5.3).
+const OUTBOUND_PEERS: usize = 8;
+
+/// P6-X107: candidates a handshake round dials per peer it still lacks (24
+/// at once when none is wired). Many smartnodes on mainnet are dead; a round
+/// that dialed exactly the eight it needed came back with three.
+const DIALS_PER_MISSING_PEER: usize = 3;
+
+/// P6-X107: the least time between two refill rounds of the tip probe.
+const REFILL_GAP_SECS: u32 = 60;
+
+/// P6-X107: a running scan session tries to change its peers at most this
+/// often.
+const SWITCH_GAP_SECS: u32 = 60;
+
+/// P6-X107: how long a scan peer found slow is picked last by later scan
+/// dials (seven days).
+const SLOW_PEER_SECS: u64 = 7 * 24 * 3600;
+
+/// P6-X107: the most endpoints remembered as slow (the oldest mark goes
+/// first).
+const MAX_SLOW_PEERS: usize = 500;
+
+/// P6-X107: a scan of more blocks than this checks its candidates' speed
+/// first ([`crate::scan::speed`]).
+const SPEED_CHECK_OVER: u64 = 5000;
+
+/// P6-X107: a running scan waits this long for its peers to be changed
+/// (then it goes on with those that are up).
+const RUNNING_DIAL_TIME: Duration = Duration::from_secs(10);
+
+/// P6-X107: the most candidates one speed check asks at once.
+const SPEED_CHECK_PEERS: usize = 12;
 /// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
 /// multi-megabyte on mainnet).
 pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -818,6 +853,250 @@ struct ScanSession {
     /// finding 024): the batch-boundary drains dedupe against it so a
     /// ban lands in the address book exactly once per session.
     bans_persisted: std::collections::BTreeSet<String>,
+    /// P6-X107: how the session changes its peers.
+    switch: SwitchState,
+}
+
+/// P6-X107: how a running scan session changes its peers (see
+/// [`LiveNet::switch_peers`]).
+#[derive(Default)]
+struct SwitchState {
+    /// What a replacement scanner is built from; without it the session
+    /// keeps its peers to the end.
+    plan: Option<SwitchPlan>,
+    /// The last attempt (the scanner's clock), successful or not.
+    last_try: Option<u32>,
+    /// A session with fewer live peers than this is refilled. Every attempt
+    /// lowers it to what is live after it, so a session that stays short is
+    /// refilled once, not in a loop.
+    refill_below: Option<usize>,
+    /// Withheld entries of a replaced scanner, at or below the frontier,
+    /// that no batch has handed out yet.
+    withheld: Vec<(Hash256, u64)>,
+    /// The endpoints of this session already marked slow.
+    marked: BTreeSet<String>,
+    /// Measured peers the session has no place for, fastest first, with the
+    /// blocks they served in 1,000 s. Each is tried once.
+    bench: Vec<(Endpoint, u64)>,
+    /// They served slowly in this scan, whatever they show in a speed check:
+    /// the last ones to dial.
+    back: BTreeSet<String>,
+}
+
+/// P6-X107: the parts of a scan session that outlive a change of peers: the
+/// same headers (so the same tip), height index and partition key.
+#[derive(Clone)]
+struct SwitchPlan {
+    headers: StoreHeaders,
+    index: crate::scan::tcp::HeightIndex,
+    key: policy::PartitionKey,
+    /// Unix milliseconds.
+    clock: Rc<dyn Fn() -> u64>,
+    /// When the session's first peers were dialed (the scanner's clock).
+    started: u32,
+}
+
+impl SwitchPlan {
+    /// A scanner over `dialed`'s peers for `[from ..= tip]`.
+    fn scanner(
+        &self,
+        dialed: DialedPeers,
+        watch: &WatchSet,
+        from: u64,
+        control: ScanControl,
+    ) -> Result<Scanner<StoreHeaders, StdRng>, LiveError> {
+        let (clock, ms_clock) = (Rc::clone(&self.clock), Rc::clone(&self.clock));
+        let scanner = Scanner::new(
+            self.headers.clone(),
+            dialed.peers,
+            watch.clone(),
+            self.key,
+            rand::make_rng(),
+            Box::new(move || (clock() / 1000) as u32),
+            from,
+            control,
+        )
+        .map_err(|e| LiveError::Scan(e.to_string()))?
+        .with_ms_clock(Box::new(move || ms_clock()));
+        // P6-F013: the session's quiet rounds block on the shared inbox
+        // (waking on a peer message) instead of sleep-polling.
+        Ok(scanner.attach_inbound(dialed.inbound))
+    }
+}
+
+/// P6-X107: the peers a scan dial connected, in slot order, and the inbox
+/// they report into.
+struct DialedPeers {
+    peers: Vec<Box<dyn ScanPeer>>,
+    eps: Vec<Endpoint>,
+    inbound: Arc<crate::scan::tcp::BoundedInbox>,
+    /// The measured ones that were not dialed (see [`SwitchState::bench`]).
+    bench: Vec<(Endpoint, u64)>,
+}
+
+/// What the fastest of `bench` (fastest first) serves; 0: it is empty.
+fn fastest(bench: &[(Endpoint, u64)]) -> u64 {
+    bench.first().map_or(0, |(_, rate)| *rate)
+}
+
+impl DialedPeers {
+    fn new(bench: Vec<(Endpoint, u64)>) -> Self {
+        // P6-F013 (finding 013 items 2 and 4): ONE shared bounded inbox
+        // for the session's peers — each worker reports its scan payloads
+        // into it (a full channel blocks the send, so TCP pushes back
+        // instead of a peer queueing without limit), the scanner drains
+        // it every round, and the quiet branch BLOCKS on it for one beat
+        // (waking on a peer message) instead of sleep-polling.
+        Self {
+            peers: Vec::new(),
+            eps: Vec::new(),
+            inbound: crate::scan::tcp::session_inbound(),
+            bench,
+        }
+    }
+}
+
+/// P6-X107: the endpoints a scan may dial, each list in dial order.
+struct ScanCandidates {
+    /// They answered the most recent handshake round, fastest first.
+    measured: Vec<Endpoint>,
+    /// Not measured: canonical order.
+    rest: Vec<Endpoint>,
+    /// Found slow within [`SLOW_PEER_SECS`]: the oldest mark first.
+    slow: Vec<Endpoint>,
+    /// The ones a speed check found quick, fastest first.
+    quick: Vec<(Endpoint, u64)>,
+}
+
+impl ScanCandidates {
+    fn all(&self) -> impl Iterator<Item = &Endpoint> {
+        self.measured.iter().chain(&self.rest).chain(&self.slow)
+    }
+}
+
+/// P6-X107: the running session a scan dial is for.
+struct Running<'a> {
+    /// Its peers.
+    eps: &'a [Endpoint],
+    /// Those not worth dialing again.
+    avoid: &'a BTreeSet<String>,
+    /// See [`SwitchState::back`].
+    back: &'a BTreeSet<String>,
+    /// Nobody holds it up, it only has this few peers.
+    refill: Option<usize>,
+}
+
+/// P6-X107: the endpoints found slow as scan peers. It is NOT a ban: only a
+/// scan's dial reads it, and it only moves them to the end of the list. Kept
+/// next to the address book, best effort.
+#[derive(Default)]
+struct SlowPeers {
+    /// Endpoint string (the `host:port` display form) → the unix second the
+    /// mark ends.
+    until: BTreeMap<String, u64>,
+}
+
+impl SlowPeers {
+    /// The marks saved in `dir`.
+    fn load(dir: &Path) -> Self {
+        let path = dir.join("chain.sqlite");
+        let until = match path.exists().then(|| SqliteAddressStore::open(&path)) {
+            Some(Ok(store)) => store.slow_marks(),
+            _ => BTreeMap::new(),
+        };
+        Self { until }
+    }
+
+    fn save(&self, dir: &Path) {
+        let saved = SqliteAddressStore::open(&dir.join("chain.sqlite"))
+            .and_then(|store| store.save_slow_marks(&self.until));
+        if let Err(e) = saved {
+            eprintln!("live scan: the slow peers were not saved: {e}");
+        }
+    }
+
+    /// Mark `ep` slow from unix second `now`.
+    fn mark(&mut self, ep: &Endpoint, now: u64) {
+        self.until.retain(|_, until| *until > now);
+        self.until.insert(ep.to_string(), now + SLOW_PEER_SECS);
+        while self.until.len() > MAX_SLOW_PEERS {
+            let Some(oldest) = self.until.iter().min_by_key(|(_, t)| **t) else {
+                break;
+            };
+            let oldest = oldest.0.clone();
+            self.until.remove(&oldest);
+        }
+    }
+
+    /// `ep` is not slow any more.
+    fn clear(&mut self, ep: &Endpoint) {
+        self.until.remove(&ep.to_string());
+    }
+
+    /// Until when `ep` is marked, if it is at unix second `now`.
+    fn marked(&self, ep: &Endpoint, now: u64) -> Option<u64> {
+        self.until
+            .get(&ep.to_string())
+            .copied()
+            .filter(|until| *until > now)
+    }
+
+    /// Split `eps` into the unmarked ones (order kept) and the marked ones,
+    /// the oldest mark first.
+    fn split(&self, eps: Vec<Endpoint>, now: u64) -> (Vec<Endpoint>, Vec<Endpoint>) {
+        let (slow, ok): (Vec<Endpoint>, Vec<Endpoint>) = eps
+            .into_iter()
+            .partition(|ep| self.marked(ep, now).is_some());
+        let mut slow: Vec<(u64, Endpoint)> = slow
+            .into_iter()
+            .map(|ep| (self.marked(&ep, now).unwrap_or(0), ep))
+            .collect();
+        slow.sort_by_key(|(until, _)| *until);
+        (ok, slow.into_iter().map(|(_, ep)| ep).collect())
+    }
+}
+
+#[cfg(test)]
+type ScriptedDial = Box<dyn FnMut(&Endpoint) -> Option<Box<dyn ScanPeer>>>;
+
+#[cfg(test)]
+type ScriptedSpeed = Box<dyn FnMut(&Endpoint) -> crate::scan::speed::Probe>;
+
+#[cfg(test)]
+type ScriptedHello = Box<dyn FnMut(&Endpoint) -> Option<Duration>>;
+
+/// P6-X107: scripted scan dials for this module's tests.
+#[cfg(test)]
+struct ScriptedDials {
+    /// The peer behind an endpoint; `None`: the connect fails.
+    dial: ScriptedDial,
+    /// The endpoints that answer a handshake pass.
+    up: Vec<Endpoint>,
+    /// What an endpoint shows in a speed check.
+    speed: ScriptedSpeed,
+    /// How long an endpoint takes to answer a handshake ("hello host").
+    hello: ScriptedHello,
+    /// This one is a real socket: it is greeted and connected for real.
+    real: Option<Endpoint>,
+    /// Every endpoint dialed, and every pass ("pass of N"), with the
+    /// clock's second.
+    log: Vec<(u32, String)>,
+    /// The scan's clock, in milliseconds.
+    clock_ms: Arc<AtomicU64>,
+}
+
+#[cfg(test)]
+impl ScriptedDials {
+    fn note(&mut self, what: String) {
+        let now = (self.clock_ms.load(Ordering::Relaxed) / 1000) as u32;
+        self.log.push((now, what));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCRIPTED_DIALS: std::cell::RefCell<Option<ScriptedDials>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// P4F-14 (finding 024): the last line of defence for ban persistence —
@@ -1188,6 +1467,14 @@ pub struct LiveNet {
     /// them fastest-first (`scan_dial_list`) — the probe's "fastest peers
     /// scan" rule.
     last_handshake_ms: Mutex<Vec<(Endpoint, u64)>>,
+    /// P6-X107: the peers wired after a refill round, for
+    /// [`Self::take_refilled`].
+    refilled: Mutex<Option<Vec<Endpoint>>>,
+    /// P6-X107: the endpoints found slow as scan peers — picked last by a
+    /// scan's dial, nothing else.
+    slow_peers: OnceLock<Mutex<SlowPeers>>,
+    /// P6-X107: when the tip probe last ran a refill round (unix seconds).
+    last_refill: AtomicU32,
     /// The persistent PoW policy (owns the background audit pool), built
     /// on first use (P4-G-F2 decision 2). `None` until the first
     /// `headers()` call; a build failure (thread-spawn error) leaves it
@@ -1383,10 +1670,14 @@ thread_local! {
 /// Unix seconds (the probes' local helper; `u32` keeps checkpoint-`time`
 /// comparisons cast-free).
 fn now_unix() -> u32 {
+    (now_unix_ms() / 1000) as u32
+}
+
+fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as u32
+        .as_millis() as u64
 }
 
 /// Append a candidate to the slot list, deduping by endpoint key — the
@@ -1445,8 +1736,11 @@ fn decode_hex160(s: &str) -> Result<Vec<u8>, LiveError> {
 /// dummy records on mainnet; the store already holds every header the
 /// sync driver fetched and verified, so the scanner validates against
 /// those directly (no re-fetch).
+#[derive(Clone)]
 struct StoreHeaders {
-    store: Store,
+    /// Shared: a scan session that changes its peers (P6-X107) hands the
+    /// same store to the new scanner, so the chain view and the tip stay.
+    store: Rc<Store>,
 }
 
 impl HeaderProvider for StoreHeaders {
@@ -2406,6 +2700,47 @@ pub type ExtensionObserver = Arc<dyn Fn() + Send + Sync>;
 
 static EXTENSION_OBSERVER: Mutex<Option<ExtensionObserver>> = Mutex::new(None);
 
+/// P6-X107: told when a scan starts (`true`) and stops (`false`) looking for
+/// its peers.
+pub type PeerSearchObserver = Arc<dyn Fn(bool) + Send + Sync>;
+
+static PEER_SEARCH_OBSERVER: Mutex<Option<PeerSearchObserver>> = Mutex::new(None);
+
+/// P6-X107: register (or clear, with `None`) the callback for
+/// [`PeerSearchObserver`]. It runs on the scan's thread with no lock of this
+/// module held.
+pub fn set_peer_search_observer(observer: Option<PeerSearchObserver>) {
+    *PEER_SEARCH_OBSERVER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = observer;
+}
+
+/// P6-X107: a scan looks for its peers while this lives.
+struct PeerSearch;
+
+impl PeerSearch {
+    fn start() -> Self {
+        Self::tell(true);
+        Self
+    }
+
+    fn tell(on: bool) {
+        let observer = PEER_SEARCH_OBSERVER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(f) = observer {
+            f(on);
+        }
+    }
+}
+
+impl Drop for PeerSearch {
+    fn drop(&mut self) {
+        Self::tell(false);
+    }
+}
+
 /// P6-X60: the running header extension's `(fetched, total)` headers, or
 /// `None` while no extension runs.
 pub fn header_extension_progress() -> Option<(u64, u64)> {
@@ -2790,6 +3125,9 @@ impl LiveNet {
             ban_hook: Arc::new(RecordedBans::default()),
             handshaken: Mutex::new(Vec::new()),
             last_handshake_ms: Mutex::new(Vec::new()),
+            refilled: Mutex::new(None),
+            slow_peers: OnceLock::new(),
+            last_refill: AtomicU32::new(0),
             policy: Mutex::new(None),
             headers_deadline: HEADERS_DEADLINE,
             last_follow: Mutex::new(None),
@@ -3422,43 +3760,79 @@ impl LiveNet {
     }
 
     /// The ordered endpoint list for a live phase (P4-A2-1 decisions 1+2):
-    /// the peers that passed this run's handshake (best score first), then
-    /// smartnode addresses from the stored SML (mainnet: 10226 only), then
-    /// the address book (score descending, banned peers skipped), then the
-    /// embedded seeds; PLAN §5.3 caps enforced by
-    /// [`pick_slots`] (8 slots, 2 per /16, ≥4 /16s when the pool allows),
-    /// equal scores shuffled per run (Fable F24's peer half — entropy-
-    /// seeded, so the same seeds never always get the scan).
+    /// [`Self::candidate_slots`] under the PLAN §5.3 caps enforced by
+    /// [`pick_slots`] (8 slots, 2 per /16, ≥4 /16s when the pool allows).
     fn ordered_endpoints(&self) -> Vec<Endpoint> {
+        let mut rng: StdRng = rand::make_rng();
+        pick_slots(&self.candidate_slots(), &ManagerConfig::default(), &mut rng)
+    }
+
+    /// P6-X107: the endpoints a handshake round dials — the peers wired so
+    /// far, then [`DIALS_PER_MISSING_PEER`] candidates per missing one, so
+    /// dead candidates do not leave the round short. The same list as
+    /// [`Self::ordered_endpoints`] when eight peers are wired, or when the
+    /// pool has no more to give.
+    fn round_endpoints(&self) -> Vec<Endpoint> {
+        let slots = self.candidate_slots();
+        let wired = slots
+            .iter()
+            .filter(|s| s.tier == PeerTier::Handshaken)
+            .count()
+            .min(OUTBOUND_PEERS);
+        let cfg = ManagerConfig {
+            outbound_slots: wired + (OUTBOUND_PEERS - wired) * DIALS_PER_MISSING_PEER,
+            ..ManagerConfig::default()
+        };
+        let mut rng: StdRng = rand::make_rng();
+        pick_slots(&slots, &cfg, &mut rng)
+    }
+
+    /// The candidates for an outbound slot, deduplicated: the peers that
+    /// passed this run's handshake, the address book (banned peers
+    /// skipped), smartnode addresses from the stored SML (mainnet: 10226
+    /// only), the embedded seeds. [`pick_slots`] orders them (the book
+    /// comes before the smartnodes here, so a book peer that is a smartnode
+    /// keeps its score).
+    fn candidate_slots(&self) -> Vec<PeerSlot> {
         let now = now_unix();
         let mut slots: Vec<PeerSlot> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        // Tier 1: handshaken peers (cumulative across passes, P4-A2-F1).
+        let book = match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            Ok(addr) => addr.load(),
+            Err(_) => Vec::new(),
+        };
+        let banned: BTreeSet<String> = book
+            .iter()
+            .filter(|r| r.banned_until.is_some_and(|u| u > now))
+            .map(|r| endpoint_key(&r.endpoint))
+            .collect();
+        // Handshaken peers (cumulative across passes, P4-A2-F1).
         let handshaken = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
         for (ep, score) in handshaken.iter() {
-            push_slot(
-                &mut slots,
-                &mut seen,
-                ep.clone(),
-                PeerTier::Handshaken,
-                *score,
-            );
+            if !banned.contains(&endpoint_key(ep)) {
+                push_slot(
+                    &mut slots,
+                    &mut seen,
+                    ep.clone(),
+                    PeerTier::Handshaken,
+                    *score,
+                );
+            }
         }
         drop(handshaken);
-        // Tier 2: smartnodes, once the SML is stored.
-        for ep in self.smartnode_endpoints() {
-            push_slot(&mut slots, &mut seen, ep, PeerTier::Smartnode, 0.0);
-        }
-        // Tier 3: the address book.
-        if let Ok(addr) = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
-            for r in addr.load() {
-                if r.banned_until.is_some_and(|u| u > now) {
-                    continue;
-                }
+        // The address book.
+        for r in book {
+            if !banned.contains(&endpoint_key(&r.endpoint)) {
                 push_slot(&mut slots, &mut seen, r.endpoint, PeerTier::Book, r.score);
             }
         }
-        // Tier 4: the embedded seeds (last resort).
+        // Smartnodes, once the SML is stored.
+        for ep in self.smartnode_endpoints() {
+            if !banned.contains(&endpoint_key(&ep)) {
+                push_slot(&mut slots, &mut seen, ep, PeerTier::Smartnode, 0.0);
+            }
+        }
+        // The embedded seeds (banned ones too: the last resort).
         for ep in &self.endpoints {
             push_slot(&mut slots, &mut seen, ep.clone(), PeerTier::Seed, 0.0);
         }
@@ -3487,8 +3861,57 @@ impl LiveNet {
             drop(mem);
             slots.retain(|s| keep.contains(&s.endpoint.to_string()));
         }
-        let mut rng: StdRng = rand::make_rng();
-        pick_slots(&slots, &cfg, &mut rng)
+        slots
+    }
+
+    /// P6-X107: fold a refill round (the tip probe's, or the scan's) into
+    /// the same state a header pass leaves: the dial memory, the handshaken
+    /// list and the measured handshakes, plus the fact for
+    /// [`Self::take_refilled`].
+    fn fold_refill(&self, results: &[(Endpoint, Option<u64>, u64)]) {
+        self.settle_dials(results);
+        let addr = match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            Ok(addr) => addr,
+            Err(e) => {
+                eprintln!("live: refill: opening the address book failed: {e}");
+                return;
+            }
+        };
+        let mut mgr = PeerManager::new(addr);
+        {
+            let mut handshaken = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
+            let carried = std::mem::take(&mut *handshaken);
+            *handshaken = crate::peers::settle_handshaken(&mut mgr, carried, results, now_unix());
+        }
+        let mut measured = self
+            .last_handshake_ms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        measured.retain(|(ep, _)| !results.iter().any(|(r, _, _)| r == ep));
+        measured.extend(
+            results
+                .iter()
+                .filter(|(_, h, _)| h.is_some())
+                .map(|(ep, _, ms)| (ep.clone(), *ms)),
+        );
+        let wired: Vec<Endpoint> = measured
+            .iter()
+            .rev()
+            .take(OUTBOUND_PEERS)
+            .map(|(ep, _)| ep.clone())
+            .collect();
+        drop(measured);
+        *self.refilled.lock().unwrap_or_else(|p| p.into_inner()) = Some(wired);
+    }
+
+    /// P6-X107: the peers wired after a refill round that ran since the last
+    /// call (`None`: none ran) — the published peer count follows it, as it
+    /// follows a header pass.
+    pub fn take_refilled(&self) -> Option<Vec<Endpoint>> {
+        self.refilled
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     /// P6-A2r: the endpoints a dial round dials from `eps` right now —
@@ -3683,13 +4106,34 @@ impl LiveNet {
         // [`MIN_TIP_PEERS`] responders; the dial-failure memory skips an
         // endpoint that failed in this process unless the round would be
         // left below that floor.
-        let eps = self.dialable(&self.probe_endpoints(), MIN_TIP_PEERS);
-        let results = self
-            .rt
-            .block_on(handshake_all(&self.params, &eps, self.proxy));
-        // P6-A2r: fold this round's outcomes into the failure memory — a
-        // dead probe endpoint costs at most one probe round's timeout.
-        self.settle_dials(&results);
+        // P6-X107: with fewer than eight peers wired the round fills up the
+        // same way a header pass does, at most once per [`REFILL_GAP_SECS`].
+        let refill = self.refill_endpoints();
+        let results = match refill {
+            Some(eps) => {
+                let results = self.rt.block_on(handshake_fill(
+                    &self.params,
+                    &eps,
+                    self.proxy,
+                    OUTBOUND_PEERS,
+                    OUTBOUND_PEERS,
+                    0,
+                ));
+                self.fold_refill(&results);
+                results
+            }
+            None => {
+                let eps = self.dialable(&self.probe_endpoints(), MIN_TIP_PEERS);
+                let results = self
+                    .rt
+                    .block_on(handshake_all(&self.params, &eps, self.proxy));
+                // P6-A2r: fold this round's outcomes into the failure
+                // memory — a dead probe endpoint costs at most one probe
+                // round's timeout.
+                self.settle_dials(&results);
+                results
+            }
+        };
         // P4F-13 (Fable F020): keep this round's handshake results — a
         // `headers` pass that follows in the same pump round reuses them
         // on pass 1 instead of dialing every peer again.
@@ -3713,6 +4157,23 @@ impl LiveNet {
             self.probe_wide.store(true, Ordering::SeqCst);
         }
         Ok(announced.into_iter().max())
+    }
+
+    /// P6-X107: the endpoints of a refill round — `None` with eight peers
+    /// wired, with no more candidates than a round dials anyway (a small
+    /// pool), or within [`REFILL_GAP_SECS`] of the last one.
+    fn refill_endpoints(&self) -> Option<Vec<Endpoint>> {
+        let now = now_unix();
+        let last = self.last_refill.load(Ordering::SeqCst);
+        if now.saturating_sub(last) < REFILL_GAP_SECS {
+            return None;
+        }
+        let eps = self.round_endpoints();
+        if eps.len() <= OUTBOUND_PEERS {
+            return None;
+        }
+        self.last_refill.store(now, Ordering::SeqCst);
+        Some(eps)
     }
 
     /// P6-A2b item 2: the endpoints this probe round handshakes. A
@@ -4189,10 +4650,14 @@ impl LiveNet {
                         })?;
                         sess.watch = watch.clone();
                     }
+                    // P6-X107: a batch boundary — replace a peer that
+                    // holds the scan up, or refill a short session.
+                    self.switch_peers(&mut sess, true);
                     // Drive the open batch on; keep the session unless
                     // this batch ends the scan (or fails — its peers
                     // are dead, banned or stalled either way).
                     let outcome = self.drive_batch(&mut sess);
+                    self.mark_slow_peers(&mut sess);
                     // P4F-14 (finding 024): every batch boundary persists
                     // the session's bans — a batch that errors (and
                     // tears the session down) keeps them in the address
@@ -4290,7 +4755,609 @@ impl LiveNet {
             {
                 return Ok(self.close_batch(sess, done));
             }
+            // P6-X107: a peer that says nothing lets no batch complete, so
+            // no boundary comes by.
+            if sess.scanner.has_silent() {
+                self.switch_peers(sess, false);
+            }
         }
+    }
+
+    /// P6-X107: replace the peers that hold a running scan up and that the
+    /// scanner cannot retire ([`Scanner::held_peers`]: the floor of
+    /// [`MIN_SCAN_PEERS`]), or refill a session with fewer than
+    /// [`MAX_SCAN_PEERS`]. One that only serves slowly
+    /// ([`Scanner::trailing_peers`]) makes place for a faster one from the
+    /// bench, while there is one; after that the scanner's own rules hold.
+    /// Dial first, switch after: the running session goes on untouched
+    /// unless the dial found a full replacement. At most one attempt per
+    /// [`SWITCH_GAP_SECS`].
+    ///
+    /// The new scanner starts behind the contiguous frontier, over the same
+    /// headers and partition key, with the watch the session has. Nothing
+    /// above the frontier is kept from the old one, so every height there is
+    /// scanned again. What its later passes would still have done at or
+    /// below the frontier (the minted-outpoint pass, a growth rescan) is
+    /// rl-core's growth floor, exactly as after a pass cut by a peer error
+    /// or a pause: the floor is on disk before a batch is booked, and the
+    /// re-check runs from it. The defence pass is not cut: no switch runs
+    /// with less than [`crate::scan::scanner::DEFENSE_WINDOW`] blocks to go.
+    fn switch_peers(&self, sess: &mut ScanSession, boundary: bool) {
+        let Some(plan) = sess.switch.plan.clone() else {
+            return;
+        };
+        let now = sess.scanner.now();
+        if sess
+            .switch
+            .last_try
+            .is_some_and(|t| now.saturating_sub(t) < SWITCH_GAP_SECS)
+            || !sess.scanner.in_main_pass()
+            || sess.frontier + crate::scan::scanner::DEFENSE_WINDOW > sess.scanner.tip()
+        {
+            return;
+        }
+        let held = sess.scanner.held_peers();
+        let live = sess.scanner.live_peers();
+        let replace = held.iter().any(|h| boundary || h.silent);
+        let silent = held.iter().any(|h| h.silent);
+        let trailing = match boundary && !silent {
+            true => Self::outdone_peers(sess),
+            false => Vec::new(),
+        };
+        let refill = boundary
+            && live.len() < sess.switch.refill_below.unwrap_or(MAX_SCAN_PEERS)
+            && now.saturating_sub(plan.started) >= SWITCH_GAP_SECS;
+        let control = sess.scanner.control();
+        let any = replace || refill || !trailing.is_empty();
+        if !any || control.stopped() || control.paused() {
+            return;
+        }
+        sess.switch.last_try = Some(now);
+        // The peers of this session that are not worth dialing again: held,
+        // retired, banned or dead.
+        let good: BTreeSet<usize> = live
+            .iter()
+            .copied()
+            .filter(|i| !held.iter().any(|h| h.peer == *i))
+            .collect();
+        let avoid: BTreeSet<String> = sess
+            .peer_eps
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !good.contains(i))
+            .map(|(_, ep)| ep.to_string())
+            .collect();
+        let next = sess.frontier + 1;
+        let from_bench = !trailing.is_empty();
+        let (dialed, out, least) = if from_bench {
+            let dialed = self.dial_bench(sess, &plan, &trailing, &control);
+            let (dialed, out) = dialed.unzip();
+            (dialed, out.unwrap_or_default(), live.len())
+        } else {
+            let running = Running {
+                eps: &sess.peer_eps,
+                avoid: &avoid,
+                back: &sess.switch.back,
+                refill: (!replace).then_some(live.len()),
+            };
+            let dialed = self.dial_scan_peers(&plan, next, Some(&running), &control);
+            let least = match replace {
+                true => MIN_SCAN_PEERS,
+                false => live.len() + 1,
+            };
+            (dialed, held.iter().map(|h| h.peer).collect(), least)
+        };
+        // What the peers sent meanwhile is still in the inbox.
+        let took = sess.scanner.now().saturating_sub(now);
+        sess.scanner.not_polled(took);
+        let n = dialed.as_ref().map_or(0, |d| d.eps.len());
+        let Some(mut dialed) = dialed.filter(|_| n >= least) else {
+            eprintln!(
+                "live scan: no better peers found ({n} up), {} stay",
+                live.len()
+            );
+            if !(replace || from_bench) {
+                sess.switch.refill_below = Some(live.len());
+            }
+            // Who was tried from the bench is not on it any more.
+            let reserve = fastest(&sess.switch.bench);
+            sess.scanner.set_reserve(reserve);
+            return;
+        };
+        let eps = dialed.eps.clone();
+        let mut bench = std::mem::take(&mut dialed.bench);
+        let scanner = match plan.scanner(dialed, &sess.watch, next, control) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("live scan: changing peers: {e}; the old ones stay");
+                return;
+            }
+        };
+        eprintln!(
+            "live scan: peers changed at height {} ({} held up the scan, {} were live, {n} are)",
+            sess.frontier,
+            out.len(),
+            live.len()
+        );
+        // The old scanner's last word: its bans, its slow peers, and the
+        // withheld entries of the open batch.
+        drain_session_bans(
+            &sess.store_dir,
+            banned_endpoints(sess.scanner.bans(), &sess.peer_eps),
+            &mut sess.bans_persisted,
+        );
+        self.mark_slow_peers(sess);
+        for i in out {
+            let far = !from_bench || sess.scanner.far_slower(i);
+            self.put_back(sess, i, far);
+        }
+        let open: Vec<(Hash256, u64)> = sess
+            .scanner
+            .withheld()
+            .iter()
+            .filter(|w| !sess.handed.contains(w) && w.1 <= sess.frontier)
+            .copied()
+            .collect();
+        sess.switch.withheld.extend(open);
+        if !from_bench {
+            sess.switch.refill_below = Some(n);
+            bench.retain(|(ep, _)| !sess.switch.back.contains(&ep.to_string()));
+            sess.switch.bench = bench;
+        }
+        sess.scanner = scanner;
+        sess.scanner.set_reserve(fastest(&sess.switch.bench));
+        sess.peer_eps = eps;
+    }
+
+    /// P6-X107 5b: the trailing peers of `sess` (the slowest first, with what
+    /// they serve) that the fastest one on the bench outdoes.
+    fn outdone_peers(sess: &ScanSession) -> Vec<(usize, u64)> {
+        let reserve = fastest(&sess.switch.bench);
+        let mut trailing = sess.scanner.trailing_peers();
+        trailing.retain(|(_, rate)| outdone(*rate, reserve));
+        trailing
+    }
+
+    /// P6-X107 5b: a session like this one, but with a peer from the bench
+    /// in the place of each of `trailing` that it outdoes (in its slot: the
+    /// others keep theirs, and so their shares). The bench goes first: nobody
+    /// else is dialed when none of it answers. `None` then, or when somebody
+    /// else of the session cannot be dialed again. Who was replaced comes
+    /// with it.
+    ///
+    /// Nothing cuts a connect short, and it can wait for a minute. So nobody
+    /// is connected who did not answer a handshake just before
+    /// ([`Self::greet`]), as long as that took is left of
+    /// [`RUNNING_DIAL_TIME`], and the scan is neither stopped nor paused.
+    fn dial_bench(
+        &self,
+        sess: &mut ScanSession,
+        plan: &SwitchPlan,
+        trailing: &[(usize, u64)],
+        control: &ScanControl,
+    ) -> Option<(DialedPeers, Vec<usize>)> {
+        use crate::scan::speed::LEAST_TIME;
+        let until = Instant::now() + RUNNING_DIAL_TIME;
+        let cut = || control.stopped() || control.paused();
+        let fits = |took: Duration| Instant::now() + took < until && !cut();
+        let bench = &mut sess.switch.bench;
+        // Banned, or found dead, since it was measured.
+        if let Ok(book) = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            let book = PeerManager::new(book);
+            bench.retain(|(ep, _)| !book.is_banned(ep, now_unix()));
+        }
+        bench.retain(|(ep, _)| !self.dialable(std::slice::from_ref(ep), 0).is_empty());
+        // Who is to have each slot, and how long its handshake took.
+        let mut slots: BTreeMap<usize, (Endpoint, Duration)> = BTreeMap::new();
+        for (i, rate) in trailing {
+            while !slots.contains_key(i) && outdone(*rate, fastest(bench)) && fits(LEAST_TIME) {
+                let (ep, _) = bench.remove(0);
+                match self.greet(std::slice::from_ref(&ep), until, control)[..] {
+                    [Some(took)] => {
+                        slots.insert(*i, (ep, took));
+                    }
+                    _ if cut() => {}
+                    _ => self.record_dial(&ep, false),
+                }
+            }
+        }
+        if slots.is_empty() {
+            return None;
+        }
+        let out: Vec<usize> = slots.keys().copied().collect();
+        let live = sess.scanner.live_peers();
+        let stay: Vec<usize> = live.iter().copied().filter(|i| !out.contains(i)).collect();
+        let eps = stay.iter().map(|i| sess.peer_eps.get(*i).cloned());
+        let eps: Vec<Endpoint> = eps.collect::<Option<_>>()?;
+        let answers = self.greet(&eps, until, control);
+        for ((i, ep), took) in stay.into_iter().zip(eps).zip(answers) {
+            slots.insert(i, (ep, took?));
+        }
+        let mut dialed = DialedPeers::new(Vec::new());
+        for (n, (ep, took)) in slots.values().enumerate() {
+            if dialed.eps.len() < n || !fits(*took) {
+                return None;
+            }
+            self.connect_scan_peer(&mut dialed, ep, plan);
+        }
+        (dialed.eps.len() == live.len()).then_some((dialed, out))
+    }
+
+    /// P6-X107-f1: how long each of `eps` takes to answer a handshake (all
+    /// are asked at once). `None`: it did not within the time of a running
+    /// speed check, or before `until`, or a stop or a pause came first.
+    fn greet(
+        &self,
+        eps: &[Endpoint],
+        until: Instant,
+        control: &ScanControl,
+    ) -> Vec<Option<Duration>> {
+        use crate::scan::speed;
+        #[cfg(test)]
+        if let Some(took) = SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut()?;
+            for ep in eps {
+                d.note(format!("hello {}", ep.host));
+            }
+            let real = eps.iter().any(|ep| d.real.as_ref() == Some(ep));
+            (!real).then(|| eps.iter().map(|ep| (d.hello)(ep)).collect())
+        }) {
+            return took;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let told = self.rt.block_on(speed::greet(
+            self.params.magic,
+            self.proxy,
+            eps,
+            left.min(speed::RUNNING_TIME),
+            || control.stopped() || control.paused(),
+        ));
+        eps.iter()
+            .zip(told)
+            .map(|(ep, told)| {
+                told.inspect_err(|e| eprintln!("live scan: peer {ep}: {e}"))
+                    .ok()
+            })
+            .collect()
+    }
+
+    /// P6-X107: the peers the session's scanner retired as slow.
+    fn mark_slow_peers(&self, sess: &mut ScanSession) {
+        for (i, far) in sess.scanner.slow_retired() {
+            self.put_back(sess, i, far);
+        }
+    }
+
+    /// P6-X107: the session's peer `i` serves slowly: the rest of the scan
+    /// does without it if it can, and so do the next ones when it is far
+    /// slower than the others.
+    fn put_back(&self, sess: &mut ScanSession, i: usize, far: bool) {
+        let Some(ep) = sess.peer_eps.get(i) else {
+            return;
+        };
+        sess.switch.back.insert(ep.to_string());
+        if far && sess.switch.marked.insert(ep.to_string()) {
+            eprintln!("live scan: peer {ep} is slow");
+            let mut slow = self.slow_peers();
+            slow.mark(ep, now_unix() as u64);
+            slow.save(&self.store_dir);
+        }
+    }
+
+    /// P6-X107: the endpoints found slow (read from disk once).
+    fn slow_peers(&self) -> std::sync::MutexGuard<'_, SlowPeers> {
+        self.slow_peers
+            .get_or_init(|| Mutex::new(SlowPeers::load(&self.store_dir)))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// P6-X107: the endpoints a scan may dial now, without the ones in
+    /// `avoid`. More of them than the session needs, so a dead one costs a
+    /// place in the list, not a scan peer; the measured ones stay first
+    /// ([`scan_dial_list`]).
+    fn scan_candidates(
+        &self,
+        key: &policy::PartitionKey,
+        avoid: &BTreeSet<String>,
+    ) -> ScanCandidates {
+        let cfg = ManagerConfig {
+            outbound_slots: OUTBOUND_PEERS * DIALS_PER_MISSING_PEER,
+            ..ManagerConfig::default()
+        };
+        let mut rng: StdRng = rand::make_rng();
+        let pool = pick_slots(&self.candidate_slots(), &cfg, &mut rng);
+        let measured = self
+            .last_handshake_ms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        // P6-A2r: the scan dial's floor is [`MIN_SCAN_PEERS`] — the
+        // dial-failure memory skips an endpoint that failed in this
+        // process (its 15 s `HANDSHAKE_WAIT` included) unless the round
+        // would be left below that floor (counted without `avoid`).
+        let mut list = scan_dial_list(key, &pool, &measured);
+        list.retain(|ep| !avoid.contains(&ep.to_string()));
+        let eps = self.dialable(&list, MIN_SCAN_PEERS);
+        let (ok, slow) = self.slow_peers().split(eps, now_unix() as u64);
+        let (measured, rest) = ok
+            .into_iter()
+            .partition(|ep| measured.iter().any(|(m, _)| m == ep));
+        ScanCandidates {
+            measured,
+            rest,
+            slow,
+            quick: Vec::new(),
+        }
+    }
+
+    /// P6-X107: dial the peers of a scan from height `from`, up to
+    /// [`MAX_SCAN_PEERS`]. The measured ones first, one after the other; the
+    /// missing ones from the rest — through a handshake pass over all of
+    /// them at once when there are many, so dead ones are not dialed one by
+    /// one. Every peer scans every height, so one found slow only fills up
+    /// to [`MIN_SCAN_PEERS`].
+    ///
+    /// A long scan, and any running one (its measurements are old), checks
+    /// first how fast the candidates serve ([`Self::check_speed`]). `None`
+    /// for a running one: nobody else to dial, or nobody better.
+    fn dial_scan_peers(
+        &self,
+        plan: &SwitchPlan,
+        from: u64,
+        running: Option<&Running<'_>>,
+        control: &ScanControl,
+    ) -> Option<DialedPeers> {
+        let left = plan
+            .headers
+            .tip()
+            .map_or(0, |tip| (tip + 1).saturating_sub(from));
+        let none = BTreeSet::new();
+        let mut c = self.scan_candidates(&plan.key, running.map_or(&none, |r| r.avoid));
+        if let Some(r) = running
+            && c.all().all(|ep| r.eps.contains(ep))
+        {
+            return None;
+        }
+        // A scan of one batch is over before anyone reads it.
+        let _shown = (left > SCAN_PERSIST_BLOCKS).then(PeerSearch::start);
+        let until = Instant::now() + RUNNING_DIAL_TIME;
+        if running.is_some() || left > SPEED_CHECK_OVER {
+            let told = self.check_speed(&mut c, plan, from, running, control);
+            let found = c.measured.len() + c.slow.len();
+            if running.is_some_and(|r| !told || found < r.refill.map_or(MIN_SCAN_PEERS, |n| n + 1))
+            {
+                return None;
+            }
+        }
+        let mut dialed = DialedPeers::new(std::mem::take(&mut c.quick));
+        let mut connect = |eps: &[Endpoint], most: usize| {
+            for ep in eps {
+                let late = running.is_some() && Instant::now() >= until;
+                if dialed.eps.len() >= most || late || control.stopped() {
+                    break;
+                }
+                self.connect_scan_peer(&mut dialed, ep, plan);
+            }
+            dialed.eps.len()
+        };
+        let missing = MAX_SCAN_PEERS - connect(&c.measured, MAX_SCAN_PEERS);
+        if missing > 0 && c.rest.len() > MAX_SCAN_PEERS {
+            c.rest = self.handshake_scan_peers(&c.rest, missing);
+        }
+        connect(&c.rest, MAX_SCAN_PEERS);
+        connect(&c.slow, MIN_SCAN_PEERS);
+        Some(dialed)
+    }
+
+    /// P6-X107: order the candidates of a scan from `from` by how fast they
+    /// serve its first blocks; `false` when nobody served anything (the
+    /// order stays, the dead ones are out).
+    ///
+    /// Up to [`SPEED_CHECK_PEERS`] are asked at once; when fewer than two of
+    /// them are quick, as many again. The quick ones become the measured
+    /// ones; everyone else is one of `c.slow`, best first. Who is slow in
+    /// the group is marked, and a quick one loses its mark — but not the
+    /// peers of a running session, which are busy. A refill takes only
+    /// peers at least half as fast as the second-fastest of the session.
+    fn check_speed(
+        &self,
+        c: &mut ScanCandidates,
+        plan: &SwitchPlan,
+        from: u64,
+        running: Option<&Running<'_>>,
+        control: &ScanControl,
+    ) -> bool {
+        use crate::scan::speed;
+        let hashes: Vec<Hash256> = (from..from + speed::SPEED_BLOCKS)
+            .filter_map(|h| plan.index.hash_at(h))
+            .collect();
+        let of_session = |ep: &Endpoint| running.is_some_and(|r| r.eps.contains(ep));
+        let time = match running {
+            Some(_) => speed::RUNNING_TIME,
+            None => speed::START_TIME,
+        };
+        let mut ahead: Vec<Endpoint> = c.all().cloned().collect();
+        ahead.sort_by_key(|ep| !of_session(ep));
+        let mut probes = Vec::new();
+        let mut ranked = speed::Ranked::default();
+        for batch in ahead.chunks(SPEED_CHECK_PEERS).take(2) {
+            if ranked.quick().len() >= 2 || control.stopped() {
+                break;
+            }
+            let shown = self.probe_speed(batch, &hashes, time);
+            for (ep, p) in batch.iter().zip(&shown) {
+                eprintln!("live scan: speed check {ep}: {p}");
+            }
+            probes.extend(batch.iter().cloned().zip(shown));
+            ranked = speed::Ranked::new(&probes);
+        }
+        for (ep, _) in &ranked.dead {
+            self.record_dial(ep, false);
+        }
+        let dead = |ep: &Endpoint| ranked.dead.iter().any(|(e, _)| e == ep);
+        if ranked.quick().is_empty() {
+            for list in [&mut c.measured, &mut c.rest, &mut c.slow] {
+                list.retain(|ep| !dead(ep));
+            }
+            return false;
+        }
+        let now = now_unix() as u64;
+        {
+            let mut slow = self.slow_peers();
+            let before = slow.until.clone();
+            ranked.quick().iter().for_each(|(ep, _)| slow.clear(ep));
+            for ep in ranked.slow.iter().filter(|ep| !of_session(ep)) {
+                slow.mark(ep, now);
+            }
+            if slow.until != before {
+                slow.save(&self.store_dir);
+            }
+        }
+        // Whoever served slowly in this scan is not quick.
+        let back = |ep: &Endpoint| running.is_some_and(|r| r.back.contains(&ep.to_string()));
+        let quick: Vec<(Endpoint, u64)> = ranked
+            .quick()
+            .iter()
+            .filter(|(ep, _)| !back(ep))
+            .cloned()
+            .collect();
+        // The second-fastest of the session, for a refill.
+        let floor = match running.and_then(|r| r.refill) {
+            Some(_) => {
+                let mut own = quick.iter().filter(|(ep, _)| of_session(ep));
+                own.nth(1).map_or(u64::MAX, |(_, rate)| rate / 2)
+            }
+            None => 0,
+        };
+        let shown = |ep: &Endpoint| probes.iter().any(|(e, _)| e == ep);
+        let mut others: Vec<Endpoint> = ranked
+            .fast
+            .iter()
+            .filter(|of| !quick.contains(of))
+            .map(|(ep, _)| ep.clone())
+            .chain(ranked.slow.iter().cloned())
+            .collect();
+        others.extend(c.all().filter(|ep| !shown(ep)).cloned());
+        others.extend(ranked.unknown.iter().cloned());
+        others.sort_by_key(back);
+        if floor > 0 {
+            others.clear();
+        }
+        *c = ScanCandidates {
+            measured: quick
+                .iter()
+                .filter(|(_, rate)| *rate >= floor)
+                .map(|(ep, _)| ep.clone())
+                .collect(),
+            rest: Vec::new(),
+            slow: others,
+            quick,
+        };
+        true
+    }
+
+    /// P6-X107: what `eps` show in a speed check, in their order.
+    fn probe_speed(
+        &self,
+        eps: &[Endpoint],
+        hashes: &[Hash256],
+        time: Duration,
+    ) -> Vec<crate::scan::speed::Probe> {
+        #[cfg(test)]
+        if let Some(shown) = SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().map(|d| {
+                d.note(format!("speed check of {}", eps.len()));
+                eps.iter().map(|ep| (d.speed)(ep)).collect()
+            })
+        }) {
+            return shown;
+        }
+        self.rt.block_on(crate::scan::speed::probe(
+            self.params.magic,
+            self.proxy,
+            eps,
+            hashes,
+            time,
+        ))
+    }
+
+    /// P6-X107: the first `want` of `eps` that answer a handshake, fastest
+    /// first.
+    fn handshake_scan_peers(&self, eps: &[Endpoint], want: usize) -> Vec<Endpoint> {
+        #[cfg(test)]
+        if let Some(up) = SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().map(|d| {
+                d.note(format!("pass of {}", eps.len()));
+                d.up.clone()
+            })
+        }) {
+            return up
+                .into_iter()
+                .filter(|ep| eps.contains(ep))
+                .take(want)
+                .collect();
+        }
+        let mut results = self.rt.block_on(handshake_fill(
+            &self.params,
+            eps,
+            self.proxy,
+            want,
+            MAX_SCAN_PEERS,
+            0,
+        ));
+        self.fold_refill(&results);
+        results.sort_by_key(|(_, _, ms)| *ms);
+        results
+            .into_iter()
+            .filter(|(_, h, _)| h.is_some())
+            .map(|(ep, _, _)| ep)
+            .collect()
+    }
+
+    /// P6-X107: connect `ep` as `dialed`'s next peer.
+    fn connect_scan_peer(&self, dialed: &mut DialedPeers, ep: &Endpoint, plan: &SwitchPlan) {
+        dialed.bench.retain(|(on, _)| on != ep);
+        match self.open_scan_peer(ep, plan, dialed) {
+            Ok(peer) => {
+                eprintln!("live scan: peer up {ep}");
+                dialed.peers.push(peer);
+                dialed.eps.push(ep.clone());
+                self.record_dial(ep, true);
+            }
+            // P6-A2r: report the scan dial's failure to the memory —
+            // the next scan round (and every other dial round) skips
+            // the endpoint for [`DIAL_FAIL_SKIP_SECS`].
+            Err(e) => {
+                eprintln!("live scan: peer {ep}: {e}");
+                self.record_dial(ep, false);
+            }
+        }
+    }
+
+    fn open_scan_peer(
+        &self,
+        ep: &Endpoint,
+        plan: &SwitchPlan,
+        dialed: &DialedPeers,
+    ) -> Result<Box<dyn ScanPeer>, PeerError> {
+        #[cfg(test)]
+        if let Some(peer) = SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut()?;
+            d.note(ep.host.clone());
+            (d.real.as_ref() != Some(ep)).then(|| (d.dial)(ep))
+        }) {
+            return peer.ok_or_else(|| PeerError::Failed("scripted: dead".into()));
+        }
+        TcpScanPeer::connect_proxied_inbound(
+            self.params.magic,
+            ep.clone(),
+            plan.index.clone(),
+            self.proxy,
+            dialed.inbound.clone(),
+            dialed.eps.len(),
+        )
+        .map(|p| Box::new(p) as Box<dyn ScanPeer>)
     }
 
     /// Close the open batch: hand out the withheld entries it covers,
@@ -4309,6 +5376,7 @@ impl LiveNet {
             .iter()
             .filter(|w| !sess.handed.contains(w) && w.1 <= sess.frontier)
             .copied()
+            .chain(std::mem::take(&mut sess.switch.withheld))
             .collect();
         for w in &withheld {
             sess.handed.insert(*w);
@@ -4423,22 +5491,9 @@ impl LiveNet {
             return Err(e);
         }
         let (from, events) = (start, Vec::<ScanEvent>::new());
-        let magic = self.params.magic;
-        let provider = StoreHeaders { store };
-        // P4F-15 (finding 030): ONE height index for the whole session —
-        // built once over `from..=tip` (one decode pass), cloned by
-        // every peer (before, each peer decoded the entire range into
-        // its own BTreeMap). A build failure is reported per peer, as
-        // the per-peer connects used to be: no peers connect, and the
-        // `MIN_SCAN_PEERS` check below produces the usual error.
-        let index = match crate::scan::tcp::HeightIndex::build(&provider, from) {
-            Ok(i) => Some(i),
-            Err(e) => {
-                eprintln!("live scan: height index: {e}");
-                None
-            }
+        let provider = StoreHeaders {
+            store: Rc::new(store),
         };
-        let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
         let mut rng: StdRng = rand::make_rng();
@@ -4447,6 +5502,29 @@ impl LiveNet {
         // on first use; a fresh run-local key when no wallet DB exists in
         // this directory (probe/regtest dirs).
         let partition_key = Self::partition_key(&self.store_dir, &mut rng);
+        // P4F-15 (finding 030): ONE height index for the whole session —
+        // built once over `from..=tip` (one decode pass), cloned by
+        // every peer (before, each peer decoded the entire range into
+        // its own BTreeMap). A build failure connects no peer, and the
+        // `MIN_SCAN_PEERS` check below produces the usual error.
+        let clock: Rc<dyn Fn() -> u64> = Rc::new(now_unix_ms);
+        #[cfg(test)]
+        let clock = SCRIPTED_DIALS
+            .with_borrow(|d| d.as_ref().map(|d| Arc::clone(&d.clock_ms)))
+            .map_or(clock, |ms| Rc::new(move || ms.load(Ordering::Relaxed)));
+        let plan = match crate::scan::tcp::HeightIndex::build(&provider, from) {
+            Ok(index) => Some(SwitchPlan {
+                headers: provider,
+                index,
+                key: partition_key,
+                started: (clock() / 1000) as u32,
+                clock,
+            }),
+            Err(e) => {
+                eprintln!("live scan: height index: {e}");
+                None
+            }
+        };
         // The connected endpoints in peer-slot order — the scanner sees
         // its peers positionally, so slot i's ban belongs to endpoint i
         // (P3-H7, F22). P4-A2-1: the ordered list (handshaken first, §5.3
@@ -4455,77 +5533,25 @@ impl LiveNet {
         // dial fastest-first — the probe's "fastest peers scan" rule —
         // and the P4F-14 (finding 022) canonical rank stays the tie-break
         // and the fallback tier for peers without a sample.
-        let measured = self
-            .last_handshake_ms
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let eps = scan_dial_list(&partition_key, &self.ordered_endpoints(), &measured);
-        // P6-A2r: the scan dial's floor is [`MIN_SCAN_PEERS`] — the
-        // dial-failure memory skips an endpoint that failed in this
-        // process (its 15 s `HANDSHAKE_WAIT` included) unless the round
-        // would be left below that floor.
-        let eps = self.dialable(&eps, MIN_SCAN_PEERS);
-        // P6-F013 (finding 013 items 2 and 4): ONE shared bounded inbox
-        // for the session's peers — each worker reports its scan payloads
-        // into it (a full channel blocks the send, so TCP pushes back
-        // instead of a peer queueing without limit), the scanner drains
-        // it every round, and the quiet branch BLOCKS on it for one beat
-        // (waking on a peer message) instead of sleep-polling.
-        let inbound = crate::scan::tcp::session_inbound();
-        let mut peer_eps: Vec<Endpoint> = Vec::new();
-        for ep in &eps {
-            if peers.len() >= MAX_SCAN_PEERS {
-                break;
-            }
-            let Some(index) = index.as_ref() else {
-                eprintln!("live scan: peer {ep}: no height index (see above)");
-                continue;
-            };
-            match TcpScanPeer::connect_proxied_inbound(
-                magic,
-                ep.clone(),
-                index.clone(),
-                self.proxy,
-                inbound.clone(),
-                peers.len(),
-            ) {
-                Ok(p) => {
-                    eprintln!("live scan: peer up {ep}");
-                    peers.push(Box::new(p));
-                    peer_eps.push(ep.clone());
-                    self.record_dial(ep, true);
-                }
-                // P6-A2r: report the scan dial's failure to the memory —
-                // the next scan round (and every other dial round) skips
-                // the endpoint for [`DIAL_FAIL_SKIP_SECS`].
-                Err(e) => {
-                    eprintln!("live scan: peer {ep}: {e}");
-                    self.record_dial(ep, false);
-                }
-            }
+        let dialed = plan
+            .as_ref()
+            .and_then(|plan| self.dial_scan_peers(plan, from, None, &control));
+        if control.stopped() {
+            return Err(LiveError::Cancelled);
         }
-        let n = peers.len();
-        if n < MIN_SCAN_PEERS {
-            return Err(LiveError::Scan(format!(
-                "need at least {MIN_SCAN_PEERS} scan peers (NODE_BLOOM), connected {n}",
-            )));
-        }
-        let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
-        let scanner = Scanner::new(
-            provider,
-            peers,
-            watch.clone(),
-            partition_key,
-            rng,
-            clock,
-            from,
-            control,
-        )
-        .map_err(|e| LiveError::Scan(e.to_string()))?
-        // P6-F013: the session's quiet rounds block on the shared inbox
-        // (waking on a peer message) instead of sleep-polling.
-        .attach_inbound(inbound);
+        let (plan, mut dialed) = match (plan, dialed) {
+            (Some(plan), Some(dialed)) if dialed.eps.len() >= MIN_SCAN_PEERS => (plan, dialed),
+            (_, dialed) => {
+                let n = dialed.map_or(0, |d| d.eps.len());
+                return Err(LiveError::Scan(format!(
+                    "need at least {MIN_SCAN_PEERS} scan peers (NODE_BLOOM), connected {n}",
+                )));
+            }
+        };
+        let peer_eps = dialed.eps.clone();
+        let bench = std::mem::take(&mut dialed.bench);
+        let mut scanner = plan.scanner(dialed, watch, from, control)?;
+        scanner.set_reserve(fastest(&bench));
         let mut sess = ScanSession {
             store_dir: self.store_dir.clone(),
             endpoints: self.endpoints.clone(),
@@ -4541,11 +5567,18 @@ impl LiveNet {
             peer_eps,
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState {
+                plan: Some(plan),
+                bench,
+                ..SwitchState::default()
+            },
         };
         // Drive the first batch before handing the session back: a
         // finished (or failed, `?` above) first batch leaves none
         // behind.
-        let batch = match self.drive_batch(&mut sess) {
+        let outcome = self.drive_batch(&mut sess);
+        self.mark_slow_peers(&mut sess);
+        let batch = match outcome {
             Ok(b) => b,
             Err(e) => {
                 // P4F-14 (finding 024): a first-batch failure kills the
@@ -4746,7 +5779,9 @@ impl LiveNet {
             .as_ref()
             .is_none_or(|i| i.base() != base || i.tip() != Some(tip))
         {
-            let provider = StoreHeaders { store };
+            let provider = StoreHeaders {
+                store: Rc::new(store),
+            };
             pool.index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
                 Ok(i) => Some(i),
                 Err(e) => {
@@ -5822,8 +6857,9 @@ impl LiveNet {
             let now = now_unix();
             // P4-A2-1: the per-run ordered list (handshaken first from
             // pass 2 on, §5.3 caps, shuffled ties), not the raw endpoint
-            // order.
-            let eps = self.ordered_endpoints();
+            // order. P6-X107: more candidates than the eight the round
+            // keeps, while fewer than eight are wired.
+            let eps = self.round_endpoints();
             // P4F-13 (Fable F020): the steady pump probes first
             // (`peer_tips`) and only then runs a pass when the probe saw
             // a new tip — pass 1 reuses the fresh probe's handshake
@@ -5857,11 +6893,30 @@ impl LiveNet {
                         .filter(|e| !in_cache.iter().any(|(ce, _, _)| key(ce) == key(e)))
                         .cloned()
                         .collect();
+                    let have = in_cache.iter().filter(|(_, h, _)| h.is_some()).count();
                     if in_cache.is_empty() {
-                        let r = handshake_all(&self.params, &eps, self.proxy).await;
+                        let r = handshake_fill(
+                            &self.params,
+                            &eps,
+                            self.proxy,
+                            OUTBOUND_PEERS,
+                            OUTBOUND_PEERS,
+                            0,
+                        )
+                        .await;
                         (r, 0, eps.len())
                     } else {
-                        let fresh = handshake_all(&self.params, &missing, self.proxy).await;
+                        // P6-X107: the cached handshakes count; the dial
+                        // ends when the rest make eight.
+                        let fresh = handshake_fill(
+                            &self.params,
+                            &missing,
+                            self.proxy,
+                            OUTBOUND_PEERS,
+                            OUTBOUND_PEERS.saturating_sub(in_cache.len()),
+                            have,
+                        )
+                        .await;
                         let reused_n = in_cache.len();
                         (
                             in_cache.into_iter().chain(fresh).collect(),
@@ -5871,7 +6926,15 @@ impl LiveNet {
                     }
                 }
                 None => {
-                    let r = handshake_all(&self.params, &eps, self.proxy).await;
+                    let r = handshake_fill(
+                        &self.params,
+                        &eps,
+                        self.proxy,
+                        OUTBOUND_PEERS,
+                        OUTBOUND_PEERS,
+                        0,
+                    )
+                    .await;
                     (r, 0, eps.len())
                 }
             };
@@ -6348,6 +7411,87 @@ pub async fn handshake_grace_pass(
     out
 }
 
+/// P6-X107: a handshake round that dials more candidates than it keeps
+/// ([`DIALS_PER_MISSING_PEER`]), in completion order like
+/// [`handshake_grace_pass`]. `want` peers end it at once, with no grace;
+/// `have` of them are known already (a cached probe's). The tasks still
+/// running then are aborted.
+///
+/// It never takes longer than the round of the first `first` candidates
+/// alone would have, plus half a second: the 2 s grace arms when all but one
+/// of the wanted peers have answered (the old rule's 7 of 8), and the pass
+/// ends half a second after the first `first` candidates have all settled
+/// with at least one answer. With no answer at all it waits for every task.
+/// With no more candidates than `first` it IS [`handshake_grace_pass`] (a
+/// small pool, the regtest harness).
+async fn handshake_fill_pass(
+    label: &str,
+    handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>>,
+    want: usize,
+    first: usize,
+    have: usize,
+) -> Vec<(Endpoint, Option<u64>, u64)> {
+    const GRACE: Duration = Duration::from_secs(2);
+    const SETTLED_GRACE: Duration = Duration::from_millis(500);
+    if handles.len() <= first {
+        return handshake_grace_pass(label, handles).await;
+    }
+    let aborts: Vec<tokio::task::AbortHandle> = handles.iter().map(|h| h.abort_handle()).collect();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for (i, handle) in handles.into_iter().enumerate() {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send((i, handle.await));
+        });
+    }
+    drop(tx); // the forwarders' clones keep the channel open until they finish
+    let mut out = Vec::new();
+    let mut up = have;
+    let mut first_open = first;
+    let mut grace: Option<tokio::time::Instant> = None;
+    let mut settled_grace = None;
+    while up < want {
+        let end = [grace, settled_grace].into_iter().flatten().min();
+        let item = match end {
+            Some(at) => tokio::select! {
+                biased;
+                m = rx.recv() => m,
+                () = tokio::time::sleep_until(at) => break,
+            },
+            None => rx.recv().await,
+        };
+        let Some((i, settled)) = item else {
+            break; // every forwarder finished
+        };
+        match settled {
+            Ok((ep, height, ms)) => {
+                match height {
+                    Some(_) => up += 1,
+                    None => {
+                        eprintln!("{label}: {ep}: handshake failed (see the worker's log line)");
+                    }
+                }
+                out.push((ep, height, ms));
+            }
+            Err(e) => eprintln!("{label}: a handshake task did not finish: {e}"),
+        }
+        if i < first {
+            first_open -= 1;
+        }
+        let now = tokio::time::Instant::now();
+        if grace.is_none() && up > 0 && up + 1 >= want {
+            grace = Some(now + GRACE);
+        }
+        if settled_grace.is_none() && up > 0 && first_open == 0 {
+            settled_grace = Some(now + SETTLED_GRACE);
+        }
+    }
+    for task in aborts {
+        task.abort();
+    }
+    out
+}
+
 /// Handshake the ordered endpoint list concurrently; return (endpoint,
 /// announced height, per-peer wall ms). A failed handshake yields
 /// `height = None`.
@@ -6362,9 +7506,34 @@ async fn handshake_all(
     eps: &[Endpoint],
     proxy: Proxy,
 ) -> Vec<(Endpoint, Option<u64>, u64)> {
+    handshake_grace_pass("live", spawn_handshakes(params, eps, proxy)).await
+}
+
+/// P6-X107: [`handshake_all`] over more candidates than the round keeps —
+/// see [`handshake_fill_pass`].
+async fn handshake_fill(
+    params: &Params,
+    eps: &[Endpoint],
+    proxy: Proxy,
+    want: usize,
+    first: usize,
+    have: usize,
+) -> Vec<(Endpoint, Option<u64>, u64)> {
+    if have >= want {
+        return Vec::new();
+    }
+    let handles = spawn_handshakes(params, eps, proxy);
+    handshake_fill_pass("live", handles, want, first, have).await
+}
+
+/// Spawn one handshake task per endpoint.
+fn spawn_handshakes(
+    params: &Params,
+    eps: &[Endpoint],
+    proxy: Proxy,
+) -> Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>> {
     let cfg = HandshakeConfig::from_params(params);
-    let handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>> = eps
-        .iter()
+    eps.iter()
         .map(|ep| {
             let ep = ep.clone();
             let cfg = cfg.clone();
@@ -6388,8 +7557,7 @@ async fn handshake_all(
                 (ep, height, ms)
             })
         })
-        .collect();
-    handshake_grace_pass("live", handles).await
+        .collect()
 }
 
 #[cfg(test)]
@@ -7591,7 +8759,9 @@ mod tests {
             Box::new(AutoPeer::new(blocks.clone())),
         ];
         let scanner = Scanner::new(
-            StoreHeaders { store },
+            StoreHeaders {
+                store: Rc::new(store),
+            },
             peers,
             watch.clone(),
             [9u8; 32], // partition key: any 32 bytes (boundary, not secrecy)
@@ -7620,6 +8790,7 @@ mod tests {
             peer_eps: Vec::new(),
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState::default(),
         };
 
         let mut batches = Vec::new();
@@ -7902,7 +9073,9 @@ mod tests {
             })
             .collect();
         let scanner = Scanner::new(
-            StoreHeaders { store },
+            StoreHeaders {
+                store: Rc::new(store),
+            },
             peers,
             watch.clone(),
             [9u8; 32],
@@ -7931,6 +9104,7 @@ mod tests {
             peer_eps: Vec::new(),
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState::default(),
         };
 
         let mut batches = Vec::new();
@@ -8070,7 +9244,9 @@ mod tests {
             })
             .collect();
         let scanner = Scanner::new(
-            StoreHeaders { store },
+            StoreHeaders {
+                store: Rc::new(store),
+            },
             peers,
             watch.clone(),
             [10u8; 32],
@@ -8099,6 +9275,7 @@ mod tests {
             peer_eps: Vec::new(),
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState::default(),
         };
 
         let mut batches = Vec::new();
@@ -8213,7 +9390,9 @@ mod tests {
             })
             .collect();
         let scanner = Scanner::new(
-            StoreHeaders { store },
+            StoreHeaders {
+                store: Rc::new(store),
+            },
             peers,
             watch.clone(),
             [15u8; 32],
@@ -8242,6 +9421,7 @@ mod tests {
             peer_eps: Vec::new(),
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState::default(),
         };
 
         let mut batches = Vec::new();
@@ -8335,7 +9515,9 @@ mod tests {
             )),
         ];
         let scanner = Scanner::new(
-            StoreHeaders { store },
+            StoreHeaders {
+                store: Rc::new(store),
+            },
             peers,
             watch,
             [9u8; 32],
@@ -8370,6 +9552,7 @@ mod tests {
             peer_eps: Vec::new(),
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
+            switch: SwitchState::default(),
         };
 
         // Batch 1: the first 500 fully-scanned blocks close and persist.
@@ -8489,7 +9672,7 @@ mod tests {
                 peer_eps: Vec::new(),
                 scanner: Scanner::new(
                     StoreHeaders {
-                        store: Store::open_cold(&dir, 1).unwrap(),
+                        store: Rc::new(Store::open_cold(&dir, 1).unwrap()),
                     },
                     vec![
                         Box::new(MatchAllPeer::new(blocks.clone())) as Box<dyn ScanPeer>,
@@ -8504,6 +9687,7 @@ mod tests {
                 )
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
+                switch: SwitchState::default(),
             }
         };
         let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
@@ -8547,7 +9731,9 @@ mod tests {
                 )) as Box<dyn ScanPeer>
             };
             let scanner = Scanner::new(
-                StoreHeaders { store },
+                StoreHeaders {
+                    store: Rc::new(store),
+                },
                 vec![trip_peer(blocks.clone()), trip_peer(blocks.clone())],
                 watch.clone(),
                 [9u8; 32],
@@ -8572,6 +9758,7 @@ mod tests {
                 peer_eps: Vec::new(),
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
+                switch: SwitchState::default(),
             };
 
             // Batch 1: the first 500 fully-scanned blocks close and persist.
@@ -8706,7 +9893,7 @@ mod tests {
                 peer_eps: Vec::new(),
                 scanner: Scanner::new(
                     StoreHeaders {
-                        store: Store::open_cold(&dir, 1).unwrap(),
+                        store: Rc::new(Store::open_cold(&dir, 1).unwrap()),
                     },
                     vec![Box::new(mk(held)) as Box<dyn ScanPeer>, Box::new(mk(held))],
                     watch.clone(),
@@ -8718,6 +9905,7 @@ mod tests {
                 )
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
+                switch: SwitchState::default(),
             }
         };
         let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
@@ -8759,7 +9947,9 @@ mod tests {
                 ) as Box<dyn ScanPeer>
             };
             let scanner = Scanner::new(
-                StoreHeaders { store },
+                StoreHeaders {
+                    store: Rc::new(store),
+                },
                 vec![held_peer(blocks.clone()), held_peer(blocks.clone())],
                 watch.clone(),
                 [9u8; 32],
@@ -8784,6 +9974,7 @@ mod tests {
                 peer_eps: Vec::new(),
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
+                switch: SwitchState::default(),
             };
 
             // Batch 1: the first 500 fully-scanned blocks close and
@@ -8947,6 +10138,1376 @@ mod tests {
             "the dead peer must not be in the result: {out:?}"
         );
         assert_eq!(elapsed.as_millis(), 2_000, "grace timing off: {elapsed:?}");
+    }
+
+    /// One scripted handshake: it settles after `ms`, up or not.
+    fn scripted_dial(
+        i: usize,
+        ms: u64,
+        up: bool,
+    ) -> tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)> {
+        let ep = Endpoint::new(format!("10.{i}.0.1"), 10226);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            (ep, up.then_some(1_000_000), ms)
+        })
+    }
+
+    /// Run a fill pass for eight peers over `dials` ((ms, up) each): the
+    /// peers up, and how long it took.
+    async fn fill_pass(dials: &[(u64, bool)], have: usize) -> (usize, u64) {
+        let handles = dials
+            .iter()
+            .enumerate()
+            .map(|(i, &(ms, up))| scripted_dial(i, ms, up))
+            .collect();
+        let t0 = tokio::time::Instant::now();
+        let out = handshake_fill_pass("test", handles, OUTBOUND_PEERS, OUTBOUND_PEERS, have).await;
+        let up = out.iter().filter(|(_, h, _)| h.is_some()).count();
+        (up, t0.elapsed().as_millis() as u64)
+    }
+
+    /// P6-X107 7b: 24 candidates, 16 of them dead: the pass keeps the 8
+    /// that answer and ends at the 8th, at once.
+    #[tokio::test(start_paused = true)]
+    async fn fill_pass_ends_at_the_eighth_of_twenty_four() {
+        // Every third candidate is up: answers at 10, 40, ... 220 ms.
+        let dials: Vec<(u64, bool)> = (0..24u64)
+            .map(|i| {
+                if i % 3 == 0 {
+                    (10 + 10 * i, true)
+                } else {
+                    (4_000, false)
+                }
+            })
+            .collect();
+        assert_eq!(fill_pass(&dials, 0).await, (8, 220));
+        // All 24 up: eight are kept, the late ones are dropped.
+        let dials: Vec<(u64, bool)> = (0..24u64).map(|i| (10 + i, true)).collect();
+        assert_eq!(fill_pass(&dials, 0).await, (8, 17));
+        // Three are known already: five more end it.
+        assert_eq!(fill_pass(&dials, 3).await, (5, 14));
+    }
+
+    /// P6-X107 7b: 24 candidates, 3 alive: the pass ends when the dead ones
+    /// have settled (4 s), with the 3.
+    #[tokio::test(start_paused = true)]
+    async fn fill_pass_with_three_alive_ends_as_before() {
+        let dials: Vec<(u64, bool)> = (0..24usize)
+            .map(|i| {
+                if [2, 11, 20].contains(&i) {
+                    (50, true)
+                } else {
+                    (4_000, false)
+                }
+            })
+            .collect();
+        assert_eq!(fill_pass(&dials, 0).await, (3, 4_000));
+        // Nobody up: every task is waited for, as before.
+        assert_eq!(fill_pass(&[(4_000, false); 24], 0).await, (0, 4_000));
+    }
+
+    /// P6-X107 7b: seven up arm the 2 s grace, as before; the eighth ends
+    /// it early.
+    #[tokio::test(start_paused = true)]
+    async fn fill_pass_keeps_the_grace_at_seven() {
+        let mut dials = vec![(100, true); 7];
+        dials.extend([(4_000, false); 17]);
+        assert_eq!(fill_pass(&dials, 0).await, (7, 2_100));
+        dials[20] = (700, true);
+        assert_eq!(fill_pass(&dials, 0).await, (8, 700));
+    }
+
+    /// P6-X107: the extra candidates never hold a round whose first eight
+    /// have settled for more than half a second.
+    #[tokio::test(start_paused = true)]
+    async fn fill_pass_does_not_wait_for_the_extra_candidates() {
+        let mut dials = vec![(200, true), (300, true)];
+        dials.extend([(300, false); 6]);
+        dials.extend([(10_000, true); 16]);
+        assert_eq!(fill_pass(&dials, 0).await, (2, 800));
+    }
+
+    /// P6-X107 7b: a small pool (one regtest node; eight fixed peers) runs
+    /// the old rule, untouched.
+    #[tokio::test(start_paused = true)]
+    async fn fill_pass_leaves_a_small_pool_alone() {
+        assert_eq!(fill_pass(&[(5, true)], 0).await, (1, 5));
+        assert_eq!(fill_pass(&[(4_000, false)], 0).await, (0, 4_000));
+        // One dead among eight: the grace of the old rule.
+        let mut dials = vec![(5, true); 7];
+        dials.push((10_000, false));
+        assert_eq!(fill_pass(&dials, 0).await, (7, 2_005));
+    }
+
+    // ----------------------------------------------------------------
+    // P6-X107 — a running scan session changes its peers
+    // ----------------------------------------------------------------
+
+    use crate::scan::speed::Probe;
+
+    /// How a scripted node answers as a scan peer: one message per `gap_ms`
+    /// of the test's clock, `answers` in all (then it says nothing).
+    #[derive(Clone, Copy)]
+    struct Pace {
+        gap_ms: u64,
+        answers: usize,
+    }
+
+    impl Pace {
+        /// What it shows in a speed check.
+        fn shows(&self) -> Probe {
+            let ms = (200 * self.gap_ms).clamp(100, 2000);
+            let blocks = self
+                .answers
+                .min((ms / self.gap_ms.max(1)).min(200) as usize) as u64;
+            Probe::Served { blocks, ms }
+        }
+    }
+
+    /// 50 blocks/s: one per poll of two peers, 10 ms each.
+    const QUICK: Pace = Pace {
+        gap_ms: 0,
+        answers: usize::MAX,
+    };
+    /// 2.5 blocks/s: 500 blocks take 200 s.
+    const SLOW: Pace = Pace {
+        gap_ms: 400,
+        answers: usize::MAX,
+    };
+
+    /// An [`FpPeer`] at a [`Pace`]. Every poll moves the test's clock on by
+    /// 10 ms. One with nothing to say (but not a mute one) says so once (the
+    /// scanner asks for missing txs then), and sends an empty `inv` after
+    /// that, which the scanner ignores, so no step sleeps.
+    struct PacedPeer {
+        host: String,
+        inner: FpPeer,
+        pace: Pace,
+        clock_ms: Arc<AtomicU64>,
+        time: Rc<RigTime>,
+        asked: std::collections::VecDeque<u64>,
+        due_ms: u64,
+        dry: bool,
+        gone: bool,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for PacedPeer {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl ScanPeer for PacedPeer {
+        fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+            self.inner.load_filter(filter)
+        }
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            for h in heights {
+                self.asked.push_back(*h);
+                self.inner.request_filtered_blocks(&[*h])?;
+                let txs: Vec<RawTx> = self.inner.blocks[(*h - 1) as usize]
+                    .ids
+                    .iter()
+                    .filter(|id| !self.time.kept.borrow().contains(id))
+                    .filter_map(|id| self.inner.by_txid.get(id))
+                    .filter(|tx| self.inner.matches(tx))
+                    .cloned()
+                    .collect();
+                self.inner
+                    .pending
+                    .extend(txs.into_iter().map(ScanMessage::Tx));
+            }
+            Ok(())
+        }
+        fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+            let kept = self.time.kept.borrow();
+            let given: Vec<Hash256> = txids
+                .iter()
+                .filter(|id| !kept.contains(id))
+                .copied()
+                .collect();
+            self.inner.request_txs(&given)
+        }
+        fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+            self.inner.add_elements(items)
+        }
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            let poll = self.time.poll_ms.get();
+            let now = self.clock_ms.fetch_add(poll, Ordering::Relaxed);
+            if self.gone || self.pace.answers == 0 {
+                return None;
+            }
+            if self.time.inv.borrow_mut().remove(&self.host) {
+                return Some(ScanMessage::Inv(Vec::new()));
+            }
+            // A block's txs come right behind it; only blocks take time.
+            let block = matches!(
+                self.inner.pending.front(),
+                Some(ScanMessage::MerkleBlock(_))
+            );
+            let wait = now < self.due_ms && block;
+            let msg = if wait {
+                None
+            } else {
+                self.inner.next_message()
+            };
+            let Some(msg) = msg else {
+                let was_dry = std::mem::replace(&mut self.dry, true);
+                return was_dry.then(|| ScanMessage::Inv(Vec::new()));
+            };
+            self.dry = false;
+            if matches!(msg, ScanMessage::MerkleBlock(_)) {
+                self.pace.answers -= 1;
+                let next = self.asked.pop_front().unwrap() + 1;
+                let dense = self
+                    .time
+                    .dense
+                    .get()
+                    .is_some_and(|(a, b)| (a..b).contains(&next));
+                let factor = if dense { 6 } else { 1 };
+                self.due_ms = now + factor * self.pace.gap_ms;
+            }
+            Some(msg)
+        }
+        fn exhausted(&self) -> bool {
+            self.gone
+        }
+        fn disconnect(&mut self) {
+            self.gone = true;
+        }
+    }
+
+    /// What all peers of a rig have in common: the time, mostly.
+    struct RigTime {
+        /// A poll takes this long.
+        poll_ms: std::cell::Cell<u64>,
+        /// A stretch of the chain that takes six times as long.
+        dense: std::cell::Cell<Option<(u64, u64)>>,
+        /// Txs that no peer delivers.
+        kept: std::cell::RefCell<BTreeSet<Hash256>>,
+        /// The next message of these is an `inv`.
+        inv: std::cell::RefCell<BTreeSet<String>>,
+    }
+
+    /// The peers dialed so far: host, and whether it was dropped.
+    type ScriptedPeers = Rc<std::cell::RefCell<Vec<(String, Arc<AtomicBool>)>>>;
+
+    /// A chain in a store, a [`LiveNet`] over `hosts`, and their scripted
+    /// dials. Every 200th block pays the wallet.
+    struct SwitchRig {
+        net: LiveNet,
+        blocks: u64,
+        dir: PathBuf,
+        watch: WatchSet,
+        paces: Rc<std::cell::RefCell<BTreeMap<String, Pace>>>,
+        clock_ms: Arc<AtomicU64>,
+        time: Rc<RigTime>,
+        peers: ScriptedPeers,
+        paid: BTreeSet<Hash256>,
+        seen: BTreeSet<Hash256>,
+        withheld: Vec<(Hash256, u64)>,
+        next: u64,
+    }
+
+    /// The tx that pays the wallet of a [`SwitchRig`] in block `h`.
+    fn pays_at(h: u64) -> RawTx {
+        repro_receive_tx(10_000_000 + h as u32, Hash160::from_stored([11u8; 20]))
+    }
+
+    const SWITCH_BLOCKS: u64 = 4600;
+
+    impl SwitchRig {
+        fn new(tag: &str, hosts: &[(&str, Option<Pace>)]) -> Self {
+            Self::over(tag, hosts, SWITCH_BLOCKS)
+        }
+
+        fn over(tag: &str, hosts: &[(&str, Option<Pace>)], nblocks: u64) -> Self {
+            let dir = repro_temp_dir(tag);
+            let mine = Hash160::from_stored([11u8; 20]);
+            let mut extras = vec![Vec::new(); nblocks as usize];
+            let mut paid = BTreeSet::new();
+            for h in (200..=nblocks).step_by(200) {
+                let tx = pays_at(h);
+                paid.insert(tx.txid());
+                extras[(h - 1) as usize].push(tx);
+            }
+            let (blocks, by_txid) = repro_chain_extras(nblocks, 1, &extras);
+            let mut store = Store::open_cold(&dir, 1).unwrap();
+            for b in &blocks {
+                store.append(&b.header).unwrap();
+            }
+            store.dat.flush().unwrap();
+            drop(store);
+            let net = LiveNet::new(
+                Chain::Regtest,
+                &dir,
+                hosts.iter().map(|(h, _)| (h.to_string(), 22)).collect(),
+                None,
+            )
+            .unwrap();
+            let paces: BTreeMap<String, Pace> = hosts
+                .iter()
+                .filter_map(|(h, p)| p.map(|p| (h.to_string(), p)))
+                .collect();
+            let paces = Rc::new(std::cell::RefCell::new(paces));
+            let clock_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+            let time = Rc::new(RigTime {
+                poll_ms: std::cell::Cell::new(10),
+                dense: std::cell::Cell::new(None),
+                kept: std::cell::RefCell::default(),
+                inv: std::cell::RefCell::default(),
+            });
+            let peers = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let dial = {
+                let (paces, clock_ms, peers) =
+                    (Rc::clone(&paces), Arc::clone(&clock_ms), Rc::clone(&peers));
+                let time = Rc::clone(&time);
+                move |ep: &Endpoint| {
+                    let pace = paces.borrow().get(&ep.host).copied()?;
+                    let dropped = Arc::new(AtomicBool::new(false));
+                    peers
+                        .borrow_mut()
+                        .push((ep.host.clone(), Arc::clone(&dropped)));
+                    let zero = Arc::new(AtomicUsize::new(0));
+                    Some(Box::new(PacedPeer {
+                        host: ep.host.clone(),
+                        inner: FpPeer::new(
+                            blocks.clone(),
+                            by_txid.clone(),
+                            Arc::clone(&zero),
+                            zero,
+                            Arc::new(std::sync::Mutex::new(None)),
+                        ),
+                        pace,
+                        clock_ms: Arc::clone(&clock_ms),
+                        time: Rc::clone(&time),
+                        asked: std::collections::VecDeque::new(),
+                        due_ms: 0,
+                        dry: false,
+                        gone: false,
+                        dropped,
+                    }) as Box<dyn ScanPeer>)
+                }
+            };
+            let speed = {
+                let paces = Rc::clone(&paces);
+                move |ep: &Endpoint| match paces.borrow().get(&ep.host) {
+                    Some(p) => p.shows(),
+                    None => Probe::Dead("scripted: dead".to_owned()),
+                }
+            };
+            let hello = {
+                let paces = Rc::clone(&paces);
+                move |ep: &Endpoint| {
+                    let up = paces.borrow().contains_key(&ep.host);
+                    up.then_some(Duration::from_millis(10))
+                }
+            };
+            SCRIPTED_DIALS.set(Some(ScriptedDials {
+                dial: Box::new(dial),
+                up: Vec::new(),
+                speed: Box::new(speed),
+                hello: Box::new(hello),
+                real: None,
+                log: Vec::new(),
+                clock_ms: Arc::clone(&clock_ms),
+            }));
+            SwitchRig {
+                net,
+                blocks: nblocks,
+                dir,
+                watch: WatchSet {
+                    hash160s: vec![mine],
+                    outpoints: Vec::new(),
+                },
+                paces,
+                clock_ms,
+                time,
+                peers,
+                paid,
+                seen: BTreeSet::new(),
+                withheld: Vec::new(),
+                next: 1,
+            }
+        }
+
+        /// Seconds since the rig was built.
+        fn secs(&self) -> u32 {
+            (self.clock_ms.load(Ordering::Relaxed) / 1000 - 1_700_000_000) as u32
+        }
+
+        /// The next batch; `true` when the scan is done. The frontier never
+        /// goes back.
+        fn batch(&mut self) -> bool {
+            let b = self.net.scan_batch(&self.watch, self.next).unwrap();
+            assert!(b.scanned + 1 >= self.next, "the frontier went back");
+            self.next = b.scanned + 1;
+            self.withheld.extend(b.withheld);
+            for ev in b.events {
+                if let ScanEvent::Tx { tx, .. } = ev {
+                    self.seen.insert(tx.txid());
+                }
+            }
+            b.done
+        }
+
+        fn finish(&mut self) {
+            while !self.batch() {}
+            assert_eq!(self.next, self.blocks + 1);
+            assert!(
+                self.paid.is_subset(&self.seen),
+                "a payment was missed: {} of {}",
+                self.paid.intersection(&self.seen).count(),
+                self.paid.len()
+            );
+        }
+
+        /// `host` answers again; the dial memory knows it (a header pass
+        /// reached it).
+        fn revive(&self, host: &str, pace: Pace) {
+            self.paces.borrow_mut().insert(host.to_string(), pace);
+            self.forget_failure(host);
+        }
+
+        fn forget_failure(&self, host: &str) {
+            self.net
+                .record_dial(&Endpoint::new(host.to_string(), 22), true);
+        }
+
+        /// `host` does not answer the next dial, and is up when a speed check
+        /// asks, which needs no batch boundary.
+        fn revive_when_asked(&self, host: &'static str, pace: Pace) {
+            self.paces.borrow_mut().remove(host);
+            self.net
+                .record_dial(&Endpoint::new(host.to_string(), 22), false);
+            SCRIPTED_DIALS.with_borrow_mut(|d| {
+                let paces = Rc::clone(&self.paces);
+                d.as_mut().unwrap().speed = Box::new(move |_| {
+                    paces.borrow_mut().insert(host.to_string(), pace);
+                    pace.shows()
+                });
+            });
+        }
+
+        /// Everything dialed so far: (second, host).
+        fn dials(&self) -> Vec<(u32, String)> {
+            SCRIPTED_DIALS.with_borrow(|d| {
+                d.as_ref()
+                    .unwrap()
+                    .log
+                    .iter()
+                    .map(|(t, h)| (t - 1_700_000_000, h.clone()))
+                    .collect()
+            })
+        }
+
+        /// The hosts of the scan's peers right now.
+        fn connected(&self) -> Vec<String> {
+            let mut up: Vec<String> = self
+                .peers
+                .borrow()
+                .iter()
+                .filter(|(_, dropped)| !dropped.load(Ordering::Relaxed))
+                .map(|(h, _)| h.clone())
+                .collect();
+            up.sort();
+            up
+        }
+
+        /// The hosts of the scan's peers, by slot.
+        fn slots(&self) -> Vec<String> {
+            SCAN_SESSION.with(|slot| {
+                let sess = slot.take().unwrap();
+                let hosts = sess.peer_eps.iter().map(|ep| ep.host.clone()).collect();
+                slot.set(Some(sess));
+                hosts
+            })
+        }
+
+        fn slow_marks(&self) -> Vec<String> {
+            self.net.slow_peers().until.keys().cloned().collect()
+        }
+
+        /// What was dialed, without the times.
+        fn dialed(&self) -> Vec<String> {
+            self.dials().into_iter().map(|(_, what)| what).collect()
+        }
+    }
+
+    impl Drop for SwitchRig {
+        fn drop(&mut self) {
+            SCAN_SESSION.with(|slot| drop(slot.take()));
+            SCRIPTED_DIALS.set(None);
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    const A: &str = "10.1.0.1";
+    const B: &str = "10.2.0.1";
+    const C: &str = "10.3.0.1";
+    const D: &str = "10.4.0.1";
+
+    /// P6-X107 7c: two scan peers, one of them slow, and a third one that
+    /// comes up later: at the first batch boundary after the slow one has
+    /// held the scan up for LAG_SECS the session is replaced, from its
+    /// frontier, and nothing is lost.
+    #[test]
+    fn a_slow_peer_at_the_floor_is_replaced() {
+        let mut rig = SwitchRig::new("x107-slow", &[(A, Some(QUICK)), (B, Some(SLOW)), (C, None)]);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B]);
+        // The quick one is through its window at 40 s; batch 0 is complete
+        // at 200 s. The third peer is up by then.
+        assert!((195..215).contains(&rig.secs()), "{}", rig.secs());
+        rig.revive(C, QUICK);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
+        // Batch 1 came from the new pair: 500 blocks at 50 blocks/s.
+        assert!(rig.secs() < 240, "{}", rig.secs());
+        assert_eq!(rig.slow_marks(), [format!("{B}:22")]);
+        rig.finish();
+        assert!(rig.dials().iter().all(|(t, _)| *t < 240));
+    }
+
+    /// P6-X107 7c: with no third candidate both peers stay and nobody is
+    /// dialed again.
+    #[test]
+    fn without_a_third_candidate_the_slow_peer_stays() {
+        let mut rig = SwitchRig::new("x107-pair", &[(A, Some(QUICK)), (B, Some(SLOW))]);
+        while rig.next <= 2000 {
+            assert!(!rig.batch());
+            assert_eq!(rig.connected(), [A, B]);
+        }
+        assert_eq!(rig.dials().len(), 2, "{:?}", rig.dials());
+        assert!(rig.slow_marks().is_empty());
+        // The rest at full speed.
+        rig.paces.borrow_mut().clear();
+    }
+
+    /// P6-X107 7c: the third candidate is dead every time: the old session
+    /// goes on, nobody is marked, and the tries are 60 s apart.
+    #[test]
+    fn a_dial_that_finds_nothing_keeps_the_session() {
+        // A slow peer at 10 blocks/s: a boundary every 50 s.
+        let slow = Pace {
+            gap_ms: 100,
+            answers: usize::MAX,
+        };
+        let mut rig = SwitchRig::new("x107-dead", &[(A, Some(QUICK)), (B, Some(slow)), (C, None)]);
+        while rig.next <= 2000 {
+            assert!(!rig.batch());
+            assert_eq!(rig.connected(), [A, B]);
+            rig.forget_failure(C);
+        }
+        let (tries, what): (Vec<u32>, Vec<String>) = rig.dials().into_iter().skip(3).unzip();
+        assert!(!tries.is_empty(), "{:?}", rig.dials());
+        // Nobody is dialed: the check finds the third one dead.
+        assert!(what.iter().all(|w| w == "speed check of 2"), "{what:?}");
+        assert!(
+            tries.windows(2).all(|w| w[1] - w[0] >= 60),
+            "tries at {tries:?}"
+        );
+        assert!(rig.slow_marks().is_empty());
+    }
+
+    /// P6-X107 7c: the replacement is slow too (at the floor the best there
+    /// is will do) and a fourth peer comes up: the next replacement waits for
+    /// 60 s, and the slow ones are not dialed next to two good ones.
+    #[test]
+    fn replacements_are_sixty_seconds_apart() {
+        let slow = Pace {
+            gap_ms: 100,
+            answers: usize::MAX,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-again",
+            &[(A, Some(QUICK)), (B, Some(slow)), (C, None), (D, None)],
+        );
+        let mut changes = Vec::new();
+        let mut pair = vec![A.to_string(), B.to_string()];
+        while rig.next <= 2500 {
+            assert!(!rig.batch());
+            if rig.connected() != pair {
+                pair = rig.connected();
+                changes.push((rig.secs(), pair.clone()));
+            }
+            match changes.len() {
+                0 => rig.revive(C, slow),
+                _ => rig.revive(D, QUICK),
+            }
+        }
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0].1, [A, C]);
+        assert_eq!(changes[1].1, [A, D], "{:?}", rig.dials());
+        assert!(changes[1].0 - changes[0].0 >= 60, "{changes:?}");
+        assert_eq!(rig.slow_marks(), [format!("{B}:22"), format!("{C}:22")]);
+        rig.finish();
+    }
+
+    /// P6-X107: a scan peer that goes mute lets no batch complete, so it is
+    /// replaced inside the batch, STALL_SECS after it fell silent.
+    #[test]
+    fn a_mute_peer_at_the_floor_is_replaced_inside_the_batch() {
+        let mute = Pace {
+            gap_ms: 0,
+            answers: 120,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-mute",
+            &[(A, Some(QUICK)), (B, Some(mute)), (C, Some(QUICK))],
+        );
+        // Only A and B at first.
+        rig.revive_when_asked(C, QUICK);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
+        // Mute from 2.4 s on, replaced 10 s later (the quick one had its
+        // window confirmed by 40 s: until then both owe, and only B is
+        // silent).
+        assert!(rig.secs() < 40, "{}", rig.secs());
+        assert_eq!(rig.slow_marks(), [format!("{B}:22")]);
+        rig.finish();
+    }
+
+    /// P6-X107-f1: nobody delivers the payment in block 200, and then one of
+    /// the two peers goes mute. The replaced scanner is the only one that saw
+    /// the payment missing: the batch hands it out all the same, once.
+    #[test]
+    fn a_switch_inside_the_batch_keeps_its_withheld_payment() {
+        // Both have nothing to say between two blocks, so the missing payment
+        // is asked for again at once.
+        let mute = Pace {
+            gap_ms: 45,
+            answers: 300,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-withheld",
+            &[(A, Some(pace(45))), (B, Some(mute)), (C, None)],
+        );
+        rig.revive_when_asked(C, pace(45));
+        let missing = (pays_at(200).txid(), 200);
+        rig.time.kept.borrow_mut().insert(missing.0);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
+        assert_eq!(rig.withheld, [missing], "found at or below block 300");
+        assert!(!rig.batch());
+        assert!(!rig.batch());
+        assert_eq!(rig.withheld, [missing], "once");
+        assert!(!rig.seen.contains(&missing.0));
+    }
+
+    /// P6-X107 7d: a session of two is refilled once when a third and a
+    /// fourth candidate are up; it stays at three then (one is dead), with
+    /// no more dials. Two equally slow peers are not "held up" by each
+    /// other.
+    #[test]
+    fn a_short_session_is_refilled_once() {
+        let pace = Pace {
+            gap_ms: 45,
+            answers: usize::MAX,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-refill",
+            &[(A, Some(pace)), (B, Some(pace)), (C, None), (D, None)],
+        );
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B]);
+        let first = rig.dials().len();
+        rig.revive(C, pace);
+        rig.forget_failure(D);
+        while rig.next <= 2000 {
+            assert!(!rig.batch());
+            rig.forget_failure(D);
+        }
+        assert_eq!(rig.connected(), [A, B, C], "{:?}", rig.dials());
+        let later: Vec<(u32, String)> = rig.dials().split_off(first);
+        assert!(later[0].0 >= 60, "not right after the start: {later:?}");
+        let later: Vec<String> = later.into_iter().map(|(_, what)| what).collect();
+        assert_eq!(later[0], "speed check of 4", "one refill: {later:?}");
+        assert_eq!(later.len(), 4, "and three dials: {later:?}");
+        assert!(rig.slow_marks().is_empty());
+        rig.finish();
+    }
+
+    /// P6-X107 7d: a refill that finds nobody new leaves the session alone,
+    /// and is not tried again.
+    #[test]
+    fn a_refill_that_finds_nobody_is_not_repeated() {
+        let pace = Pace {
+            gap_ms: 45,
+            answers: usize::MAX,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-norefill",
+            &[(A, Some(pace)), (B, Some(pace)), (C, None)],
+        );
+        while rig.next <= 2000 {
+            assert!(!rig.batch());
+            rig.forget_failure(C);
+            assert_eq!(rig.connected(), [A, B]);
+        }
+        assert_eq!(rig.dialed().split_off(3), ["speed check of 3"]);
+    }
+
+    /// P6-X107: a refill takes nobody who serves less than half as fast as
+    /// the second-fastest peer of the session, and nobody unmeasured: every
+    /// peer scans every height.
+    #[test]
+    fn a_refill_takes_no_peer_that_slows_the_scan() {
+        let pace = |gap_ms| Pace {
+            gap_ms,
+            answers: usize::MAX,
+        };
+        let mut rig = SwitchRig::new(
+            "x107-refill-slow",
+            &[
+                (A, Some(pace(45))),
+                (B, Some(pace(45))),
+                (C, None),
+                (D, None),
+            ],
+        );
+        assert!(!rig.batch());
+        let first = rig.dials().len();
+        // C would do 19 blocks/s against 22; D says nothing in time.
+        rig.revive(C, pace(105));
+        rig.forget_failure(D);
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().unwrap().speed = Box::new(move |ep| match ep.host.as_str() {
+                D => Probe::NoAnswer,
+                C => pace(105).shows(),
+                _ => pace(45).shows(),
+            });
+        });
+        while rig.next <= 2000 {
+            assert!(!rig.batch());
+            assert_eq!(rig.connected(), [A, B]);
+        }
+        assert_eq!(rig.dialed().split_off(first), ["speed check of 4"]);
+        assert!(rig.slow_marks().is_empty(), "not a fifth of the median");
+    }
+
+    /// P6-X107 item 4: the measured peers are dialed first; the missing ones
+    /// come from ONE handshake pass over the rest, not from dialing dead
+    /// ones one by one. A peer marked slow only fills up to two.
+    #[test]
+    fn the_scan_dial_fills_up_from_one_handshake_pass() {
+        let hosts: Vec<String> = (1..=12u8).map(|i| format!("10.{i}.0.1")).collect();
+        let list: Vec<(&str, Option<Pace>)> = hosts
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.as_str(), [0, 1, 6, 9].contains(&i).then_some(QUICK)))
+            .collect();
+        let mut rig = SwitchRig::new("x107-pass", &list);
+        let ep = |i: usize| Endpoint::new(hosts[i].clone(), 22);
+        // Two measured ones (the second faster), and a measured one that is
+        // marked slow.
+        *rig.net.last_handshake_ms.lock().unwrap() = vec![(ep(0), 80), (ep(1), 20), (ep(9), 5)];
+        rig.net.slow_peers().mark(&ep(9), now_unix() as u64);
+        SCRIPTED_DIALS.with_borrow_mut(|d| d.as_mut().unwrap().up = vec![ep(6)]);
+        assert!(!rig.batch());
+        assert_eq!(
+            rig.dialed(),
+            ["10.2.0.1", "10.1.0.1", "pass of 9", "10.7.0.1"]
+        );
+        drop(rig);
+        let mut rig = SwitchRig::new(
+            "x107-pass-two",
+            &[(A, Some(QUICK)), (B, Some(QUICK)), (C, Some(QUICK))],
+        );
+        for host in [B, C] {
+            let ep = Endpoint::new(host.to_string(), 22);
+            rig.net.slow_peers().mark(&ep, now_unix() as u64);
+        }
+        assert!(!rig.batch());
+        assert_eq!(rig.dials().len(), 2, "{:?}", rig.dials());
+        assert_eq!(rig.dials()[0].1, A);
+    }
+
+    /// The scan rig for a speed check: candidates from 10.1.0.1 on, each
+    /// serving a number of blocks in two seconds. `None`: it is dead.
+    fn speed_rig(tag: &str, serves: &[Option<u64>]) -> (SwitchRig, Vec<Endpoint>) {
+        let hosts: Vec<String> = (1..=serves.len()).map(|i| format!("10.{i}.0.1")).collect();
+        let list: Vec<(&str, Option<Pace>)> = hosts
+            .iter()
+            .zip(serves)
+            .map(|(h, n)| (h.as_str(), n.map(|_| QUICK)))
+            .collect();
+        let rig = SwitchRig::over(tag, &list, 5200);
+        let eps: Vec<Endpoint> = hosts.iter().map(|h| Endpoint::new(h.clone(), 22)).collect();
+        // The handshake round measured them in this order.
+        *rig.net.last_handshake_ms.lock().unwrap() = eps.iter().cloned().zip(1..).collect();
+        let shows: BTreeMap<String, Probe> = hosts
+            .iter()
+            .zip(serves)
+            .map(|(h, n)| {
+                let probe = match n {
+                    Some(blocks) => Probe::Served {
+                        blocks: *blocks,
+                        ms: 2000,
+                    },
+                    None => Probe::Dead("scripted: dead".to_owned()),
+                };
+                (h.clone(), probe)
+            })
+            .collect();
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().unwrap().speed = Box::new(move |ep| shows[&ep.host].clone());
+        });
+        (rig, eps)
+    }
+
+    /// P6-X107 8: a long scan asks 12 candidates how fast they serve and
+    /// takes the four fastest, fastest first. Who serves less than a fifth
+    /// of the median is marked, a quick one loses its mark, and the dead one
+    /// is left alone for a while. The screens hear of it, also when the dial
+    /// fails.
+    #[test]
+    fn a_long_scan_takes_the_four_fastest_peers() {
+        // The one that is far ahead of the others makes nobody slow.
+        let serves: [u64; 14] = [
+            120, 900, 20, 800, 0, 500, 700, 600, 550, 450, 400, 350, 10_000, 300,
+        ];
+        let mut serves: Vec<Option<u64>> = serves.map(Some).to_vec();
+        serves[10] = None;
+        let (mut rig, eps) = speed_rig("x107-speed", &serves);
+        rig.net.slow_peers().mark(&eps[3], now_unix() as u64);
+        let me = std::thread::current().id();
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        set_peer_search_observer(Some(Arc::new({
+            let told = Arc::clone(&told);
+            move |on| {
+                if std::thread::current().id() == me {
+                    told.lock().unwrap().push(on);
+                }
+            }
+        })));
+        assert!(!rig.batch());
+        // The marked one was the last of the list, so it was not asked, and
+        // the fourteenth neither.
+        assert_eq!(
+            rig.dialed(),
+            [
+                "speed check of 12",
+                "10.13.0.1",
+                "10.2.0.1",
+                "10.7.0.1",
+                "10.8.0.1"
+            ]
+        );
+        let marks = |rig: &SwitchRig| rig.slow_marks();
+        assert_eq!(marks(&rig), ["10.3.0.1:22", "10.4.0.1:22", "10.5.0.1:22"]);
+        assert!(!rig.net.dialable(&eps[10..11], 0).contains(&eps[10]));
+        assert_eq!(*told.lock().unwrap(), [true, false]);
+        told.lock().unwrap().clear();
+
+        // The next session: the marked ones are asked last. Two quick ones
+        // are not found among the first twelve, so the others are asked too,
+        // and the quick one loses its mark. With two quick ones the others
+        // are not needed.
+        let shows = |ep: &Endpoint| match ep.host.as_str() {
+            "10.5.0.1" | "10.1.0.1" => QUICK.shows(),
+            _ => SLOW.shows(),
+        };
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut().unwrap();
+            d.log.clear();
+            d.speed = Box::new(shows);
+        });
+        SCAN_SESSION.with(|slot| drop(slot.take()));
+        rig.next = 1;
+        assert!(!rig.batch());
+        let dialed = rig.dialed();
+        assert_eq!(dialed[..2], ["speed check of 12", "speed check of 1"]);
+        assert_eq!(dialed[2..], ["10.1.0.1", "10.5.0.1"]);
+        assert_eq!(marks(&rig), ["10.3.0.1:22", "10.4.0.1:22"]);
+
+        // One quick peer: one of the slow ones fills up, not more. And when
+        // the dial fails the screens are told that too.
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut().unwrap();
+            d.log.clear();
+            d.speed = Box::new(|ep| match ep.host.as_str() {
+                "10.6.0.1" => QUICK.shows(),
+                _ => SLOW.shows(),
+            });
+        });
+        SCAN_SESSION.with(|slot| drop(slot.take()));
+        rig.next = 1;
+        assert!(!rig.batch());
+        let dialed = rig.dialed();
+        assert_eq!(dialed[2], "10.6.0.1", "{dialed:?}");
+        assert_eq!(dialed.len(), 4, "{dialed:?}");
+        told.lock().unwrap().clear();
+        rig.paces.borrow_mut().clear();
+        SCAN_SESSION.with(|slot| drop(slot.take()));
+        assert!(rig.net.scan_batch(&rig.watch, 1).is_err(), "nobody is up");
+        assert_eq!(*told.lock().unwrap(), [true, false]);
+        set_peer_search_observer(None);
+    }
+
+    /// P6-X107 8: nobody served anything in time (a slow way to the
+    /// network): nobody is marked, and the dial goes as without a check.
+    #[test]
+    fn a_group_that_serves_nothing_is_dialed_as_before() {
+        let (mut rig, _) = speed_rig("x107-speed-none", &[Some(0); 6]);
+        assert!(!rig.batch());
+        assert_eq!(
+            rig.dialed(),
+            [
+                "speed check of 6",
+                "10.1.0.1",
+                "10.2.0.1",
+                "10.3.0.1",
+                "10.4.0.1"
+            ]
+        );
+        assert!(rig.slow_marks().is_empty());
+        // Everyone equally slow: the same.
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            let d = d.as_mut().unwrap();
+            d.log.clear();
+            d.speed = Box::new(|_| SLOW.shows());
+        });
+        SCAN_SESSION.with(|slot| drop(slot.take()));
+        rig.next = 1;
+        assert!(!rig.batch());
+        assert_eq!(rig.dials().len(), 5, "{:?}", rig.dials());
+        assert!(rig.slow_marks().is_empty());
+    }
+
+    /// Five candidates for a long scan, A to E, with what each shows in the
+    /// speed check (blocks in two seconds) and how D and E, and the others,
+    /// serve. The first four are the session, E is on the bench. A poll takes
+    /// 1 ms.
+    fn bench_rig(tag: &str, others: Pace, d: Pace, e: Option<Pace>) -> SwitchRig {
+        let hosts = [
+            (A, Some(others)),
+            (B, Some(others)),
+            (C, Some(others)),
+            (D, Some(d)),
+            (E, e),
+        ];
+        let rig = SwitchRig::over(tag, &hosts, 6000);
+        rig.time.poll_ms.set(1);
+        SCRIPTED_DIALS.with_borrow_mut(|dials| {
+            dials.as_mut().unwrap().speed = Box::new(|ep| Probe::Served {
+                blocks: match ep.host.as_str() {
+                    D => 200,
+                    A => 199,
+                    B => 198,
+                    C => 197,
+                    _ => 196,
+                },
+                ms: 500,
+            });
+        });
+        rig
+    }
+
+    fn pace(gap_ms: u64) -> Pace {
+        Pace {
+            gap_ms,
+            answers: usize::MAX,
+        }
+    }
+
+    const E: &str = "10.5.0.1";
+    const BENCH_START: [&str; 5] = ["speed check of 5", D, A, B, C];
+    /// A third of what QUICK serves next to three others (250 blocks/s).
+    const THIRD: Pace = Pace {
+        gap_ms: 9,
+        answers: usize::MAX,
+    };
+
+    /// P6-X107 5b: the quickest one in the speed check serves a third as fast
+    /// as the others. The peer from the bench is dialed first, then the rest
+    /// again, and it takes the slow one's place at the first batch boundary
+    /// after 30 s tell; nobody is asked for a speed check and the slow one is
+    /// not marked. No payment is lost.
+    #[test]
+    fn a_peer_that_serves_slowly_makes_place_for_the_bench() {
+        let mut rig = bench_rig("x107-bench", QUICK, THIRD, Some(QUICK));
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+            assert_eq!(rig.dialed(), BENCH_START);
+        }
+        // At 83 blocks/s. The others have their window since 8 s and only
+        // wait from then on.
+        assert_eq!(rig.next, 3001);
+        assert_eq!(rig.connected(), [A, B, C, D]);
+        assert!(!rig.batch());
+        assert_eq!(
+            rig.dialed()[5..],
+            [
+                "hello 10.5.0.1",
+                "hello 10.1.0.1",
+                "hello 10.2.0.1",
+                "hello 10.3.0.1",
+                E,
+                A,
+                B,
+                C
+            ]
+        );
+        assert_eq!(rig.connected(), [A, B, C, E]);
+        assert!(rig.slow_marks().is_empty(), "more than a fifth");
+        rig.finish();
+        assert_eq!(rig.dials().len(), 13, "{:?}", rig.dials());
+    }
+
+    /// P6-X107 5b: the bench peer does not answer: nobody else is dialed, the
+    /// session goes on, and the bench peer is not tried again. The scanner's
+    /// own rule drops the slow one then.
+    #[test]
+    fn a_bench_peer_that_does_not_answer_changes_nothing() {
+        let mut rig = bench_rig("x107-bench-dead", QUICK, THIRD, None);
+        while rig.next <= 3000 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.dialed(), BENCH_START);
+        assert!(!rig.batch());
+        assert_eq!(rig.dialed()[5..], ["hello 10.5.0.1"]);
+        while rig.next <= 5000 {
+            assert!(!rig.batch());
+        }
+        assert!(rig.secs() < 55, "60 s with the slow one: {}", rig.secs());
+        rig.finish();
+        assert_eq!(rig.dials().len(), 6, "{:?}", rig.dials());
+        assert!(rig.slow_marks().is_empty());
+    }
+
+    /// P6-X107-f1: a bench peer that takes the connection and never says
+    /// anything (a real socket): the dial ends in time, nobody else is dialed,
+    /// and a stop or a pause ends it at once.
+    #[test]
+    fn a_bench_peer_that_never_says_hello_holds_nobody_up() {
+        let mut rig = bench_rig("x107-bench-mute", QUICK, QUICK, Some(QUICK));
+        assert!(!rig.batch());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mute = Endpoint::new(
+            "127.0.0.1".to_string(),
+            listener.local_addr().unwrap().port(),
+        );
+        SCRIPTED_DIALS.with_borrow_mut(|d| d.as_mut().unwrap().real = Some(mute.clone()));
+        let mut sess = SCAN_SESSION.with(|slot| slot.take().unwrap());
+        let plan = sess.switch.plan.clone().unwrap();
+        let control = sess.scanner.control();
+        let mut dial = |cut: Option<&Arc<AtomicBool>>| {
+            sess.switch.bench = vec![(mute.clone(), 400_000)];
+            let cutter = cut.cloned().map(|cut| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    cut.store(true, Ordering::SeqCst);
+                })
+            });
+            let t0 = Instant::now();
+            // D (slot 0) is said to serve next to nothing.
+            let dialed = rig.net.dial_bench(&mut sess, &plan, &[(0, 1)], &control);
+            let took = t0.elapsed();
+            assert!(dialed.is_none());
+            assert!(sess.switch.bench.is_empty());
+            if let Some(cutter) = cutter {
+                cutter.join().unwrap();
+            }
+            took
+        };
+        for flag in [&control.stop, &control.pause] {
+            let took = dial(Some(flag));
+            flag.store(false, Ordering::SeqCst);
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            let up = rig.net.dialable(std::slice::from_ref(&mute), 0);
+            assert!(!up.is_empty(), "a cut dial says nothing about it");
+        }
+        let took = dial(None);
+        assert!(took < RUNNING_DIAL_TIME, "{took:?}");
+        assert!(rig.net.dialable(&[mute], 0).is_empty());
+        assert_eq!(rig.dialed()[..5], BENCH_START);
+        assert_eq!(rig.dialed()[5..], ["hello 127.0.0.1"; 3]);
+        SCAN_SESSION.with(|slot| slot.set(Some(sess)));
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B, C, D]);
+        assert!(rig.slow_marks().is_empty());
+        // The stop that cut a dial ends the scan at the next batch.
+        control.stop.store(true, Ordering::SeqCst);
+        let end = rig.net.scan_batch(&rig.watch, rig.next);
+        assert!(matches!(end, Err(LiveError::Cancelled)));
+    }
+
+    /// P6-X107-f1: A, which stays, does not answer another handshake, or
+    /// takes as long as the whole dial may: it is not connected, and neither
+    /// is anybody behind it. Nothing is held against it.
+    #[test]
+    fn nobody_is_connected_behind_one_that_does_not_answer_in_time() {
+        let mut rig = bench_rig("x107-bench-stay", QUICK, QUICK, Some(QUICK));
+        assert!(!rig.batch());
+        let mut sess = SCAN_SESSION.with(|slot| slot.take().unwrap());
+        let plan = sess.switch.plan.clone().unwrap();
+        let control = sess.scanner.control();
+        let hellos = [E, A, B, C].map(|host| format!("hello {host}"));
+        for (a, dialed) in [(None, None), (Some(RUNNING_DIAL_TIME), Some(E))] {
+            SCRIPTED_DIALS.with_borrow_mut(|d| {
+                let d = d.as_mut().unwrap();
+                d.log.clear();
+                let quick = Some(Duration::from_millis(10));
+                d.hello = Box::new(move |ep| if ep.host == A { a } else { quick });
+            });
+            sess.switch.bench = vec![(Endpoint::new(E.to_string(), 22), 400_000)];
+            // D (slot 0) is said to serve next to nothing.
+            let none = rig.net.dial_bench(&mut sess, &plan, &[(0, 1)], &control);
+            assert!(none.is_none());
+            let log = rig.dialed();
+            assert_eq!(log[..4], hellos);
+            assert_eq!(log.get(4).map(String::as_str), dialed);
+            assert!(log.len() <= 5, "{log:?}");
+            let a = Endpoint::new(A.to_string(), 22);
+            assert!(!rig.net.dialable(&[a], 0).is_empty());
+        }
+    }
+
+    /// P6-X107-f1: a dial that found nobody took 12 s, in which the scan read
+    /// nothing. Two peers have only an `inv` to say after it: neither is
+    /// retired, or marked, for a silence that was the scan's own.
+    #[test]
+    fn the_time_of_a_dial_is_no_stall() {
+        let mut rig = bench_rig("x107-bench-stall", QUICK, THIRD, None);
+        let (clock_ms, time) = (Arc::clone(&rig.clock_ms), Rc::clone(&rig.time));
+        SCRIPTED_DIALS.with_borrow_mut(|d| {
+            d.as_mut().unwrap().hello = Box::new(move |_| {
+                clock_ms.fetch_add(12_000, Ordering::Relaxed);
+                *time.inv.borrow_mut() = BTreeSet::from([A.to_string(), B.to_string()]);
+                None
+            });
+        });
+        while rig.next <= 3000 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.dialed(), BENCH_START);
+        let before = rig.secs();
+        assert!(!rig.batch());
+        assert_eq!(rig.dialed()[5..], ["hello 10.5.0.1"]);
+        assert!(rig.secs() >= before + 12);
+        assert!(rig.time.inv.borrow().is_empty(), "both were said");
+        assert!(rig.slow_marks().is_empty(), "{:?}", rig.slow_marks());
+        // (D may go by the lag rule.)
+        let up: Vec<String> = rig.connected().into_iter().filter(|h| h != D).collect();
+        assert_eq!(up, [A, B, C]);
+        let live = SCAN_SESSION.with(|slot| {
+            let sess = slot.take().unwrap();
+            let live = sess.scanner.live_peers();
+            slot.set(Some(sess));
+            live
+        });
+        assert!([1, 2, 3].iter().all(|i| live.contains(i)), "{live:?}");
+    }
+
+    /// P6-X107-f1: B (slot 2) makes place: the peer from the bench is dialed
+    /// into its slot, the others stay in theirs.
+    #[test]
+    fn a_bench_peer_takes_the_slot_of_the_one_it_replaces() {
+        let mut rig = bench_rig("x107-bench-slot", QUICK, QUICK, Some(QUICK));
+        rig.paces.borrow_mut().insert(B.to_string(), THIRD);
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.slots(), [D, A, B, C]);
+        assert!(!rig.batch());
+        assert_eq!(rig.slots(), [D, A, E, C]);
+        // Dialed in this order, so each tags its messages with its slot.
+        assert_eq!(rig.dialed()[9..], [D, A, E, C]);
+        rig.finish();
+    }
+
+    /// P6-X107 5b: the same with an empty bench: the lag rule alone.
+    #[test]
+    fn without_a_bench_the_lag_rule_drops_the_slow_peer() {
+        let mut rig = bench_rig("x107-bench-none", QUICK, THIRD, None);
+        rig.net
+            .record_dial(&Endpoint::new(E.to_string(), 22), false);
+        while rig.next <= 5000 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.dialed(), ["speed check of 4", D, A, B, C]);
+        assert!(rig.secs() < 55, "60 s with the slow one: {}", rig.secs());
+        assert!(rig.slow_marks().is_empty());
+    }
+
+    /// P6-X107 5b: a far slower one lets no boundary come by: the scanner
+    /// drops it and it is marked. The refill takes the one from the bench.
+    #[test]
+    fn a_far_slower_peer_is_dropped_before_the_boundary() {
+        let mut rig = bench_rig("x107-bench-far", QUICK, pace(400), Some(QUICK));
+        assert!(!rig.batch());
+        // The others were three quarters ahead at 6 s; 60 s later, and the
+        // open batch again. (A refill needs 60 s.)
+        assert!((64..75).contains(&rig.secs()), "{}", rig.secs());
+        assert_eq!(rig.slow_marks(), [format!("{D}:22")]);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B, C, E], "{:?}", rig.dials());
+    }
+
+    /// P6-X107 5b: D serves one block in `gap_ms`, the others one in 12 ms,
+    /// and the bench looks faster: nobody is replaced up to block `until`,
+    /// which is past the first boundary where the rule judges.
+    fn the_session_stays(tag: &str, gap_ms: u64, dense: Option<(u64, u64)>, until: u64) {
+        let mut rig = bench_rig(tag, pace(12), pace(gap_ms), Some(QUICK));
+        rig.time.dense.set(dense);
+        while rig.next <= until {
+            assert!(!rig.batch());
+            assert_eq!(rig.dialed(), BENCH_START, "{tag}");
+            assert_eq!(rig.connected(), [A, B, C, D], "{tag}");
+        }
+        assert!(rig.secs() > 33, "{tag}: {}", rig.secs());
+        assert!(rig.slow_marks().is_empty(), "{tag}");
+    }
+
+    /// P6-X107 5b: peers that are all slow (a slow line) are not replaced by
+    /// a bench that looked faster.
+    #[test]
+    fn equally_slow_peers_stay() {
+        the_session_stays("x107-bench-even", 12, None, 4000);
+    }
+
+    /// P6-X107 5b: nor is one at 60 % of the others. (The lag rule knows no
+    /// speed: it would drop that one in the end.)
+    #[test]
+    fn a_peer_at_sixty_percent_stays() {
+        the_session_stays("x107-bench-sixty", 20, None, 3000);
+    }
+
+    /// P6-X107 5b: and blocks that take six times as long do not make it a
+    /// slower one: it is in them, and out of them, later than the others.
+    #[test]
+    fn a_peer_at_sixty_percent_stays_in_dense_blocks() {
+        the_session_stays("x107-bench-dense", 20, Some((1500, 2200)), 2001);
+    }
+
+    /// P6-X107-f1: the wallet's addresses grow at the very boundary where the
+    /// session changes: the new scanner watches the new one from its first
+    /// block on.
+    #[test]
+    fn a_switch_at_the_boundary_where_the_watch_grows_takes_it_along() {
+        let mut rig = bench_rig("x107-bench-grow", QUICK, THIRD, Some(QUICK));
+        let mine = std::mem::take(&mut rig.watch.hash160s);
+        rig.watch.hash160s.push(Hash160::from_stored([12u8; 20]));
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.next, 3001);
+        // (Only what matched by chance.)
+        rig.seen.clear();
+        rig.watch.hash160s.extend(mine);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, B, C, E]);
+        for h in [3200, 3400] {
+            assert!(rig.seen.contains(&pays_at(h).txid()), "{h}");
+        }
+        // (The blocks below are the growth re-check's, rl-core's.)
+        rig.paid = (3200..=6000)
+            .step_by(200)
+            .map(|h| pays_at(h).txid())
+            .collect();
+        assert_eq!(rig.paid.len(), 15);
+        rig.finish();
+    }
+
+    /// P6-X107-f1: the bench peer was banned (by another part of the app)
+    /// after it was measured: it is not dialed.
+    #[test]
+    fn a_bench_peer_that_was_banned_is_not_dialed() {
+        let mut rig = bench_rig("x107-bench-banned", QUICK, THIRD, Some(QUICK));
+        while rig.secs() < 30 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.next, 3001);
+        let banned = (Endpoint::new(E.to_string(), 22), BadData::InvalidPmt);
+        drain_session_bans(&rig.dir, vec![banned], &mut BTreeSet::new());
+        assert!(!rig.batch());
+        assert_eq!(rig.dialed(), BENCH_START);
+        assert!(!rig.connected().contains(&E.to_string()));
+    }
+
+    /// P6-X107 5b: who served slowly in this scan is the last one to dial in
+    /// it, whatever it shows in a speed check.
+    #[test]
+    fn a_slow_peer_goes_to_the_back_for_the_rest_of_the_scan() {
+        let mut rig = bench_rig("x107-bench-back", QUICK, THIRD, Some(QUICK));
+        while rig.next <= 3001 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.connected(), [A, B, C, E]);
+        let sess = SCAN_SESSION.with(|slot| slot.take().unwrap());
+        let plan = sess.switch.plan.clone().unwrap();
+        let back = sess.switch.back.clone();
+        assert_eq!(back, BTreeSet::from([format!("{D}:22")]));
+        // A is gone: another dial asks D too.
+        let dial = |back: &BTreeSet<String>, refill| {
+            let eps: Vec<Endpoint> = sess
+                .peer_eps
+                .iter()
+                .filter(|e| e.host != A)
+                .cloned()
+                .collect();
+            let avoid = BTreeSet::from([format!("{A}:22")]);
+            let running = Running {
+                eps: &eps,
+                avoid: &avoid,
+                back,
+                refill,
+            };
+            let control = ScanControl::default();
+            let dialed = rig
+                .net
+                .dial_scan_peers(&plan, 3501, Some(&running), &control);
+            dialed.map(|d| d.eps.into_iter().map(|ep| ep.host).collect::<Vec<_>>())
+        };
+        assert_eq!(dial(&back, Some(3)), None);
+        assert_eq!(dial(&back, None).unwrap(), [B, C, E]);
+        assert_eq!(dial(&BTreeSet::new(), None).unwrap(), [D, B, C, E]);
+    }
+
+    /// P6-X107 9: the slow marks are there again after a restart, for seven
+    /// days; the oldest goes first when there are too many; and an address
+    /// book without any is as good as one from before.
+    #[test]
+    fn slow_marks_survive_a_restart() {
+        let rig = SwitchRig::new("x107-marks", &[(A, Some(QUICK)), (B, Some(QUICK))]);
+        let ep = |host: &str| Endpoint::new(host.to_string(), 22);
+        let again = || {
+            let seeds = vec![(A.to_string(), 22)];
+            LiveNet::new(Chain::Regtest, &rig.dir, seeds, None).unwrap()
+        };
+        assert!(again().slow_peers().until.is_empty());
+        let now = now_unix() as u64;
+        {
+            let mut slow = rig.net.slow_peers();
+            slow.mark(&ep(A), now);
+            slow.mark(&ep("2001:db8::1"), now + 5);
+            slow.save(&rig.dir);
+        }
+        let net = again();
+        let split = |at: u64| net.slow_peers().split(vec![ep(A), ep(B)], at);
+        assert_eq!(split(now), (vec![ep(B)], vec![ep(A)]));
+        assert_eq!(split(now + SLOW_PEER_SECS - 1).1, [ep(A)]);
+        assert_eq!(split(now + SLOW_PEER_SECS), (vec![ep(A), ep(B)], vec![]));
+        // A clear is saved too; what has run out goes with the next mark.
+        {
+            let mut slow = net.slow_peers();
+            slow.clear(&ep(A));
+            slow.save(&rig.dir);
+        }
+        assert_eq!(again().slow_peers().until.len(), 1);
+        let mut slow = net.slow_peers();
+        for i in 0..MAX_SLOW_PEERS as u64 + 3 {
+            slow.mark(&ep(&format!("host{i}")), now + SLOW_PEER_SECS + i);
+        }
+        assert_eq!(slow.until.len(), MAX_SLOW_PEERS);
+        assert!(!slow.until.contains_key("host2:22") && slow.until.contains_key("host3:22"));
+        // The book's own records are untouched by it.
+        slow.save(&rig.dir);
+        let book = SqliteAddressStore::open(&rig.dir.join("chain.sqlite")).unwrap();
+        assert!(book.load().is_empty());
     }
 
     /// P4F-14 (finding 024): a session error must not lose its bans.

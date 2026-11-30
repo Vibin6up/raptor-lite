@@ -1882,6 +1882,7 @@ mod tests {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }
     }

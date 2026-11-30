@@ -1,0 +1,83 @@
+// The row's reward / future badge (P6-X111): the ONE pill KitHistoryRow keeps
+// in the countdown slot, between the text column and the amount — the thing
+// that sets special rows apart from normal payments:
+//
+// - "future": a lock — the closed padlock while the coin is still locked
+//   (the ACCENT colour), the open one once it matured (the SUCCESS colour);
+// - "mined": a pickaxe (a mining reward paid this wallet);
+// - "node": a server (two stacked boxes with a dot each — a smartnode-window
+//   reward paid this wallet).
+//
+// The pill is [16 px icon] [6 px] [words, caption size] with a 1 px border in
+// the kind's colour; mined and node use the MUTED (secondary) token, which
+// reads in every theme. In narrow rows (< 560 px, the row's own breakpoint)
+// the pill keeps its icon and drops its words — the accessible label always
+// carries the full word. The VM (src/vm/futures.rs::badge and the rows'
+// reward tag) decides the kind and the words; this component only draws them
+// (no business logic in .slint).
+//
+// Base elements and theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitIcon } from "icons.slint";
+
+export component KitRowBadge inherits Rectangle {
+    // "" = none (the row is a normal payment): "future", "mined", "node".
+    in property<string> kind: "";
+    // The pill's words ("Locked: 10 blocks", "Unlocked", "Mined",
+    // "Node reward"); the VM fills them for every badge kind.
+    in property<string> word: "";
+    // "future" only: the coin is matured (the open padlock, success colour).
+    in property<bool> unlocked: false;
+    // The row's < 560 px breakpoint: the icon stands alone (the words go).
+    in property<bool> narrow: false;
+
+    // The kind's colour: futures read accent until mature, then success;
+    // mined and node are the neutral/secondary token (reads in every theme).
+    out property<color> badge-color:
+        root.kind == "future" ? (root.unlocked ? Theme.success : Theme.accent-text)
+        : Theme.muted;
+    // Test mirrors.
+    out property<bool> shows-icon: root.kind != "" && icon.has-shape;
+    out property<bool> shows-word: root.kind != "" && !root.narrow && root.word != "";
+
+    // 16 px icon + 2 × 2 px padding + 2 × 1 px border.
+    height: Theme.s4 + 6px;
+    width: root.shows-word
+        ? Theme.s4 + 2 * Theme.s1 + 2px + 6px + word-text.preferred-width
+        : Theme.s4 + 2 * Theme.s1 + 2px;
+    background: transparent;
+    border-width: 1px;
+    border-color: root.badge-color;
+    border-radius: Theme.r-sm;
+
+    // The full word is the information even when the pill shows the icon
+    // only (narrow), so it always reads as itself.
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.word != ""
+        ? root.word
+        : (root.kind == "mined" ? "Mined"
+           : root.kind == "node" ? "Node reward"
+           : root.unlocked ? "Unlocked" : "Locked");
+
+    icon := KitIcon {
+        key: root.kind == "future"
+            ? (root.unlocked ? "🔓" : "🔒")
+            : (root.kind == "mined" ? "⛏" : "🖧");
+        color: root.badge-color;
+        size: Theme.s4;
+        x: Theme.s1 + 1px; // the 1 px border, then the 4 px padding
+        y: (parent.height - self.height) / 2;
+    }
+
+    word-text := Text {
+        visible: root.shows-word;
+        x: Theme.s1 + 1px + Theme.s4 + 6px; // border + padding + icon + gap
+        y: (parent.height - self.height) / 2;
+        text: root.word;
+        color: root.badge-color;
+        font-size: Theme.t-caption;
+        font-weight: 500;
+        accessible-role: none;
+    }
+}

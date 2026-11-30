@@ -4,17 +4,24 @@
 // "-899.99999774 |", Home did not).
 //
 // Layout, left to right: [badge (148 px column)] [label over time, eliding]
-// [countdown, future rows] [amount]. The AMOUNT takes its natural width and
+// [row badge, special rows] [amount]. The AMOUNT takes its natural width and
 // never shrinks; it is right-aligned to the row's s3 padding, so every row's
 // amount ends on the same edge without a fixed column. The label column gives
 // way (it elides). Below 560 px wide the badge moves under the label, beside
-// the time — the 148 px column would leave the label no room.
+// the time — the 148 px column would leave the label no room — and the row
+// badge shows its icon only (P6-X111: the words would cover the time line).
+//
+// P6-X111: the countdown slot now holds the ONE badge that sets special rows
+// apart from normal payments (row-badge.slint): a future's lock ("Locked: 10
+// blocks" / "Unlocked"), a mining reward (pickaxe, "Mined") or a smartnode
+// reward (server, "Node reward"). Nothing sits in the row's corner any more.
 //
 // Must not change (Fable 036): the sign/colour rule (incoming "+" is success
 // green, the rest the content colour), the row height (Theme.s8 = 48 px).
 import { Theme } from "../theme.slint";
 import { KitBadge, BadgeStatus } from "badge.slint";
 import { KitFocusRing } from "focus.slint";
+import { KitRowBadge } from "row-badge.slint"; // P6-X111: the row badge
 
 export component KitHistoryRow inherits Rectangle {
     in property <BadgeStatus> badge-status: unverified;
@@ -23,8 +30,15 @@ export component KitHistoryRow inherits Rectangle {
     in property <bool> instant-locked: false;
     in property <string> title;
     in property <string> subtitle;
-    // A future row's unlock countdown ("" = none).
-    in property <string> countdown: "";
+    // P6-X111: the row badge's kind in the countdown slot ("" = none):
+    // "future" (a lock — `badge-unlocked` picks the shape and colour),
+    // "mined" (the pickaxe), "node" (the server).
+    in property <string> badge-kind: "";
+    // The badge's words ("Locked: 10 blocks", "Unlocked", "Mined",
+    // "Node reward"); the VM fills them for every badge kind.
+    in property <string> badge-word: "";
+    // "future" only: the coin is matured (the open lock, success colour).
+    in property <bool> badge-unlocked: false;
     // The VM's signed amount ("+1.5 RTM", "-0.25000452 RTM").
     in property <string> trailing;
     // A tap opens the transaction (Activity); Home's rows take no tap.
@@ -44,7 +58,7 @@ export component KitHistoryRow inherits Rectangle {
     border-radius: Theme.r-md;
     accessible-role: AccessibleRole.content-info;
     accessible-label: root.title + " " + root.subtitle + " " + root.trailing
-        + (root.countdown != "" ? ", " + root.countdown : "");
+        + (root.badge-word != "" ? ", " + root.badge-word : "");
 
     // The row tap (P5-B1-3): a full-row touch area under the content.
     focus-ring := KitFocusRing {
@@ -134,17 +148,17 @@ export component KitHistoryRow inherits Rectangle {
             }
         }
 
-        // The unlock countdown, future rows only. P5-V-F6 (F5): "Spendable"
-        // is Theme.success; the other countdowns stay the accent.
-        if root.countdown != "": countdown-t := Text {
-            text: root.countdown;
-            color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
-            font-size: Theme.t-caption;
-            font-weight: 500;
-            accessible-role: AccessibleRole.content-info;
-            // P6-G33 (062 item 1): no fixed name — the countdown string
-            // ("in 5 blocks", "Spendable", "waiting for confirmation") is the
-            // information, so it reads as itself instead of "unlock countdown".
+        // P6-X111: the ONE badge that sets special rows apart from normal
+        // payments — a future's lock, a mining reward or a smartnode reward.
+        // It takes the countdown slot, between the text column and the
+        // amount, at a fixed gap before the amount and vertically centred;
+        // narrow rows show its icon only (the full word stays the
+        // accessible label).
+        if root.badge-kind != "": row-badge := KitRowBadge {
+            kind: root.badge-kind;
+            word: root.badge-word;
+            unlocked: root.badge-unlocked;
+            narrow: root.narrow;
         }
 
         // Fable 031 (B1): incoming (+) is success green, the rest the

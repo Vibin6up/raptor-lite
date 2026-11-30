@@ -82,19 +82,19 @@ fn height_grouping_per_decision_4() {
 #[test]
 fn sync_text_shape_per_decision_2() {
     assert_eq!(
-        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None),
+        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None, None),
         ("Synced · #1,458,817".to_owned(), false)
     );
     assert_eq!(
-        sync_text(SyncPhase::Headers, 624, 1000, None),
+        sync_text(SyncPhase::Headers, 624, 1000, None, None),
         ("Syncing 62 %".to_owned(), true)
     );
     assert_eq!(
-        sync_text(SyncPhase::Scanning, 5, 0, None),
+        sync_text(SyncPhase::Scanning, 5, 0, None, None),
         ("Syncing 100 %".to_owned(), true)
     );
     assert_eq!(
-        sync_text(SyncPhase::Idle, 0, 0, None),
+        sync_text(SyncPhase::Idle, 0, 0, None, None),
         ("Syncing 0 %".to_owned(), true)
     );
 }
@@ -105,7 +105,7 @@ fn sync_text_shape_per_decision_2() {
 #[test]
 fn sync_text_uncovered_range_is_incomplete() {
     assert_eq!(
-        sync_text(SyncPhase::Scanning, 624, 1000, Some(1_458_000)),
+        sync_text(SyncPhase::Scanning, 624, 1000, Some(1_458_000), None),
         // The CLI's exact wording (ungrouped) — the pill says the same.
         (
             "incomplete: history below 1458000 not scanned yet".to_owned(),
@@ -118,7 +118,8 @@ fn sync_text_uncovered_range_is_incomplete() {
             SyncPhase::SteadyState,
             1_458_817,
             1_458_817,
-            Some(1_458_000)
+            Some(1_458_000),
+            None
         ),
         (
             "incomplete: history below 1458000 not scanned yet".to_owned(),
@@ -127,7 +128,7 @@ fn sync_text_uncovered_range_is_incomplete() {
     );
     // Cleared → the phase decides again.
     assert_eq!(
-        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None),
+        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None, None),
         ("Synced · #1,458,817".to_owned(), false)
     );
 }

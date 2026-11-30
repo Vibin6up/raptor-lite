@@ -30,11 +30,13 @@
 //!                              Electrum on + the servers, the restore lands
 //!                              and the first scan settles, route reaches
 //!                              the services screen (P5-FX-002a item 5)
-//!   (h) the futures note  → P5-FX-016i (the owner's 11-14 call): under the
-//!                              Private / Fast rows a caption warns that
-//!                              Private can miss futures and asset txs
-//!                              older than about a day — present for
-//!                              whichever mode is selected, with its
+//!   (h) the mode notes     → P5-FX-016i (the owner's 11-14 call), reworded
+//!                              by P6-X106: under the Private / Fast rows the
+//!                              Private card warns it can miss futures and
+//!                              assets you created or minted more than about
+//!                              a day ago, and the Fast card warns it can
+//!                              miss tokens other people sent you — present
+//!                              for whichever mode is selected, with their
 //!                              exact text, inside the scroll content and
 //!                              unclipped at 1024×700 and 480×360 (the
 //!                              screen scrolls since T6; the minimum-size
@@ -758,13 +760,18 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     let _ = std::fs::remove_dir_all(&dir2);
 }
 
-// ── P5-FX-016i: the private-mode futures note ───────────────────────────────
+// ── P5-FX-016i (reworded by P6-X106): the mode notes ────────────────────────
 
-/// (h) The exact sentence under the Private / Fast rows (the owner's 11-14
-/// call: Core never puts tx types 6-10 in filtered blocks, so a P2P
-/// restore only catches them through RL's full-block catch-up — about a
-/// day old at most; Fast sees them via Electrum).
-const FUTURES_NOTE: &str = "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+/// (h) The exact sentences under the Private / Fast rows. Private: Core never
+/// puts futures, creates and mints in filtered blocks, so a P2P restore only
+/// catches them through RL's full-block catch-up — about a day old at most.
+/// Fast: Electrum lists an output under the hash of its whole script, and a
+/// token output's script carries the asset data — so a token someone else
+/// sent (in a transaction that paid the wallet no RTM) never comes back; a
+/// Private restore's filtered-block scan (public-key-hash matches) finds it.
+const FUTURES_NOTE: &str =
+    "Private can miss futures and assets you created or minted more than about a day ago.";
+const FAST_TOKENS_NOTE: &str = "Fast can miss tokens other people sent you. Private finds those.";
 
 /// A layout-only app on the restore screen (NO Core: the note's presence
 /// and geometry don't depend on the handle, and the process's one global
@@ -838,6 +845,17 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         Some(FUTURES_NOTE),
         "the note carries the exact sentence"
     );
+    // P6-X106: the Fast card carries its own note in the same row — present
+    // for whichever size, with its exact sentence (its card geometry joins
+    // the content-box loop below).
+    let fast_note = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note")
+        .next()
+        .expect("the Fast tokens note (after scrolling to the bottom)");
+    assert_eq!(
+        fast_note.accessible_value().as_deref(),
+        Some(FAST_TOKENS_NOTE),
+        "the Fast note carries the exact sentence"
+    );
     let p = note.absolute_position();
     let s = note.size();
     // P6-UI2f: the note now sits inside the PRIVATE CARD (each mode card
@@ -866,6 +884,8 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         ("Private mode futures note", "ModeCards::private-card"),
         ("Private mode note", "ModeCards::private-card"),
         ("Fast mode privacy note", "ModeCards::fast-card"),
+        // P6-X106: the Fast card's second note (its tokens warning).
+        ("Fast mode tokens note", "ModeCards::fast-card"),
     ] {
         let n = ElementHandle::find_by_accessible_label(app.as_ref(), label)
             .next()
@@ -896,6 +916,26 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         sp.y,
         sp.y + ssz.height
     );
+    // P6-X106: the Fast card gained its tokens note, so it now carries two
+    // notes like the Private card. The row's `cross-axis-alignment: stretch`
+    // keeps the pair the SAME height (the taller card sets the row height and
+    // both stretch to it) — assert that directly so a future asymmetric note
+    // change can't quietly make one card taller than the other.
+    let card = |id: &str| {
+        let e = ElementHandle::find_by_element_id(app.as_ref(), id)
+            .next()
+            .unwrap_or_else(|| panic!("{id} renders"));
+        (e.absolute_position(), e.size())
+    };
+    let (pp, ps) = card("ModeCards::private-card");
+    let (fp, fs) = card("ModeCards::fast-card");
+    assert!(
+        (ps.height - fs.height).abs() <= 1.0,
+        "the mode cards differ in height at {window_w:.0}x{window_h:.0}: Private {:.1}px vs Fast {:.1}px",
+        ps.height,
+        fs.height
+    );
+    let _ = (pp, fp); // positions checked per-note above; keep both probed
 }
 
 #[test]

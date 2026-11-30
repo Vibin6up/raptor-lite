@@ -611,13 +611,17 @@ impl WalletWatch for BookWallet {
 
 /// [`BaseSide`]'s phases; 20-block batches that deliver `txs` as a peer's
 /// filter would (an address or a spent coin of the watch it was handed),
-/// and report `withheld`. `pause_in_first`: the user pauses during the
-/// first batch. `extend_watch` refuses a closing app.
+/// and report `withheld`. `pause_in`: the user pauses during this batch
+/// (1 = the first). `session1` (P6-X107): the heights through this one were
+/// asked for with this watch by a session that a switch ended; only a second
+/// ask (the re-check) runs there with the set the runtime hands over.
+/// `extend_watch` refuses a closing app.
 struct TxSide {
     base: BaseSide,
     txs: Vec<(u64, RawTx)>,
     withheld: Vec<(Hash256, u64)>,
-    pause_in_first: Option<Arc<AtomicBool>>,
+    pause_in: Option<(usize, Arc<AtomicBool>)>,
+    session1: Option<(u64, WatchSet)>,
     watch: Arc<Mutex<WatchSet>>,
 }
 
@@ -638,14 +642,19 @@ impl SpvSide for TxSide {
         self.base.scan(watch, start)
     }
     fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        let again = self.base.starts.lock().unwrap().contains(&start);
         self.base.scan_batch(watch, start)?;
         *self.watch.lock().unwrap() = watch.clone();
-        if let Some(pause) = &self.pause_in_first
-            && self.base.starts.lock().unwrap().len() == 1
+        if let Some((nth, pause)) = &self.pause_in
+            && self.base.starts.lock().unwrap().len() == *nth
         {
             pause.store(true, Ordering::SeqCst);
         }
         let end = (start + 19).min(TIP);
+        let watch = match &self.session1 {
+            Some((through, first)) if !again && end <= *through => first,
+            _ => watch,
+        };
         let hit = |tx: &RawTx| {
             let pays = |h: &Hash160| tx.outputs[0].script[3..23] == h.as_bytes()[..];
             watch.hash160s.iter().any(pays) || watch.outpoints.contains(&tx.inputs[0].prev_out)
@@ -739,7 +748,8 @@ fn x69e_c3_a_start_paused_after_a_coin_keeps_its_floor_and_its_watch() {
         base,
         txs: vec![(5, coin.clone()), (8, spend.clone())],
         withheld: Vec::new(),
-        pause_in_first: Some(pause.clone()),
+        pause_in: Some((1, pause.clone())),
+        session1: None,
         watch,
     });
     set(&db_path, "scanned_height", "");
@@ -759,6 +769,50 @@ fn x69e_c3_a_start_paused_after_a_coin_keeps_its_floor_and_its_watch() {
     assert!(booked(&db_path, &spend), "the spend is found");
     assert_eq!(setting(&db_path, "scan_growth_floor"), None);
 
+    rl_spv::scan::scanner::set_scan_pause(None);
+}
+
+/// P6-X107: the user pauses right after a mid-scan switch, which the runtime
+/// does not see: in the last batch of the session it ended, or in the first
+/// one of the next. The ended session's requests, through block 20, all went
+/// out with the watch it started with, so the coin's spend at 18 was not
+/// delivered, and the next session (21 and up) never asks for it. The floor
+/// stays through the pause; resumed, the re-check finds the spend.
+#[test]
+fn x107_a_pause_right_after_a_switch_keeps_what_the_session_passed() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for (nth, marker) in [(1, "20"), (2, "40")] {
+        let pause = Arc::new(AtomicBool::new(false));
+        rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+        let coin = pay(&PAYEE, outpoint(Hash256::of(&[0xC3; 32])));
+        let spend = pay(&FAR, outpoint(coin.txid()));
+        let first = WatchSet {
+            hash160s: vec![PAYEE],
+            ..WatchSet::default()
+        };
+        let (mut rt, db_path, _) = tx_fixture("x107-switch-pause", |base, watch| TxSide {
+            base,
+            txs: vec![(5, coin.clone()), (18, spend.clone())],
+            withheld: Vec::new(),
+            pause_in: Some((nth, pause.clone())),
+            session1: Some((20, first)),
+            watch,
+        });
+        set(&db_path, "scanned_height", "");
+        set(&db_path, "scan_growth_floor", "");
+        let wallet = BookWallet::new(&db_path, false);
+
+        rt.startup(&wallet).expect("the paused startup completes");
+        assert!(booked(&db_path, &coin) && !booked(&db_path, &spend));
+        assert_eq!(setting(&db_path, "scanned_height").as_deref(), Some(marker));
+        rt.pump(&wallet).expect("a paused round");
+        assert_eq!(setting(&db_path, "scan_growth_floor").as_deref(), Some("0"));
+
+        pause.store(false, Ordering::SeqCst);
+        rt.pump(&wallet).expect("the resumed round completes");
+        assert!(booked(&db_path, &spend), "the spend is found");
+        assert_eq!(setting(&db_path, "scan_growth_floor"), None);
+    }
     rl_spv::scan::scanner::set_scan_pause(None);
 }
 
@@ -839,7 +893,8 @@ fn x69f_a_pause_before_the_first_batch_resumes_with_the_watch() {
             },
             txs: vec![(5, coin.clone())],
             withheld: Vec::new(),
-            pause_in_first: None,
+            pause_in: None,
+            session1: None,
             watch: Arc::default(),
         },
         db_path: db_path.clone(),
@@ -926,7 +981,8 @@ fn x69e_c2_a_stop_during_the_pass_end_fetch_leaves_no_cursor() {
             base,
             txs: Vec::new(),
             withheld: vec![(paid.txid(), AT)],
-            pause_in_first: None,
+            pause_in: None,
+            session1: None,
             watch,
         });
         let chain_dir = db_path.with_file_name("chain");

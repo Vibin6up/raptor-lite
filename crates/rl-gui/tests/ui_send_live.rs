@@ -373,21 +373,17 @@ fn wait_incoming_countdown(
 
 /// The Home rows' future badge labels ("" for non-future rows). The
 /// future sent to our OWN address shows up in Home's recent list; its
-/// pill flips to "Future unlocked" only when a badge read sees the
-/// mature flag.
+/// badge word flips from "Locked: …" to "Unlocked" only when a badge read
+/// sees the mature flag.
 fn home_future_labels(app: &rl_gui::App) -> Vec<String> {
     let model = app.global::<rl_gui::Home>().get_rows();
     (0..model.row_count())
-        .filter_map(|i| {
-            model
-                .row_data(i)
-                .map(|r| r.future_label.as_str().to_owned())
-        })
+        .filter_map(|i| model.row_data(i).map(|r| r.badge_word.as_str().to_owned()))
         .collect()
 }
 
-/// Wait until a Home row's future pill reads `want` (the accessible
-/// label, "Future locked" / "Future unlocked").
+/// Wait until a Home row's badge word reads `want` (the accessible
+/// label, "Locked: …" / "Unlocked").
 fn wait_home_future_label(
     app: &Rc<rl_gui::App>,
     vm: &Rc<Mutex<AppVm>>,
@@ -898,9 +894,9 @@ fn send_phase(dir: &Path) {
         &appvm,
         &pump,
         Some(&*send_vm),
-        "the future row's pill flips to unlocked",
+        "the future row's badge word flips to unlocked",
         Duration::from_secs(120),
-        "Future unlocked",
+        "Unlocked",
     );
     // Re-enter Futures: `enter_futures` re-fetches the locks and the
     // spendable flag lands.

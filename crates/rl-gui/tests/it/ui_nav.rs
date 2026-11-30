@@ -189,6 +189,7 @@ fn see_all_opens_activity_and_escape_returns() {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }],
         ..Default::default()
@@ -543,6 +544,7 @@ fn back_on_the_detail_screens_lands_where_escape_lands() {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }],
     );

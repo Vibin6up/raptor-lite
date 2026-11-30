@@ -120,7 +120,9 @@ export component KitGallery inherits Window {
                 width: tip.width;
                 height: Theme.s6;
                 tip := KitTooltip {
-                    y: (parent.height - self.height) / 2;
+                    // P6-X109: the box places itself by PopPos; the gallery centres it
+                    // the way the old explicit y did (the anchor takes the 8 px gap).
+                    anchor-y: (parent.height - self.height) / 2 - Theme.s2;
                     text: "Wallet unlocked — click to lock";
                     shown: true;
                     delay: 0ms;

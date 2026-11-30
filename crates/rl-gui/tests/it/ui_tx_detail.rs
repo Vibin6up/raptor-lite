@@ -47,6 +47,7 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
             label: Some("alice".to_owned()),
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -615,6 +616,7 @@ fn activity_row_tap_opens_detail() {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         }],
     );
@@ -669,6 +671,7 @@ fn received_detail() -> TxDetail {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -703,6 +706,7 @@ fn sent_detail() -> TxDetail {
             label: None,
             instant_locked: false,
             consolidation: false,
+            reward: None,
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -1459,6 +1463,21 @@ fn detail_shows_the_futures_badge_and_confirmation_lines() {
     assert_eq!(
         g.get_future_text().as_str(),
         "unlocks in ~7 blocks (~14 min)"
+    );
+    // P6-X111: the padlock stands before its words, not on top of them.
+    let part = |id: &str| {
+        let e = ElementHandle::find_by_element_id(app.as_ref(), id)
+            .next()
+            .unwrap_or_else(|| panic!("{id} renders"));
+        (e.absolute_position(), e.size())
+    };
+    let (bp, _) = part("TxDetailScreen::future-badge");
+    let (ip, is) = part("FutureBadge::lock");
+    let (wp, ws) = part("FutureBadge::shortText");
+    assert!(ip.x >= bp.x && ws.width > 0.0);
+    assert!(
+        ip.x + is.width + 5.5 <= wp.x,
+        "the icon ({ip:?} {is:?}) ends 6 px before the words ({wp:?})"
     );
 
     // Core's flag flips: the padlock opens, and a mature INCOMING coin

@@ -10,15 +10,19 @@
 // - The focus ring: a 2 px `accent-text` outline 2 px outside the button while it holds
 //   KEYBOARD focus (Tab or a programmatic focus — not a pointer click, which would leave
 //   a ring on every button the mouse pressed).
-// - The tooltip (`tooltip`, empty = none): a KitTooltip just below the button while it
-//   is hovered or holds keyboard focus, after 300 ms; `tooltip-end` aligns its right
-//   edge with the button's (a button at the window's right edge keeps it inside). The
-//   same words are the button's accessible description.
+// - The tooltip (`tooltip`, empty = none): a KitTooltip beside the button while it
+//   is hovered or holds keyboard focus, after 300 ms, placed by the shared PopPos
+//   rule (pop-pos.slint) — 8 px below it, left edges aligned, slid left to stay
+//   inside the window (WindowSize, components/window-size.slint), above it when
+//   there is no room below. Without a window (standalone kit windows, test hosts:
+//   WindowSize 0), `tooltip-end` aligns its right edge with the button's.
+//   The same words are the button's accessible description.
 
 import { Theme } from "../theme.slint";
 import { KitIcon } from "icons.slint";
 import { KitTooltip } from "tooltip.slint";
 import { KitFocusRing } from "focus.slint";
+import { WindowSize } from "window-size.slint";
 
 export component KitIconButton inherits FocusScope {
     // The KitIcon key; a key without a shape draws nothing (see icons.slint).
@@ -109,10 +113,19 @@ export component KitIconButton inherits FocusScope {
 
     // P6-V10: drawn last, so it sits above the button's own layers (and above the
     // screens: the strip and the page header come after the content they cover).
+    // P6-X109: beside the button (the shared PopPos rule) — the button's box in the
+    // tooltip's coordinates, and the window (WindowSize) as the area to stay inside.
     tip := KitTooltip {
-        x: root.tooltip-end ? root.width - self.width : 0;
-        y: root.height + Theme.s1;
         text: root.tooltip;
         shown: !root.disabled && (touch.has-hover || (root.has-focus && root.keyboard-focus));
+        anchor-x: -root.absolute-position.x;
+        anchor-y: -root.absolute-position.y;
+        anchor-width: root.width;
+        anchor-height: root.height;
+        area-x: -root.absolute-position.x;
+        area-y: -root.absolute-position.y;
+        area-width: WindowSize.width;
+        area-height: WindowSize.height;
+        tooltip-end: root.tooltip-end;
     }
 }

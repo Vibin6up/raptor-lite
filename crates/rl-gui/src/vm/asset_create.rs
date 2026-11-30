@@ -1663,6 +1663,11 @@ impl AppVm {
                     self.app
                         .global::<crate::Settings>()
                         .set_services_name_check(on);
+                    // P6-X105: the onboarding services screen carries the
+                    // same switch — keep its card in step too.
+                    self.app
+                        .global::<crate::OnboardingServices>()
+                        .set_name_check(on);
                 }
                 if self.asset_create.name_check
                     && self.router.current() == Screen::AssetCreate

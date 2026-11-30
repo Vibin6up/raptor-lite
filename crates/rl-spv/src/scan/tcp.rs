@@ -1296,7 +1296,7 @@ fn run_worker(
 }
 
 /// Build one outbound frame, `None` when the command name is unknown.
-fn build_frame(magic: [u8; 4], command: &str, payload: Vec<u8>) -> Option<Frame> {
+pub(super) fn build_frame(magic: [u8; 4], command: &str, payload: Vec<u8>) -> Option<Frame> {
     let cmd = Command::new(command).ok()?;
     Frame::new(magic, cmd, payload).ok()
 }
@@ -1763,7 +1763,7 @@ async fn fetch_genesis_header(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rl_p2p::peer::handshake::PROTOCOL_VERSION;
     use rl_primitives::network::Params;
@@ -1875,7 +1875,7 @@ mod tests {
     /// `version_payload` helper in `rl-p2p`'s handshake tests — the
     /// struct-level `Version` encoder would add each `Address`'s
     /// 4-byte timestamp, which Core's `version` message does not carry.
-    fn silent_peer_version_bytes(magic: [u8; 4]) -> Vec<u8> {
+    pub(crate) fn silent_peer_version_bytes(magic: [u8; 4]) -> Vec<u8> {
         let mut p: Vec<u8> = Vec::new();
         p.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
         p.extend_from_slice(&NODE_BLOOM.to_le_bytes());
