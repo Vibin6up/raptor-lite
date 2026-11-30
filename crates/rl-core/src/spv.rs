@@ -5194,10 +5194,20 @@ impl SpvRuntime {
             // ceil(N / window)). Any error or timeout fails the whole
             // exchange; the scan phase falls back to P2P as before.
             let sh_refs: Vec<&str> = fresh.iter().map(String::as_str).collect();
-            let histories = client
+            let mut histories = client
                 .scripthash_get_histories(&sh_refs)
                 .await
                 .map_err(|e| FastRestoreError::from_client("history burst", e))?;
+            // P6-X122: the server may be ahead of us (a block arrived
+            // while our finality checks ran) — an entry above our tip
+            // has no held header and would fail the whole burst. Drop
+            // those before it: the resume point below is
+            // `server_tip.min(self.tip.height)`, so the normal
+            // catch-up reads every block above it anyway. Mempool
+            // entries (height <= 0) stay; `prove_many_with` skips them.
+            for hist in &mut histories {
+                hist.retain(|e| e.height <= self.tip.height as i64);
+            }
             // P4F-7 (finding 014): ONE proof burst over every fresh
             // history's mined entries — same proofs, same window —
             // instead of one round trip per paid scripthash.
