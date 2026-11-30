@@ -943,6 +943,8 @@ pub struct AppVm {
     /// P6-X39: the last lookup found no price while lookups are on (the
     /// next one is due after [`PRICE_RETRY`], not [`PRICE_REFRESH`]).
     price_failed: bool,
+    /// P6-X134: the last price that came back, and when ([`PRICE_KEEP`]).
+    price_kept: Option<(Instant, rl_core::api::FiatPrice)>,
     /// P6-X39: bumped when the wallet's price settings change; a lookup
     /// carries the epoch it went out in, and an older one is dropped when it
     /// lands (the two Core lanes may answer out of order).
@@ -1388,6 +1390,12 @@ enum BadgeRead {
 /// on a rate-limited server (one request per 2 min).
 pub const PRICE_RETRY: Duration = Duration::from_secs(2 * 60);
 
+/// P6-X134 (the owner, 11-30): Home keeps the last price this long while the
+/// lookups after it fail (a rate-limiting server answers one in a few). Home's
+/// line only: the Send form converts with the price of its own lookup or not
+/// at all.
+pub const PRICE_KEEP: Duration = Duration::from_secs(30 * 60);
+
 impl AppVm {
     /// Build the app VM.
     ///
@@ -1450,6 +1458,7 @@ impl AppVm {
             send_as_future: false,
             price_fetch_at: None,
             price_failed: false,
+            price_kept: None,
             price_epoch: 0,
             price_source: price::core_price_source(),
             assets: assets::AssetsVm::new(),
@@ -1680,6 +1689,7 @@ impl AppVm {
         self.price_epoch = self.price_epoch.wrapping_add(1);
         self.price_fetch_at = None;
         self.price_failed = false;
+        self.price_kept = None;
         if placeholder {
             self.home.set_fiat_pending();
             self.sync_home();
@@ -1708,6 +1718,29 @@ impl AppVm {
     #[doc(hidden)]
     pub fn backdate_price_lookup(&mut self, by: Duration) {
         self.price_fetch_at = self.price_fetch_at.and_then(|t| t.checked_sub(by));
+    }
+
+    /// Test hook (P6-X134): the kept price is `by` older.
+    #[doc(hidden)]
+    pub fn backdate_kept_price(&mut self, by: Duration) {
+        self.price_kept = self
+            .price_kept
+            .take()
+            .and_then(|(t, p)| Some((t.checked_sub(by)?, p)));
+    }
+
+    /// P6-X134: Home's price for an answer: its own, else the kept one while
+    /// that is young enough.
+    fn home_price(&mut self, reply: &price::PriceReply) -> Option<rl_core::api::FiatPrice> {
+        if let Some(p) = &reply.price {
+            self.price_kept = Some((Instant::now(), p.clone()));
+        } else if !reply.lookups_on {
+            self.price_kept = None;
+        }
+        self.price_kept
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < PRICE_KEEP)
+            .map(|(_, p)| p.clone())
     }
 
     /// The router (forward navigation is a screen's own action).
@@ -3856,9 +3889,9 @@ impl AppVm {
                     // setting that could not be read (review C4) shows no
                     // line and is tried again after PRICE_RETRY.
                     self.price_failed = !reply.known || (reply.lookups_on && reply.price.is_none());
-                    let price = reply.price;
                     if reply.known {
-                        self.home.set_fiat_reply(reply.lookups_on, price.clone());
+                        let shown = self.home_price(&reply);
+                        self.home.set_fiat_reply(reply.lookups_on, shown);
                     } else {
                         self.home.set_fiat_unknown();
                     }
@@ -3866,7 +3899,7 @@ impl AppVm {
                         send_vm
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
-                            .apply_price(price);
+                            .apply_price(reply.price);
                         self.sync_send_form();
                     }
                     self.sync_home();
