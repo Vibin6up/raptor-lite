@@ -2082,7 +2082,7 @@ msgid "Receive"
 msgstr "Ta emot"
 
 msgid "Received"
-msgstr "Mottagna"
+msgstr "Mottaget"
 
 msgid "Received funds can be spent after 1 block, before they read Confirmed."
 msgstr "Mottagna medel kan spenderas efter 1 block, redan innan statusen visas som Bekräftad."
@@ -2337,7 +2337,7 @@ msgid "Sending…"
 msgstr "Skickar…"
 
 msgid "Sent"
-msgstr "Skickade"
+msgstr "Skickat"
 
 msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Skickat till bara en nätverksnod – den andra nätverksnoden tog inte emot transaktionen"
@@ -4102,3 +4102,11 @@ msgstr "{}{} kan inte sparas eftersom det inte går att skriva till filen med sp
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} har ändrats. Plånboken använder därför inte den här servern. Det kan bero på att servern har bytt nyckel eller att någon avlyssnar anslutningen"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Till"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Återställ"

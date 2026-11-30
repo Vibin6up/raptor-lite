@@ -2166,7 +2166,7 @@ msgid "Reset network settings"
 msgstr "Ağ ayarlarını sıfırla"
 
 msgid "Restore"
-msgstr "Önceki boyutuna getir"
+msgstr "Geri yükle"
 
 msgid "Restore a wallet"
 msgstr "Cüzdanı geri yükle"
@@ -4135,3 +4135,11 @@ msgstr "{}{}) kaydedilemiyor. Veri klasöründeki kayıtlı sertifika dosyasına
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{}) değişti. Cüzdan bu sunucuyu kullanmıyor. Sunucunun yeni bir anahtarı olabilir veya biri bağlantıya müdahale ediyor olabilir"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Hedef"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Önceki boyutuna getir"

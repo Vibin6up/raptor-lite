@@ -4120,3 +4120,11 @@ msgstr "{}{} không lưu được vì không thể ghi vào tệp lưu chứng c
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} đã thay đổi nên ví không dùng máy chủ này. Máy chủ có thể đã đổi khóa, hoặc có thể có người đang chặn bắt dữ liệu trên kết nối"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Đến"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Khôi phục"

@@ -4141,3 +4141,11 @@ msgstr "{}{} не вдалося зберегти, оскільки запис �
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} змінився, тому гаманець не використовує цей сервер: у сервера може бути новий ключ, або хтось може перехоплювати з'єднання"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Куди"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Відновити"

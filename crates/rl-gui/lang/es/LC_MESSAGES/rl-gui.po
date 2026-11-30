@@ -4102,3 +4102,11 @@ msgstr "{}{} no se puede registrar porque no se puede escribir en el archivo de 
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} cambió, por lo que la billetera no usa este servidor. Puede que el servidor tenga una clave nueva o que alguien esté interceptando la conexión"
+
+msgctxt "destination"
+msgid "To"
+msgstr "A"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Restaurar"

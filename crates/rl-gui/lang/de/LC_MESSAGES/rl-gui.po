@@ -4042,3 +4042,11 @@ msgstr "{}{} kann nicht gespeichert werden, weil die Datei mit den gespeicherten
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} hat sich geändert. Deshalb verwendet das Wallet diesen Server nicht. Der Server könnte einen neuen Schlüssel haben, oder jemand könnte die Verbindung abfangen"
+
+msgctxt "destination"
+msgid "To"
+msgstr "An"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Wiederherstellen"

@@ -4102,3 +4102,11 @@ msgstr "{}{} nelze uložit, protože do souboru s uloženými certifikáty ({} v
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} se změnil, a proto peněženka tento server nepoužívá. Server mohl změnit klíč nebo někdo může zachytávat komunikaci"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Na adresu"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Obnovit"

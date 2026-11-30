@@ -51,7 +51,7 @@ msgid "#{} is listed twice"
 msgstr "#{} er oppført to ganger"
 
 msgid "#{} is not held"
-msgstr "#{} holdes ikke"
+msgstr "Lommeboken har ikke #{}"
 
 msgid "(unknown)"
 msgstr "(ukjent)"
@@ -111,7 +111,7 @@ msgid "12 words"
 msgstr "12 ord"
 
 msgid "12-hour"
-msgstr "12-timers"
+msgstr "12-timersformat"
 
 msgid "12.5 RTM"
 msgstr "12,5 RTM"
@@ -120,7 +120,7 @@ msgid "24 words"
 msgstr "24 ord"
 
 msgid "24-hour"
-msgstr "24-timers"
+msgstr "24-timersformat"
 
 msgid "2FA code"
 msgstr "2FA-kode"
@@ -363,10 +363,10 @@ msgid "Asking the Electrum servers"
 msgstr "Spør Electrum-serverne"
 
 msgid "Asking the server…"
-msgstr "Spør serveren…"
+msgstr "Spør serveren …"
 
 msgid "Asking {}…"
-msgstr "Spør {}…"
+msgstr "Spør {} …"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Sender forespørsler til Electrum-servere. De ser IP-adressen din og hvilke adresser du spør om (en VPN-tilkobling skjuler IP-adressen din for dem)."
@@ -516,10 +516,10 @@ msgid "Cancel"
 msgstr "Avbryt"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Kan ikke kopiere på grunn av flere adresser"
+msgstr "Kan ikke kopiere fordi det er flere adresser"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Kan ikke kopiere på grunn av flere utganger"
+msgstr "Kan ikke kopiere fordi det er flere utganger"
 
 msgid "Catching up 1 new block"
 msgstr "Henter inn 1 ny blokk"
@@ -591,7 +591,7 @@ msgid "Choose a wallet name"
 msgstr "Velg et lommeboknavn"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Velg hvordan du skal starte: opprett en ny lommebok, gjenopprette en fra ordene eller en sikkerhetskopi, eller importer en privat nøkkel eller en dumpfil."
+msgstr "Velg hvordan du vil starte. Opprett en ny lommebok, gjenopprett en lommebok fra gjenopprettingsordene eller en sikkerhetskopifil, eller importer en privat nøkkel eller en dumpfil."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Velg en av lommebokens egne adresser"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "Skriv inn et passord."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Skriv inn en gyldig setning på 12 eller 24 ord"
+msgstr "Skriv inn en gyldig gjenopprettingsfrase på 12 eller 24 ord"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Skriv inn en gyldig RTM-adresse for å motta de utstedte enhetene."
@@ -1062,7 +1062,7 @@ msgid "Enter the wallet password."
 msgstr "Skriv inn passordet for lommeboken."
 
 msgid "Enter your WIF private key"
-msgstr "Skriv inn WIF-privatnøkkelen din"
+msgstr "Skriv inn den private nøkkelen din i WIF-format"
 
 msgid "Enter your account xpub"
 msgstr "Skriv inn xpub for kontoen din"
@@ -1212,7 +1212,7 @@ msgid "Futures"
 msgstr "Tidslåste betalinger"
 
 msgid "Futures history"
-msgstr "Historikk for future"
+msgstr "Historikk for tidslåste betalinger"
 
 msgid "General"
 msgstr "Generelt"
@@ -1290,7 +1290,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "Hvis du slår dette av, kan alle ved denne datamaskinen sende mens lommeboken er ulåst."
 
 msgid "Import a dump file"
-msgstr "Importer en dump-fil"
+msgstr "Importer en dumpfil"
 
 msgid "Import a private key"
 msgstr "Importer en privat nøkkel"
@@ -1299,7 +1299,7 @@ msgid "Import a wallet"
 msgstr "Importer en lommebok"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Import avbrutt — WIF ble slettet"
+msgstr "Importen ble avbrutt. Feltet for den private nøkkelen i WIF-format er tømt"
 
 msgid "Import progress"
 msgstr "Importfremdrift"
@@ -1437,7 +1437,7 @@ msgid "Load preview?"
 msgstr "Laste inn forhåndsvisningen?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Vil du laste forhåndsvisningen fra {}? Gatewayen lærer IP-adressen din og hvilket aktivum du åpnet."
+msgstr "Vil du hente forhåndsvisningen fra {}? Gatewayen får vite IP-adressen din og hvilket aktivum du åpnet."
 
 msgid "Loading activity…"
 msgstr "Laster inn aktivitet…"
@@ -1704,7 +1704,7 @@ msgid "New address"
 msgstr "Ny adresse"
 
 msgid "New address error {}"
-msgstr "Ny adresse-feil {}"
+msgstr "Feil ved oppretting av ny adresse: {}"
 
 msgid "New contact"
 msgstr "Ny kontakt"
@@ -1752,7 +1752,7 @@ msgid "No frozen dust"
 msgstr "Ikke noe frosset støv"
 
 msgid "No futures yet"
-msgstr "Ingen future ennå"
+msgstr "Ingen tidslåste betalinger ennå"
 
 msgid "No incoming locks"
 msgstr "Ingen innkommende tidslåser"
@@ -2163,7 +2163,7 @@ msgid "Restore a wallet"
 msgstr "Gjenopprett en lommebok"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Gjenoppretting avbrutt — ordene dine ble slettet"
+msgstr "Gjenopprettingen ble avbrutt. Gjenopprettingsordene du skrev inn, er fjernet fra skjemaet"
 
 msgid "Restore from a backup file"
 msgstr "Gjenopprett fra en sikkerhetskopi"
@@ -2463,7 +2463,7 @@ msgid "Special (future) fee"
 msgstr "Spesialgebyr (tidslåst betaling)"
 
 msgid "Special (future) fee {}"
-msgstr "Spesialgebyr (future) {}"
+msgstr "Spesialgebyr (tidslåst betaling) {}"
 
 msgid "Special fee"
 msgstr "Spesialgebyr"
@@ -2562,7 +2562,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Den utvidede nøkkelen kan ikke leses. Lim den inn igjen, komplett og uten endringer"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Denne filen kan ikke leses som en Raptoreum Core-dump. Velg den filen dumpwallet skrev"
+msgstr "Denne filen kan ikke leses som en dumpfil fra Raptoreum Core. Velg filen som ble opprettet med dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Det er ikke en Raptoreum-adresse. Sjekk den og prøv igjen"
@@ -2574,7 +2574,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "Electrum-serveren får vite hvilke adresser lommeboken har, og hva IP-adressen din er (med mindre en proxy er aktiv). Raptor Lite kontrollerer svarene mot blokkhodene programmet selv har verifisert."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Electrum-serverne klarte ikke å fullføre forespørselen. Bruker peer-til-peer-nettverket i stedet (saktere, mer privat)."
+msgstr "Electrum-serverne klarte ikke å fullføre forespørselen. Lommeboken bruker node-til-node-nettverket i stedet. Det går saktere, men gir bedre personvern."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum-serverne svarte for sakte. Bruker node-til-node-nettverket i stedet. Det er tregere, men gir bedre personvern."
@@ -2616,7 +2616,7 @@ msgid "The change could not be confirmed. Unlock with your new password; if it i
 msgstr "Endringen kunne ikke bekreftes. Lås opp med det nye passordet ditt. Hvis det ikke godtas, fungerer det gamle passordet fortsatt."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "Kontrollsummen stemmer ikke — sjekk ordene på nytt"
+msgstr "Kontrollsummen stemmer ikke. Sjekk gjenopprettingsordene på nytt"
 
 msgid "The code you saved"
 msgstr "Koden du lagret"
@@ -2754,10 +2754,10 @@ msgid "The password you use now"
 msgstr "Passordet du bruker nå"
 
 msgid "The passwords don't match"
-msgstr "Passordene stemmer ikke"
+msgstr "Passordene er ikke like"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Frasen må ha 12 eller 24 ord"
+msgstr "Gjenopprettingsfrasen må bestå av 12 eller 24 ord"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Forhåndsvisningen kunne ikke lastes. Prøv igjen senere"
@@ -2994,7 +2994,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Denne lommeboken har bare importerte nøkler og kan derfor ikke opprette en ny adresse. Velg en av de eksisterende adressene."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Denne lommeboken har for mange betalinger for rask import. Bruker peer-til-peer-nettverket i stedet (saktere, mer privat)."
+msgstr "Denne lommeboken har for mange betalinger til å kunne importeres med «Rask import». Lommeboken bruker node-til-node-nettverket i stedet. Det går saktere, men gir bedre personvern."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Lommeboken har for mange mynter med små beløp til at alle kan sendes i én transaksjon."
@@ -3078,7 +3078,7 @@ msgid "Total leaving your wallet"
 msgstr "Totalt ut av lommeboken"
 
 msgid "Total leaving your wallet {}"
-msgstr "Totalt forlater lommeboken {}"
+msgstr "Totalt trekk fra lommeboken din {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Totalt trekkes {} fra lommeboken din (bare gebyrer)"
@@ -3462,10 +3462,10 @@ msgid "You receive"
 msgstr "Du mottar"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "Du har skrevet 12 ord — bytt til 12 over (eller fortsett å skrive)"
+msgstr "Du har skrevet 12 ord. Velg 12 ord ovenfor (eller fortsett å skrive)"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "Du har skrevet 24 ord — bytt til 24 over"
+msgstr "Du har skrevet 24 ord. Velg 24 ord ovenfor"
 
 msgid "Your 12 or 24 words"
 msgstr "Dine 12 eller 24 ord"
@@ -3546,7 +3546,7 @@ msgid "auto_lock_minutes must be an integer"
 msgstr "auto_lock_minutes må være et heltall"
 
 msgid "available {} RTM"
-msgstr "tilgjengelig {} RTM"
+msgstr "tilgjengelig: {} RTM"
 
 msgid "bottom sheet"
 msgstr "Panel nederst"
@@ -3558,7 +3558,7 @@ msgid "change error"
 msgstr "feil ved endring"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "sjekker tidligere blokker for nylig dekkede adresser"
+msgstr "sjekker tidligere blokker for adresser som nylig ble tatt med i søket"
 
 msgid "checking {} withheld transactions"
 msgstr "sjekker {} tilbakeholdte transaksjoner"
@@ -3648,7 +3648,7 @@ msgid "fetch previews without asking"
 msgstr "henter forhåndsvisninger uten å spørre"
 
 msgid "few peers: {}"
-msgstr "få peers: {}"
+msgstr "få noder: {}"
 
 msgid "field"
 msgstr "felt"
@@ -3750,7 +3750,7 @@ msgid "locked"
 msgstr "låst"
 
 msgid "looking for fast peers"
-msgstr "søker etter raske peers"
+msgstr "søker etter raske noder"
 
 msgid "name check card"
 msgstr "navnekontrollkort"
@@ -3819,13 +3819,13 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… eller lim inn"
 
 msgid "reading 1 block for futures and assets"
-msgstr "leser 1 blokk for future og aktivum"
+msgstr "leser 1 blokk for å finne tidslåste betalinger og aktiva"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "leser {} blokker for future og aktivum"
+msgstr "leser {} blokker for å finne tidslåste betalinger og aktiva"
 
 msgid "reconnect failed: {}"
-msgstr "tilkobling mislyktes: {}"
+msgstr "kunne ikke koble til på nytt: {}"
 
 msgid "refused a link outside the explorer: {}"
 msgstr "avviste en lenke utenfor utforskeren: {}"
@@ -3879,10 +3879,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled må være en boolsk verdi"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "RTM-veksel under støv {} sats absorbert i gebyret"
+msgstr "Vekselbeløpet på {} sats i RTM er under minstegrensen og inngår derfor i gebyret"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "veksel under støv {} sats absorbert i gebyret"
+msgstr "Vekselbeløpet på {} sats er under minstegrensen og inngår derfor i gebyret"
 
 msgid "subnet"
 msgstr "subnett"
@@ -3912,7 +3912,7 @@ msgid "this future costs "
 msgstr "denne betalingen med tidslås koster "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "denne future-betalingen koster {} RTM i nettverksgebyr i tillegg til utvinners gebyr"
+msgstr "Denne tidslåste betalingen koster {} RTM i nettverksgebyr i tillegg til utvinningsgebyret"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format må være \"12h\" eller \"24h\" (fikk {})"
@@ -3924,10 +3924,10 @@ msgid "time_zone_manual must be a boolean"
 msgstr "time_zone_manual må være en boolsk verdi"
 
 msgid "toggle"
-msgstr "bytt"
+msgstr "bryter"
 
 msgid "tomorrow around {}"
-msgstr "i morgen rundt {}"
+msgstr "i morgen ca. {}"
 
 msgid "two_step_nudge must be \"later\" or \"dismissed\""
 msgstr "two_step_nudge må være \"later\" eller \"dismissed\""
@@ -4029,19 +4029,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} av {} slått sammen. 1 transaksjon ble ikke godtatt"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} av {} samlet; 1 transaksjon ble ikke akseptert: dens {} er uendret"
+msgstr "{} av {} slått sammen. 1 transaksjon ble ikke godtatt. I den transaksjonen er {} uendret."
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} av {} samlet; 1 transaksjon ble ikke akseptert: dens {} er uendret"
+msgstr "{} av {} slått sammen. 1 transaksjon ble ikke godtatt. I den transaksjonen er {} uendret."
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} av {} slått sammen. {} transaksjoner ble ikke godtatt"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} av {} samlet; {} transaksjoner ble ikke akseptert: deres {} er uendret"
+msgstr "{} av {} slått sammen. {} transaksjoner ble ikke godtatt. I disse transaksjonene er {} uendret."
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} av {} samlet; {} transaksjoner ble ikke akseptert: deres {} er uendret"
+msgstr "{} av {} slått sammen. {} transaksjoner ble ikke godtatt. I disse transaksjonene er {} uendret."
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} av {} nettverksnoder er tilkoblet, {} {}"
@@ -4114,3 +4114,11 @@ msgstr "{}{} kan ikke registreres fordi lommeboken ikke kan skrive til filen med
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} har endret seg. Lommeboken bruker derfor ikke denne serveren. Serveren kan ha en ny nøkkel, eller noen kan fange opp trafikken mellom lommeboken og serveren."
+
+msgctxt "destination"
+msgid "To"
+msgstr "Til"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Gjenopprett"

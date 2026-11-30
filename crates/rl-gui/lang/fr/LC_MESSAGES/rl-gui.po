@@ -243,7 +243,7 @@ msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
 msgstr "Adresses enregistrées pour vos paiements. Les fonds envoyés à ces adresses quittent ce portefeuille."
 
 msgid "All"
-msgstr "Toutes"
+msgstr "Tout"
 
 msgid "All "
 msgstr "Les "
@@ -2082,7 +2082,7 @@ msgid "Receive"
 msgstr "Recevoir"
 
 msgid "Received"
-msgstr "Reçues"
+msgstr "Reçu"
 
 msgid "Received funds can be spent after 1 block, before they read Confirmed."
 msgstr "Les fonds reçus peuvent être dépensés après 1 bloc, avant l’affichage du statut « Confirmé »."
@@ -2337,7 +2337,7 @@ msgid "Sending…"
 msgstr "Envoi…"
 
 msgid "Sent"
-msgstr "Envoyées"
+msgstr "Envoyé"
 
 msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Envoyé à un seul pair — le second n'a pas accepté l'envoi"
@@ -4093,3 +4093,11 @@ msgstr "{}{} ne peut pas être enregistré, car il est impossible d'écrire dans
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} a changé. Le portefeuille n'utilise pas ce serveur. Le serveur a peut-être changé de clé ou la connexion est peut-être interceptée"
+
+msgctxt "destination"
+msgid "To"
+msgstr "À"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Restaurer"

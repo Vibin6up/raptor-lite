@@ -48,10 +48,10 @@ msgid "\"{}\" is not a valid host:port server entry"
 msgstr "Hindi wasto ang \"{}\" bilang entry ng server na dapat nasa anyong host:port"
 
 msgid "#{} is listed twice"
-msgstr "#{} ay nakalista nang dalawang beses"
+msgstr "Dalawang beses na nakalista ang #{}"
 
 msgid "#{} is not held"
-msgstr "#{} ay hindi hawak"
+msgstr "Hindi hawak ang #{}"
 
 msgid "(unknown)"
 msgstr "(hindi alam)"
@@ -60,7 +60,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr ", at nabigo rin ang pag-restart gamit ang dating mga setting ({})"
 
 msgid ", ready {}"
-msgstr ", handa {}"
+msgstr ", handa na: {}"
 
 msgid ", whichever comes first"
 msgstr ", alinman ang mauna"
@@ -264,7 +264,7 @@ msgid "Amount ({})"
 msgstr "Halaga ({})"
 
 msgid "Amount copied"
-msgstr "Kopyado ang halaga"
+msgstr "Nakopya ang halaga"
 
 msgid "Amount is too large"
 msgstr "Masyadong malaki ang halaga"
@@ -392,6 +392,9 @@ msgstr "Magagamit"
 msgid "Available "
 msgstr "Magagamit "
 
+msgid "Available: {} RTM"
+msgstr "Magagamit: {} RTM"
+
 msgid "Available: … RTM"
 msgstr "Magagamit: … RTM"
 
@@ -453,10 +456,10 @@ msgid "Cancel"
 msgstr "Kanselahin"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Hindi makopya dahil sa maraming address"
+msgstr "Hindi makopya dahil may higit sa isang address"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Hindi makopya dahil sa maraming output"
+msgstr "Hindi makopya dahil may higit sa isang output"
 
 msgid "Catching up 1 new block"
 msgstr "Sini-sync ang 1 bagong block"
@@ -528,7 +531,7 @@ msgid "Choose a wallet name"
 msgstr "Pumili ng pangalan ng wallet"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Pumili kung paano magsisimula: gumawa ng bagong purse, i-restore mula sa mga salita ng pag-restore o backup file, o i-import ang private key o dump file."
+msgstr "Piliin kung paano magsisimula: gumawa ng bagong wallet, i-restore ang wallet gamit ang mga salita o backup file nito, o mag-import ng private key o dump file."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pumili ng isa sa mga sariling address ng wallet na ito"
@@ -794,6 +797,9 @@ msgstr "Kasalukuyang password"
 msgid "Custom fee (sat/vB)"
 msgstr "Custom na bayad (sat/vB)"
 
+msgid "Custom · {} sat/vB"
+msgstr "Sariling rate · {} sat/vB"
+
 msgid "Dark"
 msgstr "Madilim"
 
@@ -817,6 +823,9 @@ msgstr "Bilang ng desimal"
 
 msgid "Decimals"
 msgstr "Bilang ng desimal"
+
+msgid "Decimals: {}"
+msgstr "Bilang ng digit pagkatapos ng tuldok: {}"
 
 msgid "Delete"
 msgstr "Burahin"
@@ -927,7 +936,7 @@ msgid "Enter a password."
 msgstr "Ilagay ang password."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Ilagay ang wastong 12 o 24 salitang phrase"
+msgstr "Maglagay ng wastong pariralang may 12 o 24 na salita"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Maglagay ng wastong RTM address na tatanggap ng mga yunit na na-mint."
@@ -1110,7 +1119,7 @@ msgid "Futures"
 msgstr "Mga Future"
 
 msgid "Futures history"
-msgstr "History ng future"
+msgstr "Kasaysayan ng futures"
 
 msgid "General"
 msgstr "Pangkalahatan"
@@ -1132,6 +1141,9 @@ msgstr "Itago ang mga salita"
 
 msgid "Hides in {}:{}"
 msgstr "Itatago pagkalipas ng {}:{}"
+
+msgid "History"
+msgstr "Kasaysayan"
 
 msgid "Hours"
 msgstr "Oras"
@@ -1185,7 +1197,7 @@ msgid "Import a wallet"
 msgstr "Mag-import ng wallet"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Na-cancel ang import — na-clear ang WIF"
+msgstr "Kinansela ang pag-import. Nabura ang inilagay na WIF"
 
 msgid "Import progress"
 msgstr "Progreso ng pag-import"
@@ -1210,6 +1222,9 @@ msgstr "Mga papasok na coin mula sa mga transaksyong wala pa sa block."
 
 msgid "Incoming locks"
 msgstr "Mga papasok na lock"
+
+msgid "Info: {}"
+msgstr "Impormasyon: {}"
 
 msgid "Ink"
 msgstr "Tinta"
@@ -1272,7 +1287,7 @@ msgid "Latest release: {}"
 msgstr "Pinakabagong release: {}"
 
 msgid "Latest release: {}  ·  update available"
-msgstr "Pinakabagong release: {} · update available"
+msgstr "Pinakabagong release: {} · may update"
 
 msgid "Leave"
 msgstr "Umalis"
@@ -1299,7 +1314,7 @@ msgid "Load preview?"
 msgstr "I-load ang preview?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "I-load ang preview mula sa {}? Natututo ng gateway ang iyong IP address at aling asset ang binuksan mo."
+msgstr "I-load ang preview mula sa {}? Malalaman ng gateway ang iyong IP address at kung aling asset ang binuksan mo."
 
 msgid "Loading activity…"
 msgstr "Naglo-load ng aktibidad…"
@@ -1437,7 +1452,7 @@ msgid "Miner fee "
 msgstr "Bayad sa miner "
 
 msgid "Miner fee {}"
-msgstr "Bayad ng miner {}"
+msgstr "Bayad sa miner {}"
 
 msgid "Minimize"
 msgstr "I-minimize"
@@ -1458,7 +1473,7 @@ msgid "Mint to another wallet?"
 msgstr "Mint sa ibang wallet?"
 
 msgid "Mint to {}"
-msgstr "Mint sa {}"
+msgstr "I-mint sa {}"
 
 msgid "Minted asset"
 msgstr "Na-mint ang asset"
@@ -1467,7 +1482,7 @@ msgid "Minted to"
 msgstr "Na-mint sa"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Minted sa {} · labas ng purse na ito"
+msgstr "Na-mint sa {} · nasa labas ng wallet na ito"
 
 msgid "Minted {}"
 msgstr "Na-mint ang {}"
@@ -1539,7 +1554,7 @@ msgid "New address"
 msgstr "Bagong address"
 
 msgid "New address error {}"
-msgstr "Error sa bagong address {}"
+msgstr "Error sa paggawa ng bagong address: {}"
 
 msgid "New contact"
 msgstr "Bagong contact"
@@ -1587,7 +1602,7 @@ msgid "No frozen dust"
 msgstr "Walang naka-freeze na dust"
 
 msgid "No futures yet"
-msgstr "Wala pang future"
+msgstr "Wala pang futures"
 
 msgid "No incoming locks"
 msgstr "Walang papasok na lock"
@@ -1859,6 +1874,9 @@ msgstr "Naka-off ang mga preview."
 msgid "Price not available right now. Trying again in a few minutes."
 msgstr "Hindi available ang presyo ngayon. Susubok ulit pagkalipas ng ilang minuto."
 
+msgid "Priority · {} sat/vB"
+msgstr "Prayoridad · {} sat/vB"
+
 msgid "Private"
 msgstr "Pribado"
 
@@ -1905,7 +1923,7 @@ msgid "Received {}"
 msgstr "Natanggap {}"
 
 msgid "Receiving address {}"
-msgstr "Address ng pagtanggap {}"
+msgstr "Address para sa pagtanggap {}"
 
 msgid "Recent activity"
 msgstr "Kamakailang aktibidad"
@@ -1917,7 +1935,7 @@ msgid "Recipient gets"
 msgstr "Matatanggap ng tagatanggap"
 
 msgid "Recipient gets {}"
-msgstr "Natatanggap ng tagatanggap {}"
+msgstr "Matatanggap ng padadalhan ang {}"
 
 msgid "Reconnecting"
 msgstr "Kumokonekta ulit"
@@ -1953,13 +1971,13 @@ msgid "Reset network settings"
 msgstr "I-reset ang mga setting ng network"
 
 msgid "Restore"
-msgstr "Ibalik sa dating laki"
+msgstr "I-restore"
 
 msgid "Restore a wallet"
 msgstr "Mag-restore ng wallet"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Na-cancel ang restore — na-clear ang iyong mga salita"
+msgstr "Kinansela ang pag-restore. Nabura ang mga inilagay mong salita"
 
 msgid "Restore from a backup file"
 msgstr "I-restore mula sa backup file"
@@ -2139,7 +2157,7 @@ msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Ipinadala sa isang peer lamang — hindi tinanggap ng ikalawang peer"
 
 msgid "Sent {}"
-msgstr "Ipinadala {}"
+msgstr "Ipinadala: {}"
 
 msgid "Sent {}…{}"
 msgstr "Ipinadala {}…{}"
@@ -2349,7 +2367,7 @@ msgid "That extended key can't be read. Paste it again, complete and without cha
 msgstr "Hindi mababasa ang extended key na iyan. I-paste ulit ito, kumpleto at walang pagbabago"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
-msgstr "Hindi mababasa ang file na iyan bilang Raptoreum Core dump. Piliin ang file na isinulat ng dumpwallet"
+msgstr "Hindi mabasa ang file na iyan bilang Raptoreum Core dump. Piliin ang file na ginawa ng dumpwallet"
 
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Hindi ito Raptoreum address. Suriin ito at subukang muli"
@@ -2544,7 +2562,7 @@ msgid "The passwords don't match"
 msgstr "Hindi tumutugma ang mga password"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Kailangan ng 12 o 24 salita ang phrase"
+msgstr "Dapat may 12 o 24 na salita ang parirala"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Hindi ma-load ang preview. Subukan ulit mamaya"
@@ -2730,7 +2748,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Maaari pa ring makumpirma ang bayad na ito. Tingnan ang Aktibidad bago magpadala ulit"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Maaaring magpatuloy pa rin ang bayad na ito; suriin ang Activity bago magpadala ulit."
+msgstr "Maaari pa ring matuloy ang pagbabayad na ito. Tingnan ang Activity bago magpadala ulit."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Nag-expire na o napalitan ang planong ito. Walang ipinadala. Suriin ulit"
@@ -2739,7 +2757,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Ang preview na ito ay hindi larawang kayang ipakita ng wallet"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Kinakailangan ng restore na ito ang {} salita — {} ang iyong naka-type"
+msgstr "Kailangan ng {} salita para sa pag-restore na ito. {} na ang na-type mo"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Sa prosesong ito, pagsasamahin ng 1 transaksyon ang {} sa iisang output."
@@ -2778,7 +2796,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Mga na-import na key lang ang nasa wallet na ito, kaya hindi ito makagawa ng bagong address. Pumili ng isa sa mga address nito."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Masyadong maraming bayad ang wallet na ito para sa mabilis na import. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+msgstr "Masyadong maraming pagbabayad sa wallet na ito para sa Mabilis na pag-import. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Napakaraming maliliit na coin sa wallet na ito para maipadala lahat sa iisang transaksyon."
@@ -2856,7 +2874,7 @@ msgid "Total leaving your wallet"
 msgstr "Kabuuang mababawas sa iyong wallet"
 
 msgid "Total leaving your wallet {}"
-msgstr "Kabuuang lumalabas mula sa iyong purse {}"
+msgstr "Kabuuang ibabawas sa iyong wallet: {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Kabuuang mababawas sa wallet mo: {} (mga bayad lang)"
@@ -2868,7 +2886,7 @@ msgid "Total sent {}"
 msgstr "Kabuuang ipinadala {}"
 
 msgid "Total {}"
-msgstr "Kabuuang {}"
+msgstr "Kabuuan: {}"
 
 msgid "Transaction detail"
 msgstr "Detalye ng Transaksyon"
@@ -2977,6 +2995,9 @@ msgstr "I-unfreeze"
 
 msgid "Unique IDs"
 msgstr "Mga natatanging ID"
+
+msgid "Unique IDs: {}"
+msgstr "Mga natatanging ID: {}"
 
 msgid "Unknown script"
 msgstr "Hindi kilalang script"
@@ -3183,7 +3204,7 @@ msgid "Word {} is wrong — check your notes"
 msgstr "Mali ang salita {} — tingnan ang isinulat mong mga salita"
 
 msgid "Word {} isn't in the list"
-msgstr "Hindi nasa listahan ang salita {}"
+msgstr "Wala sa listahan ang salitang {}"
 
 msgid "Words hide in 1 minute"
 msgstr "Itatago ang mga salita pagkalipas ng 1 minuto"
@@ -3231,10 +3252,10 @@ msgid "You receive"
 msgstr "Matatanggap mo"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "12 salita ang naka-type — i-switch sa 12 sa itaas (o magpatuloy sa pag-type)"
+msgstr "Nakapag-type ka na ng 12 salita. Piliin ang 12 sa itaas (o magpatuloy sa pag-type)"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "24 salita ang naka-type — i-switch sa 24 sa itaas"
+msgstr "Nakapag-type ka na ng 24 salita. Piliin ang 24 sa itaas"
 
 msgid "Your 12 or 24 words"
 msgstr "Ang iyong 12 o 24 na salita"
@@ -3314,6 +3335,9 @@ msgstr "error sa auto-lock"
 msgid "auto_lock_minutes must be an integer"
 msgstr "Ang auto_lock_minutes ay dapat integer"
 
+msgid "available {} RTM"
+msgstr "magagamit na {} RTM"
+
 msgid "cannot resolve the data dir: {}"
 msgstr "hindi matukoy ang lokasyon ng data folder: {}"
 
@@ -3321,10 +3345,10 @@ msgid "change error"
 msgstr "error sa pagpapalit ng password"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "sinusuri ang mga dating block para sa mga bagong saklaw na address"
+msgstr "sinusuri ang mga naunang block para sa mga address na ngayon lang nasasaklaw"
 
 msgid "checking {} withheld transactions"
-msgstr "sinusuri ang {} na hawak na transaksyon"
+msgstr "sinusuri ang {} transaksyong hindi muna inilabas"
 
 msgid "clipboard unavailable or no address"
 msgstr "hindi available ang clipboard o walang address"
@@ -3408,7 +3432,7 @@ msgid "fetch previews without asking"
 msgstr "kunin ang mga preview nang hindi muna nagtatanong"
 
 msgid "few peers: {}"
-msgstr "ilang peer: {}"
+msgstr "kakaunti ang mga peer: {}"
 
 msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
 msgstr "Ang gui.toml ay walang laman; binubuksan ang backup (gui.toml.bak)"
@@ -3426,7 +3450,7 @@ msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: hindi kilala ang time_zone; ginagamit ang natukoy na time zone"
 
 msgid "history re-fetched: {}"
-msgstr "nakakuha ulit ng kasaysayan: {}"
+msgstr "muling kinuha ang kasaysayan: {}"
 
 msgid "import warning {}: {}"
 msgstr "babala sa pag-import {}: {}"
@@ -3459,7 +3483,7 @@ msgid "is worth less than the fee to move it, so it stays"
 msgstr "mas mababa ang halaga kaysa sa bayad upang ilipat ito, kaya mananatili ito"
 
 msgid "just now"
-msgstr "ngayong araw"
+msgstr "ngayon lang"
 
 msgid "latest release"
 msgstr "pinakabagong release"
@@ -3468,7 +3492,7 @@ msgid "locked"
 msgstr "nakakandado"
 
 msgid "looking for fast peers"
-msgstr "naghahanap ng mabilis na peer"
+msgstr "naghahanap ng mabibilis na peer"
 
 msgid "name check card"
 msgstr "card ng pagsusuri ng pangalan"
@@ -3537,13 +3561,13 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… o i-paste"
 
 msgid "reading 1 block for futures and assets"
-msgstr "binabasa ang 1 block para sa future at asset"
+msgstr "binabasa ang 1 block para sa mga futures at asset"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "binabasa ang {} block para sa future at asset"
+msgstr "binabasa ang {} block para sa mga futures at asset"
 
 msgid "reconnect failed: {}"
-msgstr "nabigo ang koneksyon: {}"
+msgstr "nabigo ang muling pagkonekta: {}"
 
 msgid "refused a link outside the explorer: {}"
 msgstr "Tinanggihan ang link sa labas ng explorer: {}"
@@ -3591,10 +3615,13 @@ msgid "socks5_enabled must be a boolean"
 msgstr "Ang socks5_enabled ay dapat boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "sub-dust RTM change {} sats ay inabsorb sa bayad"
+msgstr "isinama sa bayad ang sukling RTM na {} sats dahil mas mababa ito sa dust threshold"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "sub-dust change {} sats ay inabsorb sa bayad"
+msgstr "isinama sa bayad ang sukling {} sats dahil mas mababa ito sa dust threshold"
+
+msgid "subnets"
+msgstr "subnet"
 
 msgid "the name contains a control character"
 msgstr "ang pangalan ay may control character"
@@ -3618,7 +3645,7 @@ msgid "this future costs "
 msgstr "ang gastos sa Future na ito ay "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "kumakain ang future na ito ng {} RTM sa network fee sa ibabaw ng miner fee"
+msgstr "may karagdagang bayad sa network na {} RTM para sa future na ito, bukod sa bayad sa miner"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "Dapat \"12h\" o \"24h\" ang time_format (nakalagay ang {})"
@@ -3633,7 +3660,7 @@ msgid "toggle"
 msgstr "i-toggle"
 
 msgid "tomorrow around {}"
-msgstr "bukas tungkol sa {}"
+msgstr "bukas bandang {}"
 
 msgid "two_step_nudge must be \"later\" or \"dismissed\""
 msgstr "Ang two_step_nudge ay dapat \"later\" o \"dismissed\""
@@ -3678,7 +3705,7 @@ msgid "your IPFS gateway"
 msgstr "ang iyong IPFS gateway"
 
 msgid "{} (yours) {}"
-msgstr "{} (iyon) {}"
+msgstr "{} (sa iyo) {}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} beses)"
@@ -3704,6 +3731,9 @@ msgstr "{} h na ang nakalipas"
 msgid "{} hours"
 msgstr "{} oras"
 
+msgid "{} inputs"
+msgstr "{} input"
+
 msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
 msgstr "Hindi isasama ang {} naka-lock na collateral ng smartnode ({} RTM) at mananatili ang mga ito sa wallet."
 
@@ -3723,19 +3753,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "Napagsama ang {} sa {}. Hindi tinanggap ang 1 transaksyon"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} ng {} ay pinagsama; 1 transaksyon ay hindi tinanggap: ang kanyang {} ay hindi nabago"
+msgstr "{} mula sa kabuuang {} ang pinagsama. Hindi tinanggap ang 1 transaksyon. Hindi nagbago ang {} nito"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} ng {} ay pinagsama; 1 transaksyon ay hindi tinanggap: ang kanyang {} ay hindi nabago"
+msgstr "{} mula sa kabuuang {} ang pinagsama. Hindi tinanggap ang 1 transaksyon. Hindi nagbago ang {} nito"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "Napagsama ang {} sa {}. Hindi tinanggap ang {} transaksyon"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} ng {} ay pinagsama; {} transaksyon ay hindi tinanggap: ang kanilang {} ay hindi nabago"
+msgstr "{} mula sa kabuuang {} ang pinagsama. Hindi tinanggap ang {} transaksyon. Hindi nagbago ang {} ng mga transaksyong iyon"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} ng {} ay pinagsama; {} transaksyon ay hindi tinanggap: ang kanilang {} ay hindi nabago"
+msgstr "{} mula sa kabuuang {} ang pinagsama. Hindi tinanggap ang {} transaksyon. Hindi nagbago ang {} ng mga transaksyong iyon"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} sa {} peer ang konektado, {} {}"
@@ -3785,14 +3815,20 @@ msgstr "{} · hindi na-verify ang metadata — naka-disable ang pagpapadala"
 msgid "{} · outside this wallet"
 msgstr "{} · nasa labas ng wallet na ito"
 
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} mint = {} {}"
+
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Tinanggihan ito ng isang peer ({}). {}. {}"
 
 msgid "{}/{} Peers - {} {}"
 msgstr "{}/{} Peer - {} {}"
 
+msgid "{}: met"
+msgstr "{}: natugunan"
+
 msgid "{}: not met"
-msgstr "{}: hindi met"
+msgstr "{}: hindi natugunan"
 
 msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
 msgstr "{}{} ay hindi masuri dahil sira ang file ng mga naka-save na sertipiko ({} sa data folder). Dahil dito, hindi ginagamit ng wallet ang server na ito. Ilipat muna ang file na iyon sa ibang lokasyon para magsimula ulit"
@@ -3802,3 +3838,11 @@ msgstr "{}{} ay hindi maitala dahil hindi masulatan ang file ng mga naka-save na
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} ay nagbago, kaya hindi ginagamit ng wallet ang server na ito. Maaaring may bagong key ang server o may sumasagap sa koneksyon"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Papunta sa"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Ibalik sa dating laki"

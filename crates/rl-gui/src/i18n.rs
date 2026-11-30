@@ -362,7 +362,8 @@ pub fn count_placeholders(s: &str) -> usize {
 }
 
 /// Parse a `.po` file into `(msgid, msgstr)` pairs. Comments and `#, fuzzy`
-/// entries (unreviewed) are skipped, as is an entry with an empty msgid (the
+/// entries (unreviewed) are skipped, so are entries with a context (only the
+/// Slint side has those), as is an entry with an empty msgid (the
 /// header) or msgstr. A quoted line continues the text before it. No input
 /// can panic it — the result is simply smaller.
 #[must_use]
@@ -380,6 +381,8 @@ pub fn parse_po(src: &str) -> HashMap<String, String> {
         let line = raw.trim();
         if line.starts_with('#') {
             next_fuzzy |= line.starts_with("#,") && line.contains("fuzzy");
+        } else if line.starts_with("msgctxt ") {
+            next_fuzzy = true;
         } else if let Some(rest) = line.strip_prefix("msgid ") {
             keep(&mut out, &id, &text, fuzzy);
             id = unquote(rest);
@@ -449,6 +452,10 @@ msgstr "unscharf"
 msgid "Settings"
 msgstr "Einstellungen"
 
+msgctxt "window"
+msgid "Settings"
+msgstr "Fenster"
+
 msgid "A long "
 "text"
 msgstr ""
@@ -484,7 +491,7 @@ msgstr "Lese {1} von {0} Blöcken"
             t.get("Reading {} of {} blocks").map(String::as_str),
             Some("Lese {1} von {0} Blöcken")
         );
-        // fuzzy, obsolete, empty-msgstr and header entries are all skipped
+        // fuzzy, obsolete, context, empty-msgstr and header entries are all skipped
         assert!(!t.contains_key("fuzzy one"));
         assert!(!t.contains_key("obsolete"));
         assert!(!t.contains_key("untranslated"));

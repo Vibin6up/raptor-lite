@@ -54,7 +54,7 @@ msgid "#{} is listed twice"
 msgstr "#{} disenaraikan dua kali"
 
 msgid "#{} is not held"
-msgstr "#{} tidak dipegang"
+msgstr "#{} tiada dalam pegangan"
 
 msgid "(unknown)"
 msgstr "(tidak diketahui)"
@@ -111,13 +111,13 @@ msgid "12 words"
 msgstr "12 perkataan"
 
 msgid "12-hour"
-msgstr "12-jam"
+msgstr "12 jam"
 
 msgid "24 words"
 msgstr "24 perkataan"
 
 msgid "24-hour"
-msgstr "24-jam"
+msgstr "24 jam"
 
 msgid "2FA code"
 msgstr "Kod 2FA"
@@ -348,16 +348,16 @@ msgid "Ask the Electrum servers"
 msgstr "Minta maklumat daripada pelayan Electrum"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "Minta {} untuk metadata aset ini? Pelayan akan mengetahui anda berminat dengan aset ini."
+msgstr "Minta metadata aset ini daripada {}? Pelayan akan mengetahui bahawa anda berminat dengan aset ini."
 
 msgid "Asking the Electrum servers"
 msgstr "Meminta maklumat daripada pelayan Electrum"
 
 msgid "Asking the server…"
-msgstr "Minta pelayan…"
+msgstr "Sedang meminta metadata daripada pelayan…"
 
 msgid "Asking {}…"
-msgstr "Minta {}…"
+msgstr "Sedang meminta metadata daripada {}…"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Menghantar pertanyaan kepada pelayan Electrum. Pelayan dapat melihat alamat IP anda dan alamat yang anda semak (VPN menyembunyikan alamat IP anda)."
@@ -504,10 +504,10 @@ msgid "Cancel"
 msgstr "Batal"
 
 msgid "Cannot copy due to multiple addresses"
-msgstr "Tidak dapat salin kerana pelbagai alamat"
+msgstr "Tidak dapat menyalin kerana terdapat lebih daripada satu alamat"
 
 msgid "Cannot copy due to multiple outputs"
-msgstr "Tidak dapat salin kerana pelbagai output"
+msgstr "Tidak dapat menyalin kerana terdapat lebih daripada satu output"
 
 msgid "Catching up 1 new block"
 msgstr "Menyegerakkan 1 blok baharu"
@@ -582,7 +582,7 @@ msgid "Choose a wallet name"
 msgstr "Pilih nama dompet"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "Pilih cara untuk bermula: cipta dana baharu, pulih daripada perkataan atau fail salinan sandaran, atau import kunci peribadi atau fail dump."
+msgstr "Pilih cara untuk bermula: cipta dompet baharu, pulihkan dompet menggunakan perkataan pemulihan atau fail sandaran, atau import kunci peribadi atau fail dump."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pilih salah satu alamat milik dompet ini"
@@ -891,7 +891,7 @@ msgid "Decimals"
 msgstr "Tempat perpuluhan"
 
 msgid "Decimals: {}"
-msgstr "Perpuluhan: {}"
+msgstr "Tempat perpuluhan: {}"
 
 msgid "Delete"
 msgstr "Padam"
@@ -1014,7 +1014,7 @@ msgid "Enter a password."
 msgstr "Masukkan kata laluan."
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "Masukkan frasa 12 atau 24 perkataan yang sah"
+msgstr "Masukkan frasa sah yang mengandungi 12 atau 24 perkataan"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Masukkan alamat RTM yang sah untuk menerima unit yang ditempa."
@@ -1158,7 +1158,7 @@ msgid "Fee must be {} sat/vB"
 msgstr "Kadar yuran mestilah {} sat/vB"
 
 msgid "Fee {}"
-msgstr "Bayaran {}"
+msgstr "Fi {}"
 
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Mendapatkan harga semasa RTM daripada CoinGecko. Permintaan itu mendedahkan alamat IP anda kepada CoinGecko."
@@ -1200,7 +1200,7 @@ msgid "Futures"
 msgstr "Future"
 
 msgid "Futures history"
-msgstr "Sejarah masa depan"
+msgstr "Sejarah transaksi berjangka"
 
 msgid "General"
 msgstr "Am"
@@ -1287,7 +1287,7 @@ msgid "Import a wallet"
 msgstr "Import dompet"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "Import dibatalkan — WIF telah dikosongkan"
+msgstr "Import dibatalkan — medan kunci peribadi WIF telah dikosongkan"
 
 msgid "Import progress"
 msgstr "Kemajuan import"
@@ -1383,10 +1383,10 @@ msgid "Later"
 msgstr "Kemudian"
 
 msgid "Latest release: {}"
-msgstr "Rilisan terkini: {}"
+msgstr "Keluaran terkini: {}"
 
 msgid "Latest release: {}  ·  update available"
-msgstr "Rilisan terkini: {}  ·  kemas kini tersedia"
+msgstr "Keluaran terkini: {}  ·  kemas kini tersedia"
 
 msgid "Leave"
 msgstr "Keluar"
@@ -1416,7 +1416,7 @@ msgid "Load preview?"
 msgstr "Muat pratonton?"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "Muat pratonton dari {}? Gerbang akan mengetahui alamat IP anda dan aset yang dibuka."
+msgstr "Muatkan pratonton daripada {}? Gerbang itu akan mengetahui alamat IP anda dan aset yang anda buka."
 
 msgid "Loading activity…"
 msgstr "Memuatkan aktiviti…"
@@ -1560,7 +1560,7 @@ msgid "Miner fee "
 msgstr "Yuran pelombong "
 
 msgid "Miner fee {}"
-msgstr "Bayaran penambang {}"
+msgstr "Fi pelombong {}"
 
 msgid "Minimize"
 msgstr "Minimumkan"
@@ -1590,7 +1590,7 @@ msgid "Mint to another wallet?"
 msgstr "Tempa ke dompet lain?"
 
 msgid "Mint to {}"
-msgstr "Cetak ke {}"
+msgstr "Tempa ke {}"
 
 msgid "Mint {}"
 msgstr "Tempa {}"
@@ -1605,7 +1605,7 @@ msgid "Minted to"
 msgstr "Alamat penerima penempaan"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "Dicetak ke {} · di luar dana ini"
+msgstr "Ditempa ke {} · di luar dompet ini"
 
 msgid "Minted {}"
 msgstr "{} ditempa"
@@ -1680,7 +1680,7 @@ msgid "New address"
 msgstr "Alamat baharu"
 
 msgid "New address error {}"
-msgstr "Ralat alamat baharu {}"
+msgstr "Ralat semasa menjana alamat baharu: {}"
 
 msgid "New contact"
 msgstr "Kenalan baharu"
@@ -1728,7 +1728,7 @@ msgid "No frozen dust"
 msgstr "Tiada habuk beku"
 
 msgid "No futures yet"
-msgstr "Tiada masa depan lagi"
+msgstr "Belum ada transaksi berjangka"
 
 msgid "No incoming locks"
 msgstr "Tiada Future masuk yang dikunci"
@@ -1869,7 +1869,7 @@ msgid "Open Input Consolidation"
 msgstr "Buka Penyatuan Input"
 
 msgid "Open address {} in the explorer"
-msgstr "Buka alamat {} dalam pelayar"
+msgstr "Buka alamat {} dalam penjelajah blok"
 
 msgid "Open asset details"
 msgstr "Buka butiran aset"
@@ -2133,13 +2133,13 @@ msgid "Reset network settings"
 msgstr "Set semula tetapan rangkaian"
 
 msgid "Restore"
-msgstr "Pulihkan saiz"
+msgstr "Pulihkan"
 
 msgid "Restore a wallet"
 msgstr "Pulihkan dompet"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "Pulih dibatalkan — perkataan anda telah dikosongkan"
+msgstr "Pemulihan dibatalkan — medan perkataan pemulihan telah dikosongkan"
 
 msgid "Restore from a backup file"
 msgstr "Pulihkan daripada fail salinan sandaran"
@@ -2385,7 +2385,7 @@ msgid "Show WIF"
 msgstr "Papar WIF"
 
 msgid "Show details"
-msgstr "Tunjuk butiran"
+msgstr "Papar butiran"
 
 msgid "Show more"
 msgstr "Papar lagi"
@@ -2406,7 +2406,7 @@ msgid "Show words (the backup)"
 msgstr "Papar perkataan pemulihan (salinan sandaran)"
 
 msgid "Show {}"
-msgstr "Tunjuk {}"
+msgstr "Papar {}"
 
 msgid "Showing the words failed — try again"
 msgstr "Gagal memaparkan perkataan pemulihan — cuba lagi"
@@ -2433,13 +2433,13 @@ msgid "Special (asset) fee"
 msgstr "Yuran khas (aset)"
 
 msgid "Special (asset) fee {}"
-msgstr "Bayaran khas (aset) {}"
+msgstr "Fi khas (aset) {}"
 
 msgid "Special (future) fee"
 msgstr "Yuran khas (Future)"
 
 msgid "Special (future) fee {}"
-msgstr "Bayaran khas (masa depan) {}"
+msgstr "Fi khas (transaksi berjangka) {}"
 
 msgid "Special fee"
 msgstr "Yuran khas"
@@ -2553,7 +2553,7 @@ msgid "The Electrum server learns this wallet's addresses and your IP address (u
 msgstr "Pelayan Electrum mengetahui alamat dompet ini. Pelayan juga mengetahui alamat IP anda jika proksi tidak diaktifkan. Raptor Lite membandingkan maklumat daripada pelayan dengan pengepala blok yang telah disemaknya sendiri."
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Pelayan Electrum tidak dapat melengkapkan permintaan. Menggunakan rangkaian peer-to-peer sebagai gantinya (lebih perlahan, lebih peribadi)."
+msgstr "Pelayan Electrum tidak dapat menyelesaikan permintaan. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Pelayan Electrum terlalu perlahan. Kini menggunakan rangkaian rakan setara (lebih perlahan, tetapi lebih menjaga privasi)."
@@ -2595,7 +2595,7 @@ msgid "The change could not be confirmed. Unlock with your new password; if it i
 msgstr "Penukaran kata laluan tidak dapat disahkan. Buka kunci dengan kata laluan baharu anda. Jika kata laluan baharu ditolak, kata laluan lama anda masih boleh digunakan."
 
 msgid "The checksum doesn't match — re-check the words"
-msgstr "Checksum tidak sepadan — semak semula perkataan"
+msgstr "Jumlah semak tidak sepadan — semak semula perkataan"
 
 msgid "The code you saved"
 msgstr "Kod yang anda simpan"
@@ -2736,7 +2736,7 @@ msgid "The passwords don't match"
 msgstr "Kata laluan tidak sepadan"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "Frasa memerlukan 12 atau 24 perkataan"
+msgstr "Frasa ini mesti mengandungi 12 atau 24 perkataan"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Pratonton tidak dapat dimuatkan. Cuba lagi kemudian"
@@ -2925,7 +2925,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "Bayaran ini mungkin masih berjaya. Semak Aktiviti sebelum menghantar semula"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "Bayaran ini mungkin masih diproses; semak Aktiviti sebelum menghantar lagi."
+msgstr "Bayaran ini masih boleh berjaya. Semak Aktiviti sebelum menghantar semula."
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Rancangan ini tamat tempoh atau digantikan. Tiada apa yang dihantar. Semak semula"
@@ -2934,7 +2934,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "Pratonton ini bukan imej yang boleh dipaparkan oleh dompet"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "Pulih ini mengambil {} perkataan — anda telah menaip {}"
+msgstr "Pemulihan ini memerlukan {} perkataan — anda telah menaip {}"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Pusingan ini melibatkan 1 transaksi yang menggabungkan {} menjadi satu output."
@@ -2973,7 +2973,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "Dompet ini hanya menyimpan kunci yang diimport, jadi tiada alamat baharu. Pilih salah satu alamat dompet ini."
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Dana ini mempunyai terlalu banyak bayaran untuk import Pantas. Menggunakan rangkaian peer-to-peer sebagai gantinya (lebih perlahan, lebih peribadi)."
+msgstr "Dompet ini mempunyai terlalu banyak bayaran untuk diimport dalam mod Pantas. Rangkaian rakan setara digunakan sebagai ganti (lebih perlahan dan lebih menjaga privasi)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Dompet ini mempunyai terlalu banyak syiling kecil untuk dihantar dalam satu transaksi."
@@ -3057,7 +3057,7 @@ msgid "Total leaving your wallet"
 msgstr "Jumlah yang keluar daripada dompet anda"
 
 msgid "Total leaving your wallet {}"
-msgstr "Jumlah keluar dari dana anda {}"
+msgstr "Jumlah yang keluar daripada dompet anda {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Jumlah yang keluar daripada dompet anda: {} (yuran sahaja)"
@@ -3183,7 +3183,7 @@ msgid "Unique IDs"
 msgstr "ID unik"
 
 msgid "Unique IDs: {}"
-msgstr "ID Unik: {}"
+msgstr "ID unik: {}"
 
 msgid "Unknown script"
 msgstr "Skrip tidak diketahui"
@@ -3300,7 +3300,7 @@ msgid "Version {}"
 msgstr "Versi {}"
 
 msgid "View in explorer"
-msgstr "Lihat dalam pelayar"
+msgstr "Lihat dalam penjelajah blok"
 
 msgid "WIF private key"
 msgstr "Kunci peribadi WIF"
@@ -3393,7 +3393,7 @@ msgid "Word {} is wrong — check your notes"
 msgstr "Perkataan {} salah — semak nota anda"
 
 msgid "Word {} isn't in the list"
-msgstr "Perkataan {} tidak dalam senarai"
+msgstr "Perkataan {} tiada dalam senarai"
 
 msgid "Words hide in 1 minute"
 msgstr "Perkataan pemulihan akan disembunyikan dalam 1 minit"
@@ -3537,7 +3537,7 @@ msgid "change error"
 msgstr "Ralat menukar kata laluan"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "memeriksa blok awal untuk alamat baharu"
+msgstr "menyemak blok terdahulu untuk alamat yang baru termasuk dalam imbasan"
 
 msgid "checking {} withheld transactions"
 msgstr "memeriksa {} transaksi yang ditahan"
@@ -3627,7 +3627,7 @@ msgid "fetch previews without asking"
 msgstr "ambil pratonton tanpa bertanya"
 
 msgid "few peers: {}"
-msgstr "beberapa peer: {}"
+msgstr "bilangan rakan setara rendah: {}"
 
 msgid "field"
 msgstr "medan"
@@ -3726,7 +3726,7 @@ msgid "locked"
 msgstr "dikunci"
 
 msgid "looking for fast peers"
-msgstr "mencari rekan sebaya pantas"
+msgstr "mencari rakan setara yang pantas"
 
 msgid "name check card"
 msgstr "kad semakan nama"
@@ -3795,10 +3795,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… atau tampal"
 
 msgid "reading 1 block for futures and assets"
-msgstr "membaca 1 blok untuk masa depan dan aset"
+msgstr "membaca 1 blok untuk transaksi berjangka dan aset"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "membaca {} blok untuk masa depan dan aset"
+msgstr "membaca {} blok untuk transaksi berjangka dan aset"
 
 msgid "reconnect failed: {}"
 msgstr "penyambungan semula gagal: {}"
@@ -3855,16 +3855,16 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled mestilah nilai Boolean"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "baki RTM habuk {} sats diserap ke dalam bayaran"
+msgstr "Baki pulangan RTM sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada fi"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "baki habuk {} sats diserap ke dalam bayaran"
+msgstr "Baki pulangan sebanyak {} sats berada di bawah ambang habuk dan ditambahkan pada fi"
 
 msgid "subnet"
-msgstr "subrejab"
+msgstr "subrangkaian"
 
 msgid "subnets"
-msgstr "subrejab"
+msgstr "subrangkaian"
 
 msgid "the name contains a control character"
 msgstr "nama mengandungi aksara kawalan"
@@ -3888,7 +3888,7 @@ msgid "this future costs "
 msgstr "kos Future ini ialah "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "masa depan ini menelan {} RTM dalam bayaran rangkaian di atas bayaran penempa"
+msgstr "Transaksi berjangka ini dikenakan fi rangkaian sebanyak {} RTM sebagai tambahan kepada fi pelombong"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format mestilah \"12h\" atau \"24h\" (nilai semasa: {})"
@@ -3951,7 +3951,7 @@ msgid "your IPFS gateway"
 msgstr "get laluan IPFS anda"
 
 msgid "{} (yours) {}"
-msgstr "{} (anda) {}"
+msgstr "{} (milik anda) {}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} kali)"
@@ -4005,19 +4005,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} daripada {} dipadukan; 1 transaksi tidak diterima: {}-nya tidak berubah"
+msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima. {} bagi transaksi itu tidak berubah"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} daripada {} dipadukan; 1 transaksi tidak diterima: {}-nya tidak berubah"
+msgstr "{} daripada {} digabungkan. 1 transaksi tidak diterima. {} bagi transaksi itu tidak berubah"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} daripada {} dipadukan; {} transaksi tidak diterima: {}-nya tidak berubah"
+msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima. {} bagi transaksi tersebut tidak berubah"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} daripada {} dipadukan; {} transaksi tidak diterima: {}-nya tidak berubah"
+msgstr "{} daripada {} digabungkan. {} transaksi tidak diterima. {} bagi transaksi tersebut tidak berubah"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "{} daripada {} rakan setara bersambung, {} {}"
@@ -4068,7 +4068,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · di luar dompet ini"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} cetakan = {} {}"
+msgstr "{} × {} penempaan = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}. Satu rakan setara menolaknya ({}). {}. {}"
@@ -4090,3 +4090,11 @@ msgstr "{}{} tidak dapat direkodkan kerana fail sijil yang disimpan ({} dalam fo
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} berubah. Dompet tidak menggunakan pelayan ini kerana pelayan itu mungkin mempunyai kunci baharu atau pihak lain mungkin sedang memintas komunikasi pada sambungan itu"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Ke"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Pulihkan saiz"

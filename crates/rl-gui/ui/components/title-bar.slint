@@ -161,7 +161,7 @@ export component KitTitleBar {
         y: 0;
         height: parent.height - 1px;
         key: root.maximized ? "🗗" : "🗖";
-        label: root.maximized ? @tr("Restore") : @tr("Maximize");
+        label: root.maximized ? @tr("window" => "Restore") : @tr("Maximize");
         clicked => {
             root.toggle-maximize();
         }

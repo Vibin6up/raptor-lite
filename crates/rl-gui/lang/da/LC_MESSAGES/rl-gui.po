@@ -4081,3 +4081,11 @@ msgstr "{}{} kan ikke registreres, fordi der ikke kan skrives til filen med gemt
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} er ændret, så tegnebogen bruger ikke denne server. Serveren kan have en ny nøgle, eller nogen kan være ved at aflytte forbindelsen"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Til"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Gendan"

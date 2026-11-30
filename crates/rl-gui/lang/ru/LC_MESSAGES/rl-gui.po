@@ -4132,3 +4132,11 @@ msgstr "{}{} не удаётся сохранить: файл сохранённ
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} изменился, поэтому кошелёк не использует этот сервер. Возможные причины — смена ключа сервера или перехват соединения"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Куда"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Восстановить"

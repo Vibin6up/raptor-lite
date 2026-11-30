@@ -51,10 +51,10 @@ msgid "\"{}\" is not a valid host:port server entry"
 msgstr "「{}」は有効なサーバー指定ではありません。host:port 形式で入力してください"
 
 msgid "#{} is listed twice"
-msgstr "#{} が2回リストされています"
+msgstr "#{} が2回指定されています"
 
 msgid "#{} is not held"
-msgstr "#{} は保持されていません"
+msgstr "#{} は保有していません"
 
 msgid "(unknown)"
 msgstr "(不明)"
@@ -63,7 +63,7 @@ msgid ", and the fallback restart failed too ({})"
 msgstr "、フォールバック再起動も失敗しました({})"
 
 msgid ", ready {}"
-msgstr "、準備完了 {}"
+msgstr "、準備完了予定 {}"
 
 msgid ", whichever comes first"
 msgstr "、先に達した方"
@@ -87,7 +87,7 @@ msgid "1 hour"
 msgstr "1 時間"
 
 msgid "1 input"
-msgstr "1 入力"
+msgstr "入力1件"
 
 msgid "1 minute"
 msgstr "1 分"
@@ -102,7 +102,7 @@ msgid "1 to 65535. This cannot be raised later."
 msgstr "1〜65535。後から増やすことはできません。"
 
 msgid "1 transaction"
-msgstr "1 トランザクション"
+msgstr "1件の取引"
 
 msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
 msgstr "1件の取引を送信しました。アクティビティには自分宛ての送金として表示されます。"
@@ -114,13 +114,13 @@ msgid "12 words"
 msgstr "12語"
 
 msgid "12-hour"
-msgstr "12時間"
+msgstr "12時間制"
 
 msgid "24 words"
 msgstr "24語"
 
 msgid "24-hour"
-msgstr "24時間"
+msgstr "24時間制"
 
 msgid "2FA code"
 msgstr "2FAコード"
@@ -273,7 +273,7 @@ msgid "All {} mints are used."
 msgstr "発行上限の {} 回に達しています。"
 
 msgid "All {} words valid"
-msgstr "すべての {} 語が有効です"
+msgstr "入力した{}語はすべて有効です"
 
 msgid "Allow changes later"
 msgstr "後からの変更を許可"
@@ -297,7 +297,7 @@ msgid "Amount (fiat)"
 msgstr "金額 (法定通貨)"
 
 msgid "Amount ({})"
-msgstr "金額 ({})"
+msgstr "数量 ({})"
 
 msgid "Amount copied"
 msgstr "金額をコピーしました"
@@ -357,7 +357,7 @@ msgid "Ask the Electrum servers"
 msgstr "Electrumサーバーに問い合わせ"
 
 msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
-msgstr "{} にこのアセットのメタデータを要求しますか？サーバーはこのアセットへの関心を把握します。"
+msgstr "{}にこのアセットのメタデータを要求しますか？サーバーには、あなたがこのアセットに関心を持っていることが伝わります。"
 
 msgid "Asking the Electrum servers"
 msgstr "Electrumサーバーに問い合わせ中"
@@ -588,7 +588,7 @@ msgid "Choose a wallet name"
 msgstr "ウォレット名を選択してください"
 
 msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
-msgstr "開始方法を選択してください：新しいウォレットを作成、リカバリーワードまたはバックアップファイルから復元、秘密鍵またはダンプファイルをインポート。"
+msgstr "新しいウォレットの作成、リカバリーワードまたはバックアップファイルからの復元、秘密鍵またはダンプファイルのインポートのいずれかを選択してください。"
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "このウォレットのアドレスを1つ選択してください"
@@ -900,7 +900,7 @@ msgid "Decimals"
 msgstr "小数点以下の桁数"
 
 msgid "Decimals: {}"
-msgstr "小数点: {}"
+msgstr "小数点以下の桁数：{}"
 
 msgid "Delete"
 msgstr "削除"
@@ -1023,7 +1023,7 @@ msgid "Enter a password."
 msgstr "パスワードを入力してください。"
 
 msgid "Enter a valid 12 or 24 word phrase"
-msgstr "有効な12語または24語のフレーズを入力してください"
+msgstr "12語または24語の有効なリカバリーワードを入力してください"
 
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "発行分の受取先として、有効な RTM アドレスを入力してください。"
@@ -1050,7 +1050,7 @@ msgid "Enter the password the backup was made with."
 msgstr "バックアップ作成時に使用したパスワードを入力してください。"
 
 msgid "Enter the path to your dumpwallet file"
-msgstr "dumpwallet ファイルのパスを入力してください"
+msgstr "dumpwalletで作成したファイルのパスを入力してください"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "二段階認証（2FA）を有効にした際に保存したリセットコードとパスワードを入力してください。これにより2FAは無効になりますが、ウォレットはロックされたままです。"
@@ -1215,7 +1215,7 @@ msgid "Futures"
 msgstr "フューチャー"
 
 msgid "Futures history"
-msgstr "未来の履歴"
+msgstr "フューチャーの履歴"
 
 msgid "General"
 msgstr "一般"
@@ -1293,7 +1293,7 @@ msgid "If you turn this off, anyone at this computer can send while the wallet i
 msgstr "この設定を無効にすると、ウォレットのロックが解除されている間は、このコンピューターを使える人なら誰でも送金できます。"
 
 msgid "Import a dump file"
-msgstr "ダンプファイルを読み込む"
+msgstr "ダンプファイルをインポート"
 
 msgid "Import a private key"
 msgstr "秘密鍵をインポート"
@@ -1302,7 +1302,7 @@ msgid "Import a wallet"
 msgstr "ウォレットをインポート"
 
 msgid "Import cancelled — the WIF was cleared"
-msgstr "インポートはキャンセルされました — WIF はクリアされました"
+msgstr "インポートはキャンセルされました。入力されたWIF秘密鍵を消去しました"
 
 msgid "Import progress"
 msgstr "インポートの進捗"
@@ -1443,7 +1443,7 @@ msgid "Load preview?"
 msgstr "プレビューを読み込みますか？"
 
 msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
-msgstr "{}からプレビューを読み込みますか？ゲートウェイはあなたのIPアドレスと開いたアセットを学習します。"
+msgstr "{}からプレビューを読み込みますか？ゲートウェイには、あなたのIPアドレスと、どのアセットを開いたかが伝わります。"
 
 msgid "Loading activity…"
 msgstr "アクティビティを読み込み中…"
@@ -1638,7 +1638,7 @@ msgid "Minted to"
 msgstr "発行先"
 
 msgid "Minted to {} · outside this wallet"
-msgstr "{}に発行済み · このウォレット外"
+msgstr "このウォレット外のアドレス {} に発行済み"
 
 msgid "Minted {}"
 msgstr "{} を発行しました"
@@ -1713,7 +1713,7 @@ msgid "New address"
 msgstr "新しいアドレス"
 
 msgid "New address error {}"
-msgstr "新しいアドレスエラー {}"
+msgstr "新しいアドレスを作成できませんでした：{}"
 
 msgid "New contact"
 msgstr "新しい連絡先"
@@ -1761,7 +1761,7 @@ msgid "No frozen dust"
 msgstr "凍結されたダストはありません"
 
 msgid "No futures yet"
-msgstr "まだ未来はありません"
+msgstr "フューチャーはまだありません"
 
 msgid "No incoming locks"
 msgstr "受取分のロックはありません"
@@ -1908,7 +1908,7 @@ msgid "Open Input Consolidation"
 msgstr "入力の統合を開く"
 
 msgid "Open address {} in the explorer"
-msgstr "エクスプローラーでアドレス{}を開く"
+msgstr "ブロックエクスプローラーでアドレス {} を開く"
 
 msgid "Open asset details"
 msgstr "アセット詳細を開く"
@@ -2052,7 +2052,7 @@ msgid "Priority"
 msgstr "優先"
 
 msgid "Priority · {} sat/vB"
-msgstr "優先度 · {} sat/vB"
+msgstr "優先 · {} sat/vB"
 
 msgid "Private"
 msgstr "プライベート"
@@ -2157,7 +2157,7 @@ msgid "Requests {} RTM"
 msgstr "支払い依頼額：{} RTM"
 
 msgid "Requests {} RTM for {}"
-msgstr "{} RTM を {} に要求"
+msgstr "受取リクエスト：{} RTM（{}）"
 
 msgid "Reset code"
 msgstr "リセットコード"
@@ -2169,13 +2169,13 @@ msgid "Reset network settings"
 msgstr "ネットワーク設定をリセット"
 
 msgid "Restore"
-msgstr "元のサイズに戻す"
+msgstr "復元"
 
 msgid "Restore a wallet"
 msgstr "ウォレットを復元"
 
 msgid "Restore cancelled — your words were cleared"
-msgstr "復元はキャンセルされました — リカバリーワードはクリアされました"
+msgstr "復元はキャンセルされました。入力されたリカバリーワードを消去しました"
 
 msgid "Restore from a backup file"
 msgstr "バックアップファイルから復元"
@@ -2361,7 +2361,7 @@ msgid "Sent to one peer only — the second peer did not take it"
 msgstr "送信先は1つのピアのみです。2つ目のピアは取引を受理しませんでした"
 
 msgid "Sent {}"
-msgstr "送信済み {}"
+msgstr "送金済み {}"
 
 msgid "Sent {}…{}"
 msgstr "送信済み {}…{}"
@@ -2472,13 +2472,13 @@ msgid "Special (asset) fee"
 msgstr "特別手数料（アセット）"
 
 msgid "Special (asset) fee {}"
-msgstr "特殊（アセット）手数料 {}"
+msgstr "特別手数料（アセット）{}"
 
 msgid "Special (future) fee"
 msgstr "特別手数料（フューチャー）"
 
 msgid "Special (future) fee {}"
-msgstr "特殊（未来）手数料 {}"
+msgstr "特別手数料（フューチャー）{}"
 
 msgid "Special fee"
 msgstr "特別手数料"
@@ -2577,7 +2577,7 @@ msgid "That did not match this wallet."
 msgstr "このウォレットと一致しませんでした。"
 
 msgid "That extended key can't be read. Paste it again, complete and without changes"
-msgstr "その拡張鍵は読み取れません。変更なしで完全な形で再貼り付けしてください"
+msgstr "その拡張鍵は読み取れません。省略や変更をせずに、全体を貼り付け直してください"
 
 msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
 msgstr "そのファイルは Raptoreum Core のダンプとして読み取れません。dumpwallet が作成したファイルを選択してください"
@@ -2586,13 +2586,13 @@ msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Raptoreum アドレスではありません。確認して再試行してください"
 
 msgid "That private key can't be read. Paste it again, complete and without changes"
-msgstr "その秘密鍵は読み取れません。変更なしで完全な形で再貼り付けしてください"
+msgstr "その秘密鍵は読み取れません。省略や変更をせずに、全体を貼り付け直してください"
 
 msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
 msgstr "Electrumサーバーには、このウォレットのアドレスが伝わります。プロキシが無効の場合は、あなたのIPアドレスも伝わります。Raptor Liteはサーバーからの情報を、自ら検証したブロックヘッダーと照合します。"
 
 msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
-msgstr "Electrum サーバーはリクエストを完了できませんでした。代わりにピアツーピアネットワークを使用します（遅いが、よりプライベート）。"
+msgstr "Electrum サーバーでリクエストを完了できませんでした。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Electrum サーバーの応答が遅いため、ピアツーピアネットワークを使用します（時間はかかりますが、プライバシー保護が強まります）。"
@@ -2775,7 +2775,7 @@ msgid "The passwords don't match"
 msgstr "パスワードが一致しません"
 
 msgid "The phrase needs 12 or 24 words"
-msgstr "フレーズには 12 語または 24 語が必要です"
+msgstr "リカバリーワードは12語または24語である必要があります"
 
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "プレビューを読み込めませんでした。後でもう一度お試しください"
@@ -2964,7 +2964,7 @@ msgid "This payment may still go through; check Activity before sending again"
 msgstr "この支払いはまだ成立する可能性があります。再送する前にアクティビティを確認してください"
 
 msgid "This payment may still go through; check Activity before sending again."
-msgstr "この送金はまだ処理される可能性があります。再送信前にアクティビティを確認してください。"
+msgstr "この送金はまだ成立する可能性があります。再度送金する前に、アクティビティを確認してください。"
 
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "この計画は期限切れまたは差し替えられました。何も送信されませんでした。もう一度確認してください"
@@ -2973,7 +2973,7 @@ msgid "This preview isn't an image the wallet can show"
 msgstr "このプレビューは、ウォレットが表示できる画像ではありません"
 
 msgid "This restore takes {} words — you've typed {}"
-msgstr "この復元には {} 語必要です — {} 語を入力しました"
+msgstr "この復元には{}語必要です。現在の入力は{}語です"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "今回の実行: 1 件の取引で、{} を 1 つの出力に統合します。"
@@ -3012,7 +3012,7 @@ msgid "This wallet has only imported keys, so it has no new address. Pick one of
 msgstr "このウォレットにはインポートした鍵しかないため、新しいアドレスはありません。このウォレットにあるアドレスから選んでください。"
 
 msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
-msgstr "このウォレットには Fast インポート用の支払いが多すぎます。代わりにピアツーピアネットワークを使用します（遅いが、よりプライベート）。"
+msgstr "支払い件数が多すぎるため、このウォレットは高速インポートを利用できません。代わりにピアツーピアネットワークを使用します（処理は遅くなりますが、プライバシー保護は向上します）。"
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "このウォレットには少額のコインが多すぎるため、1件の取引では送金できません。"
@@ -3096,7 +3096,7 @@ msgid "Total leaving your wallet"
 msgstr "ウォレットから差し引かれる総額"
 
 msgid "Total leaving your wallet {}"
-msgstr "ウォレットからの総流出額 {}"
+msgstr "ウォレットから差し引かれる合計額 {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "ウォレットから出る合計額：{}（手数料のみ）"
@@ -3105,7 +3105,7 @@ msgid "Total sent"
 msgstr "送金額の合計"
 
 msgid "Total sent {}"
-msgstr "総送信額 {}"
+msgstr "送金合計額 {}"
 
 msgid "Total {}"
 msgstr "合計 {}"
@@ -3339,7 +3339,7 @@ msgid "Version {}"
 msgstr "バージョン {}"
 
 msgid "View in explorer"
-msgstr "エクスプローラーで表示"
+msgstr "ブロックエクスプローラーで表示"
 
 msgid "WIF private key"
 msgstr "WIF 秘密鍵"
@@ -3432,7 +3432,7 @@ msgid "Word {} is wrong — check your notes"
 msgstr "{} 番目の単語が違います。書き留めたリカバリーワードを確認してください。"
 
 msgid "Word {} isn't in the list"
-msgstr "語 {} はリストにありません"
+msgstr "{}番目の単語はリストにありません"
 
 msgid "Words hide in 1 minute"
 msgstr "リカバリーワードはあと1分で非表示になります"
@@ -3477,10 +3477,10 @@ msgid "You receive"
 msgstr "受取"
 
 msgid "You've typed 12 words — switch to 12 above (or keep typing)"
-msgstr "12 語を入力しました — 上の 12 に切り替えてください（または入力を続行）"
+msgstr "12語が入力されています。上の設定を12語に切り替えるか、そのまま入力を続けてください。"
 
 msgid "You've typed 24 words — switch to 24 above"
-msgstr "24 語を入力しました — 上の 24 に切り替えてください"
+msgstr "24語が入力されています。上の設定を24語に切り替えてください。"
 
 msgid "Your 12 or 24 words"
 msgstr "12語または24語のリカバリーワード"
@@ -3573,10 +3573,10 @@ msgid "change error"
 msgstr "変更エラー"
 
 msgid "checking earlier blocks for newly covered addresses"
-msgstr "新たにカバーされたアドレスのために以前のブロックを確認中"
+msgstr "新たにスキャン対象となったアドレスについて、過去のブロックを確認中"
 
 msgid "checking {} withheld transactions"
-msgstr "{} 件の保留中の取引を確認中"
+msgstr "保留された{}件の取引を確認中"
 
 msgid "clipboard unavailable or no address"
 msgstr "クリップボードが利用できないか、アドレスがありません"
@@ -3822,10 +3822,10 @@ msgid "raptoreum:… or paste"
 msgstr "raptoreum:… または貼り付け"
 
 msgid "reading 1 block for futures and assets"
-msgstr "未来とアセットのために 1 ブロックを読み取り中"
+msgstr "フューチャーとアセットを確認するために、1ブロックを読み込み中"
 
 msgid "reading {} blocks for futures and assets"
-msgstr "未来とアセットのために {} ブロックを読み取り中"
+msgstr "フューチャーとアセットを確認するために、{}ブロックを読み込み中"
 
 msgid "reconnect failed: {}"
 msgstr "再接続に失敗しました: {}"
@@ -3882,10 +3882,10 @@ msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled はブール値である必要があります"
 
 msgid "sub-dust RTM change {} sats absorbed into the fee"
-msgstr "ダスト未満の RTM 找銭 {} sats が手数料に吸収されました"
+msgstr "ダストしきい値を下回るRTMのお釣り（{} sats）は手数料に加算されました"
 
 msgid "sub-dust change {} sats absorbed into the fee"
-msgstr "ダスト未満の找銭 {} sats が手数料に吸収されました"
+msgstr "ダストしきい値を下回るお釣り（{} sats）は手数料に加算されました"
 
 msgid "subnet"
 msgstr "サブネット"
@@ -3915,7 +3915,7 @@ msgid "this future costs "
 msgstr "このフューチャーの費用： "
 
 msgid "this future costs {} RTM in network fees on top of the miner fee"
-msgstr "この未来はマイナー手数料に加えてネットワーク手数料として {} RTM かかります"
+msgstr "このフューチャーには、マイナー手数料に加えてネットワーク手数料が {} RTM かかります"
 
 msgid "time_format must be \"12h\" or \"24h\" (got {})"
 msgstr "time_format は \"12h\" または \"24h\" である必要があります（現在: {}）"
@@ -3978,7 +3978,7 @@ msgid "your IPFS gateway"
 msgstr "設定した IPFS ゲートウェイ"
 
 msgid "{} (yours) {}"
-msgstr "{} (あなた) {}"
+msgstr "{}（自分のアドレス）{}"
 
 msgid "{} ({} times)"
 msgstr "{} ({} 回)"
@@ -4011,7 +4011,7 @@ msgid "{} hours"
 msgstr "{}時間"
 
 msgid "{} inputs"
-msgstr "{} 入力"
+msgstr "入力{}件"
 
 msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
 msgstr "ロック中のスマートノードの担保金 {} 件（{} RTM）は統合の対象外となり、ウォレットに残ります。"
@@ -4035,19 +4035,19 @@ msgid "{} of {} combined; 1 transaction was not accepted"
 msgstr "{} / {} を統合しました。1件の取引が受理されませんでした"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
-msgstr "{} / {} を統合; 1件の取引が受け入れられませんでした: その {} は変更されていません"
+msgstr "{1}件中{0}件を統合しました。1件の取引は受理されず、その取引の{2}は変更されていません。"
 
 msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
-msgstr "{} / {} を統合; 1件の取引が受け入れられませんでした: その {} は変更されていません"
+msgstr "{1}件中{0}件を統合しました。1件の取引は受理されず、その取引の{2}は変更されていません。"
 
 msgid "{} of {} combined; {} transactions were not accepted"
 msgstr "{} / {} を統合しました。{} 件の取引が受理されませんでした"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
-msgstr "{} / {} を統合; {} 件の取引が受け入れられませんでした: それらの {} は変更されていません"
+msgstr "{1}件中{0}件を統合しました。{2}件の取引は受理されず、該当する取引の{3}は変更されていません。"
 
 msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
-msgstr "{} / {} を統合; {} 件の取引が受け入れられませんでした: それらの {} は変更されていません"
+msgstr "{1}件中{0}件を統合しました。{2}件の取引は受理されず、該当する取引の{3}は変更されていません。"
 
 msgid "{} of {} peers connected, {} {}"
 msgstr "接続中のピア {}/{} · {} {}"
@@ -4098,7 +4098,7 @@ msgid "{} · outside this wallet"
 msgstr "{} · このウォレット外"
 
 msgid "{} × {} mints = {} {}"
-msgstr "{} × {} 発行 = {} {}"
+msgstr "{} × 発行{}回 = {} {}"
 
 msgid "{}. A peer rejected it ({}). {}. {}"
 msgstr "{}。ピアが拒否しました（{}）。{}。{}"
@@ -4107,10 +4107,10 @@ msgid "{}/{} Peers - {} {}"
 msgstr "{}/{} ピア - {} {}"
 
 msgid "{}: met"
-msgstr "{}: 達成"
+msgstr "{}：条件を満たしています"
 
 msgid "{}: not met"
-msgstr "{}: 未達成"
+msgstr "{}：条件を満たしていません"
 
 msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
 msgstr "{}{}）は、保存済みの証明書ファイル（データフォルダ内の {}）が破損しているため確認できません。ウォレットはこのサーバーを使用しません。そのファイルを別の場所に移動してから、やり直してください"
@@ -4120,3 +4120,11 @@ msgstr "{}{}）は、保存済みの証明書ファイル（データフォル�
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{}）が変更されたため、ウォレットはこのサーバーを使用しません。サーバーの鍵が更新されたか、誰かが接続を傍受している可能性があります"
+
+msgctxt "destination"
+msgid "To"
+msgstr "送金先"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "元のサイズに戻す"

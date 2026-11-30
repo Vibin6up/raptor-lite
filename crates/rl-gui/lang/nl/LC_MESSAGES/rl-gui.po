@@ -2100,7 +2100,7 @@ msgid "Reset network settings"
 msgstr "Netwerkinstellingen resetten"
 
 msgid "Restore"
-msgstr "Vorig formaat"
+msgstr "Herstellen"
 
 msgid "Restore a wallet"
 msgstr "Wallet herstellen"
@@ -4039,3 +4039,11 @@ msgstr "{}{} kan niet worden opgeslagen omdat het bestand met opgeslagen certifi
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} is gewijzigd. Daarom gebruikt de wallet deze server niet. De server heeft mogelijk een nieuwe sleutel of iemand onderschept de verbinding"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Naar"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Vorig formaat"

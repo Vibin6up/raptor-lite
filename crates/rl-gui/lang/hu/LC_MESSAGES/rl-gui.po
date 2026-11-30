@@ -4141,3 +4141,11 @@ msgstr "{}{} tanúsítványa nem rögzíthető, mert a mentett tanúsítványok 
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} tanúsítványa megváltozott, ezért a tárca nem használja ezt a szervert. Lehet, hogy a szervernek új kulcsa van, vagy valaki lehallgatja a kapcsolatot"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Célcím"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Visszaállítás"

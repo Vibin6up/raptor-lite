@@ -2181,7 +2181,7 @@ msgid "Reset network settings"
 msgstr "重置网络设置"
 
 msgid "Restore"
-msgstr "还原"
+msgstr "恢复"
 
 msgid "Restore a wallet"
 msgstr "恢复钱包"
@@ -4147,3 +4147,11 @@ msgstr "无法保存 {}{} 的证书，因为数据文件夹中的证书文件（
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} 的证书已变更，因此钱包不会使用该服务器。服务器可能更换了密钥，也可能有人正在拦截连接"
+
+msgctxt "destination"
+msgid "To"
+msgstr "转至"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "还原"

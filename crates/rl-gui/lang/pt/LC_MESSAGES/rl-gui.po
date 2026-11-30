@@ -2076,7 +2076,7 @@ msgid "Receive"
 msgstr "Receber"
 
 msgid "Received"
-msgstr "Recebidos"
+msgstr "Recebido"
 
 msgid "Received funds can be spent after 1 block, before they read Confirmed."
 msgstr "Os fundos recebidos podem ser gastos após 1 bloco, mesmo antes de o pagamento aparecer como “Confirmado”."
@@ -2325,7 +2325,7 @@ msgid "Sending…"
 msgstr "Enviando…"
 
 msgid "Sent"
-msgstr "Enviados"
+msgstr "Enviado"
 
 msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Enviado apenas para um par — o segundo par não aceitou"
@@ -4084,3 +4084,11 @@ msgstr "{}{} não pode ser registrado porque não foi possível gravar no arquiv
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} mudou, então a carteira não usa este servidor: o servidor pode ter uma nova chave, ou alguém pode estar interceptando a conexão"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Para"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Restaurar"

@@ -2085,7 +2085,7 @@ msgid "Receive"
 msgstr "Primire"
 
 msgid "Received"
-msgstr "Primite"
+msgstr "Primit"
 
 msgid "Received funds can be spent after 1 block, before they read Confirmed."
 msgstr "Fondurile primite pot fi cheltuite după 1 bloc, înainte de afișarea stării „Confirmat”."
@@ -2148,7 +2148,7 @@ msgid "Reset network settings"
 msgstr "Resetează setările de rețea"
 
 msgid "Restore"
-msgstr "Restaurare"
+msgstr "Restaurează"
 
 msgid "Restore a wallet"
 msgstr "Restaurează un portofel"
@@ -2334,7 +2334,7 @@ msgid "Sending…"
 msgstr "Se trimite…"
 
 msgid "Sent"
-msgstr "Trimise"
+msgstr "Trimis"
 
 msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Tranzacția a fost trimisă unui singur nod. Al doilea nod nu a acceptat-o"
@@ -4096,3 +4096,11 @@ msgstr "{}{} nu poate fi înregistrat deoarece nu se poate scrie în fișierul c
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} s-a schimbat. Portofelul nu mai folosește acest server. Este posibil ca serverul să aibă o cheie nouă sau ca cineva să intercepteze conexiunea"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Către"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Restaurare"

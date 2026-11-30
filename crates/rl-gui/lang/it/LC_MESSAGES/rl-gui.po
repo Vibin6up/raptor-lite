@@ -2070,7 +2070,7 @@ msgid "Receive"
 msgstr "Ricevi"
 
 msgid "Received"
-msgstr "Ricevuti"
+msgstr "Ricevuto"
 
 msgid "Received funds can be spent after 1 block, before they read Confirmed."
 msgstr "Puoi spendere i fondi ricevuti dopo 1 blocco, prima che compaia lo stato «Confermato»."
@@ -2319,7 +2319,7 @@ msgid "Sending…"
 msgstr "Invio…"
 
 msgid "Sent"
-msgstr "Inviati"
+msgstr "Inviato"
 
 msgid "Sent to one peer only — the second peer did not take it"
 msgstr "Inviato a un solo peer — il secondo peer non l'ha accettato"
@@ -4072,3 +4072,11 @@ msgstr "{}{} non può essere registrato perché non è possibile scrivere nel fi
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} è cambiato, quindi il portafoglio non usa questo server: è possibile che il server abbia una nuova chiave o che qualcuno stia intercettando la connessione"
+
+msgctxt "destination"
+msgid "To"
+msgstr "A"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Ripristina"

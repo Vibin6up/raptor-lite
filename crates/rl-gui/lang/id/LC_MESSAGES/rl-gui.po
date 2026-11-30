@@ -4057,3 +4057,11 @@ msgstr "{}{} tidak dapat dicatat karena file sertifikat tersimpan ({} di folder 
 
 msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
 msgstr "{}{} berubah sehingga dompet tidak menggunakan server ini. Server mungkin memiliki kunci baru, atau seseorang mungkin sedang menyadap koneksi"
+
+msgctxt "destination"
+msgid "To"
+msgstr "Ke"
+
+msgctxt "window"
+msgid "Restore"
+msgstr "Pulihkan"
