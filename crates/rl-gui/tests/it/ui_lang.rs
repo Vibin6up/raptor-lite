@@ -301,3 +301,47 @@ fn send_label_switches_to_german_and_back() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-L5: a label of a marked screen changes with the language and back —
+/// Home's "Recent activity" caption (home.slint) reads "Letzte Aktivitäten"
+/// under Deutsch and "Recent activity" again under Englisch (the other labels
+/// of the card's screens ride the same table; this one is representative).
+#[test]
+fn home_label_switches_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("home-label");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, _vm) = app_on(Screen::Home, cfg);
+
+    // English first: the caption carries the English label.
+    by_label(&*app, "Recent activity", AccessibleRole::Text);
+
+    // Deutsch: the same element reads German (the bundled .po), the English
+    // label is gone.
+    assert!(i18n::select("de"), "the German table loads");
+    i18n::sync_with_slint();
+    pump();
+    by_label(&*app, "Letzte Aktivitäten", AccessibleRole::Text);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Recent activity")
+            .next()
+            .is_none(),
+        "the English label is gone"
+    );
+
+    // Back to Englisch: the English label comes back and the German one is
+    // gone.
+    assert!(i18n::select("en"));
+    i18n::sync_with_slint();
+    pump();
+    by_label(&*app, "Recent activity", AccessibleRole::Text);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Letzte Aktivitäten")
+            .next()
+            .is_none(),
+        "the German label is gone"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

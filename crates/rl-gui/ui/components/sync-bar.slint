@@ -47,7 +47,7 @@ export component KitSyncBar inherits Rectangle {
         border-color: Theme.border;
         border-width: 1px;
         accessible-role: AccessibleRole.progress-indicator;
-        accessible-label: "Sync progress";
+        accessible-label: @tr("Sync progress");
         accessible-value: root.percent + "%";
         accessible-value-minimum: 0.0;
         accessible-value-maximum: 100.0;
@@ -68,7 +68,7 @@ export component KitSyncBar inherits Rectangle {
             y: 0;
             width: parent.width;
             height: parent.height;
-            text: "Fully synchronized";
+            text: @tr("Fully synchronized");
             color: Theme.on-accent;
             font-size: Theme.t-caption;
             font-weight: 600;

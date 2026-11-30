@@ -36,7 +36,7 @@ export component FutureBadge {
 
     accessible-role: AccessibleRole.image;
     accessible-label: root.short == ""
-        ? (root.locked ? "Future locked" : "Future unlocked")
+        ? (root.locked ? @tr("Future locked") : @tr("Future unlocked"))
         : root.short;
 
     lock := KitIcon {

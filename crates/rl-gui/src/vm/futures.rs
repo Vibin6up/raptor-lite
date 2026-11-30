@@ -222,17 +222,22 @@ pub fn rule_text(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "Unlocks {} or {} after confirmation (whichever comes first)",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
-        (Some(m), None) => format!(
+        (Some(m), None) => crate::i18n::tr_args(
             "Unlocks {} after confirmation",
-            format::blocks_word(i64::from(m))
+            &[format::blocks_word(i64::from(m)).as_str()],
         ),
-        (None, Some(t)) => format!("Unlocks {} after confirmation", duration_word(i64::from(t))),
-        (None, None) => "Locked (no unlock rule)".to_owned(),
+        (None, Some(t)) => crate::i18n::tr_args(
+            "Unlocks {} after confirmation",
+            &[duration_word(i64::from(t)).as_str()],
+        ),
+        (None, None) => crate::i18n::tr("Locked (no unlock rule)").into_owned(),
     }
 }
 
@@ -246,7 +251,7 @@ pub fn duration_word(secs: i64) -> String {
         return format!("{s} s");
     }
     if s < 3600 {
-        return format!("{} min", s / 60);
+        return crate::i18n::tr_args("{} min", &[&(s / 60).to_string()]);
     }
     if s < 86_400 {
         let h = s / 3600;
@@ -254,7 +259,7 @@ pub fn duration_word(secs: i64) -> String {
         return if m == 0 {
             format!("{h} h")
         } else {
-            format!("{h} h {m} min")
+            crate::i18n::tr_args("{} h {} min", &[&h.to_string(), &m.to_string()])
         };
     }
     let d = s / 86_400;
@@ -344,11 +349,21 @@ pub fn row_badge(
         };
     }
     let (kind, word, tip) = match reward {
-        Some(RewardTag::Mined) => ("mined", "Mined", "A mining reward."),
-        Some(RewardTag::MinedAndNode) => {
-            ("mined", "Mined", "A mining reward and a smartnode reward.")
-        }
-        Some(RewardTag::Node) => ("node", "Node reward", "A smartnode reward."),
+        Some(RewardTag::Mined) => (
+            "mined",
+            crate::i18n::tr("Mined").into_owned(),
+            crate::i18n::tr("A mining reward.").into_owned(),
+        ),
+        Some(RewardTag::MinedAndNode) => (
+            "mined",
+            crate::i18n::tr("Mined").into_owned(),
+            crate::i18n::tr("A mining reward and a smartnode reward.").into_owned(),
+        ),
+        Some(RewardTag::Node) => (
+            "node",
+            crate::i18n::tr("Node reward").into_owned(),
+            crate::i18n::tr("A smartnode reward.").into_owned(),
+        ),
         None => return RowBadge::default(),
     };
     RowBadge {
@@ -388,31 +403,33 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
         // wallet has nothing left to count: no word. The ROW badge word is
         // the same either way: an outgoing future keeps the same badge.
         let time_left = if matches!(lock.direction, FutureDirection::Incoming) {
-            "Spendable".to_owned()
+            crate::i18n::tr("Spendable").into_owned()
         } else {
             String::new()
         };
         return FutureBadge {
             locked: false,
-            label: UNLOCKED_LABEL.to_owned(),
+            label: crate::i18n::tr(UNLOCKED_LABEL).into_owned(),
             time_left,
-            word: "Unlocked".to_owned(),
+            word: crate::i18n::tr("Unlocked").into_owned(),
         };
     }
     let (time_left, word) = match left(lock, tip, now) {
         Some(Left::Blocks(b)) => (
-            format!(
+            crate::i18n::tr_args(
                 "unlocks in ~{} (~{})",
-                format::blocks_word(b),
-                duration_word(b * BLOCK_SECS)
+                &[
+                    format::blocks_word(b).as_str(),
+                    duration_word(b * BLOCK_SECS).as_str(),
+                ],
             ),
             // P6-X111: the row's pill says the state with the count — the
             // nearer trigger when both are running.
-            format!("Locked: {}", format::blocks_word(b)),
+            crate::i18n::tr_args("Locked: {}", &[format::blocks_word(b).as_str()]),
         ),
         Some(Left::Secs(s)) => (
-            format!("unlocks in ~{}", duration_word(s)),
-            format!("Locked: {}", duration_word(s)),
+            crate::i18n::tr_args("unlocks in ~{}", &[duration_word(s).as_str()]),
+            crate::i18n::tr_args("Locked: {}", &[duration_word(s).as_str()]),
         ),
         // No estimate yet. The after-confirmation words only for an
         // UNCONFIRMED tx (review C4) — a confirmed one with no trigger to
@@ -422,13 +439,16 @@ pub fn badge(lock: &FutureLock, tip: Option<u32>, now: i64) -> FutureBadge {
             if lock.confirmed_height.is_none() {
                 (after_confirmation(lock), locked_rule_word(lock))
             } else {
-                ("locked".to_owned(), "Locked".to_owned())
+                (
+                    crate::i18n::tr("locked").into_owned(),
+                    crate::i18n::tr("Locked").into_owned(),
+                )
             }
         }
     };
     FutureBadge {
         locked: true,
-        label: LOCKED_LABEL.to_owned(),
+        label: crate::i18n::tr(LOCKED_LABEL).into_owned(),
         time_left,
         word,
     }
@@ -533,19 +553,22 @@ fn after_confirmation(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "unlocks {} or {} after confirmation (whichever comes first)",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
-        (Some(m), None) => {
-            format!(
-                "unlocks {} after confirmation",
-                format::blocks_word(i64::from(m))
-            )
-        }
-        (None, Some(t)) => format!("unlocks {} after confirmation", duration_word(i64::from(t))),
-        (None, None) => "locked".to_owned(),
+        (Some(m), None) => crate::i18n::tr_args(
+            "unlocks {} after confirmation",
+            &[format::blocks_word(i64::from(m)).as_str()],
+        ),
+        (None, Some(t)) => crate::i18n::tr_args(
+            "unlocks {} after confirmation",
+            &[duration_word(i64::from(t)).as_str()],
+        ),
+        (None, None) => crate::i18n::tr("locked").into_owned(),
     }
 }
 
@@ -558,18 +581,20 @@ fn locked_rule_word(lock: &FutureLock) -> String {
     let maturity = lock.maturity.filter(|m| *m >= 0);
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
-        (Some(m), Some(t)) => format!(
+        (Some(m), Some(t)) => crate::i18n::tr_args(
             "Locked: {} / {}",
-            format::blocks_word(i64::from(m)),
-            duration_word(i64::from(t))
+            &[
+                format::blocks_word(i64::from(m)).as_str(),
+                duration_word(i64::from(t)).as_str(),
+            ],
         ),
         (Some(m), None) => {
-            format!("Locked: {}", format::blocks_word(i64::from(m)))
+            crate::i18n::tr_args("Locked: {}", &[format::blocks_word(i64::from(m)).as_str()])
         }
         (None, Some(t)) => {
-            format!("Locked: {}", duration_word(i64::from(t)))
+            crate::i18n::tr_args("Locked: {}", &[duration_word(i64::from(t)).as_str()])
         }
-        (None, None) => "Locked".to_owned(),
+        (None, None) => crate::i18n::tr("Locked").into_owned(),
     }
 }
 
