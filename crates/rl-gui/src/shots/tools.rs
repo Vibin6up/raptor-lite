@@ -212,13 +212,12 @@ fn stage(ctx: &mut super::ShotCtx, review: bool) -> Result<(), super::ShotError>
     Ok(())
 }
 
-/// A press inside the card's left padding (nothing interactive there at any
+/// A press inside the card's right padding (nothing interactive there at any
 /// scroll position: the cards' paddings line up), halfway down the window.
+/// Not the left one: the rail grows with the language's longest label.
 fn drag_point(width: u32, height: u32) -> LogicalPosition {
-    // The rail (3 × s8 = 144 px) sits in-flow from 720 px wide.
-    let rail = if width >= 720 { 144.0 } else { 0.0 };
-    let half = f32::from(u16::try_from(height).unwrap_or(u16::MAX)) / 2.0;
-    LogicalPosition::new(rail + 16.0 + 6.0, half)
+    let px = |v: u32| f32::from(u16::try_from(v).unwrap_or(u16::MAX));
+    LogicalPosition::new(px(width) - 16.0 - 6.0, px(height) / 2.0)
 }
 
 /// Drag the page's content by about `dy` px (down when positive, up when
