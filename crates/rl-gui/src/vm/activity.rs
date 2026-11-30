@@ -934,15 +934,18 @@ impl ActivityVm {
     #[must_use]
     pub fn warning_text(w: &CoreWarning) -> String {
         match w {
-            CoreWarning::LowPeers(n) => format!("few peers: {n}"),
+            CoreWarning::LowPeers(n) => crate::i18n::tr_args("few peers: {}", &[&n.to_string()]),
             CoreWarning::ElectrumDisagreement(msg) => {
-                format!("electrum/p2p history disagreement: {msg}")
+                crate::i18n::tr_args("electrum/p2p history disagreement: {}", &[msg.as_str()])
             }
-            CoreWarning::Rescan(msg) => format!("history re-fetched: {msg}"),
+            CoreWarning::Rescan(msg) => {
+                crate::i18n::tr_args("history re-fetched: {}", &[msg.as_str()])
+            }
             CoreWarning::Message(msg) => msg.clone(),
-            CoreWarning::FinalityUnavailable { phase, .. } => {
-                format!("instant/chainlock checks unavailable ({phase}); payments still arrive")
-            }
+            CoreWarning::FinalityUnavailable { phase, .. } => crate::i18n::tr_args(
+                "instant/chainlock checks unavailable ({}); payments still arrive",
+                &[phase.as_str()],
+            ),
         }
     }
 
@@ -1212,7 +1215,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     // `ModelRc<SharedString>` in slint 1.18).
     let legend_lines: Vec<SharedString> = LEGEND_LINES
         .iter()
-        .map(|l| SharedString::from(*l))
+        .map(|l| SharedString::from(crate::i18n::tr(l).into_owned()))
         .collect();
     g.set_legend_lines(ModelRc::from(legend_lines.as_slice()));
 }

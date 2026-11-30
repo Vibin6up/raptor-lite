@@ -4025,7 +4025,7 @@ impl AppVm {
                         // The card stays: the user can answer again.
                         Err(_) => self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: home::HELD_SENDS_NOT_SAVED.to_owned(),
+                            message: crate::i18n::tr(home::HELD_SENDS_NOT_SAVED).into_owned(),
                             sticky: false,
                         }),
                     }

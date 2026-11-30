@@ -11,6 +11,6 @@ import { KitStatusPill, StatusTone } from "status-pill.slint";
 
 export component KitSyncPill inherits KitStatusPill {
     in property<bool> syncing: false;
-    text: "Synced";
+    text: @tr("Synced");
     dot: root.syncing ? StatusTone.busy : StatusTone.good;
 }

@@ -99,15 +99,23 @@ pub fn time_left_text(
     hour24: bool,
 ) -> (String, String) {
     match secs.filter(|s| *s <= MAX_LEFT_SECS) {
-        None => ("Estimating time left".to_owned(), String::new()),
-        Some(s) if s < 60 => ("Less than a minute left".to_owned(), String::new()),
-        Some(s) => (
-            format!("About {} left", format::duration_phrase(s)),
-            format!(
-                ", ready {}",
-                format::ready_clock(now_unix.saturating_add_unsigned(s), now_unix, zone, hour24)
-            ),
+        None => (
+            crate::i18n::tr("Estimating time left").into_owned(),
+            String::new(),
         ),
+        Some(s) if s < 60 => (
+            crate::i18n::tr("Less than a minute left").into_owned(),
+            String::new(),
+        ),
+        Some(s) => {
+            let d = format::duration_phrase(s);
+            let c =
+                format::ready_clock(now_unix.saturating_add_unsigned(s), now_unix, zone, hour24);
+            (
+                crate::i18n::tr_args("About {} left", &[d.as_str()]),
+                crate::i18n::tr_args(", ready {}", &[c.as_str()]),
+            )
+        }
     }
 }
 
@@ -401,25 +409,27 @@ impl SyncBar {
             return String::new();
         };
         let of = |done: u64, total: u64| {
-            format!(
+            crate::i18n::tr_args(
                 "{} of {}",
-                format::group_digits(done),
-                format::group_digits(total)
+                &[
+                    format::group_digits(done).as_str(),
+                    format::group_digits(total).as_str(),
+                ],
             )
         };
         let (height, target) = (u64::from(sync.height), u64::from(sync.target_height));
         if self.offline(sync) {
-            return "Waiting for peers".to_owned();
+            return crate::i18n::tr("Waiting for peers").into_owned();
         }
         if self.ctx.fast == Some(FastRestoreStatus::Asking) {
             // P6-X113: with the payments counted, once they are listed.
             return self
                 .ctx
                 .checking_line()
-                .unwrap_or_else(|| "Asking the Electrum servers".to_owned());
+                .unwrap_or_else(|| crate::i18n::tr("Asking the Electrum servers").into_owned());
         }
         if let Some((done, total)) = self.ctx.extension.filter(|&(_, t)| t > 0) {
-            return format!("Downloading headers, {}", of(done, total));
+            return crate::i18n::tr_args("Downloading headers, {}", &[of(done, total).as_str()]);
         }
         if !recheck.is_empty() {
             return recheck.to_owned();
@@ -428,12 +438,14 @@ impl SyncBar {
             return words;
         }
         match sync.phase {
-            SyncPhase::Idle => "Connecting".to_owned(),
-            SyncPhase::Headers => "Downloading headers".to_owned(),
-            SyncPhase::Scanning if target == 0 => "Scanning blocks".to_owned(),
-            SyncPhase::SteadyState if target <= height => "Finishing up".to_owned(),
+            SyncPhase::Idle => crate::i18n::tr("Connecting").into_owned(),
+            SyncPhase::Headers => crate::i18n::tr("Downloading headers").into_owned(),
+            SyncPhase::Scanning if target == 0 => crate::i18n::tr("Scanning blocks").into_owned(),
+            SyncPhase::SteadyState if target <= height => {
+                crate::i18n::tr("Finishing up").into_owned()
+            }
             SyncPhase::Scanning | SyncPhase::SteadyState => {
-                format!("Scanned {} blocks", of(height, target))
+                crate::i18n::tr_args("Scanned {} blocks", &[of(height, target).as_str()])
             }
         }
     }

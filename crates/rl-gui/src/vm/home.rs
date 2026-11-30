@@ -194,27 +194,32 @@ pub const SCAN_NOTICE_BLOCKS: u32 = 20_000;
 #[must_use]
 pub fn scan_note_lines(state: Option<ScanState>, sync: Option<&SyncProgress>) -> (String, String) {
     match state {
-        Some(ScanState::Initial) => (UNSETTLED_NOTE.to_owned(), String::new()),
+        Some(ScanState::Initial) => (crate::i18n::tr(UNSETTLED_NOTE).into_owned(), String::new()),
         Some(ScanState::Recheck) => {
             let words = match sync {
                 Some(s) if s.phase == SyncPhase::Scanning && s.target_height > 0 => {
-                    format!(
+                    crate::i18n::tr_args(
                         "Checking for spent coins, {} of {}",
-                        format::group_digits(u64::from(s.height)),
-                        format::group_digits(u64::from(s.target_height))
+                        &[
+                            format::group_digits(u64::from(s.height)).as_str(),
+                            format::group_digits(u64::from(s.target_height)).as_str(),
+                        ],
                     )
                 }
-                _ => "Checking for spent coins".to_owned(),
+                _ => crate::i18n::tr("Checking for spent coins").into_owned(),
             };
-            (UNSETTLED_NOTE.to_owned(), words)
+            (crate::i18n::tr(UNSETTLED_NOTE).into_owned(), words)
         }
         Some(ScanState::CatchUp) => match sync {
             Some(s) if s.phase == SyncPhase::Scanning && s.target_height > s.height => {
                 let n = s.target_height - s.height;
                 let words = if n == 1 {
-                    "Catching up 1 new block".to_owned()
+                    crate::i18n::tr("Catching up 1 new block").into_owned()
                 } else {
-                    format!("Catching up {} new blocks", format::group_digits(n.into()))
+                    crate::i18n::tr_args(
+                        "Catching up {} new blocks",
+                        &[&format::group_digits(n.into())],
+                    )
                 };
                 (String::new(), words)
             }
@@ -538,7 +543,11 @@ impl HomeVm {
     #[must_use]
     pub fn sync_pill(&self, step: Option<&str>) -> (String, bool, String) {
         let Some(s) = self.sync.as_ref() else {
-            return ("Syncing 0 %".to_owned(), true, String::new());
+            return (
+                crate::i18n::tr("Syncing 0 %").into_owned(),
+                true,
+                String::new(),
+            );
         };
         if s.phase == SyncPhase::SteadyState
             && step.is_none()
@@ -781,8 +790,12 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             g.set_fiat_visible(true);
         }
         FiatLine::Unavailable => {
-            g.set_fiat_text(SharedString::from(format::FIAT_PLACEHOLDER));
-            g.set_fiat_tip(SharedString::from(format::FIAT_UNAVAILABLE_TIP));
+            g.set_fiat_text(SharedString::from(
+                crate::i18n::tr(format::FIAT_PLACEHOLDER).into_owned(),
+            ));
+            g.set_fiat_tip(SharedString::from(
+                crate::i18n::tr(format::FIAT_UNAVAILABLE_TIP).into_owned(),
+            ));
             g.set_fiat_visible(true);
         }
         FiatLine::Unknown | FiatLine::Off => {

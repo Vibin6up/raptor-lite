@@ -93,16 +93,19 @@ pub fn status_badge(
             badge: BadgeStatus::Confirmed,
             // The VM owns the word (the badge renders the label, falling back
             // to the status word only when it is empty).
-            label: "Confirmed".to_string(),
+            label: crate::i18n::tr("Confirmed").into_owned(),
             instant_locked: locked,
         };
     }
     // Not yet confirmed: "0/6" while unmined, "n/6" while mined under six, or
     // just "Unconfirmed" when the count cannot be computed (no tip yet).
     let label = match (in_block, confs) {
-        (false, _) => format!("Unconfirmed 0/{FINAL_DEPTH}"),
-        (true, Some(c)) => format!("Unconfirmed {c}/{FINAL_DEPTH}"),
-        (true, None) => "Unconfirmed".to_string(),
+        (false, _) => crate::i18n::tr_args("Unconfirmed 0/{}", &[&FINAL_DEPTH.to_string()]),
+        (true, Some(c)) => crate::i18n::tr_args(
+            "Unconfirmed {}/{}",
+            &[&c.to_string(), &FINAL_DEPTH.to_string()],
+        ),
+        (true, None) => crate::i18n::tr("Unconfirmed").into_owned(),
     };
     StatusBadge {
         badge: BadgeStatus::Pending,
@@ -132,7 +135,8 @@ pub fn rtm_amount(sats: u64) -> (String, &'static str) {
 #[must_use]
 pub fn amount_string(sats: u64) -> String {
     let (large, small) = rtm_amount(sats);
-    format!("{large} {small}")
+    debug_assert_eq!(small, "RTM");
+    crate::i18n::tr_args("{} RTM", &[large.as_str()])
 }
 
 /// The signed net for an activity row (decision 3): `+1.5 RTM` received,
@@ -275,11 +279,14 @@ pub const DECIMALS_EXAMPLE_SATS: u64 = 123_456_789_012;
 pub fn decimals_example(places: u8) -> String {
     let exact = amount_string(DECIMALS_EXAMPLE_SATS);
     if valid_rtm_decimals(i64::from(places)) == MAX_RTM_DECIMALS {
-        format!("Amounts show in full: {exact}.")
+        crate::i18n::tr_args("Amounts show in full: {}.", &[exact.as_str()])
     } else {
-        format!(
-            "Amounts always rounded down: {exact} shows as {}.",
-            browse_amount_with(DECIMALS_EXAMPLE_SATS, places)
+        crate::i18n::tr_args(
+            "Amounts always rounded down: {} shows as {}.",
+            &[
+                exact.as_str(),
+                browse_amount_with(DECIMALS_EXAMPLE_SATS, places).as_str(),
+            ],
         )
     }
 }
@@ -322,20 +329,26 @@ pub fn sync_text(
         // One line, the CLI's exact wording — the history below `base`
         // has not been scanned yet, so the wallet is not synced.
         return (
-            format!("incomplete: history below {base} not scanned yet"),
+            crate::i18n::tr_args(
+                "incomplete: history below {} not scanned yet",
+                &[&base.to_string()],
+            ),
             true,
         );
     }
     match phase {
         SyncPhase::SteadyState => (
-            format!("Synced · #{}", group_digits(u64::from(height))),
+            crate::i18n::tr_args("Synced · #{}", &[group_digits(u64::from(height)).as_str()]),
             false,
         ),
         SyncPhase::Idle | SyncPhase::Headers | SyncPhase::Scanning => {
             // P6-X110: the sync bar's number (the restore screen's weighted
             // total); `None` between rounds: the plain height / target.
             let pct = percent.unwrap_or_else(|| sync_percent(height, target));
-            (format!("Syncing {pct} %"), true)
+            (
+                crate::i18n::tr_args("Syncing {} %", &[&u64::from(pct).to_string()]),
+                true,
+            )
         }
     }
 }
@@ -395,15 +408,20 @@ pub fn sync_pill(
         // uncovered for exactly that reason. The incomplete fact (if any)
         // is kept in the detail line.
         let detail = uncovered_below
-            .map(|base| format!("incomplete: history below {base} not scanned yet"))
+            .map(|base| {
+                crate::i18n::tr_args(
+                    "incomplete: history below {} not scanned yet",
+                    &[&base.to_string()],
+                )
+            })
             .unwrap_or_default();
-        return ("Scan paused".to_owned(), false, detail);
+        return (crate::i18n::tr("Scan paused").into_owned(), false, detail);
     }
     if let Some(secs) = next_retry_secs {
         // A failing phase is backing off: the countdown beats the plain
         // percentage, and the error rides the detail line in user words.
         return (
-            format!("Retrying in {secs} s"),
+            crate::i18n::tr_args("Retrying in {} s", &[&secs.to_string()]),
             true,
             last_error.map(sync_error_detail).unwrap_or_default(),
         );
@@ -411,7 +429,7 @@ pub fn sync_pill(
     if steady_seen && routine_round(phase, height, target, uncovered_below, last_error) {
         // P6-M15: a routine round at the tip — still synced.
         return (
-            format!("Synced · #{}", group_digits(u64::from(height))),
+            crate::i18n::tr_args("Synced · #{}", &[group_digits(u64::from(height)).as_str()]),
             false,
             String::new(),
         );
@@ -448,7 +466,7 @@ pub fn sync_error_detail(raw: &str) -> String {
         .iter()
         .any(|kind| lower.contains(kind))
     {
-        "No peers connected".to_owned()
+        crate::i18n::tr("No peers connected").into_owned()
     } else {
         String::new()
     }
@@ -497,9 +515,9 @@ pub fn peers_pill(
 ) -> (String, StatusTone, String) {
     let Some(p) = peers else {
         return (
-            "Connecting…".to_owned(),
+            crate::i18n::tr("Connecting…").into_owned(),
             StatusTone::Off,
-            "Connecting to peers".to_owned(),
+            crate::i18n::tr("Connecting to peers").into_owned(),
         );
     };
     if p.connected == 0 {
@@ -512,15 +530,15 @@ pub fn peers_pill(
         });
         if active {
             return (
-                "Connecting…".to_owned(),
+                crate::i18n::tr("Connecting…").into_owned(),
                 StatusTone::Off,
-                "Connecting to peers".to_owned(),
+                crate::i18n::tr("Connecting to peers").into_owned(),
             );
         }
         return (
-            "No peers".to_owned(),
+            crate::i18n::tr("No peers").into_owned(),
             StatusTone::Off,
-            "No peers connected".to_owned(),
+            crate::i18n::tr("No peers connected").into_owned(),
         );
     }
     let (c, limit) = (u64::from(p.connected), u64::from(p.limit));
@@ -531,17 +549,23 @@ pub fn peers_pill(
     } else {
         StatusTone::Bad
     };
-    let subnet_word = if p.distinct_subnets == 1 {
+    let subnet_word = crate::i18n::tr(if p.distinct_subnets == 1 {
         "subnet"
     } else {
         "subnets"
-    };
+    })
+    .into_owned();
     (
         peers_text(p),
         tone,
-        format!(
-            "{} of {} peers connected, {} {subnet_word}",
-            p.connected, p.limit, p.distinct_subnets
+        crate::i18n::tr_args(
+            "{} of {} peers connected, {} {}",
+            &[
+                &p.connected.to_string(),
+                &p.limit.to_string(),
+                &p.distinct_subnets.to_string(),
+                subnet_word.as_str(),
+            ],
         ),
     )
 }
@@ -562,14 +586,20 @@ pub const FIAT_UNAVAILABLE_TIP: &str =
 /// one subnet is "1 Subnet". A subnet is a /16 address range (§5.3 diversity).
 #[must_use]
 pub fn peers_text(p: PeerSummary) -> String {
-    let subnet_word = if p.distinct_subnets == 1 {
+    let subnet_word = crate::i18n::tr(if p.distinct_subnets == 1 {
         "Subnet"
     } else {
         "Subnets"
-    };
-    format!(
-        "{}/{} Peers - {} {subnet_word}",
-        p.connected, p.limit, p.distinct_subnets
+    })
+    .into_owned();
+    crate::i18n::tr_args(
+        "{}/{} Peers - {} {}",
+        &[
+            &p.connected.to_string(),
+            &p.limit.to_string(),
+            &p.distinct_subnets.to_string(),
+            subnet_word.as_str(),
+        ],
     )
 }
 
@@ -625,26 +655,24 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
         return "—".to_owned();
     }
     if timestamp > now {
-        return "just now".to_owned();
+        return crate::i18n::tr("just now").into_owned();
     }
     let dt = now - timestamp;
     if dt < 60 {
-        return "just now".to_owned();
+        return crate::i18n::tr("just now").into_owned();
     }
     if dt < 3600 {
-        return format!("{} min ago", dt / 60);
+        return crate::i18n::tr_args("{} min ago", &[&(dt / 60).to_string()]);
     }
     if dt < 86_400 {
-        return format!("{} h ago", dt / 3600);
+        return crate::i18n::tr_args("{} h ago", &[&(dt / 3600).to_string()]);
     }
     if dt < 604_800 {
-        return format!("{} d ago", dt / 86_400);
+        return crate::i18n::tr_args("{} d ago", &[&(dt / 86_400).to_string()]);
     }
     let (y, m, d) = civil_from_days(local_days(timestamp, zone));
     let (ny, _, _) = civil_from_days(local_days(now, zone));
-    let mon = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][(m - 1) as usize];
+    let mon = month_name(m);
     if y == ny {
         format!("{mon} {d}")
     } else {
@@ -679,9 +707,9 @@ pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) ->
         format!("{}:{min:02} {half}", (h + 11) % 12 + 1)
     };
     let date = if day == today {
-        "Today".to_owned()
+        crate::i18n::tr("Today").into_owned()
     } else if day + 1 == today {
-        "Yesterday".to_owned()
+        crate::i18n::tr("Yesterday").into_owned()
     } else {
         let (y, m, d) = civil_from_days(day);
         if y == civil_from_days(today).0 {
@@ -706,14 +734,16 @@ pub fn held_sends_question(count: u32, since: i64, now: i64, zone: &TimeZone) ->
         format!("{} {d}, {y}", month_name(m))
     };
     if count == 1 {
-        format!(
-            "This backup has 1 unconfirmed payment from {date}. It may have been dropped \
-             already, and you may have paid again since. Send it again?"
+        crate::i18n::tr_args(
+            "This backup has 1 unconfirmed payment from {}. It may have been dropped \
+             already, and you may have paid again since. Send it again?",
+            &[date.as_str()],
         )
     } else {
-        format!(
-            "This backup has {count} unconfirmed payments from {date}. They may have been \
-             dropped already, and you may have paid again since. Send them again?"
+        crate::i18n::tr_args(
+            "This backup has {} unconfirmed payments from {}. They may have been \
+             dropped already, and you may have paid again since. Send them again?",
+            &[&count.to_string(), date.as_str()],
         )
     }
 }
@@ -771,7 +801,7 @@ pub fn absolute_time_with(timestamp: i64, zone: &TimeZone, hour24: bool) -> Stri
             wall_time(timestamp, offset, hour24),
             zone_label(timestamp, offset, zone)
         ),
-        None => format!("{} UTC", wall_time(timestamp, 0, hour24)),
+        None => crate::i18n::tr_args("{} UTC", &[wall_time(timestamp, 0, hour24).as_str()]),
     }
 }
 
@@ -811,9 +841,20 @@ pub fn utc_offset_label(offset: i32) -> String {
     let secs = offset.unsigned_abs();
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     match (m, s) {
-        (0, 0) => format!("UTC{sign}{h}"),
-        (_, 0) => format!("UTC{sign}{h}:{m:02}"),
-        _ => format!("UTC{sign}{h}:{m:02}:{s:02}"),
+        (0, 0) => crate::i18n::tr_args("UTC{}{}", &[&sign.to_string(), &h.to_string()]),
+        (_, 0) => crate::i18n::tr_args(
+            "UTC{}{}:{}",
+            &[&sign.to_string(), &h.to_string(), &format!("{m:02}")],
+        ),
+        _ => crate::i18n::tr_args(
+            "UTC{}{}:{}:{}",
+            &[
+                &sign.to_string(),
+                &h.to_string(),
+                &format!("{m:02}"),
+                &format!("{s:02}"),
+            ],
+        ),
     }
 }
 
@@ -914,7 +955,8 @@ pub fn describe_zone(zone: &TimeZone, now: i64) -> String {
     let id = zone_name(zone);
     let offset = offset_at(now, zone).unwrap_or(0);
     let off = utc_offset_label(offset);
-    let name = id.as_deref().unwrap_or("System time zone");
+    let fallback = crate::i18n::tr("System time zone").into_owned();
+    let name = id.as_deref().unwrap_or(&fallback);
     match zone_abbreviation(now, offset, zone) {
         Some(abbr) if abbr != off => format!("{name} ({abbr}, {off})"),
         _ => format!("{name} ({off})"),
@@ -1096,10 +1138,22 @@ pub fn wall_time(timestamp: i64, utc_offset_secs: i32, hour24: bool) -> String {
 }
 
 /// One-line month name (`"Jan"`, … `"Dec"`) for a 1..=12 month number.
-fn month_name(m: u32) -> &'static str {
-    [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][(m - 1) as usize]
+fn month_name(m: u32) -> String {
+    crate::i18n::tr(match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    })
+    .into_owned()
 }
 
 /// One trigger's remaining seconds clamped at zero (`0` = already elapsed but
@@ -1125,7 +1179,7 @@ pub fn humanize_secs(secs: i64) -> String {
         return if m == 0 {
             format!("in {h} h")
         } else {
-            format!("in {h} h {m} min")
+            crate::i18n::tr_args("in {} h {} min", &[&h.to_string(), &m.to_string()])
         };
     }
     let d = secs / 86_400;
@@ -1133,7 +1187,7 @@ pub fn humanize_secs(secs: i64) -> String {
     if h == 0 {
         format!("in {d} d")
     } else {
-        format!("in {d} d {h} h")
+        crate::i18n::tr_args("in {} d {} h", &[&d.to_string(), &h.to_string()])
     }
 }
 
@@ -1143,9 +1197,9 @@ pub fn humanize_secs(secs: i64) -> String {
 pub fn duration_phrase(secs: u64) -> String {
     let mins = secs.saturating_add(30) / 60;
     match (mins / 60, mins % 60) {
-        _ if mins <= 90 => format!("{mins} min"),
+        _ if mins <= 90 => crate::i18n::tr_args("{} min", &[&mins.to_string()]),
         (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (h, m) => crate::i18n::tr_args("{} h {} min", &[&h.to_string(), &m.to_string()]),
     }
 }
 
@@ -1169,9 +1223,12 @@ pub fn ready_clock(ready_unix: i64, now_unix: i64, zone: &TimeZone, hour24: bool
         format!("{h12}:{min:02} {half}")
     };
     match days - local_days(now_unix, zone) {
-        ..=0 => format!("around {clock}"),
-        1 => format!("tomorrow around {clock}"),
-        _ => format!("around {} {d}, {clock}", month_name(m)),
+        ..=0 => crate::i18n::tr_args("around {}", &[clock.as_str()]),
+        1 => crate::i18n::tr_args("tomorrow around {}", &[clock.as_str()]),
+        _ => crate::i18n::tr_args(
+            "around {} {}, {}",
+            &[month_name(m).as_str(), &d.to_string(), clock.as_str()],
+        ),
     }
 }
 
@@ -1197,10 +1254,10 @@ pub fn ready_clock(ready_unix: i64, now_unix: i64, zone: &TimeZone, hour24: bool
 #[must_use]
 pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String {
     if lock.spendable {
-        return "Spendable".to_owned();
+        return crate::i18n::tr("Spendable").into_owned();
     }
     let Some(confirmed_height) = lock.confirmed_height else {
-        return "waiting for confirmation".to_owned();
+        return crate::i18n::tr("waiting for confirmation").into_owned();
     };
     // The maturity trigger counts blocks from the confirming block (the
     // spend lands in the NEXT block — review C3).
@@ -1235,8 +1292,10 @@ pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String
         }
         (Some(b), None) => format!("in {}", blocks_word(b.max(1))),
         (None, Some(s)) => humanize_secs(s),
-        (None, None) if time_waiting => "waiting for confirmation time".to_owned(),
-        (None, None) => "Locked".to_owned(),
+        (None, None) if time_waiting => {
+            crate::i18n::tr("waiting for confirmation time").into_owned()
+        }
+        (None, None) => crate::i18n::tr("Locked").into_owned(),
     }
 }
 
@@ -1246,9 +1305,9 @@ pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String
 #[must_use]
 pub fn blocks_word(n: i64) -> String {
     if n == 1 {
-        "1 block".to_owned()
+        crate::i18n::tr("1 block").into_owned()
     } else {
-        format!("{n} blocks")
+        crate::i18n::tr_args("{} blocks", &[&n.to_string()])
     }
 }
 
@@ -1270,13 +1329,13 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// gain reads "Received", a net loss "Sent"; a zero-net row (a coinbase, a
 /// transfer back to self) keeps the neutral network name.
 #[must_use]
-pub fn direction_title(net_sats: i64) -> &'static str {
+pub fn direction_title(net_sats: i64) -> String {
     if net_sats > 0 {
-        "Received"
+        crate::i18n::tr("Received").into_owned()
     } else if net_sats < 0 {
-        "Sent"
+        crate::i18n::tr("Sent").into_owned()
     } else {
-        "Raptoreum"
+        "Raptoreum".to_owned()
     }
 }
 
@@ -1297,13 +1356,15 @@ pub fn issue_kind_words(
     amount: Option<&str>,
 ) -> String {
     match issue {
-        Some(IssueKind::Created { name }) => format!("Created asset {name}"),
+        Some(IssueKind::Created { name }) => {
+            crate::i18n::tr_args("Created asset {}", &[name.as_str()])
+        }
         Some(IssueKind::Minted { .. }) => match name {
             Some(n) => match amount {
-                Some(a) => format!("Minted {a} {n}"),
-                None => format!("Minted {n}"),
+                Some(a) => crate::i18n::tr_args("Minted {} {}", &[a, n]),
+                None => crate::i18n::tr_args("Minted {}", &[n]),
             },
-            None => "Minted asset".to_owned(),
+            None => crate::i18n::tr("Minted asset").into_owned(),
         },
         None => String::new(),
     }
@@ -1325,7 +1386,7 @@ const OWNER_LABEL: &str = "Owner of ";
 #[must_use]
 pub fn row_title(tx: &TxSummary, asset: Option<&str>, amount: Option<&str>) -> String {
     if tx.consolidation {
-        return CONSOLIDATION_TITLE.to_owned();
+        return crate::i18n::tr(CONSOLIDATION_TITLE).into_owned();
     }
     if let Some(l) = &tx.label
         && !(tx.issue.is_some() && l.starts_with(OWNER_LABEL))
@@ -1340,7 +1401,7 @@ pub fn row_title(tx: &TxSummary, asset: Option<&str>, amount: Option<&str>) -> S
     if let Some(a) = asset {
         return a.to_owned();
     }
-    direction_title(tx.net_sats).to_owned()
+    direction_title(tx.net_sats)
 }
 
 #[cfg(test)]

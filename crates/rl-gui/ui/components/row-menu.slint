@@ -196,21 +196,21 @@ export component KitMenu inherits Rectangle {
             spacing: 0px;
 
             it-show-details := MenuRowItem {
-                label: "Show details";
+                label: @tr("Show details");
                 focused-item: RowMenu.focused-item == 0;
                 chosen => {
                     RowMenu.choose(RowMenuItemId.show-details);
                 }
             }
             it-copy-txid := MenuRowItem {
-                label: "Copy transaction ID";
+                label: @tr("Copy transaction ID");
                 focused-item: RowMenu.focused-item == 1;
                 chosen => {
                     RowMenu.choose(RowMenuItemId.copy-txid);
                 }
             }
             it-copy-address := MenuRowItem {
-                label: "Copy address";
+                label: @tr("Copy address");
                 enabled: RowMenu.address-enabled;
                 sub-line: RowMenu.address-reason;
                 focused-item: RowMenu.focused-item == 2;
@@ -219,21 +219,21 @@ export component KitMenu inherits Rectangle {
                 }
             }
             it-copy-amount := MenuRowItem {
-                label: "Copy amount";
+                label: @tr("Copy amount");
                 focused-item: RowMenu.focused-item == 3;
                 chosen => {
                     RowMenu.choose(RowMenuItemId.copy-amount);
                 }
             }
             if RowMenu.edit-label-visible: it-edit-label := MenuRowItem {
-                label: "Edit label";
+                label: @tr("Edit label");
                 focused-item: RowMenu.focused-item == 4;
                 chosen => {
                     RowMenu.choose(RowMenuItemId.edit-label);
                 }
             }
             if RowMenu.explorer-visible: it-view-explorer := MenuRowItem {
-                label: "View in explorer";
+                label: @tr("View in explorer");
                 focused-item: RowMenu.focused-item == 5;
                 chosen => {
                     RowMenu.choose(RowMenuItemId.view-explorer);

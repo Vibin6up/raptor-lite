@@ -52,7 +52,7 @@ export component KitBadge inherits Rectangle {
         y: (root.height - self.height) / 2;
         x: Theme.s2;
         accessible-role: AccessibleRole.image;
-        accessible-label: "InstantSend locked";
+        accessible-label: @tr("InstantSend locked");
 
         shackle := Rectangle {
             x: (parent.width - self.width) / 2;
@@ -101,9 +101,9 @@ export component KitBadge inherits Rectangle {
     // InstantSend fact instead of a separate "Instant" word).
     pure function badge-text-of(s: BadgeStatus) -> string {
         return root.label != "" ? root.label :
-            s == confirmed || s == final ? "Confirmed" :
-            s == pending || s == instant ? "Unconfirmed" :
-            s == conflicted ? "Conflicted" :
-            s == dropped ? "Dropped" : "Unverified";
+            s == confirmed || s == final ? @tr("Confirmed") :
+            s == pending || s == instant ? @tr("Unconfirmed") :
+            s == conflicted ? @tr("Conflicted") :
+            s == dropped ? @tr("Dropped") : @tr("Unverified");
     }
 }

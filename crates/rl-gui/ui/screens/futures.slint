@@ -136,7 +136,7 @@ component LockRow inherits Rectangle {
                 font-weight: 500;
                 horizontal-stretch: 1;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Lock amount " + self.text;
+                accessible-label: @tr("Lock amount ") + self.text;
             }
             count-w := Text {
                 text: root.countdown;
@@ -144,13 +144,13 @@ component LockRow inherits Rectangle {
                 // other countdowns ("in 5 blocks", "waiting for confirmation")
                 // are Theme.text (ui-design-pass part 2: text, success only
                 // for "Spendable").
-                color: root.countdown == "Spendable" ? Theme.success : Theme.text;
+                color: root.countdown == @tr("Spendable") ? Theme.success : Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 600;
                 horizontal-alignment: right;
                 visible: root.countdown != "";
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Lock countdown " + self.text;
+                accessible-label: @tr("Lock countdown ") + self.text;
             }
         }
 
@@ -161,7 +161,7 @@ component LockRow inherits Rectangle {
             font-size: Theme.t-body;
             font-weight: 500;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Lock amount " + self.text;
+            accessible-label: @tr("Lock amount ") + self.text;
         }
 
         // The recipient line (outgoing rows only — P6-FUT-2): sits between
@@ -194,7 +194,7 @@ component LockRow inherits Rectangle {
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: root.recipient-full != "" ? root.recipient-full : "Recipient";
+                accessible-label: root.recipient-full != "" ? root.recipient-full : @tr("Recipient");
             }
         }
 
@@ -208,19 +208,19 @@ component LockRow inherits Rectangle {
             accessible-role: AccessibleRole.content-info;
             // P6-G33 (062 item 1): the rule ("after 100 blocks", "in 2 h") is
             // the information — the name carries it.
-            accessible-label: "Unlock rule " + self.text;
+            accessible-label: @tr("Unlock rule ") + self.text;
         }
 
         if root.narrow:
         count-n := Text {
             text: root.countdown;
             // P5-V-F6 (F5): same colour rule as the wide variant above.
-            color: root.countdown == "Spendable" ? Theme.success : Theme.text;
+            color: root.countdown == @tr("Spendable") ? Theme.success : Theme.text;
             font-size: Theme.t-body;
             font-weight: 600;
             visible: root.countdown != "";
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Lock countdown " + self.text;
+            accessible-label: @tr("Lock countdown ") + self.text;
         }
     }
 }
@@ -258,17 +258,17 @@ export component FuturesScreen inherits Rectangle {
                 title-t := Text {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
-                    text: "Futures";
+                    text: @tr("Futures");
                     color: Theme.text;
                     font-size: Theme.t-page;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Futures";
+                    accessible-label: @tr("Futures");
                 }
 
                 send-future-btn := KitButton {
                     horizontal-stretch: 0;
-                    text: "Send a future";
+                    text: @tr("Send a future");
                     clicked => {
                         Futures.send-future-pressed();
                     }
@@ -282,24 +282,24 @@ export component FuturesScreen inherits Rectangle {
             // Assets caption style. It wraps: an unwrapped line was
             // ~590 px wide and pushed the whole column past 480.
             note-t := Text {
-                text: "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation.";
+                text: @tr("A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "What a future is";
+                accessible-label: @tr("What a future is");
             }
 
             // ── Incoming ──────────────────────────────────────────────────────
             incoming-h := Text {
-                text: "Incoming";
+                text: @tr("Incoming");
                 color: Theme.text;
                 // ui-design-pass part 2: section headings use the subtitle
                 // size (they were the body size).
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Incoming locks";
+                accessible-label: @tr("Incoming locks");
             }
 
             // Empty state (ui-design-pass part 2): one line of t-body muted
@@ -308,11 +308,11 @@ export component FuturesScreen inherits Rectangle {
             if Futures.incoming.length == 0:
             incoming-empty := VerticalLayout {
                 incoming-empty-t := Text {
-                    text: "No incoming locks";
+                    text: @tr("No incoming locks");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "No incoming locks";
+                    accessible-label: @tr("No incoming locks");
                 }
             }
 
@@ -328,13 +328,13 @@ export component FuturesScreen inherits Rectangle {
 
             // ── Outgoing ──────────────────────────────────────────────────────
             outgoing-h := Text {
-                text: "Outgoing";
+                text: @tr("Outgoing");
                 color: Theme.text;
                 // ui-design-pass part 2: the section heading size.
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Outgoing locks";
+                accessible-label: @tr("Outgoing locks");
             }
 
             // Empty state (ui-design-pass part 2): the same shape as the
@@ -342,11 +342,11 @@ export component FuturesScreen inherits Rectangle {
             if Futures.outgoing.length == 0:
             outgoing-empty := VerticalLayout {
                 outgoing-empty-t := Text {
-                    text: "No outgoing locks";
+                    text: @tr("No outgoing locks");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "No outgoing locks";
+                    accessible-label: @tr("No outgoing locks");
                 }
             }
 
@@ -368,13 +368,13 @@ export component FuturesScreen inherits Rectangle {
             // the badge's tip). The page scrolls as it does today (the one
             // Flickable); the newest 100, no paging, no list view.
             history-h := Text {
-                text: "History";
+                text: @tr("History");
                 color: Theme.text;
                 // ui-design-pass part 2: the section heading size.
                 font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Futures history";
+                accessible-label: @tr("Futures history");
             }
 
             // Empty state: the same shape as the two lock lists' ("No
@@ -382,11 +382,11 @@ export component FuturesScreen inherits Rectangle {
             if Futures.history.length == 0:
             history-empty := VerticalLayout {
                 history-empty-t := Text {
-                    text: "No futures yet";
+                    text: @tr("No futures yet");
                     color: Theme.muted;
                     font-size: Theme.t-body;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "No futures yet";
+                    accessible-label: @tr("No futures yet");
                 }
             }
 

@@ -64,9 +64,9 @@ export component KitRowBadge inherits Rectangle {
     accessible-role: AccessibleRole.content-info;
     accessible-label: root.word != ""
         ? root.word
-        : (root.kind == "mined" ? "Mined"
-           : root.kind == "node" ? "Node reward"
-           : root.unlocked ? "Unlocked" : "Locked");
+        : (root.kind == "mined" ? @tr("Mined")
+           : root.kind == "node" ? @tr("Node reward")
+           : root.unlocked ? @tr("Unlocked") : @tr("Locked"));
 
     icon := KitIcon {
         key: root.kind == "future"
