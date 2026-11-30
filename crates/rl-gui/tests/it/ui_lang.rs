@@ -141,6 +141,32 @@ fn the_list_has_every_language_and_is_searched_in_english_too() {
 /// Choose Deutsch in Settings through the real control; a Settings label goes
 /// German at once; back to English; the choice lands in `gui.toml` and a
 /// reload reads it back.
+/// P6-L8: the restore screen's month list is kept between passes; a language
+/// change builds it again.
+#[test]
+fn the_month_list_follows_the_language() {
+    let _reset = ResetLang;
+    let dir = temp_dir("months");
+    let (app, vm) = app_on(Screen::OnboardingRestore, GuiConfig::defaults(dir));
+    let first = || {
+        use slint::Model;
+        app.global::<rl_gui::OnboardingRestore>()
+            .get_months()
+            .row_data(0)
+            .expect("a row")
+    };
+    assert_eq!(first(), "I don't know");
+    let german = Language::ALL
+        .iter()
+        .position(|l| *l == Language::German)
+        .expect("German");
+    vm.lock()
+        .unwrap()
+        .on_language_picked(i32::try_from(german).expect("index"));
+    assert_ne!(first(), "I don't know");
+    assert_eq!(first(), i18n::tr("I don't know").as_ref());
+}
+
 #[test]
 fn settings_language_row_switches_to_german_and_back() {
     let _lang = ResetLang;

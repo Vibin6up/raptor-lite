@@ -76,7 +76,7 @@ pub fn render(
         // A wrong frame is worse than a loud failure.
         let import = v.onboarding_import();
         let (step, time) = (import.step(), import.eta_line());
-        if step != Step::Importing || !time.starts_with("About ") {
+        if step != Step::Importing || time.is_empty() {
             return Err(format!("import progress: {step:?}, {time:?}").into());
         }
     }

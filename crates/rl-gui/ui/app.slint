@@ -162,7 +162,7 @@ export component App inherits Window {
     // The rail in-flow: a rail screen at/above the breakpoint.
     in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
     // The screen area's left offset (the in-flow rail) …
-    in property<length> rail-w: root.rail-shown ? Theme.s8 * 3 : 0px;
+    in property<length> rail-w: root.rail-shown ? rail.width : 0px;
     // P6-V10 (finding 016, option A): the top strip is PERMANENT on every
     // route but the lock screen (0) and onboarding (1–4, the welcome 20) —
     // there is no wallet to go Home to or to lock. Its Menu shows only on a

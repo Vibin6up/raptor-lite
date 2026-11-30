@@ -5897,6 +5897,14 @@ impl AppVm {
                 sticky: false,
             });
         }
+        // P6-L8: what is kept between passes is built again in the new
+        // language (the sections are all marked by `note_activity`).
+        self.restore_months_for = None;
+        self.receive.mark_rows_dirty();
+        self.sync_send_form();
+        self.export_zone_changed();
+        self.sync_security();
+        self.sync_tools();
         self.sync_all();
     }
 
