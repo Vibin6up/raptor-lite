@@ -1741,7 +1741,7 @@ pub struct HiddenCatchupPlan {
     /// the ones already fetched this session (one height, one fetch).
     pub heights: Vec<(u64, Hash256)>,
     /// P6-X123: how many of them the first slice takes: every listed height
-    /// and what follows, [`HIDDEN_SLICE`] in all. The listed part stays in
+    /// and what follows, `HIDDEN_SLICE` in all. The listed part stays in
     /// one slice because each find leaves a growth floor and the tail above it
     /// waits for that floor's re-check: one slice, one re-check.
     pub first: usize,
@@ -7615,7 +7615,7 @@ impl SpvRuntime {
     /// (`[start ..= tip]`, `start` the tip at first sight this session or
     /// the wallet floor) and the full-block catch-up tail of this session's
     /// scan range `(scanned_height, tip]` (decision 1,
-    /// [`Self::tail_heights`]). Each height is fetched at
+    /// `tail_heights`). Each height is fetched at
     /// most once per session through the one shared cursor; a height
     /// without a stored header (never synced) is skipped — the pass must
     /// never abort sync (F5 decision 3). On a chain with a window, a gap
@@ -10926,7 +10926,7 @@ async fn or_stopped<T>(work: impl Future<Output = T>, closing: impl Fn() -> bool
 
 /// P6-X123: the plan, one slice after the other ([`run_hidden_catchup`] each:
 /// fetch, prove, book): the first takes [`HiddenCatchupPlan::first`] heights,
-/// every other [`HIDDEN_SLICE`]. `show` is told before each slice how many
+/// every other `HIDDEN_SLICE`. `show` is told before each slice how many
 /// blocks are left. `apply` books a slice and returns how many txids it
 /// confirmed and whether a growth floor stands now. The pass ends early on
 /// such a floor, on a slice that brought no block at all, past the `deadline`

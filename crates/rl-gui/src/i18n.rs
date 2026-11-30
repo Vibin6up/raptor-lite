@@ -2,14 +2,14 @@
 //!
 //! Slint texts are translated by the compiler (`@tr` in `.slint` files plus
 //! the bundled `.po` tables, `build.rs`); this module carries the SAME texts
-//! for the RUST side: [`tr`] returns a text in the current language, and
-//! [`tr_args`] does the same for texts with placeholders. Both screens' Rust
+//! for the RUST side: `tr` returns a text in the current language, and
+//! `tr_args` does the same for texts with placeholders. Both screens' Rust
 //! texts (the settings screen's error lines) go through here.
 //!
-//! English costs nothing: no table, no allocation — [`tr`] borrows the
+//! English costs nothing: no table, no allocation — `tr` borrows the
 //! literal. Another language parses its `.po` file (the SAME file the
 //! compiler bundles, via `include_str!`) ONCE, when that language is chosen
-//! ([`select`]). The parser is our own (no gettext dependency): it reads
+//! (`select`). The parser is our own (no gettext dependency): it reads
 //! `msgid`/`msgstr` pairs with multi-line strings and the `\"`, `\n`, `\t`,
 //! `\\` escapes; comments, `#, fuzzy` entries and empty msgstrs are skipped,
 //! and no input can panic it. A missing text or a wrong number of

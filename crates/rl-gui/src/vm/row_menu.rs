@@ -133,8 +133,8 @@ impl RowMenuState {
 
 /// What Copy address answers with: `enabled` (greyed otherwise), the
 /// address to copy (`""` when greyed) and the muted reason line
-/// ([`messages::CANNOT_COPY_MULTIPLE_OUTPUTS`] /
-/// [`messages::CANNOT_COPY_MULTIPLE_ADDRESSES`]; `""` = a move to ourselves
+/// (`messages::CANNOT_COPY_MULTIPLE_OUTPUTS` /
+/// `messages::CANNOT_COPY_MULTIPLE_ADDRESSES`; `""` = a move to ourselves
 /// or no decodable address — greyed, no reason).
 ///
 /// The strict rule (the owner's words): a SENT row copies the one output

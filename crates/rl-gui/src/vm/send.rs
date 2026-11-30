@@ -2886,7 +2886,7 @@ impl ReviewVm {
     /// and, for a mint or a create, Core's `minting costs …` / `creating this
     /// asset costs …` line (P6-AS10, P6-AS9b: the sheet shows the fee as its
     /// own row); and what a Send all leaves behind is said once per kind
-    /// ([`left_in_wallet`]).
+    /// (`left_in_wallet`).
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         let Some(d) = &self.draft else {

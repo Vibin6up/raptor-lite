@@ -52,11 +52,11 @@ use tokio::task::JoinSet;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Whole-broadcast budget: handshakes + send + echo/lock wait.
 pub const BROADCAST_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often [`open_ahead`] starts one more peer while fewer than `want` are
+/// How often `open_ahead` starts one more peer while fewer than `want` are
 /// open (P6-X119: a slow peer is not waited on for its whole budget before
 /// its successors are tried).
 pub const OPEN_AHEAD: Duration = Duration::from_millis(1500);
-/// The most peers [`open_ahead`] has opening at once.
+/// The most peers `open_ahead` has opening at once.
 pub const OPEN_AT_ONCE: usize = 8;
 
 /// Core's `REJECT_DUPLICATE` (consensus/validation.h @458a069): for a tx,
