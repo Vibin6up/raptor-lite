@@ -39,6 +39,14 @@ export component KitHistoryRow inherits Rectangle {
     in property <string> badge-word: "";
     // "future" only: the coin is matured (the open lock, success colour).
     in property <bool> badge-unlocked: false;
+    // P6-X111-f1: the badge's long sentence. The screen shows it while the pointer is
+    // on the badge (KitRowTip); the row's accessible description says it too, so a
+    // reader needs no second focus stop.
+    in property <string> badge-tip: "";
+    // The pointer is on the badge, whose box is x, y, w, h in the window (every move
+    // over it), or left it (also once when a new row is built, see KitRowTip).
+    callback badge-entered(length, length, length, length);
+    callback badge-left();
     // The VM's signed amount ("+1.5 RTM", "-0.25000452 RTM").
     in property <string> trailing;
     // A tap opens the transaction (Activity); Home's rows take no tap.
@@ -59,6 +67,10 @@ export component KitHistoryRow inherits Rectangle {
     accessible-role: AccessibleRole.content-info;
     accessible-label: root.title + " " + root.subtitle + " " + root.trailing
         + (root.badge-word != "" ? ", " + root.badge-word : "");
+    accessible-description: root.badge-tip;
+    init => {
+        root.badge-left();
+    }
 
     // The row tap (P5-B1-3): a full-row touch area under the content.
     focus-ring := KitFocusRing {
@@ -159,6 +171,18 @@ export component KitHistoryRow inherits Rectangle {
             word: root.badge-word;
             unlocked: root.badge-unlocked;
             narrow: root.narrow;
+            pointer-on => {
+                root.badge-entered(self.absolute-position.x, self.absolute-position.y,
+                    self.width, self.height);
+            }
+            pointer-off => {
+                root.badge-left();
+            }
+            clicked => {
+                if (root.tappable) {
+                    root.clicked();
+                }
+            }
         }
 
         // Fable 031 (B1): incoming (+) is success green, the rest the

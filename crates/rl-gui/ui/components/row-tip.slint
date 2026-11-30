@@ -1,0 +1,70 @@
+// The row badge's hover tip (P6-X111-f1): the long sentence behind a row's badge
+// (row-badge.slint), shown while the pointer is on it. A narrow row draws the badge's
+// icon only, so this is how the row itself tells the remaining lock.
+//
+// One KitRowTip per list screen (Home, Activity), drawn as the screen's LAST child: the
+// kit's KitHoverTip (its 300 ms, its PopPos place) plus which row it belongs to. A row
+// only reports: `enter` on every pointer move over its badge, `leave` when the pointer
+// left it or when a new row was built (a rebuilt row never hears the old one's leave).
+// No timer and no work per row; with nothing hovered `at-row` is -1 and nothing else is read.
+//
+// It hides by itself, without waiting for a pointer event, when the list scrolled or
+// moved (`rows-top`), the window was resized, the row at that place is another
+// transaction (`row-txid`), or something covers the list (`covered`); the next pointer
+// move over a badge brings it back. The screen calls `clear` when it is hidden (another
+// page, the lock screen).
+
+import { KitHoverTip } from "hover-tip.slint";
+
+export component KitRowTip inherits KitHoverTip {
+    // The model's row under the tip (-1 = none): the screen reads `row-txid` and the
+    // sentence (`text`) back from it, so both stay live.
+    out property<int> at-row: -1;
+    in property<string> row-txid: "";
+    // The list's content top in the window now.
+    in property<length> rows-top: 0px;
+    in property<bool> covered: false;
+
+    // As `enter` found them.
+    property<string> at-txid: "";
+    property<length> at-top: 0px;
+    property<length> at-width: 0px;
+    property<length> at-height: 0px;
+
+    shown: root.at-row >= 0 && !root.covered
+        && root.row-txid == root.at-txid && root.rows-top == root.at-top
+        && root.area-width == root.at-width && root.area-height == root.at-height;
+
+    // The badge went from the row: its return is not a hover.
+    changed text => {
+        if (root.text == "") {
+            root.clear();
+        }
+    }
+
+    // The pointer is on row `index`'s badge, whose box is x, y, w, h in the parent's
+    // coordinates.
+    public function enter(index: int, txid: string, x: length, y: length, w: length, h: length) {
+        if (root.at-row != index || root.at-txid != txid || root.at-top != root.rows-top) {
+            root.rearm();
+        }
+        root.anchor-x = x;
+        root.anchor-y = y;
+        root.anchor-width = w;
+        root.anchor-height = h;
+        root.at-txid = txid;
+        root.at-top = root.rows-top;
+        root.at-width = root.area-width;
+        root.at-height = root.area-height;
+        root.at-row = index;
+    }
+    // The pointer left that row's badge (a no-op when another row's took over).
+    public function leave(index: int, txid: string) {
+        if (root.at-row >= 0 && (root.at-row == index || root.at-txid == txid)) {
+            root.at-row = -1;
+        }
+    }
+    public function clear() {
+        root.at-row = -1;
+    }
+}

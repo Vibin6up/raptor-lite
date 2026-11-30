@@ -1,6 +1,6 @@
 //! The sync bar's time-left estimate (P6-X110, owner decision 11-29): a pure
 //! struct fed `(now_ms, fraction)` per sync line. The rate comes from the last
-//! 60 s (at least 10 s and two points); one update moves the time left by at
+//! 60 s (at least 20 s and two points); one update moves the time left by at
 //! most 20 % (a reset or a stall starts over); 90 s without progress means "no
 //! estimate". The clock is the caller's, and may stand still or step back.
 
@@ -9,8 +9,9 @@ use std::collections::VecDeque;
 /// The estimate's sliding window: samples older than this are dropped.
 pub const WINDOW_MS: i64 = 60_000;
 
-/// The youngest window that carries a rate: the span between its ends.
-pub const MIN_SPAN_MS: i64 = 10_000;
+/// The youngest window that carries a rate: the span between its ends. (At
+/// 10 s a mainnet scan first said 3 h 37 min, then 37 min, P6-X111-f1.)
+pub const MIN_SPAN_MS: i64 = 20_000;
 
 /// No fraction progress for this long: "Estimating time left" again (and the
 /// rate is cleared, so the next movement after the stall is not an outlier).
@@ -193,33 +194,37 @@ mod tests {
     }
 
     #[test]
-    fn under_ten_seconds_of_span_is_estimating() {
+    fn under_twenty_seconds_of_span_is_estimating() {
         let mut eta = SyncEta::new();
-        drive(&mut eta, 0, 5_000, 1_000, 0.0, 0.02);
+        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.01);
         assert_eq!(
-            eta.secs_left(5_000, 0.1),
+            eta.secs_left(15_000, 0.15),
             None,
-            "5 s of span is not a window yet"
+            "15 s of span is not a window yet"
         );
+        drive(&mut eta, 16_000, 19_000, 1_000, 0.16, 0.01);
+        assert_eq!(eta.secs_left(19_000, 0.19), None, "nor is 19 s");
+        eta.feed(20_000, 0.2);
+        assert_eq!(eta.secs_left(20_000, 0.2), Some(80), "20 s is");
     }
 
     #[test]
     fn slowdown_moves_the_estimate_at_most_twenty_percent() {
         let mut eta = SyncEta::new();
-        // A fast phase: 0.01/s over 15 s (0 → 0.15).
-        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.01);
-        let before = eta.secs_left(15_000, 0.15).expect("a rate by now");
+        // A fast phase: 0.01/s over 20 s (0 → 0.2).
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        let before = eta.secs_left(20_000, 0.2).expect("a rate by now");
         // A four-times slower feed: the rate may drop at most 20 % on this
         // update, so the estimate may GROW at most a bounded step.
-        eta.feed(16_000, 0.1525);
-        let after = eta.secs_left(16_000, 0.1525).expect("still a rate");
+        eta.feed(21_000, 0.2025);
+        let after = eta.secs_left(21_000, 0.2025).expect("still a rate");
         assert!(
             after <= before + before.div_euclid(5) + 1,
             "slowdown {before} -> {after} stays within the smoothed bound"
         );
         // A leap forward: at most 20 % shorter per update, too.
-        eta.feed(17_000, 0.9);
-        let leap = eta.secs_left(17_000, 0.1525).expect("still a rate");
+        eta.feed(22_000, 0.9);
+        let leap = eta.secs_left(22_000, 0.2025).expect("still a rate");
         assert!(
             leap + 1 >= after - after.div_euclid(5),
             "jump {after} -> {leap} stays within the smoothed bound"
@@ -268,14 +273,14 @@ mod tests {
     #[test]
     fn stall_returns_to_estimating() {
         let mut eta = SyncEta::new();
-        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.01);
-        assert!(eta.secs_left(15_000, 0.15).is_some());
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        assert!(eta.secs_left(20_000, 0.2).is_some());
         // No progress for 91 s (same fraction, kept feeding the clock).
-        for t in (16_000..=106_000).step_by(1_000) {
-            eta.feed(t, 0.15);
+        for t in (21_000..=111_000).step_by(1_000) {
+            eta.feed(t, 0.2);
         }
         assert_eq!(
-            eta.secs_left(106_000, 0.15),
+            eta.secs_left(111_000, 0.2),
             None,
             "90 s without progress is estimating again"
         );
@@ -318,13 +323,13 @@ mod tests {
     fn a_reset_rate_is_not_clamped_to_the_old_one() {
         let mut eta = SyncEta::new();
         // A slow phase first (0.001/s).
-        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.001);
-        let slow = eta.secs_left(15_000, 0.015).expect("slow rate");
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.001);
+        let slow = eta.secs_left(20_000, 0.02).expect("slow rate");
         eta.reset();
         // A fast phase after the reset adopts its pace immediately (the
         // exception to the 20 % rule), not a clamped step off the old one.
-        drive(&mut eta, 15_000, 25_000, 1_000, 0.015, 0.04);
-        let fast = eta.secs_left(25_000, 0.415).expect("fast rate");
+        drive(&mut eta, 20_000, 40_000, 1_000, 0.02, 0.04);
+        let fast = eta.secs_left(40_000, 0.82).expect("fast rate");
         assert!(
             fast < slow,
             "the new phase's pace is used as-is ({fast} < {slow})"
@@ -341,29 +346,29 @@ mod tests {
     #[test]
     fn a_flat_window_carries_no_pace() {
         let mut eta = SyncEta::new();
-        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.01);
-        assert!(eta.secs_left(15_000, 0.15).is_some());
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        assert!(eta.secs_left(20_000, 0.2).is_some());
         // The window slides past the progress: after 61 s the samples left
         // are all at the same fraction.
-        for t in (16_000..=76_000).step_by(1_000) {
-            eta.feed(t, 0.15);
+        for t in (21_000..=81_000).step_by(1_000) {
+            eta.feed(t, 0.2);
         }
         // Under 90 s without progress the line is not the stall wording, but
         // the window no longer carries a pace either — estimating.
-        assert_eq!(eta.secs_left(76_000, 0.15), None);
+        assert_eq!(eta.secs_left(81_000, 0.2), None);
     }
 
     #[test]
     fn the_fraction_is_clamped_never_negative_never_over_one() {
         let mut eta = SyncEta::new();
         eta.feed(0, 1.5);
-        eta.feed(15_000, 2.0);
+        eta.feed(20_000, 2.0);
         // 1.0 by clamp: zero left.
-        assert_eq!(eta.secs_left(15_000, 1.5), Some(0));
+        assert_eq!(eta.secs_left(20_000, 1.5), Some(0));
         let mut neg = SyncEta::new();
         neg.feed(0, -0.5);
-        neg.feed(15_000, -0.25);
+        neg.feed(20_000, -0.25);
         // Negative clamps to zero: a flat window carries no pace — estimating.
-        assert_eq!(neg.secs_left(15_000, -0.5), None);
+        assert_eq!(neg.secs_left(20_000, -0.5), None);
     }
 }

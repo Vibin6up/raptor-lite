@@ -422,6 +422,19 @@ pub const SCREENS: &[Shot] = &[
         world: ShotWorld::Mainnet,
         render: row_badges::render_activity,
     },
+    // P6-X111-f1: the first row's badge under the pointer, its sentence open.
+    Shot {
+        name: "home-badge-tip",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_home_tip,
+    },
+    Shot {
+        name: "activity-badge-tip",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: row_badges::render_activity_tip,
+    },
     Shot {
         name: "activity-badges-legend",
         phase: Phase::Unlocked,
