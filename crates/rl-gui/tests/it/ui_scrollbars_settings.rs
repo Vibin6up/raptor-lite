@@ -154,7 +154,8 @@ const IMPORT: Page = Page {
     screen: Screen::OnboardingImport,
     flick: "OnboardingImportScreen::steps-scroll",
     bar: "OnboardingImportScreen::steps-bar",
-    last: Last::Label("Import wallet", AccessibleRole::Button),
+    // P6-X135: the buttons are in the fixed bar; the mode cards end the scroll.
+    last: Last::Id("ModeCards::private-card"),
 };
 
 const RESTORE: Page = Page {
@@ -391,12 +392,12 @@ fn about_column_starts_at_the_top_of_its_viewport_at_1024x700() {
 }
 
 #[test]
-fn import_shows_the_bar_and_scrolls_to_import_wallet_at_480x360() {
+fn import_shows_the_bar_and_scrolls_to_the_mode_cards_at_480x360() {
     assert_bar_scrolls_to_last(IMPORT);
 }
 
 #[test]
-fn import_shows_the_bar_and_scrolls_to_import_wallet_at_1024x700() {
+fn import_shows_the_bar_and_scrolls_to_the_mode_cards_at_1024x700() {
     // P6-V20: the checklist and the no-words sentence overflow 1024x700.
     assert_bar_scrolls_to_last_at(IMPORT, 1024.0, 700.0);
 }
