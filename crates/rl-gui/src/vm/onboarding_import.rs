@@ -521,7 +521,7 @@ impl OnboardingImportVm {
     fn judge_source(&mut self, mut source: RestoreSource) -> bool {
         let reads = import_source_reads(&source, self.chain);
         if !reads {
-            self.source_error = messages::unreadable_source_sentence(&source).to_owned();
+            self.source_error = messages::unreadable_source_sentence(&source).into_owned();
         }
         if let RestoreSource::Wif(w) = &mut source {
             w.zeroize();
@@ -770,7 +770,7 @@ impl OnboardingImportVm {
                     Some(s) => {
                         tracing::warn!(kind = messages::kind(&e), "import refused at the source");
                         self.error.clear();
-                        self.source_error = s.to_owned();
+                        self.source_error = s.into_owned();
                         self.source_focus_seq += 1;
                     }
                     None => {

@@ -783,7 +783,7 @@ impl AssetsVm {
                     self.verify = VerifyState::default();
                 } else {
                     self.verify.state = "failed".into();
-                    self.verify.error = messages::asset_not_verified(source).to_owned();
+                    self.verify.error = messages::asset_not_verified(source).into_owned();
                 }
             }
             ResolveOutcome::Failed { message } => {
@@ -1693,7 +1693,7 @@ impl PreviewDoor for AssetCoreDoor {
                 on_done(match res {
                     Ok(outcome) => outcome,
                     Err(e) => PreviewOutcome::Failed {
-                        message: messages::preview_failed(&e).to_owned(),
+                        message: messages::preview_failed(&e).into_owned(),
                     },
                 })
             },
@@ -1717,7 +1717,7 @@ impl PreviewDoor for AssetCoreDoor {
                         meta: meta.meta(),
                     },
                     Ok(Err(e)) | Err(e) => ResolveOutcome::Failed {
-                        message: messages::asset_verify_failed(&e).to_owned(),
+                        message: messages::asset_verify_failed(&e).into_owned(),
                     },
                 })
             },
@@ -1754,7 +1754,7 @@ pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> Previe
         },
         Err(CoreError::NotACid(_)) => PreviewOutcome::NotACid,
         Err(e) => PreviewOutcome::Failed {
-            message: messages::preview_failed(&e).to_owned(),
+            message: messages::preview_failed(&e).into_owned(),
         },
     }
 }
@@ -1826,7 +1826,7 @@ pub fn wire_asset_preview(
                 let _ = tx.send(super::VmResult::AssetPreview {
                     asset_id: id,
                     outcome: PreviewOutcome::Failed {
-                        message: messages::previews_not_turned_on(&e).to_owned(),
+                        message: messages::previews_not_turned_on(&e).into_owned(),
                     },
                 });
             }

@@ -46,6 +46,17 @@ impl Drop for ResetLang {
 /// enough for the whole Settings form (the test backend skips clipped
 /// elements).
 fn app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    app_at(initial, cfg, 1024.0, 1600.0)
+}
+
+/// Same as [`app_on`] at a chosen window size (the rail breakpoint is 720 px
+/// wide — a 480 px window hides the rail and shows the top strip's Menu).
+fn app_at(
+    initial: Screen,
+    cfg: GuiConfig,
+    width: f32,
+    height: f32,
+) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     // P6-L0: a language chosen before this first component existed (the
@@ -55,8 +66,8 @@ fn app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>
     app.show().expect("app shows");
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 1600.0,
+            width,
+            height,
         }));
     for _ in 0..8 {
         slint::platform::update_timers_and_animations();
@@ -368,6 +379,7 @@ fn send_label_switches_to_german_and_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 // ── P6-L2: the asset screens ────────────────────────────────────────────────
 
 /// P6-L2: the Assets screen's labels go German at once and back — the Slint
@@ -479,5 +491,54 @@ fn lock_title_switches_to_german_and_back() {
     .join()
     .expect("the English start");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+// ── P6-L6: the app chrome's menu scrim label ────────────────────────────────
+
+/// P6-L6: the menu scrim's label (app.slint's "Close menu") goes German with
+/// the language and back — the label of a screen this card marked.
+#[test]
+fn menu_scrim_label_switches_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("menu-scrim");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    // Narrow (below the 720 px rail breakpoint): the top strip's Menu button
+    // shows and the panel opens over the scrim.
+    let (app, _vm) = app_at(Screen::Settings, cfg, 480.0, 360.0);
+
+    // Open the panel through the real button; the scrim comes with it.
+    by_label(&*app, "Menu", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(app.global::<rl_gui::Nav>().get_open(), "the panel opened");
+    by_label(&*app, "Close menu", AccessibleRole::Button);
+
+    // Deutsch: the scrim's label re-reads the bundled .po; the English
+    // label is gone.
+    assert!(i18n::select("de"), "the German table loads");
+    i18n::sync_with_slint();
+    pump();
+    by_label(&*app, "Menü schließen", AccessibleRole::Button);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Close menu")
+            .next()
+            .is_none(),
+        "the English label is gone"
+    );
+
+    // Back to English: the English label returns, the German one is gone.
+    assert!(i18n::select("en"));
+    i18n::sync_with_slint();
+    pump();
+    by_label(&*app, "Close menu", AccessibleRole::Button);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Menü schließen")
+            .next()
+            .is_none(),
+        "the German label is gone"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

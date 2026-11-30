@@ -41,7 +41,7 @@ export component KitSheet inherits Rectangle {
             height: 100%;
             background: Theme.surface;
             accessible-role: image;
-            accessible-label: "bottom sheet";
+            accessible-label: @tr("bottom sheet");
 
             HorizontalLayout {
                 padding: Theme.s4;
@@ -80,7 +80,7 @@ export component KitSheet inherits Rectangle {
                         accessible-role: none;
                         x: Theme.s3;
                         y: (parent.height - self.height) / 2;
-                        text: "Dismiss";
+                        text: @tr("Dismiss");
                         color: Theme.on-accent;
                         font-size: Theme.t-body;
                         font-weight: 500;
@@ -90,7 +90,7 @@ export component KitSheet inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         accessible-role: button;
-                        accessible-label: "dismiss sheet";
+                        accessible-label: @tr("dismiss sheet");
                         clicked => {
                             root.close();
                             root.dismissed();
