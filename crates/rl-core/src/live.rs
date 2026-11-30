@@ -949,7 +949,9 @@ pub fn validate_socks5_url(url: &str) -> Result<(), String> {
 /// P4-B1-F5 decision 3: the production [`HiddenBlockFetcher`]: one fresh
 /// connection + handshake per height (F4's [`TcpSegmentFetcher`], which
 /// costs one reconnect when a peer dies mid-block instead of wedging a
-/// session), trying the wired endpoints in order.
+/// session), trying the wired endpoints one after another: the ones that
+/// failed to connect lately last (P6-X116,
+/// [`TcpSegmentFetcher::full_block_peers`]).
 ///
 /// P4F-12: with a proxy address wired (from `CoreConfig.socks5`), every
 /// full-block fetch goes through it; a proxy failure is a fetch error for
@@ -988,7 +990,8 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
     ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>> {
         Box::pin(async move {
             let mut last = None;
-            for ep in &self.endpoints {
+            let (now, resting) = self.inner.full_block_peers(&self.endpoints);
+            for ep in now.iter().chain(&resting).map(|&i| &self.endpoints[i]) {
                 match self.inner.fetch_full_block(ep, hash).await {
                     Ok(block) => return Ok(block),
                     Err(e) => {
@@ -1007,8 +1010,9 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
     }
 
     /// P6-F014b: the whole batch CONCURRENTLY — every wired peer gets a
-    /// lane at once (the 16-block chunks spread across them, one
-    /// kept-open connection per peer for its consecutive chunks). A hash
+    /// lane at once (the lanes take 16-block chunks from one queue, one
+    /// kept-open connection per peer for its consecutive chunks; a peer
+    /// that failed to connect lately only comes last, P6-X116). A hash
     /// a peer failed is retried on another peer inside the fetcher, and
     /// the last peer's error is the one reported per hash (P4-B1-F11
     /// decision 3, now enforced in `fetch_full_blocks` itself). `deadline`
