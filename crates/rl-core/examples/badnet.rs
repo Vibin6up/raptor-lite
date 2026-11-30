@@ -925,7 +925,11 @@ impl Electrum {
             .block_on(self.client.scripthash_get_history(scripthash))
         {
             Ok(v) => Ok(Some(v)),
-            Err(rl_electrum::ElectrumError::HistoryTooLarge { .. }) => Ok(None),
+            Err(rl_electrum::ElectrumError::HistoryTooLarge { .. }) => {
+                // The refused reply was not read to its end: that connection is done.
+                *self = Self::connect()?;
+                Ok(None)
+            }
             Err(e) => Err(format!("history for {scripthash}: {e}")),
         }
     }
