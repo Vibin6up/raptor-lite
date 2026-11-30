@@ -218,7 +218,8 @@ export component KitSelect inherits VerticalLayout {
                 x: Theme.s3;
                 y: (parent.height - self.height) / 2;
                 width: parent.width - Theme.s6;
-                height: Theme.s4;
+                height: Theme.s5; // a line of text is taller than s4: g and y were cut
+                vertical-alignment: center;
                 single-line: true;
                 text <=> root.search-text;
                 color: Theme.text;

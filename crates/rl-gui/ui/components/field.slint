@@ -134,7 +134,8 @@ export component KitField inherits Rectangle {
         // Explicit height: an unsized base TextInput inherits the parent's height
         // (96px here), which pushed its vertical centre — and the placeholder bound
         // to `input.y` — out of the box (1.18.1).
-        height: Theme.s4;
+        height: Theme.s5; // a line of text is taller than s4: g and y were cut
+        vertical-alignment: center;
         single-line: true;
         // P6-V01 (Fable 001): TWO-WAY. The runtime assigns `text` on every
         // keystroke and paste; a one-way `text: root.value` lost its binding
@@ -230,6 +231,7 @@ export component KitField inherits Rectangle {
         accessible-role: none;
         x: input.x;
         y: input.y;
+        height: input.height;
         // P6-X59 (rc.1 polish item 2): the input's own width (it stops before the
         // Show/Hide toggle), eliding past it — at 480x360 "Choose a strong password"
         // ran under "Show" on the create, restore and import screens.

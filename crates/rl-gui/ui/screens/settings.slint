@@ -569,11 +569,16 @@ export component SettingsScreen inherits Rectangle {
                         // The toggle's own label is the card's title (the
                         // explorer row's pattern) — a second title Text
                         // beside it read as a duplicated label.
-                        price-toggle := KitToggle {
-                            label: @tr("Show RTM prices");
-                            checked <=> Settings.services-fiat-price;
-                            changed => {
-                                Settings.services-fiat-changed(self.checked);
+                        // The row keeps the card as wide as the others (a toggle's own width caps its column).
+                        HorizontalLayout {
+                            alignment: start;
+
+                            price-toggle := KitToggle {
+                                label: @tr("Show RTM prices");
+                                checked <=> Settings.services-fiat-price;
+                                changed => {
+                                    Settings.services-fiat-changed(self.checked);
+                                }
                             }
                         }
 
@@ -601,11 +606,15 @@ export component SettingsScreen inherits Rectangle {
                         spacing: Theme.s1;
                         padding: Theme.s3;
 
-                        update-toggle := KitToggle {
-                            label: @tr("Check for updates");
-                            checked <=> Settings.services-update-check;
-                            changed => {
-                                Settings.services-update-changed(self.checked);
+                        HorizontalLayout {
+                            alignment: start;
+
+                            update-toggle := KitToggle {
+                                label: @tr("Check for updates");
+                                checked <=> Settings.services-update-check;
+                                changed => {
+                                    Settings.services-update-changed(self.checked);
+                                }
                             }
                         }
 
@@ -633,11 +642,15 @@ export component SettingsScreen inherits Rectangle {
                         spacing: Theme.s1;
                         padding: Theme.s3;
 
-                        name-check-toggle := KitToggle {
-                            label: @tr("Check asset names with the Raptoreum explorer");
-                            checked <=> Settings.services-name-check;
-                            changed => {
-                                Settings.services-name-check-changed(self.checked);
+                        HorizontalLayout {
+                            alignment: start;
+
+                            name-check-toggle := KitToggle {
+                                label: @tr("Check asset names with the Raptoreum explorer");
+                                checked <=> Settings.services-name-check;
+                                changed => {
+                                    Settings.services-name-check-changed(self.checked);
+                                }
                             }
                         }
 

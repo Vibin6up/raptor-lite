@@ -587,8 +587,9 @@ fn kit_field_value_typing_error_disabled() {
 /// Activity search is its only user) takes the box height only — s6 + s2 =
 /// 40 px — with neither the reserved label slot (Theme.s4) nor an error
 /// line. Labelled fields keep the slot (the 64/96 px above). The input
-/// centres in the box: (40 − s4) / 2 = 12 px within the field, i.e.
-/// absolute y = s4 + 12 = 28.
+/// centres in the box: (40 − s5) / 2 = 8 px within the field, i.e.
+/// absolute y = s4 + 8 = 24; its s5 holds a whole line of text (with s4 the
+/// tails of g and y were cut).
 #[test]
 fn kit_field_unlabelled_no_error_line_takes_box_height_only() {
     init_no_event_loop();
@@ -607,7 +608,7 @@ fn kit_field_unlabelled_no_error_line_takes_box_height_only() {
         .expect("the input");
     let y = input.absolute_position().y;
     assert!(
-        (y - 28.0).abs() <= 0.5,
+        (y - 24.0).abs() <= 0.5,
         "input y {y:.1} px — centred in the box at the Theme.s4 padding"
     );
 

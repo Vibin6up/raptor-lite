@@ -263,6 +263,11 @@ fn welcome_picker_translates_the_welcome() {
             .is_some(),
         "the Welcome title is Russian after the pick"
     );
+    assert_eq!(
+        app.global::<rl_gui::Settings>().get_language_text(),
+        "Русский",
+        "the closed list names the picked language"
+    );
     // The row labels never translate: Deutsch is still named Deutsch.
     by_label(&*app, "Язык", AccessibleRole::Combobox);
     pick_language(&app, "Язык", "Deutsch");

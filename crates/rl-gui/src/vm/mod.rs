@@ -5904,6 +5904,7 @@ impl AppVm {
         self.assets.forget_written();
         self.sync_send_form();
         self.export_zone_changed();
+        self.sync_settings(); // the list's own text, also on the Welcome screen
         self.sync_security();
         self.sync_tools();
         self.sync_all();

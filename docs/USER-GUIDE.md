@@ -885,7 +885,8 @@ Vietnamese. Open the list, type to search (a language's own name or its English 
 one: the app changes at once. The translations are machine-made and machine-checked; a text
 without one stays English. Recovery words, RTM, this guide, the command line, the exported CSV
 file and a few technical messages are English in every language. Dates follow the language,
-times follow **Time format**.
+times follow **Time format**. Chinese, Japanese and Korean use the computer's fonts: Windows has
+them; on Linux install one if the letters show as boxes (for example `fonts-noto-cjk`).
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
