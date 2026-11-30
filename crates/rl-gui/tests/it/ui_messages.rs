@@ -248,7 +248,10 @@ const V29C_PENDING: [(&str, Option<&str>); 6] = [
     // Settings toasts ("cannot save settings: …"; P6-V15).
     ("settings.rs", None),
     // `confirm_error_message` and the draft-failure path (P6-V40b).
-    ("send.rs", Some("Send failed: {other}")),
+    (
+        "send.rs",
+        Some("\"Send failed: {}\", &[&other.to_string()]"),
+    ),
     // The explorer opener's error, which mod.rs's toast shows.
     ("tx_detail.rs", Some("e.to_string()")),
 ];

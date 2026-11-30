@@ -1511,9 +1511,9 @@ fn priority_offer_text() -> std::borrow::Cow<'static, str> {
 /// The button: "Send again at Priority (2 sat/vB)" — the rate read from
 /// Core's presets (P6-V06).
 fn priority_again_text() -> String {
-    let name = FeePreset::Priority.name();
+    let name = crate::i18n::tr(FeePreset::Priority.name());
     let rate = FeePreset::Priority.rate().unwrap_or_default().to_string();
-    crate::i18n::tr_args("Send again at {} ({} sat/vB)", &[name, &rate])
+    crate::i18n::tr_args("Send again at {} ({} sat/vB)", &[name.as_ref(), &rate])
 }
 
 /// The custom fee range in sat/vB — Core's, read from `rl_core::api`
@@ -2234,10 +2234,7 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // P6-X126: a file I/O failure (a wallet file could not be read or
         // saved) gets the plain folder words, not the raw error.
         CoreError::Io(_) => messages::FILE_PROBLEM.to_owned(),
-        other => {
-            let msg = other.to_string();
-            crate::i18n::tr_args("Send failed: {}", &[&msg])
-        }
+        other => crate::i18n::tr_args("Send failed: {}", &[&other.to_string()]),
     }
 }
 

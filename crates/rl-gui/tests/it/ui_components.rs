@@ -1656,34 +1656,22 @@ fn services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window()
     );
 }
 
-/// P6-X105: the fourth card (the asset-name check) makes the services list a
-/// little taller than the 1024×700 design viewport — before it fit without a
-/// bar. Now the bar shows and Done needs a short drag into view (the minimum-
-/// size behaviour, a full scroll, is the other test's job).
+/// P6-X136: the four cards and Done fit the 1024×700 design viewport (the
+/// minimum-size behaviour, a full scroll, is the other test's job).
 #[test]
-fn services_the_fourth_card_needs_a_short_scroll_at_the_design_size() {
+fn services_the_four_cards_fit_the_design_size() {
     let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
     let viewport = app.get_services_scroll_viewport_height();
     let content = app.get_services_scroll_content_height();
     assert!(
-        content > viewport,
-        "the four cards run a little past the design viewport (viewport {viewport}, content {content})"
+        content <= viewport,
+        "the four cards fit the design viewport (viewport {viewport}, content {content})"
     );
     assert!(
-        app.get_services_scroll_bar_shown(),
-        "the bar shows at the design size"
+        !app.get_services_scroll_bar_shown(),
+        "no bar at the design size"
     );
-    // The overflow is small: Done is a short drag away, not a full page.
-    let maximum = app.get_services_scroll_maximum();
-    assert!(
-        (0.0..150.0).contains(&maximum),
-        "only a short scroll to Done at the design size (max {maximum})"
-    );
-    drag_track_to_bottom(&app);
-    assert!(
-        label_present(&app, "Done"),
-        "Done is reachable at the design size"
-    );
+    assert!(label_present(&app, "Done"), "Done shows");
 }
 
 /// M2 (services): every card's content carries the SAME inset from the card's
