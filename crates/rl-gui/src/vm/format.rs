@@ -668,12 +668,7 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
     }
     let (y, m, d) = civil_from_days(local_days(timestamp, zone));
     let (ny, _, _) = civil_from_days(local_days(now, zone));
-    let mon = month_name(m);
-    if y == ny {
-        format!("{mon} {d}")
-    } else {
-        format!("{mon} {d}, {y}")
-    }
+    date_text((y != ny).then_some(y), m, d)
 }
 
 /// A history row's time on Home's Recent activity and in Activity (P6-X37
@@ -708,11 +703,7 @@ pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) ->
         crate::i18n::tr("Yesterday").into_owned()
     } else {
         let (y, m, d) = civil_from_days(day);
-        if y == civil_from_days(today).0 {
-            format!("{} {d}", month_name(m))
-        } else {
-            format!("{} {d}, {y}", month_name(m))
-        }
+        date_text((y != civil_from_days(today).0).then_some(y), m, d)
     };
     format!("{date} - {clock}")
 }
@@ -724,11 +715,8 @@ pub fn row_time_with(timestamp: i64, now: i64, zone: &TimeZone, hour24: bool) ->
 #[must_use]
 pub fn held_sends_question(count: u32, since: i64, now: i64, zone: &TimeZone) -> String {
     let (y, m, d) = civil_from_days(local_days(since, zone));
-    let date = if y == civil_from_days(local_days(now, zone)).0 {
-        format!("{} {d}", month_name(m))
-    } else {
-        format!("{} {d}, {y}", month_name(m))
-    };
+    let this_year = civil_from_days(local_days(now, zone)).0;
+    let date = date_text((y != this_year).then_some(y), m, d);
     if count == 1 {
         crate::i18n::tr_args(
             "This backup has 1 unconfirmed payment from {}. It may have been dropped \
@@ -1124,12 +1112,49 @@ pub fn wall_time(timestamp: i64, utc_offset_secs: i32, hour24: bool) -> String {
     let secs_of_day = local.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     let (h, min) = (secs_of_day / 3600, (secs_of_day % 3600) / 60);
+    let date = date_text(Some(y), m, d);
     if hour24 {
-        format!("{} {d}, {y}, {h:02}:{min:02}", month_name(m))
+        format!("{date}, {h:02}:{min:02}")
     } else {
         let h12 = (h + 11) % 12 + 1;
         let half = if h < 12 { "AM" } else { "PM" };
-        format!("{} {d}, {y}, {h12}:{min:02} {half}", month_name(m))
+        format!("{date}, {h12}:{min:02} {half}")
+    }
+}
+
+/// A date in the interface language's own form (P6-L8): English `"Feb 26, 2021"`,
+/// German `"26.02.2021"`, Chinese `"2021年2月26日"` …; without a year for this year's
+/// dates (`"Feb 26"`).
+#[must_use]
+pub fn date_text(year: Option<i64>, m: u32, d: u32) -> String {
+    date_in(crate::i18n::current_code(), year, m, d)
+}
+
+/// [`date_text`] in the language `code`.
+fn date_in(code: &str, year: Option<i64>, m: u32, d: u32) -> String {
+    let y = year.map_or_else(String::new, |y| y.to_string());
+    let with = |sep: &str| {
+        if y.is_empty() {
+            format!("{d:02}{sep}{m:02}")
+        } else {
+            format!("{d:02}{sep}{m:02}{sep}{y}")
+        }
+    };
+    match code {
+        "da" | "de" | "fi" | "nb" | "pl" | "ro" | "ru" | "tr" | "uk" => with("."),
+        "cs" => format!("{d}. {m}. {y}").trim_end().to_owned(),
+        "el" | "es" | "fr" | "id" | "it" | "ms" | "pt" | "vi" => with("/"),
+        "nl" => with("-"),
+        "sv" if y.is_empty() => format!("{d}/{m}"),
+        "sv" => format!("{y}-{m:02}-{d:02}"),
+        "hu" if y.is_empty() => format!("{m:02}. {d:02}."),
+        "hu" => format!("{y}. {m:02}. {d:02}."),
+        "ja" | "zh" if y.is_empty() => format!("{m}月{d}日"),
+        "ja" | "zh" => format!("{y}年{m}月{d}日"),
+        "ko" if y.is_empty() => format!("{m}월 {d}일"),
+        "ko" => format!("{y}년 {m}월 {d}일"),
+        _ if y.is_empty() => format!("{} {d}", month_name(m)),
+        _ => format!("{} {d}, {y}", month_name(m)),
     }
 }
 
@@ -1407,6 +1432,30 @@ mod tests {
     /// P6-V30: the wall time follows the injected zone, across a day line
     /// both ways; offset 0 is the UTC text (P6-V30b: `absolute_time` is
     /// local now, so the UTC check goes through the seam).
+    /// P6-L8: every language has a date form of its own; English keeps its words.
+    #[test]
+    fn dates_take_the_languages_own_form() {
+        for (code, full, short) in [
+            ("en", "Feb 6, 2021", "Feb 6"),
+            ("de", "06.02.2021", "06.02"),
+            ("cs", "6. 2. 2021", "6. 2."),
+            ("fr", "06/02/2021", "06/02"),
+            ("nl", "06-02-2021", "06-02"),
+            ("sv", "2021-02-06", "6/2"),
+            ("hu", "2021. 02. 06.", "02. 06."),
+            ("zh", "2021年2月6日", "2月6日"),
+            ("ko", "2021년 2월 6일", "2월 6일"),
+        ] {
+            assert_eq!(date_in(code, Some(2021), 2, 6), full, "{code}");
+            assert_eq!(date_in(code, None, 2, 6), short, "{code}");
+        }
+        // Filipino writes the month as a word, like English.
+        for l in crate::config::Language::ALL {
+            let word = date_in(l.as_str(), Some(2021), 2, 6).contains(", 2021");
+            assert_eq!(word, matches!(l.as_str(), "en" | "fil"), "{}", l.as_str());
+        }
+    }
+
     #[test]
     fn absolute_time_follows_the_injected_zone() {
         let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC

@@ -1988,10 +1988,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     ((if m <= 2 { y + 1 } else { y }), m as u32, d as u32)
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// The "about `<date>`" estimate (decision 2): `now_secs + duration_secs`
 /// formatted as `Dec 15, 2026` — the day in `zone` at that instant (P6-V30b;
 /// P6-V30d/V44: the effective display zone, `format::display_zone`, in
@@ -2006,10 +2002,7 @@ pub fn about_date(now_secs: i64, duration_secs: i64, zone: &TimeZone) -> String 
         crate::vm::format::local_days(total, zone).max(0)
     };
     let (y, m, d) = civil_from_days(days);
-    let month = crate::i18n::tr(MONTHS[(m - 1) as usize]).into_owned();
-    let d = d.to_string();
-    let y = y.to_string();
-    crate::i18n::tr_args("{} {}, {}", &[&month, &d, &y])
+    crate::vm::format::date_text(Some(y), m, d)
 }
 
 /// Human text for a D/H/M duration ("2 days", "4 hours 15 minutes").

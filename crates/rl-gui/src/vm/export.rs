@@ -134,10 +134,6 @@ pub const ZONE_NOTE: &str = "Dates in the file use this time zone. To change it,
 
 /// Seconds in a day.
 const DAY_SECS: i64 = 86_400;
-/// The picker's month names, January first.
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 // ---- the zone seam ----------------------------------------------------------
 
@@ -309,11 +305,12 @@ pub fn iso_day(d: Ymd) -> String {
 /// "Feb 26, 2021" (a side's picked day).
 #[must_use]
 pub fn day_text(d: Ymd) -> String {
-    let m = usize::try_from(d.month - 1).unwrap_or(0).min(11);
-    let month = crate::i18n::tr(MONTHS[m]).into_owned();
-    let day = d.day.to_string();
-    let year = d.year.to_string();
-    crate::i18n::tr_args("{} {}, {}", &[&month, &day, &year])
+    let part = |n: i32| u32::try_from(n).unwrap_or(1);
+    format::date_text(
+        Some(i64::from(d.year)),
+        part(d.month).clamp(1, 12),
+        part(d.day),
+    )
 }
 
 // ---- the CSV ----------------------------------------------------------------

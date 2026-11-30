@@ -186,7 +186,7 @@ fn built_lookup(table: &HashMap<String, String>, text: &str, parts: bool) -> Str
         .filter_map(|(en, s)| built_from(en, text).map(|args| (en.len(), en, s, args)))
         .max_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     let Some((_, _, s, args)) = best else {
-        return text.to_owned();
+        return by_sentences(table, text).unwrap_or_else(|| text.to_owned());
     };
     let args: Vec<String> = args
         .into_iter()
@@ -200,6 +200,42 @@ fn built_lookup(table: &HashMap<String, String>, text: &str, parts: bool) -> Str
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     fill(s, &args)
+}
+
+/// Sentences a lower layer put together ("Sent — waiting …. The coins stay …"):
+/// each one has to be known.
+fn by_sentences(table: &HashMap<String, String>, text: &str) -> Option<String> {
+    let parts: Vec<&str> = text.split(". ").collect();
+    let last = parts.len() - 1;
+    if last == 0 {
+        return None;
+    }
+    let known = parts
+        .iter()
+        .map(|p| {
+            let p = p.trim_end_matches('.');
+            table
+                .get(p)
+                .or_else(|| table.get(format!("{p}.").as_str()))
+                .filter(|s| !s.is_empty() && count_placeholders(s) == 0)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut out = String::new();
+    for (i, s) in known.iter().enumerate() {
+        let s = s.trim_end_matches('.');
+        out.push_str(s);
+        let wide = s
+            .chars()
+            .last()
+            .is_some_and(|c| ('\u{3000}'..='\u{9fff}').contains(&c));
+        if s.ends_with('。') || (i == last && !text.ends_with('.')) {
+        } else if wide {
+            out.push('。');
+        } else {
+            out.push_str(if i == last { "." } else { ". " });
+        }
+    }
+    Some(out)
 }
 
 /// The arguments that make `template` into `text`, if any. Only templates
@@ -551,6 +587,14 @@ msgstr "Lese {1} von {0} Blöcken"
             dyn_(built),
             "Gesendet. Ein Peer (a. b) lehnte ab. Geht vielleicht noch durch. Die Coins bleiben reserviert"
         );
+        // Two sentences put together without a template of their own.
+        assert_eq!(
+            dyn_(
+                "Sent — waiting for the network to confirm it. The coins stay reserved until it confirms"
+            ),
+            "Gesendet. Die Coins bleiben reserviert"
+        );
+        assert_eq!(dyn_("Fee. Something else"), "Fee. Something else");
         assert_eq!(dyn_("unknown words 3 of 4"), "unknown words 3 of 4");
         assert_eq!(dyn_("3 of 4"), "3 of 4", "too few words of its own");
         assert_eq!(
