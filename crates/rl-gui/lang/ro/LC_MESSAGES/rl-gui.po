@@ -3606,7 +3606,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "dezacord istoric electrum/p2p: {}"
 
 msgid "empty if none"
-msgstr "Lăsați câmpul gol dacă nu aveți o frază de acces"
+msgstr "Lăsați gol dacă nu aveți"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "folosiți formatul socks5://host:port (port între 1 și 65535)"

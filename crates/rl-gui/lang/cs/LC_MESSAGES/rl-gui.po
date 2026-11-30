@@ -3618,7 +3618,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "Nesoulad historie electrum/p2p: {}"
 
 msgid "empty if none"
-msgstr "Pokud žádnou nemáte, nechte pole prázdné"
+msgstr "Nemáte-li, nechte prázdné"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "očekává se socks5://host:port (port 1–65535)"

@@ -3636,7 +3636,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "несоответствие истории electrum/p2p: {}"
 
 msgid "empty if none"
-msgstr "Оставьте пустым, если парольной фразы нет"
+msgstr "Оставьте пустым, если нет"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "ожидалось socks5://host:port (порт 1–65535)"

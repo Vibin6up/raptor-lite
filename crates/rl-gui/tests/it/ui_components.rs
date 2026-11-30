@@ -577,6 +577,19 @@ fn kit_field_value_typing_error_disabled() {
     host.set_show_error_line(true);
     assert_eq!(host.get_field_height(), 84.0);
 
+    // P6-L8: an error longer than the field (192 px) wraps and the field grows
+    // with it; a one-line error and no error keep the reserved line.
+    host.set_error(SharedString::from(
+        "This private key can't be read. Paste it again, whole and unchanged.",
+    ));
+    let long = host.get_field_height();
+    assert!(
+        (94.0..140.0).contains(&long),
+        "two or three lines: {long:.1} px"
+    );
+    host.set_error(SharedString::from("Required"));
+    assert_eq!(host.get_field_height(), 84.0);
+
     // Disabled: the text mutes.
     host.set_disabled(true);
     assert_eq!(hex_of(host.get_input_text_color()), "69727D"); // muted, light

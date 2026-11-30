@@ -3603,7 +3603,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "désaccord d'historique electrum/p2p : {}"
 
 msgid "empty if none"
-msgstr "Laisser vide si aucune phrase secrète"
+msgstr "Laisser vide si aucune"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "socks5://hôte:port attendu (port 1–65535)"
