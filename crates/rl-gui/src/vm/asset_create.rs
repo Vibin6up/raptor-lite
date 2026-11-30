@@ -1815,7 +1815,8 @@ impl AppVm {
         match message {
             Some(message) if on_form && fields_stay => self.asset_create.refusal = message,
             Some(message) => {
-                let sticky = is_send_caveat(&message);
+                // P6-L2: by the outcome too; the sentence is in the user's language.
+                let sticky = outcome == CreateOutcome::Unknown || is_send_caveat(&message);
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
                     message,
