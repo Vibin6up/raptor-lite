@@ -12,7 +12,6 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { KitFocusRing } from "../components/focus.slint"; // P6-X89
-import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
 import { AboutSlint } from "std-widgets.slint";
 
 /// The About screen's view state (the VM writes; nothing here is input).
@@ -174,25 +173,33 @@ export component AboutScreen inherits Rectangle {
                         }
                 }
 
-                // The mark, and beside it the name and who makes it: the 6up Labs
-                // logo, the on-dark art on the dark themes and the on-light art on
-                // the light ones. P6-X89: the logo is a button that opens the makers'
-                // site (the `6uplabs.com` line below does too).
+                // The owner's layout: the 6up Labs mark, and beside it three lines
+                // of the same height together: the app's name, "Brought to you by:"
+                // and the 6up Labs wordmark with its tagline (the on-dark art on the dark themes, the
+                // on-light art on the light ones). P6-X89: both open the makers'
+                // site (the `6uplabs.com` line below does too); the wordmark is the
+                // one focus stop.
                 brand-row := HorizontalLayout {
                     alignment: start;
                     spacing: Theme.s4;
 
-                    // Top-packed: the mark stays level with the name.
-                    VerticalLayout {
-                        alignment: start;
+                    mark := Image {
+                        width: brand-lines.preferred-height;
+                        height: brand-lines.preferred-height;
+                        source: Theme.dark ? @image-url("../assets/brand/6up-labs-mark-on-dark.svg")
+                            : @image-url("../assets/brand/6up-labs-mark-on-light.svg");
+                        image-fit: contain;
+                        accessible-role: none;
 
-                        mark := KitMark {
-                            width: Theme.s8 + Theme.s5;
-                            height: Theme.s8 + Theme.s5;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                About.open-maker-site();
+                            }
                         }
                     }
 
-                    VerticalLayout {
+                    brand-lines := VerticalLayout {
                         alignment: start;
                         spacing: Theme.s1;
 
@@ -215,11 +222,12 @@ export component AboutScreen inherits Rectangle {
 
                         maker-row := HorizontalLayout {
                             alignment: start;
+                            padding-top: Theme.s1;
 
                             maker-link := FocusScope {
-                                // The logo's own box (nothing else here stretches).
+                                // The two pieces' own box (nothing else here stretches).
                                 width: maker-logo.width;
-                                height: maker-logo.height;
+                                height: maker-logo.height + Theme.s1 / 2 + since-logo.height;
                                 accessible-role: AccessibleRole.button;
                                 accessible-label: @tr("Open 6uplabs.com in your browser");
 
@@ -240,16 +248,27 @@ export component AboutScreen inherits Rectangle {
                                 }
 
                                 maker-logo := Image {
-                                    // The art's own aspect (a wide wordmark), 96 px tall, or as
-                                    // wide as a small window leaves beside the mark.
-                                    width: Math.min(2 * Theme.s8 * self.source.width / self.source.height,
-                                        about-col.width - mark.width - brand-row.spacing);
-                                    height: self.width * self.source.height / self.source.width;
-                                    source: Theme.dark ? @image-url("../assets/brand/6up-labs-logo-on-dark.svg")
-                                        : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
+                                    // The art's own aspect, the tagline under it.
+                                    y: 0;
+                                    height: Theme.s6 + Theme.s1 / 4;
+                                    width: self.height * self.source.width / self.source.height;
+                                    source: Theme.dark ? @image-url("../assets/brand/6up-labs-word-on-dark.svg")
+                                        : @image-url("../assets/brand/6up-labs-word-on-light.svg");
                                     image-fit: contain;
                                     accessible-role: AccessibleRole.image;
                                     accessible-label: About.publisher;
+                                }
+
+                                since-logo := Image {
+                                    x: 0;
+                                    y: maker-logo.height + Theme.s1 / 2;
+                                    // A little air inside the art: no letter is cut by the pixel grid.
+                                    height: Theme.s3 + Theme.s1 / 4;
+                                    width: self.height * self.source.width / self.source.height;
+                                    source: Theme.dark ? @image-url("../assets/brand/6up-labs-since-on-dark.svg")
+                                        : @image-url("../assets/brand/6up-labs-since-on-light.svg");
+                                    image-fit: contain;
+                                    accessible-role: none;
                                 }
 
                                 maker-touch := TouchArea {

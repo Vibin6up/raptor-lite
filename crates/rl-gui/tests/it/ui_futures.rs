@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::support::input::{click, press_key};
+use crate::support::input::{click, press_key, type_into};
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
 use rl_core::Txid;
 use rl_core::api::{FutureDirection, FutureLock, TxStatus, TxSummary};
@@ -717,8 +717,16 @@ fn empty_sections_hide_and_see_all_opens_only_futures() {
         ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details").count();
     assert_eq!(rows, 5, "the five newest");
 
-    let search = app.global::<rl_gui::Activity>();
-    search.set_label_query("old search".into());
+    // An old search on Activity is cleared by "See all".
+    vm.lock().expect("vm lock").nav_to(Screen::Activity);
+    pump();
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "old");
+    assert_eq!(app.global::<rl_gui::Activity>().get_label_query(), "old");
+    vm.lock().expect("vm lock").nav_to(Screen::Futures);
+    pump();
     ElementHandle::find_by_accessible_label(app.as_ref(), "See all")
         .next()
         .expect("See all")

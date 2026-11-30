@@ -307,9 +307,10 @@ fn title_bar_mark_follows_dark_and_light() {
 }
 
 /// About, in the owner's order (11-30), top to bottom: the version, the "Check for updates"
-/// button, the Raptor Lite block (the mark, and beside it "Raptor Lite", "Brought to you
-/// by:" and the 6up Labs logo; its label kept; on-dark art in dark mode, on-light in light
-/// mode), the licenses, the Slint badge, the source line, the problem link, the site line and the copyright,
+/// button, the block (the 6up Labs mark, and beside it, exactly as tall, "Raptor Lite",
+/// "Brought to you by:" and the 6up Labs wordmark with its tagline; its label kept; on-dark art in dark mode,
+/// on-light in light mode), the licenses, the Slint badge, the source line, the problem link,
+/// the site line and the copyright,
 /// all at the column's left edge. The gaps follow the spacing rule: 8 from a label to its
 /// control, 16 inside a group, 24 between groups.
 #[test]
@@ -324,6 +325,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             let maker = labelled(app, "AboutScreen::maker-t", "Brought to you by:");
             let copyright = labelled(app, "AboutScreen::copyright-t", "copyright");
             let logo = by_label(app, "6up Labs", AccessibleRole::Image);
+            let since = by_id(app, "AboutScreen::since-logo");
             let licenses = labelled(app, "AboutScreen::licenses-t", "licenses");
             let badge = by_id(app, "AboutScreen::slint-badge");
             let source = by_id(app, "AboutScreen::source-link");
@@ -340,6 +342,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
                     px_rect(&name),
                     px_rect(&maker),
                     px_rect(&logo),
+                    px_rect(&since),
                     px_rect(&licenses),
                     px_rect(&badge),
                     px_rect(&source),
@@ -357,6 +360,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             name,
             maker,
             logo,
+            since,
             licenses,
             badge,
             source,
@@ -379,7 +383,8 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
         let steps = [
             ("version -> button", version.3, button.1, 8),
             ("button -> Raptor Lite block", button.3, mark.1, 24),
-            ("6up Labs logo -> licenses", logo.3, licenses.1, 24),
+            ("6up Labs wordmark -> tagline", logo.3, since.1, 2),
+            ("tagline -> licenses", since.3, licenses.1, 24),
             ("licenses -> Slint badge", licenses.3, badge.1, 16),
             ("Slint badge -> source line", badge.3, source.1, 16),
             ("source line -> problem link", source.3, problem.1, 16),
@@ -393,7 +398,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             );
         }
         assert!(
-            mark.2 <= name.0 && name.0 == maker.0 && name.0 == logo.0,
+            mark.2 <= name.0 && name.0 == maker.0 && name.0 == logo.0 && name.0 == since.0,
             "{case:?}: the name, the line and the logo share an edge beside the mark"
         );
         assert!(
@@ -405,8 +410,12 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             "{case:?}: the licenses line has the column's width: {licenses:?}"
         );
         assert!(
-            logo.3 - logo.1 >= 90 && logo.2 - logo.0 >= 240,
-            "{case:?}: the logo is big: {logo:?}"
+            logo.2 - logo.0 >= 145 && mark.2 - mark.0 >= 100,
+            "{case:?}: mark and wordmark are big: {mark:?} {logo:?}"
+        );
+        assert!(
+            mark.1.abs_diff(name.1) <= 1 && mark.3.abs_diff(since.3) <= 1,
+            "{case:?}: the mark is as tall as the lines beside it: {mark:?} {name:?} {since:?}"
         );
 
         // Everything starts at the column's left edge — the Slint badge too.
@@ -508,7 +517,7 @@ fn brand_urls() -> Vec<(PathBuf, PathBuf)> {
     out
 }
 
-/// Every brand file a .slint names exists (and the five pieces of art are each named),
+/// Every brand file a .slint names exists (and the pieces of art are each named),
 /// and nothing in ui/assets/brand/ goes unused.
 #[test]
 fn every_brand_file_the_slint_names_exists() {
@@ -535,8 +544,12 @@ fn every_brand_file_the_slint_names_exists() {
     assert_eq!(
         shipped,
         [
-            "6up-labs-logo-on-dark.svg",
-            "6up-labs-logo-on-light.svg",
+            "6up-labs-mark-on-dark.svg",
+            "6up-labs-mark-on-light.svg",
+            "6up-labs-since-on-dark.svg",
+            "6up-labs-since-on-light.svg",
+            "6up-labs-word-on-dark.svg",
+            "6up-labs-word-on-light.svg",
             "raptor-lite-app-icon-256.png",
             "raptor-lite-mark-on-dark.svg",
             "raptor-lite-mark-on-light.svg",
