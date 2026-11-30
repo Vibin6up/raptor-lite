@@ -26,7 +26,7 @@ use rl_core::spv::ScanState;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{ActivityRow, App, BadgeStatus, Home as HomeGlobal};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::format;
 use super::onboarding_restore::ScanContext;
@@ -61,6 +61,8 @@ pub struct Row {
     /// P6-X111: "future" only — the coin is matured (the open lock, success
     /// colour).
     pub badge_unlocked: bool,
+    /// P6-X111-f1: the badge's long sentence ("" without a badge).
+    pub badge_tip: String,
     /// The signed net amount at the decimals in force (P6-X37,
     /// [`format::browse_net`]).
     pub trailing: String,
@@ -585,6 +587,7 @@ impl HomeVm {
                     badge_kind: rb.kind.to_owned(),
                     badge_word: rb.word,
                     badge_unlocked: rb.unlocked,
+                    badge_tip: rb.tip,
                     // P6-X37: the browsed amount, at the decimals in force.
                     trailing: format::browse_net(t.net_sats),
                     txid: t.txid.to_display_hex(),
@@ -728,11 +731,28 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             badge_kind: SharedString::from(r.badge_kind),
             badge_word: SharedString::from(r.badge_word),
             badge_unlocked: r.badge_unlocked,
+            badge_tip: SharedString::from(r.badge_tip),
             trailing: SharedString::from(r.trailing),
             txid: SharedString::from(r.txid),
         })
         .collect();
-    g.set_rows(ModelRc::new(VecModel::from(rows)));
+    // P6-X111-f1: the same transactions are updated in place. A new model on
+    // every pass rebuilt all rows and dropped the hover under a badge's tip.
+    let shown = g.get_rows();
+    let same = shown.row_count() == rows.len()
+        && rows
+            .iter()
+            .zip(shown.iter())
+            .all(|(new, old)| new.txid == old.txid);
+    if !same {
+        g.set_rows(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if shown.row_data(i).as_ref() != Some(&row) {
+            shown.set_row_data(i, row);
+        }
+    }
 }
 
 #[cfg(test)]

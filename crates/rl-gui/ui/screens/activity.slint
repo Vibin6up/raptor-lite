@@ -16,6 +16,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
+import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
 /// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
@@ -34,6 +35,8 @@ export struct ActivityItem {
     badge-kind: string,
     badge-word: string,
     badge-unlocked: bool,
+    // P6-X111-f1: the badge's long sentence ("" without a badge).
+    badge-tip: string,
     trailing: string,
     txid: string,
 }
@@ -284,6 +287,14 @@ export component ActivityScreen inherits Rectangle {
                 badge-kind: item.badge-kind;
                 badge-word: item.badge-word;
                 badge-unlocked: item.badge-unlocked;
+                badge-tip: item.badge-tip;
+                badge-entered(x, y, w, h) => {
+                    row-tip.enter(idx, item.txid, x - root.absolute-position.x,
+                        y - root.absolute-position.y, w, h);
+                }
+                badge-left => {
+                    row-tip.leave(idx, item.txid);
+                }
                 trailing: item.trailing;
                 tappable: true;
                 clicked => {
@@ -407,5 +418,21 @@ export component ActivityScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-X111-f1: a row badge's sentence while the pointer is on the badge, drawn LAST.
+    // The legend card covers the list.
+    row-tip := KitRowTip {
+        text: self.at-row >= 0 ? Activity.rows[self.at-row].badge-tip : "";
+        row-txid: self.at-row >= 0 ? Activity.rows[self.at-row].txid : "";
+        rows-top: list.absolute-position.y + list.content-y;
+        covered: Activity.legend-open;
+        area-width: root.width;
+        area-height: root.height;
+    }
+    // Another page or the lock screen: the tip does not wait for it to end.
+    property<bool> on-screen: root.visible;
+    changed on-screen => {
+        row-tip.clear();
     }
 }
