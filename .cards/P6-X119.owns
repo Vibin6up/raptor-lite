@@ -1,0 +1,9 @@
+# P6-X119 — a payment must not wait on dead peers one after the other (rc.3,
+# PAYMENT PATH). One helper (open_ahead) opens peers ahead of the slow ones;
+# it is used by broadcast_tx (want 3), one_first_with (want 1) and open_ear
+# (want 1, still inside CONNECT_TIMEOUT). Only the open phase changes: who is
+# written, every verdict/vote/timeout after the opens, the proxy rule, the
+# distinct-endpoint rule and CONNECT_TIMEOUT are all unchanged. Tests are inline
+# in broadcast.rs (mod tests).
+crates/rl-spv/src/broadcast.rs
+.cards/P6-X119.owns
