@@ -301,3 +301,61 @@ fn send_label_switches_to_german_and_back() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── P6-L2: the asset screens ────────────────────────────────────────────────
+
+/// P6-L2: the Assets screen's labels go German at once and back — the Slint
+/// texts through the bundled table, the Rust side's words through `i18n::tr`
+/// (the row's "Unverified asset" name).
+#[test]
+fn assets_labels_switch_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("assets-german");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, _vm) = app_on(Screen::Assets, cfg);
+
+    // English: the title, the create button and the empty state.
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Assets")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+    by_label(&*app, "Create asset", AccessibleRole::Button);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "No assets yet")
+            .next()
+            .is_some(),
+        "the English empty state renders"
+    );
+
+    // The pick: the Slint texts switch at once…
+    assert!(i18n::select("de"), "the German table loads");
+    pump();
+    by_label(&*app, "Asset erstellen", AccessibleRole::Button);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Noch keine Assets")
+            .next()
+            .is_some(),
+        "the empty state is German after the pick"
+    );
+    // …and the Rust side's words with them.
+    assert_eq!(i18n::tr("Unverified asset"), "Nicht verifiziertes Asset");
+
+    // And back to English.
+    assert!(i18n::select("en"), "back to English");
+    pump();
+    by_label(&*app, "Create asset", AccessibleRole::Button);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "No assets yet")
+            .next()
+            .is_some(),
+        "the English empty state is back"
+    );
+    assert_eq!(i18n::tr("Unverified asset"), "Unverified asset");
+
+    let _ = app.hide();
+    let _ = std::fs::remove_dir_all(&dir);
+}
