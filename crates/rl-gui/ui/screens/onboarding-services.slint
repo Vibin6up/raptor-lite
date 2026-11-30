@@ -126,7 +126,10 @@ export component OnboardingServicesScreen inherits FocusScope {
                     VerticalLayout {
                         width: parent.width;
                         alignment: start;
-                        spacing: Theme.s3;
+                        // P6-X136 item 4: tighter inter-card rhythm (s3 -> s2)
+                        // so the Done button fits at 1024x700; smaller windows
+                        // still scroll as before.
+                        spacing: Theme.s2;
                         cross-axis-alignment: center;
 
                     // ── Show RTM prices ──────────────────────────────────────────────
@@ -305,8 +308,11 @@ export component OnboardingServicesScreen inherits FocusScope {
                         VerticalLayout {
                             width: parent.width;
                             height: self.preferred-height;
-                            spacing: Theme.s2;
-                            padding: Theme.s3;
+                            // P6-X136 item 4: tighter IPFS rows so Done fits at
+                            // 1024x700 (these rows had far more air than the rows
+                            // above); smaller windows still scroll as before.
+                            spacing: Theme.s1;
+                            padding: Theme.s2;
 
                             ipfs-title-t := Text {
                                 text: "IPFS asset previews";

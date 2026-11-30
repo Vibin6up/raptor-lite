@@ -983,7 +983,7 @@ pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
     // P6-X47 (P6-X38 review C2): a screen reader hears Home's sentence
     // ("8 of 8 peers connected, 5 subnets"), not "8/8 Peers - 5 Subnets".
     g.set_peers_label(SharedString::from(match vm.peers() {
-        Some(p) => crate::vm::format::peers_pill(Some(p)).2,
+        Some(p) => crate::vm::format::peers_pill(Some(p), None).2,
         None => "no peers reported yet".to_owned(),
     }));
     g.set_socks5_error(SharedString::from(vm.socks5_error()));

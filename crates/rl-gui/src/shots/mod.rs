@@ -75,6 +75,7 @@ pub mod onboarding_create_verify; // P6-W6b
 pub mod onboarding_import;
 pub mod onboarding_import_progress; // P6-X118
 pub mod onboarding_restore;
+pub mod onboarding_restore_months; // P6-X136
 pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
 pub mod onboarding_welcome; // P5-FX-002a
@@ -282,6 +283,12 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Onboarding,
         world: ShotWorld::Mainnet,
         render: onboarding_restore::render,
+    },
+    Shot {
+        name: "onboarding-restore-months", // P6-X136: the month list open
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_restore_months::render,
     },
     Shot {
         name: "onboarding-import",

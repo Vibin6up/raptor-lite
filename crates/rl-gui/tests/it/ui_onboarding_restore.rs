@@ -69,8 +69,8 @@ use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, ScanContext, Step};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Model};
 
 /// The vault password for this test's wallets (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
@@ -347,11 +347,13 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             None,
             "\"I don't know\" = full history"
         );
-        // D3 (P5-FX-004b item 3): the full-history option says what it
-        // costs — the VM's line rides the screen's hint property.
+        // D3 (P5-FX-004b item 3) + P6-X136 item 3: the full-history cost line
+        // is a Private-mode fact; this flow runs in Fast mode, so the line is
+        // empty (a picked month is empty in either mode).
         assert_eq!(
             v.onboarding_restore().birthday_hint(),
-            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+            "",
+            "Fast mode: no cost line"
         );
         let labels = v.onboarding_restore().month_labels();
         assert_eq!(labels[0], "I don't know");
@@ -362,10 +364,14 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         );
         first_month = labels[1].clone();
     }
-    // The cost line is on screen while "I don't know" is selected.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
-        .next()
-        .expect("the full-history cost line is visible for the sel-0 pick");
+    // P6-X136 item 3: in Fast mode the cost line is hidden (Private-only) —
+    // the select still reads "I don't know", but no cost line is shown for it.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
+            .next()
+            .is_none(),
+        "Fast mode: the full-history cost line is not shown"
+    );
     // P6-UI2f: the month list is a PopupWindow over the select button.
     // The button shows the current pick ("I don't know" = sel 0); pressing
     // it opens the list.
@@ -1110,7 +1116,11 @@ fn word_count_chips_pick_12_and_24() {
 /// 976 px from x 1008 at 1024×700): the line was never actually visible.
 #[test]
 fn birthday_cost_hint_wraps_inside_the_column() {
-    let (app, _vm) = note_app();
+    let (app, vm) = note_app();
+    // P6-X136 item 3: the cost hint is a Private-mode fact (empty while Fast is
+    // selected) — select Private so the line exists, then assert it wraps inside
+    // the birthday column.
+    vm.lock().expect("vm lock").mode_selected(0);
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -1604,5 +1614,134 @@ fn restore_without_words_takes_the_focus_to_the_words_box() {
     let view = bx("steps-scroll");
     for id in ["words-field", "counter-row"] {
         assert!(view.holds(&bx(id)), "{id} {:?} in {view:?}", bx(id));
+    }
+}
+
+// ── P6-X136: the new-user run findings ─────────────────────────────────────
+
+/// A bad word list makes the WORDS BOX itself red: while the counter line
+/// says it in red, the box's border carries the danger colour too.
+#[test]
+fn restore_bad_words_make_the_words_box_red() {
+    init_no_event_loop();
+    let dir = temp_dir("ui-x136-restore-red");
+    let servers = vec!["127.0.0.1:50001".to_string(), "127.0.0.1:50002".to_string()];
+    let (core, driver) = LiveDriver::start(
+        cfg(dir, servers, false),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let _stop_guard = StopOnDrop::new(&handle);
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    ui_focus::pump();
+    let words = ElementHandle::find_by_accessible_label(app.as_ref(), "Your 12 or 24 words")
+        .next()
+        .expect("the words field");
+    // Twelve words none of which is in the BIP39 list: the first unknown
+    // word flags the box as soon as the phrase holds the selected count.
+    words.set_accessible_value("zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz");
+    // The `changed value` handler (→ `words-edited` → a debounced
+    // `check_words`) runs on the next evaluation pass, so flush first.
+    flush();
+    pump_until(&vm, |v| !v.onboarding_restore().word_error().is_empty());
+    ui_focus::pump();
+    let g = app.global::<rl_gui::OnboardingRestore>();
+    assert!(
+        !g.get_word_error().is_empty(),
+        "the counter line is an error"
+    );
+    let border = app.get_restore_words_border();
+    let danger = app.global::<rl_gui::Theme>().get_danger();
+    assert_eq!(border, danger, "the words box border is the danger colour");
+    handle.stop();
+}
+
+/// The month rows visible while the birthday list is open (the mode cards'
+/// two radios are not months, so the search is by the month labels).
+fn month_rows(app: &Rc<rl_gui::App>) -> Vec<ElementHandle> {
+    let months = app.global::<rl_gui::OnboardingRestore>().get_months();
+    let mut rows = Vec::new();
+    for i in 0..months.row_count() {
+        let Some(m) = months.row_data(i) else {
+            continue;
+        };
+        let name = m.to_string();
+        let el = ElementHandle::find_by_accessible_label(app.as_ref(), &name).find(|e| {
+            e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::RadioButton)
+        });
+        if let Some(row) = el {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// The month list is up to 9 rows high (it was 3 — a stray box) and stays
+/// centred: at 1024x700 all nine rows show, and at 480x360 the list stays
+/// inside the window.
+#[test]
+fn month_list_is_nine_rows_and_stays_inside_the_window() {
+    let open = |app: &Rc<rl_gui::App>| {
+        let sel =
+            ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::bday-sel")
+                .next()
+                .expect("the birthday select");
+        sel.mock_single_click(PointerEventButton::Left);
+        ui_focus::pump();
+    };
+
+    // One app for both sizes: the Slint testing platform inits once per process
+    // (a second `app_at` re-inits it and panics), so the same window is resized
+    // between the two scenarios.
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingRestore, 1024.0, 700.0);
+    ui_focus::pump();
+    // 1024x700: the list shows nine rows.
+    open(&app);
+    let rows = month_rows(&app);
+    assert_eq!(rows.len(), 9, "nine rows show at 1024x700");
+    // Pick the first row ("I don't know" — the default pick) to close the
+    // popup before resizing.
+    rows[0].mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+
+    // 480x360: resize the SAME app; the list stays inside the window (the form
+    // overflows the small window, so wheel-scroll the birthday row into view
+    // first — the select shows the chosen month, default index 0 "I don't know").
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    ui_focus::pump();
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingRestoreScreen::steps-scroll",
+        "I don't know",
+        -24.0,
+    );
+    open(&app);
+    let rows = month_rows(&app);
+    assert!(!rows.is_empty(), "the list opened at 480x360");
+    for row in &rows {
+        let p = row.absolute_position();
+        let s = row.size();
+        assert!(
+            p.x >= 0.0 && p.y >= 0.0 && p.x + s.width <= 480.0 && p.y + s.height <= 360.0,
+            "row ({}, {}) {}x{} stays inside the 480x360 window",
+            p.x,
+            p.y,
+            s.width,
+            s.height
+        );
     }
 }

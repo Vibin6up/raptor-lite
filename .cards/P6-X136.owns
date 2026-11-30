@@ -1,0 +1,144 @@
+# P6-X136 — the other first-run screens (new-user run findings).
+#
+# GROUP GATE (shared-branch convention, P6-X127 / P6-X130): this branch is the tip
+# of the p6-train5 lane (base 7f5ca762 = the P6-X138 tip). The card gate's owned-check
+# diffs the WHOLE branch vs merge-base(main, HEAD), so it sees every lane file too.
+# The tip card therefore declares a SUPERSET covering the whole branch diff, and its
+# gate is the group gate for the train5 lane + P6-X136.
+#
+# Files P6-X136 itself owns:
+#   crates/rl-core/src/spv.rs                      item 1 — NO_WATCHED_ADDRESSES_WARNING const + emit
+#   crates/rl-gui/src/vm/mod.rs                    items 1,2,5 — warning toast, cancel wire, escape clear
+#   crates/rl-gui/src/vm/onboarding_create.rs      item 2 — ascending positions + cancel_identity
+#   crates/rl-gui/src/vm/onboarding_restore.rs     item 3 — birthday hint mode-gating, words error
+#   crates/rl-gui/src/vm/format.rs                 item 5 — peers_pill retarget to SyncProgress
+#   crates/rl-gui/src/vm/home.rs                   item 5 — peers chip call site
+#   crates/rl-gui/src/vm/settings.rs               item 5 — peers_pill call site (None)
+#   crates/rl-gui/ui/app.slint                     item 3 — restore words-border mirror prop
+#   crates/rl-gui/ui/screens/onboarding-create.slint   item 2 — Cancel button + step-3 first-field focus
+#   crates/rl-gui/ui/screens/onboarding-restore.slint  item 3 — words red border + month list up to 9 rows
+#   crates/rl-gui/ui/screens/onboarding-services.slint item 4 — tighten IPFS row spacing (Done fully visible)
+#   crates/rl-gui/ui/theme.slint                   item 4 — spacing tokens used by the services rows
+#   crates/rl-gui/src/shots/onboarding_restore_months.rs  pictures — the month-list-open ui-shots scene
+#   crates/rl-gui/src/shots/mod.rs               pictures — register the scene (also a lane file)
+#   crates/rl-gui/tests/it/format.rs               item 5 — peers chip tests
+#   crates/rl-gui/tests/it/ui_onboarding_create.rs item 2 — cancel / focus / done-button tests
+#   crates/rl-gui/tests/it/ui_onboarding_restore.rs item 3 — restore UI tests
+#   crates/rl-gui/tests/it/ui_home.rs              item 5 — offline-backoff chip test
+# The remaining entries below are the train5 lane's files carried on this branch.
+.cards/P6-X111-f1.owns
+.cards/P6-X112.owns
+.cards/P6-X113.owns
+.cards/P6-X116.owns
+.cards/P6-X118.owns
+.cards/P6-X119.owns
+.cards/P6-X120.owns
+.cards/P6-X121.owns
+.cards/P6-X122.owns
+.cards/P6-X123.owns
+.cards/P6-X126.owns
+.cards/P6-X127.owns
+.cards/P6-X130.owns
+.cards/P6-X136.owns
+CHANGELOG.md
+RETRY-NOTES-p6-x136.md
+crates/rl-cli/src/cli.rs
+crates/rl-core/examples/badnet.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/asset_issue.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/src/hidden_heights.rs
+crates/rl-core/src/hidden_heights_mainnet.bin
+crates/rl-core/src/lib.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/fetch_many_endpoints.rs
+crates/rl-core/tests/it/hidden_list.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/restore_coverage/fast_import.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/tests/it/electrum_client.rs
+crates/rl-electrum/tests/it/proof.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/onboarding_restore_months.rs
+crates/rl-gui/src/shots/onboarding_import_progress.rs
+crates/rl-gui/src/shots/row_badges.rs
+crates/rl-gui/src/shots/sync_bar.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/lock.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/src/vm/sync_eta.rs
+crates/rl-gui/tests/it/format.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_decimals.rs
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_home_activity_row_tip.rs
+crates/rl-gui/tests/it/ui_home_price.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_start_error.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/amount-fit.slint
+crates/rl-gui/ui/components/card.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/history-row.slint
+crates/rl-gui/ui/components/hover-tip.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/mode-cards.slint
+crates/rl-gui/ui/components/notice.slint
+crates/rl-gui/ui/components/row-badge.slint
+crates/rl-gui/ui/components/row-tip.slint
+crates/rl-gui/ui/components/scan-progress.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/it/full_block_batch.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/tests/it/scan_hardening.rs
+crates/rl-store/src/db.rs
+crates/rl-store/src/error.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/tests/it/migrations.rs
+docs/RELEASE.md
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md
+xtask/src/dist.rs
+xtask/src/hidden_list.rs
+xtask/src/main.rs

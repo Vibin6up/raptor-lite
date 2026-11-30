@@ -291,7 +291,11 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
         CoreWarning::Message(m) => Toast {
             // P6-X65: a wallet whose history cannot be opened is a warning,
             // not a note (Core sends it once per failing spell).
-            kind: if m == rl_core::spv::ATTACH_FAILED_WARNING {
+            // P6-X136 item 1: the fresh-wallet "no watched addresses" notice
+            // rides the same event and is a warning too (it is not an error).
+            kind: if m == rl_core::spv::ATTACH_FAILED_WARNING
+                || m == rl_core::spv::NO_WATCHED_ADDRESSES_WARNING
+            {
                 ToastKind::Warning
             } else {
                 ToastKind::Info
@@ -1937,7 +1941,16 @@ impl AppVm {
         // an ask-before-leaving shows first (Escape on the ask stays).
         if self.router.current() == Screen::OnboardingCreate {
             match self.onboarding_create.escape_request() {
-                onboarding_create::EscapeOutcome::GoBack => {}
+                // P6-X136 item 2: Cancel (and Escape) leave step 1 — the typed
+                // name, password and confirm are wiped with the route (the
+                // fields are the slint screen's; the VM keeps no copy of them).
+                onboarding_create::EscapeOutcome::GoBack => {
+                    let g = self.app.global::<OnboardingGlobal>();
+                    g.set_name(SharedString::new());
+                    g.set_password(SharedString::new());
+                    g.set_confirm_password(SharedString::new());
+                    self.onboarding_create.cancel_identity();
+                }
                 onboarding_create::EscapeOutcome::AskToLeave
                 | onboarding_create::EscapeOutcome::Stay => {
                     self.sync_all();
@@ -1998,6 +2011,29 @@ impl AppVm {
                 self.app.invoke_focus_lock_field();
             }
         }
+    }
+
+    /// P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    /// returns to the Welcome screen — the wizard's only entry (it is reached
+    /// only from Welcome). The typed name, password and confirm clear with it.
+    /// A wizard started at the root (a cold start straight into Create, as the
+    /// UI test does) has no stack to pop, so it lands on Welcome directly.
+    pub fn cancel_create(&mut self) {
+        self.note_activity();
+        if self.router.current() != Screen::OnboardingCreate {
+            return;
+        }
+        let g = self.app.global::<OnboardingGlobal>();
+        g.set_name(SharedString::new());
+        g.set_password(SharedString::new());
+        g.set_confirm_password(SharedString::new());
+        self.onboarding_create.cancel_identity();
+        if self.router.can_go_back() {
+            let _ = self.router.go_back();
+        } else {
+            self.router.reset_root(Screen::OnboardingWelcome);
+        }
+        self.sync_all();
     }
 
     /// Record user activity (resets the auto-lock idle clock).
@@ -8208,6 +8244,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_create_requested(move || {
             with_vm(&v, |vm| vm.request_create());
         });
+    // P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    // returns to Welcome (its only entry), clearing the typed identity.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_create());
+        });
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_password_edited(
         move |t: SharedString, name: SharedString| {
@@ -9164,6 +9207,16 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Warning);
         assert!(!t.sticky);
         assert_eq!(t.message, rl_core::spv::ATTACH_FAILED_WARNING);
+
+        // P6-X136 item 1: the fresh-wallet "no watched addresses" notice is a
+        // warning (not an error, not a note) — Core's text as is, sent once; a
+        // plain message stays an Info (above).
+        let t = warning_toast(&CoreWarning::Message(
+            rl_core::spv::NO_WATCHED_ADDRESSES_WARNING.to_owned(),
+        ));
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(t.message, rl_core::spv::NO_WATCHED_ADDRESSES_WARNING);
 
         // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
         // the user — one plain toast regardless of which phase fell.

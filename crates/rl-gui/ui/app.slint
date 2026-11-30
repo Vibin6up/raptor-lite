@@ -36,6 +36,7 @@ export { OnboardingRestore } from "screens/onboarding-restore.slint"; // same (P
 export { OnboardingImport } from "screens/onboarding-import.slint"; // same (P5-A2-3)
 export { OnboardingServices } from "screens/onboarding-services.slint"; // same (P5-A2-3)
 import { OnboardingRestoreScreen } from "screens/onboarding-restore.slint";
+import { OnboardingRestore } from "screens/onboarding-restore.slint"; // P6-X136: the months-open mirror
 import { OnboardingImportScreen } from "screens/onboarding-import.slint";
 import { OnboardingServicesScreen } from "screens/onboarding-services.slint";
 import { Home, HomeScreen } from "screens/home.slint";
@@ -196,6 +197,9 @@ export component App inherits Window {
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;
     out property<bool> onboarding-name-focused: onboarding-create-screen.name-focused;
+    // P6-X136: the restore words box's border colour (the red-state test reads
+    // it: the box is red while its counter line is an error).
+    out property<color> restore-words-border: onboarding-restore-screen.words-input-border;
     // P6-MT1a: the onboarding screens' scrollbar state (tests read these).
     out property<bool> create-scroll-bar-shown: onboarding-create-screen.scroll-bar-shown;
     out property<bool> services-scroll-bar-shown: onboarding-services-screen.scroll-bar-shown;
@@ -389,7 +393,7 @@ export component App inherits Window {
 
         lock-screen := LockScreen { visible: Router.route == 0; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-create-screen := OnboardingCreateScreen { visible: Router.route == 1; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
-        onboarding-restore-screen := OnboardingRestoreScreen { visible: Router.route == 2; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-restore-screen := OnboardingRestoreScreen { visible: Router.route == 2; months-open: OnboardingRestore.months-open; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-import-screen := OnboardingImportScreen { visible: Router.route == 3; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-services-screen := OnboardingServicesScreen { visible: Router.route == 4; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         home-screen := HomeScreen { visible: Router.route == 5; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }

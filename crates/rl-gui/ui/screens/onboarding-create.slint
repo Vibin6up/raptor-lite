@@ -74,6 +74,8 @@ export global Onboarding {
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives them).
     callback create-requested;
+    // P6-X136 item 2: the Cancel button (does what Escape does on step 1).
+    callback cancel-requested;
     callback password-edited(t: string, name: string);
     callback confirm-edited;
     // P6-X121: the repeat field lost the focus.
@@ -93,6 +95,17 @@ export component OnboardingCreateScreen inherits FocusScope {
     // P6-W31 (left from V28): the root is no Tab stop of its own (it drew no ring);
     // focus() still forwards to the first control.
     focus-on-tab-navigation: false;
+
+    // P6-X136 item 2: when the verify step opens, the first word field takes
+    // the focus. The global's step can't be a `changed` operand directly, so a
+    // local mirror fires `changed` on each step change (v0 always exists — the
+    // three step groups stay declared).
+    in property<int> step-mirror: Onboarding.step;
+    changed step-mirror => {
+        if (step-mirror == 2 && !Onboarding.leave-ask) {
+            v0.focus();
+        }
+    }
 
     // Test mirror (PLAN §7).
     out property<bool> name-focused: name-field.focus-ring-shown;
@@ -375,8 +388,20 @@ export component OnboardingCreateScreen inherits FocusScope {
                                     }
                                 }
 
-                                if root.fields-in-error : Text {
+                                // P6-X136 item 2: a secondary Cancel beside Create — it does
+                                // what Escape does on this step (back to Welcome; the VM
+                                // clears the fields as it pops).
+                                cancel-btn := KitButton {
                                     x: create-btn.x + create-btn.width + Theme.s3;
+                                    text: "Cancel";
+                                    secondary: true;
+                                    clicked => {
+                                        Onboarding.cancel-requested();
+                                    }
+                                }
+
+                                if root.fields-in-error : Text {
+                                    x: cancel-btn.x + cancel-btn.width + Theme.s3;
                                     width: parent.width - self.x;
                                     height: parent.height;
                                     vertical-alignment: center;
