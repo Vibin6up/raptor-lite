@@ -18,6 +18,7 @@
 //! result struct, and B4-1 writes them through B1's store API at restore
 //! time.
 
+mod bdb;
 pub mod birthday;
 pub mod dumpwallet;
 pub mod errors;
