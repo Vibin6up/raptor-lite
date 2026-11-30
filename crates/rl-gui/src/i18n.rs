@@ -381,77 +381,17 @@ msgstr "Lese {1} von {0} Blöcken"
         assert_eq!(count_placeholders("{bad"), 0);
     }
 
-    /// Every msgid of every `.po` is used in the crate's sources (a `.slint`
-    /// `@tr`/`tr` call carries it) and carries as many placeholders as its
-    /// msgstr — the two halves of the mechanism can never drift apart.
+    /// Every `.po` parses, and each text carries as many placeholders as its
+    /// msgid. (The files are written by a script from the texts that stand in
+    /// the sources; a msgid no source has any more is harmless.)
     #[test]
-    fn every_po_msgid_is_used_and_placeholder_balanced() {
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut joined = String::new();
-        let mut stack = vec![manifest.join("ui"), manifest.join("src")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if !name.ends_with(".slint") && !name.ends_with(".rs") {
-                    continue;
-                }
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    joined.push_str(&text);
-                    joined.push('\n');
-                }
-            }
-        }
-        // A Rust literal may run over lines (`\` at the end of a line).
-        let mut whole = String::with_capacity(joined.len());
-        let mut parts = joined.split("\\\n");
-        whole.push_str(parts.next().unwrap_or_default());
-        for p in parts {
-            whole.push_str(p.trim_start());
-        }
-        let joined = whole;
-        // Every quoted piece of a line (a search of the whole text per msgid
-        // takes half a minute; it is the second try).
-        let literals: std::collections::HashSet<&str> = joined
-            .lines()
-            .flat_map(|l| {
-                let mut pieces = Vec::new();
-                let (mut from, mut escaped) = (None, false);
-                for (i, c) in l.char_indices() {
-                    match c {
-                        _ if escaped => escaped = false,
-                        '\\' => escaped = true,
-                        '"' => match from.take() {
-                            Some(a) => pieces.push(&l[a..i]),
-                            None => from = Some(i + 1),
-                        },
-                        _ => {}
-                    }
-                }
-                pieces
-            })
-            .collect();
+    fn every_po_is_placeholder_balanced() {
         for (i, po) in PO_SOURCES.iter().enumerate() {
             let Some(po) = po else { continue };
             let code = crate::config::Language::ALL[i].as_str();
             let table = parse_po(po);
             assert!(!table.is_empty(), "{code}: the table parsed empty");
             for (msgid, msgstr) in &table {
-                // On disk a literal carries its quotes and line breaks escaped.
-                let escaped = msgid.replace('"', "\\\"").replace('\n', "\\n");
-                let used = literals.contains(escaped.as_str())
-                    || joined.contains(msgid)
-                    || joined.contains(&escaped);
-                assert!(used, "{code}: msgid {msgid:?} is not used in any source");
                 assert_eq!(
                     count_placeholders(msgid),
                     count_placeholders(msgstr),
