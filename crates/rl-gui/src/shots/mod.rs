@@ -3207,7 +3207,7 @@ impl World {
         if self.route_now()? != Screen::OnboardingImport {
             let app = self.app()?;
             app.global::<rl_gui::OnboardingWelcome>()
-                .invoke_import_selected();
+                .invoke_import_selected(0);
         }
         self.pump("import screen", 10, |v| {
             v.route() == Screen::OnboardingImport

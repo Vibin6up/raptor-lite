@@ -212,16 +212,24 @@ fn welcome_screen_opens_create_restore_import() {
     // A wallet-less start routes to the welcome screen (bootstrap's first
     // route) — its three choices are forward navigation; Escape pops back.
     let (app, _vm) = setup_at(Screen::OnboardingWelcome, 1024, 700);
-    let choices: [(&str, Screen); 3] = [
+    let choices: [(&str, Screen); 4] = [
         ("Create a new wallet", Screen::OnboardingCreate),
         ("Restore from words", Screen::OnboardingRestore),
         ("Import a private key", Screen::OnboardingImport),
+        ("Import a dump file", Screen::OnboardingImport),
     ];
     for (label, screen) in choices {
         by_label(app.as_ref(), label, AccessibleRole::Button)
             .mock_single_click(PointerEventButton::Left);
         pump();
         assert_eq!(app.get_route_mirror(), screen.discriminant(), "{label}");
+        // P6-X139: each import choice opens the form on its own source row.
+        let source = app.global::<rl_gui::OnboardingImport>().get_source_sel();
+        match label {
+            "Import a private key" => assert_eq!(source, 1, "the key field shows"),
+            "Import a dump file" => assert_eq!(source, 0, "the file field shows"),
+            _ => {}
+        }
         assert!(
             app.get_can_go_back_mirror(),
             "{screen:?}: under the welcome"

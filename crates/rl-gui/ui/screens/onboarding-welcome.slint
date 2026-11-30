@@ -21,7 +21,8 @@ export global OnboardingWelcome {
     // Screen::OnboardingCreate / OnboardingRestore / OnboardingImport).
     callback create-selected;
     callback restore-selected;
-    callback import-selected;
+    // P6-X139: the form opens on this source row (0 = dump file, 1 = private key).
+    callback import-selected(source: int);
     // P6-V26b (065 A): Screen::OnboardingRestoreBackup.
     callback restore-backup-selected;
 }
@@ -75,7 +76,7 @@ export component OnboardingWelcomeScreen inherits Rectangle {
             }
 
             sub-t := Text {
-                text: @tr("Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.");
+                text: @tr("Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file.");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 font-weight: 400;
@@ -117,7 +118,15 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                     text: @tr("Import a private key");
                     secondary: true;
                     clicked => {
-                        OnboardingWelcome.import-selected();
+                        OnboardingWelcome.import-selected(1);
+                    }
+                }
+
+                import-dump-btn := KitButton {
+                    text: @tr("Import a dump file");
+                    secondary: true;
+                    clicked => {
+                        OnboardingWelcome.import-selected(0);
                     }
                 }
 

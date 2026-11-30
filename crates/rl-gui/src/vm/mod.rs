@@ -8921,8 +8921,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     let v = vm.clone();
     app.global::<OnboardingWelcomeGlobal>()
-        .on_import_selected(move || {
-            with_vm(&v, |vm| vm.navigate(Screen::OnboardingImport));
+        .on_import_selected(move |source: i32| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_selected(source);
+                vm.navigate(Screen::OnboardingImport);
+            });
         });
     // Nav rail / menu panel (P5-FX-002a items 2–3): a pick resets the stack
     // to [Home] or [Home, X] (vm.nav_to — never a push, so a pick never

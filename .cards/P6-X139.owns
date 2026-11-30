@@ -1,0 +1,4 @@
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/tests/it/ui_nav.rs
