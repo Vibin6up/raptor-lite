@@ -6461,10 +6461,10 @@ impl AppVm {
     /// A row (a right click, or the Menu key / Shift+F10) opened the menu for
     /// `txid_hex` at window point `(x, y)` (`RowMenu.opened`). The copy states
     /// start greyed until the address answer lands (the read is started ONLY
-    /// now — nothing is read before a menu opens); the first item is focused
-    /// (the keyboard opens it that way). Opening counts as activity, like a
-    /// click.
-    pub fn row_menu_opened(&mut self, txid_hex: &str, x: f32, y: f32) {
+    /// now — nothing is read before a menu opens). `keyboard`: the first item
+    /// carries the cursor; a mouse opens it without one. Opening counts as
+    /// activity, like a click.
+    pub fn row_menu_opened(&mut self, txid_hex: &str, x: f32, y: f32, keyboard: bool) {
         let Ok(txid) = Txid::from_display_hex(txid_hex) else {
             return; // a row without a usable txid opens nothing
         };
@@ -6484,30 +6484,27 @@ impl AppVm {
         // View in explorer: the "Explorer links" setting on and the network
         // has an explorer (mainnet) — the tx detail's own condition.
         let explorer_visible = self.tx_detail.links_live();
-        // Copy amount: the row's OWN amount (its trailing) as plain digits —
-        // known from the row model the moment the menu opens (no read: the
-        // detail answer re-derives the same figure in apply_row_menu_detail).
-        let amount_plain = match self.route() {
-            Screen::Home => self
-                .home
-                .rows(home::unix_now())
-                .iter()
-                .find(|r| r.txid == txid.to_display_hex())
-                .map(|r| row_menu::plain_amount(&r.trailing)),
+        // Copy amount: the row's amount, EXACT (the row shows it rounded down
+        // to the chosen decimals) — known from the loaded rows, no read.
+        let net = match self.route() {
+            Screen::Home => self.home.net_of(&txid),
             Screen::Activity => self
                 .activity
                 .view_rows()
                 .iter()
                 .find(|r| r.summary.txid == txid)
-                .map(|r| row_menu::plain_amount(&format::browse_net(r.summary.net_sats))),
+                .map(|r| r.summary.net_sats),
             _ => None,
         };
-        self.row_menu.open(txid, x, y);
+        let amount_plain = net.map(row_menu::plain_amount);
+        self.row_menu.open(txid, x, y, keyboard);
         self.row_menu.edit_label_visible = edit_label_visible;
         self.row_menu.explorer_visible = explorer_visible;
         self.row_menu.amount_plain = amount_plain.unwrap_or_default();
         self.write_row_menu();
-        self.app.global::<RowMenu>().set_focused_item(0);
+        self.app
+            .global::<RowMenu>()
+            .set_focused_item(self.row_menu.focused_item);
         self.issue_row_menu_detail(txid);
     }
 
@@ -6542,8 +6539,7 @@ impl AppVm {
         if let Some(d) = &detail {
             self.row_menu
                 .apply_detail(Some(d), params_for(self.tx_detail.network()));
-            self.row_menu.amount_plain =
-                row_menu::plain_amount(&format::browse_net(d.summary.net_sats));
+            self.row_menu.amount_plain = row_menu::plain_amount(d.summary.net_sats);
         }
         self.write_row_menu();
     }
@@ -8556,9 +8552,9 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // same tick.
     let v = vm.clone();
     app.global::<RowMenu>()
-        .on_opened(move |txid: SharedString, x: f32, y: f32| {
+        .on_opened(move |txid: SharedString, x: f32, y: f32, keyboard: bool| {
             with_vm(&v, |vm| {
-                vm.row_menu_opened(txid.as_str(), x, y);
+                vm.row_menu_opened(txid.as_str(), x, y, keyboard);
             });
         });
     let v = vm.clone();

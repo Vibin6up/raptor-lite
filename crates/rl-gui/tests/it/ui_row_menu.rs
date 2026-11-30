@@ -496,14 +496,14 @@ fn copy_address_waits_for_the_answer_then_writes_it() {
     assert_eq!(txid_of(&app), "", "the menu closed with the choice");
 }
 
-/// `Copy amount` hands over the row's amount as plain digits (no sign, no
-/// unit, no thousands separators, its decimals intact).
+/// `Copy amount` hands over the row's exact amount as plain digits (no sign,
+/// no unit, no thousands separators).
 #[test]
 fn copy_amount_writes_the_plain_digits() {
     let (app, vm, clip, _l) = setup(Screen::Home, true);
-    // Only the sent row: −0.50 RTM.
+    // Only the sent row: it shows "-0.50 RTM", the copy is exact.
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
-        txs: vec![tx(1, -50_000_000, 0)],
+        txs: vec![tx(1, -50_900_001, 0)],
         ..Default::default()
     });
     pump();
@@ -513,7 +513,7 @@ fn copy_amount_writes_the_plain_digits() {
 
     assert_eq!(
         clip.borrow().clone(),
-        vec!["0.50"],
+        vec!["0.50900001"],
         "plain digits, the RTM row"
     );
     assert_eq!(app.get_toast_message().to_string(), "Amount copied");

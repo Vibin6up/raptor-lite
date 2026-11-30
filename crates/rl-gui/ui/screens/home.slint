@@ -897,7 +897,8 @@ export component HomeScreen inherits Rectangle {
                                 + Math.max(0px,
                                     Math.min(i * (Theme.s8 + Theme.s3) + rows-flick.content-y,
                                         rows-flick.height - Theme.s8))
-                                + Theme.s8 / 2);
+                                + Theme.s8 / 2,
+                            true);
                     }
 
                 rows-flick := Flickable {
@@ -937,7 +938,7 @@ export component HomeScreen inherits Rectangle {
                             // P6-X132: the right click opens the row menu at the pointer.
                             menu-requested(x, y) => {
                                 rows-nav.pick(idx);
-                                RowMenu.open(row.txid, x, y);
+                                RowMenu.open(row.txid, x, y, false);
                             }
                             badge-status: row.badge-status;
                             badge-label: row.badge-label;

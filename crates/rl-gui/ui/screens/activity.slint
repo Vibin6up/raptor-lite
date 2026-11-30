@@ -276,7 +276,8 @@ export component ActivityScreen inherits Rectangle {
                             + Math.max(0px,
                                 Math.min(i * Theme.s8 + list.content-y,
                                     list.height - Theme.s8))
-                            + Theme.s8 / 2);
+                            + Theme.s8 / 2,
+                        true);
                 }
 
             list := ListView {
@@ -317,7 +318,7 @@ export component ActivityScreen inherits Rectangle {
                 // P6-X132: the right click opens the row menu at the pointer.
                 menu-requested(x, y) => {
                     list-nav.pick(idx);
-                    RowMenu.open(item.txid, x, y);
+                    RowMenu.open(item.txid, x, y, false);
                 }
             }
 

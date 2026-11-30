@@ -694,6 +694,15 @@ impl HomeVm {
     pub fn rows(&self, now: i64) -> Vec<Row> {
         format_rows(&self.txs, &self.futures, self.tip, now)
     }
+
+    /// P6-X132: a recent row's exact net, in sats (the row menu's Copy amount).
+    #[must_use]
+    pub fn net_of(&self, txid: &Txid) -> Option<i64> {
+        self.txs
+            .iter()
+            .find(|t| t.txid == *txid)
+            .map(|t| t.net_sats)
+    }
 }
 
 /// Now, in Unix seconds (the relative-time reference; 0 when the clock is

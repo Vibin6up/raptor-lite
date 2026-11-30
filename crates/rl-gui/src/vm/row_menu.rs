@@ -9,9 +9,8 @@
 //!   one output that is not ours; received: the one of ours that was paid —
 //!   and greys the item with the owner's sentence when there is more than
 //!   one such address ([`address_for_copy`]);
-//! - **Copy amount** hands over the row's amount as plain digits — the row
-//!   text without sign, unit or thousands separators, all the decimals it
-//!   shows ([`plain_amount`]).
+//! - **Copy amount** hands over the row's exact amount as plain digits — no
+//!   sign, unit or thousands separators ([`plain_amount`]).
 //!
 //! The address comes from the SAME `Core::tx_detail` read the transaction
 //! page uses, started only when the menu opens — nothing is read before a
@@ -58,8 +57,8 @@ pub struct RowMenuState {
     /// View in explorer shows (the "Explorer links" setting on and the
     /// network has an explorer).
     pub explorer_visible: bool,
-    /// The keyboard's cursor: the slot index (0..5). Slint's `move` owns it
-    /// while the menu is open; the VM resets it to 0 when it opens one.
+    /// The keyboard's cursor: the slot index (0..5), -1 = none (a menu the
+    /// mouse opened). Slint's `move` owns it while the menu is open.
     pub focused_item: i32,
 }
 
@@ -68,14 +67,14 @@ impl RowMenuState {
     /// states start greyed — the address answer arrives with the detail
     /// fetch (or never, node-less), and the first item is focused when the
     /// keyboard opens it.
-    pub fn open(&mut self, txid: rl_core::Txid, x: f32, y: f32) {
+    pub fn open(&mut self, txid: rl_core::Txid, x: f32, y: f32, keyboard: bool) {
         self.txid = Some(txid);
         self.pos_x = x;
         self.pos_y = y;
         self.address_enabled = false;
         self.address_value.clear();
         self.address_reason.clear();
-        self.focused_item = 0;
+        self.focused_item = if keyboard { 0 } else { -1 };
     }
 
     /// Close it (Esc, a press outside, a scroll, a lock, or a choice): no
@@ -188,23 +187,13 @@ pub fn address_for_copy(detail: &TxDetail, params: &Params) -> (bool, String, St
     }
 }
 
-/// Copy amount: the row's formatted trailing ("`-1,234.50000000 RTM`") as
-/// PLAIN digits — the leading sign and the sub-display marker drop, the
-/// thousands separators drop, the trailing unit word drops, and EVERY
-/// decimal the row shows stays (`"1234.50000000"`; the app's other exact
-/// copies — the review sheets, the send toasts, the CSV — keep their full
-/// decimals too, so a browsed row copies what it shows, digit for digit).
+/// Copy amount: the row's net as PLAIN digits, exact — no sign, no unit, no
+/// thousands separators (`-123_456_789_012` → `"1234.56789012"`). The row
+/// itself shows it rounded down to the chosen decimals; a copied amount is
+/// the real one.
 #[must_use]
-pub fn plain_amount(trailing: &str) -> String {
-    let t = trailing.trim();
-    let t = t.strip_prefix('+').unwrap_or(t);
-    let t = t.strip_prefix('-').unwrap_or(t);
-    let t = t.strip_prefix("< ").unwrap_or(t); // the "< 0.01" marker
-    let digits = match t.rfind(' ') {
-        Some(i) if t[i + 1..].chars().all(|c| c.is_ascii_alphabetic()) => &t[..i],
-        _ => t, // no unit word
-    };
-    digits.replace(',', "")
+pub fn plain_amount(net_sats: i64) -> String {
+    rl_core::amount::format_grouped(net_sats.unsigned_abs()).replace(',', "")
 }
 
 #[cfg(test)]
@@ -324,27 +313,19 @@ mod tests {
     }
 
     #[test]
-    fn plain_amount_strips_sign_separators_and_unit() {
-        assert_eq!(
-            plain_amount("-1,234.50000000 RTM"),
-            "1234.50000000",
-            "the card's example: all its decimals stay"
-        );
-        assert_eq!(plain_amount("+1.50 RTM"), "1.50");
-        assert_eq!(plain_amount("0.00 RTM"), "0.00");
-        assert_eq!(
-            plain_amount("-< 0.01 RTM"),
-            "0.01",
-            "the marker drops, the digits stay"
-        );
-        assert_eq!(plain_amount("12.5 BTC"), "12.5", "an asset unit drops too");
+    fn plain_amount_is_exact_digits_only() {
+        assert_eq!(plain_amount(-123_450_000_000), "1234.5");
+        assert_eq!(plain_amount(-123_456_789_012), "1234.56789012");
+        assert_eq!(plain_amount(150_000_000), "1.5");
+        assert_eq!(plain_amount(0), "0");
+        assert_eq!(plain_amount(-500), "0.000005", "not the row's \"< 0.01\"");
     }
 
     #[test]
     fn the_menu_state_open_close_lifecycle() {
         let mut s = RowMenuState::default();
         assert!(s.txid.is_none(), "closed by default");
-        s.open(rl_core::Txid::of(&[5]), 12.0, 34.0);
+        s.open(rl_core::Txid::of(&[5]), 12.0, 34.0, true);
         assert!(s.txid.is_some());
         assert_eq!((s.pos_x, s.pos_y), (12.0, 34.0));
         assert_eq!(
@@ -354,5 +335,10 @@ mod tests {
         assert!(!s.address_enabled, "greyed until the answer");
         s.close();
         assert!(s.txid.is_none(), "closed");
+        // The mouse opens it without a cursor; Down then starts at the top.
+        s.open(rl_core::Txid::of(&[5]), 12.0, 34.0, false);
+        assert_eq!(s.focused_item, -1);
+        s.move_focused(1);
+        assert_eq!(s.focused_item, 0);
     }
 }

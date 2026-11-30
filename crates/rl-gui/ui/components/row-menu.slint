@@ -6,7 +6,7 @@
 // One global (`RowMenu`) carries the row's txid, the open position and the
 // item states to/from the VM (`src/vm/mod.rs` → `row_menu`): a right click on
 // a row (or the Menu key / Shift+F10 with the list focused) calls
-// `RowMenu.open(txid, x, y)`, which fires `opened`; the VM answers with the
+// `RowMenu.open(txid, x, y, keyboard)`, which fires `opened`; the VM answers with the
 // item states (and the address read, started only THEN — nothing is read
 // before a menu opens). Choosing an item fires `chosen`; Esc, a press outside
 // the box, a scroll or the lock screen close it (`closed`, or the VM clearing
@@ -52,19 +52,19 @@ export global RowMenu {
     in property<bool> edit-label-visible: false;
     in property<bool> explorer-visible: false;
     // The keyboard's cursor: a SLOT index (0..5), hidden slots skipped by
-    // `move`. First visible item when the keyboard opens it (the VM resets
-    // it to 0).
+    // `move`. The first item when the keyboard opens it, -1 (none) when the
+    // mouse does.
     in-out property<int> focused-item: 0;
 
-    callback opened(txid: string, x: length, y: length);
+    callback opened(txid: string, x: length, y: length, keyboard: bool);
     callback chosen(item: RowMenuItemId);
     callback closed;
     // The keyboard's Up/Down (the VM steps to the next VISIBLE slot and
     // writes `focused-item` back — the stepping is Rust, not script).
     callback moved(delta: int);
 
-    public function open(txid: string, x: length, y: length) {
-        root.opened(txid, x, y);
+    public function open(txid: string, x: length, y: length, keyboard: bool) {
+        root.opened(txid, x, y, keyboard);
     }
     public function close() {
         if (root.txid != "") {
@@ -83,12 +83,15 @@ export global RowMenu {
         } else if (root.focused-item == 1) {
             root.choose(RowMenuItemId.copy-txid);
         } else if (root.focused-item == 2) {
-            root.choose(RowMenuItemId.copy-address);
+            // Greyed: the menu stays open.
+            if (root.address-enabled) {
+                root.choose(RowMenuItemId.copy-address);
+            }
         } else if (root.focused-item == 3) {
             root.choose(RowMenuItemId.copy-amount);
         } else if (root.focused-item == 4) {
             root.choose(RowMenuItemId.edit-label);
-        } else {
+        } else if (root.focused-item == 5) {
             root.choose(RowMenuItemId.view-explorer);
         }
     }
@@ -147,6 +150,7 @@ component MenuRowItem inherits Rectangle {
         height: parent.height;
         accessible-role: AccessibleRole.button;
         accessible-label: root.label;
+        accessible-enabled: root.enabled;
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down
                 && root.enabled) {

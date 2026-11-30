@@ -56,7 +56,7 @@ export component KitHistoryRow inherits Rectangle {
     in property <bool> focused-row: false;
     callback clicked();
     // P6-X132: a right click on the row opens the row menu at that point
-    // (window coordinates — the screen wires it to `RowMenu.open(txid, x, y)`).
+    // (window coordinates — the screen wires it to `RowMenu.open(txid, x, y, false)`).
     callback menu-requested(x: length, y: length);
 
     // Below 560 px the badge sits under the label (Fable 036's breakpoint).
