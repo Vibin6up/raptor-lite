@@ -137,6 +137,49 @@ fn create_v0_file(path: &std::path::Path) -> Result<(), rl_store::StoreError> {
     Ok(())
 }
 
+/// P6-X127: a wallet database made by a newer Raptor Lite (its schema version
+/// is past the newest migration this build knows) is refused on `open`,
+/// before anything is written to it — forward migrations cannot downgrade.
+/// The main file's bytes are unchanged; only SQLite's own `-wal`/`-shm` side
+/// files may appear while the file is opened for the read.
+#[test]
+fn newer_wallet_database_is_refused_before_anything_is_written() {
+    let dir = testing::temp_dir("x127-newer");
+    let path = dir.join("wallet.sqlite");
+
+    // A real wallet db (WAL mode, migrated to the newest version)…
+    drop(WalletDb::create(&path).expect("create"));
+    // …bumped past it: a schema_version row newer than this build.
+    {
+        let conn = Connection::open(&path).expect("raw open");
+        let newer = rl_store::migrations::latest_version() + 1;
+        conn.execute(
+            "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+            rusqlite::params![newer, "made by a newer Raptor Lite"],
+        )
+        .expect("bump the schema version past this build");
+    }
+    let before = std::fs::read(&path).expect("read the main file before");
+
+    let err = WalletDb::open(&path).expect_err("a newer wallet is refused");
+    assert!(
+        matches!(err, rl_store::StoreError::NewerWallet),
+        "expected NewerWallet, got: {err}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "This wallet was made by a newer version of Raptor Lite. Update the app to open it."
+    );
+
+    // The refused open wrote nothing to the main file.
+    assert_eq!(
+        before,
+        std::fs::read(&path).expect("read the main file after"),
+        "the refused open must not change the main file's bytes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn v0_database_forward_migrates_and_schema_matches() {
     let dir = testing::temp_dir("mig");

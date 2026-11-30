@@ -1100,6 +1100,7 @@ struct CompareOut {
 /// Split the missing union into what a scan of the range must find and what
 /// it can't: a transaction that pays no watched hash160 (`truth_paying`) and
 /// spends none of `range_coins` (the watched coins received in the range).
+#[allow(clippy::type_complexity)] // two parallel lists of (txid, height) pairs
 fn split_older_spends(
     missing: &[(Txid, u64)],
     raws: &BTreeMap<Txid, RawTx>,

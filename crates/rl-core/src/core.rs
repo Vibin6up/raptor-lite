@@ -315,6 +315,86 @@ pub(crate) fn map_import(e: rl_wallet::import::ImportError) -> CoreError {
 }
 
 #[cfg(test)]
+#[test]
+fn import_error_beginnings_are_pinned() {
+    // P6-X127: the GUI maps each `ImportError` beginning to a fixed sentence
+    // (never the raw text, which could hold the pasted input). Pin every
+    // variant's beginning here so a changed `Display` in rl-wallet breaks
+    // this test.
+    use rl_wallet::import::ImportError;
+    let cases: [(ImportError, &str); 10] = [
+        (ImportError::InvalidUtf8 { offset: 10 }, "dump file is not"),
+        (
+            ImportError::MalformedLine {
+                line: 4,
+                detail: "unexpected line".into(),
+            },
+            "malformed dump line ",
+        ),
+        (
+            ImportError::Timestamp {
+                line: 2,
+                ts: "2026-13-99".into(),
+                detail: "bad month".into(),
+            },
+            "bad timestamp ",
+        ),
+        (
+            ImportError::Wif {
+                line: 0,
+                detail: "bad base58".into(),
+            },
+            "WIF at line ",
+        ),
+        (
+            ImportError::XKey {
+                line: 3,
+                detail: "invalid base58".into(),
+            },
+            "extended key at line ",
+        ),
+        (
+            ImportError::Mnemonic {
+                line: 1,
+                detail: "bad word count".into(),
+            },
+            "mnemonic at line ",
+        ),
+        (
+            ImportError::Seed {
+                line: 1,
+                detail: "seed is 64 bits".into(),
+            },
+            "HD seed at line ",
+        ),
+        (
+            ImportError::Counter {
+                line: 2,
+                detail: "not an integer".into(),
+            },
+            "chain counter at line ",
+        ),
+        (
+            ImportError::AddressMismatch { line: 5 },
+            "address mismatch at line ",
+        ),
+        (
+            ImportError::ScriptAddressMismatch { line: 6 },
+            "script address mismatch at line ",
+        ),
+    ];
+    for (e, beginning) in cases {
+        let CoreError::Other(text) = map_import(e) else {
+            panic!("map_import keeps the text as Other");
+        };
+        assert!(
+            text.starts_with(beginning),
+            "{text} does not begin with {beginning:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn test_reset() {
     let mut slot = slot();
     *slot = None;
