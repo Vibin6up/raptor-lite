@@ -365,6 +365,16 @@ fn settings_security_shows_the_bar_and_scrolls_to_show_words_at_1024x700() {
     assert_bar_scrolls_to_last_at(SECURITY, 1024.0, 700.0);
 }
 
+/// P6-L9: in a narrow, very tall window the form takes the height it needs. It stopped
+/// at the height its texts have before they wrap and cut the last button.
+#[test]
+fn settings_security_shows_its_last_button_whole_at_480x1900() {
+    let (app, _vm) = app_at(SECURITY.screen, 480.0, 1900.0);
+    assert!(find_id(&app, SECURITY.bar).is_none(), "no bar: it all fits");
+    let last = by_label(&app, "Turn 2FA ON", AccessibleRole::Button);
+    assert!(fully_inside(&last, &by_id(&app, SECURITY.flick), 1900.0));
+}
+
 #[test]
 fn about_shows_the_bar_and_scrolls_to_the_slint_badge_at_480x360() {
     assert_bar_scrolls_to_last(ABOUT);

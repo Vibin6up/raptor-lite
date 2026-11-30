@@ -1295,6 +1295,34 @@ fn kit_countdown_display_tick_and_pause() {
     host.invoke_set_dark(true);
 }
 
+/// P6-L9: a title wider than its row wraps inside it and the header grows; a short one
+/// keeps the 32 px header.
+#[test]
+fn kit_page_header_wraps_a_long_title() {
+    init_no_event_loop();
+    let host = PageHeaderHost::new().expect("new");
+    host.window()
+        .set_size(slint::LogicalSize::new(480.0, 360.0));
+    host.show().expect("show");
+    host.global::<rl_gui::Nav>().set_can_go_back(true);
+    assert_eq!(host.get_header_height(), 32.0);
+    let long = "Nie masz dostępu do aplikacji uwierzytelniającej? Nie masz dostępu do aplikacji?";
+    host.set_page_title(long.into());
+    let title = ElementHandle::find_by_accessible_label(&host, long)
+        .next()
+        .expect("the title");
+    assert!(
+        title.absolute_position().x + title.size().width <= 464.5,
+        "inside the column"
+    );
+    assert!(
+        host.get_header_height() > 40.0 && title.size().height > 40.0,
+        "two lines"
+    );
+    host.set_page_title("Page".into());
+    assert_eq!(host.get_header_height(), 32.0);
+}
+
 /// PageHeader (P6-UI2a): the Back control (the KitIconButton "←" plus the word
 /// "Back", accessible-label "Back") on the left and the title (`t-page`, 600,
 /// accessible-label = the title). The Back control shows only while
