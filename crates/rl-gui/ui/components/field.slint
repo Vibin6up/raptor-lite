@@ -150,7 +150,7 @@ export component KitField inherits Rectangle {
         accessible-enabled: !root.disabled;
         accessible-label: root.label != ""
             ? root.label
-            : (root.accessible-name != "" ? root.accessible-name : "field");
+            : (root.accessible-name != "" ? root.accessible-name : @tr("field"));
         // P6-V01 (Fable 009): the platform accessibility tree reads the
         // value; a password field never hands its text out.
         accessible-value: root.password ? "" : self.text;
@@ -206,7 +206,7 @@ export component KitField inherits Rectangle {
         enabled: !root.disabled;
         mouse-cursor: pointer;
         accessible-role: button;
-        accessible-label: root.revealed ? "Hide password" : "Show password";
+        accessible-label: root.revealed ? @tr("Hide password") : @tr("Show password");
         accessible-enabled: !root.disabled;
         accessible-action-default => {
             root.toggle-reveal();
@@ -218,7 +218,7 @@ export component KitField inherits Rectangle {
             x: Theme.s3;
             y: (parent.height - self.preferred-height) / 2;
             width: self.preferred-width;
-            text: root.revealed ? "Hide" : "Show";
+            text: root.revealed ? @tr("Hide") : @tr("Show");
             accessible-role: none;
             color: root.disabled ? Theme.muted : Theme.accent-text;
             font-size: Theme.t-caption;

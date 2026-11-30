@@ -109,10 +109,15 @@ impl FeePreset {
     /// `None`, so the wallet's default fee is what actually applies).
     #[must_use]
     pub fn rate_text(self, custom_rate: u32) -> String {
-        let rate = self.rate().unwrap_or(custom_rate);
+        let rate = self.rate().unwrap_or(custom_rate).to_string();
         match self {
-            FeePreset::Minimum => format!("Minimum · {rate} sat/vB (wallet default)"),
-            p => format!("{} · {rate} sat/vB", p.name()),
+            FeePreset::Minimum => {
+                crate::i18n::tr_args("Minimum · {} sat/vB (wallet default)", &[&rate])
+            }
+            p => crate::i18n::tr_args(
+                "{} · {} sat/vB",
+                &[crate::i18n::tr(p.name()).as_ref(), &rate],
+            ),
         }
     }
 }
@@ -663,13 +668,13 @@ impl SendVm {
 
     /// The line the picker shows instead of rows ("" = rows to show).
     #[must_use]
-    pub fn book_empty_text(&self) -> &'static str {
+    pub fn book_empty_text(&self) -> std::borrow::Cow<'static, str> {
         if self.book.is_empty() {
-            "No saved addresses yet"
+            crate::i18n::tr("No saved addresses yet")
         } else if self.book_open && self.book_matches().is_empty() {
-            "No matches"
+            crate::i18n::tr("No matches")
         } else {
-            ""
+            "".into()
         }
     }
 
@@ -725,12 +730,12 @@ impl SendVm {
             return Ok(0);
         }
         if text.is_empty() {
-            return Err("Enter an amount".into());
+            return Err(crate::i18n::tr("Enter an amount").into_owned());
         }
         let sats = match self.mode {
             AmountMode::Fiat => {
                 let Some(p) = &self.price else {
-                    return Err("No price available".into());
+                    return Err(crate::i18n::tr("No price available").into_owned());
                 };
                 // P6-V29a: say WHY in plain words, never echo the text.
                 fiat_to_sats(text, p.price).ok_or_else(|| match parse_fiat_units(text) {
@@ -738,21 +743,20 @@ impl SendVm {
                     Ok(_) if p.price.is_finite() && p.price > 0.0 => {
                         AmountProblem::TooLarge.message()
                     }
-                    Ok(_) => "No price available".to_owned(),
+                    Ok(_) => crate::i18n::tr("No price available").into_owned(),
                 })?
             }
             AmountMode::Rtm => parse_rtm_to_sats(text)?,
         };
         if sats == 0 {
-            return Err("Amount must be more than zero".into());
+            return Err(crate::i18n::tr("Amount must be more than zero").into_owned());
         }
         if let Some(spent) = self.spendable.filter(|&s| sats > s) {
             // P6-M4a (FINDINGS M4): the full sentence — it wraps in the
             // screen's error line instead of clipping at the window edge.
-            return Err(format!(
+            return Err(crate::i18n::tr_args(
                 "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
-                rtm_display(sats),
-                rtm_display(spent)
+                &[&rtm_display(sats), &rtm_display(spent)],
             ));
         }
         Ok(sats)
@@ -805,7 +809,7 @@ impl SendVm {
         }
         self.mode = next;
         if refused {
-            self.amount_error = "No price available".into();
+            self.amount_error = crate::i18n::tr("No price available").into_owned();
         } else {
             self.revalidate_amount();
         }
@@ -836,10 +840,9 @@ impl SendVm {
         }
         match self.amount_sats_result() {
             Ok(0) => String::new(),
-            Ok(sats) => format!(
+            Ok(sats) => crate::i18n::tr_args(
                 "{} sats · {} RTM",
-                super::format::group_digits(sats),
-                rtm_display(sats)
+                &[&super::format::group_digits(sats), &rtm_display(sats)],
             ),
             Err(_) => String::new(),
         }
@@ -922,11 +925,13 @@ impl SendVm {
     /// The line under the switches while the Fee included switch shows on
     /// ("" = off) — with Send all on the total is the spendable balance.
     #[must_use]
-    pub fn fee_included_hint(&self) -> &'static str {
+    pub fn fee_included_hint(&self) -> std::borrow::Cow<'static, str> {
         if self.fee_included_shown() {
-            "The fee comes out of this amount: it is the total that leaves your wallet"
+            crate::i18n::tr(
+                "The fee comes out of this amount: it is the total that leaves your wallet",
+            )
         } else {
-            ""
+            "".into()
         }
     }
 
@@ -1245,7 +1250,7 @@ impl SendVm {
                 self.push_amount = true;
             }
             self.amount_exceeds_balance = false;
-            self.amount_error = "No price available".into();
+            self.amount_error = crate::i18n::tr("No price available").into_owned();
         } else {
             self.revalidate_amount();
         }
@@ -1298,7 +1303,8 @@ impl SendVm {
                 self.custom_error.clear();
             }
             _ => {
-                self.custom_error = format!("Fee must be {} sat/vB", custom_rate_span());
+                self.custom_error =
+                    crate::i18n::tr_args("Fee must be {} sat/vB", &[custom_rate_span().as_str()]);
             }
         }
         &self.custom_error
@@ -1319,7 +1325,7 @@ impl SendVm {
     pub fn rate_text(&self) -> String {
         match self.preset {
             FeePreset::Custom if !self.custom_error.is_empty() => {
-                format!("{} sat/vB", self.custom_rate)
+                crate::i18n::tr_args("{} sat/vB", &[&self.custom_rate.to_string()])
             }
             preset => preset.rate_text(self.custom_rate),
         }
@@ -1496,18 +1502,18 @@ fn preset_from_index(index: i32) -> Option<FeePreset> {
 
 /// The offer line above the "Send again at Priority" button (P6-V06): why
 /// the button is safe — it spends the same coins.
-fn priority_offer_text() -> &'static str {
-    "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+fn priority_offer_text() -> std::borrow::Cow<'static, str> {
+    crate::i18n::tr(
+        "Sending again at Priority spends the same coins, so only one of the two can ever go through.",
+    )
 }
 
 /// The button: "Send again at Priority (2 sat/vB)" — the rate read from
 /// Core's presets (P6-V06).
 fn priority_again_text() -> String {
-    format!(
-        "Send again at {} ({} sat/vB)",
-        FeePreset::Priority.name(),
-        FeePreset::Priority.rate().unwrap_or_default()
-    )
+    let name = FeePreset::Priority.name();
+    let rate = FeePreset::Priority.rate().unwrap_or_default().to_string();
+    crate::i18n::tr_args("Send again at {} ({} sat/vB)", &[name, &rate])
 }
 
 /// The custom fee range in sat/vB — Core's, read from `rl_core::api`
@@ -1572,7 +1578,7 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     g.set_book_sel(i32::try_from(vm.book_sel()).unwrap_or(i32::MAX));
     g.set_book_screen_rows(i32::try_from(BOOK_ROWS_PER_SCREEN).unwrap_or(i32::MAX));
     g.set_book_search_shown(vm.book_search_shown());
-    g.set_book_empty_text(vm.book_empty_text().into());
+    g.set_book_empty_text(vm.book_empty_text().as_ref().into());
     if g.get_book_query().as_str() != vm.book_query() {
         g.set_book_query(vm.book_query().into());
     }
@@ -1594,7 +1600,7 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // P6-V05 (Fable 003): the switch SHOWS on — and is locked — while
     // Send all is on; off again, it shows the user's own choice.
     g.set_fee_included(vm.fee_included_shown());
-    g.set_fee_included_hint(vm.fee_included_hint().into());
+    g.set_fee_included_hint(vm.fee_included_hint().as_ref().into());
     g.set_address_error(vm.address_error().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_fiat_available(vm.price().is_some());
@@ -1605,7 +1611,7 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     g.set_custom_placeholder(custom_rate_span().into());
     // P6-V06: the "Send again at Priority" offer (texts from the VM).
     g.set_priority_offer(vm.priority_offer_shown());
-    g.set_priority_offer_text(priority_offer_text().into());
+    g.set_priority_offer_text(priority_offer_text().as_ref().into());
     g.set_priority_again_text(priority_again_text().into());
     // The spendable line: fire `spendable-text-changed` only when the
     // text MOVED (the VM marks a preview fired for the old balance
@@ -1913,7 +1919,7 @@ pub fn parse_duration_part(text: &str) -> Result<Option<i32>, String> {
         return Ok(None);
     }
     if !t.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Digits only".into());
+        return Err(crate::i18n::tr("Digits only").into_owned());
     }
     // More than 10 digits cannot fit i32; the parse also catches the
     // 10-digit values above i32::MAX.
@@ -1931,7 +1937,7 @@ pub fn parse_duration_part(text: &str) -> Result<Option<i32>, String> {
 /// trigger (decision 2). Empty means the trigger is unset (`Ok(None)`).
 pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
     match parse_duration_part(text)? {
-        Some(0) => Err(MUST_BE_MORE_THAN_ZERO.into()),
+        Some(0) => Err(crate::i18n::tr(MUST_BE_MORE_THAN_ZERO).into_owned()),
         v => Ok(v),
     }
 }
@@ -1941,10 +1947,10 @@ pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
 pub fn dhd_to_seconds(days: i32, hours: i32, minutes: i32) -> Result<i64, String> {
     let s = i64::from(days) * 86_400 + i64::from(hours) * 3_600 + i64::from(minutes) * 60;
     if s <= 0 {
-        return Err("Enter a duration".into());
+        return Err(crate::i18n::tr("Enter a duration").into_owned());
     }
     if s > i32::MAX as i64 {
-        return Err("Duration is too large".into());
+        return Err(crate::i18n::tr("Duration is too large").into_owned());
     }
     Ok(s)
 }
@@ -2000,7 +2006,10 @@ pub fn about_date(now_secs: i64, duration_secs: i64, zone: &TimeZone) -> String 
         crate::vm::format::local_days(total, zone).max(0)
     };
     let (y, m, d) = civil_from_days(days);
-    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+    let month = crate::i18n::tr(MONTHS[(m - 1) as usize]).into_owned();
+    let d = d.to_string();
+    let y = y.to_string();
+    crate::i18n::tr_args("{} {}, {}", &[&month, &d, &y])
 }
 
 /// Human text for a D/H/M duration ("2 days", "4 hours 15 minutes").
@@ -2009,23 +2018,23 @@ pub fn duration_text(days: Option<i32>, hours: Option<i32>, minutes: Option<i32>
     let mut parts: Vec<String> = Vec::new();
     if let Some(d) = days {
         parts.push(if d == 1 {
-            "1 day".into()
+            crate::i18n::tr("1 day").into_owned()
         } else {
-            format!("{d} days")
+            crate::i18n::tr_args("{} days", &[&d.to_string()])
         });
     }
     if let Some(h) = hours {
         parts.push(if h == 1 {
-            "1 hour".into()
+            crate::i18n::tr("1 hour").into_owned()
         } else {
-            format!("{h} hours")
+            crate::i18n::tr_args("{} hours", &[&h.to_string()])
         });
     }
     if let Some(m) = minutes {
         parts.push(if m == 1 {
-            "1 minute".into()
+            crate::i18n::tr("1 minute").into_owned()
         } else {
-            format!("{m} minutes")
+            crate::i18n::tr_args("{} minutes", &[&m.to_string()])
         });
     }
     parts.join(" ")
@@ -2059,9 +2068,9 @@ pub fn lock_line(
 ) -> String {
     let block_text = blocks.map(|b| {
         if b == 1 {
-            "1 block".into()
+            crate::i18n::tr("1 block").into_owned()
         } else {
-            format!("{b} blocks")
+            crate::i18n::tr_args("{} blocks", &[&b.to_string()])
         }
     });
     let time_secs = if days.is_none() && hours.is_none() && minutes.is_none() {
@@ -2076,7 +2085,7 @@ pub fn lock_line(
     let (when, est) = match (blocks.map(|b| i64::from(b) * SECONDS_PER_BLOCK), time_secs) {
         (Some(b), Some(t)) => (
             match (block_text, time_text.as_deref()) {
-                (Some(b), Some(t)) => format!("{b} or {t}"),
+                (Some(b), Some(t)) => crate::i18n::tr_args("{} or {}", &[&b, t]),
                 other => other
                     .0
                     .clone()
@@ -2091,16 +2100,21 @@ pub fn lock_line(
     };
     let about = est
         .map(|s| {
-            format!(
+            crate::i18n::tr_args(
                 " (about {} if confirmed now)",
-                about_date(now_secs, s, zone)
+                &[&about_date(now_secs, s, zone)],
             )
         })
         .unwrap_or_default();
     // P6-X76a: either trigger unlocks it — the line says so.
-    let first = if both { ", whichever comes first" } else { "" };
-    format!(
-        "Locked until {when} after the transaction confirms{first}{about}. Can't be spent before."
+    let first = if both {
+        crate::i18n::tr(", whichever comes first").into_owned()
+    } else {
+        String::new()
+    };
+    crate::i18n::tr_args(
+        "Locked until {} after the transaction confirms{}{}. Can't be spent before.",
+        &[&when, &first, &about],
     )
 }
 
@@ -2127,24 +2141,27 @@ pub fn future_params(
 #[must_use]
 pub fn confirm_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::UnknownDraft => "The draft expired — go back and send again".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::UnknownDraft => {
+            crate::i18n::tr("The draft expired — go back and send again").into_owned()
+        }
         CoreError::FutureTriggerTooLong { needed } => match needed {
             LongLockOverride::OverOneYear => {
-                "Locked over a year — the \"I understand\" confirmation is missing".to_owned()
+                crate::i18n::tr("Locked over a year — the \"I understand\" confirmation is missing")
+                    .into_owned()
             }
-            LongLockOverride::OverTenYears => {
-                "Locked over ten years — the \"I understand\" confirmations are missing".to_owned()
-            }
-            LongLockOverride::None => "The future lock is too long".to_owned(),
+            LongLockOverride::OverTenYears => crate::i18n::tr(
+                "Locked over ten years — the \"I understand\" confirmations are missing",
+            )
+            .into_owned(),
+            LongLockOverride::None => crate::i18n::tr("The future lock is too long").into_owned(),
         },
         CoreError::InsufficientFunds {
             required_sats,
             available_sats,
-        } => format!(
+        } => crate::i18n::tr_args(
             "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
-            rtm_display(*required_sats),
-            rtm_display(*available_sats)
+            &[&rtm_display(*required_sats), &rtm_display(*available_sats)],
         ),
         // P6-X28 (the owner, 21:1x Q1 = A): `BroadcastRejected` means two
         // network peers on different subnets refused the send (rl-spv's
@@ -2164,22 +2181,41 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             rl_core::broadcast::REFUSED_BY_TWO_PEERS,
             rl_core::broadcast::NOTHING_RECORDED
         ),
-        CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
-        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
+        CoreError::WalletLocked => {
+            crate::i18n::tr("The wallet is locked — unlock it first").into_owned()
+        }
+        CoreError::NoWallet => {
+            crate::i18n::tr("No wallet yet — create or restore one first").into_owned()
+        }
+        CoreError::NotStarted => {
+            crate::i18n::tr("The wallet runtime is not available").into_owned()
+        }
         // P6-V19b: the 5-minute window closed before the confirm (Core
         // checks it once, before signing): the box beside this line says
         // what opens it again — the code or the password.
-        CoreError::SpendingWindowClosed => "The sending window closed.".to_owned(),
+        CoreError::SpendingWindowClosed => {
+            crate::i18n::tr("The sending window closed.").into_owned()
+        }
         // P6-V19b: the code box's answers, worded here per kind (the same
         // sentences Core uses), never built from the error itself.
-        CoreError::SecondFactorRequired => "Enter the code from your authenticator app.".to_owned(),
-        CoreError::SecondFactorWrong => "That code is not right. Try again.".to_owned(),
-        CoreError::SecondFactorWait { seconds } => {
-            let unit = if *seconds == 1 { "second" } else { "seconds" };
-            format!("Wait {seconds} {unit}, then enter a new code.")
+        CoreError::SecondFactorRequired => {
+            crate::i18n::tr("Enter the code from your authenticator app.").into_owned()
         }
-        CoreError::ClockOff => "Check this computer's date and time.".to_owned(),
+        CoreError::SecondFactorWrong => {
+            crate::i18n::tr("That code is not right. Try again.").into_owned()
+        }
+        CoreError::SecondFactorWait { seconds } => {
+            let unit = if *seconds == 1 {
+                crate::i18n::tr("second").into_owned()
+            } else {
+                crate::i18n::tr("seconds").into_owned()
+            };
+            crate::i18n::tr_args(
+                "Wait {} {}, then enter a new code.",
+                &[&seconds.to_string(), &unit],
+            )
+        }
+        CoreError::ClockOff => crate::i18n::tr("Check this computer's date and time.").into_owned(),
         // P6-X53 (review C1): two peers refused the send but the record was
         // kept (rl-core's `RecordingBroadcaster`): Core's own two sentences,
         // as they are. No "Send failed:" in front: the payment may still go
@@ -2198,7 +2234,10 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // P6-X126: a file I/O failure (a wallet file could not be read or
         // saved) gets the plain folder words, not the raw error.
         CoreError::Io(_) => messages::FILE_PROBLEM.to_owned(),
-        other => format!("Send failed: {other}"),
+        other => {
+            let msg = other.to_string();
+            crate::i18n::tr_args("Send failed: {}", &[&msg])
+        }
     }
 }
 
@@ -2668,7 +2707,7 @@ impl ReviewVm {
                     .address
                     .as_ref()
                     .map(|a| a.display(&self.params))
-                    .unwrap_or_else(|| "(unknown)".to_owned());
+                    .unwrap_or_else(|| crate::i18n::tr("(unknown)").into_owned());
                 let (amount, unit) = match o.asset.as_ref() {
                     Some(t) => self.format_asset_amount(t),
                     None => (rtm_display(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
@@ -2715,7 +2754,7 @@ impl ReviewVm {
                     if count <= 1 {
                         format!("{name} {run}")
                     } else {
-                        format!("{name} {run} ({count} NFTs)")
+                        crate::i18n::tr_args("{} {} ({} NFTs)", &[name, &run, &count.to_string()])
                     },
                     String::new(),
                 ),
@@ -2751,12 +2790,13 @@ impl ReviewVm {
         let Some(rate) = self.request.as_ref().and_then(|r| r.fee_rate_sats_per_vb) else {
             return String::new();
         };
-        let name = if rate == rl_core::api::FEE_PRESETS_SAT_PER_VB[1] {
-            "Priority"
+        let is_priority = rate == rl_core::api::FEE_PRESETS_SAT_PER_VB[1];
+        let rate = rate.to_string();
+        if is_priority {
+            crate::i18n::tr_args("Priority · {} sat/vB", &[&rate])
         } else {
-            "Custom"
-        };
-        format!("{name} · {rate} sat/vB")
+            crate::i18n::tr_args("Custom · {} sat/vB", &[&rate])
+        }
     }
 
     /// The special (future) fee in RTM — `None` when the draft carries
@@ -3054,9 +3094,9 @@ impl ReviewVm {
                 return line;
             }
             if line.is_empty() {
-                return Self::FUTURE_SWITCH_OFF_NOTE.to_owned();
+                return crate::i18n::tr(Self::FUTURE_SWITCH_OFF_NOTE).into_owned();
             }
-            return format!("{line} {}", Self::FUTURE_SWITCH_OFF_NOTE);
+            return format!("{line} {}", crate::i18n::tr(Self::FUTURE_SWITCH_OFF_NOTE));
         }
         if !self.future_open {
             return String::new();
@@ -3373,16 +3413,22 @@ impl ReviewVm {
     /// typed field is a value.
     fn expander_error(&self) -> Option<String> {
         let fields = [
-            ("Blocks", self.blocks.as_str()),
-            ("Days", self.days.as_str()),
-            ("Hours", self.hours.as_str()),
-            ("Minutes", self.minutes.as_str()),
+            (crate::i18n::tr("Blocks").into_owned(), self.blocks.as_str()),
+            (crate::i18n::tr("Days").into_owned(), self.days.as_str()),
+            (crate::i18n::tr("Hours").into_owned(), self.hours.as_str()),
+            (
+                crate::i18n::tr("Minutes").into_owned(),
+                self.minutes.as_str(),
+            ),
         ];
         let field_err = fields
             .iter()
             .find_map(|(name, text)| match parse_duration_part(text) {
                 Ok(_) => None,
-                Err(msg) => Some(format!("{name}: {msg}")),
+                Err(msg) => {
+                    let name = name.as_str();
+                    Some(crate::i18n::tr_args("{}: {}", &[name, &msg]))
+                }
             });
         if field_err.is_some() {
             return field_err;
@@ -3403,7 +3449,13 @@ impl ReviewVm {
         fields
             .iter()
             .find(|(_, text)| !text.trim().is_empty())
-            .map(|(name, _)| format!("{name}: {MUST_BE_MORE_THAN_ZERO}"))
+            .map(|(name, _)| {
+                let name = name.as_str();
+                crate::i18n::tr_args(
+                    "{}: {}",
+                    &[name, crate::i18n::tr(MUST_BE_MORE_THAN_ZERO).as_ref()],
+                )
+            })
     }
 
     /// Revalidate after an edit / an ack change: the error line follows
@@ -3429,15 +3481,18 @@ impl ReviewVm {
                     self.future_error.clear();
                 } else {
                     self.future_error =
-                        "Over one year — tick \"I understand\" to continue".to_owned();
+                        crate::i18n::tr("Over one year — tick \"I understand\" to continue")
+                            .into_owned();
                 }
             }
             LongLockOverride::OverTenYears => {
                 if self.ack_one_year && self.ack_ten_years {
                     self.future_error.clear();
                 } else {
-                    self.future_error =
-                        "Over ten years — tick both \"I understand\" boxes to continue".to_owned();
+                    self.future_error = crate::i18n::tr(
+                        "Over ten years — tick both \"I understand\" boxes to continue",
+                    )
+                    .into_owned();
                 }
             }
         }
@@ -3784,7 +3839,7 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
             // P5-FX-008: the kind + its label ride on the row (the screen
             // styles the change / own-wallet rows from them).
             let kind = r.kind.style();
-            let kind_label = r.kind.label();
+            let kind_label = crate::i18n::tr(r.kind.label()).into_owned();
             crate::OutputRow {
                 address: SharedString::from(r.address),
                 amount: SharedString::from(r.amount),
@@ -3943,7 +3998,7 @@ pub fn sent_toast_message(txid: Txid) -> String {
     let hex = format!("{txid}");
     let head = &hex[..8];
     let tail = &hex[hex.len() - 8..];
-    format!("Sent {head}…{tail}")
+    crate::i18n::tr_args("Sent {}…{}", &[head, tail])
 }
 
 /// Apply a `Core::confirm` result on the UI thread — the body of
