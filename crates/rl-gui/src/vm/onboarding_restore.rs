@@ -1070,19 +1070,18 @@ impl ScanContext {
         })
     }
 
-    /// The step's words for the line `p` (P6-X118). A check that runs in
-    /// between (withheld transactions, the last blocks once more) has none
-    /// while a scan pass runs: it came and went with every batch, and the
-    /// scan is what is happening. A step that IS the pass (the peer search, a
-    /// re-check's label) keeps its words.
+    /// The step's words for the line `p` (P6-X118). The check that runs in
+    /// between (withheld transactions) has none while a scan pass runs: it
+    /// came and went with every batch, and the scan is what is happening. A
+    /// step that IS the pass (the peer search, a re-check's label) keeps its
+    /// words, and so does the full-block read after the scan (P6-X123).
     #[must_use]
     pub fn step_words(&self, p: &SyncProgress) -> Option<String> {
         let step = self.step.as_deref().filter(|s| !s.is_empty())?;
         let withheld = step.contains("withheld transaction");
-        let check = withheld || step.starts_with("verifying the last");
         let in_pass =
             self.pass.is_some() || (p.phase == SyncPhase::Scanning && p.height < p.target_height);
-        if check && in_pass {
+        if withheld && in_pass {
             return None;
         }
         Some(if withheld {
@@ -1166,8 +1165,8 @@ pub fn restore_lines(p: &SyncProgress, step: Option<&str>) -> RestoreLines {
 /// the first-scan screens' lines (P6-UI2g). Title priority mirrors
 /// `format::sync_pill`: a retry is urgent, then a header extension (its
 /// own bar and count: the scan numbers cannot move meanwhile), then the
-/// step ("Verifying the last 720 blocks"), then the growth rescan's pass,
-/// then an uncovered range, then the phase.
+/// step ("Reading 2,638 blocks for futures and assets"), then the growth
+/// rescan's pass, then an uncovered range, then the phase.
 #[must_use]
 pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     let height = u64::from(p.height);
@@ -1864,7 +1863,6 @@ mod tests {
         for check in [
             "checking 114 withheld transactions",
             "checking 1 withheld transaction",
-            "verifying the last 720 blocks",
         ] {
             assert_eq!(
                 restore_lines(&scan(412_000), Some(check)).title,
@@ -1877,9 +1875,15 @@ mod tests {
             restore_lines(&top, Some("checking 114 withheld transactions")).title,
             "Checking a few blocks once more"
         );
+        // P6-X123: the full blocks are read after the scan, and Core keeps the
+        // height one below the target meanwhile.
         assert_eq!(
-            restore_lines(&top, Some("verifying the last 720 blocks")).title,
-            "Verifying the last 720 blocks"
+            restore_lines(
+                &scan(1_475_835),
+                Some("reading 2,638 blocks for futures and assets")
+            )
+            .title,
+            "Reading 2,638 blocks for futures and assets"
         );
         let steady = sp(SyncPhase::SteadyState, 99, 99, 2, None, None, None);
         assert_eq!(
@@ -2054,7 +2058,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            restore_lines(&retry, Some("verifying the last 720 blocks")).title,
+            restore_lines(&retry, Some("reading 2,638 blocks for futures and assets")).title,
             "Retrying in 45 s"
         );
         // An uncovered range keeps the pill's wording verbatim.

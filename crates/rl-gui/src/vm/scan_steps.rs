@@ -594,7 +594,7 @@ mod tests {
         );
         check(&s, "Scan blocks for this wallet");
         let mut ctx = with_fast(FastRestoreStatus::Done);
-        ctx.step = Some("verifying the last 720 blocks".into());
+        ctx.step = Some("reading 2,638 blocks for futures and assets".into());
         s.update(&sync(SyncPhase::Scanning, 1001, 1001), &ctx);
         check(&s, "Finish up");
         assert!(!s.unreachable());

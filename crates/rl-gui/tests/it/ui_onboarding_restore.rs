@@ -284,11 +284,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     //
     // The window is given ROOM for the whole form (1024×900, the ui_receive /
     // ui_onboarding_import precedent) rather than the 1024×700 default:
-    // P5-FX-016i's futures note adds a line under the Private/Fast rows, and
+    // the mode notes add lines under the Private/Fast rows, and
     // at 700 the "Restore wallet" button then sits below the Flickable's fold
     // — where the testing backend reports it clipped and the flow's
     // unscrolled click misses it. (The 480×360 / 1024×700 folded layouts are
-    // verified by the futures_note_unclipped_at_* tests below, which scroll.)
+    // verified by the mode_notes_unclipped_at_* tests below, which scroll.)
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -467,11 +467,18 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
     }
     assert_eq!(g().get_mode_sel(), 1);
-    // (h) P5-FX-016i: the futures note sits under the rows for WHICHEVER
-    //    mode is selected (Fast here).
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-        .next()
-        .expect("the futures note under the mode rows (Fast selected)");
+    // (h) The notes sit under the rows for WHICHEVER mode is selected (Fast
+    //    here). P6-X123: Private misses no future, and no note says so.
+    let notes_of_both = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note")
+            .next()
+            .expect("the tokens note under the mode rows");
+        let futures =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+                .next();
+        assert!(futures.is_none(), "Private misses no future");
+    };
+    notes_of_both();
     let fast_cfg = AppVm::fast_restore_config(&cfg(dir2.clone(), servers.clone(), false));
     assert!(
         fast_cfg.electrum_enabled,
@@ -499,10 +506,8 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_restore().mode(), Mode::Private);
     }
-    // (h) the same note still shows with Private selected.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-        .next()
-        .expect("the futures note under the mode rows (Private selected)");
+    // (h) the same with Private selected.
+    notes_of_both();
     let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
         .next()
         .expect("the name field");
@@ -820,20 +825,16 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     let _ = std::fs::remove_dir_all(&dir2);
 }
 
-// ── P5-FX-016i (reworded by P6-X106): the mode notes ────────────────────────
+// ── P6-X106 (P6-X123: the futures note is gone): the mode notes ─────────────
 
-/// (h) The exact sentences under the Private / Fast rows. Private: Core never
-/// puts futures, creates and mints in filtered blocks, so a P2P restore only
-/// catches them through RL's full-block catch-up — about a day old at most.
-/// Fast: Electrum lists an output under the hash of its whole script, and a
-/// token output's script carries the asset data — so a token someone else
-/// sent (in a transaction that paid the wallet no RTM) never comes back; a
-/// Private restore's filtered-block scan (public-key-hash matches) finds it.
-const FUTURES_NOTE: &str =
-    "Private can miss futures and assets you created or minted more than about a day ago.";
+/// (h) The exact sentence under the Fast row. Electrum lists an output under
+/// the hash of its whole script, and a token output's script carries the
+/// asset data — so a token someone else sent (in a transaction that paid the
+/// wallet no RTM) never comes back; a Private restore's filtered-block scan
+/// (public-key-hash matches) finds it.
 const FAST_TOKENS_NOTE: &str = "Fast can miss tokens other people sent you. Private finds those.";
 
-/// A layout-only app on the restore screen (NO Core: the note's presence
+/// A layout-only app on the restore screen (NO Core: the notes' presence
 /// and geometry don't depend on the handle, and the process's one global
 /// Core slot stays the flow test's).
 fn note_app() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
@@ -858,13 +859,13 @@ fn note_app() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     (app, vm)
 }
 
-/// (h) The note at one window size: present with the exact sentence, full
-/// form width, and fully inside the scroll viewport (unclipped). The form
+/// (h) The Fast tokens note at one window size: present with the exact
+/// sentence and fully inside the scroll viewport (unclipped). The form
 /// overflows the small window, so when the note sits below the fold the
 /// Flickable is wheel-scrolled to the bottom first (negative delta scrolls
 /// down in 1.18; the screen scrolls since T6, so the note lives in the
 /// scroll content — `steps-scroll`'s column — not beside it).
-fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
+fn assert_mode_notes(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: window_w,
@@ -880,8 +881,8 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         .expect("the form step");
     let mut note = None;
     for _ in 0..20 {
-        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-            .next();
+        note =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note").next();
         if note.is_some() {
             break;
         }
@@ -896,35 +897,24 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
             scroll.scroll(0.0, -500.0);
             flush();
         }
-        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
-            .next();
+        note =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note").next();
     }
-    let note = note.expect("the futures note (after scrolling to the bottom)");
+    let note = note.expect("the Fast tokens note (after scrolling to the bottom)");
     assert_eq!(
         note.accessible_value().as_deref(),
-        Some(FUTURES_NOTE),
-        "the note carries the exact sentence"
-    );
-    // P6-X106: the Fast card carries its own note in the same row — present
-    // for whichever size, with its exact sentence (its card geometry joins
-    // the content-box loop below).
-    let fast_note = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast mode tokens note")
-        .next()
-        .expect("the Fast tokens note (after scrolling to the bottom)");
-    assert_eq!(
-        fast_note.accessible_value().as_deref(),
         Some(FAST_TOKENS_NOTE),
-        "the Fast note carries the exact sentence"
+        "the note carries the exact sentence"
     );
     let p = note.absolute_position();
     let s = note.size();
-    // P6-UI2f: the note now sits inside the PRIVATE CARD (each mode card
-    // carries its own note), so it is at most half the form width — non-zero,
+    // P6-UI2f: the note sits inside its CARD (each mode card
+    // carries its own notes), so it is at most half the form width — non-zero,
     // never wider than the form, no horizontal clip.
     let fsz = form.size();
     assert!(
         s.width > 0.0 && s.width <= fsz.width + 1.0,
-        "the note inside the Private card: {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
+        "the note inside the Fast card: {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
     );
     assert!(
         p.x >= 0.0,
@@ -941,7 +931,6 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     // padding, and at 1024x700 its last glyph touched the card border.
     for (label, card_id) in [
         // P6-X63b: the cards are the shared `ModeCards` component now.
-        ("Private mode futures note", "ModeCards::private-card"),
         ("Private mode note", "ModeCards::private-card"),
         ("Fast mode privacy note", "ModeCards::fast-card"),
         // P6-X106: the Fast card's second note (its tokens warning).
@@ -976,8 +965,8 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         sp.y,
         sp.y + ssz.height
     );
-    // P6-X106: the Fast card gained its tokens note, so it now carries two
-    // notes like the Private card. The row's `cross-axis-alignment: stretch`
+    // P6-X106: the Fast card carries two notes, the Private card one. The
+    // row's `cross-axis-alignment: stretch`
     // keeps the pair the SAME height (the taller card sets the row height and
     // both stretch to it) — assert that directly so a future asymmetric note
     // change can't quietly make one card taller than the other.
@@ -999,22 +988,22 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
 }
 
 #[test]
-fn futures_note_unclipped_at_default_size() {
+fn mode_notes_unclipped_at_default_size() {
     let (app, _vm) = note_app();
-    assert_futures_note(&app, 1024.0, 700.0);
+    assert_mode_notes(&app, 1024.0, 700.0);
 }
 
 #[test]
-fn futures_note_unclipped_at_minimum_size() {
+fn mode_notes_unclipped_at_minimum_size() {
     let (app, _vm) = note_app();
-    assert_futures_note(&app, 480.0, 360.0);
+    assert_mode_notes(&app, 480.0, 360.0);
 }
 
 // ── P6-UI2f: the fixed footer, the word-count chips, the mode cards ────────
 
 /// Scroll the form's Flickable until `label` is on screen (the form column is
 /// taller than the window's form viewport, so a bottom-of-form element is
-/// unfindable until scrolled up — the same recipe as assert_futures_note's
+/// unfindable until scrolled up — the same recipe as assert_mode_notes'
 /// scroll loop; negative delta scrolls down in 1.18).
 fn scroll_steps_to(app: &Rc<rl_gui::App>, label: &str) {
     let scroll =

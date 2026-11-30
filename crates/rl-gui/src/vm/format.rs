@@ -359,7 +359,7 @@ pub fn sync_text(
 /// P6-F014b (finding 014 item 5): `step` is the runtime's honest step
 /// (read from `rl_core::spv::spv_sync_step`) — while the hidden
 /// catch-up or the withheld-resolution full-block fetch runs, the pill
-/// shows WHAT IS HAPPENING (`"Verifying the last 720 blocks"`,
+/// shows WHAT IS HAPPENING (`"Reading 2,638 blocks for futures and assets"`,
 /// `"Checking 1,720 withheld transactions"`) instead of a
 /// finished-looking percentage (`"Syncing 100 %"` while the blocks are
 /// still being fetched). It beats the plain phase text but never the
@@ -2153,12 +2153,12 @@ mod tests {
                 None,
                 None,
                 false,
-                Some("verifying the last 720 blocks"),
+                Some("reading 2,638 blocks for futures and assets"),
                 false,
                 None,
             ),
             (
-                "Verifying the last 720 blocks".to_owned(),
+                "Reading 2,638 blocks for futures and assets".to_owned(),
                 true,
                 String::new(),
             ),
@@ -2194,7 +2194,7 @@ mod tests {
                 None,
                 None,
                 true,
-                Some("verifying the last 720 blocks"),
+                Some("reading 2,638 blocks for futures and assets"),
                 false,
                 None,
             ),
@@ -2210,7 +2210,7 @@ mod tests {
                 Some("peers unreachable"),
                 Some(7),
                 false,
-                Some("verifying the last 720 blocks"),
+                Some("reading 2,638 blocks for futures and assets"),
                 false,
                 None,
             ),
@@ -2311,11 +2311,11 @@ mod tests {
                 SyncPhase::Scanning,
                 1_200,
                 2_000,
-                Some("verifying the last 720 blocks"),
+                Some("reading 2,638 blocks for futures and assets"),
                 true
             ),
             (
-                "Verifying the last 720 blocks".to_owned(),
+                "Reading 2,638 blocks for futures and assets".to_owned(),
                 true,
                 String::new()
             ),

@@ -2756,8 +2756,8 @@ fn drive_to_steady(
     // --fast`) → no deadline: the catch-up fetches as before.
     let deadline = timeout.map(|t| started + t);
     // P6-F014b: the dedupe key for the sync line — it rides the running
-    // step ("verifying the last 720 blocks") so a step change repaints
-    // even when the numbers don't move.
+    // step ("reading 2,638 blocks for futures and assets") so a step change
+    // repaints even when the numbers don't move.
     type SyncLine = (SyncPhase, u32, u32, u32, Option<u64>, Option<String>);
     let mut last: Option<SyncLine> = None;
 
@@ -2783,6 +2783,8 @@ fn drive_to_steady(
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
     };
     let mut tip_agreed: Option<bool> = None;
+    // P6-X123: a round of this run ended the sync.
+    let mut round_ran = false;
     driver.spawn_startup();
 
     let code = loop {
@@ -2814,8 +2816,8 @@ fn drive_to_steady(
         if !json {
             // P6-F014b: the honest step — while a hidden-catch-up or
             // withheld-resolution fetch runs, the runtime's step slot
-            // says what is happening ("verifying the last 720 blocks")
-            // instead of the line reading a finished "scanning N/N eta
+            // says what is happening ("reading 2,638 blocks for futures and
+            // assets") instead of the line reading a finished "scanning N/N eta
             // 0s". It rides the dedupe key, so the line updates as the
             // step appears and clears.
             let step = rl_core::spv::spv_sync_step();
@@ -2857,7 +2859,9 @@ fn drive_to_steady(
             // the round once after startup (and on every steady-state
             // round): pump → tip time → hidden-tx catch-up → tick.
             // Best-effort; warnings only (the driver's).
-            driver.steady_round(deadline);
+            if !round_ran {
+                driver.steady_round(deadline);
+            }
             // P6-AS7: what the round's full blocks showed can owe a check of
             // the blocks above (a restore): the next round runs it.
             if rl_core::spv::spv_scan_state() == Some(rl_core::spv::ScanState::Recheck) {
@@ -2885,6 +2889,12 @@ fn drive_to_steady(
                 }
             }
             break EXIT_OK;
+        }
+        // P6-X123: a startup that ends with blocks still to read in full (or
+        // a re-check owed) says `Scanning`; the rounds are what finishes it.
+        if rl_core::spv::spv_startup_done() {
+            driver.steady_round(deadline);
+            round_ran = true;
         }
         match timeout {
             Some(t) if started.elapsed() >= t => {

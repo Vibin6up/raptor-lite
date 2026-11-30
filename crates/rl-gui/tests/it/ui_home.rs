@@ -2435,7 +2435,7 @@ mod p6_x110_sync_bar {
             (sp(Scanning, TIP - 5, TIP), none()),
             (
                 sp(Scanning, TIP, TIP),
-                with_step("verifying the last 720 blocks"),
+                with_step("reading 2,638 blocks for futures and assets"),
             ),
             (sp(SteadyState, TIP, TIP), none()),
         ];
@@ -2563,10 +2563,6 @@ mod p6_x110_sync_bar {
             (
                 "checking 1 withheld transaction",
                 "Checking a few blocks once more",
-            ),
-            (
-                "verifying the last 12 blocks",
-                "Verifying the last 12 blocks",
             ),
         ] {
             let mut vm = shown(&sp(Scanning, TIP - 700, TIP));

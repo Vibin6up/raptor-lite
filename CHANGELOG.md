@@ -198,10 +198,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - Bloom-filter privacy: P2P scanning uses BIP37 filters, so the peers it talks to learn the
   wallet's watched outpoints (and see a deliberately high false-positive rate). Use a proxy for
   stronger privacy; embedded Tor arrives after v1.
-- Private (P2P) restore and old futures: a private restore can miss futures and asset
-  transactions older than about a day — the network does not put those transaction types in
-  filtered blocks — and a coin an old future spent can still read as spendable. If such a wallet
-  used them, restore in Fast mode.
+- Private (P2P) restore and old futures: the network does not put futures and asset transactions
+  in filtered blocks, so after the scan a private restore reads every block that can hold one in
+  full (a built-in list, and every block above its end). A wallet restored with a release candidate
+  before this did not: restore it again.
 - Speed targets are recorded, not enforced: new-wallet sync (under 15 s), full-history P2P
   restore (under 10 min) and Electrum fast restore (under 30 s) are soft targets measured
   against live peers. As of this release, a new wallet and a full-history P2P restore take
