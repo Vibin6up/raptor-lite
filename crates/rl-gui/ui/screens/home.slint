@@ -19,6 +19,7 @@ import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
 import { KitHoverZone, KitHoverTip } from "../components/kit.slint"; // P6-X71: balance tips
+import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -36,6 +37,8 @@ export struct ActivityRow {
     badge-kind: string,
     badge-word: string,
     badge-unlocked: bool,
+    // P6-X111-f1: the badge's long sentence ("" without a badge).
+    badge-tip: string,
     trailing: string,
     // P6-V28: the row opens this transaction (display hex), as an Activity row does.
     txid: string,
@@ -918,6 +921,14 @@ export component HomeScreen inherits Rectangle {
                             badge-kind: row.badge-kind;
                             badge-word: row.badge-word;
                             badge-unlocked: row.badge-unlocked;
+                            badge-tip: row.badge-tip;
+                            badge-entered(x, y, w, h) => {
+                                row-tip.enter(idx, row.txid, x - root.absolute-position.x,
+                                    y - root.absolute-position.y, w, h);
+                            }
+                            badge-left => {
+                                row-tip.leave(idx, row.txid);
+                            }
                             trailing: row.trailing;
                             // The row's width is the page column's inner
                             // width (an explicit width, outside the rows'
@@ -948,12 +959,26 @@ export component HomeScreen inherits Rectangle {
     // fits, above it when not, slid sideways to stay inside the screen.
     balance-tip := KitHoverTip {
         text: available.tip-text;
-        shown: available.tip-shown;
+        shown: available.tip-shown && !row-tip.shown;
         anchor-x: available.tip-x - root.absolute-position.x;
         anchor-y: available.tip-y - root.absolute-position.y;
         anchor-width: available.tip-width;
         anchor-height: available.tip-height;
         area-width: root.width;
         area-height: root.height;
+    }
+
+    // P6-X111-f1: a row badge's sentence while the pointer is on the badge.
+    row-tip := KitRowTip {
+        text: self.at-row >= 0 ? Home.rows[self.at-row].badge-tip : "";
+        row-txid: self.at-row >= 0 ? Home.rows[self.at-row].txid : "";
+        rows-top: rows-col.absolute-position.y;
+        area-width: root.width;
+        area-height: root.height;
+    }
+    // Another page or the lock screen: the tip does not wait for it to end.
+    property<bool> on-screen: root.visible;
+    changed on-screen => {
+        row-tip.clear();
     }
 }

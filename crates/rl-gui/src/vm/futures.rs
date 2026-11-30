@@ -267,6 +267,10 @@ pub struct RowBadge {
     pub word: String,
     /// `"future"` only: the coin is matured (the open lock).
     pub unlocked: bool,
+    /// The long sentence the badge shows on hover (P6-X111-f1): a future's is
+    /// the detail's own ([`FutureBadge::time_left`]; an unlocked coin we sent
+    /// has none, its label stands in).
+    pub tip: String,
 }
 
 /// The row's badge: a future's lock wins over a reward tag (the unlock state
@@ -286,17 +290,26 @@ pub fn row_badge(
             kind: "future",
             word: b.word,
             unlocked: !b.locked,
+            tip: if b.time_left.is_empty() {
+                b.label
+            } else {
+                b.time_left
+            },
         };
     }
-    let (kind, word) = match reward {
-        Some(RewardTag::Mined | RewardTag::MinedAndNode) => ("mined", "Mined"),
-        Some(RewardTag::Node) => ("node", "Node reward"),
+    let (kind, word, tip) = match reward {
+        Some(RewardTag::Mined) => ("mined", "Mined", "A mining reward."),
+        Some(RewardTag::MinedAndNode) => {
+            ("mined", "Mined", "A mining reward and a smartnode reward.")
+        }
+        Some(RewardTag::Node) => ("node", "Node reward", "A smartnode reward."),
         None => return RowBadge::default(),
     };
     RowBadge {
         kind,
         word: word.to_owned(),
         unlocked: false,
+        tip: tip.to_owned(),
     }
 }
 
@@ -1141,6 +1154,39 @@ mod tests {
         assert_eq!(rb(Some(&l), Some(RewardTag::Node)), locked);
         l.spendable = true;
         assert_eq!(rb(Some(&l), None), ("future", "Unlocked".to_owned(), true));
+    }
+
+    /// P6-X111-f1: the badge's long sentence. A future's is the detail's own;
+    /// an unlocked coin we sent has none there, so the badge's label says it.
+    #[test]
+    fn row_badge_sentences_per_kind() {
+        let tip = |lock: Option<&FutureLock>, reward| {
+            row_badge(lock, reward, Some(104), 1_700_000_000).tip
+        };
+        assert_eq!(tip(None, None), "");
+        assert_eq!(tip(None, Some(RewardTag::Mined)), "A mining reward.");
+        assert_eq!(tip(None, Some(RewardTag::Node)), "A smartnode reward.");
+        assert_eq!(
+            tip(None, Some(RewardTag::MinedAndNode)),
+            "A mining reward and a smartnode reward."
+        );
+        let mut l = lock(6, 100, Some(10), Some(3_600), None, None, false);
+        assert_eq!(
+            tip(Some(&l), Some(RewardTag::Node)),
+            badge(&l, Some(104), 1_700_000_000).time_left
+        );
+        assert_eq!(
+            tip(Some(&l), None),
+            "unlocks 10 blocks or 1 h after confirmation (whichever comes first)"
+        );
+        l.confirmed_height = Some(100);
+        assert_eq!(tip(Some(&l), None), "unlocks in ~5 blocks (~10 min)");
+        l.spendable = true;
+        assert_eq!(tip(Some(&l), None), "Spendable");
+        let mut sent = outgoing(7, 100, Some(1), None, Some(100), None, "R");
+        assert_eq!(tip(Some(&sent), None), "Future unlocked");
+        sent.maturity = Some(10);
+        assert_eq!(tip(Some(&sent), None), "unlocks in ~5 blocks (~10 min)");
     }
 
     #[test]
