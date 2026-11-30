@@ -126,9 +126,11 @@ impl AppVm {
                 amount: amount_text(coin.amount_sats).into(),
                 outpoint: short_outpoint(&coin.outpoint).into(),
                 state: if coin.locked {
-                    "Locked".into()
+                    crate::i18n::tr("Locked").into_owned().into()
                 } else {
-                    "Unlocked: a send can spend it".into()
+                    crate::i18n::tr("Unlocked: a send can spend it")
+                        .into_owned()
+                        .into()
                 },
                 locked: coin.locked,
             })
