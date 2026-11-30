@@ -10,6 +10,8 @@
 import { Theme } from "../theme.slint";
 import { KitButton, KitScrollbar } from "../components/kit.slint";
 import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
+import { KitSelect } from "../components/select.slint"; // P6-L0: the language list
+import { Settings } from "settings.slint"; // P6-L0: the shared language choice
 import { AutoLock } from "../components/auto-lock.slint";
 
 /// The welcome screen's view state (the VM wires the callbacks to router
@@ -63,17 +65,17 @@ export component OnboardingWelcomeScreen inherits Rectangle {
             }
 
             title-t := Text {
-                text: "Welcome to Raptor Lite";
+                text: @tr("Welcome to Raptor Lite");
                 color: Theme.text;
                 font-size: Theme.t-page;
                 font-weight: 600;
                 horizontal-alignment: center;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Welcome to Raptor Lite";
+                accessible-label: @tr("Welcome to Raptor Lite");
             }
 
             sub-t := Text {
-                text: "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.";
+                text: @tr("Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 font-weight: 400;
@@ -97,14 +99,14 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                 cross-axis-alignment: center;
 
                 create-btn := KitButton {
-                    text: "Create a new wallet";
+                    text: @tr("Create a new wallet");
                     clicked => {
                         OnboardingWelcome.create-selected();
                     }
                 }
 
                 restore-btn := KitButton {
-                    text: "Restore from words";
+                    text: @tr("Restore from words");
                     secondary: true;
                     clicked => {
                         OnboardingWelcome.restore-selected();
@@ -112,7 +114,7 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                 }
 
                 import-btn := KitButton {
-                    text: "Import a private key";
+                    text: @tr("Import a private key");
                     secondary: true;
                     clicked => {
                         OnboardingWelcome.import-selected();
@@ -121,10 +123,34 @@ export component OnboardingWelcomeScreen inherits Rectangle {
 
                 // P6-V26b (065 A): the encrypted backup file Tools makes.
                 restore-backup-btn := KitButton {
-                    text: "Restore from a backup file";
+                    text: @tr("Restore from a backup file");
                     secondary: true;
                     clicked => {
                         OnboardingWelcome.restore-backup-selected();
+                    }
+                }
+            }
+
+            // P6-L0: the language list (Settings has the same one), applied at once.
+            language-row := HorizontalLayout {
+                width: parent.width - Theme.s4 * 2;
+                height: self.preferred-height;
+                alignment: center;
+                padding-top: Theme.s4;
+
+                language-select := KitSelect {
+                    width: Math.min(root.width - Theme.s8, Theme.s7 * 6);
+                    horizontal-stretch: 0;
+                    label: @tr("Language");
+                    text: Settings.language-text;
+                    options: Settings.language-options;
+                    current-index: Settings.language-current;
+                    search-text <=> Settings.language-search;
+                    search-edited(text) => {
+                        Settings.language-search-edited();
+                    }
+                    picked(i) => {
+                        Settings.language-picked(i);
                     }
                 }
             }

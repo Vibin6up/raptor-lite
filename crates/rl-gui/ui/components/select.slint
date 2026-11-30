@@ -33,7 +33,7 @@ export component KitSelect inherits VerticalLayout {
     in property<[string]> options: [];
     in property<int> current-index: -1;
     in-out property<string> search-text: "";
-    in property<string> search-placeholder: "Type to search";
+    in property<string> search-placeholder: @tr("Type to search");
     // Rows shown at once while open.
     in property<int> visible-rows: 6;
     callback search-edited(text: string);
@@ -290,10 +290,10 @@ export component KitSelect inherits VerticalLayout {
 
             if root.options.length == 0 : empty-t := Text {
                 accessible-role: AccessibleRole.text;
-                accessible-label: "No matches";
+                accessible-label: @tr("No matches");
                 x: Theme.s3;
                 height: parent.height;
-                text: "No matches";
+                text: @tr("No matches");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 vertical-alignment: center;

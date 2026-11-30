@@ -842,18 +842,19 @@ fn welcome_shows_the_bar_and_scrolls_to_the_backup_file_choice_at_the_minimum_wi
 
 /// P6-X59: at 1024x700 Welcome fits — no bar, all four choices in view — and
 /// stays centred in the window as before (the gap above the mark equals the
-/// gap below the last choice).
+/// gap below the language list, the column's last line since P6-L0).
 #[test]
 fn welcome_fits_the_design_window_without_the_bar_and_stays_centred() {
     let (app, _vm) = app_on(Screen::OnboardingWelcome, DESIGN);
     assert_fits_without_bar(&app, &WELCOME, &welcome_last());
     let flick = Rect::of(&by_id(&app, WELCOME.flick).expect("the Flickable"));
     let mark = Rect::of(&by_id(&app, "OnboardingWelcomeScreen::mark").expect("the mark"));
-    let last = Rect::of(&welcome_last().find(&app).expect("the last choice"));
+    let last =
+        Rect::of(&by_id(&app, "OnboardingWelcomeScreen::language-select").expect("the list"));
     let (above, below) = (mark.y - flick.y, flick.bottom() - last.bottom());
     assert!(
         above > 0.0 && (above - below).abs() <= 1.0,
-        "centred: {above:.1} px above the mark, {below:.1} px below the last choice"
+        "centred: {above:.1} px above the mark, {below:.1} px below the language list"
     );
 }
 

@@ -50,6 +50,7 @@ mod ui_futures;
 mod ui_home;
 mod ui_home_activity_row_tip; // P6-X111-f1
 mod ui_home_price;
+mod ui_lang;
 mod ui_lock;
 mod ui_messages;
 mod ui_nav;

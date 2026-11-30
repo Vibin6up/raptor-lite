@@ -327,6 +327,10 @@ pub fn bootstrap_with_send_door(
     cfg: &GuiConfig,
     send_door: Option<Arc<dyn vm::send::ReviewDoor>>,
 ) -> Result<RunningApp, StartFailure> {
+    // P6-L0: the interface language applies at once, before the first frame:
+    // `slint::select_bundled_translation` re-renders every `@tr` text in the
+    // chosen language; English costs nothing (no table, no allocation).
+    crate::i18n::select(cfg.language.as_str());
     // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
     // runtime, exactly as the CLI always did (PLAN §4.5).
     // The startup config doubles as the base for the restore screen's
@@ -361,6 +365,11 @@ pub fn bootstrap_with_send_door(
     handle.note_config(base_core_cfg.clone());
 
     let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
+    // P6-L0: the boot-time `i18n::select` ran before any component instance
+    // existed, so its Slint half was a no-op; the table registered itself
+    // just now with this first instance — re-apply the choice so the first
+    // frame is already in the saved language.
+    crate::i18n::sync_with_slint();
     app.global::<crate::Theme>()
         .set_dark(cfg.theme == Theme::Dark);
     app.global::<crate::Theme>().set_scheme(cfg.scheme.index());

@@ -39,6 +39,9 @@ pub mod config;
 pub mod core_handle;
 /// Event coalescing (≤ 10 flushes/s; Warning and TxChanged never collapsed).
 pub mod events;
+/// P6-L0: languages — the Rust side of the translation mechanism (`tr` /
+/// `tr_args`, the `.po` parser, the live language switch).
+pub mod i18n;
 /// PNG decoding into Slint pixel buffers (pattern 18), run off the UI thread.
 pub mod pixels;
 /// QR encoding into Slint pixel buffers (P5-B0-5, decision 2), run off the UI thread.

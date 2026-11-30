@@ -1,0 +1,17 @@
+# P6-L0: languages, the mechanism on two screens (worker-gpu2, finished by main 11-30)
+.cargo/config.toml
+crates/rl-gui/build.rs
+crates/rl-gui/lang/**
+crates/rl-gui/src/i18n.rs
+crates/rl-gui/src/lib.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/components/select.slint
+crates/rl-gui/ui/components/scrollbar.slint
+crates/rl-gui/ui/components/title-bar.slint
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_lang.rs

@@ -5164,6 +5164,13 @@ impl AppVm {
         // P6-V21: the nudge's saved answer.
         self.second_factor_apply_gui_config(&cfg);
         self.settings.apply_gui_config(cfg);
+        // P6-L0: the boot order runs `start()` BEFORE this (so its sync
+        // wrote the defaults) — and the app may open on a screen that is
+        // not Settings, whose visit would otherwise be the first to write
+        // the choice globals. Refresh them from the settings VM that just
+        // took the saved values, so the language picker row shows the
+        // saved language wherever the app opens.
+        settings::sync_to_global(&self.app, &self.settings);
         // P6-V15 (finding 024): Home's peers pill follows the loaded switch.
         self.home.set_show_peers(self.settings.show_peers_on_home());
         self.sync_home();
@@ -5824,6 +5831,28 @@ impl AppVm {
                 sticky: false,
             });
         }
+        self.sync_settings();
+    }
+
+    /// A language was picked (P6-L0: Settings and the Welcome screen; `index`
+    /// into the filtered list): every text follows at once, `gui.toml` keeps it.
+    pub fn on_language_picked(&mut self, index: i32) {
+        self.note_activity();
+        if let Err(e) = self.settings.pick_language(index) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_all();
+    }
+
+    /// The language list's search line changed.
+    pub fn on_language_search_edited(&mut self) {
+        self.note_activity();
+        let text = self.app.global::<SettingsGlobal>().get_language_search();
+        self.settings.set_language_search(&text);
         self.sync_settings();
     }
 
@@ -8999,6 +9028,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsGlobal>().on_scheme_selected(move || {
         with_vm(&v, |vm| vm.on_scheme_selected());
     });
+    // Settings > Language (P6-L0: the Welcome screen fires the same callbacks).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_language_picked(move |index: i32| {
+            with_vm(&v, |vm| vm.on_language_picked(index));
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_language_search_edited(move || {
+            with_vm(&v, |vm| vm.on_language_search_edited());
+        });
     // Settings > Time (P6-V44).
     let v = vm.clone();
     app.global::<SettingsGlobal>()

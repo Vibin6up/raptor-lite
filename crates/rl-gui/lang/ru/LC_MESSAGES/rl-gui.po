@@ -1,0 +1,3375 @@
+# Raptor Lite GUI texts, ru. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ru\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (примерно {}, если транзакция подтвердится сейчас)"
+
+msgid " (yours)"
+msgstr " (ваш)"
+
+msgid " Fee Estimate: {}."
+msgstr " Оценка комиссии: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, что превышает лимит этого кошелька в 255 RTM. Ничего не отправлено."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Чтобы объединить эти выходы, дождитесь подтверждения транзакций и повторите объединение."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " В этом файле задан прокси (SOCKS5). По умолчанию подключение без него."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " уже существует в сети. Ничего не потрачено. Выберите другое имя и повторите попытку."
+
+msgid " are already used. Nothing was spent."
+msgstr " исчерпан. Ничего не потрачено."
+
+msgid " decimal place"
+msgstr " дес. зн."
+
+msgid " decimal places"
+msgstr " дес. зн."
+
+msgid " filter"
+msgstr " фильтр"
+
+msgid " for this asset's metadata? The server learns you are interested in this asset."
+msgstr " метаданные этого актива? Сервер узнает, что вы интересуетесь этим активом."
+
+msgid " in the explorer"
+msgstr " в обозревателе"
+
+msgid " inputs"
+msgstr " вх."
+
+msgid " mints are used."
+msgstr " )."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "\"{}\" — неподдерживаемая валюта (список фиксирован)"
+
+msgid ", whichever comes first"
+msgstr ", что наступит раньше"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} запуск (unix time {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke работает только на regtest (сеть: {})"
+
+msgid "0 to 8"
+msgstr "От 0 до 8"
+
+msgid "1 peer"
+msgstr "1 пир"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "От 1 до 65535. Это значение нельзя увеличить позже."
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "Отправлена 1 транзакция. В разделе «История» она отображается как перевод самому себе."
+
+msgid "12 characters"
+msgstr "12 символов"
+
+msgid "12 words"
+msgstr "12 слов"
+
+msgid "12-hour"
+msgstr "12-часовой"
+
+msgid "24 words"
+msgstr "24 слова"
+
+msgid "24-hour"
+msgstr "24-часовой"
+
+msgid "2FA code"
+msgstr "Код 2FA"
+
+msgid "2FA is off."
+msgstr "2FA отключена."
+
+msgid "2FA is on."
+msgstr "2FA включена."
+
+msgid "2FA is still on."
+msgstr "2FA всё ещё включена."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA не была включена. Вернитесь и начните настройку заново."
+
+msgid "3 peers"
+msgstr "3 пира"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "От 3 до 128 символов: A-Z, 0-9, точка, подчёркивание"
+
+msgid "6 peers"
+msgstr "6 пиров"
+
+msgid "6-digit code"
+msgstr "6-значный код"
+
+msgid ": met"
+msgstr ": выполнено"
+
+msgid ": not met"
+msgstr ": не выполнено"
+
+msgid "<current month>"
+msgstr "<текущий месяц>"
+
+msgid "<genesis month>"
+msgstr "<месяц генезиса>"
+
+msgid "? The gateway learns your IP address and which asset you opened."
+msgstr "? Шлюз узнает ваш IP-адрес и увидит, какой актив вы открыли."
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "При платеже с блокировкой RTM отправляются сразу, но получатель сможет потратить их только после заданного числа блоков или по истечении заданного времени. Отсчёт начинается с подтверждения платежа."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Монета в этом плане — заблокированный залог смартноды. Ничего не отправлено."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Монета на точную сумму залога смартноды блокируется. Она не расходуется при отправке, переводе всего остатка или объединении входов."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Файл с таким именем уже есть. Выберите другое имя."
+
+msgid "A lower-case letter"
+msgstr "Строчная буква"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Награда за майнинг и награда смартноды."
+
+msgid "A mining reward."
+msgstr "Награда за майнинг."
+
+msgid "A mint is waiting for a block."
+msgstr "Выпуск ожидает включения в блок."
+
+msgid "A number"
+msgstr "Цифра"
+
+msgid "A smartnode reward."
+msgstr "Награда смартноды."
+
+msgid "A special character"
+msgstr "Спецсимвол"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "В этой папке уже есть кошелёк. Перезапустите Raptor Lite, чтобы открыть его"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "В этой папке уже есть кошелёк. Перезапустите Raptor Lite, чтобы открыть его."
+
+msgid "A wallet with this name"
+msgstr "Кошелёк с таким именем"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Кошелёк с таким именем уже существует. Выберите другое имя."
+
+msgid "About"
+msgstr "О программе"
+
+msgid "About the time zone"
+msgstr "О часовом поясе"
+
+msgid "About {} left"
+msgstr "Осталось около {}"
+
+msgid "Account xpub (watch-only)"
+msgstr "xpub учётной записи (только просмотр)"
+
+msgid "Activity"
+msgstr "История"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Address"
+msgstr "Адрес"
+
+msgid "Address book"
+msgstr "Адресная книга"
+
+msgid "Address copied"
+msgstr "Адрес скопирован"
+
+msgid "Address is required"
+msgstr "Адрес обязателен"
+
+msgid "Address outside this wallet"
+msgstr "Адрес вне этого кошелька"
+
+msgid "Addresses I send to"
+msgstr "Адреса для отправки"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Сохранённые адреса для оплаты. При отправке на эти адреса монеты списываются с этого кошелька."
+
+msgid "All"
+msgstr "Все"
+
+msgid "All "
+msgstr "Все "
+
+msgid "All files"
+msgstr "Все файлы"
+
+msgid "All mints of "
+msgstr "Лимит выпусков для "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Все выпуски GOLD уже использованы. Ничего не потрачено."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Все соединения кошелька проходят через прокси, включая подключения к пирам и серверам Electrum, а также запросы цен, обновлений и данных IPFS. Если прокси недоступен, кошелёк не подключается к сети."
+
+msgid "All {} mints are used."
+msgstr "Все выпуски использованы (всего {})."
+
+msgid "Allow changes later"
+msgstr "Разрешить изменения позже"
+
+msgid "Allow previews"
+msgstr "Разрешить предпросмотр"
+
+msgid "Allowed"
+msgstr "Разрешено"
+
+msgid "Always on"
+msgstr "Всегда включено"
+
+msgid "Amount"
+msgstr "Сумма"
+
+msgid "Amount (RTM)"
+msgstr "Сумма (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Сумма в фиатной валюте"
+
+msgid "Amount is too large"
+msgstr "Слишком большая сумма"
+
+msgid "Amount must be more than zero"
+msgstr "Сумма должна быть больше нуля"
+
+msgid "Amount per mint"
+msgstr "Токенов за выпуск"
+
+msgid "An ID is too large"
+msgstr "ID слишком большой"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Актив — это токен в сети Raptoreum. Для каждого актива отдельно учитывается либо количество взаимозаменяемых единиц, либо набор уникальных ID (NFT)."
+
+msgid "An input consolidation is already running"
+msgstr "Объединение входов уже выполняется"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Объединение входов уже выполняется. Ничего не отправлено"
+
+msgid "An upper-case letter"
+msgstr "Заглавная буква"
+
+msgid "Another wallet's address…"
+msgstr "Адрес другого кошелька…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Любой, кто пользуется этим компьютером, может отправлять средства, пока кошелёк разблокирован."
+
+msgid "Apr"
+msgstr "Апр"
+
+msgid "April"
+msgstr "Апрель"
+
+msgid "Ask "
+msgstr "Запросить у "
+
+msgid "Ask again before sending"
+msgstr "Спрашивать снова перед отправкой"
+
+msgid "Ask first"
+msgstr "Сначала спрашивать"
+
+msgid "Ask the Electrum servers"
+msgstr "Запрос к серверам Electrum"
+
+msgid "Asking "
+msgstr "Запрос к "
+
+msgid "Asking the Electrum servers"
+msgstr "Отправляем запросы серверам Electrum"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Обращается к серверам Electrum. Они видят ваш IP-адрес и адреса, о которых вы запрашиваете данные. VPN скрывает ваш IP-адрес."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Раз в день проверяет на GitHub, появилась ли новая версия Raptor Lite. Ничего не скачивается автоматически."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "При разблокировке запрашивается код из приложения-аутентификатора. Эта защита действует для приложения на этом компьютере. Если у кого-то есть копия файла кошелька и ваш пароль, он всё равно сможет открыть кошелёк. Используйте надёжный пароль."
+
+msgid "Asset ID"
+msgstr "ID актива"
+
+msgid "Asset amount"
+msgstr "Количество единиц актива"
+
+msgid "Asset caption"
+msgstr "Название актива"
+
+msgid "Asset decimals"
+msgstr "Десятичные знаки актива"
+
+msgid "Asset detail"
+msgstr "Детали актива"
+
+msgid "Asset name"
+msgstr "Название актива"
+
+msgid "Asset preview"
+msgstr "Предпросмотр актива"
+
+msgid "Asset unique IDs"
+msgstr "Уникальные ID актива"
+
+msgid "Asset unit"
+msgstr "Единица актива"
+
+msgid "Asset · confirmed"
+msgstr "Актив · подтверждён"
+
+msgid "Assets"
+msgstr "Активы"
+
+msgid "Aug"
+msgstr "Авг"
+
+msgid "August"
+msgstr "Август"
+
+msgid "Authenticator code"
+msgstr "Код аутентификатора"
+
+msgid "Auto-lock"
+msgstr "Автоблокировка"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Автоблокировка · отправка · пароль · показ слов восстановления (резервная копия)"
+
+msgid "Available"
+msgstr "Доступно"
+
+msgid "Available "
+msgstr "Доступно "
+
+msgid "Available: "
+msgstr "Доступно: "
+
+msgid "Available: … RTM"
+msgstr "Доступно: … RTM"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Back up first:"
+msgstr "Сначала сделайте резервную копию:"
+
+msgid "Back up the wallet file"
+msgstr "Сделать резервную копию файла кошелька"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Сохранить зашифрованную копию файла кошелька"
+
+msgid "Backup file"
+msgstr "Файл резервной копии"
+
+msgid "Backup password"
+msgstr "Пароль резервной копии"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Кошелёк восстановлен из резервной копии. Разблокируйте его паролем. Кошелёк продолжит синхронизацию с момента создания копии."
+
+msgid "Balance"
+msgstr "Баланс"
+
+msgid "Before you make a new address"
+msgstr "Перед созданием нового адреса"
+
+msgid "Begin"
+msgstr "Начать"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Начать(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "Высота блока: {}"
+
+msgid "Block {}"
+msgstr "Блок {}"
+
+msgid "Block {} of {}"
+msgstr "Блок {} из {}"
+
+msgid "Blocks"
+msgstr "Блоки"
+
+msgid "Blocks line"
+msgstr "Строка блоков"
+
+msgid "Blue"
+msgstr "Синий"
+
+msgid "Build future send"
+msgstr "Подготовить платёж с блокировкой"
+
+msgid "Building…"
+msgstr "Создание…"
+
+msgid "Button"
+msgstr "Кнопка"
+
+msgid "CSV file"
+msgstr "CSV-файл"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Catching up 1 new block"
+msgstr "Синхронизация: обработка 1 нового блока"
+
+msgid "Catching up {} new blocks"
+msgstr "Синхронизация: новых блоков к обработке — {}"
+
+msgid "Certificate question"
+msgstr "Вопрос о сертификате"
+
+msgid "Change password"
+msgstr "Сменить пароль"
+
+msgid "Change — back to your wallet"
+msgstr "Сдача вернётся в ваш кошелёк"
+
+msgid "Changes later"
+msgstr "Изменения позже"
+
+msgid "Changing the switch failed — try again"
+msgstr "Не удалось изменить положение переключателя — попробуйте снова"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Проверять названия активов в обозревателе Raptoreum"
+
+msgid "Check for updates"
+msgstr "Проверить обновления"
+
+msgid "Check this computer's date and time."
+msgstr "Проверьте дату и время на этом компьютере."
+
+msgid "Checking a few blocks once more"
+msgstr "Проверяем несколько блоков ещё раз"
+
+msgid "Checking for spent coins"
+msgstr "Проверка потраченных монет"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Проверка потраченных монет, {} из {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Проверяем платёж {} из {}"
+
+msgid "Chip"
+msgstr "Чип"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Выберите файл резервной копии, созданной в Raptor Lite, задайте имя кошелька и введите пароль, которым защищена резервная копия."
+
+msgid "Choose a file name"
+msgstr "Выберите имя файла"
+
+msgid "Choose a file name for the backup."
+msgstr "Выберите имя файла для резервной копии."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Выберите папку вне папки данных Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Выберите новый пароль"
+
+msgid "Choose a password"
+msgstr "Выберите пароль"
+
+msgid "Choose a strong password"
+msgstr "Выберите надёжный пароль"
+
+msgid "Choose a wallet name"
+msgstr "Выберите имя кошелька"
+
+msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key."
+msgstr "Выберите, с чего начать: создать новый кошелёк, восстановить кошелёк по словам восстановления или из файла резервной копии либо импортировать приватный ключ."
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Выберите один из адресов этого кошелька"
+
+msgid "Choose the backup file."
+msgstr "Выберите файл резервной копии."
+
+msgid "Choose wallet file…"
+msgstr "Выбрать файл кошелька…"
+
+msgid "Clear end date"
+msgstr "Очистить дату окончания"
+
+msgid "Clear start date"
+msgstr "Очистить дату начала"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Close anyway"
+msgstr "Всё равно закрыть"
+
+msgid "Close menu"
+msgstr "Закрыть меню"
+
+msgid "Close the status legend"
+msgstr "Закрыть описание статусов"
+
+msgid "Close window note"
+msgstr "Заметка о закрытии окна"
+
+msgid "Code"
+msgstr "Код"
+
+msgid "Code from your app"
+msgstr "Код из вашего приложения"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Монеты в платежах с блокировкой. Они разблокируются через заданное число блоков или по истечении заданного времени."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Монеты, которые невыгодно переводить из-за их малой суммы, замораживаются при получении. Чтобы потратить такую монету вместе с другими, разморозьте её."
+
+msgid "Coins you can spend now."
+msgstr "Монеты, которые можно потратить сейчас."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Монеты, которые можно потратить сейчас. Строка со знаком ≈ показывает приблизительную сумму в выбранной валюте."
+
+msgid "Colour scheme"
+msgstr "Цветовая схема"
+
+msgid "Combine inputs smaller than"
+msgstr "Объединять входы на сумму менее"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Объединяет множество мелких входов в несколько крупных, чтобы крупные платежи помещались в одну транзакцию."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Объединение входов связывает их адреса в блокчейне. Ещё не использованный адрес позволяет не зачислять объединённые средства на адреса, которыми вы уже делились."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Для объединения входов нужны ключи этого кошелька. Кошелёк в режиме «Только просмотр» не может объединять входы"
+
+msgid "Confirm"
+msgstr "Подтвердить"
+
+msgid "Confirm and send"
+msgstr "Подтвердить и отправить"
+
+msgid "Confirmation question"
+msgstr "Запрос подтверждения"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Подтверждения: {} · Высота блока: {}"
+
+msgid "Confirmed"
+msgstr "Подтверждён"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Подтверждён — после 6 блоков, а для платежа, зафиксированного InstantSend, — после 1 блока."
+
+msgid "Conflicted"
+msgstr "Конфликт"
+
+msgid "Connect to the network"
+msgstr "Подключение к сети"
+
+msgid "Connecting"
+msgstr "Подключение"
+
+msgid "Connecting to peers"
+msgstr "Подключение к пирам"
+
+msgid "Connecting…"
+msgstr "Подключение…"
+
+msgid "Connections"
+msgstr "Соединения"
+
+msgid "Contact"
+msgstr "Контакт"
+
+msgid "Contact address"
+msgstr "Адрес контакта"
+
+msgid "Contact address copied"
+msgstr "Адрес контакта скопирован"
+
+msgid "Contact name"
+msgstr "Имя контакта"
+
+msgid "Continue"
+msgstr "Продолжить"
+
+msgid "Copied"
+msgstr "Скопировано"
+
+msgid "Copy "
+msgstr "Копировать "
+
+msgid "Copy address"
+msgstr "Копировать адрес"
+
+msgid "Copy contact address"
+msgstr "Копировать адрес контакта"
+
+msgid "Copy contact address "
+msgstr "Копировать адрес контакта "
+
+msgid "Copy failed"
+msgstr "Ошибка копирования"
+
+msgid "Copy input address"
+msgstr "Копировать адрес входа"
+
+msgid "Copy my address"
+msgstr "Копировать мой адрес"
+
+msgid "Copy my address "
+msgstr "Копировать мой адрес "
+
+msgid "Copy output address"
+msgstr "Копировать адрес выхода"
+
+msgid "Copy payment link"
+msgstr "Копировать ссылку на оплату"
+
+msgid "Copy transaction id"
+msgstr "Копировать идентификатор транзакции"
+
+msgid "Could not save the contact"
+msgstr "Не удалось сохранить контакт"
+
+msgid "Could not save the label"
+msgstr "Не удалось сохранить метку"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Не удалось создать резервную копию кошелька. Повторите попытку."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Не удалось изменить блокировку залога. Повторите попытку"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Сейчас проверить это имя не удалось. Сеть проверит его при создании актива. Если имя занято, комиссия не взимается."
+
+msgid "Couldn't count the transactions."
+msgstr "Не удалось подсчитать транзакции."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Не удалось создать кошелёк. Попробуйте снова"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Не удалось получить неиспользованный адрес. Повторите попытку"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Не удалось импортировать кошелёк. Проверьте введённые данные и попробуйте снова"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Не удалось загрузить историю. Для повторной попытки снова откройте раздел «История»."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Не удалось загрузить ваши настройки. Повторная попытка"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Не удалось спланировать объединение. Попробуйте снова"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Не удалось связаться с серверами Electrum. Вместо этого используется одноранговая сеть (медленнее, приватнее)."
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Не удалось прочитать или сохранить файл кошелька. Проверьте папку и свободное место на диске, затем попробуйте снова"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Не удалось прочитать этот файл. Повторите попытку или выберите другой файл."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Не удалось прочитать транзакции кошелька. Попробуйте ещё раз."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Не удалось восстановить резервную копию. Повторите попытку."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Не удалось восстановить кошелёк. Проверьте введённые данные и попробуйте снова"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Не удалось сохранить резервную копию в выбранной папке. Проверьте папку и повторите попытку."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Не удалось сохранить файл в выбранной папке. Проверьте папку и повторите попытку."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Не удалось сохранить ваши настройки. Попробуйте снова"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Не удалось включить предпросмотр. Повторите попытку"
+
+msgid "Counting…"
+msgstr "Подсчёт…"
+
+msgid "Create a new wallet"
+msgstr "Создать новый кошелёк"
+
+msgid "Create a wallet"
+msgstr "Создать кошелёк"
+
+msgid "Create asset"
+msgstr "Создать актив"
+
+msgid "Create wallet"
+msgstr "Создать кошелёк"
+
+msgid "Create {}"
+msgstr "Создать {}"
+
+msgid "Creation fee"
+msgstr "Комиссия за создание"
+
+msgid "Currency"
+msgstr "Валюта"
+
+msgid "Current password"
+msgstr "Текущий пароль"
+
+msgid "Custom"
+msgstr "Свой"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Своя ставка комиссии (sat/vB)"
+
+msgid "Dark"
+msgstr "Тёмная"
+
+msgid "Data (OP_RETURN)"
+msgstr "Данные (OP_RETURN)"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Даты в файле указаны в этом часовом поясе. Чтобы изменить часовой пояс, откройте «Настройки → Время», включите «Ручная настройка часового пояса» и выберите нужный пояс."
+
+msgid "Day"
+msgstr "День"
+
+msgid "Days"
+msgstr "Дни"
+
+msgid "Dec"
+msgstr "Дек"
+
+msgid "December"
+msgstr "Декабрь"
+
+msgid "Decimal places"
+msgstr "Десятичные знаки"
+
+msgid "Decimals"
+msgstr "Десятичные знаки"
+
+msgid "Decimals: "
+msgstr "Десятичные знаки: "
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Delete "
+msgstr "Удалить "
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Удалить контакт {}? Его имя также исчезнет из истории транзакций."
+
+msgid "Details"
+msgstr "Детали"
+
+msgid "Digits only"
+msgstr "Только цифры"
+
+msgid "Dismiss"
+msgstr "Закрыть"
+
+msgid "Dismiss the 2FA line"
+msgstr "Скрыть напоминание о 2FA"
+
+msgid "Don't send"
+msgstr "Не отправлять"
+
+msgid "Done"
+msgstr "Готово"
+
+msgid "Download block headers"
+msgstr "Загрузка заголовков блоков"
+
+msgid "Downloading headers"
+msgstr "Загрузка заголовков"
+
+msgid "Downloading headers, {}"
+msgstr "Загрузка заголовков, {}"
+
+msgid "Downloading older headers"
+msgstr "Загружаем более ранние заголовки блоков"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Скачивает изображение для предпросмотра со шлюза IPFS только при открытии актива."
+
+msgid "Dropped"
+msgstr "Исключён"
+
+msgid "Dump file"
+msgstr "Файл дампа"
+
+msgid "Duration is too large"
+msgstr "Длительность слишком велика"
+
+msgid "Dust"
+msgstr "Пыль"
+
+msgid "ETA line"
+msgstr "Примерное время до завершения"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "При каждом выпуске создаётся ровно столько токенов. Это количество фиксируется при создании актива."
+
+msgid "Economy"
+msgstr "Экономия"
+
+msgid "Edit "
+msgstr "Изменить "
+
+msgid "Edit contact"
+msgstr "Изменить контакт"
+
+msgid "Edit label"
+msgstr "Изменить метку"
+
+msgid "Edit label of "
+msgstr "Изменить метку "
+
+msgid "Edit transaction label"
+msgstr "Изменить метку транзакции"
+
+msgid "Electrum servers"
+msgstr "Серверы Electrum"
+
+msgid "Electrum, verified"
+msgstr "Electrum с проверкой"
+
+msgid "Empty script"
+msgstr "Пустой скрипт"
+
+msgid "Empty: use the curated servers"
+msgstr "Оставьте поле пустым, чтобы использовать серверы из рекомендованного списка"
+
+msgid "Enable Electrum"
+msgstr "Включить Electrum"
+
+msgid "End date"
+msgstr "Дата окончания"
+
+msgid "Enter 0 to 8."
+msgstr "Введите число от 0 до 8."
+
+msgid "Enter a duration"
+msgstr "Введите длительность"
+
+msgid "Enter a file name for the backup."
+msgstr "Введите имя файла для резервной копии."
+
+msgid "Enter a file name for the export."
+msgstr "Введите имя файла для экспорта."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Введите число от 1 до 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Введите число, например 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Введите количество минут"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Введите действительный адрес RTM для получения выпущенных единиц."
+
+msgid "Enter a whole number"
+msgstr "Введите целое число"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Введите целое число от 1 до 21 000 000 000."
+
+msgid "Enter an amount"
+msgstr "Введите сумму"
+
+msgid "Enter an amount above zero"
+msgstr "Введите сумму больше нуля"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Введите от 1 до 60 минут"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Введите код из приложения-аутентификатора."
+
+msgid "Enter the password the backup was made with."
+msgstr "Введите пароль, с которым была создана резервная копия."
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Введите код сброса, который вы сохранили при включении двухфакторной аутентификации (2FA), и ваш пароль. Это отключит 2FA; кошелёк останется заблокированным."
+
+msgid "Enter the reset code."
+msgstr "Введите код сброса."
+
+msgid "Enter the wallet password."
+msgstr "Введите пароль кошелька."
+
+msgid "Enter your current password"
+msgstr "Введите текущий пароль"
+
+msgid "Enter your password"
+msgstr "Введите пароль"
+
+msgid "Enter your password first"
+msgstr "Сначала введите пароль"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Введите ваши слова восстановления и пароль. Это отключит двухфакторную аутентификацию (2FA); кошелёк останется заблокированным."
+
+msgid "Enter your recovery words."
+msgstr "Введите слова восстановления."
+
+msgid "Estimating time left"
+msgstr "Оценка оставшегося времени"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Превышает имеющуюся сумму ({})"
+
+msgid "Explorer links"
+msgstr "Ссылки на обозреватель"
+
+msgid "Explorer notice"
+msgstr "Уведомление об обозревателе"
+
+msgid "Explorer notice text"
+msgstr "Текст уведомления об обозревателе"
+
+msgid "Export"
+msgstr "Экспорт"
+
+msgid "Export transactions"
+msgstr "Экспорт транзакций"
+
+msgid "Export transactions…"
+msgstr "Экспорт транзакций…"
+
+msgid "Factory"
+msgstr "Заводская"
+
+msgid "Failed to get a receive address"
+msgstr "Не удалось получить адрес для приёма платежей"
+
+msgid "Failed to load activity history"
+msgstr "Не удалось загрузить историю операций"
+
+msgid "Failed to load assets"
+msgstr "Не удалось загрузить активы"
+
+msgid "Failed to load futures locks"
+msgstr "Не удалось загрузить платежи с блокировкой"
+
+msgid "Failed to load the address book"
+msgstr "Не удалось загрузить адресную книгу"
+
+msgid "Failed to load your addresses"
+msgstr "Не удалось загрузить ваши адреса"
+
+msgid "Failed to save the label"
+msgstr "Не удалось сохранить метку"
+
+msgid "Fallback note"
+msgstr "Резервная заметка"
+
+msgid "Fast"
+msgstr "Быстрый"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Быстрый режим может пропустить токены, которые вам отправили другие пользователи. Приватный режим их находит."
+
+msgid "Fast mode privacy note"
+msgstr "Примечание о приватности быстрого режима"
+
+msgid "Fast mode tokens note"
+msgstr "Примечание о токенах в быстром режиме"
+
+msgid "Feb"
+msgstr "Фев"
+
+msgid "February"
+msgstr "Февраль"
+
+msgid "Fee"
+msgstr "Комиссия"
+
+msgid "Fee "
+msgstr "Комиссия "
+
+msgid "Fee breakdown"
+msgstr "Разбивка комиссии"
+
+msgid "Fee included"
+msgstr "Комиссия включена"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Ставка комиссии должна быть в диапазоне 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Ставка комиссии должна составлять {} sat/vB"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Запрашивает актуальную цену RTM у CoinGecko. При этом CoinGecko получает ваш IP-адрес."
+
+msgid "Fiat"
+msgstr "Фиат"
+
+msgid "Final"
+msgstr "Окончательно"
+
+msgid "Finish up"
+msgstr "Завершение"
+
+msgid "Finishing up"
+msgstr "Завершение"
+
+msgid "First transaction"
+msgstr "Первая транзакция"
+
+msgid "From"
+msgstr "С"
+
+msgid "Full history cost"
+msgstr "Затраты на восстановление полной истории"
+
+msgid "Fully synchronized"
+msgstr "Полностью синхронизировано"
+
+msgid "Future locked"
+msgstr "Платёж заблокирован"
+
+msgid "Future unlocked"
+msgstr "Платёж разблокирован"
+
+msgid "Futures"
+msgstr "Платежи с блокировкой"
+
+msgid "General"
+msgstr "Общие"
+
+msgid "Header {} of {}"
+msgstr "Заголовок {} из {}"
+
+msgid "Hide"
+msgstr "Скрыть"
+
+msgid "Hide WIF"
+msgstr "Скрыть WIF"
+
+msgid "Hide password"
+msgstr "Скрыть пароль"
+
+msgid "Hide words"
+msgstr "Скрыть слова"
+
+msgid "Home"
+msgstr "Главная"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} строк)"
+
+msgid "Hours"
+msgstr "Часы"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Сколько раз владелец может выпускать токены. Максимальная эмиссия = токенов за выпуск × количество выпусков."
+
+msgid "How to change the time zone"
+msgstr "Как изменить часовой пояс"
+
+msgid "I don't know"
+msgstr "Не знаю"
+
+msgid "I have saved this"
+msgstr "Я сохранил это"
+
+msgid "I understand — locked over one year"
+msgstr "Понимаю: блокировка продлится больше года"
+
+msgid "I understand — locked over ten years"
+msgstr "Понимаю: блокировка продлится больше десяти лет"
+
+msgid "I understand, make a new address"
+msgstr "Понимаю. Создать новый адрес"
+
+msgid "I wrote them down"
+msgstr "Я записал их"
+
+msgid "IPFS asset previews"
+msgstr "Предпросмотр активов через IPFS"
+
+msgid "IPFS hash"
+msgstr "Хеш IPFS"
+
+msgid "IPFS hash (optional)"
+msgstr "Хеш IPFS (необязательно)"
+
+msgid "Idle minutes"
+msgstr "Время бездействия (мин)"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Если файл этого кошелька будет потерян, а резервной копии нет, все монеты, отправленные на новый адрес, будут потеряны."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Если отключить эту настройку, любой, у кого есть доступ к этому компьютеру, сможет отправлять средства, пока кошелёк разблокирован."
+
+msgid "Import a private key"
+msgstr "Импортировать приватный ключ"
+
+msgid "Import a wallet"
+msgstr "Импортировать кошелёк"
+
+msgid "Import progress"
+msgstr "Прогресс импорта"
+
+msgid "Import progress bar"
+msgstr "Индикатор прогресса импорта"
+
+msgid "Import wallet"
+msgstr "Импортировать кошелёк"
+
+msgid "Import warnings heading"
+msgstr "Заголовок предупреждений импорта"
+
+msgid "Include dust in consolidation"
+msgstr "Включать пыль в объединение входов"
+
+msgid "Incoming"
+msgstr "Входящие"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Входящие средства по транзакциям, которые ещё не включены в блок."
+
+msgid "Incoming locks"
+msgstr "Входящие блокировки"
+
+msgid "Info: "
+msgstr "Информация: "
+
+msgid "Ink"
+msgstr "Чернила"
+
+msgid "Input Consolidation"
+msgstr "Объединение входов"
+
+msgid "Input consolidation"
+msgstr "Объединение входов"
+
+msgid "Inputs"
+msgstr "Входы"
+
+msgid "Inputs ({})"
+msgstr "Входы ({})"
+
+msgid "Instant"
+msgstr "Мгновенно"
+
+msgid "Instant Send"
+msgstr "Мгновенная отправка"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Проверки InstantSend и ChainLock сейчас недоступны; платежи всё равно приходят."
+
+msgid "InstantSend locked"
+msgstr "Зафиксирован InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Зафиксирован InstantSend — сеть зафиксировала этот платёж."
+
+msgid "Internal"
+msgstr "Внутренний"
+
+msgid "Jan"
+msgstr "Янв"
+
+msgid "January"
+msgstr "Январь"
+
+msgid "Jul"
+msgstr "Июл"
+
+msgid "July"
+msgstr "Июль"
+
+msgid "Jun"
+msgstr "Июн"
+
+msgid "June"
+msgstr "Июнь"
+
+msgid "Keep it locked"
+msgstr "Оставить заблокированной"
+
+msgid "Keep it on"
+msgstr "Оставить включённой"
+
+msgid "Keep open"
+msgstr "Оставить открытым"
+
+msgid "K… (compressed)"
+msgstr "K… (сжатый)"
+
+msgid "Label"
+msgstr "Метка"
+
+msgid "Label caption"
+msgstr "Подпись метки"
+
+msgid "Label saved"
+msgstr "Метка сохранена"
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "Later"
+msgstr "Позже"
+
+msgid "Leave"
+msgstr "Выйти"
+
+msgid "Leave onboarding?"
+msgstr "Выйти из настройки?"
+
+msgid "Less than a minute left"
+msgstr "Осталось меньше минуты"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Позволяет владельцу изменить эти настройки в более поздней версии Raptor Lite."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Лицензии: Raptor Lite распространяется по лицензии MIT (см. LICENSE). Программа создана с помощью инструментария Slint и библиотек secp256k1 и zeroize."
+
+msgid "Light"
+msgstr "Светлая"
+
+msgid "Link"
+msgstr "Ссылка"
+
+msgid "Load preview"
+msgstr "Загрузить предпросмотр"
+
+msgid "Load preview?"
+msgstr "Загрузить предпросмотр?"
+
+msgid "Load the preview from "
+msgstr "Загрузить предпросмотр через шлюз "
+
+msgid "Loading activity…"
+msgstr "Загрузка истории…"
+
+msgid "Loading addresses…"
+msgstr "Загрузка адресов…"
+
+msgid "Loading older activity…"
+msgstr "Загрузка более ранних записей истории…"
+
+msgid "Loading preview"
+msgstr "Загрузка предпросмотра"
+
+msgid "Loading preview…"
+msgstr "Загрузка предпросмотра…"
+
+msgid "Loading services settings"
+msgstr "Загрузка настроек сервисов"
+
+msgid "Loading settings"
+msgstr "Загрузка настроек"
+
+msgid "Loading transaction"
+msgstr "Загрузка транзакции"
+
+msgid "Loading your settings…"
+msgstr "Загрузка настроек…"
+
+msgid "Loading…"
+msgstr "Загрузка…"
+
+msgid "Lock"
+msgstr "Заблокировать"
+
+msgid "Lock amount "
+msgstr "Сумма блокировки "
+
+msgid "Lock countdown "
+msgstr "До разблокировки "
+
+msgid "Lock now"
+msgstr "Заблокировать сейчас"
+
+msgid "Lock wallet"
+msgstr "Заблокировать кошелёк"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Замок — платёж с блокировкой: средства разблокируются после заданного числа блоков или по истечении заданного времени."
+
+msgid "Locked"
+msgstr "Заблокировано"
+
+msgid "Locked (futures)"
+msgstr "Заблокировано (платежи)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Заблокировано (нет правила разблокировки)"
+
+msgid "Locked futures balance "
+msgstr "Баланс по заблокированным платежам "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Срок блокировки превышает год — требуется подтверждение «Понимаю»"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Срок блокировки превышает десять лет — требуются подтверждения «Понимаю»"
+
+msgid "Locked: {}"
+msgstr "Заблокировано: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Заблокировано: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Блокировка через {}"
+
+msgid "Lost your authenticator"
+msgstr "Нет доступа к приложению-аутентификатору?"
+
+msgid "Lost your authenticator?"
+msgstr "Потеряли доступ к аутентификатору?"
+
+msgid "Make this a Future"
+msgstr "Отправить с блокировкой"
+
+msgid "Manually adjust time zone"
+msgstr "Ручная настройка часового пояса"
+
+msgid "Mar"
+msgstr "Мар"
+
+msgid "March"
+msgstr "Март"
+
+msgid "Maturing"
+msgstr "Созревание"
+
+msgid "Maturing balance "
+msgstr "Баланс созревающих наград "
+
+msgid "Max 0.01 RTM"
+msgstr "Макс. 0.01 RTM"
+
+msgid "Maximize"
+msgstr "Развернуть"
+
+msgid "Maximum supply"
+msgstr "Максимальная эмиссия"
+
+msgid "May"
+msgstr "Май"
+
+msgid "Menu"
+msgstr "Меню"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Метаданные не проверены — отправка отключена."
+
+msgid "Mine"
+msgstr "Мой"
+
+msgid "Mined"
+msgstr "Добыто"
+
+msgid "Miner fee"
+msgstr "Комиссия майнеру"
+
+msgid "Miner fee "
+msgstr "Комиссия майнеру "
+
+msgid "Minimize"
+msgstr "Свернуть"
+
+msgid "Minimum"
+msgstr "Минимум"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Награды за майнинг или работу смартноды. Их можно потратить после 101 подтверждения."
+
+msgid "Mining reward"
+msgstr "Награда за майнинг"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Награда за майнинг + награда смартноды"
+
+msgid "Mint"
+msgstr "Выпустить"
+
+msgid "Mint fee"
+msgstr "Комиссия за выпуск"
+
+msgid "Mint to"
+msgstr "Адрес получателя"
+
+msgid "Mint to "
+msgstr "Адрес получателя "
+
+msgid "Mint to another wallet?"
+msgstr "Выпустить токены на адрес другого кошелька?"
+
+msgid "Mint {}"
+msgstr "Выпустить {}"
+
+msgid "Mint {} {}"
+msgstr "Выпустить {} {}"
+
+msgid "Minted asset"
+msgstr "Выпущен актив"
+
+msgid "Minted to"
+msgstr "Адрес получения"
+
+msgid "Minted to {}"
+msgstr "Адрес получения: {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Выпусков выполнено: {} из {} ({} {} из {} {})"
+
+msgid "Minutes"
+msgstr "Минуты"
+
+msgid "Month"
+msgstr "Месяц"
+
+msgid "More RTM decimal places"
+msgstr "Больше десятичных знаков RTM"
+
+msgid "Must be more than zero"
+msgstr "Должно быть больше нуля"
+
+msgid "My address"
+msgstr "Мой адрес"
+
+msgid "My address copied"
+msgstr "Мой адрес скопирован"
+
+msgid "My addresses"
+msgstr "Мои адреса"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "Name is required"
+msgstr "Имя обязательно"
+
+msgid "Name looks free."
+msgstr "Имя, похоже, свободно."
+
+msgid "Name or address"
+msgstr "Имя или адрес"
+
+msgid "Name this address"
+msgstr "Назвать этот адрес"
+
+msgid "Names are at most 64 characters"
+msgstr "Имена не длиннее 64 символов"
+
+msgid "Names must not contain control characters"
+msgstr "Имена не должны содержать управляющие символы"
+
+msgid "Network"
+msgstr "Сеть"
+
+msgid "Network and peers"
+msgstr "Сеть и пиры"
+
+msgid "Network error"
+msgstr "Ошибка сети"
+
+msgid "Network fee"
+msgstr "Сетевая комиссия"
+
+msgid "New address"
+msgstr "Новый адрес"
+
+msgid "New address error "
+msgstr "Ошибка при создании адреса "
+
+msgid "New contact"
+msgstr "Новый контакт"
+
+msgid "New key"
+msgstr "Новый ключ"
+
+msgid "New key: "
+msgstr "Новый ключ: "
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "Next"
+msgstr "Далее"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Сервер Electrum не настроен. Сначала добавьте его в настройках."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Сервер Electrum не настроен. Добавьте его в разделе «Настройки», затем повторите попытку"
+
+msgid "No activity yet"
+msgstr "История пока пуста"
+
+msgid "No address yet"
+msgstr "Адреса пока нет"
+
+msgid "No addresses yet"
+msgstr "Адресов пока нет"
+
+msgid "No asset selected"
+msgstr "Актив не выбран"
+
+msgid "No assets yet"
+msgstr "Активов пока нет"
+
+msgid "No file chosen yet."
+msgstr "Файл ещё не выбран."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Диалоговое окно выбора файла недоступно. Установите xdg-desktop-portal или zenity, затем повторите попытку."
+
+msgid "No frozen dust"
+msgstr "Нет замороженной пыли"
+
+msgid "No incoming locks"
+msgstr "Нет входящих блокировок"
+
+msgid "No label"
+msgstr "Без метки"
+
+msgid "No matches"
+msgstr "Ничего не найдено"
+
+msgid "No outgoing locks"
+msgstr "Нет исходящих блокировок"
+
+msgid "No peers"
+msgstr "Нет пиров"
+
+msgid "No peers connected"
+msgstr "Нет подключённых пиров"
+
+msgid "No preview"
+msgstr "Нет предпросмотра"
+
+msgid "No preview."
+msgstr "Нет предпросмотра."
+
+msgid "No price available"
+msgstr "Цена недоступна"
+
+msgid "No saved addresses yet"
+msgstr "Сохранённых адресов пока нет"
+
+msgid "No transactions in this range"
+msgstr "Нет транзакций в этом диапазоне"
+
+msgid "No transactions match this search"
+msgstr "Нет транзакций, соответствующих этому поиску"
+
+msgid "No unique IDs"
+msgstr "Нет уникальных ID"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Кошелька пока нет — сначала создайте или восстановите его"
+
+msgid "Node reward"
+msgstr "Награда смартноды"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Узлы, Electrum и прокси"
+
+msgid "Normal"
+msgstr "Обычный"
+
+msgid "Not a valid address"
+msgstr "Неверный адрес"
+
+msgid "Not accepted"
+msgstr "Не принято"
+
+msgid "Not allowed"
+msgstr "Не разрешено"
+
+msgid "Not confirmed in time"
+msgstr "Не подтверждено вовремя"
+
+msgid "Not enough RTM. You need "
+msgstr "Недостаточно RTM. Для комиссии нужно "
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Недостаточно средств: для отправки нужно {} RTM, но потратить можно только {} RTM"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Недостаточно средств: для этой отправки нужен заблокированный залог смартноды. Разблокируйте залог в разделе «Инструменты», только если хотите прекратить работу этой смартноды."
+
+msgid "Not found"
+msgstr "Не найдено"
+
+msgid "Not now"
+msgstr "Не сейчас"
+
+msgid "Not sent"
+msgstr "Не отправлено"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Ничего не отправлено. Проверьте план и попробуйте снова"
+
+msgid "Nov"
+msgstr "Ноя"
+
+msgid "November"
+msgstr "Ноябрь"
+
+msgid "Number is too large"
+msgstr "Слишком большое число"
+
+msgid "Number of mints"
+msgstr "Количество выпусков"
+
+msgid "OK"
+msgstr "ОК"
+
+msgid "Oct"
+msgstr "Окт"
+
+msgid "October"
+msgstr "Октябрь"
+
+msgid "Off"
+msgstr "Выкл"
+
+msgid "Old key"
+msgstr "Старый ключ"
+
+msgid "Old key: "
+msgstr "Старый ключ: "
+
+msgid "One"
+msgstr "Один"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "За один запуск объединение не завершится: суммы некоторых новых выходов останутся ниже порога. Дождитесь подтверждения транзакций этого запуска (обычно достаточно 1 блока), затем запустите объединение повторно."
+
+msgid "Only if the wallet has one"
+msgstr "Только если для кошелька задана парольная фраза"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Доверяйте новому сертификату {} только если вы знаете, что сервер сменил ключ. Если не уверены, отмените: кошелёк продолжит использовать другие серверы"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Только при создании актива. Отправляет выбранное вами название на explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Открыть 6uplabs.com в браузере"
+
+msgid "Open Input Consolidation"
+msgstr "К объединению входов"
+
+msgid "Open address "
+msgstr "Открыть адрес "
+
+msgid "Open asset details"
+msgstr "Открыть детали актива"
+
+msgid "Open settings"
+msgstr "Открыть настройки"
+
+msgid "Open sheet"
+msgstr "Открыть лист"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Открыть исходный код и выпуски Raptor Lite на GitHub"
+
+msgid "Open transaction details"
+msgstr "Открыть детали транзакции"
+
+msgid "Open transaction in the explorer"
+msgstr "Открыть транзакцию в обозревателе"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Откройте приложение-аутентификатор и отсканируйте QR-код или введите ключ."
+
+msgid "Optional"
+msgstr "Необязательно"
+
+msgid "Other"
+msgstr "Другое"
+
+msgid "Outbound services"
+msgstr "Внешние сервисы"
+
+msgid "Outgoing"
+msgstr "Исходящие"
+
+msgid "Outgoing locks"
+msgstr "Исходящие блокировки"
+
+msgid "Outputs"
+msgstr "Выходы"
+
+msgid "Outside this wallet"
+msgstr "Вне этого кошелька"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Более года — отметьте «Понимаю», чтобы продолжить"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Более десяти лет — поставьте обе отметки «Понимаю», чтобы продолжить"
+
+msgid "Owner"
+msgstr "Владелец"
+
+msgid "Owner "
+msgstr "Владелец "
+
+msgid "Owner address"
+msgstr "Адрес владельца"
+
+msgid "Owner of "
+msgstr "Владелец "
+
+msgid "P2P only, slower"
+msgstr "Только P2P, медленнее"
+
+msgid "Page"
+msgstr "Страница"
+
+msgid "Passphrase (optional)"
+msgstr "Парольная фраза (необязательно)"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "Password changed"
+msgstr "Пароль изменён"
+
+msgid "Password note"
+msgstr "Заметка о пароле"
+
+msgid "Password tip"
+msgstr "Совет по созданию пароля"
+
+msgid "Password, words and auto-lock"
+msgstr "Пароль, слова и автоблокировка"
+
+msgid "Passwords do not match"
+msgstr "Пароли не совпадают"
+
+msgid "Payment link copied"
+msgstr "Платёжная ссылка скопирована"
+
+msgid "Peers line"
+msgstr "Строка пиров"
+
+msgid "Pending"
+msgstr "Ожидает подтверждения"
+
+msgid "Pending balance "
+msgstr "Баланс в ожидании подтверждения "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Кирка — награда за майнинг."
+
+msgid "Plan again at Priority"
+msgstr "Пересчитать с тарифом «Приоритетный»"
+
+msgid "Preparing the setup…"
+msgstr "Подготовка настройки…"
+
+msgid "Preview consent"
+msgstr "Согласие на предпросмотр"
+
+msgid "Preview error"
+msgstr "Ошибка предпросмотра"
+
+msgid "Preview failed"
+msgstr "Ошибка предпросмотра"
+
+msgid "Preview failed."
+msgstr "Ошибка предпросмотра."
+
+msgid "Previews are off"
+msgstr "Предпросмотры отключены"
+
+msgid "Previews are off."
+msgstr "Предпросмотры отключены."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Цена сейчас недоступна. Повторная попытка через несколько минут."
+
+msgid "Priority"
+msgstr "Приоритетный"
+
+msgid "Private"
+msgstr "Приватный"
+
+msgid "Private mode note"
+msgstr "Примечание о приватном режиме"
+
+msgid "Quit"
+msgstr "Выход"
+
+msgid "RTM decimal places"
+msgstr "Десятичные знаки RTM"
+
+msgid "Raptor Lite backup"
+msgstr "Резервная копия Raptor Lite"
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite уже запущен и использует эту папку кошелька"
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite отправляет эти запросы от вашего имени. Все сервисы необязательны, любой из них можно отключить."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — набор компонентов 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — набор компонентов 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Файл, созданный командой dumpwallet в Raptoreum Core"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Используются только пиры Raptoreum. Если у ключа или кошелька длинная история, синхронизация может занять час или больше."
+
+msgid "Receive"
+msgstr "Получить"
+
+msgid "Received"
+msgstr "Получено"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Полученные средства можно потратить после включения транзакции в блок, ещё до появления статуса «Подтверждён»."
+
+msgid "Received {}"
+msgstr "Получено {}"
+
+msgid "Receiving address "
+msgstr "Адрес для получения средств "
+
+msgid "Recent activity"
+msgstr "Последние записи в истории"
+
+msgid "Recipient"
+msgstr "Получатель"
+
+msgid "Recipient gets"
+msgstr "Получатель получит"
+
+msgid "Recipient gets "
+msgstr "Получатель получит "
+
+msgid "Reconnecting"
+msgstr "Переподключение"
+
+msgid "Reconnecting…"
+msgstr "Переподключение…"
+
+msgid "Recovery words"
+msgstr "Слова восстановления"
+
+msgid "Refused server certificate"
+msgstr "Отклонён сертификат сервера"
+
+msgid "Repeat the new password"
+msgstr "Повторите новый пароль"
+
+msgid "Repeat the password"
+msgstr "Повторите пароль"
+
+msgid "Replace"
+msgstr "Заменить"
+
+msgid "Requesting address…"
+msgstr "Запрос адреса…"
+
+msgid "Reset code"
+msgstr "Код сброса"
+
+msgid "Reset code "
+msgstr "Код сброса "
+
+msgid "Reset network settings"
+msgstr "Сбросить настройки сети"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Restore a wallet"
+msgstr "Восстановить кошелёк"
+
+msgid "Restore from a backup file"
+msgstr "Восстановить из файла резервной копии"
+
+msgid "Restore from words"
+msgstr "Восстановить по словам"
+
+msgid "Restore progress"
+msgstr "Прогресс восстановления"
+
+msgid "Restore progress bar"
+msgstr "Индикатор прогресса восстановления"
+
+msgid "Restore wallet"
+msgstr "Восстановить кошелёк"
+
+msgid "Resume"
+msgstr "Продолжить"
+
+msgid "Review"
+msgstr "Проверка"
+
+msgid "Review asset send"
+msgstr "Проверка отправки актива"
+
+msgid "Review future send"
+msgstr "Проверка отправки с блокировкой"
+
+msgid "Review input consolidation"
+msgstr "Проверить объединение входов"
+
+msgid "Review send"
+msgstr "Проверка отправки"
+
+msgid "SOCKS5 proxy"
+msgstr "SOCKS5-прокси"
+
+msgid "SOCKS5 proxy help"
+msgstr "Справка по SOCKS5-прокси"
+
+msgid "SOCKS5 proxy note"
+msgstr "Примечание о SOCKS5-прокси"
+
+msgid "Same as owner"
+msgstr "Как у владельца"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Save services"
+msgstr "Сохранить настройки сервисов"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Сохраните код сброса, затем отметьте «Я сохранил это»."
+
+msgid "Save wallet file…"
+msgstr "Сохранить файл кошелька…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Сохраняет копию этого кошелька, защищённую вашим паролем. Храните файл в секрете: любой, у кого он есть, сможет увидеть ваши адреса и историю транзакций."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Сохраняет транзакции за выбранный период в файл CSV для электронной таблицы или личного архива."
+
+msgid "Saving reconnects the network"
+msgstr "После сохранения кошелёк заново подключится к сети"
+
+msgid "Saving reconnects the network."
+msgstr "После сохранения кошелёк заново подключится к сети."
+
+msgid "Scan blocks for this wallet"
+msgstr "Сканирование блоков для этого кошелька"
+
+msgid "Scan paused"
+msgstr "Сканирование приостановлено"
+
+msgid "Scanned {} blocks"
+msgstr "Просканировано блоков: {}"
+
+msgid "Scanning blocks"
+msgstr "Сканируем блоки"
+
+msgid "Scanning the blockchain"
+msgstr "Сканирование блокчейна"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Сканирование с первого блока: около 118 МБ заголовков и примерно 40 минут."
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Search "
+msgstr "Поиск "
+
+msgid "Search labels"
+msgstr "Поиск меток"
+
+msgid "Search label…"
+msgstr "Поиск метки…"
+
+msgid "Security"
+msgstr "Безопасность"
+
+msgid "See all"
+msgstr "Показать все"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Send a future"
+msgstr "Отправить с блокировкой"
+
+msgid "Send again"
+msgstr "Отправить снова"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Повторить отправку · {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Отправить всё"
+
+msgid "Send all instead"
+msgstr "Вместо этого отправить всё"
+
+msgid "Send failed: "
+msgstr "Ошибка отправки: "
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "При проверке отправки, в данных о комиссиях и деталях транзакций всегда показывается точная сумма."
+
+msgid "Send the combined inputs to"
+msgstr "Отправить средства из объединённых входов на"
+
+msgid "Send wiring missing"
+msgstr "Отсутствует схема отправки"
+
+msgid "Sending"
+msgstr "Отправка"
+
+msgid "Sending 1 of {}…"
+msgstr "Отправка 1 из {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "При повторной отправке с уровнем «Приоритетный» расходуются те же монеты. Подтвердиться может только одна из двух транзакций."
+
+msgid "Sending disabled"
+msgstr "Отправка отключена"
+
+msgid "Sending needs your code"
+msgstr "Для отправки нужен ваш код"
+
+msgid "Sending needs your password"
+msgstr "Для отправки нужен ваш пароль"
+
+msgid "Sending open for {}"
+msgstr "Отправка доступна в течение {}"
+
+msgid "Sending…"
+msgstr "Отправка…"
+
+msgid "Sent"
+msgstr "Отправлено"
+
+msgid "Sent "
+msgstr "Отправлено "
+
+msgid "Sep"
+msgstr "Сен"
+
+msgid "September"
+msgstr "Сентябрь"
+
+msgid "Server — a smartnode reward."
+msgstr "Сервер — награда смартноды."
+
+msgid "Service"
+msgstr "Служба"
+
+msgid "Services"
+msgstr "Сервисы"
+
+msgid "Services saved"
+msgstr "Настройки сервисов сохранены"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Укажите число блоков, длительность или оба условия. Если заданы оба условия, платёж разблокируется, как только выполнится одно из них."
+
+msgid "Set it up"
+msgstr "Настроить"
+
+msgid "Set up now"
+msgstr "Настроить сейчас"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Settings error"
+msgstr "Ошибка настроек"
+
+msgid "Setup QR code"
+msgstr "QR-код настройки"
+
+msgid "Setup key "
+msgstr "Ключ настройки "
+
+msgid "Sheet content"
+msgstr "Содержание листа"
+
+msgid "Show"
+msgstr "Показать"
+
+msgid "Show "
+msgstr "Показать "
+
+msgid "Show RTM prices"
+msgstr "Показывать цены RTM"
+
+msgid "Show WIF"
+msgstr "Показать WIF"
+
+msgid "Show more"
+msgstr "Показать ещё"
+
+msgid "Show password"
+msgstr "Показать пароль"
+
+msgid "Show peers on Home"
+msgstr "Показывать пиров на главной"
+
+msgid "Show the words again"
+msgstr "Показать слова снова"
+
+msgid "Show words"
+msgstr "Показать слова"
+
+msgid "Show words (the backup)"
+msgstr "Показать слова восстановления (резервная копия)"
+
+msgid "Showing the words failed — try again"
+msgstr "Не удалось показать слова восстановления — попробуйте снова"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Слова восстановления показываются только здесь и только на 5 минут. Никому их не сообщайте: они и есть резервная копия. В разделе «Инструменты» также можно сохранить зашифрованный файл кошелька."
+
+msgid "Signing…"
+msgstr "Подписание…"
+
+msgid "Smartnode collateral"
+msgstr "Залог смартноды"
+
+msgid "Smartnode reward"
+msgstr "Награда смартноды"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Некоторые транзакции ещё не отправлены. Всё равно закрыть?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Исходный код и выпуски: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Спец. комиссия (актив)"
+
+msgid "Special (asset) fee "
+msgstr "Спец. комиссия (актив) "
+
+msgid "Special (future) fee"
+msgstr "Спец. комиссия (платёж с блокировкой)"
+
+msgid "Special (future) fee "
+msgstr "Спец. комиссия (платёж с блокировкой) "
+
+msgid "Special fee"
+msgstr "Специальная комиссия"
+
+msgid "Special fee "
+msgstr "Специальная комиссия "
+
+msgid "Spendable"
+msgstr "Доступно"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Если потратить пыль вместе с другими монетами, наблюдатель сможет связать ваши адреса (пылевая атака). По умолчанию эта настройка отключена."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Если потратить эту монету, смартнода остановится и больше не будет получать награды. Разблокируйте монету, только если хотите прекратить работу этой смартноды."
+
+msgid "Start date"
+msgstr "Дата начала"
+
+msgid "Start with default settings"
+msgstr "Запустить с настройками по умолчанию"
+
+msgid "Starting"
+msgstr "Запуск"
+
+msgid "Stay"
+msgstr "Остаться"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Шаг 1 из 3 — имя и пароль хранилища."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Шаг 2 из 3 — запишите слова восстановления."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Шаг 3 из 3 — введите три слова для проверки."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Идёт сканирование. Этот баланс пока не окончательный. Отправка отключена до завершения сканирования."
+
+msgid "Stop"
+msgstr "Стоп"
+
+msgid "Stopping after this transaction…"
+msgstr "Остановка после этой транзакции…"
+
+msgid "Subnet"
+msgstr "Подсеть"
+
+msgid "Subnets"
+msgstr "Подсети"
+
+msgid "Sync progress"
+msgstr "Прогресс синхронизации"
+
+msgid "Synced"
+msgstr "Синхронизировано"
+
+msgid "Synced · #1,458,817"
+msgstr "Синхронизировано · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "Синхронизировано · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Синхронизация 0 %"
+
+msgid "System"
+msgstr "Как в системе"
+
+msgid "System time zone"
+msgstr "Часовой пояс системы"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Этот адрес для другой сети Raptoreum. Проверьте и попробуйте снова"
+
+msgid "That code is not right. Try again."
+msgstr "Этот код неверен. Попробуйте снова."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Эта монета больше не является залогом смартноды в этом кошельке."
+
+msgid "That did not match this wallet."
+msgstr "Введённые данные не подходят для этого кошелька."
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Это не адрес Raptoreum. Проверьте и попробуйте снова"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Сервер Electrum узнаёт адреса этого кошелька и, если прокси отключён, ваш IP-адрес. Raptor Lite сверяет данные сервера с заголовками блоков, которые проверил самостоятельно."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Серверы Electrum работали слишком медленно. Вместо этого используется одноранговая сеть (медленнее, приватнее)."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "Хеш IPFS слишком длинный (максимум 128 символов)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Время настройки двухфакторной аутентификации (2FA) истекло через 5 минут. Начните настройку заново в разделе «Настройки → Безопасность»."
+
+msgid "The amount must be greater than 0"
+msgstr "Сумма должна быть больше 0"
+
+msgid "The amount must be more than zero"
+msgstr "Сумма должна быть больше нуля"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Не удалось проверить актив прямо сейчас. Повторите попытку позже"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Комиссия за актив изменилась, пока вы проверяли. Ничего не отправлено. Проверьте снова."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Данные о выпусках актива изменились во время проверки. Ничего не отправлено. Проверьте данные ещё раз."
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Не удалось подтвердить смену пароля. Разблокируйте кошелёк новым паролем. Если кошелёк его не примет, прежний пароль всё ещё действует."
+
+msgid "The code you saved"
+msgstr "Код, который вы сохранили"
+
+msgid "The coins changed since this plan was made"
+msgstr "Набор монет изменился с момента составления плана"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Комиссия за создание не возвращается. После создания изменить имя и число знаков после запятой невозможно."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Не удаётся открыть папку данных или записать в неё данные. Проверьте свободное место на диске и права доступа к папке, затем снова запустите Raptor Lite."
+
+msgid "The draft expired — go back and send again"
+msgstr "Срок действия черновика истёк — вернитесь и отправьте снова"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Комиссия вычитается из указанной суммы. Именно эта сумма будет списана с кошелька"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Комиссия слишком мала для сети. Выберите более высокую комиссию"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "В файле хранится история ваших транзакций в виде незашифрованного текста."
+
+msgid "The future lock is too long"
+msgstr "Срок блокировки платежа слишком велик"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Заголовки получены. Монеты будут появляться по мере сканирования блоков. Пока идёт сканирование, можно пользоваться интерфейсом и менять настройки. До завершения сканирования отправка, выпуск токенов и объединение входов недоступны."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Входы изменились с момента составления плана. Ничего не отправлено. Проверьте план ещё раз"
+
+msgid "The name "
+msgstr "Имя "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Имя GOLD уже существует в сети. Ничего не потрачено. Выберите другое имя и попробуйте снова."
+
+msgid "The name cannot start with '.'"
+msgstr "Имя не может начинаться с '.'"
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Сеть не приняла выпуск. Ничего не потрачено. Дождитесь завершения синхронизации кошелька, затем повторите попытку."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Сеть отклонила операцию. Ничего не потрачено. ("
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Этот актив ещё не включён ни в один блок. Ничего не потрачено. Повторите попытку после следующего блока."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Сейчас в сети отключено создание активов. Повторите попытку позже."
+
+msgid "The network's asset fee is "
+msgstr "Сетевая комиссия за актив составляет "
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Сетевая комиссия за актив только что изменилась. Ничего не потрачено. Повторите попытку через минуту."
+
+msgid "The password needs at least 12 characters."
+msgstr "Пароль должен содержать минимум 12 символов."
+
+msgid "The password you use now"
+msgstr "Пароль, который вы используете сейчас"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Не удалось загрузить предпросмотр. Повторите попытку позже"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Объединение завершено. Отправленные транзакции видны в разделе «История»"
+
+msgid "The sending window closed."
+msgstr "Период, отведённый на отправку, завершён."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Сервер не смог проверить этот актив. Отправка будет недоступна до успешной проверки актива"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Не удалось запустить настройку. Вернитесь и попробуйте снова."
+
+msgid "The start date is after the end date."
+msgstr "Дата начала позже даты окончания."
+
+msgid "The switch was not changed."
+msgstr "Положение переключателя не изменилось."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Кошелёк уже создан. Слова восстановления можно снова посмотреть в разделе «Настройки → Безопасность», введя пароль."
+
+msgid "The wallet could not be started"
+msgstr "Не удалось запустить кошелёк"
+
+msgid "The wallet could not be started."
+msgstr "Не удалось запустить кошелёк."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Кошелёк не смог подтвердить наличие у него ключа владельца. Ничего не отправлено."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Кошелёк не смог начать создание. Ничего не было отправлено. Попробуйте снова"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Кошелёк пока не знает сетевую комиссию за актив. Дождитесь завершения синхронизации, затем повторите попытку."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Файл кошелька изменён вне Raptor Lite. Его содержимое больше не соответствует ожидаемому. Восстановите кошелёк по словам восстановления или из резервной копии."
+
+msgid "The wallet is locked"
+msgstr "Кошелёк заблокирован"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Кошелёк заблокирован — сначала разблокируйте его"
+
+msgid "The wallet is still locked"
+msgstr "Кошелёк всё ещё заблокирован"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Кошелёк всё ещё синхронизируется. Объединение можно начать после синхронизации"
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Кошелёк всё ещё синхронизируется. Дождитесь завершения синхронизации, затем выпустите актив."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Кошелёк всё ещё синхронизируется. Отправка станет доступна после завершения синхронизации."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Кошелёк заблокировался, пока было открыто окно сохранения. Ничего не сохранено."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Кошелёк заблокировался. Ничего не отправлено"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Кошелёк автоматически заблокируется по истечении указанного времени бездействия."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Кошелёк откроется заблокированным, а затем синхронизируется, начиная с момента создания резервной копии."
+
+msgid "The wallet runtime is not available"
+msgstr "Среда выполнения кошелька недоступна"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Служба кошелька не запущена. Перезапустите Raptor Lite и попробуйте снова"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Кошелёк создан, но приложение не получило слова восстановления — перезапустите приложение"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Набор монет в кошельке изменился во время проверки. Ничего не отправлено. Проверьте данные ещё раз."
+
+msgid "Theme"
+msgstr "Тема"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Этот адрес используется для управления активом и подписи каждого выпуска, поэтому он должен оставаться в этом кошельке."
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Этот адрес импортирован, поэтому восстановить его с помощью слов восстановления нельзя. Сохраните импортированный приватный ключ: без него никто не сможет выпускать этот актив."
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Эта резервная копия создана в более новой версии Raptor Lite. Сначала обновите приложение."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Резервная копия создана в ранней тестовой версии Raptor Lite. Восстановить из неё кошелёк нельзя. Откройте кошелёк в Raptor Lite и создайте новую резервную копию."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Это по-прежнему черновик платежа с блокировкой. Чтобы отправить его, снова включите переключатель. Для обычной отправки нажмите «Отмена», затем «Далее»."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Этот файл не является резервной копией Raptor Lite или повреждён."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Это кошелёк в режиме «Только просмотр», поэтому он не может создавать или выпускать активы."
+
+msgid "This is your own address"
+msgstr "Это ваш собственный адрес"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Это не платёжная ссылка Raptoreum"
+
+msgid "This name is reserved."
+msgstr "Это имя зарезервировано."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Это имя занято. Проверка имён ничего не стоит."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "В браузере откроется обозреватель блоков. Сайт узнает, какую транзакцию или какой адрес вы открыли, и увидит ваш IP-адрес. Настройка прокси в кошельке не действует в браузере."
+
+msgid "This password is too common. Choose another."
+msgstr "Этот пароль слишком распространён. Выберите другой."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "В платёжной ссылке указана нулевая сумма"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "В платёжной ссылке указан неподдерживаемый кошельком параметр"
+
+msgid "This payment link has an invalid address"
+msgstr "В этой платёжной ссылке недействительный адрес"
+
+msgid "This payment link has an invalid amount"
+msgstr "В платёжной ссылке указана недопустимая сумма"
+
+msgid "This payment link has more than one amount"
+msgstr "В платёжной ссылке указано несколько сумм"
+
+msgid "This payment link has no address"
+msgstr "В этой платёжной ссылке нет адреса"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Эта платёжная ссылка для другой сети Raptoreum"
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Срок действия этого плана истёк или он был заменён. Ничего не отправлено. Проверьте снова"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Кошелёк не может отобразить этот предпросмотр как изображение"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Будет отправлена 1 транзакция. Она объединит {} в один выход."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Транзакций к отправке: {}. Каждая объединит до {} в один выход."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Платёж будет отправлен с блокировкой. Нажмите «Далее», чтобы задать условия разблокировки."
+
+msgid "This wallet can't make new addresses"
+msgstr "Этот кошелёк не может создавать новые адреса"
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Этот кошелёк не владеет этим активом, поэтому не может его выпустить."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "У этого кошелька нет слов восстановления. Если вы забудете этот пароль, ключи в нём нельзя будет восстановить. Сохраните исходный ключ или файл."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "В этом кошельке слишком много мелких монет, чтобы отправить их в одной транзакции."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "В этом кошельке хранится импортированный приватный ключ. Новые адреса не создаются из этого ключа: они создаются из собственных ключей кошелька, и импортированный ключ не позволяет их восстановить."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "В этом кошельке хранятся только импортированные приватные ключи, поэтому у него нет собственных ключей для создания новых адресов. Вы можете продолжать получать средства на адрес выше."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Этот кошелёк восстановлен из ключа, поэтому слов восстановления в нём нет"
+
+msgid "This wallet is already on this computer."
+msgstr "Этот кошелёк уже есть на этом компьютере."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Адреса для получения средств в этом кошельке. Отправленные на них монеты поступают вам."
+
+msgid "Time"
+msgstr "Время"
+
+msgid "Time format"
+msgstr "Формат времени"
+
+msgid "Time zone"
+msgstr "Часовой пояс"
+
+msgid "Time zone: "
+msgstr "Часовой пояс: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Совет: несколько случайных слов с заглавной буквой, цифрой и символом — надёжный и удобный пароль."
+
+msgid "To"
+msgstr "По"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Чтобы отключить 2FA, введите пароль и код из приложения-аутентификатора."
+
+msgid "To turn this back on, enter your password."
+msgstr "Чтобы снова включить эту функцию, введите пароль."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Чтобы отключить, введите пароль и код из приложения-аутентификатора."
+
+msgid "To turn this off, enter your password."
+msgstr "Чтобы отключить, введите пароль."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Чтобы использовать новый адрес для каждого платежа, создайте новый кошелёк со словами восстановления и переведите в него свои монеты."
+
+msgid "To your own wallet"
+msgstr "В свой кошелёк"
+
+msgid "Today"
+msgstr "Сегодня"
+
+msgid "Toggle WIF visibility"
+msgstr "Переключить видимость WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Токены, выпущенные на адрес вне этого кошелька, принадлежат тому, кто контролирует этот адрес. Этот кошелёк не сможет ни показать эти токены, ни перевести их."
+
+msgid "Tools"
+msgstr "Инструменты"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "По умолчанию в Tor: 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Всего"
+
+msgid "Total "
+msgstr "Всего "
+
+msgid "Total fee"
+msgstr "Общая комиссия"
+
+msgid "Total in"
+msgstr "Всего на входе"
+
+msgid "Total leaving your wallet"
+msgstr "Всего спишется с кошелька"
+
+msgid "Total leaving your wallet "
+msgstr "Всего спишется с кошелька "
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Сумма списания с кошелька: {} (только комиссии)"
+
+msgid "Total sent"
+msgstr "Отправлено всего"
+
+msgid "Total sent "
+msgstr "Отправлено всего "
+
+msgid "Transaction detail"
+msgstr "Детали транзакции"
+
+msgid "Transaction id "
+msgstr "Идентификатор транзакции "
+
+msgid "Transaction id copied"
+msgstr "ID транзакции скопирован"
+
+msgid "Transaction label "
+msgstr "Метка транзакции "
+
+msgid "Transaction not found"
+msgstr "Транзакция не найдена"
+
+msgid "Transaction time "
+msgstr "Время транзакции "
+
+msgid "Transactions"
+msgstr "Транзакции"
+
+msgid "Trust"
+msgstr "Доверять"
+
+msgid "Trust the new certificate"
+msgstr "Доверять новому сертификату"
+
+msgid "Trust the new certificate?"
+msgstr "Доверять новому сертификату?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Старайтесь не закрывать Raptor Lite во время импорта. Если закроете, импорт продолжится с того же места."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Старайтесь не закрывать Raptor Lite во время восстановления. Если закроете, восстановление продолжится с того же места."
+
+msgid "Turn 2FA OFF"
+msgstr "Отключить 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "Включить 2FA"
+
+msgid "Turn off"
+msgstr "Выключить"
+
+msgid "Turn on"
+msgstr "Включить"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Включить двухфакторную аутентификацию (2FA)? Код аутентификатора не даст тому, кто узнает ваш пароль, открыть Raptor Lite на этом компьютере."
+
+msgid "Turning it off failed — try again"
+msgstr "Не удалось отключить — попробуйте снова"
+
+msgid "Two"
+msgstr "Два"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Двухфакторная аутентификация (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Двухфакторная аутентификация (2FA) выключена."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Двухфакторная аутентификация (2FA) выключена. Разблокируйте кошелёк паролем."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Двухфакторная аутентификация (2FA) включена. Теперь при каждой разблокировке запрашивается код."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Настройка двухфакторной аутентификации (2FA)"
+
+msgid "Type it again"
+msgstr "Введите ещё раз"
+
+msgid "Type the word"
+msgstr "Введите слово"
+
+msgid "Type to search"
+msgstr "Начните вводить запрос"
+
+msgid "Type to search time zones"
+msgstr "Начните вводить название часового пояса"
+
+msgid "Unconfirmed"
+msgstr "Не подтверждён"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Не подтверждён, n/6 — платёж в сети, для подтверждения нужно 6 блоков."
+
+msgid "Unfreeze"
+msgstr "Разморозить"
+
+msgid "Unique IDs"
+msgstr "Уникальные ID"
+
+msgid "Unique IDs: "
+msgstr "Уникальные ID: "
+
+msgid "Unknown script"
+msgstr "Неизвестный скрипт"
+
+msgid "Unlock"
+msgstr "Разблокировать"
+
+msgid "Unlock after (blocks)"
+msgstr "Блоков до разблокировки"
+
+msgid "Unlock rule "
+msgstr "Правило разблокировки "
+
+msgid "Unlock the wallet to export."
+msgstr "Разблокируйте кошелёк для экспорта."
+
+msgid "Unlock this coin"
+msgstr "Разблокировать эту монету"
+
+msgid "Unlocked"
+msgstr "Разблокировано"
+
+msgid "Unlocked {}"
+msgstr "Разблокировано {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Разблокировано: монету можно потратить при отправке"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Разблокируется {} после подтверждения"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Разблокируется {} или {} после подтверждения (что наступит раньше)"
+
+msgid "Unused"
+msgstr "Не использован"
+
+msgid "Unused address"
+msgstr "Ещё не использованный адрес"
+
+msgid "Unverified"
+msgstr "Не проверен"
+
+msgid "Unverified asset"
+msgstr "Непроверенный актив"
+
+msgid "Up to 128 characters"
+msgstr "До 128 символов"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Допустимая длина — от 3 до 128 символов. Можно использовать буквы A-Z, цифры 0-9, точку и знак подчёркивания."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Используйте ID, например 5 или 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Использовать SOCKS5-прокси"
+
+msgid "Use at most 1 decimal place"
+msgstr "Используйте не более 1 знака после запятой"
+
+msgid "Use this address"
+msgstr "Использовать этот адрес"
+
+msgid "Used"
+msgstr "Использован"
+
+msgid "Used · 1 payment"
+msgstr "Использован · 1 платёж"
+
+msgid "Used · {} payments"
+msgstr "Использован · Платежей: {}"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Если использовать новый адрес для каждого платежа, связать платежи между собой будет сложнее."
+
+msgid "Vault password"
+msgstr "Пароль хранилища"
+
+msgid "Verified"
+msgstr "Проверено"
+
+msgid "Verify"
+msgstr "Проверить"
+
+msgid "Verify consent"
+msgstr "Согласие на проверку"
+
+msgid "Verify failed"
+msgstr "Ошибка проверки"
+
+msgid "Verify sheet title"
+msgstr "Заголовок листа проверки"
+
+msgid "Verify this asset"
+msgstr "Проверить этот актив"
+
+msgid "Verifying"
+msgstr "Проверка"
+
+msgid "Version and update check"
+msgstr "Версия и проверка обновлений"
+
+msgid "WIF private key"
+msgstr "Приватный ключ WIF"
+
+msgid "Wait {}, then enter a new code."
+msgstr "Подождите {}, затем введите новый код."
+
+msgid "Wait {}, then try again."
+msgstr "Подождите {}, затем повторите попытку."
+
+msgid "Waiting"
+msgstr "Ожидание"
+
+msgid "Waiting for peers"
+msgstr "Ожидание пиров"
+
+msgid "Waiting for the asset's first block."
+msgstr "Ожидание первого блока актива."
+
+msgid "Waiting for the first block"
+msgstr "Ожидание первого блока"
+
+msgid "Wallet locked"
+msgstr "Кошелёк заблокирован"
+
+msgid "Wallet name"
+msgstr "Имя кошелька"
+
+msgid "Wallet password"
+msgstr "Пароль кошелька"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Кошелёк разблокирован — нажмите, чтобы заблокировать"
+
+msgid "Warning: "
+msgstr "Предупреждение: "
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Суммы некоторых выходов оказались ниже выбранного порога объединения. Чтобы завершить объединение, дождитесь подтверждения этих транзакций (обычно достаточно 1 блока), затем запустите объединение повторно."
+
+msgid "Watch-only notice"
+msgstr "Уведомление о режиме только просмотра"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "В режиме «Только просмотр» кошелёк может получать средства и отслеживать баланс, но не может расходовать средства. Приватные ключи остаются там, где хранятся сейчас."
+
+msgid "Welcome"
+msgstr "Добро пожаловать"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Добро пожаловать в Raptor Lite"
+
+msgid "What a future is"
+msgstr "Что такое платёж с блокировкой"
+
+msgid "What an asset is"
+msgstr "Что такое актив"
+
+msgid "What the statuses mean"
+msgstr "Значение статусов"
+
+msgid "When was it created?"
+msgstr "Когда он был создан?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Куда отправляются токены каждого выпуска."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Целое число. Столько токенов создаётся при каждом выпуске."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Если вы потеряете доступ к аутентификатору, без кода сброса для отключения 2FA понадобится исходный ключ или файл."
+
+msgid "Word 1"
+msgstr "Слово 1"
+
+msgid "Word 2"
+msgstr "Слово 2"
+
+msgid "Word 3"
+msgstr "Слово 3"
+
+msgid "Word {}"
+msgstr "Слово {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Слово {} неверно — проверьте записи"
+
+msgid "Words hide in 1 minute"
+msgstr "Слова будут скрыты через 1 минуту"
+
+msgid "Words hide in less than a minute"
+msgstr "Слова будут скрыты меньше чем через минуту"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} слов))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Записывайте каждый диапазон от меньшего к большему, например 7-9"
+
+msgid "Write the words down"
+msgstr "Запишите слова"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Запишите их сейчас. Позже их можно будет снова посмотреть в разделе «Настройки → Безопасность», введя пароль."
+
+msgid "Wrong password"
+msgstr "Неверный пароль"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Неверный пароль или файл резервной копии повреждён."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Неверный пароль. Повторите попытку через {}."
+
+msgid "Year"
+msgstr "Год"
+
+msgid "Yesterday"
+msgstr "Вчера"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "У вас уже есть 20 неиспользованных адресов: передайте один из них или дождитесь платежа."
+
+msgid "You own this asset"
+msgstr "Этот актив принадлежит вам"
+
+msgid "You receive"
+msgstr "Вы получаете"
+
+msgid "Your 12 or 24 words"
+msgstr "Ваши 12 или 24 слова"
+
+msgid "Your addresses"
+msgstr "Ваши адреса"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Ваш ответ не был сохранён. Попробуйте ещё раз."
+
+msgid "Your code"
+msgstr "Ваш код"
+
+msgid "Your first address"
+msgstr "Ваш первый адрес"
+
+msgid "Your import left some items behind"
+msgstr "Некоторые элементы не были импортированы"
+
+msgid "Your password"
+msgstr "Ваш пароль"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Ваш пароль короче, чем теперь рекомендует Raptor Lite. Измените его ниже."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Ваш пароль короче, чем теперь рекомендует Raptor Lite. Измените его в разделе «Настройки → Безопасность»."
+
+msgid "Your payment is still being sent"
+msgstr "Ваш платёж всё ещё отправляется"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Слова восстановления по-прежнему позволяют открыть этот кошелёк без кода. Храните их в надёжном месте."
+
+msgid "Your wallet password"
+msgstr "Пароль вашего кошелька"
+
+msgid "Your words, separated by spaces"
+msgstr "Ваши слова, разделённые пробелами"
+
+msgid "Yours"
+msgstr "Ваши"
+
+msgid "a consent sheet on the first preview"
+msgstr "запрашивать согласие при первом предпросмотре"
+
+msgid "a private key from another wallet"
+msgstr "приватный ключ из другого кошелька"
+
+msgid "a wallet already exists"
+msgstr "уже существует"
+
+msgid "add item"
+msgstr "добавить элемент"
+
+msgid "are left for the next run"
+msgstr "остались для следующего запуска"
+
+msgid "are not confirmed yet"
+msgstr "ещё не подтверждены"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "стоят меньше комиссии за перевод, поэтому остаются в кошельке"
+
+msgid "auto-lock error"
+msgstr "Ошибка автоблокировки"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes должен быть целым числом"
+
+msgid "available "
+msgstr "доступно "
+
+msgid "bottom sheet"
+msgstr "нижняя панель"
+
+msgid "change error"
+msgstr "Ошибка смены пароля"
+
+msgid "clipboard unavailable or no address"
+msgstr "буфер обмена недоступен или адрес отсутствует"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "элементы connect должны быть строками \"host:port\""
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect должен быть массивом строк \"host:port\""
+
+msgid "could not save the currency — kept the previous value"
+msgstr "не удалось сохранить валюту — сохранено предыдущее значение"
+
+msgid "countdown progress"
+msgstr "Прогресс обратного отсчёта"
+
+msgid "creating this asset costs "
+msgstr "создание этого актива стоит "
+
+msgid "dismiss sheet"
+msgstr "закрыть панель"
+
+msgid "draft is stale"
+msgstr "черновик устарел"
+
+msgid "dumpwallet file path"
+msgstr "Путь к файлу dumpwallet"
+
+msgid "e.g. main"
+msgstr "напр. main"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled должен быть логическим значением"
+
+msgid "electrum.servers entries must be strings"
+msgstr "элементы electrum.servers должны быть строками"
+
+msgid "empty if none"
+msgstr "Оставьте пустым, если парольной фразы нет"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "ожидалось socks5://host:port (порт 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links должен быть логическим значением"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen должен быть логическим значением"
+
+msgid "fee included: total "
+msgstr "комиссия включена: итого "
+
+msgid "fetch previews without asking"
+msgstr "загружать предпросмотры без запроса согласия"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml пуст; загружается резервная копия (gui.toml.bak)"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: неизвестный time_zone; используется обнаруженный часовой пояс"
+
+msgid "import warnings card"
+msgstr "Карточка предупреждений импорта"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "Некорректный адрес SOCKS5 «{}» (нужен формат socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "карточка IPFS"
+
+msgid "is left for the next run"
+msgstr "осталось для следующего запуска"
+
+msgid "is not confirmed yet"
+msgstr "ещё не подтверждён"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "стоит меньше комиссии за перевод, поэтому остаётся в кошельке"
+
+msgid "kit — address input"
+msgstr "набор — поле адреса"
+
+msgid "kit — amount input"
+msgstr "набор — поле суммы"
+
+msgid "kit — amount text"
+msgstr "набор — текст суммы"
+
+msgid "kit — date picker"
+msgstr "kit — выбор даты"
+
+msgid "kit — page header"
+msgstr "kit — заголовок страницы"
+
+msgid "kit — qr view"
+msgstr "набор — просмотр QR"
+
+msgid "kit — sheet"
+msgstr "набор — лист"
+
+msgid "kit — toast"
+msgstr "набор — уведомление"
+
+msgid "latest release"
+msgstr "последний выпуск"
+
+msgid "name check card"
+msgstr "карточка проверки имени"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network должен быть строкой (\"mainnet\", \"main\" или \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "никогда не получать предпросмотры"
+
+msgid "no address to copy"
+msgstr "нет адреса для копирования"
+
+msgid "no balance yet"
+msgstr "баланса пока нет"
+
+msgid "no broadcaster wired"
+msgstr "нет настроенного ретранслятора"
+
+msgid "no gui.toml loaded"
+msgstr "gui.toml не загружен"
+
+msgid "no peers reported yet"
+msgstr "Данных о пирах пока нет"
+
+msgid "no resolve door is wired"
+msgstr "дверь разрешения не подключена"
+
+msgid "no transaction selected"
+msgstr "транзакция не выбрана"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "кошелька пока нет — сначала создайте, восстановите или импортируйте его"
+
+msgid "nothing to copy"
+msgstr "нет данных для копирования"
+
+msgid "nothing was sent"
+msgstr "ничего не отправлено"
+
+msgid "panicked (no message)"
+msgstr "паника (без сообщения)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit должен быть положительным целым числом"
+
+msgid "prices card"
+msgstr "карточка цен"
+
+msgid "qr code"
+msgstr "QR-код"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: не удалось создать поток завершения; выход без корректной остановки"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: завершение превысило 5 с; выход с предупреждением"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… или вставьте из буфера"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "Ссылка ведёт за пределы обозревателя — {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "отклонена ссылка About, не https: {}"
+
+msgid "release notes"
+msgstr "заметки о выпуске"
+
+msgid "scroll position"
+msgstr "позиция прокрутки"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "задайте $RL_DATA_DIR или $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "задайте $RL_DATA_DIR, $XDG_DATA_HOME или $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home должен быть логическим значением"
+
+msgid "skeleton content"
+msgstr "скелетное содержимое"
+
+msgid "skeleton row"
+msgstr "скелетная строка"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: создание не удалось: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: в каталоге данных уже есть кошелёк (маршрут Lock); для живого теста нужен новый каталог"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 должен быть строкой (URL вида \"socks5://host:port\" или \"\" для отключения прокси)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled истинно, но socks5 пуст (укажите адрес \"socks5://host:port\" или отключите прокси)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled должен быть логическим значением"
+
+msgid "the recovery words"
+msgstr "слова восстановления"
+
+msgid "the reset code"
+msgstr "код сброса"
+
+msgid "the server"
+msgstr "серверу"
+
+msgid "this future costs "
+msgstr "этот платёж с блокировкой стоит "
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual должен быть логическим значением"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge должен быть \"later\" или \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "разблокируется через ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "разблокируется через ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "разблокируется {} после подтверждения"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "разблокируется {} или {} после подтверждения (что наступит раньше)"
+
+msgid "updates card"
+msgstr "карточка обновлений"
+
+msgid "waiting for confirmation"
+msgstr "ожидание подтверждения"
+
+msgid "waiting for confirmation time"
+msgstr "Время подтверждения пока неизвестно"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "только просмотр — можно видеть балансы, нельзя отправлять"
+
+msgid "words error"
+msgstr "Ошибка показа слов восстановления"
+
+msgid "words warning"
+msgstr "Предупреждение о словах"
+
+msgid "xpub… / tpub… (depth "
+msgstr "xpub… / tpub… (глубина "
+
+msgid "your IPFS gateway"
+msgstr "ваш шлюз IPFS"
+
+msgid "{} d ago"
+msgstr "{} дн. назад"
+
+msgid "{} h ago"
+msgstr "{} ч назад"
+
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{} min ago"
+msgstr "{} мин назад"
+
+msgid "{} of {}"
+msgstr "{} из {}"
+
+msgid "{} peers"
+msgstr "Пиров: {}"
+
+msgid "{} sats · {} RTM"
+msgstr "{} сатов · {} RTM"
+
+msgid "{} transactions"
+msgstr "Транзакций: {}"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "Отправлено транзакций: {}. В разделе «История» они отображаются как переводы самому себе."
+
+msgid "{} units"
+msgstr "Количество единиц: {}"
+
+msgid "{} · outside this wallet"
+msgstr "{} · вне этого кошелька"

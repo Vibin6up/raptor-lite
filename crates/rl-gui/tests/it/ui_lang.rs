@@ -1,0 +1,259 @@
+//! P6-L0: languages — the mechanism on the Welcome and Settings screens.
+//!
+//! The interface language is process-wide (`i18n::select` holds the current
+//! table and points Slint at the matching bundled `.po`), so these tests run
+//! in the gate's serial pass of this binary and each puts English back when
+//! it ends (`ResetLang`). No Core: the apps are node-less, seeded from a
+//! temporary `gui.toml`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
+use rl_gui::config::{GuiConfig, Language};
+use rl_gui::i18n;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rl-gui-ui-lang-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// Puts the process-wide interface language back to English when a test ends
+/// (pass or fail) — the next test starts what English costs: nothing.
+struct ResetLang;
+
+impl Drop for ResetLang {
+    fn drop(&mut self) {
+        i18n::select("en");
+    }
+}
+
+/// The app on `initial`, node-less, with `cfg` seeded and the VM wired; tall
+/// enough for the whole Settings form (the test backend skips clipped
+/// elements).
+fn app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    // P6-L0: a language chosen before this first component existed (the
+    // reload test) only took effect on the Slint side once the table
+    // registered with this instance — re-apply it here.
+    i18n::sync_with_slint();
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1600.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        initial,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        v.apply_gui_config(cfg);
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), initial.discriminant());
+    (app, vm)
+}
+
+/// The element labelled `label` with role `role`.
+fn by_label(app: &impl ComponentHandle, label: &str, role: AccessibleRole) -> ElementHandle {
+    find(app, label, role).unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
+}
+
+fn find(app: &impl ComponentHandle, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, label).find(|e| e.accessible_role() == Some(role))
+}
+
+fn click(app: &impl ComponentHandle, label: &str, role: AccessibleRole) {
+    by_label(app, label, role).mock_single_click(PointerEventButton::Left);
+    pump();
+}
+
+/// One event-loop pass, so queued `changed` handlers run (1.18.1).
+fn pump() {
+    mock_elapsed_time(Duration::from_millis(10));
+}
+
+/// Pick `name` in the language picker (the shared `KitLanguage` control).
+fn pick_language(app: &impl ComponentHandle, label: &str, name: &str) {
+    click(app, label, AccessibleRole::Combobox);
+    click(app, name, AccessibleRole::RadioButton);
+}
+
+// ── the GUI test the card names ────────────────────────────────────────────
+
+/// Choose Deutsch in Settings through the real control; a Settings label goes
+/// German at once; back to English; the choice lands in `gui.toml` and a
+/// reload reads it back.
+#[test]
+fn settings_language_row_switches_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("settings-row");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, vm) = app_on(Screen::Settings, cfg.clone());
+
+    // English first: the row's combobox carries the English label and the
+    // screen title is the English one.
+    by_label(&*app, "Language", AccessibleRole::Combobox);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Settings")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+
+    // Through the real control: open the picker, tap Deutsch.
+    pick_language(&*app, "Language", "Deutsch");
+
+    // At once, no restart: the combobox re-labels itself German and the
+    // screen title switches with it.
+    by_label(&*app, "Sprache", AccessibleRole::Combobox);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Einstellungen")
+            .next()
+            .is_some(),
+        "a Settings label is German after the pick"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").settings().language(),
+        Language::German
+    );
+
+    // And the choice is in gui.toml, where a reload finds it.
+    let raw = std::fs::read_to_string(dir.join("gui.toml")).expect("read gui.toml");
+    assert!(raw.contains("language = \"de\""), "the file:\n{raw}");
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").language,
+        Language::German
+    );
+
+    // Back to English through the same control.
+    pick_language(&*app, "Sprache", "English");
+    by_label(&*app, "Language", AccessibleRole::Combobox);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Settings")
+            .next()
+            .is_some(),
+        "the English title is back"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").settings().language(),
+        Language::English
+    );
+    assert_eq!(
+        GuiConfig::load(&dir)
+            .expect("reload after switching back")
+            .language,
+        Language::English
+    );
+
+    let _ = app.hide();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Welcome screen's small picker uses the same component: picking Русский
+/// there translates the Welcome texts at once, and the picker rows stay
+/// endonyms (each language listed by its own name, in any language).
+#[test]
+fn welcome_picker_translates_the_welcome() {
+    let _lang = ResetLang;
+    let dir = temp_dir("welcome-picker");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, vm) = app_on(Screen::OnboardingWelcome, cfg);
+
+    by_label(&*app, "Language", AccessibleRole::Combobox);
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Welcome to Raptor Lite")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+
+    pick_language(&*app, "Language", "Русский");
+
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Добро пожаловать в Raptor Lite")
+            .next()
+            .is_some(),
+        "the Welcome title is Russian after the pick"
+    );
+    // The row labels never translate: Deutsch is still named Deutsch.
+    by_label(&*app, "Язык", AccessibleRole::Combobox);
+    click(&*app, "Язык", AccessibleRole::Combobox);
+    by_label(&*app, "Deutsch", AccessibleRole::RadioButton);
+    click(&*app, "Deutsch", AccessibleRole::RadioButton);
+    assert_eq!(
+        vm.lock().expect("vm lock").settings().language(),
+        Language::German
+    );
+
+    let _ = app.hide();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A saved choice survives the next start: a fresh app, built from the reloaded
+/// config the way the bootstrap applies it, opens already in German.
+#[test]
+fn choice_survives_a_reload() {
+    let _lang = ResetLang;
+    let dir = temp_dir("reload");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    // First start, English: set German through the control.
+    let (app, _vm) = app_on(Screen::Settings, cfg.clone());
+    pick_language(&*app, "Language", "Deutsch");
+    let _ = app.hide();
+
+    // "The next start": read the file back and apply it as the bootstrap does.
+    let loaded = GuiConfig::load(&dir).expect("reload after the first start");
+    assert_eq!(loaded.language, Language::German);
+    assert!(
+        i18n::select(loaded.language.as_str()),
+        "the .po parses at start"
+    );
+
+    // The very first frame is German — no interaction needed. (Its own thread:
+    // the test platform is set once per thread.)
+    std::thread::spawn(move || {
+        let (app2, _vm2) = app_on(Screen::Settings, loaded);
+        by_label(&*app2, "Sprache", AccessibleRole::Combobox);
+        assert!(
+            ElementHandle::find_by_accessible_label(&*app2, "Einstellungen")
+                .next()
+                .is_some(),
+            "the reloaded app opens in German"
+        );
+        let _ = app2.hide();
+    })
+    .join()
+    .expect("the second start");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

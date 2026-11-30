@@ -140,6 +140,91 @@ impl Scheme {
     }
 }
 
+/// The interface language (`gui.toml` `language`, P6-L0): the screen texts
+/// show in it. English is the default and costs nothing — another choice
+/// loads its `.po` table on first use (`crate::i18n`). `load` reads an
+/// absent or unknown value as English: a display choice never stops the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    /// English (the source language; the default).
+    English,
+    /// German.
+    German,
+    /// Spanish.
+    Spanish,
+    /// French.
+    French,
+    /// Russian.
+    Russian,
+    /// Simplified Chinese.
+    Chinese,
+}
+
+impl Language {
+    /// Every language, in the picker order (= its `language-choice` index).
+    pub const ALL: [Language; 6] = [
+        Language::English,
+        Language::German,
+        Language::Spanish,
+        Language::French,
+        Language::Russian,
+        Language::Chinese,
+    ];
+
+    /// The `gui.toml` value (`language = "en" | "de" | "es" | "fr" | "ru" | "zh"`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Language::English => "en",
+            Language::German => "de",
+            Language::Spanish => "es",
+            Language::French => "fr",
+            Language::Russian => "ru",
+            Language::Chinese => "zh",
+        }
+    }
+
+    /// The name the picker shows — each language listed by its own name.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::German => "Deutsch",
+            Language::Spanish => "Español",
+            Language::French => "Français",
+            Language::Russian => "Русский",
+            Language::Chinese => "中文",
+        }
+    }
+
+    /// The picker index (0..=5).
+    #[must_use]
+    pub fn index(&self) -> i32 {
+        Self::ALL
+            .iter()
+            .position(|x| x == self)
+            .unwrap_or(0)
+            .try_into()
+            .unwrap_or(0)
+    }
+
+    /// A `gui.toml` value back to a language (`None` for anything else).
+    #[must_use]
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+
+    /// A picker index back to a language (out of range → English, the
+    /// Slint fallback).
+    #[must_use]
+    pub fn from_index(i: i32) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|x| x.index() == i)
+            .unwrap_or(Language::English)
+    }
+}
+
 /// How times show their hour (`gui.toml` `time_format`, P6-V44, the owner
 /// 11-24): 12-hour am/pm by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +280,9 @@ pub struct GuiConfig {
     pub theme: Theme,
     /// Colour scheme (default: Blue since P6-X40, the owner, 11-26; P6-THEMES).
     pub scheme: Scheme,
+    /// The interface language (P6-L0; default English — absent or unknown
+    /// values in `gui.toml` load as English, never an error).
+    pub language: Language,
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
     pub auto_lock_minutes: u32,
@@ -316,6 +404,7 @@ impl GuiConfig {
             electrum_servers: curated_electrum_servers(),
             theme: Theme::Light,
             scheme: Scheme::Blue,
+            language: Language::English,
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
@@ -458,6 +547,12 @@ impl GuiConfig {
                     "scheme must be \"classic\", \"blue\" or \"ink\" (got {scheme:?})"
                 ))
             })?;
+        }
+        // P6-L0: the interface language. Unlike the keys above, an ABSENT or
+        // UNKNOWN value is a plain English, never an error — a display choice
+        // must never stop the app from starting.
+        if let Some(language) = value.get("language").and_then(toml::Value::as_str) {
+            cfg.language = Language::from_name(language).unwrap_or(Language::English);
         }
         cfg.auto_lock_minutes = parse_auto_lock(&value)?;
         cfg.explorer_links = match value.get("explorer_links") {
@@ -655,6 +750,10 @@ impl GuiConfig {
         table.insert(
             "scheme".into(),
             toml::Value::String(self.scheme.as_str().to_string()),
+        );
+        table.insert(
+            "language".into(),
+            toml::Value::String(self.language.as_str().to_string()),
         );
         table.insert(
             "auto_lock_minutes".into(),
