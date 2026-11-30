@@ -19,9 +19,9 @@
 //!   re-requested from them under a **fresh load** (re-partitioned with a
 //!   fresh random `nTweak`), so the banned peer's element share is covered
 //!   again;
-//! - a matched txid a peer never delivers is re-requested from another
-//!   peer; if the second peer also withholds it, the tx is recorded in
-//!   [`Scanner::withheld`];
+//! - a matched txid a peer never delivers (a live session has 3 s for it,
+//!   P6-X120) is re-requested from another peer; if the second peer also
+//!   withholds it, the tx is recorded in [`Scanner::withheld`];
 //! - progress flows to a [`ScanSink`]: [`ScanEvent::Tx`],
 //!   [`ScanEvent::Progress`] per fully-scanned height, then
 //!   [`ScanEvent::Done`]; a new [`Scanner`] at a higher `start` resumes;
@@ -97,6 +97,13 @@ pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
 /// scan, every live peer re-scans this many trailing blocks under a
 /// fresh filter partition.
 pub const DEFENSE_WINDOW: u64 = 2000;
+/// P6-X120: how long a live session has for a txid it owes, from its
+/// `merkleblock` or from being asked for it. An empty inbox only says that
+/// the next frame is not here yet. (None in the unit tests: the sessions
+/// they script run on a clock that stands still.)
+const TX_GRACE_MS: u64 = if cfg!(test) { 0 } else { 3_000 };
+/// P6-X120: the most one step adds to [`Scanner::polled_ms`].
+const POLL_STEP_MS: u64 = 1_000;
 /// Debug builds re-walk `mask` in the quiet branch to verify the
 /// [`Scanner::open_heights`] counter ONLY while the pass is this small
 /// (P6-F013, finding 013 item 1): the walk is exactly the O(heights)
@@ -471,9 +478,23 @@ struct Expectation {
     block_hash: Hash256,
     /// A full `tx` for it has been delivered.
     delivered: bool,
-    /// It was already re-requested from a second peer (one re-request;
-    /// after that a miss lands in `withheld`).
-    requeued: bool,
+    /// The second peer it was re-requested from (one re-request; after
+    /// that a miss lands in `withheld`).
+    requeued: Option<usize>,
+    /// It was given up ([`Scanner::mark_withheld`]): its height does not
+    /// wait for it any more (P6-X120).
+    withheld: bool,
+}
+
+/// P6-X120: why a peer will not deliver a txid it owes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// It said so (`notfound`).
+    NotFound,
+    /// Its session is gone, or its script is at its end.
+    Gone,
+    /// Its time ([`TX_GRACE_MS`]) ran out.
+    Late,
 }
 
 /// One recorded filter load (P3-A4-8): what a share's filter was sized
@@ -625,8 +646,15 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     batch_cache: HashMap<usize, std::sync::Arc<Batch>>,
     /// Matched txids we are owed: txid → expectation.
     expected: HashMap<Hash256, Expectation>,
-    /// Per peer: txids it still owes delivery of.
-    pending_from: HashMap<usize, Vec<Hash256>>,
+    /// Per peer: txids it still owes delivery of, and the
+    /// [`Self::polled_ms`] at which each became pending there (P6-X120).
+    pending_from: HashMap<usize, Vec<(Hash256, u64)>>,
+    /// P6-X120: for how long the scanner has been polled, in milliseconds.
+    /// While its caller is busy (it books a batch) nothing is read from the
+    /// peers, so that time is not theirs; nor is a clock that was set.
+    polled_ms: u64,
+    /// The clock ([`Self::now_ms`]) of the last step.
+    polled_at: u64,
     /// Blocks each peer was asked for BEFORE the last re-partition and has
     /// not answered yet (P6-X107), with how often: those answers come first
     /// on the wire and were computed under the filter of that time, which
@@ -930,6 +958,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             batch_cache: HashMap::new(),
             expected: HashMap::new(),
             pending_from: HashMap::new(),
+            polled_ms: 0,
+            polled_at: 0,
             stale_answers: vec![HashMap::new(); n],
             out: vec![false; n],
             delivered: HashSet::new(),
@@ -1199,6 +1229,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// pass still drains.
     pub fn step(&mut self, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let mut acted = false;
+        let now = self.now_ms();
+        self.polled_ms += now.saturating_sub(self.polled_at).min(POLL_STEP_MS);
+        self.polled_at = now;
         // P6-F013 (finding 013, items 2 and 4): drain the session's
         // shared BOUNDED inbound channel (every TCP peer of the session
         // reports its payloads into it, tagged with its index) into the
@@ -1252,7 +1285,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                             if let Some(height) = height {
                                 self.take_stale_answer(i, height);
                             }
-                            acted |= self.resolve_lost(i, hash, false, sink)?;
+                            acted |= self.resolve_lost(i, hash, Lost::NotFound, sink)?;
                         }
                         // inv / islock (PLAN §5.9): the mempool watcher's
                         // surface, not the scanner's — the scanner drives
@@ -2301,10 +2334,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 stage.clear();
             }
             self.inflight[p] = VecDeque::new();
-            for txid in self.pending_from.remove(&p).unwrap_or_default() {
-                let owed = self.pending_from.values().any(|v| v.contains(&txid));
+            for (txid, _) in self.pending_from.remove(&p).unwrap_or_default() {
+                let owed = self.pending_from.keys().any(|&q| self.owes_tx(q, &txid));
+                // P6-X120: one that was given up is settled already.
                 if let Some(e) = self.expected.get(&txid)
                     && !e.delivered
+                    && !e.withheld
                     && !owed
                 {
                     let height = e.height;
@@ -3120,13 +3155,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     tlog!("TRACE pmt-relist peer={p} height={height} txid={txid}");
                     // Already owed (a decoy false positive in a second
                     // peer's share): this peer owes a copy too.
-                    if !self.pending_from.get(&p).is_some_and(|v| v.contains(txid)) {
-                        self.pending_from.entry(p).or_default().push(*txid);
+                    if !self.owes_tx(p, txid) {
+                        self.pending_from
+                            .entry(p)
+                            .or_default()
+                            .push((*txid, self.polled_ms));
                     }
                 }
                 Some(e) => {
                     tlog!(
-                        "TRACE pmt-already peer={p} height={height} txid={txid} exp_h={} delivered={} req={}",
+                        "TRACE pmt-already peer={p} height={height} txid={txid} exp_h={} delivered={} req={:?}",
                         e.height,
                         e.delivered,
                         e.requeued
@@ -3147,11 +3185,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                             height,
                             block_hash: stored.hash(),
                             delivered: false,
-                            requeued: false,
+                            requeued: None,
+                            withheld: false,
                         },
                     );
                     *self.remaining.entry(height).or_insert(0) += 1;
-                    self.pending_from.entry(p).or_default().push(*txid);
+                    self.pending_from
+                        .entry(p)
+                        .or_default()
+                        .push((*txid, self.polled_ms));
                 }
             }
         }
@@ -3208,8 +3250,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         sink: &mut impl ScanSink,
     ) -> Result<(), ScanError> {
         let txid = tx.txid();
-        let (height, block_hash, delivered) = match self.expected.get(&txid) {
-            Some(e) => (e.height, e.block_hash, e.delivered),
+        let (height, block_hash, delivered, withheld) = match self.expected.get(&txid) {
+            Some(e) => (e.height, e.block_hash, e.delivered, e.withheld),
             // An unsolicited tx (no verified PMT match) is relay noise,
             // not bad data: a fresh peer gets an initial broadcast burst.
             // Drop it — it is never delivered, so it cannot hurt the
@@ -3234,11 +3276,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // Duplicates and unsolicited relay noise returned above never
         // reach this point.
         self.note_advance(p);
-        if let Some(c) = self.remaining.get_mut(&height) {
+        if withheld {
+            // P6-X120: it came after all. `mark_withheld` has counted it off
+            // at its height, and another tx there may still be owed. An entry
+            // the caller took with a closed batch stays the caller's.
+            self.withheld.retain(|(t, _)| *t != txid);
+        } else if let Some(c) = self.remaining.get_mut(&height) {
             *c = c.saturating_sub(1);
         }
         if let Some(v) = self.pending_from.get_mut(&p) {
-            v.retain(|t| t != &txid);
+            v.retain(|(t, _)| *t != txid);
         }
         tlog!("TRACE tx-delivered peer={p} txid={txid} height={height}");
         // A delivered tx that pays a watched hash160 mints a new outpoint
@@ -3410,28 +3457,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// Resolve a matched txid peer `from` will not deliver: `notfound`
-    /// (explicit) or the peer going dry (implicit). One re-request from
-    /// another peer; a second miss records the tx as withheld.
+    /// (explicit) or the peer going dry (implicit), see [`Lost`]. One
+    /// re-request from another peer; a second miss records the tx as
+    /// withheld.
     fn resolve_lost(
         &mut self,
         from: usize,
         txid: Hash256,
-        assume_pending: bool,
+        how: Lost,
         sink: &mut impl ScanSink,
     ) -> Result<bool, ScanError> {
-        let mine = if assume_pending {
-            true
-        } else {
-            self.pending_from
-                .get(&from)
-                .is_some_and(|v| v.contains(&txid))
-        };
-        if !mine {
+        if !self.owes_tx(from, &txid) {
             tlog!("TRACE notfound-unsolicited peer={from} txid={txid}");
             return Ok(false); // unsolicited notfound — ignore
         }
         if let Some(v) = self.pending_from.get_mut(&from) {
-            v.retain(|t| t != &txid);
+            v.retain(|(t, _)| *t != txid);
         }
         let (height, delivered, requeued) = match self.expected.get(&txid) {
             Some(e) => (e.height, e.delivered, e.requeued),
@@ -3443,9 +3484,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         // A genuine settlement of an owed txid — advance (PLAN §5.3):
         // whatever happens next (re-request or withhold), this peer is
-        // done with it.
-        self.note_advance(from);
-        if requeued {
+        // done with it. P6-X120: not when its time ran out, for it said
+        // nothing.
+        if how != Lost::Late {
+            self.note_advance(from);
+        }
+        if let Some(to) = requeued {
+            // P6-X120: two peers listed it, and the re-request has its own
+            // time.
+            if how != Lost::NotFound && to != from && self.in_time(to, &txid) {
+                return Ok(false);
+            }
             // Second peer also withheld it: record for the missing-tx
             // defence (re-scan with every live peer).
             self.mark_withheld(txid, height, sink);
@@ -3460,9 +3509,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 match self.peers[to].request_txs(std::slice::from_ref(&txid)) {
                     Ok(()) => {
                         if let Some(e) = self.expected.get_mut(&txid) {
-                            e.requeued = true;
+                            e.requeued = Some(to);
                         }
-                        self.pending_from.entry(to).or_default().push(txid);
+                        // P6-X120: its time starts now, also when it had
+                        // listed the tx itself. Its stall clock does too, as
+                        // when an empty inbox settled a re-request at once.
+                        let owed = self.pending_from.entry(to).or_default();
+                        owed.retain(|(t, _)| *t != txid);
+                        owed.push((txid, self.polled_ms));
+                        self.note_advance(to);
                         asked = true;
                         tlog!("TRACE requeue txid={txid} from={from} to={to}");
                         break;
@@ -3478,6 +3533,28 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether peer `p` still owes `txid`.
+    fn owes_tx(&self, p: usize, txid: &Hash256) -> bool {
+        self.pending_from
+            .get(&p)
+            .is_some_and(|v| v.iter().any(|(t, _)| t == txid))
+    }
+
+    /// P6-X120: whether peer `p` owes `txid` and still has time for it.
+    fn in_time(&self, p: usize, txid: &Hash256) -> bool {
+        let owed = self.pending_from.get(&p).into_iter().flatten();
+        !self.gone(p)
+            && owed
+                .filter(|(t, _)| t == txid)
+                .any(|(_, since)| self.polled_ms < since + TX_GRACE_MS)
+    }
+
+    /// Whether nothing more comes from peer `p`: its session is dead, or its
+    /// script is at its end.
+    fn gone(&self, p: usize) -> bool {
+        self.peers[p].exhausted() || self.peers[p].dead()
     }
 
     /// Pick the first non-banned, non-DEAD peer other than `exclude`.
@@ -3497,18 +3574,28 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// Peer `i` has no pending message: whatever it still owes is lost —
-    /// re-request (or withhold) each of those txids.
+    /// re-request (or withhold) each of those txids. P6-X120: the next frame
+    /// of a live session may come any moment, so only what it has owed for
+    /// [`TX_GRACE_MS`] is lost. The rest stays pending and its heights open.
     fn flush_dry_peer(&mut self, i: usize, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
-        let pending = self.pending_from.remove(&i).unwrap_or_default();
-        if !pending.is_empty() {
-            tlog!("TRACE flush-dry peer={i} pending={}", pending.len());
-            for txid in &pending {
+        let Some(owed) = self.pending_from.get(&i).filter(|v| !v.is_empty()) else {
+            return Ok(false);
+        };
+        let how = if self.gone(i) { Lost::Gone } else { Lost::Late };
+        let lost: Vec<Hash256> = owed
+            .iter()
+            .filter(|(_, since)| how == Lost::Gone || self.polled_ms >= since + TX_GRACE_MS)
+            .map(|(txid, _)| *txid)
+            .collect();
+        if !lost.is_empty() {
+            tlog!("TRACE flush-dry peer={i} pending={}", lost.len());
+            for txid in &lost {
                 tlog!("TRACE flush-dry-txid peer={i} txid={txid}");
             }
         }
         let mut acted = false;
-        for txid in pending {
-            acted |= self.resolve_lost(i, txid, true, sink)?;
+        for txid in lost {
+            acted |= self.resolve_lost(i, txid, how, sink)?;
         }
         Ok(acted)
     }
@@ -3523,6 +3610,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             *c = c.saturating_sub(1);
         }
         self.withheld.push((txid, height));
+        if let Some(e) = self.expected.get_mut(&txid) {
+            e.withheld = true;
+        }
         // The defence debt is settled (the tx is gone, not merely
         // undelivered) — no later copy can re-trigger the adjudication.
         self.defence_owed.remove(&txid);

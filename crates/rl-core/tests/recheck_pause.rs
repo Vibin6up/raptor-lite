@@ -1029,3 +1029,174 @@ fn x69e_c2_a_stop_during_the_pass_end_fetch_leaves_no_cursor() {
         );
     }
 }
+
+// ---- P6-X120: a long withheld list ends between two slices ----
+
+/// 300 blocks in one batch, with a withheld txid in each.
+struct HeldSide {
+    base: BaseSide,
+    withheld: Vec<(Hash256, u64)>,
+}
+
+impl SpvSide for HeldSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: 300,
+            ..self.base.headers()?
+        })
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        self.base.sml(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError> {
+        self.base.chainlock(tip)
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.base.scan(watch, start)
+    }
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        let held = |(_, h): &&(Hash256, u64)| *h >= start;
+        Ok(ScanBatch {
+            scanned: 300,
+            withheld: self.withheld.iter().filter(held).copied().collect(),
+            ..self.base.scan_batch(watch, start)?
+        })
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        self.base.mempool()
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// Serves every block; `flag` (a pause, or the app closes) goes up at the
+/// first one.
+struct FlagFetcher {
+    blocks: Vec<Block>,
+    asked: Mutex<Vec<Hash256>>,
+    flag: Arc<AtomicBool>,
+}
+
+impl HiddenBlockFetcher for FlagFetcher {
+    fn fetch<'a>(
+        &'a self,
+        hash: Hash256,
+    ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>> {
+        self.flag.store(true, Ordering::SeqCst);
+        self.asked.lock().unwrap().push(hash);
+        let block = self.blocks.iter().find(|b| b.header.hash() == hash);
+        let block = block.unwrap().clone();
+        Box::pin(async move { Ok(block) })
+    }
+}
+
+/// The user pauses, or closes the app, while the first blocks of a long
+/// withheld list are fetched: that slice is settled, the rest is kept for
+/// the next start, and the floor its coin owes is stored.
+#[test]
+fn x120_a_stop_between_two_slices_keeps_the_rest_withheld() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for closes in [false, true] {
+        let mut header = BlockHeader {
+            version: 0,
+            prev_block: Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            time: 1_614_369_600,
+            bits: 0,
+            nonce: 0,
+        };
+        let (mut blocks, mut withheld) = (Vec::new(), Vec::new());
+        for h in 1..=300u64 {
+            let payee = if [50, 200].contains(&h) { &PAYEE } else { &FAR };
+            let coinbase = RawTx {
+                inputs: Vec::new(),
+                ..pay(&FAR, outpoint(Hash256::ZERO))
+            };
+            let tx = pay(payee, outpoint(Hash256::of(&h.to_le_bytes())));
+            withheld.push((tx.txid(), h));
+            header.merkle_root = merkle_root_mutated(&[coinbase.txid(), tx.txid()]).0;
+            blocks.push(Block {
+                header,
+                transactions: vec![coinbase, tx],
+            });
+            header.prev_block = header.hash();
+        }
+        let hashes: Vec<Hash256> = blocks.iter().map(|b| b.header.hash()).collect();
+        let (_rt, _rx, db_path, base, starts) = floor_fixture("x120", 0);
+        set(&db_path, "scanned_height", "0");
+        set(&db_path, "scan_growth_floor", "");
+        let chain_dir = db_path.with_file_name("chain");
+        std::fs::create_dir_all(&chain_dir).unwrap();
+        let mut store = Store::open_cold(&chain_dir, 1).unwrap();
+        for block in &blocks {
+            store.append(&block.header).unwrap();
+        }
+        store.dat.flush().unwrap();
+        drop(store);
+        let wallet = BookWallet::new(&db_path, false);
+        let flag = Arc::new(AtomicBool::new(false));
+        let fetcher = Arc::new(FlagFetcher {
+            blocks: blocks.clone(),
+            asked: Mutex::new(Vec::new()),
+            flag: flag.clone(),
+        });
+        let start = || {
+            let wired: Arc<dyn HiddenBlockFetcher> = fetcher.clone();
+            let ledger = Ledger::open(db_path.with_file_name("ledger.sqlite"), Params::REGTEST);
+            SpvRuntime::new(
+                Chain::Regtest,
+                Arc::new(HeldSide {
+                    base: BaseSide {
+                        base: base.clone(),
+                        starts: starts.clone(),
+                    },
+                    withheld: withheld.clone(),
+                }),
+                None,
+                broadcast::channel::<Event>(256).0,
+                Box::new(|| 1_700_000_000u64),
+                Some(ledger.unwrap()),
+            )
+            .with_wallet_db(Some(db_path.clone()))
+            .with_chain_dir(chain_dir.clone())
+            .with_hidden_fetcher(Some(wired))
+            .startup(&wallet)
+        };
+        if closes {
+            rl_spv::scan::scanner::set_stop_flag(Some(flag.clone()));
+        } else {
+            rl_spv::scan::scanner::set_scan_pause(Some(flag.clone()));
+        }
+        let first = start();
+        rl_spv::scan::scanner::set_stop_flag(None);
+        rl_spv::scan::scanner::set_scan_pause(None);
+        assert_eq!(first.is_err(), closes, "{first:?}");
+        assert_eq!(*fetcher.asked.lock().unwrap(), hashes[..128], "one slice");
+        assert_eq!(
+            setting(&db_path, "scanned_height").as_deref(),
+            Some("128"),
+            "the rest keeps its cap"
+        );
+        let tx = |h: usize| &blocks[h - 1].transactions[1];
+        assert!(booked(&db_path, tx(50)) && !booked(&db_path, tx(200)));
+        assert_eq!(setting(&db_path, "scan_growth_floor").as_deref(), Some("0"));
+
+        fetcher.asked.lock().unwrap().clear();
+        start().expect("the next start completes");
+        // The floor's re-check first; then the rest, from where it stopped.
+        assert_eq!(fetcher.asked.lock().unwrap()[128..300], hashes[128..]);
+        assert!(booked(&db_path, tx(200)));
+        assert_eq!(
+            setting(&db_path, "scanned_height").as_deref(),
+            Some("300"),
+            "nothing is withheld any more"
+        );
+    }
+}

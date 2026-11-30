@@ -7497,6 +7497,10 @@ impl SpvRuntime {
     /// the original (capped) state in place. Never runs while the scan
     /// is paused.
     ///
+    /// P6-X120: at most `SLICE` blocks are held at a time. A pause or a
+    /// closing app ends it between two slices; the heights not looked at
+    /// keep their cap.
+    ///
     /// P6-X19 (X19-R finding 2): `floor` is the scanning pass's growth
     /// floor (`start - 1`): a booked payment's mark that grows the window
     /// stores it ([`Self::mark_payees`]). The re-check passes its own floor
@@ -7554,36 +7558,18 @@ impl SpvRuntime {
         // the same shape as the catch-up pass' `block_on`.
         let rt = crate::driver::small_runtime()
             .map_err(|e| CoreError::Other(format!("scan-resolve: {e}")))?;
-        // P6-F014b: the whole plan in ONE fetch — `fetch_full_blocks`
+        // P6-F014b: a whole slice in ONE fetch — `fetch_full_blocks`
         // spreads the 16-block chunks across the wired peers
         // concurrently (one kept-open connection per peer), so the
         // scan-resolve pass no longer pays one handshake per chunk. The
         // step slot keeps the scan line honest while it runs
         // (finding 014 item 5).
+        // P6-X120: 2,900 blocks in one fetch held 1.3 GB.
+        const SLICE: usize = 128;
         let step = format!(
             "checking {} withheld transactions",
             group_digits(withheld.len() as u64)
         );
-        set_sync_step(Some(step));
-        nudge_sync_progress();
-        let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
-            let hashes: Vec<Hash256> = plan.iter().map(|(_, h)| *h).collect();
-            let results = fetcher.fetch_many(&hashes, None).await;
-            let mut out = Vec::with_capacity(plan.len());
-            for ((height, hash), result) in plan.iter().zip(results) {
-                match result {
-                    Ok(block) => out.push((*height, *hash, Some(block))),
-                    Err(e) => {
-                        // endpoint + height only (rule 8): the height
-                        // stays unresolved — the cap stands for it.
-                        eprintln!("scan-resolve: {e} (height {height})");
-                    }
-                }
-            }
-            out
-        });
-        set_sync_step(None);
-        nudge_sync_progress();
         let mut survivors: Vec<(Hash256, u64)> = withheld
             .iter()
             .filter(|(_, h)| unplanned.contains(h))
@@ -7591,89 +7577,121 @@ impl SpvRuntime {
             .collect();
         let mut dropped = 0usize;
         let mut booked = 0usize;
-        for (height, block_hash) in plan.iter() {
-            let Some(block) = fetched
-                .iter()
-                .find(|(h, _, _)| h == height)
-                .and_then(|(_, _, b)| b.as_ref())
-            else {
-                // No endpoint served the block: the safe default — every
-                // withheld entry at this height stays under the cap.
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
-            };
-            // Decoded INSIDE the pool's handle (a `raw_at` byte slice
-            // cannot outlive the call).
-            let Some(root) = pool
-                .with_store(|st| {
-                    let raw = st.dat.raw_at(*height)?;
-                    let hdr = BlockHeader::decode(&mut Decoder::new(&raw)).ok()?;
-                    Some(hdr.merkle_root)
-                })
-                .ok()
-                .flatten()
-            else {
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
-            };
-            if let Err(e) = verify_full_block(block, root) {
-                eprintln!(
-                    "scan-resolve: height {height}: block failed verification ({e:?}); the cap stands"
+        for slice in plan.chunks(SLICE) {
+            if rl_spv::scan::scanner::scan_paused() || rl_spv::scan::scanner::stop_requested() {
+                let low = slice.first().map_or(u64::MAX, |(h, _)| *h);
+                survivors.extend(
+                    withheld
+                        .iter()
+                        .filter(|(_, h)| *h >= low && !unplanned.contains(h))
+                        .cloned(),
                 );
-                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
-                continue;
+                break;
             }
-            for (txid, h) in withheld.iter().filter(|(_, hh)| hh == height).cloned() {
-                let Some(tx) = block.transactions.iter().find(|t| t.txid() == txid) else {
-                    // PMT-verified yet absent from its own verified block
-                    // (the stored header no longer matches the chain):
-                    // treat it as unserved — the cap stands.
-                    survivors.push((txid, h));
-                    continue;
-                };
-                if !self.watches(tx) {
-                    // Served and unrelated: the bloom false positive the
-                    // filter is designed for (2 % by default) — drop it;
-                    // it caps nothing.
-                    dropped += 1;
-                    continue;
-                }
-                // A genuine withheld payment: the bytes arrived. Book it
-                // exactly like a hidden-catch-up find (P4-B1-F6 decision
-                // 3) and keep it withheld — the cap and the warning stand
-                // (F20 intact), and the next sync re-asks it.
-                self.note_verified_header_time(h, *block_hash)?;
-                // The batch loop's order: the paid-address rows persist
-                // BEFORE the booking (P5-A0-F3).
-                let mut seen: Vec<Hash160> = Vec::new();
-                for out in &tx.outputs {
-                    if let Some(hh) = Self::payout_hash160(&out.script)
-                        && self.watch_members.contains(&hh)
-                        && !seen.contains(&hh)
-                    {
-                        seen.push(hh);
+            set_sync_step(Some(step.clone()));
+            nudge_sync_progress();
+            let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
+                let hashes: Vec<Hash256> = slice.iter().map(|(_, h)| *h).collect();
+                let results = fetcher.fetch_many(&hashes, None).await;
+                let mut out = Vec::with_capacity(slice.len());
+                for ((height, hash), result) in slice.iter().zip(results) {
+                    match result {
+                        Ok(block) => out.push((*height, *hash, Some(block))),
+                        Err(e) => {
+                            // endpoint + height only (rule 8): the height
+                            // stays unresolved — the cap stands for it.
+                            eprintln!("scan-resolve: {e} (height {height})");
+                        }
                     }
                 }
-                self.mark_payees(wallet, &seen, floor)?;
-                let already = self
-                    .ledger
-                    .as_ref()
-                    .and_then(|l| l.status_of(&tx.txid()).ok())
-                    .flatten();
-                if !matches!(already, Some(TxStatus::Confirmed) | Some(TxStatus::Final)) {
-                    self.apply_ledger(&LedgerEvent::Mined {
-                        tx: tx.clone(),
-                        height: h,
-                        block_hash: *block_hash,
-                    })?;
-                    booked += 1;
+                out
+            });
+            set_sync_step(None);
+            nudge_sync_progress();
+            for (height, block_hash) in slice {
+                let Some(block) = fetched
+                    .iter()
+                    .find(|(h, _, _)| h == height)
+                    .and_then(|(_, _, b)| b.as_ref())
+                else {
+                    // No endpoint served the block: the safe default — every
+                    // withheld entry at this height stays under the cap.
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
+                };
+                // Decoded INSIDE the pool's handle (a `raw_at` byte slice
+                // cannot outlive the call).
+                let Some(root) = pool
+                    .with_store(|st| {
+                        let raw = st.dat.raw_at(*height)?;
+                        let hdr = BlockHeader::decode(&mut Decoder::new(&raw)).ok()?;
+                        Some(hdr.merkle_root)
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
+                };
+                if let Err(e) = verify_full_block(block, root) {
+                    eprintln!(
+                        "scan-resolve: height {height}: block failed verification ({e:?}); the cap stands"
+                    );
+                    survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                    continue;
                 }
-                // P6-X69 (the cap rule): read from its merkle-verified
-                // full block and booked (or Confirmed/Final already), the
-                // entry is settled and caps nothing. The marker means
-                // "everything at or below is scanned and booked", and it
-                // is. Before, one such payment made every round and every
-                // start scan again from its height, for good.
+                for (txid, h) in withheld.iter().filter(|(_, hh)| hh == height).cloned() {
+                    let Some(tx) = block.transactions.iter().find(|t| t.txid() == txid) else {
+                        // PMT-verified yet absent from its own verified block
+                        // (the stored header no longer matches the chain):
+                        // treat it as unserved — the cap stands.
+                        survivors.push((txid, h));
+                        continue;
+                    };
+                    if !self.watches(tx) {
+                        // Served and unrelated: the bloom false positive the
+                        // filter is designed for (2 % by default) — drop it;
+                        // it caps nothing.
+                        dropped += 1;
+                        continue;
+                    }
+                    // A genuine withheld payment: the bytes arrived. Book it
+                    // exactly like a hidden-catch-up find (P4-B1-F6 decision
+                    // 3) and keep it withheld — the cap and the warning stand
+                    // (F20 intact), and the next sync re-asks it.
+                    self.note_verified_header_time(h, *block_hash)?;
+                    // The batch loop's order: the paid-address rows persist
+                    // BEFORE the booking (P5-A0-F3).
+                    let mut seen: Vec<Hash160> = Vec::new();
+                    for out in &tx.outputs {
+                        if let Some(hh) = Self::payout_hash160(&out.script)
+                            && self.watch_members.contains(&hh)
+                            && !seen.contains(&hh)
+                        {
+                            seen.push(hh);
+                        }
+                    }
+                    self.mark_payees(wallet, &seen, floor)?;
+                    let already = self
+                        .ledger
+                        .as_ref()
+                        .and_then(|l| l.status_of(&tx.txid()).ok())
+                        .flatten();
+                    if !matches!(already, Some(TxStatus::Confirmed) | Some(TxStatus::Final)) {
+                        self.apply_ledger(&LedgerEvent::Mined {
+                            tx: tx.clone(),
+                            height: h,
+                            block_hash: *block_hash,
+                        })?;
+                        booked += 1;
+                    }
+                    // P6-X69 (the cap rule): read from its merkle-verified
+                    // full block and booked (or Confirmed/Final already), the
+                    // entry is settled and caps nothing. The marker means
+                    // "everything at or below is scanned and booked", and it
+                    // is. Before, one such payment made every round and every
+                    // start scan again from its height, for good.
+                }
             }
         }
         // P6-X69: a coin booked here is a watch gain no batch saw: its

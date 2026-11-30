@@ -3102,20 +3102,30 @@ fn a_withheld_tx_that_comes_late_does_not_stop_the_next_pass() {
             }) as Box<dyn ScanPeer>
         })
         .collect();
+    let steps = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let t = Arc::clone(&steps);
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
         peers,
         watch,
         PART_KEY,
         StdRng::seed_from_u64(7),
-        Box::new(|| NOW),
+        // P6-X120: these are live peers, so the tx is given up on the clock:
+        // 100 ms per step.
+        Box::new(move || NOW + (t.load(Ordering::Relaxed) / 10) as u32),
         0,
         ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
-    scanner.run(&mut sink).unwrap();
-    assert_eq!(scanner.withheld(), [(txids[1], 2900)], "given up first");
+    let mut given_up = Vec::new();
+    while !scanner.step(&mut sink).unwrap() {
+        assert!(steps.fetch_add(1, Ordering::Relaxed) < 10_000, "it ends");
+        given_up.extend(scanner.withheld().iter().copied());
+    }
+    given_up.dedup();
+    assert_eq!(given_up, [(txids[1], 2900)], "given up first");
+    assert!(scanner.withheld().is_empty(), "and not withheld in the end");
     let seen: BTreeSet<Hash256> = sink
         .0
         .iter()
@@ -3595,4 +3605,539 @@ fn banned_peer_inbox_messages_are_dropped() {
         0,
         "peer 0's messages were dropped and peer 1's one was consumed"
     );
+}
+
+// --------------------------------------------------------------------
+// P6-X120 — a live session has time for a txid it owes: an empty inbox
+// only says that the next frame is not here yet
+// --------------------------------------------------------------------
+
+/// A message, and when (on the test's clock, ms) the peer sends it.
+type Script = Vec<(u64, ScanMessage)>;
+
+/// A live session that sends its script, whatever it is asked.
+struct TimedPeer {
+    log: Arc<Mutex<PeerLog>>,
+    clock_ms: Arc<std::sync::atomic::AtomicU64>,
+    script: std::collections::VecDeque<(u64, ScanMessage)>,
+    /// The session closes then.
+    closes_ms: u64,
+    disconnected: bool,
+}
+
+impl ScanPeer for TimedPeer {
+    fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        Ok(())
+    }
+    fn request_filtered_blocks(&mut self, _hs: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        Ok(())
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+    fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        Ok(())
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        let now = self.clock_ms.load(Ordering::Relaxed);
+        let due = self.script.front().is_some_and(|(at, _)| *at <= now);
+        if !due || self.dead() {
+            return None;
+        }
+        self.script.pop_front().map(|(_, msg)| msg)
+    }
+    fn exhausted(&self) -> bool {
+        self.disconnected || self.clock_ms.load(Ordering::Relaxed) >= self.closes_ms
+    }
+    fn dead(&self) -> bool {
+        self.exhausted()
+    }
+    fn disconnect(&mut self) {
+        self.disconnected = true;
+        self.log.lock().unwrap().disconnected = true;
+    }
+}
+
+/// The merkleblock of height `h` at `at` ms, matching `matched`.
+fn mb_at(at: u64, blocks: &[Block], h: u64, matched: &[usize]) -> (u64, ScanMessage) {
+    let mb = merkleblock(&blocks[h as usize], matched);
+    (at, ScanMessage::MerkleBlock(mb))
+}
+
+/// Every block at 0 ms, matching the first tx of height `lists`.
+fn all_blocks(blocks: &[Block], lists: Option<u64>) -> Script {
+    (0..blocks.len() as u64)
+        .map(|h| mb_at(0, blocks, h, matched_at(h, lists.unwrap_or(u64::MAX))))
+        .collect()
+}
+
+/// A scanner over [`TimedPeer`]s, 50 ms a step.
+struct TimedScan {
+    scanner: TestScanner,
+    clock_ms: Arc<std::sync::atomic::AtomicU64>,
+    logs: Vec<Arc<Mutex<PeerLog>>>,
+    sink: VecSink,
+}
+
+impl TimedScan {
+    fn new(blocks: &[Block], scripts: Vec<Script>) -> Self {
+        let scripts = scripts.into_iter().map(|s| (s, u64::MAX)).collect();
+        Self::closing(blocks, scripts)
+    }
+
+    /// Each peer with the time its session closes.
+    fn closing(blocks: &[Block], scripts: Vec<(Script, u64)>) -> Self {
+        let clock_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut logs = Vec::new();
+        let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+        for (script, closes_ms) in scripts {
+            let log = Arc::new(Mutex::new(PeerLog::default()));
+            logs.push(Arc::clone(&log));
+            peers.push(Box::new(TimedPeer {
+                log,
+                clock_ms: Arc::clone(&clock_ms),
+                script: script.into(),
+                closes_ms,
+                disconnected: false,
+            }));
+        }
+        let t = Arc::clone(&clock_ms);
+        let scanner = TestScanner::new(
+            mem_headers(blocks),
+            peers,
+            watch_set(),
+            PART_KEY,
+            StdRng::seed_from_u64(120),
+            Box::new(move || NOW + (t.load(Ordering::Relaxed) / 1000) as u32),
+            0,
+            ScanControl::default(),
+        )
+        .unwrap();
+        Self {
+            scanner,
+            clock_ms,
+            logs,
+            sink: VecSink::default(),
+        }
+    }
+
+    /// Step up to `ms` on the test's clock.
+    fn run_to(&mut self, ms: u64) {
+        while self.clock_ms.load(Ordering::Relaxed) < ms {
+            self.scanner.step(&mut self.sink).expect("the scan goes on");
+            self.clock_ms.fetch_add(50, Ordering::Relaxed);
+        }
+    }
+
+    /// Every txid asked for again: the peer asked, and the txid.
+    fn asked(&self) -> Vec<(usize, Hash256)> {
+        let mut out = Vec::new();
+        for (i, log) in self.logs.iter().enumerate() {
+            let log = log.lock().unwrap();
+            out.extend(log.requested_txs.iter().flatten().map(|t| (i, *t)));
+        }
+        out
+    }
+
+    fn scanned(&self, h: u64) -> bool {
+        self.scanner.progress().contains(&h)
+    }
+
+    fn delivered(&self, txid: Hash256) -> usize {
+        let is = |e: &&ScanEvent| matches!(e, ScanEvent::Tx { tx, .. } if tx.txid() == txid);
+        self.sink.0.iter().filter(is).count()
+    }
+}
+
+/// The measured case: a merkleblock, nothing for a while, then its tx.
+#[test]
+fn x120_a_tx_behind_its_merkleblock_is_waited_for() {
+    let blocks = build_chain(5);
+    let tx = blocks[2].txs[0].clone();
+    let mut a = all_blocks(&blocks, Some(2));
+    a.push((2_000, ScanMessage::Tx(tx.clone())));
+    let mut s = TimedScan::new(&blocks, vec![a, all_blocks(&blocks, None)]);
+    let t0 = Instant::now();
+    s.run_to(2_000);
+    assert_eq!(s.asked(), [], "nobody is asked again");
+    assert!(s.scanner.withheld().is_empty());
+    assert!(!s.scanned(2) && s.scanned(1) && s.scanned(4));
+    // 40 steps, of which 5 had something to do; a quiet one waits 10 ms.
+    assert!(t0.elapsed() >= Duration::from_millis(300), "no busy loop");
+    s.run_to(2_500);
+    assert_eq!(s.delivered(tx.txid()), 1);
+    assert!(s.scanned(2));
+    assert_eq!(s.asked(), []);
+    assert!(s.scanner.withheld().is_empty());
+}
+
+/// It never comes: one re-request after the grace, withheld after another,
+/// and the height is done then. The peer's other blocks count meanwhile.
+#[test]
+fn x120_a_tx_that_never_comes_is_withheld_two_graces_later() {
+    let blocks = build_chain(60);
+    let txid = blocks[2].ids[0];
+    let a = (0..60u64)
+        .map(|h| {
+            mb_at(
+                if h < 5 { 0 } else { 100 * h },
+                &blocks,
+                h,
+                matched_at(h, 2),
+            )
+        })
+        .collect();
+    let mut s = TimedScan::new(&blocks, vec![a, all_blocks(&blocks, None)]);
+    s.run_to(2_900);
+    assert_eq!(s.asked(), []);
+    assert!(s.scanned(28) && !s.scanned(2), "its other blocks count");
+    s.run_to(3_200);
+    assert_eq!(s.asked(), [(1, txid)], "one re-request");
+    s.run_to(5_900);
+    assert!(s.scanner.withheld().is_empty(), "which has its own time");
+    assert!(s.scanned(58) && !s.scanned(2));
+    s.run_to(6_200);
+    assert_eq!(s.asked(), [(1, txid)]);
+    assert_eq!(s.scanner.withheld(), [(txid, 2)]);
+    assert_eq!(
+        *s.scanner.progress(),
+        (0..60).collect::<BTreeSet<u64>>(),
+        "all heights are done"
+    );
+}
+
+/// Two peers list it and neither delivers: still one re-request and one
+/// grace for it, whether a lister or a third peer is asked.
+#[test]
+fn x120_two_listers_still_give_the_rerequest_its_time() {
+    let blocks = build_chain(5);
+    let txid = blocks[2].ids[0];
+    for (listers, asks) in [([0, 1], 1), ([1, 2], 0)] {
+        let scripts = (0..3)
+            .map(|i| all_blocks(&blocks, listers.contains(&i).then_some(2)))
+            .collect();
+        let mut s = TimedScan::new(&blocks, scripts);
+        s.run_to(2_900);
+        assert_eq!(s.asked(), [], "{listers:?}");
+        s.run_to(5_900);
+        assert_eq!(s.asked(), [(asks, txid)], "{listers:?}");
+        assert!(
+            s.scanner.withheld().is_empty() && !s.scanned(2),
+            "{listers:?}"
+        );
+        s.run_to(6_300);
+        assert_eq!(s.asked(), [(asks, txid)], "{listers:?}");
+        assert_eq!(s.scanner.withheld(), [(txid, 2)], "{listers:?}");
+        assert!(s.scanned(2), "{listers:?}");
+    }
+}
+
+/// The time is the time the scanner listens: while the caller is busy
+/// nothing is read. And a clock that is set back does not hold it up.
+#[test]
+fn x120_a_busy_caller_and_a_clock_set_back() {
+    let blocks = build_chain(5);
+    let tx = blocks[2].txs[0].clone();
+    let mut a = all_blocks(&blocks, Some(2));
+    a.push((10_500, ScanMessage::Tx(tx.clone())));
+    let mut s = TimedScan::new(&blocks, vec![a, all_blocks(&blocks, None)]);
+    s.run_to(500);
+    s.clock_ms.store(10_000, Ordering::Relaxed); // booking a batch
+    s.run_to(10_700);
+    assert_eq!((s.asked(), s.delivered(tx.txid())), (vec![], 1));
+
+    let scripts = vec![all_blocks(&blocks, Some(2)), all_blocks(&blocks, None)];
+    let mut s = TimedScan::new(&blocks, scripts);
+    s.clock_ms.store(3_600_000, Ordering::Relaxed);
+    s.run_to(3_600_500);
+    s.clock_ms.store(0, Ordering::Relaxed);
+    s.run_to(4_200);
+    assert_eq!(s.asked(), [(1, tx.txid())]);
+}
+
+/// A peer that dies inside the grace: another one is asked at once.
+#[test]
+fn x120_a_dead_peers_tx_is_asked_for_at_once() {
+    let blocks = build_chain(5);
+    let tx = blocks[2].txs[0].clone();
+    let mut b = all_blocks(&blocks, None);
+    b.push((1_500, ScanMessage::Tx(tx.clone())));
+    let scripts = vec![
+        (all_blocks(&blocks, Some(2)), 1_000),
+        (b, u64::MAX),
+        (all_blocks(&blocks, None), u64::MAX),
+    ];
+    let mut s = TimedScan::closing(&blocks, scripts);
+    s.run_to(1_000);
+    assert_eq!(s.asked(), [], "it lives");
+    s.run_to(1_050); // one step
+    assert_eq!(s.asked(), [(1, tx.txid())]);
+    s.run_to(1_600);
+    assert_eq!(s.delivered(tx.txid()), 1);
+    assert!(s.scanned(2) && s.scanner.withheld().is_empty());
+}
+
+/// The stall rule's time stands: a peer silent after it listed a tx goes
+/// ten seconds after its last block, not after its grace.
+#[test]
+fn x120_the_grace_moves_no_stall_clock() {
+    let blocks = build_chain(20);
+    let a = all_blocks(&blocks, Some(2)).into_iter().take(5).collect();
+    let others = || all_blocks(&blocks, None);
+    let mut s = TimedScan::new(&blocks, vec![a, others(), others()]);
+    s.run_to(9_900);
+    assert_eq!(s.asked().len(), 1, "the grace is over");
+    assert!(!s.logs[0].lock().unwrap().disconnected);
+    s.run_to(11_000);
+    assert!(s.logs[0].lock().unwrap().disconnected);
+
+    // A silent peer that is asked for the tx instead: ten seconds after that.
+    let b = all_blocks(&blocks, None).into_iter().take(5).collect();
+    let scripts = vec![all_blocks(&blocks, Some(2)), b, others()];
+    let mut s = TimedScan::new(&blocks, scripts);
+    s.run_to(12_000);
+    assert_eq!(s.asked(), [(1, blocks[2].ids[0])]);
+    assert!(!s.logs[1].lock().unwrap().disconnected);
+    s.run_to(14_500);
+    assert!(s.logs[1].lock().unwrap().disconnected);
+}
+
+/// Two matched txs at one height. The first is given up and then arrives
+/// late; the height is not done until the second one is settled too. No
+/// peer is ever silent here, so it is not about the grace.
+#[test]
+fn x120_a_late_delivery_is_not_counted_off_twice() {
+    let blocks = build_chain(5);
+    let txs = &blocks[2].txs;
+    let noise = |from: u64, to: u64| {
+        (from..to)
+            .step_by(50)
+            .map(|at| (at, ScanMessage::Inv(Vec::new())))
+    };
+    let mut a = vec![mb_at(0, &blocks, 2, &[0, 1])];
+    a.push((50, ScanMessage::NotFound(txs[0].txid())));
+    a.extend(noise(100, 500));
+    a.push((500, ScanMessage::Tx(txs[0].clone())));
+    a.extend(noise(550, 2_000));
+    a.push((2_000, ScanMessage::Tx(txs[1].clone())));
+    let mut b = vec![mb_at(0, &blocks, 2, &[])];
+    b.extend(noise(50, 200));
+    b.push((200, ScanMessage::NotFound(txs[0].txid())));
+    b.extend(noise(250, 2_000));
+    let mut s = TimedScan::new(&blocks, vec![a, b]);
+    s.run_to(450);
+    assert_eq!(s.scanner.withheld(), [(txs[0].txid(), 2)], "given up");
+    s.run_to(1_900);
+    assert_eq!(s.delivered(txs[0].txid()), 1, "late");
+    assert!(!s.scanned(2), "the second tx is still owed");
+    s.run_to(2_100);
+    assert_eq!(s.delivered(txs[1].txid()), 1);
+    assert!(s.scanned(2));
+    assert!(s.scanner.withheld().is_empty());
+}
+
+/// A late delivery takes the tx off the list the next batch is closed with.
+/// A batch closed before has its own copy (rl-core resolves that one).
+#[test]
+fn x120_a_late_delivery_leaves_the_withheld_list() {
+    let blocks = build_chain(5);
+    let tx = blocks[2].txs[0].clone();
+    let mut a = all_blocks(&blocks, Some(2));
+    a.push((100, ScanMessage::NotFound(tx.txid())));
+    a.push((1_000, ScanMessage::Tx(tx.clone())));
+    let mut b = all_blocks(&blocks, None);
+    b.push((400, ScanMessage::NotFound(tx.txid())));
+    let mut s = TimedScan::new(&blocks, vec![a, b]);
+    s.run_to(900);
+    let closed_before = s.scanner.withheld().to_vec();
+    assert_eq!(closed_before, [(tx.txid(), 2)], "`notfound` needs no grace");
+    assert!(s.scanned(2));
+    s.run_to(1_200);
+    assert_eq!(s.delivered(tx.txid()), 1);
+    assert!(
+        s.scanner.withheld().is_empty(),
+        "closed after: not withheld"
+    );
+    assert_eq!(closed_before, [(tx.txid(), 2)]);
+}
+
+/// A tx was given up, then a third peer lists it too and is banned before
+/// it can deliver. The tx stays settled: listed again by the block's next
+/// answers, it does not hold the height for good.
+#[test]
+fn x120_a_peer_leaving_with_a_tx_already_given_up_holds_no_height() {
+    let blocks = build_chain(5);
+    let txid = blocks[2].ids[0];
+    let again = |at: u64, lists: Option<u64>| {
+        let later = all_blocks(&blocks, lists).into_iter();
+        later.map(move |(_, msg)| (at, msg)).collect::<Script>()
+    };
+    let mut a = all_blocks(&blocks, Some(2));
+    a.push((100, ScanMessage::NotFound(txid)));
+    a.extend(again(2_000, Some(2)));
+    let mut b = all_blocks(&blocks, None);
+    b.push((400, ScanMessage::NotFound(txid)));
+    b.extend(again(2_000, None));
+    let forged = corrupt(merkleblock(&blocks[3], &[]));
+    let c = vec![
+        mb_at(1_000, &blocks, 2, &[0]),
+        (1_000, ScanMessage::MerkleBlock(forged)),
+    ];
+    // What the fourth was asked before the ban, and again after it.
+    let mut d = again(1_500, None);
+    d.extend(again(2_000, None));
+    let mut s = TimedScan::new(&blocks, vec![a, b, c, d]);
+    s.run_to(900);
+    assert_eq!(s.scanner.withheld(), [(txid, 2)], "given up");
+    s.run_to(1_200);
+    assert!(s.scanner.banned_until(2).is_some());
+    s.run_to(9_000);
+    assert_eq!(
+        *s.scanner.progress(),
+        (0..5).collect::<BTreeSet<u64>>(),
+        "every height is done"
+    );
+    assert_eq!(s.scanner.withheld(), [(txid, 2)]);
+}
+
+/// A [`FilterPeer`] that keeps quiet about `txid` (it is in no proof of it)
+/// up to its filter load number `lists_from`, then lists it and sends it
+/// `late_ms` later.
+struct HoldPeer {
+    inner: FilterPeer,
+    clock_ms: Arc<std::sync::atomic::AtomicU64>,
+    txid: Hash256,
+    lists_from: usize,
+    late_ms: u64,
+    held: Option<(u64, ScanMessage)>,
+}
+
+impl ScanPeer for HoldPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        let lists = self.inner.log.lock().unwrap().filters.len() >= self.lists_from;
+        for &h in heights {
+            let block = self.inner.chain[h as usize].clone();
+            let filter = self.inner.filter.as_ref().unwrap();
+            let matched: Vec<usize> = (0..block.txs.len())
+                .filter(|&i| filter_matches(filter, &block.txs[i]))
+                .filter(|&i| lists || block.ids[i] != self.txid)
+                .collect();
+            let mb = merkleblock(&block, &matched);
+            self.inner.queue.push_back(ScanMessage::MerkleBlock(mb));
+            for &i in &matched {
+                let msg = ScanMessage::Tx(block.txs[i].clone());
+                if block.ids[i] == self.txid {
+                    let now = self.clock_ms.load(Ordering::Relaxed);
+                    self.held = Some((now.saturating_add(self.late_ms), msg));
+                } else {
+                    self.inner.queue.push_back(msg);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        let now = self.clock_ms.load(Ordering::Relaxed);
+        if let Some((_, msg)) = self.held.take_if(|(at, _)| *at <= now) {
+            return Some(msg);
+        }
+        self.inner.next_message()
+    }
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
+/// The scan of a chain in which one payment shows up first in filter load
+/// `lists_from` (2 = the defence, 3 = the audit) and is sent `late_ms` later,
+/// to the end: how long it took, its warnings, whether the payment was
+/// delivered, what is withheld and how often it was asked for again.
+fn scan_with_a_late_match(
+    lists_from: usize,
+    late_ms: u64,
+) -> (u64, Vec<String>, bool, Vec<(Hash256, u64)>, usize) {
+    let (watch, blocks, txids) = paid_chain(30, 1, &[10]);
+    let clock_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut logs = Vec::new();
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..2 {
+        let (inner, log) = FilterPeer::new(blocks.clone());
+        logs.push(log);
+        peers.push(Box::new(HoldPeer {
+            inner,
+            clock_ms: Arc::clone(&clock_ms),
+            txid: txids[0],
+            lists_from,
+            late_ms,
+            held: None,
+        }));
+    }
+    let t = Arc::clone(&clock_ms);
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(121),
+        Box::new(move || NOW + (t.load(Ordering::Relaxed) / 1000) as u32),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    while !scanner.step(&mut sink).expect("the scan goes on") {
+        let ms = clock_ms.fetch_add(50, Ordering::Relaxed);
+        assert!(ms < 60_000, "the scan ends");
+    }
+    let mut warnings = Vec::new();
+    let mut seen = false;
+    for ev in &sink.0 {
+        match ev {
+            ScanEvent::Warning { message } => warnings.push(message.clone()),
+            ScanEvent::Tx { tx, .. } => seen |= tx.txid() == txids[0],
+            _ => {}
+        }
+    }
+    let asked = logs
+        .iter()
+        .map(|l| l.lock().unwrap().requested_txs.len())
+        .sum();
+    (
+        clock_ms.load(Ordering::Relaxed),
+        warnings,
+        seen,
+        scanner.withheld().to_vec(),
+        asked,
+    )
+}
+
+/// A match the defence or the audit finds first, whose tx comes inside the
+/// grace: the pass waits for it, so it is judged in that pass. One that
+/// never comes holds the pass for two graces at most.
+#[test]
+fn x120_the_defence_and_the_audit_wait_for_a_tx() {
+    for (load, judged) in [(2, "defence: peer"), (3, "audit: peer")] {
+        let (ms, warnings, seen, withheld, asked) = scan_with_a_late_match(load, 2_000);
+        assert!(seen && withheld.is_empty() && asked == 0, "{judged}");
+        assert!(
+            warnings.iter().any(|w| w.starts_with(judged)),
+            "{judged}: {warnings:?}"
+        );
+        assert!((2_000..10_000).contains(&ms), "{judged}: {ms} ms");
+
+        let (ms, warnings, seen, withheld, asked) = scan_with_a_late_match(load, u64::MAX);
+        assert!(!seen && withheld.len() == 1 && asked == 1, "{judged}");
+        assert!(warnings.is_empty(), "{judged}: {warnings:?}");
+        assert!((6_000..20_000).contains(&ms), "{judged}: {ms} ms");
+    }
 }
