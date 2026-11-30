@@ -73,6 +73,7 @@ pub mod lock_wrong_password; // P6-W6b
 pub mod onboarding_create;
 pub mod onboarding_create_verify; // P6-W6b
 pub mod onboarding_import;
+pub mod onboarding_import_progress; // P6-X118
 pub mod onboarding_restore;
 pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
@@ -289,6 +290,12 @@ pub const SCREENS: &[Shot] = &[
         render: onboarding_import::render,
     },
     Shot {
+        name: "onboarding-import-progress",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_import_progress::render,
+    },
+    Shot {
         name: "onboarding-services",
         phase: Phase::Services,
         world: ShotWorld::Mainnet,
@@ -459,6 +466,12 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: sync_bar::render_done,
+    },
+    Shot {
+        name: "scan-notice",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: sync_bar::render_notice,
     },
     Shot {
         name: "lock",

@@ -36,10 +36,11 @@ use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
 use rl_core::driver::LiveDriver;
+use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
-use rl_gui::vm::onboarding_restore::Mode;
+use rl_gui::vm::onboarding_restore::{Mode, ScanContext};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -514,51 +515,40 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         shown("Import progress").as_deref(),
         Some("Downloading headers")
     );
-    // P6-X63b: the steps list (Private: no Electrum step) and the total.
-    let total = |shown: &dyn Fn(&str) -> Option<String>| -> u32 {
-        shown("Total progress bar")
-            .and_then(|s| s.trim_end_matches('%').parse().ok())
-            .expect("the total bar carries a percent")
+    // P6-X63b: the steps list (Private: no Electrum step). P6-X118: the scan
+    // and what follows are Home's, and there is one bar.
+    let gone = |label: &str| {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_none(),
+            "{label:?} is not on the import screen"
+        );
     };
     assert_eq!(shown("Connect to the network").as_deref(), Some("done"));
     assert_eq!(shown("Download block headers").as_deref(), Some("now"));
-    assert_eq!(
-        shown("Scan blocks for this wallet").as_deref(),
-        Some("next")
-    );
-    assert_eq!(shown("Finish up").as_deref(), Some("next"));
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Ask the Electrum servers")
-            .next()
-            .is_none(),
-        "a Private import lists no Electrum step"
-    );
-    let t_headers = total(&shown);
-    assert_eq!(
-        shown("Total progress").as_deref(),
-        Some(format!("Overall: {t_headers}%").as_str())
-    );
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Fallback note")
-            .next()
-            .is_none(),
-        "no fallback line for a Private import"
-    );
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
-            .next()
-            .is_none(),
-        "no bar while the target is unknown"
-    );
+    for label in [
+        "Ask the Electrum servers",
+        "Scan blocks for this wallet",
+        "Finish up",
+        "Total progress",
+        "Total progress bar",
+        "Fallback note",
+        "Import progress bar",
+        "ETA line",
+    ] {
+        gone(label);
+    }
     feed(SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 1_000,
-        target_height: 120_000,
+        height: 1_400_000,
+        target_height: 1_475_836,
         peers: 3,
-        eta_secs: Some(3_000),
         ..quiet.clone()
     });
-    assert_eq!(shown("Import progress").as_deref(), Some("Scanning blocks"));
+    assert_eq!(
+        shown("Blocks line").as_deref(),
+        Some("Block 1,400,000 of 1,475,836")
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Import progress bar")
             .next()
@@ -566,54 +556,39 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         "the bar shows once the target is known"
     );
     assert_eq!(
-        shown("Blocks line").as_deref(),
-        Some("Block 1,000 of 120,000")
+        shown("ETA line").as_deref(),
+        Some("Estimating time left"),
+        "P6-X118: Home's words, on the headers too"
     );
-    assert_eq!(shown("ETA line").as_deref(), Some("in 50 min"));
     assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
-    // P6-X63b: the scan is the current step, the earlier ones are done,
-    // and the total moved up with it.
-    assert_eq!(shown("Download block headers").as_deref(), Some("done"));
-    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
-    let t_scan0 = total(&shown);
-    assert!(
-        t_scan0 > t_headers,
-        "the total follows the phase ({t_headers} → {t_scan0})"
-    );
-    feed(SyncProgress {
-        phase: SyncPhase::Scanning,
-        height: 60_500,
-        target_height: 120_000,
-        peers: 3,
-        eta_secs: Some(1_500),
-        ..quiet.clone()
-    });
-    let t_scan1 = total(&shown);
-    assert!(
-        t_scan1 > t_scan0,
-        "the scan moves the total ({t_scan0} → {t_scan1})"
-    );
-    // A new block's header round mid-scan: the total never goes back.
-    feed(SyncProgress {
-        phase: SyncPhase::Headers,
-        height: 120_000,
-        target_height: 120_001,
-        peers: 3,
-        ..quiet.clone()
-    });
-    assert!(total(&shown) >= t_scan1, "the total never decreases");
-    assert_eq!(shown("Scan blocks for this wallet").as_deref(), Some("now"));
     assert_eq!(
         shown("Close window note").as_deref(),
         Some(
-            "You can close the window. The import picks up where it left off when you open the wallet again."
+            "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
         )
     );
-    assert_eq!(
-        app.get_route_mirror(),
-        Screen::OnboardingImport.discriminant(),
-        "mid-scan: the screen stays up"
-    );
+    // Core's scan lines from before the scan runs end nothing.
+    let scan = |height| SyncProgress {
+        phase: SyncPhase::Scanning,
+        height,
+        target_height: 1_475_836,
+        peers: 3,
+        eta_secs: Some(3_000),
+        ..quiet.clone()
+    };
+    for height in [0, 1_000_000] {
+        feed(scan(height));
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImport.discriminant(),
+            "a scan line at {height}"
+        );
+        assert_eq!(shown("Download block headers").as_deref(), Some("now"));
+        gone("ETA line");
+    }
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .next()
+        .expect("Cancel is there until the scan begins");
     assert!(
         dir.join("regtest")
             .join("wallets")
@@ -647,21 +622,33 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         "the xpub field clears on success"
     );
 
+    // P6-X118: the block scan begins: the screen is over, by the route a
+    // finished import takes. The wallet is there, so what belongs to it has
+    // happened, once.
+    assert!(!vm.lock().expect("vm lock").is_unlocked());
+    feed(scan(1_004_000));
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::OnboardingServices);
+        assert_eq!(v.onboarding_import().step(), Step::Done);
+        assert!(v.is_unlocked(), "the wallet's lock state is Core's");
+    }
+    // The scan goes on behind the services screen.
+    feed(scan(1_008_000));
+
     // 9. (f) The services screen with a wallet: the retrying auto-load
     //    lands now (the wallet exists), and a toggle round-trips through
-    //    `Core::set_settings` — Done routes Home once the save lands. The
-    //    import screen stays up until the scan settles (P5-FX-004b parity),
-    //    which node-less it never does — so the user leaves via the back
-    //    stack (the scan keeps running in the background).
-    {
-        let mut v = vm.lock().expect("vm lock");
-        v.escape();
-    }
+    //    `Core::set_settings` — Done routes Home once the save lands.
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingServices.discriminant(),
-        "the back stack returns to the services screen"
+        "the import goes on to the services screen"
     );
+    let notice = |vm: &Rc<Mutex<AppVm>>| {
+        flush();
+        vm.lock().expect("vm lock").home().scan_notice_shown()
+    };
+    assert!(!notice(&vm), "the notice waits for Home");
     pump_until(&vm, |v| {
         v.onboarding_services().load_state() == LoadState::Loaded
     });
@@ -691,6 +678,31 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         Screen::Home.discriminant(),
         "the save lands and Done routes Home"
     );
+
+    // P6-X118: more than 20,000 blocks to go: the notice, once, over Home.
+    let labelled = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .is_some()
+    };
+    flush();
+    assert!(notice(&vm));
+    assert!(labelled("Scanning the blockchain"));
+    assert!(labelled(
+        "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+    ));
+    assert!(app.get_scan_notice_ok_focused(), "OK takes the keyboard");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    flush();
+    assert!(!notice(&vm) && !labelled("Scanning the blockchain"));
+    // The scan goes on and ends: no second end of the import.
+    for height in [1_012_000, 1_475_836] {
+        feed(scan(height));
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::Home, "{height}");
+        assert!(!v.home().scan_notice_shown());
+        assert_eq!(v.onboarding_import().step(), Step::Done);
+    }
 
     // The round-trip: read the persisted settings back through Core — the
     // flip survived the save (a direct call with its own result channel;
@@ -1112,4 +1124,257 @@ fn back_wipes_the_pasted_private_key() {
     );
     assert_eq!(g().get_wif().as_str(), "", "the WIF box is wiped");
     assert!(!g().get_wif_revealed(), "the WIF box is masked again");
+}
+
+// ── P6-X118: the screen ends when the block scan begins ────────────────────
+
+/// The import screen (no Core) with an import whose wallet exists, in `mode`
+/// (0 Private, 1 Fast), and nothing synced yet.
+fn importing(mode: i32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingImport,
+    )));
+    vm::wire(&app, &vm);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let i = v.onboarding_import_mut();
+        i.mode_selected(mode);
+        i.source_selected(1);
+        i.begin_import("imp", PASSWORD, PASSWORD, "", "Kabc", "")
+            .expect("submit");
+        let _ = i.apply_import(Ok(rl_core::api::WalletInfo {
+            name: "imp".to_owned(),
+            created_at: 0,
+            words: None,
+            xpub: None,
+            warnings: Vec::new(),
+        }));
+        v.start();
+    }
+    flush();
+    (app, vm)
+}
+
+fn line(phase: SyncPhase, height: u32, target_height: u32) -> SyncProgress {
+    SyncProgress {
+        phase,
+        height,
+        target_height,
+        peers: 3,
+        eta_secs: None,
+        last_error: None,
+        next_retry_secs: None,
+        uncovered_below: None,
+    }
+}
+
+fn feed(vm: &Rc<Mutex<AppVm>>, sync: SyncProgress, ctx: ScanContext) {
+    let mut v = vm.lock().expect("vm lock");
+    v.set_scan_context(Some(ctx));
+    v.handle_flush(&UiFlush {
+        sync: Some(sync),
+        ..Default::default()
+    });
+    drop(v);
+    flush();
+}
+
+fn value_of(app: &Rc<rl_gui::App>, label: &str) -> Option<String> {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .next()
+        .and_then(|e| e.accessible_value())
+        .map(|s| s.to_string())
+}
+
+fn fast(status: FastRestoreStatus) -> ScanContext {
+    ScanContext {
+        fast: Some(status),
+        ..ScanContext::default()
+    }
+}
+
+/// Fast with no server: the plain line shows on the screen, the older headers
+/// still come in there, and the scan's begin goes to Home. The line goes on as
+/// one note (Core's warning, early or late, is not shown on top of it).
+#[test]
+fn x118_a_fast_import_that_fell_back_goes_on_to_home() {
+    use rl_core::api::CoreWarning;
+    use rl_gui::vm::scan_steps::FALLBACK_LINE;
+    const TIP: u32 = 1_475_836;
+    let (app, vm) = importing(1);
+    let start = line(SyncPhase::Scanning, 1_100_000, TIP);
+    let gone = fast(FastRestoreStatus::Unreachable);
+    feed(
+        &vm,
+        line(SyncPhase::Headers, TIP, TIP),
+        ScanContext::default(),
+    );
+    feed(&vm, start.clone(), ScanContext::default());
+    feed(&vm, start.clone(), fast(FastRestoreStatus::Asking));
+    assert_eq!(
+        value_of(&app, "Ask the Electrum servers").as_deref(),
+        Some("now")
+    );
+    feed(&vm, start.clone(), gone.clone());
+    assert_eq!(
+        value_of(&app, "Fallback note").as_deref(),
+        Some(FALLBACK_LINE)
+    );
+    assert_eq!(value_of(&app, "Ask the Electrum servers"), None);
+    let mut owed = start.clone();
+    owed.uncovered_below = Some(1_300_000);
+    feed(&vm, owed.clone(), gone.clone());
+    let mut extending = gone.clone();
+    extending.extension = Some((50_000, 200_000));
+    feed(&vm, owed, extending);
+    assert_eq!(
+        value_of(&app, "Import progress").as_deref(),
+        Some("Downloading older headers")
+    );
+    assert_eq!(
+        value_of(&app, "Download block headers").as_deref(),
+        Some("now")
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::OnboardingImport
+    );
+    feed(&vm, start, gone.clone());
+    let warning = || {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            warnings: vec![CoreWarning::ElectrumDisagreement(format!(
+                "{}: timed out",
+                rl_core::spv::ELECTRUM_UNREACHABLE
+            ))],
+            ..Default::default()
+        });
+        flush();
+    };
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.route(), Screen::OnboardingServices);
+        assert!(v.onboarding_import().fell_back_unreachable());
+    }
+    assert!(app.get_toast_visible());
+    assert_eq!(app.get_toast_message(), FALLBACK_LINE, "the line goes on");
+    warning();
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    flush();
+    assert!(
+        !app.get_toast_visible(),
+        "Core's own warning is not said again: {}",
+        app.get_toast_message()
+    );
+}
+
+/// Fast with servers: the Electrum step is this screen's, the scan above what
+/// they proved is Home's; a short rest needs no notice there.
+#[test]
+fn x118_a_fast_import_goes_on_after_the_servers() {
+    const TIP: u32 = 1_475_836;
+    let (app, vm) = importing(1);
+    let start = line(SyncPhase::Scanning, 1_100_000, TIP);
+    feed(&vm, start.clone(), ScanContext::default());
+    let mut asking = fast(FastRestoreStatus::Asking);
+    asking.payments = Some((1_200, 3_815));
+    feed(&vm, start.clone(), asking);
+    assert_eq!(
+        value_of(&app, "Blocks line").as_deref(),
+        Some("Checking payment 1,200 of 3,815")
+    );
+    let done = fast(FastRestoreStatus::Done);
+    feed(&vm, start, done.clone());
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::OnboardingImport,
+        "the payments are being stored"
+    );
+    feed(&vm, line(SyncPhase::Scanning, TIP - 700, TIP), done.clone());
+    let mut v = vm.lock().expect("vm lock");
+    assert_eq!(v.route(), Screen::OnboardingServices);
+    v.finish_services();
+    assert_eq!(v.route(), Screen::Home);
+    assert!(!v.home().scan_notice_shown());
+    drop(v);
+    feed(&vm, line(SyncPhase::Scanning, TIP - 100, TIP), done);
+    assert!(!vm.lock().expect("vm lock").home().scan_notice_shown());
+}
+
+/// Cancel before the switch, as before: the wallet is kept, Home says the
+/// scan is paused, and no notice about a running scan.
+#[test]
+fn x118_cancel_before_the_switch_keeps_the_wallet_paused() {
+    let (app, vm) = importing(0);
+    feed(
+        &vm,
+        line(SyncPhase::Headers, 1_400_000, 1_475_836),
+        ScanContext::default(),
+    );
+    let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("Cancel");
+    crate::support::input::click(app.as_ref(), &cancel);
+    flush();
+    let paused = || {
+        let v = vm.lock().expect("vm lock");
+        (
+            v.route(),
+            v.home().paused_scan(),
+            v.home().scan_notice_shown(),
+        )
+    };
+    assert_eq!(paused(), (Screen::Home, true, false));
+    // A line of the scan that was cancelled moves nothing.
+    feed(
+        &vm,
+        line(SyncPhase::Scanning, 1_104_000, 1_475_836),
+        ScanContext::default(),
+    );
+    assert_eq!(paused(), (Screen::Home, true, false));
+}
+
+/// P6-X110's `the_fill_starts_at_the_left_edge`, for this screen's bar: it
+/// grew from the middle (no `x`).
+#[test]
+fn x118_the_fill_starts_at_the_left_edge() {
+    let (app, vm) = importing(0);
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 700.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for done in [1_u64, 25, 50, 75, 100] {
+            let ctx = ScanContext {
+                extension: Some((done, 100)),
+                ..ScanContext::default()
+            };
+            feed(&vm, line(SyncPhase::Headers, 1_475_836, 1_475_836), ctx);
+            let by_id = |id: &str| {
+                ElementHandle::find_by_element_id(app.as_ref(), id)
+                    .next()
+                    .unwrap_or_else(|| panic!("no {id}"))
+            };
+            let (bar, fill) = (
+                by_id("ScanProgress::scan-bar"),
+                by_id("ScanProgress::scan-bar-fill"),
+            );
+            assert_eq!(
+                fill.absolute_position(),
+                bar.absolute_position(),
+                "{done} % at {w}"
+            );
+            // The bar never goes back, so only the first size runs up from 0.
+            if w > 1000.0 {
+                let want = bar.size().width * done as f32 / 100.0;
+                assert!((fill.size().width - want).abs() <= 1.0, "{done} % at {w}");
+            }
+        }
+    }
 }

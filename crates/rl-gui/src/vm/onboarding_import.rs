@@ -36,7 +36,7 @@ use super::onboarding_restore::{
     RestoreLines, ScanContext, first_scan_settled, idle_lines, scan_lines,
 };
 use super::password_checklist::{self, PasswordChecklist};
-use super::scan_steps::{ScanSteps, StepRow};
+use super::scan_steps::{FirstSync, StepRow};
 use rl_core::Chain;
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
@@ -175,16 +175,17 @@ pub struct OnboardingImportVm {
     source_sel: Source,
     /// P6-X63b: Private / Fast (Fast by default, as on the restore screen).
     mode: Mode,
-    /// P6-X63b: the importing step's step list and total bar.
-    steps: ScanSteps,
+    /// The importing step's step list, bar and time left (P6-X63b, P6-X118).
+    first: FirstSync,
     /// Field error for the SELECTED source ("" = none).
     source_error: String,
     /// Step-level error (import failure / cancel note).
     error: String,
     import_in_flight: bool,
-    /// The first scan is running (the result landed, the screen stays up
-    /// with the real progress line + Cancel — P5-FX-004b item 2; cleared
-    /// when the scan settles or a cancel leaves the screen).
+    /// The wallet's first sync is on this screen (the result landed, the
+    /// screen stays up with the real progress line + Cancel — P5-FX-004b
+    /// item 2; cleared when the block scan begins (P6-X118) or a cancel
+    /// leaves the screen).
     scan_in_progress: bool,
     /// The importing step's lines (P6-X60: the restore screen's line-set,
     /// mapped by `onboarding_restore::scan_lines` from `Sync` events);
@@ -215,7 +216,7 @@ impl OnboardingImportVm {
             confirm_error: String::new(),
             source_sel: Source::DumpFile,
             mode: Mode::Fast,
-            steps: ScanSteps::new(true),
+            first: FirstSync::new(true),
             source_error: String::new(),
             error: String::new(),
             import_in_flight: false,
@@ -311,10 +312,14 @@ impl OnboardingImportVm {
         self.lines.as_ref().map_or("", |l| l.blocks.as_str())
     }
 
-    /// The ETA line ("in 50 min"; "" while Core has no rate).
+    /// The header download's time left ("" = hidden; P6-X118).
     #[must_use]
-    pub fn eta_line(&self) -> &str {
-        self.lines.as_ref().map_or("", |l| l.eta.as_str())
+    pub fn eta_line(&self) -> String {
+        if self.lines.is_some() {
+            self.first.time_line()
+        } else {
+            String::new()
+        }
     }
 
     /// "3 peers" / "1 peer".
@@ -333,19 +338,9 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn step_rows(&self) -> Vec<StepRow> {
         if self.lines.is_some() {
-            self.steps.rows()
+            self.first.rows()
         } else {
             Vec::new()
-        }
-    }
-
-    /// P6-X63b: the total bar's fill, 0..=1.
-    #[must_use]
-    pub fn total_fraction(&self) -> f64 {
-        if self.lines.is_some() {
-            self.steps.total()
-        } else {
-            0.0
         }
     }
 
@@ -353,7 +348,7 @@ impl OnboardingImportVm {
     #[must_use]
     pub fn note_line(&self) -> &'static str {
         if self.lines.is_some() {
-            self.steps.note_line()
+            self.first.note_line()
         } else {
             ""
         }
@@ -364,7 +359,7 @@ impl OnboardingImportVm {
     /// check after the scan settled still reads it).
     #[must_use]
     pub const fn fell_back_unreachable(&self) -> bool {
-        self.steps.unreachable()
+        self.first.unreachable()
     }
 
     /// P6-X63b: the Private / Fast picker (0 = Private, 1 = Fast).
@@ -379,7 +374,12 @@ impl OnboardingImportVm {
     /// P6-X63b: the import runs P2P only after all (a Fast pick with no
     /// startup config to restart on): the step list is the Private one.
     pub fn scan_as_private(&mut self) {
-        self.steps = ScanSteps::new(false);
+        self.first = FirstSync::new(false);
+    }
+
+    /// Test seam: the clock of the time left (`None` = the real one).
+    pub fn set_time_ms(&mut self, ms: Option<i64>) {
+        self.first.set_time_ms(ms);
     }
 
     /// The import succeeded (the route has moved on).
@@ -513,7 +513,7 @@ impl OnboardingImportVm {
         // A fresh submit: the previous import's warnings no longer apply.
         self.import_warnings.clear();
         self.lines = Some(idle_lines());
-        self.steps = ScanSteps::new(self.mode == Mode::Fast);
+        self.first = FirstSync::new(self.mode == Mode::Fast);
         self.step = Step::Importing;
         self.import_in_flight = true;
         Some(ImportRequest {
@@ -526,26 +526,27 @@ impl OnboardingImportVm {
 
     /// A `Sync` event reached the app (AppVm forwards the flush): drives
     /// the importing step's lines with the real numbers while the import
-    /// (or its first scan) runs — the restore screen's mapping (P6-X60:
-    /// headers, a header extension, then scanning X of Y with the ETA).
-    /// Returns `true` when the FIRST SCAN SETTLED (the screen routes on to
-    /// services; P5-FX-004b item 2) — the settle gate is the restore
-    /// screen's, `onboarding_restore::first_scan_settled`.
+    /// runs — the restore screen's mapping (P6-X60: headers, then a header
+    /// extension). Returns `true` when the block scan begins, or has already
+    /// settled (P6-X118: the screen routes on to services) — the restore
+    /// screen's rule.
     pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         self.sync_progress_in(p, &ScanContext::read())
     }
 
     /// [`Self::sync_progress`] with what Core is doing beside the numbers
     /// given (P6-X60; the seam for tests — the live path reads rl-core's
-    /// slots). Never settles during a growth rescan pass, a step or a
-    /// header extension.
+    /// slots). The screen is over when the block scan has begun (P6-X118),
+    /// or (a wallet with nothing to scan) on [`first_scan_settled`].
     pub fn sync_progress_in(&mut self, p: &SyncProgress, ctx: &ScanContext) -> bool {
         if self.step != Step::Importing {
             return false;
         }
-        self.lines = Some(scan_lines(p, ctx));
-        self.steps.update(p, ctx);
-        if self.scan_in_progress && first_scan_settled(p, ctx) {
+        self.first.update(p, ctx);
+        let mut lines = scan_lines(p, ctx);
+        (lines.bar_visible, lines.bar_fraction) = self.first.bar(&lines);
+        self.lines = Some(lines);
+        if self.scan_in_progress && (self.first.began() || first_scan_settled(p, ctx)) {
             self.scan_in_progress = false;
             self.step = Step::Done;
             self.lines = None;
@@ -615,10 +616,11 @@ impl OnboardingImportVm {
                 self.created = true;
                 self.error.clear();
                 if in_flight {
-                    // The screen is still up: keep it through the first
-                    // scan (P5-FX-004b item 2).
+                    // The screen is still up: keep it until the block scan
+                    // begins (P5-FX-004b item 2, P6-X118).
                     self.step = Step::Importing;
                     self.scan_in_progress = true;
+                    self.first.wallet_exists();
                     if self.lines.is_none() {
                         self.lines = Some(idle_lines());
                     }
@@ -970,19 +972,21 @@ mod tests {
         }
     }
 
-    /// P6-X60: the import screen shows the phase and the real numbers the
-    /// whole way, with the restore screen's line-set — headers, a header
-    /// extension below the store's base (a key import, an old birthday),
-    /// then scanning X of Y with the ETA. Before, the line was one
-    /// "Importing… <phase>" string and never reached the screen.
+    /// P6-X60: the import screen shows the phase and the real numbers with
+    /// the restore screen's line-set — headers, then a header extension below
+    /// the store's base (a key import, an old birthday). Before, the line was
+    /// one "Importing… <phase>" string and never reached the screen. P6-X118:
+    /// the scan's lines are Home's; a scan line from before the scan runs
+    /// shows no scan estimate here.
     #[test]
-    fn x60_import_lines_follow_headers_extension_then_scanning() {
+    fn x60_import_lines_follow_headers_then_the_extension() {
         let mut vm = x60_importing();
         let none = ScanContext::default();
         assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none));
         assert_eq!(vm.progress(), "Downloading headers");
         assert!(!vm.bar_visible(), "no bar before the target is known");
         assert_eq!(vm.blocks_line(), "Block 0");
+        assert_eq!(vm.eta_line(), "");
         assert_eq!(
             vm.step(),
             Step::Importing,
@@ -998,18 +1002,38 @@ mod tests {
         assert!(vm.bar_visible());
         assert!((vm.bar_fraction() - 0.03).abs() < 1e-9);
         assert_eq!(vm.blocks_line(), "Header 12,000 of 400,000");
-        assert_eq!(vm.eta_line(), "", "no scan ETA during the extension");
+        assert_eq!(vm.eta_line(), "Estimating time left");
+        assert_eq!(vm.peers_line(), "3 peers");
 
         assert!(!vm.sync_progress_in(&scan_mid(), &none));
-        assert_eq!(vm.progress(), "Scanning blocks");
         assert_eq!(vm.blocks_line(), "Block 1,000 of 120,000");
-        assert_eq!(vm.eta_line(), "in 50 min");
-        assert_eq!(vm.peers_line(), "3 peers");
+        assert_eq!(vm.eta_line(), "", "Core's scan estimate is Home's");
+    }
+
+    /// P6-X118: the header download's time left, from a clock.
+    #[test]
+    fn x118_import_shows_the_time_left_of_the_headers() {
+        let mut vm = x60_importing();
+        for i in 0..=30_u64 {
+            vm.set_time_ms(Some(i64::try_from(i).expect("small") * 2_000));
+            let ext = ScanContext {
+                extension: Some((i * 10_000, 1_000_000)),
+                ..ScanContext::default()
+            };
+            vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 1_500_000, 1_500_000), &ext);
+        }
+        assert!(
+            vm.eta_line().starts_with("About 2 min left, ready "),
+            "{}",
+            vm.eta_line()
+        );
+        let _ = vm.cancel_import();
+        assert_eq!(vm.eta_line(), "", "gone with the step");
     }
 
     /// P6-X60: the bar follows the phase — down while the target is
-    /// unknown, height/target while scanning, fetched/total during a
-    /// header extension, and gone once the screen leaves.
+    /// unknown, the header bar (P6-X118) during the headers and a header
+    /// extension, and gone once the screen leaves.
     #[test]
     fn x60_bar_state_follows_the_phase() {
         let mut vm = x60_importing();
@@ -1017,60 +1041,53 @@ mod tests {
         assert!(!vm.bar_visible(), "the placeholder has no bar");
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &none);
         assert!(!vm.bar_visible());
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 30_000, 120_000), &none);
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 30_000, 120_000), &none);
         assert!(vm.bar_visible());
-        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        assert_eq!(vm.bar_fraction(), 0.0, "counted from the first height seen");
+        vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 75_000, 120_000), &none);
+        assert!((vm.bar_fraction() - 0.05).abs() < 1e-9);
         let ext = ScanContext {
             extension: Some((1, 4)),
             ..ScanContext::default()
         };
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 0, 0), &ext);
-        assert!(vm.bar_visible(), "the extension has its own bar");
-        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9);
+        assert!(vm.bar_visible(), "the extension has the rest of the bar");
+        assert!((vm.bar_fraction() - (0.05 + 0.95 * 0.25)).abs() < 1e-9);
         assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &none));
         assert!(!vm.bar_visible(), "the screen has left");
         assert_eq!(vm.bar_fraction(), 0.0);
     }
 
-    /// P6-X60 (the owner: "we don't want them to get messed up from a
-    /// secondary scan they don't know is going on"). The scan's window
-    /// grew mid-pass, so Core rescans the range: while the pass slot says
-    /// pass 2 the line says so and nothing settles, even at the target;
-    /// the import finishes only on the line after the rescan ends. A step
-    /// (a withheld check) holds the settle the same way.
+    /// P6-X118 (owner decision 11-29): the screen is over when the block scan
+    /// begins, not when it settles: what follows (the growth rescan's pass, a
+    /// withheld check) is Home's to say. The end is reported once.
     #[test]
-    fn x60_import_finishes_only_after_the_growth_rescan() {
-        let mut vm = x60_importing();
-        let pass2 = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &pass2));
-        assert_eq!(
-            vm.progress(),
-            "Pass 2: checking again for spent coins and new addresses"
-        );
-        assert_eq!(
-            vm.blocks_line(),
-            "Block 0 of 120,000",
-            "the second pass's own X of Y"
-        );
-        assert!(
-            !vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &pass2),
-            "at the target, but the rescan still runs"
-        );
+    fn x118_the_import_screen_ends_when_the_scan_begins() {
+        let mut vm = OnboardingImportVm::new();
+        vm.mode_selected(0);
+        vm.source_selected(1);
+        let _ = vm
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .expect("submit");
+        let none = ScanContext::default();
+        // Before the vault exists nothing ends the screen.
+        for height in [1_000, 2_000, 3_000] {
+            assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, height, 120_000), &none));
+        }
+        assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 120_000), &none));
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1_000, 120_000), &none));
         assert_eq!(vm.step(), Step::Importing);
-        let step = ScanContext {
-            step: Some("checking 3 withheld transactions".to_string()),
-            ..ScanContext::default()
-        };
-        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 120_000, 120_000), &step));
-        assert_eq!(vm.progress(), "Checking 3 withheld transactions");
-        assert!(vm.sync_progress_in(
-            &x60_sync(SyncPhase::Scanning, 120_000, 120_000),
-            &ScanContext::default()
-        ));
-        assert_eq!(vm.step(), Step::Done, "services come after the rescan");
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 5_000, 120_000), &none));
+        assert_eq!(vm.step(), Step::Done);
+        assert!(!vm.scan_in_progress());
+        assert!(vm.progress().is_empty() && vm.step_rows().is_empty());
+        for height in [9_000, 120_000] {
+            assert!(
+                !vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, height, 120_000), &none),
+                "once"
+            );
+        }
     }
 
     #[test]
@@ -1217,25 +1234,14 @@ mod tests {
     }
 
     /// P6-X63b: a Fast import's steps follow the phases (connect, headers,
-    /// the Electrum exchange, the scan, the finish), the step bar is the
-    /// existing bar with its "X of Y", and the total bar never drops.
+    /// the Electrum exchange), and the one bar is the running step's. P6-X118:
+    /// the scan above what the servers proved ends the screen.
     #[test]
-    fn x63b_fast_import_steps_follow_the_phases_and_the_total_never_drops() {
+    fn x63b_fast_import_steps_follow_the_phases() {
         use rl_core::spv::FastRestoreStatus;
         let mut vm = x60_importing();
-        assert_eq!(x63b_rows(&vm).len(), 5, "the Fast list");
+        assert_eq!(x63b_rows(&vm).len(), 3, "the Fast list, up to the scan");
         assert_eq!(x63b_now(&vm), Some("Connect to the network"));
-        let mut last = vm.total_fraction();
-        let mut feed = |vm: &mut OnboardingImportVm, p: SyncProgress, ctx: ScanContext| {
-            let settled = vm.sync_progress_in(&p, &ctx);
-            assert!(
-                vm.total_fraction() >= last || settled,
-                "the total dropped: {} < {last}",
-                vm.total_fraction()
-            );
-            last = vm.total_fraction();
-            settled
-        };
         let none = ScanContext::default();
         let asking = ScanContext {
             fast: Some(FastRestoreStatus::Asking),
@@ -1245,58 +1251,42 @@ mod tests {
             fast: Some(FastRestoreStatus::Done),
             ..ScanContext::default()
         };
-        feed(&mut vm, x60_sync(SyncPhase::Idle, 0, 0), none.clone());
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Idle, 0, 0), &none));
         assert_eq!(x63b_now(&vm), Some("Connect to the network"));
-        feed(&mut vm, x60_sync(SyncPhase::Headers, 60_000, 120_000), none);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 60_000, 120_000), &none));
         assert_eq!(x63b_now(&vm), Some("Download block headers"));
-        feed(&mut vm, x60_sync(SyncPhase::Scanning, 1, 120_000), asking);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &asking));
         assert_eq!(x63b_now(&vm), Some("Ask the Electrum servers"));
         assert_eq!(vm.progress(), "Asking the Electrum servers");
         assert!(
             !vm.bar_visible(),
             "no scan numbers while the servers answer"
         );
-        feed(
-            &mut vm,
-            x60_sync(SyncPhase::Scanning, 119_000, 120_000),
-            done.clone(),
-        );
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        assert_eq!(
-            vm.blocks_line(),
-            "Block 119,000 of 120,000",
-            "the step's X of Y"
-        );
+        let counted = ScanContext {
+            payments: Some((1, 4)),
+            ..asking
+        };
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &counted));
         assert!(vm.bar_visible());
-        // A new block's header round mid-scan: still the scan, total holds.
-        feed(
-            &mut vm,
-            x60_sync(SyncPhase::Headers, 120_000, 120_001),
-            done.clone(),
-        );
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
+        assert!((vm.bar_fraction() - 0.25).abs() < 1e-9, "the payments");
+        // The line sent again when the servers are done: still this screen.
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &done));
         assert_eq!(
-            x63b_rows(&vm)[..3],
+            x63b_rows(&vm),
             [
                 ("Connect to the network", StepState::Done),
                 ("Download block headers", StepState::Done),
-                ("Ask the Electrum servers", StepState::Done),
+                ("Ask the Electrum servers", StepState::Now),
             ]
         );
         assert_eq!(vm.note_line(), "", "the servers answered: no fallback line");
-        let settled = feed(
-            &mut vm,
-            x60_sync(SyncPhase::Scanning, 120_001, 120_001),
-            done,
-        );
-        assert!(settled, "the first scan settles");
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 119_000, 120_000), &done));
         assert!(vm.step_rows().is_empty(), "the rows leave with the step");
     }
 
-    /// P6-X63b: Private lists no Electrum step and its scan carries the bar;
-    /// the total never drops through a pass-2 rescan.
+    /// P6-X63b: Private lists no Electrum step; P6-X118: nor the scan.
     #[test]
-    fn x63b_private_import_steps_and_total() {
+    fn x63b_private_import_steps() {
         let mut vm = OnboardingImportVm::new();
         vm.mode_selected(0);
         vm.source_selected(1);
@@ -1305,62 +1295,36 @@ mod tests {
             .expect("submit");
         assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
         let names: Vec<_> = x63b_rows(&vm).iter().map(|(n, _)| *n).collect();
-        assert_eq!(
-            names,
-            [
-                "Connect to the network",
-                "Download block headers",
-                "Scan blocks for this wallet",
-                "Finish up"
-            ]
-        );
-        let none = ScanContext::default();
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 0, 100_000), &none);
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 50_000, 100_000), &none);
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        let mid = vm.total_fraction();
-        assert!(
-            (mid - 0.60).abs() < 1e-9,
-            "headers done + half the scan: {mid}"
-        );
-        let pass2 = ScanContext {
-            pass: Some(2),
-            ..ScanContext::default()
-        };
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 10, 100_000), &pass2);
-        assert!(
-            vm.total_fraction() >= mid,
-            "pass 2 never moves the total back"
-        );
+        assert_eq!(names, ["Connect to the network", "Download block headers"]);
     }
 
     /// P6-X63b: Fast with no reachable server falls back to the P2P scan:
-    /// the plain line shows, the list becomes the Private one, the total
-    /// holds; a Fast pick run as Private never shows the line.
+    /// the plain line shows and the list becomes the Private one; a Fast pick
+    /// run as Private never shows the line.
     #[test]
     fn x63b_fast_unreachable_shows_the_fallback_line() {
         use rl_core::spv::FastRestoreStatus;
         let mut vm = x60_importing();
         let none = ScanContext::default();
         vm.sync_progress_in(&x60_sync(SyncPhase::Headers, 120_000, 120_000), &none);
-        let before = vm.total_fraction();
         let unreachable = ScanContext {
             fast: Some(FastRestoreStatus::Unreachable),
             ..ScanContext::default()
         };
-        vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
+        assert!(!vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable));
         assert_eq!(
             vm.note_line(),
             "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
         );
-        assert_eq!(x63b_rows(&vm).len(), 4, "the Private list");
-        assert_eq!(x63b_now(&vm), Some("Scan blocks for this wallet"));
-        assert!(vm.total_fraction() >= before);
+        assert_eq!(x63b_rows(&vm).len(), 2, "the Private list");
+        assert_eq!(x63b_now(&vm), Some("Download block headers"));
+        assert!(vm.sync_progress_in(&x60_sync(SyncPhase::Scanning, 4_001, 120_000), &unreachable));
+        assert!(vm.fell_back_unreachable(), "it outlives the screen");
         // A Fast pick that runs Private after all (no startup config).
         let mut p = x60_importing();
         p.scan_as_private();
         p.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
         assert_eq!(p.note_line(), "");
-        assert_eq!(x63b_rows(&p).len(), 4);
+        assert_eq!(x63b_rows(&p).len(), 2);
     }
 }

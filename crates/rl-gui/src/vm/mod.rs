@@ -1071,6 +1071,11 @@ pub struct AppVm {
     restore_months_for: Option<onboarding_restore::Month>,
     /// P6-V41b: how many times that list was built — a test hook.
     restore_months_builds: u32,
+    /// P6-X118: a first-scan screen that ended told its fallback in a toast;
+    /// Core's warning of the same is then not shown ([`AppVm::tell_fallback`]).
+    fallback_told: bool,
+    /// Test seam: what Core does beside the sync lines (`None` = its slots).
+    scan_context: Option<onboarding_restore::ScanContext>,
     /// P6-V41b (finding 069 item 2): the back-off of the onboarding services
     /// screen's settings autoload, counted in pump passes.
     services_retry: LoadRetry,
@@ -1444,6 +1449,8 @@ impl AppVm {
             send_dirty: false,
             restore_months_for: None,
             restore_months_builds: 0,
+            fallback_told: false,
+            scan_context: None,
             services_retry: LoadRetry::default(),
             settings_retry: LoadRetry::default(),
             settings_loads: 0,
@@ -1493,6 +1500,9 @@ impl AppVm {
         // P6-X80: the old-backup question (a restore lands on the lock
         // screen; its unlock enters Home).
         self.issue_held_sends();
+        // P6-X118: the notice of a long first scan.
+        let ctx = self.scan_context();
+        self.home.scan_notice_update(&ctx);
     }
 
     /// P6-X80: read the question about a restored OLD backup's unconfirmed
@@ -1848,6 +1858,12 @@ impl AppVm {
         if self.tools_escape() {
             return;
         }
+        // P6-X118: the scan notice (its own Escape is the notice's; this is
+        // Back and a focus elsewhere).
+        if self.router.current() == Screen::Home && self.home.scan_notice_shown() {
+            self.close_scan_notice();
+            return;
+        }
         // P6-AS9a: the create-asset form's outside-address popup closes
         // first (like its own Cancel).
         if self.asset_create_escape() {
@@ -1942,7 +1958,10 @@ impl AppVm {
             // server falls back to the P2P scan with one plain line on its
             // screen (no error toast, no question); a failure mid-exchange
             // keeps today's warning.
-            if self.first_scan_on_screen() && is_unreachable_fallback(w) {
+            // P6-X118: a screen that ended first has told it in a toast.
+            if is_unreachable_fallback(w)
+                && (self.first_scan_on_screen() || std::mem::take(&mut self.fallback_told))
+            {
                 continue;
             }
             self.push_toast(warning_toast(w));
@@ -1951,10 +1970,10 @@ impl AppVm {
         // `Sync` event drives "Restoring… <line>" from the real numbers
         // (P5-FX-020c) while a restore runs. The import screen shows the
         // same line-set (P6-X60); each VM ignores the sync outside its
-        // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
-        // created wallet settles, its screen routes on (restore → services,
-        // import → services); the Home paused-scan banner clears when the
-        // resumed scan reaches its target.
+        // own in-flight step. P6-X118: when a created wallet's block scan
+        // begins, its screen routes on (restore → services, import →
+        // services); the Home paused-scan banner clears when the resumed
+        // scan reaches its target.
         if let Some(sync) = &flush.sync {
             // Fable 022 item 4: a `Sync` line may drive the restore/import
             // progress lines (and the Home pause banner) — mark them. P6-V41b
@@ -1967,18 +1986,27 @@ impl AppVm {
             if self.onboarding_import.step() == onboarding_import::Step::Importing {
                 self.sections.onboarding_import.dirty = true;
             }
-            if self.onboarding_restore.sync_progress(sync) {
+            let ctx = self.scan_context();
+            let mut ended = false;
+            if self.onboarding_restore.sync_progress_in(sync, &ctx) {
                 self.finish_restore();
+                self.tell_fallback(self.onboarding_restore.fell_back_unreachable());
+                ended = true;
             }
-            if self.onboarding_import.sync_progress(sync) {
+            if self.onboarding_import.sync_progress_in(sync, &ctx) {
                 self.finish_import();
+                self.tell_fallback(self.onboarding_import.fell_back_unreachable());
+                ended = true;
+            }
+            if ended {
+                // P6-X118: the next screen is on now, not with the next result.
+                self.sync_all();
             }
             // P6-X60: the shown screen's lines are written here. The tick
             // runs `sync_all` only when a Core result lands, and none does
             // during a first scan — so the line stayed at "Importing…
             // starting" while the scan ran. A hidden screen stays marked
-            // (P6-V41b) and a settle that routed on is written by the
-            // pass that shows the next screen.
+            // (P6-V41b).
             if self.sections.onboarding_restore.dirty && self.route() == Screen::OnboardingRestore {
                 self.sync_onboarding_restore();
             }
@@ -2011,8 +2039,11 @@ impl AppVm {
             self.home.apply_flush(flush);
             // P6-X110: on every screen, so a round begun on another one is
             // measured from its start.
-            self.home
-                .bar_update(&onboarding_restore::ScanContext::read());
+            let ctx = self.scan_context();
+            self.home.bar_update(&ctx);
+            if self.route() == Screen::Home {
+                self.home.scan_notice_update(&ctx);
+            }
             self.sync_home();
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
@@ -2857,6 +2888,8 @@ impl AppVm {
         self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
+        // P6-X118: and says so when a long scan goes on there.
+        self.home.arm_scan_notice();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -2962,6 +2995,8 @@ impl AppVm {
         self.home.bar_mut().reset();
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
+        // P6-X118: and says so when a long scan goes on there.
+        self.home.arm_scan_notice();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -4055,11 +4090,24 @@ impl AppVm {
         // while it is hidden.
         if self.home.bar().active() {
             self.home.set_scan_state(rl_core::spv::spv_scan_state());
-            self.home
-                .bar_update(&onboarding_restore::ScanContext::read());
+            let ctx = self.scan_context();
+            self.home.bar_update(&ctx);
             if self.route() == Screen::Home {
                 home::write_sync_lines(&self.app, &self.home);
             }
+        }
+        // P6-X118: the header download's time left, on its screen (a stall
+        // takes it back to an estimate).
+        match self.route() {
+            Screen::OnboardingRestore => self
+                .app
+                .global::<OnboardingRestoreGlobal>()
+                .set_eta_line(self.onboarding_restore.eta_line().into()),
+            Screen::OnboardingImport => self
+                .app
+                .global::<OnboardingImportGlobal>()
+                .set_eta_line(self.onboarding_import.eta_line().into()),
+            _ => {}
         }
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
@@ -4223,6 +4271,40 @@ impl AppVm {
             return;
         }
         self.request_core_lock();
+    }
+
+    /// What Core does beside the sync lines (its slots; the seam's in a test).
+    fn scan_context(&self) -> onboarding_restore::ScanContext {
+        self.scan_context
+            .clone()
+            .unwrap_or_else(onboarding_restore::ScanContext::read)
+    }
+
+    /// Test seam: what Core does beside the sync lines (`None` = its slots).
+    pub fn set_scan_context(&mut self, ctx: Option<onboarding_restore::ScanContext>) {
+        self.scan_context = ctx;
+    }
+
+    /// P6-X118: the first-scan screen that just ended fell back to the P2P
+    /// scan: its one plain line goes on as a note (the screen often ends
+    /// right after the line appears), and Core's own warning, which may
+    /// still be on its way, is not shown on top of it.
+    fn tell_fallback(&mut self, unreachable: bool) {
+        self.fallback_told = unreachable;
+        if unreachable {
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: scan_steps::FALLBACK_LINE.to_owned(),
+                sticky: false,
+            });
+        }
+    }
+
+    /// P6-X118: the scan notice's OK (or Escape).
+    pub fn close_scan_notice(&mut self) {
+        self.note_activity();
+        self.home.close_scan_notice();
+        self.sync_home();
     }
 
     /// P6-X63b: a first-scan screen (restore or import) is showing its
@@ -7455,9 +7537,8 @@ impl AppVm {
         o.set_blocks_line(or_.blocks_line().into());
         o.set_eta_line(or_.eta_line().into());
         o.set_peers_line(or_.peers_line().into());
-        // P6-X63b: the step list, the total bar and the fallback line.
+        // P6-X63b: the step list and the fallback line.
         o.set_steps(scan_step_model(&or_.step_rows()));
-        o.set_total_fraction(or_.total_fraction() as f32);
         o.set_note_line(or_.note_line().into());
         o.set_created(or_.created());
     }
@@ -7488,14 +7569,12 @@ impl AppVm {
         o.set_blocks_line(oi.blocks_line().into());
         o.set_eta_line(oi.eta_line().into());
         o.set_peers_line(oi.peers_line().into());
-        // P6-X63b: the mode cards, the step list, the total bar and the
-        // fallback line.
+        // P6-X63b: the mode cards, the step list and the fallback line.
         o.set_mode_sel(match oi.mode() {
             onboarding_restore::Mode::Private => 0,
             onboarding_restore::Mode::Fast => 1,
         });
         o.set_steps(scan_step_model(&oi.step_rows()));
-        o.set_total_fraction(oi.total_fraction() as f32);
         o.set_note_line(oi.note_line().into());
         o.set_created(oi.created());
         // P5-FX-021: the xpub placeholder (chain-derived).
@@ -8195,6 +8274,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             }
             vm.sync_all();
         });
+    });
+    // P6-X118: the scan notice's OK and Escape.
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_scan_notice_closed(move || {
+        with_vm(&v, AppVm::close_scan_notice);
     });
     // Home Send / Receive (P5-B1-1 decision 5): forward navigation — the
     // screen's own action pushes the route (Escape pops back to Home).

@@ -1,0 +1,104 @@
+// The one-button notice (P6-X44's "run again" notice, a component of its own
+// since P6-X118): a scrim, a card with an optional title, the text, and OK. The
+// app lays it over a route. OK takes the keyboard focus when it shows, so Enter
+// or Space closes it; Escape closes it too; Tab stays on OK (the notice's one
+// control); a screen reader reads the title, the text and the button.
+//
+// Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitButton } from "button.slint";
+
+export component KitNotice inherits Rectangle {
+    in property <bool> shown;
+    /// "" = no title line.
+    in property <string> title;
+    in property <string> text;
+    callback closed();
+    // What app.slint and the tests read: the OK button holds the focus.
+    out property <bool> ok-focused: ok-btn.has-focus;
+
+    visible: root.shown;
+    changed shown => {
+        if (root.shown) {
+            ok-btn.focus();
+        }
+    }
+
+    public function focus-ok() {
+        ok-btn.focus();
+    }
+
+    // The scrim: presses behind the card go nowhere.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        opacity: 0.8;
+        TouchArea {
+            accessible-role: none;
+        }
+    }
+
+    notice-card := Rectangle {
+        width: Math.min(parent.width - 2 * Theme.s4, Theme.content-max-sheet);
+        height: notice-lay.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        // Keys the OK button does not take come here: Escape closes the
+        // notice, and Tab stays on OK, so the focus cannot wander to the page
+        // behind the scrim.
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.closed();
+                    return accept;
+                }
+                if (event.text == Key.Tab || event.text == Key.Backtab) {
+                    return accept;
+                }
+                return reject;
+            }
+
+            notice-lay := VerticalLayout {
+                width: parent.width;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+
+                if root.title != "" : Text {
+                    text: root.title;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.t-subtitle;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.shown ? root.title : "";
+                }
+                Text {
+                    text: root.text;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.shown ? root.text : "";
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    ok-btn := KitButton {
+                        text: "OK";
+                        clicked => {
+                            root.closed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
