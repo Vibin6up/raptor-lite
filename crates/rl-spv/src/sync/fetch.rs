@@ -15,10 +15,12 @@
 //! Every wire byte is counted (sent frames + received frames) so
 //! `sync_probe` can report `bytes`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,24 @@ use crate::sync::driver::{SegmentFetcher, SyncError};
 /// (spec 10).
 pub const MAX_HEADERS_RESULTS: usize = 2000;
 
+/// P6-X116: how long [`TcpSegmentFetcher::fetch_full_blocks`] leaves a peer
+/// alone after its connect or handshake failed (unless it runs out of other
+/// peers).
+const DEAD_PEER_REST: Duration = Duration::from_secs(600);
+
+/// P6-X116: where a peer not asked yet sorts among the timed ones.
+const UNTRIED_CHUNK: Duration = Duration::from_secs(2);
+
+/// P6-X116: what the last full-block lane to a peer found.
+#[derive(Clone, Copy)]
+enum PeerNote {
+    /// Its connect or handshake failed at this time.
+    Failed(Instant),
+    /// It opened: from the lane's start to the end of its first chunk
+    /// (`Duration::MAX`: it served none of it).
+    FirstChunk(Duration),
+}
+
 /// TCP implementation of [`SegmentFetcher`]: one fresh connection +
 /// handshake per fetch call (keeps the driver's rotation simple: a peer that
 /// dies mid-segment costs one reconnect, not a wedged session).
@@ -47,6 +67,11 @@ pub struct TcpSegmentFetcher {
     connect_timeout: Duration,
     read_timeout: Duration,
     bytes: AtomicU64,
+    /// [`DEAD_PEER_REST`] (shorter in tests).
+    dead_rest: Duration,
+    /// P6-X116: the notes on the peers of the `fetch_full_blocks` calls so
+    /// far, one per `host:port`. Never locked across an await.
+    peers: Mutex<HashMap<String, PeerNote>>,
 }
 
 impl fmt::Debug for TcpSegmentFetcher {
@@ -68,6 +93,8 @@ impl TcpSegmentFetcher {
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(30),
             bytes: AtomicU64::new(0),
+            dead_rest: DEAD_PEER_REST,
+            peers: Mutex::default(),
         }
     }
 
@@ -83,6 +110,12 @@ impl TcpSegmentFetcher {
         self
     }
 
+    /// Set how long a full-block peer that failed to open rests (10 min).
+    pub fn with_dead_peer_rest(mut self, t: Duration) -> Self {
+        self.dead_rest = t;
+        self
+    }
+
     /// Total wire bytes seen so far (sent frames + received frames).
     pub fn bytes_fetched(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
@@ -94,6 +127,30 @@ impl TcpSegmentFetcher {
 
     fn ep_str(ep: &Endpoint) -> String {
         format!("{}:{}", ep.host, ep.port)
+    }
+
+    fn notes(&self) -> MutexGuard<'_, HashMap<String, PeerNote>> {
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// P6-X116: the order to ask `endpoints` for full blocks in (indices),
+    /// as `(peers to ask now, resting peers)`: the peers that served fastest
+    /// last time, then the ones not asked yet, then the ones that served
+    /// nothing or have just ended their rest.
+    pub fn full_block_peers(&self, endpoints: &[Endpoint]) -> (Vec<usize>, Vec<usize>) {
+        let notes = self.notes();
+        let mut now: Vec<(Duration, usize)> = Vec::new();
+        let mut resting: Vec<usize> = Vec::new();
+        for (li, ep) in endpoints.iter().enumerate() {
+            match notes.get(&Self::ep_str(ep)) {
+                Some(PeerNote::Failed(at)) if at.elapsed() < self.dead_rest => resting.push(li),
+                Some(PeerNote::Failed(_)) => now.push((Duration::MAX, li)),
+                Some(PeerNote::FirstChunk(t)) => now.push((*t, li)),
+                None => now.push((UNTRIED_CHUNK, li)),
+            }
+        }
+        now.sort();
+        (now.into_iter().map(|(_, li)| li).collect(), resting)
     }
 
     /// Connect + handshake one peer.
@@ -394,20 +451,25 @@ impl TcpSegmentFetcher {
     /// a `notfound` fails only the hash it names, a `ping` is answered with a
     /// `pong`, and every other frame is skipped whole. Each served block gets
     /// P6-F014b (finding 014, items 3-4): fetch a list of full blocks
-    /// CONCURRENTLY across the given peers. The input is grouped into
-    /// chunks of `FULL_BLOCK_BATCH` (16 — still one `getdata` per chunk);
-    /// chunk `c` of round `r` goes to peer `(c + r) mod live_peers`, and
-    /// every peer's lane runs at the same time. Each lane keeps ONE
-    /// connection open and reuses it across its consecutive chunks
-    /// (re-opening only after the connection dies) — the per-chunk
+    /// CONCURRENTLY across the given peers. Every peer's lane runs at the
+    /// same time and takes its next chunk of `FULL_BLOCK_BATCH` (16 —
+    /// still one `getdata` per chunk) from one shared queue (P6-X116), so
+    /// a fast peer takes more and a slow one holds one chunk. Each lane
+    /// keeps ONE connection open and reuses it across its consecutive
+    /// chunks (re-opening only after the connection dies) — the per-chunk
     /// handshake cost of the old serial fetch is gone.
+    ///
+    /// P6-X116: a peer whose connect or handshake failed rests for
+    /// `DEAD_PEER_REST` across calls: it is asked only for the hashes no
+    /// other peer served (all peers resting: all are asked).
     ///
     /// Every served block went through the same checks as
     /// [`Self::fetch_full_block`] (full `Block` decode, header hashes to
     /// the requested hash): a block a peer cannot produce is refused and
     /// the hash is retried against another peer in the next round, and a
     /// failure reason names the peer that produced it. Each hash is tried
-    /// at most once per peer, so the fetch always ends.
+    /// at most once per peer, and with every peer that opens before it is
+    /// given up, so the fetch always ends.
     ///
     /// `deadline` (the sync's own, P4-B1-F10 decision 3) is enforced
     /// here: checked before each round and before each chunk's `getdata`,
@@ -435,50 +497,40 @@ impl TcpSegmentFetcher {
         // Per hash: which peer tried it last, and with what detail.
         let mut last_ep: Vec<Option<String>> = vec![None; n];
         let mut last_detail: Vec<Option<String>> = vec![None; n];
-        let mut alive: Vec<bool> = vec![true; endpoints.len()];
+        // Per hash: the peers it was tried on.
+        let mut tried: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut pending: Vec<usize> = (0..n).collect();
-        let mut round: usize = 0;
+        let (mut now, mut resting) = self.full_block_peers(endpoints);
 
-        loop {
-            if pending.is_empty() || alive.iter().all(|a| !*a) || round >= endpoints.len()
-            // every hash already tried every peer
-            {
-                break;
+        while !pending.is_empty() && !matches!(deadline, Some(d) if Instant::now() >= d) {
+            // The peers that can still be asked for something; the resting
+            // ones only once the others are used up.
+            now.retain(|li| pending.iter().any(|&i| !tried[i].contains(li)));
+            if now.is_empty() {
+                now = std::mem::take(&mut resting);
             }
-            if matches!(deadline, Some(d) if Instant::now() >= d) {
-                break;
+            if now.is_empty() {
+                break; // every hash already tried every peer
             }
-            // Chunk the STILL-pending hashes and rotate the lane offset by
-            // the round, so a chunk a peer just failed lands elsewhere.
-            let live: Vec<usize> = (0..endpoints.len()).filter(|i| alive[*i]).collect();
-            let mut lane_share: Vec<Vec<usize>> = vec![Vec::new(); endpoints.len()];
-            for (c, chunk) in pending.chunks(FULL_BLOCK_BATCH).enumerate() {
-                let li = live[(c + round) % live.len()];
-                lane_share[li].extend_from_slice(chunk);
-            }
-            let mut futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + '_>>> = Vec::new();
-            let mut lane_of: Vec<usize> = Vec::new();
-            for (li, idxs) in lane_share.iter().enumerate() {
-                if idxs.is_empty() {
-                    continue;
-                }
-                let chunks: Vec<Vec<usize>> =
-                    idxs.chunks(FULL_BLOCK_BATCH).map(|c| c.to_vec()).collect();
-                lane_of.push(li);
-                futs.push(Box::pin(self.lane(
-                    &endpoints[li],
-                    chunks,
-                    hashes,
-                    deadline,
-                )));
-            }
-            let results = PeerJoin::new(futs, lane_of).await;
+            let queue = RoundQueue {
+                left: Mutex::new(pending.clone()),
+                tried: &tried,
+            };
+            let futs = now
+                .iter()
+                .map(|&li| {
+                    Box::pin(self.lane(li, &endpoints[li], &queue, hashes, deadline))
+                        as Pin<Box<dyn Future<Output = LaneResults> + Send + '_>>
+                })
+                .collect();
+            let results = PeerJoin::new(futs, now.clone()).await;
             for (li, (opened_any, results)) in results {
-                if !opened_any {
-                    alive[li] = false; // the peer never answered a connect
+                if !opened_any && !results.is_empty() {
+                    now.retain(|p| *p != li); // the peer never answered a connect
                 }
                 let ep_s = Self::ep_str(&endpoints[li]);
                 for (i, r) in results {
+                    tried[i].push(li);
                     match r {
                         Ok(b) => settled[i] = Some(Ok(b)),
                         Err(e) => {
@@ -493,7 +545,6 @@ impl TcpSegmentFetcher {
                 }
             }
             pending.retain(|i| settled[*i].is_none());
-            round += 1;
         }
 
         let mut out = Vec::with_capacity(n);
@@ -537,75 +588,86 @@ impl TcpSegmentFetcher {
 
 /// P4-B1-F8: how many full blocks ONE `getdata` carries — the group size
 /// [`TcpSegmentFetcher::fetch_full_blocks`] splits its input into.
-/// P6-F014b: groups are no longer serial on one connection — group `c` of
-/// round `r` goes to a different peer's lane, all lanes running
-/// concurrently, each keeping its connection open across its consecutive
-/// groups. (Core's `MaxBlockSize`-sized replies make 16 a safe
-/// single-flight group; see the card's mainnet measurement in
-/// `full_block_probe`.)
+/// P6-F014b: groups are no longer serial on one connection — they go to
+/// the peers' lanes, all lanes running concurrently, each keeping its
+/// connection open across its consecutive groups. (Core's
+/// `MaxBlockSize`-sized replies make 16 a safe single-flight group; see
+/// the card's mainnet measurement in `full_block_probe`.)
 pub const FULL_BLOCK_BATCH: usize = 16;
 
 impl TcpSegmentFetcher {
-    /// One peer lane for one round: that peer's share of the round's
-    /// chunks, in order. ONE connection serves all of them — it is kept
-    /// open between the lane's consecutive chunks and re-opened only
-    /// after a death (the per-chunk handshake cost the old serial fetch
-    /// paid is gone). Each chunk is one `getdata` + a read loop
-    /// ([`Self::read_chunk`]). Returns `(opened_any, per-hash results)`;
-    /// `opened_any` is false when the lane never even connected (the
-    /// coordinator stops sending work to that peer).
+    /// One peer lane for one round: it takes chunks from the round's
+    /// queue until the queue has none left for this peer. ONE connection
+    /// serves all of them — it is kept open between the lane's consecutive
+    /// chunks and re-opened only after a death (the per-chunk handshake
+    /// cost the old serial fetch paid is gone). Each chunk is one `getdata`
+    /// and a read loop ([`Self::read_chunk`]). A lane whose open fails, or
+    /// whose peer serves nothing of a chunk, leaves the rest to the others.
+    /// Returns `(opened_any, per-hash results)`; `opened_any` false with
+    /// results means the lane never even connected (the coordinator stops
+    /// sending work to that peer, and it rests, P6-X116).
     async fn lane(
         &self,
+        li: usize,
         ep: &Endpoint,
-        chunks: Vec<Vec<usize>>,
+        queue: &RoundQueue<'_>,
         hashes: &[BlockHash],
         deadline: Option<Instant>,
     ) -> LaneResults {
+        let started = Instant::now();
         let mut opened_any = false;
         let mut results: Vec<(usize, Result<Block, SyncError>)> = Vec::new();
         let mut conn: Option<Transport> = None;
-        for chunk in chunks {
+        loop {
             // Deadline before this chunk's `getdata` (P4-B1-F10 d3).
-            if matches!(deadline, Some(d) if Instant::now() >= d) {
-                for &i in &chunk {
-                    results.push((
-                        i,
-                        Err(Self::fetch_err(&hashes[i], "the sync deadline passed")),
-                    ));
-                }
-                continue;
+            let late = matches!(deadline, Some(d) if Instant::now() >= d);
+            let chunk = queue.take(li, if late { usize::MAX } else { FULL_BLOCK_BATCH });
+            let fail = |i: usize, detail: &str| (i, Err(Self::fetch_err(&hashes[i], detail)));
+            if late {
+                results.extend(chunk.iter().map(|&i| fail(i, "the sync deadline passed")));
+            }
+            if late || chunk.is_empty() {
+                break;
             }
             // (Re)establish a connection only when we don't have one —
             // the kept-open one is reused across consecutive chunks.
-            let mut need_open = conn.is_none();
-            loop {
-                if !need_open {
-                    break;
-                }
-                match self.open(ep).await {
+            let mut t = match conn.take() {
+                Some(t) => t,
+                None => match self.open(ep).await {
                     Ok(t) => {
                         opened_any = true;
-                        conn = Some(t);
-                        need_open = false;
+                        self.notes().remove(&Self::ep_str(ep));
+                        t
                     }
                     Err(e) => {
                         let detail = e.to_string();
-                        for &i in &chunk {
-                            results.push((i, Err(Self::fetch_err(&hashes[i], &detail))));
+                        results.extend(chunk.iter().map(|&i| fail(i, &detail)));
+                        if !opened_any {
+                            let note = PeerNote::Failed(Instant::now());
+                            self.notes().insert(Self::ep_str(ep), note);
                         }
-                        break; // this chunk fails; the next re-tries the open
+                        break;
                     }
-                }
-            }
-            let Some(mut t) = conn.take() else {
-                continue; // the open above already reported this chunk
+                },
             };
+            let first = results.is_empty();
             let ch: Vec<BlockHash> = chunk.iter().map(|&i| hashes[i]).collect();
             let (chunk_res, alive) = self.read_chunk(&mut t, &ch, deadline).await;
-            for (&i, r) in chunk.iter().zip(chunk_res) {
-                results.push((i, r));
+            let served = chunk_res.iter().any(Result::is_ok);
+            results.extend(chunk.into_iter().zip(chunk_res));
+            if first {
+                let took = if served {
+                    started.elapsed()
+                } else {
+                    Duration::MAX
+                };
+                let note = PeerNote::FirstChunk(took);
+                self.notes().insert(Self::ep_str(ep), note);
             }
-            conn = if alive { Some(t) } else { None };
+            if !served {
+                break;
+            }
+            conn = alive.then_some(t);
         }
         (opened_any, results)
     }
@@ -839,6 +901,29 @@ impl TcpSegmentFetcher {
             ),
             true,
         )
+    }
+}
+
+/// P6-X116: one round's work, shared by its lanes: the pending hashes no
+/// lane has taken yet (input indices), and the peers each was tried on.
+struct RoundQueue<'a> {
+    left: Mutex<Vec<usize>>,
+    tried: &'a [Vec<usize>],
+}
+
+impl RoundQueue<'_> {
+    /// Take up to `max` hashes that peer `li` was not asked for yet.
+    fn take(&self, li: usize, max: usize) -> Vec<usize> {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut chunk = Vec::new();
+        left.retain(|&i| {
+            let take = chunk.len() < max && !self.tried[i].contains(&li);
+            if take {
+                chunk.push(i);
+            }
+            !take
+        });
+        chunk
     }
 }
 
