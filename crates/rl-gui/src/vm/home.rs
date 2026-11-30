@@ -35,7 +35,9 @@ use super::sync_bar::{SyncBar, bar_synced, scan_owed};
 /// How many recent-activity rows the home shows (decision 3).
 pub const RECENT_LIMIT: usize = 5;
 
-/// One recent-activity row, pre-formatted (the VM formats; the `.slint` binds).
+/// One activity row, pre-formatted (the VM formats; the `.slint` binds).
+/// Shared by Home's recent rows and the Futures page's history (P6-X130) —
+/// both bind the same `ActivityRow` in their Slint screens.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// The badge colour variant ([`format::status_badge`]).
@@ -68,6 +70,73 @@ pub struct Row {
     pub trailing: String,
     /// P6-V28: the txid (display hex) the row opens.
     pub txid: String,
+}
+
+/// P6-X130: the ONE row formatting Home's recent rows and the Futures
+/// page's history share — badges through [`format::status_badge`] (the
+/// same mapping as Activity — P5-B1-R finding 3: the tip is the reference),
+/// one badge per row (a row that is a future carries its lock badge, the
+/// same [`super::futures::badge`] as Activity and the detail — joined by
+/// txid against the futures locks), and title/time/amount at the settings
+/// in force (decimals, time zone, 24 h — [`format::time_settings`]).
+#[must_use]
+pub fn format_rows(
+    txs: &[TxSummary],
+    futures_locks: &[FutureLock],
+    tip: Option<u32>,
+    now: i64,
+) -> Vec<Row> {
+    // P6-V30d: the zone once per refresh, not per row — the effective
+    // display zone and hour format (P6-V44).
+    let times = format::time_settings();
+    let futures_by_txid: HashMap<&Txid, &FutureLock> =
+        futures_locks.iter().map(|l| (&l.txid, l)).collect();
+    txs.iter()
+        .map(|t| {
+            let sb = format::status_badge(t.status, t.height, tip, t.instant_locked);
+            // P6-X111: the ONE badge per row.
+            let rb = super::futures::row_badge(
+                futures_by_txid.get(&t.txid).copied(),
+                t.reward,
+                tip,
+                now,
+            );
+            Row {
+                badge: sb.badge,
+                badge_label: sb.label,
+                instant_locked: sb.instant_locked,
+                title: format::row_title(t, None, None),
+                // P6-X37 item 7: "Today - 3:42 PM".
+                subtitle: times.row_time(t.timestamp, now),
+                badge_kind: rb.kind.to_owned(),
+                badge_word: rb.word,
+                badge_unlocked: rb.unlocked,
+                badge_tip: rb.tip,
+                // P6-X37: the browsed amount, at the decimals in force.
+                trailing: format::browse_net(t.net_sats),
+                txid: t.txid.to_display_hex(),
+            }
+        })
+        .collect()
+}
+
+/// P6-X130: a [`Row`] into the Slint-side [`ActivityRow`] — the one
+/// mapping Home's recent rows and the Futures page's history write.
+#[must_use]
+pub fn row_to_activity(r: Row) -> ActivityRow {
+    ActivityRow {
+        badge_status: r.badge,
+        badge_label: SharedString::from(r.badge_label),
+        instant_locked: r.instant_locked,
+        title: SharedString::from(r.title),
+        subtitle: SharedString::from(r.subtitle),
+        badge_kind: SharedString::from(r.badge_kind),
+        badge_word: SharedString::from(r.badge_word),
+        badge_unlocked: r.badge_unlocked,
+        badge_tip: SharedString::from(r.badge_tip),
+        trailing: SharedString::from(r.trailing),
+        txid: SharedString::from(r.txid),
+    }
 }
 
 /// What Home's fiat line under Available shows (P6-X39).
@@ -619,46 +688,11 @@ impl HomeVm {
     }
 
     /// The recent rows formatted against `now` (Unix seconds — tests pin it;
-    /// the app passes [`unix_now`]). Badges go through [`format::status_badge`]
-    /// (the same mapping as Activity — P5-B1-R finding 3: the tip is the
-    /// reference). P6-X76b: a row that is a future carries its lock badge
-    /// (the same [`super::futures::badge`] as Activity and the detail —
-    /// joined by txid against the futures locks).
+    /// the app passes [`unix_now`]). P6-X130: the formatting is the shared
+    /// [`format_rows`] the Futures page's history uses too.
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
-        // P6-V30d: the zone once per refresh, not per row — the effective
-        // display zone and hour format (P6-V44).
-        let times = format::time_settings();
-        let futures_by_txid: HashMap<&Txid, &FutureLock> =
-            self.futures.iter().map(|l| (&l.txid, l)).collect();
-        self.txs
-            .iter()
-            .map(|t| {
-                let sb = format::status_badge(t.status, t.height, self.tip, t.instant_locked);
-                // P6-X111: the ONE badge per row.
-                let rb = super::futures::row_badge(
-                    futures_by_txid.get(&t.txid).copied(),
-                    t.reward,
-                    self.tip,
-                    now,
-                );
-                Row {
-                    badge: sb.badge,
-                    badge_label: sb.label,
-                    instant_locked: sb.instant_locked,
-                    title: format::row_title(t, None, None),
-                    // P6-X37 item 7: "Today - 3:42 PM".
-                    subtitle: times.row_time(t.timestamp, now),
-                    badge_kind: rb.kind.to_owned(),
-                    badge_word: rb.word,
-                    badge_unlocked: rb.unlocked,
-                    badge_tip: rb.tip,
-                    // P6-X37: the browsed amount, at the decimals in force.
-                    trailing: format::browse_net(t.net_sats),
-                    txid: t.txid.to_display_hex(),
-                }
-            })
-            .collect()
+        format_rows(&self.txs, &self.futures, self.tip, now)
     }
 }
 
@@ -785,23 +819,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_peers_tone(tone);
     g.set_peers_label(SharedString::from(label));
     // Decision 3: the five newest rows (already sorted + capped by the VM).
-    let rows: Vec<ActivityRow> = vm
-        .rows(now)
-        .into_iter()
-        .map(|r| ActivityRow {
-            badge_status: r.badge,
-            badge_label: SharedString::from(r.badge_label),
-            instant_locked: r.instant_locked,
-            title: SharedString::from(r.title),
-            subtitle: SharedString::from(r.subtitle),
-            badge_kind: SharedString::from(r.badge_kind),
-            badge_word: SharedString::from(r.badge_word),
-            badge_unlocked: r.badge_unlocked,
-            badge_tip: SharedString::from(r.badge_tip),
-            trailing: SharedString::from(r.trailing),
-            txid: SharedString::from(r.txid),
-        })
-        .collect();
+    let rows: Vec<ActivityRow> = vm.rows(now).into_iter().map(row_to_activity).collect();
     // P6-X111-f1: the same transactions are updated in place. A new model on
     // every pass rebuilt all rows and dropped the hover under a badge's tip.
     let shown = g.get_rows();

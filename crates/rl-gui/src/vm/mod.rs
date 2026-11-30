@@ -431,12 +431,18 @@ pub enum VmResult {
     },
     /// The futures fetch landed (P5-B1-4): the ledger's future locks (each
     /// carrying its `FutureDirection` — the incoming/outgoing split, P6-FUT-1)
-    /// and the tip (the height-countdown reference).
+    /// and the tip (the height-countdown reference). P6-X130: plus the
+    /// page's futures history.
     Futures {
         /// The ledger's future locks (`Core::futures`).
         locks: Vec<FutureLock>,
         /// The current tip height (`Core::snapshot`; 0 = no tip seen yet).
         tip: u32,
+        /// P6-X130: the page's futures history — this wallet's type-7
+        /// transactions (received AND sent futures), newest first, the
+        /// newest [`crate::vm::futures::HISTORY_LIMIT`] (`Core::history` with
+        /// `HistoryQuery { futures_history: true, .. }`).
+        history: Vec<TxSummary>,
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
@@ -740,8 +746,18 @@ impl fmt::Debug for VmResult {
                 "ActivityPageError {{ generation: {generation}, asset_id: {asset_id:?} }}"
             ),
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
-            Self::Futures { locks, tip } => {
-                write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
+            Self::Futures {
+                locks,
+                tip,
+                history,
+            } => {
+                write!(
+                    f,
+                    "Futures {{ locks: {}, tip: {}, history: {} }}",
+                    locks.len(),
+                    tip,
+                    history.len()
+                )
             }
             Self::FuturesError => f.write_str("FuturesError"),
             Self::FutureBadges { locks } => write!(
@@ -1560,6 +1576,9 @@ impl AppVm {
                     asset_id: None,
                     direction: None,
                     futures_only: false,
+                    // P6-X130: Home's recent rows are the wallet's ordinary
+                    // activity, not its futures (the Futures page owns those).
+                    futures_history: false,
                     before: None,
                     limit: Some(5),
                 }))
@@ -2184,6 +2203,12 @@ impl AppVm {
         if let Some(send_vm) = &self.send_vm {
             send_vm.lock().unwrap_or_else(|p| p.into_inner()).on_lock();
         }
+        // P6-X130: the lock empties the Futures page's rows — the two lock
+        // lists AND the futures history (the same as the other pages); the
+        // global writes now, before the route moves (a hidden wallet screen
+        // would keep its last frame until the next visit otherwise).
+        self.futures.on_lock();
+        self.sync_futures();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -3430,9 +3455,13 @@ impl AppVm {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_detail(detail);
                 }
-                VmResult::Futures { locks, tip } => {
+                VmResult::Futures {
+                    locks,
+                    tip,
+                    history,
+                } => {
                     self.sections.futures.dirty = true;
-                    self.apply_futures(locks, tip);
+                    self.apply_futures(locks, tip, history);
                 }
                 VmResult::FuturesError => {
                     // A futures call died on the command thread: the screen
@@ -4852,8 +4881,8 @@ impl AppVm {
 
     /// Apply the futures result (`VmResult::Futures`; the node-less UI tests
     /// call this directly as their seed): the locks (each carrying its
-    /// direction) and the tip.
-    pub fn apply_futures(&mut self, locks: Vec<FutureLock>, tip: u32) {
+    /// direction), the tip, and P6-X130 the page's futures history.
+    pub fn apply_futures(&mut self, locks: Vec<FutureLock>, tip: u32, history: Vec<TxSummary>) {
         // 0 = no tip seen yet: keep the last real tip (a 0 would corrupt the
         // height countdown).
         if tip > 0 {
@@ -4862,6 +4891,8 @@ impl AppVm {
         // P6-X76b: the same locks feed every screen's future badges.
         self.store_future_locks(locks.clone());
         self.futures.set_locks(locks);
+        // P6-X130: the page's history rows (newest first; the read caps them).
+        self.futures.set_history(history);
         if self.route() == Screen::Futures {
             self.sync_futures();
         }
@@ -4887,15 +4918,29 @@ impl AppVm {
         h.call(
             move |core, rt| {
                 let locks = rt.block_on(core.futures());
+                // P6-X130: the page's futures history — this wallet's type-7
+                // transactions (received AND sent futures), newest first, the
+                // newest 100. Same command thread as the locks (never the UI
+                // thread); the `futures_history` filter is the ledger read, so
+                // the lock clears the rows, not this read.
+                let history = rt.block_on(core.history(HistoryQuery {
+                    futures_history: true,
+                    limit: Some(crate::vm::futures::HISTORY_LIMIT as u32),
+                    ..Default::default()
+                }));
                 // `snapshot` is the cheap cached read (sync — no runtime hop).
                 // (P6-FUT-2: the split is each lock's own `direction` field,
                 // so the per-lock `tx_detail` nets fetch is gone.)
                 let tip = core.snapshot().tip_height;
-                (locks, tip)
+                (locks, tip, history)
             },
             move |res| match res {
-                Ok((locks, tip)) => {
-                    let _ = tx.send(VmResult::Futures { locks, tip });
+                Ok((locks, tip, history)) => {
+                    let _ = tx.send(VmResult::Futures {
+                        locks,
+                        tip,
+                        history,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::FuturesError);
@@ -8408,6 +8453,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>()
         .on_send_future_pressed(move || {
             with_vm(&v, |vm| vm.send_future());
+        });
+    // P6-X130: a history row (click, or Return/Space with the row focused)
+    // opens the transaction — the same page Home's and Activity's rows open;
+    // Back returns to Futures (the router's back step).
+    let v = vm.clone();
+    app.global::<FuturesGlobal>()
+        .on_history_row_clicked(move |txid| {
+            with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
         });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows

@@ -538,7 +538,7 @@ fn the_chip_changes_the_futures_list_and_the_receive_totals() {
     let (app, vm) = app_on(Screen::Home, GuiConfig::defaults(dir.clone()));
     {
         let mut v = vm.lock().expect("vm lock");
-        v.apply_futures(vec![future(LOCKED)], 120);
+        v.apply_futures(vec![future(LOCKED)], 120, Vec::new());
         v.apply_receive_list(Ok(vec![received(BIG)]), 100, false);
     }
     pump();

@@ -502,6 +502,20 @@ fn fetch_history_page(
         );
         binds.push(Box::new(FLAG_FUTURE_LOCKED as i64));
     }
+    if q.futures_history {
+        // The Futures page's history (P6-X130): keep exactly the wallet's
+        // transactions that ARE futures — transaction type 7. The version
+        // field's upper 16 bits are the type and `raw` starts with the
+        // version (little endian), so bytes 3-4 of `raw` are `x'0700'`.
+        // A row without `raw` (a legacy NULL) is kept only when it is in
+        // the `futures_only` keep-set above (mirrors the oracle).
+        clauses.push(
+            "(substr(raw, 3, 2) = x'0700' OR (raw IS NULL AND txid IN \
+             (SELECT txid FROM utxos WHERE (flags & ?) != 0 AND spent_by_txid IS NULL)))"
+                .into(),
+        );
+        binds.push(Box::new(FLAG_FUTURE_LOCKED as i64));
+    }
     if let Some((c_time, c_txid)) = cursor {
         // Strictly after the cursor in the existing order (time DESC,
         // txid DESC) — exclusive, so a run of equal timestamps can't stall
@@ -766,8 +780,10 @@ pub(crate) fn history_oracle(
 
     // The Futures chip's keep-set (Fable 020 item 1) — one scan only when
     // the query actually asks for it (mirrors the batched path so the
-    // comparison stays a valid cross-check of every filter).
-    let future_txids: HashSet<Vec<u8>> = if q.futures_only {
+    // comparison stays a valid cross-check of every filter). Also read for
+    // P6-X130's history filter, which needs it to keep a legacy NULL-`raw`
+    // row only when its txid is in that set.
+    let future_txids: HashSet<Vec<u8>> = if q.futures_only || q.futures_history {
         future_lock_txids(conn)?
     } else {
         HashSet::new()
@@ -834,6 +850,22 @@ pub(crate) fn history_oracle(
         // Futures chip (Fable 020 item 1): keep only future-lock txids.
         if q.futures_only && !future_txids.contains(txid_bytes) {
             continue;
+        }
+        // The Futures page's history (P6-X130): keep exactly the wallet's
+        // transactions that ARE futures — the same rule as the batched
+        // path, tested on the decoded row: transaction type 7 (the
+        // version field's upper 16 bits). A row without `raw` (a legacy
+        // NULL) is kept only when it is in the `futures_only` keep-set —
+        // a decoded row cannot prove the type, and the batched path keeps
+        // exactly that set for such rows.
+        if q.futures_history {
+            let is_future = raw_tx
+                .as_ref()
+                .is_some_and(|tx| tx.tx_type == TX_TYPE_FUTURE);
+            let legacy_in_keep_set = raw.is_none() && future_txids.contains(txid_bytes);
+            if !is_future && !legacy_in_keep_set {
+                continue;
+            }
         }
         let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
         match &q.asset_id {
@@ -1956,6 +1988,7 @@ mod tests {
     use crate::events::EventBus;
     use crate::wallet_runtime::CoreRuntime;
     use crate::{Chain, Params};
+    use rl_primitives::encoding::{Encodable, Encoder};
     use rl_primitives::hash::{Hash160, Hash256};
     use rl_primitives::script::Script;
     use rl_primitives::tx::{AssetTransfer, OutPoint, TxIn, TxOut};
@@ -2541,6 +2574,235 @@ mod tests {
         );
         assert!(!p2.is_empty(), "the keep-set goes on past page 1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X130: `futures_history` keeps exactly the wallet's transactions
+    /// that ARE futures (type 7). A received future that is still locked,
+    /// a received future whose coin was spent, and a sent future come back
+    /// newest first; a normal payment does not; the cross-check path
+    /// agrees; paging with `before` + `limit: 1` walks all three without a
+    /// gap or a repeat. `futures_only` keeps its own meaning (the chip).
+    #[test]
+    fn futures_history_keeps_only_the_wallets_futures() {
+        let _g = crate::core::test_guard();
+        let dir = fresh_dir("hist-futhist");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db_path = dir.join("wallets").join("w.sqlite");
+        let mut ledger = Ledger::create(&db_path, Params::REGTEST).expect("ledger");
+        let params = ledger.params();
+        let mine = [0x21u8; 20]; // ours — tracked (chain 0)
+        let other = [0x31u8; 20]; // external — never inserted
+        {
+            let conn = ledger.db().conn();
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr_str(mine, &params)],
+            )
+            .expect("address row");
+        }
+        // One distinct header time per height, so the order is by time and
+        // readable (newest first = the highest height). Recorded before any
+        // tx lands at those heights (the save's keep set holds them).
+        ledger
+            .note_header_times(&[
+                (400u64, 1_600_000i64),
+                (401, 1_600_010),
+                (402, 1_600_020),
+                (403, 1_600_030),
+                (404, 1_600_040),
+            ])
+            .expect("note header times");
+        let mut mine_at = |tx: &RawTx, height: u64| {
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height,
+                    block_hash: Hash256::of(b"futhist"),
+                })
+                .expect("apply Mined")
+        };
+        // A normal payment to us (must NOT appear in the history).
+        let normal = plain_tx(
+            vec![zero_input(0)],
+            vec![TxOut {
+                value: 10_000,
+                script: p2pkh(mine),
+            }],
+        );
+        let normal_txid = normal.txid();
+        mine_at(&normal, 400);
+        // A received future that is still locked (block trigger far ahead).
+        let recv_locked = future_tx_hist(
+            vec![TxOut {
+                value: 5_000,
+                script: p2pkh(mine),
+            }],
+            10_000,
+            -1,
+        );
+        let recv_locked_txid = recv_locked.txid();
+        mine_at(&recv_locked, 401);
+        // A received future whose coin was spent (no trigger: it matured at
+        // once, then a normal spend consumed it).
+        let recv_spent = future_tx_hist(
+            vec![TxOut {
+                value: 7_000,
+                script: p2pkh(mine),
+            }],
+            -1,
+            -1,
+        );
+        let recv_spent_txid = recv_spent.txid();
+        mine_at(&recv_spent, 402);
+        let spend = plain_tx(
+            vec![TxIn {
+                prev_out: OutPoint {
+                    txid: recv_spent_txid,
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 0xFFFFFFFF,
+            }],
+            vec![TxOut {
+                value: 6_900,
+                script: p2pkh(other),
+            }],
+        );
+        mine_at(&spend, 403);
+        // A sent future: consumes our normal coin, pays an external address.
+        let mut sent = future_tx_hist(
+            vec![TxOut {
+                value: 9_900,
+                script: p2pkh(other),
+            }],
+            1,
+            -1,
+        );
+        sent.inputs = vec![TxIn {
+            prev_out: OutPoint {
+                txid: normal_txid,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }];
+        let sent_txid = sent.txid();
+        mine_at(&sent, 404);
+        drop(ledger);
+
+        let db = WalletDb::create(&db_path).expect("wallet db");
+        let cfg = CoreConfig {
+            data_dir: dir.join("data"),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        let rt = CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.join("chain"),
+            dir.join("wallets"),
+            Some(db),
+            Some("w".into()),
+            Arc::new(EventBus::new(16)),
+        )
+        .expect("runtime");
+
+        let q = HistoryQuery {
+            futures_history: true,
+            ..Default::default()
+        };
+        let got = history(&rt, &q).expect("history");
+        let ids: Vec<Txid> = got.iter().map(|t| t.txid).collect();
+        assert_eq!(
+            ids,
+            vec![sent_txid, recv_spent_txid, recv_locked_txid],
+            "the three futures, newest first"
+        );
+        assert!(!ids.contains(&normal_txid), "a normal payment is out");
+        // The cross-check path agrees.
+        assert_eq!(
+            got,
+            history_oracle(&rt, &q).expect("oracle"),
+            "batched path diverged from the oracle"
+        );
+        // `futures_only` keeps its meaning: only the still-unspent
+        // future-locked coin (the chip is unchanged by this card).
+        let chip = history(
+            &rt,
+            &HistoryQuery {
+                futures_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("chip");
+        assert_eq!(
+            chip.iter().map(|t| t.txid).collect::<Vec<_>>(),
+            vec![recv_locked_txid],
+            "the chip lists the unspent future lock only"
+        );
+        // Paging: `before` + `limit: 1` walks all three, no gap, no repeat.
+        let mut walked: Vec<Txid> = Vec::new();
+        let mut page = history(
+            &rt,
+            &HistoryQuery {
+                futures_history: true,
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("page 1");
+        while let Some(last) = page.last().cloned() {
+            walked.push(last.txid);
+            if walked.len() == ids.len() {
+                break;
+            }
+            page = history(
+                &rt,
+                &HistoryQuery {
+                    futures_history: true,
+                    before: Some((last.timestamp, last.txid)),
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .expect("next page");
+        }
+        assert_eq!(walked, ids, "paging walks every row once, in order");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A type-7 future `RawTx` for the history tests (the ledger's own
+    /// `future_tx` is `pub(super)` there; same shape: a zero coinbase
+    /// input unless replaced, and the encoded [`FutureTx`] payload).
+    fn future_tx_hist(outputs: Vec<TxOut>, maturity: i32, lock_time: i32) -> RawTx {
+        let payload = FutureTx {
+            version: 1,
+            maturity,
+            lock_time,
+            lock_output_index: 0,
+            fee: 0,
+            updatable_by_destination: false,
+            ex_chain_type: 0,
+            external_payout_script: vec![],
+            external_txid: Txid::ZERO,
+            external_confirmations: 0,
+            inputs_hash: Hash256::ZERO,
+        };
+        let mut enc = Encoder::new();
+        payload.encode(&mut enc).expect("encode FutureTx");
+        RawTx {
+            version: 3,
+            tx_type: 7,
+            inputs: vec![zero_input(0)],
+            outputs,
+            nlocktime: 0,
+            extra_payload: enc.finish(),
+        }
     }
 
     /// Timing evidence for the P4F-16 commit body (run release, ignored):
