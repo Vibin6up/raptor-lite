@@ -501,6 +501,8 @@ fn fresh_app(handle: &CoreHandle, screen: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<
     )));
     {
         let mut v = vm.lock().expect("vm lock");
+        // As main.rs does: the import form reads a key for this chain (P6-X135).
+        v.set_gui_settings(Chain::Regtest, true);
         v.start();
     }
     vm::wire(&app, &vm);

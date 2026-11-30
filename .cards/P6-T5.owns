@@ -227,3 +227,4 @@ docs/USER-GUIDE.md
 xtask/src/dist.rs
 xtask/src/hidden_list.rs
 xtask/src/main.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
