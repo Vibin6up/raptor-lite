@@ -3255,6 +3255,8 @@ impl AppVm {
                         match self.router.current() {
                             Screen::Assets | Screen::AssetDetail => self.issue_assets(),
                             Screen::AssetCreate => self.enter_asset_create(),
+                            // P6-X130: the lock emptied the page.
+                            Screen::Futures => self.enter_futures(),
                             _ => {}
                         }
                         // P6-X44 C2: an input consolidation's "run again"
