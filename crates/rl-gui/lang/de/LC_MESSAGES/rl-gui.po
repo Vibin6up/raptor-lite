@@ -8,9 +8,6 @@ msgstr ""
 msgid " (about {} if confirmed now)"
 msgstr " (ca. {}, wenn die Transaktion jetzt bestätigt wird)"
 
-msgid " (yours)"
-msgstr " (Ihre)"
-
 msgid " Fee Estimate: {}."
 msgstr " Gebührenschätzung: {}."
 
@@ -41,12 +38,6 @@ msgstr " Dezimalstellen"
 msgid " filter"
 msgstr " Filter"
 
-msgid " for this asset's metadata? The server learns you are interested in this asset."
-msgstr " nach den Metadaten dieses Assets fragen? Der Server erfährt, dass Sie sich für dieses Asset interessieren."
-
-msgid " in the explorer"
-msgstr " im Explorer öffnen"
-
 msgid " inputs"
 msgstr " Eingänge"
 
@@ -55,6 +46,21 @@ msgstr " Prägungen wurden bereits durchgeführt."
 
 msgid "\"{}\" is not a supported currency (the list is fixed)"
 msgstr "„{}“ ist keine unterstützte Währung. Die Währungsliste ist vorgegeben"
+
+msgid "#{} is listed twice"
+msgstr "#{} ist doppelt aufgeführt"
+
+msgid "#{} is not held"
+msgstr "#{} ist nicht im Bestand"
+
+msgid "(unknown)"
+msgstr "(unbekannt)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", und der Fallback-Neustart ist ebenfalls fehlgeschlagen ({})"
+
+msgid ", ready {}"
+msgstr ", {} bereit"
 
 msgid ", whichever comes first"
 msgstr ", je nachdem, was zuerst eintrifft"
@@ -68,11 +74,32 @@ msgstr "--smoke läuft nur auf regtest (Netzwerk ist {})"
 msgid "0 to 8"
 msgstr "0 bis 8"
 
+msgid "1 block"
+msgstr "1 Block"
+
+msgid "1 day"
+msgstr "1 Tag"
+
+msgid "1 hour"
+msgstr "1 Stunde"
+
+msgid "1 input"
+msgstr "1 Eingang"
+
+msgid "1 minute"
+msgstr "1 Minute"
+
 msgid "1 peer"
 msgstr "1 Peer"
 
+msgid "1 second"
+msgstr "1 Sekunde"
+
 msgid "1 to 65535. This cannot be raised later."
 msgstr "1 bis 65535. Dies kann später nicht erhöht werden."
+
+msgid "1 transaction"
+msgstr "1 Transaktion"
 
 msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
 msgstr "1 Transaktion gesendet. Sie erscheint unter „Aktivität“ als Überweisung an Sie selbst."
@@ -110,6 +137,9 @@ msgstr "2FA ist noch aktiv."
 msgid "2FA was not turned on. Go back and start the setup again."
 msgstr "2FA wurde nicht aktiviert. Gehen Sie zurück und starten Sie die Einrichtung erneut."
 
+msgid "2FA was turned off with {} on {}"
+msgstr "Mit {} wurde 2FA am {} deaktiviert"
+
 msgid "3 peers"
 msgstr "3 Peers"
 
@@ -122,20 +152,11 @@ msgstr "6 Peers"
 msgid "6-digit code"
 msgstr "6-stelliger Code"
 
-msgid ": met"
-msgstr ": erfüllt"
-
-msgid ": not met"
-msgstr ": nicht erfüllt"
-
 msgid "<current month>"
 msgstr "<aktueller Monat>"
 
 msgid "<genesis month>"
 msgstr "<Genesis-Monat>"
-
-msgid "? The gateway learns your IP address and which asset you opened."
-msgstr "laden? Das Gateway sieht Ihre IP-Adresse und erfährt, welches Asset Sie geöffnet haben."
 
 msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
 msgstr "Bei einem Future werden RTM sofort gesendet. Der Empfänger kann sie erst ausgeben, wenn seit der Bestätigung die festgelegte Anzahl von Blöcken hinzugekommen oder die festgelegte Wartezeit verstrichen ist."
@@ -148,6 +169,9 @@ msgstr "Ein Coin mit genau dem Betrag der Smartnode-Sicherheitsleistung wird ges
 
 msgid "A file with that name is already there. Pick another name."
 msgstr "Eine Datei mit diesem Namen existiert bereits. Wählen Sie einen anderen Namen."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Eine Datei mit diesem Namen existiert bereits. Wählen Sie einen anderen Namen oder Ordner."
 
 msgid "A lower-case letter"
 msgstr "Ein Kleinbuchstabe"
@@ -230,6 +254,9 @@ msgstr "Alle"
 msgid "All "
 msgstr "Alle "
 
+msgid "All 3 mints are used."
+msgstr "Alle 3 Prägungen sind verwendet."
+
 msgid "All files"
 msgstr "Alle Dateien"
 
@@ -239,11 +266,17 @@ msgstr "Alle Prägungen von "
 msgid "All mints of GOLD are already used. Nothing was spent."
 msgstr "Alle Prägungen von GOLD sind bereits verwendet. Es wurde nichts ausgegeben."
 
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Alle Prägungen von {} wurden bereits durchgeführt. Es wurde nichts ausgegeben."
+
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Alle Verbindungen des Wallets (Peers, Electrum, Preisabfragen, Updates, IPFS) laufen über den Proxy. Ist der Proxy nicht erreichbar, stellt das Wallet keine Verbindungen her."
 
 msgid "All {} mints are used."
 msgstr "Alle {} Prägungen wurden bereits durchgeführt."
+
+msgid "All {} words valid"
+msgstr "Alle {} Wörter gültig"
 
 msgid "Allow changes later"
 msgstr "Änderungen später erlauben"
@@ -266,6 +299,12 @@ msgstr "Betrag (RTM)"
 msgid "Amount (fiat)"
 msgstr "Betrag (Fiat)"
 
+msgid "Amount ({})"
+msgstr "Betrag ({})"
+
+msgid "Amount copied"
+msgstr "Betrag kopiert"
+
 msgid "Amount is too large"
 msgstr "Betrag ist zu groß"
 
@@ -274,6 +313,12 @@ msgstr "Betrag muss größer als null sein"
 
 msgid "Amount per mint"
 msgstr "Menge pro Prägung"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Beträge werden immer abgerundet: {} wird als {} angezeigt."
+
+msgid "Amounts show in full: {}."
+msgstr "Beträge werden vollständig angezeigt: {}."
 
 msgid "An ID is too large"
 msgstr "Eine ID ist zu groß"
@@ -290,14 +335,14 @@ msgstr "Eine Zusammenfassung der Eingänge läuft bereits. Es wurde nichts gesen
 msgid "An upper-case letter"
 msgstr "Ein Großbuchstabe"
 
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Eine andere Transaktion verwendet dieselben Coins. Diese Zahlung wird daher wahrscheinlich nicht bestätigt. Sehen Sie unter „Aktivität“ nach, bevor Sie erneut senden. Die Coins bleiben reserviert, bis eine der beiden Transaktionen bestätigt ist (max. 48 h)"
+
 msgid "Another wallet's address…"
 msgstr "Adresse eines anderen Wallets…"
 
 msgid "Anyone at this computer can send while the wallet is unlocked."
 msgstr "Jeder an diesem Computer kann senden, während das Wallet entsperrt ist."
-
-msgid "Ask "
-msgstr "Soll Raptor Lite "
 
 msgid "Ask again before sending"
 msgstr "Vor dem Senden erneut fragen"
@@ -308,11 +353,17 @@ msgstr "Erst fragen"
 msgid "Ask the Electrum servers"
 msgstr "Electrum-Server anfragen"
 
-msgid "Asking "
-msgstr "Anfrage an "
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Metadaten zu diesem Asset bei {} abfragen? Der Server erfährt, dass Sie an diesem Asset interessiert sind."
 
 msgid "Asking the Electrum servers"
 msgstr "Frage die Electrum-Server an"
+
+msgid "Asking the server…"
+msgstr "Anfrage an den Server läuft …"
+
+msgid "Asking {}…"
+msgstr "Anfrage an {} läuft …"
 
 msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
 msgstr "Fragt Electrum-Server ab. Diese sehen Ihre IP-Adresse und die Adressen, zu denen Sie Anfragen stellen. Ein VPN verbirgt Ihre IP-Adresse vor diesen Servern."
@@ -368,8 +419,8 @@ msgstr "Verfügbar"
 msgid "Available "
 msgstr "Verfügbar "
 
-msgid "Available: "
-msgstr "Verfügbar: "
+msgid "Available: {} RTM"
+msgstr "Verfügbar: {} RTM"
 
 msgid "Available: … RTM"
 msgstr "Verfügbar: … RTM"
@@ -395,8 +446,14 @@ msgstr "Sicherungspasswort"
 msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
 msgstr "Sicherung wiederhergestellt. Entsperren Sie das Wallet mit seinem Passwort. Danach setzt es die Synchronisierung ab dem Stand der Sicherung fort."
 
+msgid "Backup saved ({}) as {}"
+msgstr "Sicherung gespeichert ({}) unter {}"
+
 msgid "Balance"
 msgstr "Guthaben"
+
+msgid "Base32 in fours"
+msgstr "Base32 in Vierergruppen"
 
 msgid "Before you make a new address"
 msgstr "Bevor Sie eine neue Adresse erstellen"
@@ -437,6 +494,12 @@ msgstr "CSV-Datei"
 msgid "Cancel"
 msgstr "Abbrechen"
 
+msgid "Cannot copy due to multiple addresses"
+msgstr "Kopieren wegen mehrerer Adressen nicht möglich"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Kopieren wegen mehrerer Ausgänge nicht möglich"
+
 msgid "Catching up 1 new block"
 msgstr "Verarbeite 1 neuen Block"
 
@@ -463,6 +526,9 @@ msgstr "Asset-Namen mit dem Raptoreum-Explorer prüfen"
 
 msgid "Check for updates"
 msgstr "Nach Updates suchen"
+
+msgid "Check the fields marked in red."
+msgstr "Prüfen Sie die rot markierten Felder."
 
 msgid "Check this computer's date and time."
 msgstr "Datum und Uhrzeit dieses Computers prüfen."
@@ -503,8 +569,8 @@ msgstr "Starkes Passwort wählen"
 msgid "Choose a wallet name"
 msgstr "Namen für das Wallet eingeben"
 
-msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key."
-msgstr "Wählen Sie, wie Sie beginnen möchten. Sie können ein neues Wallet erstellen, eines aus Wiederherstellungswörtern oder einer Sicherungsdatei wiederherstellen oder einen privaten Schlüssel importieren."
+msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
+msgstr "Wählen Sie, wie Sie beginnen möchten: ein neues Wallet erstellen, ein Wallet mit seinen Wiederherstellungswörtern oder einer Sicherungsdatei wiederherstellen oder einen privaten Schlüssel oder eine Dump-Datei importieren."
 
 msgid "Choose one of this wallet's own addresses"
 msgstr "Wählen Sie eine Adresse aus diesem Wallet"
@@ -620,17 +686,17 @@ msgstr "Fortfahren"
 msgid "Copied"
 msgstr "Kopiert"
 
-msgid "Copy "
-msgstr "Kopieren "
-
 msgid "Copy address"
 msgstr "Adresse kopieren"
+
+msgid "Copy amount"
+msgstr "Betrag kopieren"
 
 msgid "Copy contact address"
 msgstr "Kontaktadresse kopieren"
 
-msgid "Copy contact address "
-msgstr "Kontaktadresse kopieren "
+msgid "Copy contact address {}"
+msgstr "Kontaktadresse {} kopieren"
 
 msgid "Copy failed"
 msgstr "Kopieren fehlgeschlagen"
@@ -641,8 +707,8 @@ msgstr "Eingangsadresse kopieren"
 msgid "Copy my address"
 msgstr "Meine Adresse kopieren"
 
-msgid "Copy my address "
-msgstr "Meine Adresse kopieren "
+msgid "Copy my address {}"
+msgstr "Meine Adresse {} kopieren"
 
 msgid "Copy output address"
 msgstr "Ausgangsadresse kopieren"
@@ -650,14 +716,32 @@ msgstr "Ausgangsadresse kopieren"
 msgid "Copy payment link"
 msgstr "Zahlungslink kopieren"
 
+msgid "Copy transaction ID"
+msgstr "Transaktions-ID kopieren"
+
 msgid "Copy transaction id"
 msgstr "Transaktions-ID kopieren"
+
+msgid "Copy {}"
+msgstr "{} kopieren"
+
+msgid "Could not open the explorer: {}"
+msgstr "Explorer konnte nicht geöffnet werden: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Link konnte nicht geöffnet werden: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Der Verlauf dieses Wallets konnte nicht geöffnet werden. Ein neuer Versuch läuft. Guthaben und Aktivitäten können unvollständig sein, bis der Verlauf geladen ist."
 
 msgid "Could not save the contact"
 msgstr "Kontakt konnte nicht gespeichert werden"
 
 msgid "Could not save the label"
 msgstr "Bezeichnung konnte nicht gespeichert werden"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Metadaten für Asset {}… konnten nicht verifiziert werden. Ein neuer Versuch folgt"
 
 msgid "Couldn't back up the wallet. Try again."
 msgstr "Das Wallet konnte nicht gesichert werden. Versuchen Sie es erneut."
@@ -737,6 +821,12 @@ msgstr "Wallet erstellen"
 msgid "Create {}"
 msgstr "{} erstellen"
 
+msgid "Created asset {}"
+msgstr "Asset {} erstellt"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Die Erstellung kostet {} RTM. Für jede Prägung fallen zusätzlich {} RTM an. Das Netzwerk legt diese Gebühr fest. Wer einen Namen zuerst registriert, erhält ihn."
+
 msgid "Creation fee"
 msgstr "Erstellungsgebühr"
 
@@ -751,6 +841,9 @@ msgstr "Benutzerdefiniert"
 
 msgid "Custom fee (sat/vB)"
 msgstr "Eigene Gebühr (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Benutzerdefiniert · {} sat/vB"
 
 msgid "Dark"
 msgstr "Dunkel"
@@ -779,14 +872,14 @@ msgstr "Dezimalstellen"
 msgid "Decimals"
 msgstr "Dezimalstellen"
 
-msgid "Decimals: "
-msgstr "Dezimalstellen: "
+msgid "Decimals: {}"
+msgstr "Dezimalstellen: {}"
 
 msgid "Delete"
 msgstr "Löschen"
 
-msgid "Delete "
-msgstr "Löschen "
+msgid "Delete {}"
+msgstr "{} löschen"
 
 msgid "Delete {}? The name will also disappear from history rows."
 msgstr "{} löschen? Der Name verschwindet auch aus den Einträgen im Transaktionsverlauf."
@@ -842,20 +935,20 @@ msgstr "Bei jeder Prägung entsteht genau diese Anzahl an Tokens. Die Anzahl wir
 msgid "Economy"
 msgstr "Sparsam"
 
-msgid "Edit "
-msgstr "Bearbeiten "
-
 msgid "Edit contact"
 msgstr "Kontakt bearbeiten"
 
 msgid "Edit label"
 msgstr "Bezeichnung bearbeiten"
 
-msgid "Edit label of "
-msgstr "Bezeichnung bearbeiten für "
+msgid "Edit label of {}"
+msgstr "Beschriftung von {} bearbeiten"
 
 msgid "Edit transaction label"
 msgstr "Transaktionsbezeichnung bearbeiten"
+
+msgid "Edit {}"
+msgstr "{} bearbeiten"
 
 msgid "Electrum servers"
 msgstr "Electrum-Server"
@@ -896,6 +989,12 @@ msgstr "Zahl wie 1.5 eingeben"
 msgid "Enter a number of minutes"
 msgstr "Anzahl der Minuten eingeben"
 
+msgid "Enter a password."
+msgstr "Geben Sie ein Passwort ein."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Gültige Wiederherstellungsphrase aus 12 oder 24 Wörtern eingeben"
+
 msgid "Enter a valid RTM address to receive the minted units."
 msgstr "Geben Sie eine gültige RTM-Adresse ein, um die geprägten Einheiten zu erhalten."
 
@@ -920,6 +1019,9 @@ msgstr "Code aus Ihrer Authenticator-App eingeben."
 msgid "Enter the password the backup was made with."
 msgstr "Geben Sie das Passwort ein, mit dem die Sicherung erstellt wurde."
 
+msgid "Enter the path to your dumpwallet file"
+msgstr "Pfad zu Ihrer dumpwallet-Datei eingeben"
+
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Geben Sie den Zurücksetzungscode ein, den Sie gespeichert haben, als Sie die Zwei-Faktor-Authentifizierung (2FA) aktiviert haben, sowie Ihr Passwort. Damit wird 2FA deaktiviert; das Wallet bleibt gesperrt."
 
@@ -928,6 +1030,12 @@ msgstr "Geben Sie den Zurücksetzungscode ein."
 
 msgid "Enter the wallet password."
 msgstr "Geben Sie das Wallet-Passwort ein."
+
+msgid "Enter your WIF private key"
+msgstr "Ihren privaten Schlüssel im WIF-Format eingeben"
+
+msgid "Enter your account xpub"
+msgstr "Ihren Konto-xpub eingeben"
 
 msgid "Enter your current password"
 msgstr "Geben Sie Ihr aktuelles Passwort ein"
@@ -970,6 +1078,9 @@ msgstr "Transaktionen exportieren"
 
 msgid "Export transactions…"
 msgstr "Transaktionen exportieren…"
+
+msgid "Exported {} to {}"
+msgstr "{} nach {} exportiert"
 
 msgid "Factory"
 msgstr "Werkseinstellung"
@@ -1016,9 +1127,6 @@ msgstr "Februar"
 msgid "Fee"
 msgstr "Gebühr"
 
-msgid "Fee "
-msgstr "Gebühr "
-
 msgid "Fee breakdown"
 msgstr "Gebührendetails"
 
@@ -1031,8 +1139,14 @@ msgstr "Gebühr muss 1–1000 sat/vB betragen"
 msgid "Fee must be {} sat/vB"
 msgstr "Gebühr muss {} sat/vB betragen"
 
+msgid "Fee {}"
+msgstr "Gebühr {}"
+
 msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
 msgstr "Ruft den aktuellen RTM-Preis von CoinGecko ab. Bei der Anfrage sieht CoinGecko Ihre IP-Adresse."
+
+msgid "Few peers connected ({})"
+msgstr "Wenige Peers verbunden ({})"
 
 msgid "Final"
 msgstr "Endgültig"
@@ -1061,6 +1175,9 @@ msgstr "Future gesperrt"
 msgid "Future unlocked"
 msgstr "Future entsperrt"
 
+msgid "Futures history"
+msgstr "Futures-Verlauf"
+
 msgid "General"
 msgstr "Allgemein"
 
@@ -1078,6 +1195,12 @@ msgstr "Passwort ausblenden"
 
 msgid "Hide words"
 msgstr "Wörter ausblenden"
+
+msgid "Hides in {}:{}"
+msgstr "Ausblenden in {}:{}"
+
+msgid "History"
+msgstr "Verlauf"
 
 msgid "Home"
 msgstr "Start"
@@ -1130,11 +1253,17 @@ msgstr "Wenn Sie diese Wallet-Datei verlieren und keine Sicherung davon haben, g
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Wenn Sie dies deaktivieren, kann jeder an diesem Computer senden, während das Wallet entsperrt ist."
 
+msgid "Import a dump file"
+msgstr "Dump-Datei importieren"
+
 msgid "Import a private key"
 msgstr "Privaten Schlüssel importieren"
 
 msgid "Import a wallet"
 msgstr "Wallet importieren"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Import abgebrochen – die WIF-Eingabe wurde verworfen"
 
 msgid "Import progress"
 msgstr "Importfortschritt"
@@ -1229,6 +1358,12 @@ msgstr "Sprache"
 msgid "Later"
 msgstr "Später"
 
+msgid "Latest release: {}"
+msgstr "Neueste Version: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Neueste Version: {} · Update verfügbar"
+
 msgid "Leave"
 msgstr "Beenden"
 
@@ -1253,8 +1388,8 @@ msgstr "Vorschau laden"
 msgid "Load preview?"
 msgstr "Vorschau laden?"
 
-msgid "Load the preview from "
-msgstr "Vorschau von "
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Vorschau von {} laden? Das Gateway erfährt Ihre IP-Adresse und welches Asset Sie geöffnet haben."
 
 msgid "Loading activity…"
 msgstr "Aktivitäten werden geladen…"
@@ -1322,6 +1457,9 @@ msgstr "Über ein Jahr gesperrt – die „Verstanden“-Bestätigung fehlt"
 msgid "Locked over ten years — the \"I understand\" confirmations are missing"
 msgstr "Über zehn Jahre gesperrt – die „Verstanden“-Bestätigungen fehlen"
 
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Gesperrt bis {} nach Bestätigung der Transaktion{}{}. Vorher können die Coins nicht ausgegeben werden."
+
 msgid "Locked: {}"
 msgstr "Gesperrt: {}"
 
@@ -1358,11 +1496,20 @@ msgstr "Guthaben in der Reifezeit "
 msgid "Max 0.01 RTM"
 msgstr "Max. 0,01 RTM"
 
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Für ein Future kann derzeit kein Maximalbetrag verwendet werden. Geben Sie einen festen Betrag ein"
+
 msgid "Maximize"
 msgstr "Maximieren"
 
 msgid "Maximum supply"
 msgstr "Maximale Menge"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Maximale Menge: {} × {} Prägungen = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Maximale Menge: {} × {} Prägungen = {} {}"
 
 msgid "May"
 msgstr "Mai"
@@ -1385,8 +1532,14 @@ msgstr "Miner-Gebühr"
 msgid "Miner fee "
 msgstr "Miner-Gebühr "
 
+msgid "Miner fee {}"
+msgstr "Miner-Gebühr {}"
+
 msgid "Minimize"
 msgstr "Minimieren"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (Wallet-Standard)"
 
 msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
 msgstr "Mining- oder Smartnode-Belohnungen. Sie können nach 101 Bestätigungen ausgegeben werden."
@@ -1406,11 +1559,11 @@ msgstr "Prägegebühr"
 msgid "Mint to"
 msgstr "Zieladresse"
 
-msgid "Mint to "
-msgstr "Zieladresse "
-
 msgid "Mint to another wallet?"
 msgstr "Tokens für ein anderes Wallet prägen?"
+
+msgid "Mint to {}"
+msgstr "An {} prägen"
 
 msgid "Mint {}"
 msgstr "{} prägen"
@@ -1424,8 +1577,14 @@ msgstr "Asset geprägt"
 msgid "Minted to"
 msgstr "Geprägt für"
 
-msgid "Minted to {}"
-msgstr "Geprägt für {}"
+msgid "Minted to {} · outside this wallet"
+msgstr "An {} geprägt · außerhalb dieses Wallets"
+
+msgid "Minted {}"
+msgstr "{} geprägt"
+
+msgid "Minted {} {}"
+msgstr "{} {} geprägt"
 
 msgid "Minted: {} of {} mints ({} {} of {} {})"
 msgstr "Geprägt: {} von {} Prägungen ({} {} von {} {})"
@@ -1453,6 +1612,12 @@ msgstr "Meine Adressen"
 
 msgid "Name is required"
 msgstr "Name ist erforderlich"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Name ist zu lang (max. 200 Bytes)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Name ist zu lang (max. 64 Zeichen)"
 
 msgid "Name looks free."
 msgstr "Name scheint frei zu sein."
@@ -1484,8 +1649,8 @@ msgstr "Netzwerkgebühr"
 msgid "New address"
 msgstr "Neue Adresse"
 
-msgid "New address error "
-msgstr "Fehler beim Erstellen der Adresse "
+msgid "New address error {}"
+msgstr "Fehler beim Erstellen einer neuen Adresse: {}"
 
 msgid "New contact"
 msgstr "Neuer Kontakt"
@@ -1531,6 +1696,9 @@ msgstr "Kein Dateidialog verfügbar. Installieren Sie xdg-desktop-portal oder ze
 
 msgid "No frozen dust"
 msgstr "Keine eingefrorenen Kleinstbeträge"
+
+msgid "No futures yet"
+msgstr "Noch keine Futures"
 
 msgid "No incoming locks"
 msgstr "Keine eingehenden Sperren"
@@ -1595,6 +1763,9 @@ msgstr "Nicht rechtzeitig bestätigt"
 msgid "Not enough RTM. You need "
 msgstr "Nicht genügend RTM. Sie benötigen "
 
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Nicht genügend RTM. Sie benötigen {} RTM für die Gebühr."
+
 msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
 msgstr "Das Guthaben reicht nicht aus. Für diese Transaktion sind {} RTM erforderlich. Nur {} RTM können ausgegeben werden"
 
@@ -1609,6 +1780,12 @@ msgstr "Nicht jetzt"
 
 msgid "Not sent"
 msgstr "Nicht gesendet"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Unter {} RTM gibt es nichts zusammenzufassen."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Es wurde nichts erfasst. Sie können erneut senden"
 
 msgid "Nothing was sent. Review the plan and try again"
 msgstr "Es wurde nichts gesendet. Prüfen Sie den Plan und versuchen Sie es erneut"
@@ -1658,8 +1835,8 @@ msgstr "6uplabs.com im Browser öffnen"
 msgid "Open Input Consolidation"
 msgstr "„Eingänge zusammenfassen“ öffnen"
 
-msgid "Open address "
-msgstr "Adresse "
+msgid "Open address {} in the explorer"
+msgstr "Adresse {} im Explorer öffnen"
 
 msgid "Open asset details"
 msgstr "Asset-Details öffnen"
@@ -1709,20 +1886,29 @@ msgstr "Über zehn Jahre – zum Fortfahren beide Kontrollkästchen „Verstande
 msgid "Owner"
 msgstr "Eigentümer"
 
-msgid "Owner "
-msgstr "Eigentümer "
-
 msgid "Owner address"
 msgstr "Eigentümeradresse"
 
 msgid "Owner of "
 msgstr "Eigentümer von "
 
+msgid "Owner of GOLD"
+msgstr "Eigentümer von GOLD"
+
+msgid "Owner {}"
+msgstr "Eigentümer {}"
+
 msgid "P2P only, slower"
 msgstr "Nur P2P, langsamer"
 
+msgid "P2PKH test address"
+msgstr "P2PKH-Testadresse"
+
 msgid "Page"
 msgstr "Seite"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Durchlauf {}: Prüfe erneut auf ausgegebene Coins und neue Adressen"
 
 msgid "Password"
 msgstr "Passwort"
@@ -1787,6 +1973,9 @@ msgstr "Preis derzeit nicht verfügbar. Neuer Versuch in wenigen Minuten."
 msgid "Priority"
 msgstr "Priorität"
 
+msgid "Priority · {} sat/vB"
+msgstr "Priorität · {} sat/vB"
+
 msgid "Private"
 msgstr "Privat"
 
@@ -1799,11 +1988,26 @@ msgstr "Beenden"
 msgid "RTM decimal places"
 msgstr "RTM-Dezimalstellen"
 
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "RTM-Eingänge {} != Ausgänge {} + Miner-Gebühr {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM-Überschuss {} sats in die Gebühr aufgenommen (keine Wechselgeld-Form)"
+
+msgid "RTM wallet by {}"
+msgstr "RTM-Wallet von {}"
+
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-Sicherung"
 
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Raptor Lite konnte die Einstellungsdatei (gui.toml) nicht lesen: {}."
+
 msgid "Raptor Lite is already running with this wallet folder"
 msgstr "Raptor Lite läuft bereits mit diesem Wallet-Ordner"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite läuft bereits mit diesem Wallet-Ordner."
 
 msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
 msgstr "Raptor Lite sendet für Sie Anfragen an diese Dienste. Alle sind optional. Sie können jeden Dienst einzeln deaktivieren."
@@ -1832,8 +2036,8 @@ msgstr "Empfangene Coins können bereits nach 1 Block ausgegeben werden, auch we
 msgid "Received {}"
 msgstr "{} erhalten"
 
-msgid "Receiving address "
-msgstr "Empfangsadresse "
+msgid "Receiving address {}"
+msgstr "Empfangsadresse {}"
 
 msgid "Recent activity"
 msgstr "Letzte Aktivitäten"
@@ -1844,8 +2048,8 @@ msgstr "Empfänger"
 msgid "Recipient gets"
 msgstr "Empfänger erhält"
 
-msgid "Recipient gets "
-msgstr "Empfänger erhält "
+msgid "Recipient gets {}"
+msgstr "Empfänger erhält {}"
 
 msgid "Reconnecting"
 msgstr "Verbindung wird erneut hergestellt"
@@ -1871,6 +2075,12 @@ msgstr "Ersetzen"
 msgid "Requesting address…"
 msgstr "Adresse wird angefordert…"
 
+msgid "Requests {} RTM"
+msgstr "Fordert {} RTM an"
+
+msgid "Requests {} RTM for {}"
+msgstr "Fordert {} RTM für {} an"
+
 msgid "Reset code"
 msgstr "Zurücksetzungscode"
 
@@ -1885,6 +2095,9 @@ msgstr "Wiederherstellen"
 
 msgid "Restore a wallet"
 msgstr "Wallet wiederherstellen"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Wiederherstellung abgebrochen – die eingegebenen Wörter wurden verworfen"
 
 msgid "Restore from a backup file"
 msgstr "Aus Sicherungsdatei wiederherstellen"
@@ -1903,6 +2116,9 @@ msgstr "Wallet wiederherstellen"
 
 msgid "Resume"
 msgstr "Fortsetzen"
+
+msgid "Retrying in {} s"
+msgstr "Neuer Versuch in {} s"
 
 msgid "Return"
 msgstr "Enter"
@@ -1931,6 +2147,9 @@ msgstr "Hilfe zum SOCKS5-Proxy"
 msgid "SOCKS5 proxy note"
 msgstr "Hinweis zum SOCKS5-Proxy"
 
+msgid "SVG must be refused"
+msgstr "SVG muss abgelehnt werden"
+
 msgid "Same as owner"
 msgstr "Eigentümeradresse verwenden"
 
@@ -1957,6 +2176,9 @@ msgstr "Beim Speichern wird die Netzwerkverbindung neu aufgebaut"
 
 msgid "Saving reconnects the network."
 msgstr "Beim Speichern wird die Netzwerkverbindung neu aufgebaut."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Speichern der automatischen Sperre fehlgeschlagen: {}"
 
 msgid "Scan blocks for this wallet"
 msgstr "Blöcke für dieses Wallet scannen"
@@ -2012,8 +2234,8 @@ msgstr "Alles senden"
 msgid "Send all instead"
 msgstr "Stattdessen alles senden"
 
-msgid "Send failed: "
-msgstr "Senden fehlgeschlagen: "
+msgid "Send failed: {}"
+msgstr "Senden fehlgeschlagen: {}"
 
 msgid "Send reviews, fees and transaction details always show the exact amount."
 msgstr "Bei der Zahlungsprüfung, bei Gebühren und in den Transaktionsdetails wird immer der exakte Betrag angezeigt."
@@ -2039,11 +2261,17 @@ msgstr "Senden deaktiviert"
 msgid "Sending needs your code"
 msgstr "Zum Senden ist Ihr Code erforderlich"
 
+msgid "Sending needs your code (or password)."
+msgstr "Zum Senden ist Ihr Code (oder Ihr Passwort) erforderlich."
+
 msgid "Sending needs your password"
 msgstr "Zum Senden ist Ihr Passwort erforderlich"
 
 msgid "Sending open for {}"
 msgstr "Senden für {} freigegeben"
+
+msgid "Sending {} of {}…"
+msgstr "Sende {} von {}…"
 
 msgid "Sending…"
 msgstr "Wird gesendet…"
@@ -2051,8 +2279,17 @@ msgstr "Wird gesendet…"
 msgid "Sent"
 msgstr "Gesendet"
 
-msgid "Sent "
-msgstr "Gesendet "
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Nur an einen Peer gesendet – der zweite hat die Transaktion nicht angenommen"
+
+msgid "Sent {}"
+msgstr "{} gesendet"
+
+msgid "Sent {}…{}"
+msgstr "Gesendet {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Gesendet — warte auf Bestätigung durch das Netzwerk"
 
 msgid "Server — a smartnode reward."
 msgstr "Server — eine Smartnode-Belohnung."
@@ -2102,6 +2339,9 @@ msgstr "RTM-Preise anzeigen"
 msgid "Show WIF"
 msgstr "WIF anzeigen"
 
+msgid "Show details"
+msgstr "Details anzeigen"
+
 msgid "Show more"
 msgstr "Mehr anzeigen"
 
@@ -2119,6 +2359,9 @@ msgstr "Wörter anzeigen"
 
 msgid "Show words (the backup)"
 msgstr "Wörter anzeigen (Sicherung)"
+
+msgid "Show {}"
+msgstr "{} anzeigen"
 
 msgid "Showing the words failed — try again"
 msgstr "Wiederherstellungswörter konnten nicht angezeigt werden – erneut versuchen"
@@ -2144,14 +2387,14 @@ msgstr "Quellcode und Versionen: github.com/Vibin6up/raptor-lite"
 msgid "Special (asset) fee"
 msgstr "Sondergebühr (Asset)"
 
-msgid "Special (asset) fee "
-msgstr "Sondergebühr (Asset) "
+msgid "Special (asset) fee {}"
+msgstr "Sondergebühr (Asset) {}"
 
 msgid "Special (future) fee"
 msgstr "Sondergebühr (Future)"
 
-msgid "Special (future) fee "
-msgstr "Sondergebühr (Future) "
+msgid "Special (future) fee {}"
+msgstr "Sondergebühr (Future) {}"
 
 msgid "Special fee"
 msgstr "Sondergebühr"
@@ -2170,6 +2413,9 @@ msgstr "Wenn Sie diesen Coin ausgeben, stellt der zugehörige Smartnode den Betr
 
 msgid "Start date"
 msgstr "Startdatum"
+
+msgid "Start the setup again."
+msgstr "Starten Sie die Einrichtung erneut."
 
 msgid "Start with default settings"
 msgstr "Mit Standardeinstellungen starten"
@@ -2195,6 +2441,12 @@ msgstr "Scanne noch. Dieses Guthaben ist noch nicht endgültig. Senden ist deakt
 msgid "Stop"
 msgstr "Stopp"
 
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Gestoppt: {} von {} Transaktionen wurden gesendet. Der Rest wurde nicht gesendet"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Gestoppt: {} von {} Transaktionen wurden gesendet. Die übrigen wurden nicht gesendet. Ihre Eingänge sind unverändert"
+
 msgid "Stopping after this transaction…"
 msgstr "Stoppe nach dieser Transaktion…"
 
@@ -2219,6 +2471,9 @@ msgstr "Synchronisiert · #{}"
 msgid "Syncing 0 %"
 msgstr "Synchronisierung: 0 %"
 
+msgid "Syncing {} %"
+msgstr "Synchronisierung: {} %"
+
 msgid "System time zone"
 msgstr "Systemzeitzone"
 
@@ -2234,11 +2489,23 @@ msgstr "Dieser Coin dient in diesem Wallet nicht mehr als Smartnode-Sicherheitsl
 msgid "That did not match this wallet."
 msgstr "Die Eingabe passt nicht zu diesem Wallet."
 
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Dieser erweiterte Schlüssel kann nicht gelesen werden. Fügen Sie ihn erneut ein, vollständig und ohne Änderungen."
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Diese Datei lässt sich nicht als Dump von Raptoreum Core lesen. Wählen Sie die mit dumpwallet erstellte Datei."
+
 msgid "That isn't a Raptoreum address. Check it and try again"
 msgstr "Das ist keine Raptoreum-Adresse. Prüfen Sie sie und versuchen Sie es erneut"
 
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Dieser private Schlüssel kann nicht gelesen werden. Fügen Sie ihn erneut ein, vollständig und ohne Änderungen."
+
 msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
 msgstr "Der Electrum-Server erfährt die Adressen dieses Wallets. Ist kein Proxy aktiv, sieht er auch Ihre IP-Adresse. Raptor Lite gleicht die Angaben des Servers mit den selbst verifizierten Blockheadern ab."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Die Electrum-Server konnten die Anfrage nicht abschließen. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet (langsamer, privater)."
 
 msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
 msgstr "Die Electrum-Server waren zu langsam. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet. Das dauert länger, schützt aber Ihre Privatsphäre besser."
@@ -2264,14 +2531,23 @@ msgstr "Die Asset-Gebühr hat sich während der Prüfung geändert. Es wurde nic
 msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
 msgstr "Die Prägungen des Assets haben sich während der Prüfung geändert. Es wurde nichts gesendet. Prüfen Sie die Angaben erneut."
 
+msgid "The certificate of "
+msgstr "Das Zertifikat von "
+
 msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
 msgstr "Die Änderung konnte nicht bestätigt werden. Entsperren Sie das Wallet mit dem neuen Passwort. Wird es abgelehnt, funktioniert das alte Passwort weiterhin."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Die Prüfsumme stimmt nicht überein – Wörter erneut prüfen"
 
 msgid "The code you saved"
 msgstr "Der Code, den Sie gespeichert haben"
 
 msgid "The coins changed since this plan was made"
 msgstr "Die Coins haben sich seit der Erstellung dieses Plans geändert"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Die Coins bleiben reserviert, bis die Transaktion bestätigt ist (max. 48 h)"
 
 msgid "The creation fee is not refundable. The name and decimals can never be changed."
 msgstr "Die Erstellungsgebühr wird nicht erstattet. Der Name und die Anzahl der Dezimalstellen können nach der Erstellung nicht mehr geändert werden."
@@ -2300,14 +2576,38 @@ msgstr "Die Header sind geladen. Ihre Coins erscheinen, während das Wallet die 
 msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
 msgstr "Die Eingänge haben sich seit der Erstellung dieses Plans geändert. Es wurde nichts gesendet. Prüfen Sie den Plan erneut"
 
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Die gesperrte Smartnode-Sicherheitsleistung (1.800.000 RTM) wird ausgeschlossen und bleibt im Wallet."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Die gesperrte Smartnode-Sicherheitsleistung ({} RTM) bleibt bei der Zusammenfassung unberührt und im Wallet."
+
 msgid "The name "
 msgstr "Der Name "
 
 msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
 msgstr "Der Name GOLD existiert bereits im Netzwerk. Es wurde nichts ausgegeben. Wählen Sie einen anderen Namen und versuchen Sie es erneut."
 
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Der Name darf keines der Zeichen < > : \" / ? * enthalten. Auch Backslash und senkrechter Strich sind unzulässig"
+
+msgid "The name cannot end with '.'"
+msgstr "Der Name darf nicht mit '.' enden"
+
+msgid "The name cannot end with a space"
+msgstr "Der Name darf nicht mit einem Leerzeichen enden"
+
 msgid "The name cannot start with '.'"
 msgstr "Der Name darf nicht mit '.' beginnen"
+
+msgid "The name contains a control character"
+msgstr "Der Name enthält ein Steuerzeichen"
+
+msgid "The name is reserved on Windows"
+msgstr "Der Name ist unter Windows reserviert"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Der Name {} existiert bereits im Netzwerk. Es wurde nichts ausgegeben. Wählen Sie einen anderen Namen und versuchen Sie es erneut."
 
 msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
 msgstr "Das Netzwerk hat die Prägung nicht akzeptiert. Es wurde nichts ausgegeben. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es dann erneut."
@@ -2315,17 +2615,59 @@ msgstr "Das Netzwerk hat die Prägung nicht akzeptiert. Es wurde nichts ausgegeb
 msgid "The network did not accept this. Nothing was spent. ("
 msgstr "Das Netzwerk hat dies nicht akzeptiert. Es wurde nichts ausgegeben. ("
 
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Das Netzwerk hat dies nicht akzeptiert. Es wurde nichts ausgegeben. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Das Netzwerk hat dies nicht akzeptiert. Es wurde nichts ausgegeben. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Das Netzwerk hat dies nicht akzeptiert. Es wurde nichts ausgegeben. ({})"
+
 msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
 msgstr "Dieses Asset ist im Netzwerk noch in keinem Block enthalten. Es wurde nichts ausgegeben. Versuchen Sie es nach dem nächsten Block erneut."
 
 msgid "The network has asset creation switched off right now. Try again later."
 msgstr "Im Netzwerk ist die Asset-Erstellung derzeit deaktiviert. Versuchen Sie es später erneut."
 
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Das Netzwerk hat diese Transaktion wegen der zu niedrigen Gebühr abgelehnt. Senden Sie erneut mit Priorität."
+
 msgid "The network's asset fee is "
 msgstr "Die Asset-Gebühr des Netzwerks beträgt "
 
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Die Asset-Gebühr des Netzwerks beträgt 256 RTM und liegt damit über der Obergrenze dieses Wallets von 255 RTM. Es wurde nichts gesendet."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Die Asset-Gebühr des Netzwerks beträgt {} RTM und liegt damit über der Obergrenze dieses Wallets von {} RTM. Es wurde nichts gesendet."
+
 msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
 msgstr "Die Asset-Gebühr des Netzwerks hat sich gerade geändert. Es wurde nichts ausgegeben. Versuchen Sie es in einer Minute erneut."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Das neue Zertifikat wurde nicht gespeichert: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Die Eigentümeradresse muss zu diesem Wallet gehören."
+
+msgid "The password can have at most 256 characters."
+msgstr "Das Passwort darf höchstens 256 Zeichen lang sein."
+
+msgid "The password cannot be only spaces."
+msgstr "Das Passwort darf nicht ausschließlich aus Leerzeichen bestehen."
+
+msgid "The password needs a lower-case letter."
+msgstr "Das Passwort muss einen Kleinbuchstaben enthalten."
+
+msgid "The password needs a number."
+msgstr "Das Passwort muss eine Ziffer enthalten."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Das Passwort muss ein Sonderzeichen wie ! oder # enthalten."
+
+msgid "The password needs an upper-case letter."
+msgstr "Das Passwort muss einen Großbuchstaben enthalten."
 
 msgid "The password needs at least 12 characters."
 msgstr "Das Passwort muss mindestens 12 Zeichen lang sein."
@@ -2333,11 +2675,26 @@ msgstr "Das Passwort muss mindestens 12 Zeichen lang sein."
 msgid "The password you use now"
 msgstr "Das Passwort, das Sie derzeit verwenden"
 
+msgid "The passwords don't match"
+msgstr "Die Passwörter stimmen nicht überein"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Die Wiederherstellungsphrase muss aus 12 oder 24 Wörtern bestehen"
+
 msgid "The preview couldn't be loaded. Try again later"
 msgstr "Die Vorschau konnte nicht geladen werden. Später erneut versuchen"
 
 msgid "The run ended. Activity shows what was sent"
 msgstr "Der Durchlauf ist beendet. Unter „Aktivität“ sehen Sie, was gesendet wurde"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Der Durchlauf wurde gestoppt. {} von {} Transaktionen wurden gesendet. Die übrigen wurden nicht gesendet"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Der Durchlauf wurde gestoppt. {} von {} Transaktionen wurden gesendet. Die übrigen wurden nicht gesendet. Ihre Eingänge sind unverändert"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Die Datei mit den gespeicherten Serverzertifikaten (electrum-pins.txt im Datenordner) ist beschädigt. Das Wallet verwendet deshalb nur Server, deren Zertifikate Raptor Lite mitliefert. Verschieben Sie die Datei aus dem Datenordner, um von vorn zu beginnen"
 
 msgid "The sending window closed."
 msgstr "Die Freigabe zum Senden ist beendet."
@@ -2347,6 +2704,9 @@ msgstr "Der Server konnte dieses Asset nicht verifizieren. Das Senden bleibt dea
 
 msgid "The setup could not start. Go back and try again."
 msgstr "Die Einrichtung konnte nicht gestartet werden. Gehen Sie zurück und versuchen Sie es erneut."
+
+msgid "The setup timed out. Start it again."
+msgstr "Die Einrichtung ist abgelaufen. Starten Sie sie erneut."
 
 msgid "The start date is after the end date."
 msgstr "Das Startdatum liegt nach dem Enddatum."
@@ -2387,8 +2747,14 @@ msgstr "Das Wallet ist weiterhin gesperrt"
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgeschlossen ist, können Sie mit dem Zusammenfassen beginnen"
 
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgeschlossen ist, können Sie mit dem Zusammenfassen beginnen."
+
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Das Wallet wird noch synchronisiert. Warten Sie, bis die Synchronisierung abgeschlossen ist. Danach können Sie prägen."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgeschlossen ist, können Sie prägen."
 
 msgid "The wallet is still syncing. You can send once it is synced."
 msgstr "Das Wallet wird noch synchronisiert. Sie können senden, sobald die Synchronisierung abgeschlossen ist."
@@ -2423,17 +2789,35 @@ msgstr "Design"
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Über diese Adresse wird das Asset verwaltet. Sie wird zum Signieren jeder Prägung benötigt und muss deshalb in diesem Wallet bleiben."
 
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Diese Adresse ist bereits als {} gespeichert. Soll der Eintrag ersetzt werden?"
+
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Diese Adresse wurde importiert, daher können Ihre Wiederherstellungswörter sie nicht wiederherstellen. Bewahren Sie den importierten privaten Schlüssel auf: Ohne ihn kann niemand dieses Asset prägen."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Diese Sicherung enthält 1 unbestätigte Zahlung vom {}. Die Zahlung wurde möglicherweise bereits verworfen. Vielleicht haben Sie seitdem erneut bezahlt. Zahlung erneut senden?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Diese Sicherung enthält {} unbestätigte Zahlungen vom {}. Die Zahlungen wurden möglicherweise bereits verworfen. Vielleicht haben Sie seitdem erneut bezahlt. Zahlungen erneut senden?"
 
 msgid "This backup is from a newer version of Raptor Lite. Update the app first."
 msgstr "Diese Sicherung stammt von einer neueren Version von Raptor Lite. Aktualisieren Sie zuerst die App."
 
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Diese Sicherung wurde von einer neueren Version von Raptor Lite erstellt. Aktualisieren Sie Raptor Lite und stellen Sie sie dann wieder her."
+
 msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
 msgstr "Diese Sicherung wurde von einer frühen Testversion von Raptor Lite erstellt und kann nicht wiederhergestellt werden. Öffnen Sie das Wallet in Raptor Lite und erstellen Sie eine neue Sicherung."
 
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Dieser Coin ist Teil einer Zusammenfassung, für die gerade Transaktionen gesendet werden. Sperren Sie ihn, sobald der Durchlauf abgeschlossen ist."
+
 msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
 msgstr "Dieser Entwurf ist weiterhin ein Future. Aktivieren Sie den Schalter wieder, um das Future zu senden. Für eine normale Transaktion wählen Sie „Abbrechen“ und anschließend „Weiter“."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Diese Datei ist keine Raptor Lite-Sicherung oder sie ist beschädigt."
 
 msgid "This file isn't a Raptor Lite backup, or it is damaged."
 msgstr "Diese Datei ist keine Raptor Lite-Sicherung oder sie ist beschädigt."
@@ -2480,11 +2864,20 @@ msgstr "Dieser Zahlungslink hat keine Adresse"
 msgid "This payment link is for a different Raptoreum network"
 msgstr "Dieser Zahlungslink ist für ein anderes Raptoreum-Netzwerk"
 
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Diese Zahlung kann noch bestätigt werden. Sehen Sie unter „Aktivität“ nach, bevor Sie erneut senden"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Diese Zahlung könnte noch ausgeführt werden. Sehen Sie unter „Aktivität“ nach, bevor Sie sie erneut senden."
+
 msgid "This plan expired or was replaced. Nothing was sent. Review it again"
 msgstr "Dieser Plan ist abgelaufen oder wurde ersetzt. Es wurde nichts gesendet. Prüfen Sie ihn erneut"
 
 msgid "This preview isn't an image the wallet can show"
 msgstr "Diese Vorschau ist kein Bild, das das Wallet anzeigen kann"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Diese Wiederherstellung benötigt {} Wörter – Sie haben {} eingegeben"
 
 msgid "This run: 1 transaction, combining {} into one output."
 msgstr "Dieser Durchlauf umfasst 1 Transaktion, die {} zu einem Ausgang zusammenführt."
@@ -2495,14 +2888,32 @@ msgstr "Dieser Durchlauf umfasst {} Transaktionen, die jeweils bis zu {} zu eine
 msgid "This send is a Future. After Next, you choose when it unlocks."
 msgstr "Diese Zahlung ist ein Future. Nach einem Klick auf „Weiter“ wählen Sie, wann die Zahlung entsperrt wird."
 
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Diese Transaktion verwendet einen Coin, der bereits als Eingang einer vom Netzwerk abgelehnten Transaktion dient. Daher kann höchstens eine der beiden Transaktionen bestätigt werden"
+
 msgid "This wallet can't make new addresses"
 msgstr "Dieses Wallet kann keine neuen Adressen erstellen"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Dieses Wallet enthält die eindeutige ID #99 nicht."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Dieses Wallet enthält die eindeutigen IDs #3, #17 nicht."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Dieses Wallet enthält folgende eindeutige {} {} nicht."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dieses Wallet besitzt dieses Asset nicht und kann es daher nicht prägen."
 
 msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
 msgstr "Dieses Wallet hat keine Wiederherstellungswörter. Wenn Sie dieses Passwort vergessen, lassen sich die Schlüssel im Wallet nicht wiederherstellen. Bewahren Sie Ihren ursprünglichen Schlüssel oder Ihre ursprüngliche Datei auf."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Dieses Wallet enthält nur importierte Schlüssel und kann deshalb keine neue Adresse erzeugen. Wählen Sie eine seiner vorhandenen Adressen."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Dieses Wallet enthält zu viele Zahlungen für den Schnellimport. Stattdessen wird das Peer-to-Peer-Netzwerk verwendet (langsamer, privater)."
 
 msgid "This wallet has too many small coins to send in one transaction."
 msgstr "Dieses Wallet hat zu viele kleine Coins, um sie in einer Transaktion zu senden."
@@ -2576,9 +2987,6 @@ msgstr "Der Standard für Tor ist 127.0.0.1:9050 (Tor Browser: 9150)."
 msgid "Total"
 msgstr "Gesamt"
 
-msgid "Total "
-msgstr "Gesamt "
-
 msgid "Total fee"
 msgstr "Gesamtgebühr"
 
@@ -2588,8 +2996,8 @@ msgstr "Summe der Eingänge"
 msgid "Total leaving your wallet"
 msgstr "Gesamtabgang aus Ihrem Wallet"
 
-msgid "Total leaving your wallet "
-msgstr "Gesamtabgang aus Ihrem Wallet "
+msgid "Total leaving your wallet {}"
+msgstr "Gesamtbelastung Ihres Wallets: {}"
 
 msgid "Total leaving your wallet: {} (fees only)"
 msgstr "Gesamtbetrag, der von Ihrem Wallet abgeht: {} (nur Gebühren)"
@@ -2597,8 +3005,11 @@ msgstr "Gesamtbetrag, der von Ihrem Wallet abgeht: {} (nur Gebühren)"
 msgid "Total sent"
 msgstr "Gesendeter Gesamtbetrag"
 
-msgid "Total sent "
-msgstr "Gesendeter Gesamtbetrag "
+msgid "Total sent {}"
+msgstr "Insgesamt gesendet: {}"
+
+msgid "Total {}"
+msgstr "Gesamt {}"
 
 msgid "Transaction detail"
 msgstr "Transaktionsdetails"
@@ -2657,6 +3068,12 @@ msgstr "Deaktivieren fehlgeschlagen – erneut versuchen"
 msgid "Two"
 msgstr "Zwei"
 
+msgid "Two network peers refused the send"
+msgstr "Zwei Peers im Netzwerk haben die Transaktion abgelehnt"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Zwei Peers im Netzwerk haben die Transaktion wegen der zu niedrigen Gebühr abgelehnt"
+
 msgid "Two-Factor Authentication (2FA)"
 msgstr "Zwei-Faktor-Authentifizierung (2FA)"
 
@@ -2687,8 +3104,17 @@ msgstr "Zeitzonen suchen"
 msgid "Unconfirmed"
 msgstr "Unbestätigt"
 
+msgid "Unconfirmed 0/{}"
+msgstr "Unbestätigt 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Unbestätigt ist ein Erfolg"
+
 msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
 msgstr "Unbestätigt n/6 – die Transaktion ist im Netzwerk und wartet auf insgesamt 6 Blöcke."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Unbestätigt {}/{}"
 
 msgid "Unfreeze"
 msgstr "Freigeben"
@@ -2696,8 +3122,8 @@ msgstr "Freigeben"
 msgid "Unique IDs"
 msgstr "Eindeutige IDs"
 
-msgid "Unique IDs: "
-msgstr "Eindeutige IDs: "
+msgid "Unique IDs: {}"
+msgstr "Eindeutige IDs: {}"
 
 msgid "Unknown script"
 msgstr "Unbekanntes Skript"
@@ -2707,6 +3133,9 @@ msgstr "Entsperren"
 
 msgid "Unlock after (blocks)"
 msgstr "Blöcke bis zur Entsperrung"
+
+msgid "Unlock failed: {}"
+msgstr "Entsperrung fehlgeschlagen: {}"
 
 msgid "Unlock rule "
 msgstr "Entsperrregel "
@@ -2744,6 +3173,9 @@ msgstr "Nicht verifiziert"
 msgid "Unverified asset"
 msgstr "Nicht verifiziertes Asset"
 
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Nicht verifizierte Zahlung. Bisher hat nur ein Peer die Zahlung gemeldet. Das Wallet wartet auf einen Block."
+
 msgid "Up to 128 characters"
 msgstr "Bis zu 128 Zeichen"
 
@@ -2758,6 +3190,9 @@ msgstr "SOCKS5-Proxy verwenden"
 
 msgid "Use at most 1 decimal place"
 msgstr "Maximal 1 Dezimalstelle verwenden"
+
+msgid "Use at most {} decimal places"
+msgstr "Maximal {} Dezimalstellen verwenden"
 
 msgid "Use this address"
 msgstr "Diese Adresse verwenden"
@@ -2801,8 +3236,14 @@ msgstr "Verifizierung läuft"
 msgid "Version and update check"
 msgstr "Version und Suche nach Updates"
 
+msgid "View in explorer"
+msgstr "Im Explorer anzeigen"
+
 msgid "WIF private key"
 msgstr "Privater Schlüssel im WIF-Format"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "{} {} warten, dann neuen Code eingeben."
 
 msgid "Wait {}, then enter a new code."
 msgstr "{} warten, dann neuen Code eingeben."
@@ -2834,11 +3275,11 @@ msgstr "Wallet-Passwort"
 msgid "Wallet unlocked — click to lock"
 msgstr "Wallet entsperrt – zum Sperren klicken"
 
-msgid "Warning: "
-msgstr "Warnung: "
-
 msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
 msgstr "Warnung: Einige Ausgänge lagen unter dem gewählten Schwellenwert für die Zusammenfassung. Wenn Sie die Zusammenfassung abschließen möchten, warten Sie auf die Bestätigung dieser Transaktionen (in der Regel nach einem Block) und starten Sie die Zusammenfassung anschließend erneut."
+
+msgid "Warning: {}"
+msgstr "Warnung: {}"
 
 msgid "Watch-only notice"
 msgstr "Hinweis zum Beobachtungsmodus"
@@ -2888,11 +3329,17 @@ msgstr "Wort {}"
 msgid "Word {} is wrong — check your notes"
 msgstr "Wort {} ist falsch — Notizen prüfen"
 
+msgid "Word {} isn't in the list"
+msgstr "Wort {} ist nicht in der Liste"
+
 msgid "Words hide in 1 minute"
 msgstr "Wörter werden in 1 Minute ausgeblendet"
 
 msgid "Words hide in less than a minute"
 msgstr "Wörter werden in weniger als einer Minute ausgeblendet"
+
+msgid "Words hide in {} minutes"
+msgstr "Wörter werden in {} Minuten ausgeblendet"
 
 msgid "WordsExport(Ok({} words))"
 msgstr "WörterExportieren(Ok({} Wörter))"
@@ -2929,6 +3376,12 @@ msgstr "Sie besitzen dieses Asset"
 
 msgid "You receive"
 msgstr "Sie erhalten"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Sie haben 12 Wörter eingegeben – oben auf 12 umstellen (oder weitertippen)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Sie haben 24 Wörter eingegeben – oben auf 24 umstellen"
 
 msgid "Your 12 or 24 words"
 msgstr "Ihre 12 oder 24 Wörter"
@@ -2993,26 +3446,50 @@ msgstr "sind noch nicht bestätigt"
 msgid "are worth less than the fee to move them, so they stay"
 msgstr "sind weniger wert als die Übertragungsgebühren und bleiben daher im Wallet"
 
+msgid "around {}"
+msgstr "gegen {}"
+
+msgid "around {} {}, {}"
+msgstr "gegen {} {}, {}"
+
 msgid "auto-lock error"
 msgstr "Fehler bei der automatischen Sperre"
 
 msgid "auto_lock_minutes must be an integer"
 msgstr "auto_lock_minutes muss eine ganze Zahl sein"
 
-msgid "available "
-msgstr "verfügbar "
+msgid "available {} RTM"
+msgstr "verfügbar {} RTM"
 
 msgid "bottom sheet"
 msgstr "Dialog am unteren Rand"
 
+msgid "cannot resolve the data dir: {}"
+msgstr "Datenordner konnte nicht aufgelöst werden: {}"
+
 msgid "change error"
 msgstr "Fehler beim Ändern"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "Frühere Blöcke auf neu erfasste Adressen prüfen"
+
+msgid "checking {} withheld transactions"
+msgstr "{} zurückgehaltene Transaktionen prüfen"
 
 msgid "clipboard unavailable or no address"
 msgstr "Zwischenablage nicht verfügbar oder keine Adresse"
 
 msgid "connect entries must be \"host:port\" strings"
 msgstr "Die Einträge in connect müssen \"host:port\"-Zeichenfolgen sein"
+
+msgid "connect entry {} has an empty host"
+msgstr "Der connect-Eintrag {} hat einen leeren Host"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "Der connect-Eintrag {} muss \"host:port\" sein"
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "Der connect-Eintrag {}: Der Port ist keine 16-Bit-Zahl"
 
 msgid "connect must be an array of \"host:port\" strings"
 msgstr "connect muss ein Array von \"host:port\"-Zeichenfolgen sein"
@@ -3044,6 +3521,9 @@ msgstr "electrum.enabled muss ein boolescher Wert sein"
 msgid "electrum.servers entries must be strings"
 msgstr "Die Einträge in electrum.servers müssen Zeichenfolgen sein"
 
+msgid "electrum/p2p history disagreement: {}"
+msgstr "electrum/p2p-Verlaufsabweichung: {}"
+
 msgid "empty if none"
 msgstr "Leer lassen, falls nicht vorhanden"
 
@@ -3056,20 +3536,68 @@ msgstr "explorer_links muss ein boolescher Wert sein"
 msgid "explorer_notice_seen must be a boolean"
 msgstr "explorer_notice_seen muss ein boolescher Wert sein"
 
+msgid "failed to build the core tokio runtime: {}"
+msgstr "Fehler beim Erstellen der core tokio-Runtime: {}"
+
+msgid "failed to show the window: {}"
+msgstr "Fenster konnte nicht angezeigt werden: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "Fehler beim Starten des core-commands-Threads: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "Fehler beim Starten des core-lane-{}-Workers: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "Fehler beim Starten des core-restart-Threads: {}"
+
 msgid "fee included: total "
 msgstr "Gesamtbetrag inkl. Gebühr: "
 
 msgid "fetch previews without asking"
 msgstr "Vorschauen ohne Nachfrage abrufen"
 
+msgid "few peers: {}"
+msgstr "wenige Peers: {}"
+
+msgid "field"
+msgstr "Feld"
+
 msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
 msgstr "gui.toml ist leer; die Sicherung (gui.toml.bak) wird geladen"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "gui.toml ist kein gültiges TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: Datei konnte nicht geschrieben werden: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: unbekanntes Netzwerk {} (erwartet \"mainnet\", \"main\" oder \"regtest\")"
 
 msgid "gui.toml: unknown time_zone; using the detected time zone"
 msgstr "gui.toml: Unbekannte time_zone; die erkannte Zeitzone wird verwendet"
 
+msgid "history re-fetched: {}"
+msgstr "Verlauf erneut abgerufen: {}"
+
+msgid "import warning {}: {}"
+msgstr "Import-Warnung {}: {}"
+
 msgid "import warnings card"
 msgstr "Import-Warnungen"
+
+msgid "in {} d {} h"
+msgstr "in {} T. {} Std."
+
+msgid "in {} h {} min"
+msgstr "in {} Std. {} Min."
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "unvollständig – Verlauf vor Block {} noch nicht gescannt"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlock Prüfungen nicht verfügbar ({}); Zahlungen kommen trotzdem an"
 
 msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
 msgstr "Ungültiger SOCKS5-Eintrag: \"{}\" (socks5://host:port erwartet)"
@@ -3085,6 +3613,9 @@ msgstr "ist noch nicht bestätigt"
 
 msgid "is worth less than the fee to move it, so it stays"
 msgstr "ist weniger wert als die Übertragungsgebühr und bleibt daher im Wallet"
+
+msgid "just now"
+msgstr "gerade eben"
 
 msgid "kit — address input"
 msgstr "Baustein — Adresseneingabe"
@@ -3113,8 +3644,20 @@ msgstr "Baustein — Toast"
 msgid "latest release"
 msgstr "neueste Version"
 
+msgid "locked"
+msgstr "gesperrt"
+
+msgid "looking for fast peers"
+msgstr "Schnelle Peers suchen"
+
 msgid "name check card"
 msgstr "Karte zur Namensprüfung"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Netzwerkwechsel fehlgeschlagen ({}); das Wallet wurde mit den vorherigen Netzwerkeinstellungen neu gestartet"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Netzwerkwechsel fehlgeschlagen ({}){}: Das Wallet hat keinen laufenden Core"
 
 msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
 msgstr "network muss eine Zeichenfolge sein (\"mainnet\", \"main\" oder \"regtest\")"
@@ -3173,6 +3716,15 @@ msgstr "raptor-lite: Herunterfahren dauerte über 5 s; Beenden mit Warnung"
 msgid "raptoreum:… or paste"
 msgstr "raptoreum:… oder einfügen"
 
+msgid "reading 1 block for futures and assets"
+msgstr "1 Block auf Futures und Assets prüfen"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "{} Blöcke auf Futures und Assets prüfen"
+
+msgid "reconnect failed: {}"
+msgstr "Neuverbindung fehlgeschlagen: {}"
+
 msgid "refused a link outside the explorer: {}"
 msgstr "Link außerhalb des Explorers abgelehnt: {}"
 
@@ -3182,8 +3734,17 @@ msgstr "Nicht-https-Über-Link abgelehnt: {}"
 msgid "release notes"
 msgstr "Versionshinweise"
 
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme muss \"classic\", \"blue\" oder \"ink\" sein (erhalten: {})"
+
 msgid "scroll position"
 msgstr "Scrollposition"
+
+msgid "second"
+msgstr "Sekunde"
+
+msgid "seconds"
+msgstr "Sekunden"
 
 msgid "set $RL_DATA_DIR or $APPDATA"
 msgstr "$RL_DATA_DIR oder $APPDATA setzen"
@@ -3215,20 +3776,47 @@ msgstr "socks5_enabled ist true, aber socks5 ist leer (eine \"socks5://host:port
 msgid "socks5_enabled must be a boolean"
 msgstr "socks5_enabled muss ein boolescher Wert sein"
 
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "Sub-Dust-RTM-Wechselgeld {} Sats in die Gebühr aufgenommen"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "Sub-Dust-Wechselgeld {} Sats in die Gebühr aufgenommen"
+
+msgid "subnet"
+msgstr "Subnetz"
+
+msgid "subnets"
+msgstr "Subnetze"
+
 msgid "the recovery words"
 msgstr "den Wiederherstellungswörtern"
 
 msgid "the reset code"
 msgstr "dem Zurücksetzungscode"
 
-msgid "the server"
-msgstr "den Server"
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme muss \"light\", \"dark\" oder \"system\" sein (erhalten: {})"
 
 msgid "this future costs "
 msgstr "dieses Future kostet "
 
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "Die Netzwerkgebühren für dieses Future betragen {} RTM und kommen zur Minergebühr hinzu"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format muss \"12h\" oder \"24h\" sein (erhalten: {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone muss ein IANA-Zeitzonename wie \"America/New_York\" sein (erhalten: {})"
+
 msgid "time_zone_manual must be a boolean"
 msgstr "time_zone_manual muss ein boolescher Wert sein"
+
+msgid "toggle"
+msgstr "umschalten"
+
+msgid "tomorrow around {}"
+msgstr "morgen gegen {}"
 
 msgid "two_step_nudge must be \"later\" or \"dismissed\""
 msgstr "two_step_nudge muss \"later\" oder \"dismissed\" sein"
@@ -3257,23 +3845,62 @@ msgstr "Bestätigungszeitpunkt noch nicht bekannt"
 msgid "watch-only — can see balances, cannot send"
 msgstr "Beobachtungsmodus – Guthaben einsehen, keine Zahlungen senden"
 
+msgid "word {}"
+msgstr "Wort {}"
+
+msgid "word {}: {}"
+msgstr "Wort {}: {}"
+
 msgid "words error"
 msgstr "Fehler bei den Wörtern"
 
 msgid "words warning"
 msgstr "Warnung zu den Wörtern"
 
-msgid "xpub… / tpub… (depth "
-msgstr "xpub… / tpub… (Tiefe "
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (Tiefe {})"
 
 msgid "your IPFS gateway"
 msgstr "Ihr IPFS-Gateway"
 
+msgid "{} (yours) {}"
+msgstr "{} (gehört Ihnen) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({}-mal)"
+
+msgid "{} blocks"
+msgstr "{} Blöcke"
+
+msgid "{} bytes"
+msgstr "{} Bytes"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} geändert: Die Sicherung muss ablehnen"
+
+msgid "{} coins too small to move were left"
+msgstr "Im Wallet verbleiben {} Coins mit zu geringem Betrag für eine Übertragung"
+
 msgid "{} d ago"
 msgstr "vor {} T."
 
+msgid "{} days"
+msgstr "{} Tage"
+
 msgid "{} h ago"
 msgstr "vor {} Std."
+
+msgid "{} h {} min"
+msgstr "{} Std. {} Min."
+
+msgid "{} hours"
+msgstr "{} Stunden"
+
+msgid "{} inputs"
+msgstr "{} Eingänge"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} gesperrte Smartnode-Sicherheitsleistungen ({} RTM) bleiben bei der Zusammenfassung unberührt und im Wallet."
 
 msgid "{} min"
 msgstr "{} Min."
@@ -3281,11 +3908,53 @@ msgstr "{} Min."
 msgid "{} min ago"
 msgstr "vor {} Min."
 
+msgid "{} minutes"
+msgstr "{} Minuten"
+
+msgid "{} must be a positive integer"
+msgstr "{} muss eine positive ganze Zahl sein"
+
 msgid "{} of {}"
 msgstr "{} von {}"
 
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "{} von {} zusammengeführt. 1 Transaktion wurde nicht akzeptiert"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} von {} zusammengefasst. 1 Transaktion wurde nicht akzeptiert. Deren {} bleiben unverändert."
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} von {} zusammengefasst. 1 Transaktion wurde nicht akzeptiert. Deren {} bleibt unverändert."
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "{} von {} zusammengeführt. {} Transaktionen wurden nicht akzeptiert"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} von {} zusammengefasst. {} Transaktionen wurden nicht akzeptiert. Deren {} bleiben unverändert."
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} von {} zusammengefasst. {} Transaktionen wurden nicht akzeptiert. Deren {} bleibt unverändert."
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} von {} Peers verbunden, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} von {} Wörtern"
+
+msgid "{} or {}"
+msgstr "{} oder {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} Ausgänge, während der Entwurf {} zeigt"
+
 msgid "{} peers"
 msgstr "{} Peers"
+
+msgid "{} seconds"
+msgstr "{} Sekunden"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} ausgegebene Coins für {} Eingänge"
 
 msgid "{} transactions"
 msgstr "{} Transaktionen"
@@ -3296,5 +3965,38 @@ msgstr "{} Transaktionen gesendet. Sie erscheinen unter „Aktivität“ als Üb
 msgid "{} units"
 msgstr "{} Einheiten"
 
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} Wallet-Datenbanken unter {} (v0 führt ein Wallet pro Datenverzeichnis)"
+
+msgid "{} words"
+msgstr "{} Wörter"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "Bei {} läge ein Ausgang unter der Dust-Grenze. Nach Abzug der Minergebühr von {} sat bleiben {} sat übrig. Die Untergrenze liegt bei {} sat"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · Metadaten nicht verifiziert – Senden deaktiviert"
+
 msgid "{} · outside this wallet"
 msgstr "{} · außerhalb dieses Wallets"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} Prägevorgänge = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Ein Peer hat es abgelehnt ({}). {}. {}"
+
+msgid "{}: met"
+msgstr "{}: erfüllt"
+
+msgid "{}: not met"
+msgstr "{}: nicht erfüllt"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} kann nicht geprüft werden, weil die Datei mit den gespeicherten Zertifikaten ({} im Datenordner) beschädigt ist. Das Wallet verwendet diesen Server deshalb nicht. Verschieben Sie die Datei aus dem Datenordner, um von vorn zu beginnen"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} kann nicht gespeichert werden, weil die Datei mit den gespeicherten Zertifikaten ({} im Datenordner) nicht geschrieben werden kann. Das Wallet verwendet diesen Server deshalb nicht. Prüfen Sie die Schreibrechte und den freien Speicherplatz im Datenordner"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} hat sich geändert. Deshalb verwendet das Wallet diesen Server nicht. Der Server könnte einen neuen Schlüssel haben, oder jemand könnte die Verbindung abfangen"

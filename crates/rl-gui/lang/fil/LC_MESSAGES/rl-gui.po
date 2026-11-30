@@ -1,0 +1,3762 @@
+# Raptor Lite GUI texts, fil. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: fil\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (mga {} kung makukumpirma ngayon)"
+
+msgid " Fee Estimate: {}."
+msgstr " Tinatayang bayad: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM para sa bayad."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, na lampas sa limitasyon ng wallet na 255 RTM. Walang ipinadala."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Patakbuhin ulit ang consolidation kapag nakumpirma na ang mga transaksyon para mapagsama ang mga iyon."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " May SOCKS5 proxy na nakatakda sa file na ito. Sa mga default na setting, kumokonekta ang app nang hindi ginagamit ang proxy."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " ay umiiral na sa network. Walang ginastos. Pumili ng ibang pangalan at subukan ulit."
+
+msgid " are already used. Nothing was spent."
+msgstr " ay nagamit na. Walang ginastos."
+
+msgid " decimal place"
+msgstr " desimal"
+
+msgid " decimal places"
+msgstr " desimal"
+
+msgid " inputs"
+msgstr " input"
+
+msgid " mints are used."
+msgstr " mint ay nagamit na."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "Hindi suportado ang currency na \"{}\" (takda ang listahan)"
+
+msgid "#{} is listed twice"
+msgstr "#{} ay nakalista nang dalawang beses"
+
+msgid "#{} is not held"
+msgstr "#{} ay hindi hawak"
+
+msgid "(unknown)"
+msgstr "(hindi alam)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", at nabigo rin ang pag-restart gamit ang dating mga setting ({})"
+
+msgid ", ready {}"
+msgstr ", handa {}"
+
+msgid ", whichever comes first"
+msgstr ", alinman ang mauna"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke tumatakbo sa regtest lamang (network ay {})"
+
+msgid "0 to 8"
+msgstr "0 hanggang 8"
+
+msgid "1 day"
+msgstr "1 araw"
+
+msgid "1 hour"
+msgstr "1 oras"
+
+msgid "1 minute"
+msgstr "1 minuto"
+
+msgid "1 second"
+msgstr "1 segundo"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 hanggang 65535. Hindi na ito maaaring taasan sa hinaharap."
+
+msgid "1 transaction"
+msgstr "1 transaksyon"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "1 transaksyon ang naipadala. Lumalabas ito sa Aktibidad bilang transfer sa sarili."
+
+msgid "12 characters"
+msgstr "12 karakter"
+
+msgid "12 words"
+msgstr "12 salita"
+
+msgid "12-hour"
+msgstr "12-oras"
+
+msgid "24 words"
+msgstr "24 salita"
+
+msgid "24-hour"
+msgstr "24-oras"
+
+msgid "2FA is off."
+msgstr "Naka-off ang 2FA."
+
+msgid "2FA is on."
+msgstr "Naka-on ang 2FA."
+
+msgid "2FA is still on."
+msgstr "Naka-on pa rin ang 2FA."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "Hindi na-on ang 2FA. Bumalik at simulan ulit ang setup."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "Na-off ang 2FA gamit ang {} noong {}"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 hanggang 128 karakter: A-Z, 0-9, tuldok, underscore"
+
+msgid "6-digit code"
+msgstr "6-digit na code"
+
+msgid "<current month>"
+msgstr "<kasalukuyang buwan>"
+
+msgid "<genesis month>"
+msgstr "<buwan ng genesis>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Ang Future ay RTM na ipinapadala ngayon. Magagastos lang ito ng tagatanggap pagkalipas ng itinakdang bilang ng mga block o ng itinakdang tagal mula nang makumpirma ang transaksyon."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "May coin sa planong ito na naka-lock bilang collateral ng smartnode. Walang ipinadala."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Naka-lock ang isang coin na may eksaktong halagang kailangan bilang collateral ng smartnode. Hindi ito magagastos sa pagpapadala, sweep, o consolidation."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Mayroon nang file na may pangalang iyan. Pumili ng ibang pangalan."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Mayroon nang file na may pangalang ito. Pumili ng ibang pangalan o folder."
+
+msgid "A lower-case letter"
+msgstr "Isang maliit na titik"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Isang mining reward at isang smartnode reward."
+
+msgid "A mining reward."
+msgstr "Isang mining reward."
+
+msgid "A mint is waiting for a block."
+msgstr "Naghihintay ang mint ng block."
+
+msgid "A number"
+msgstr "Isang numero"
+
+msgid "A smartnode reward."
+msgstr "Isang smartnode reward."
+
+msgid "A special character"
+msgstr "Isang espesyal na karakter"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "May wallet na sa folder na ito. I-restart ang Raptor Lite para buksan ito"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "May wallet na sa folder na ito. I-restart ang Raptor Lite para buksan ito."
+
+msgid "A wallet with this name"
+msgstr "Isang wallet na may ganitong pangalan"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "May wallet na rito na may ganitong pangalan. Pumili ng ibang pangalan."
+
+msgid "About"
+msgstr "Tungkol"
+
+msgid "About the time zone"
+msgstr "Tungkol sa time zone"
+
+msgid "About {} left"
+msgstr "Mga {} ang natitira"
+
+msgid "Activity"
+msgstr "Aktibidad"
+
+msgid "Add"
+msgstr "Idagdag"
+
+msgid "Address copied"
+msgstr "Nakopya ang address"
+
+msgid "Address is required"
+msgstr "Kailangan ng address"
+
+msgid "Address outside this wallet"
+msgstr "Address sa labas ng wallet na ito"
+
+msgid "Addresses I send to"
+msgstr "Mga address na pinapadalhan ko"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Mga address na na-save mo para padalhan ng bayad. Mababawas sa wallet na ito ang mga coin na ipapadala roon."
+
+msgid "All"
+msgstr "Lahat"
+
+msgid "All "
+msgstr "Lahat ng "
+
+msgid "All 3 mints are used."
+msgstr "Nagamit na ang lahat ng 3 mint."
+
+msgid "All files"
+msgstr "Lahat ng file"
+
+msgid "All mints of "
+msgstr "Lahat ng mint ng "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Nagamit na ang lahat ng mint ng GOLD. Walang ginastos."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Nagamit na ang lahat ng mint ng {}. Walang ginastos."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Dadaan sa proxy ang lahat ng koneksyon ng wallet (mga peer, Electrum, presyo, mga update, IPFS). Kapag hindi gumagana ang proxy, hindi kokonekta ang wallet."
+
+msgid "All {} mints are used."
+msgstr "Nagamit na ang lahat ng {} mint."
+
+msgid "All {} words valid"
+msgstr "Lahat ng {} salita ay wasto"
+
+msgid "Allow changes later"
+msgstr "Payagan ang mga pagbabago sa hinaharap"
+
+msgid "Allow previews"
+msgstr "Payagan ang mga preview"
+
+msgid "Allowed"
+msgstr "Pinapayagan"
+
+msgid "Always on"
+msgstr "Palaging naka-on"
+
+msgid "Amount (RTM)"
+msgstr "Halaga (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Halaga (fiat)"
+
+msgid "Amount ({})"
+msgstr "Halaga ({})"
+
+msgid "Amount copied"
+msgstr "Kopyado ang halaga"
+
+msgid "Amount is too large"
+msgstr "Masyadong malaki ang halaga"
+
+msgid "Amount must be more than zero"
+msgstr "Dapat higit sa zero ang halaga"
+
+msgid "Amount per mint"
+msgstr "Halaga bawat mint"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Palaging pababa ang pag-round ng mga halaga. Ipinapakita ang {} bilang {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Ipinapakita nang buo ang mga halaga: {}."
+
+msgid "An ID is too large"
+msgstr "Masyadong malaki ang ID"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Ang asset ay token sa Raptoreum. Maaari itong kumatawan sa isang halaga ng magkakaparehong yunit o sa isang set ng mga natatanging ID (NFT). Hiwalay na sinusubaybayan ang bawat asset."
+
+msgid "An input consolidation is already running"
+msgstr "May tumatakbo nang consolidation ng mga input"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "May tumatakbo nang consolidation ng mga input. Walang ipinadala"
+
+msgid "An upper-case letter"
+msgstr "Isang malaking titik"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "May ibang transaksyong gumagamit ng parehong mga coin, kaya malamang na hindi makumpirma ang bayad na ito. Tingnan ang Aktibidad bago magpadala ulit. Mananatiling nakalaan ang mga coin hanggang makumpirma ang isa sa dalawang transaksyon (hanggang 48 oras)"
+
+msgid "Another wallet's address…"
+msgstr "Address ng ibang wallet…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Maaaring magpadala ang sinumang gumagamit ng kompyuter na ito habang naka-unlock ang wallet."
+
+msgid "Apr"
+msgstr "Abr"
+
+msgid "April"
+msgstr "Abril"
+
+msgid "Ask again before sending"
+msgstr "Magtanong ulit bago magpadala"
+
+msgid "Ask first"
+msgstr "Magtanong muna"
+
+msgid "Ask the Electrum servers"
+msgstr "Magtanong sa mga server ng Electrum"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Hilingin sa {} ang metadata ng asset na ito? Malalaman ng server na interesado ka sa asset na ito."
+
+msgid "Asking the Electrum servers"
+msgstr "Nagtatanong sa mga server ng Electrum"
+
+msgid "Asking the server…"
+msgstr "Naghahiling sa server…"
+
+msgid "Asking {}…"
+msgstr "Naghahiling sa {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Kumukuha ng impormasyon sa mga Electrum server. Nakikita ng mga ito ang iyong IP address at ang mga address na itinatanong mo. Itinatago ng VPN ang iyong IP address sa mga server na ito."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Isang beses bawat araw na nagtatanong ang Raptor Lite sa GitHub kung may mas bagong bersyon. Walang awtomatikong dina-download."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Hihingi ang app ng code mula sa iyong authenticator app kapag ina-unlock mo ang wallet. Pinoprotektahan nito ang app sa kompyuter na ito. Mabubuksan pa rin ang wallet ng sinumang may kopya ng file nito at may password mo, kaya gumamit ng matibay na password."
+
+msgid "Asset ID"
+msgstr "ID ng asset"
+
+msgid "Asset amount"
+msgstr "Halaga ng asset"
+
+msgid "Asset caption"
+msgstr "Caption ng asset"
+
+msgid "Asset decimals"
+msgstr "Bilang ng desimal ng asset"
+
+msgid "Asset detail"
+msgstr "Detalye ng asset"
+
+msgid "Asset name"
+msgstr "Pangalan ng asset"
+
+msgid "Asset preview"
+msgstr "Preview ng asset"
+
+msgid "Asset unique IDs"
+msgstr "Mga natatanging ID ng asset"
+
+msgid "Asset unit"
+msgstr "Yunit ng asset"
+
+msgid "Asset · confirmed"
+msgstr "Asset · kumpirmado"
+
+msgid "Assets"
+msgstr "Mga Asset"
+
+msgid "Aug"
+msgstr "Ago"
+
+msgid "August"
+msgstr "Agosto"
+
+msgid "Authenticator code"
+msgstr "Code ng authenticator"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Auto-lock · pagpapadala · password · ipakita ang mga salita (backup)"
+
+msgid "Available"
+msgstr "Magagamit"
+
+msgid "Available "
+msgstr "Magagamit "
+
+msgid "Available: … RTM"
+msgstr "Magagamit: … RTM"
+
+msgid "Back"
+msgstr "Bumalik"
+
+msgid "Back up first:"
+msgstr "Gumawa muna ng backup:"
+
+msgid "Back up the wallet file"
+msgstr "I-back up ang file ng wallet"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "I-back up ang file ng wallet (naka-encrypt)"
+
+msgid "Backup password"
+msgstr "Password ng backup"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Na-restore ang backup. I-unlock ang wallet gamit ang password nito. Magpapatuloy ang pag-sync mula sa puntong naabot noong ginawa ang backup."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Na-save ang backup ({}) bilang {}"
+
+msgid "Base32 in fours"
+msgstr "Base32 sa apat"
+
+msgid "Before you make a new address"
+msgstr "Bago gumawa ng bagong address"
+
+msgid "Begin"
+msgstr "Simulan"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Simulan(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "Taas ng block: {}"
+
+msgid "Block {} of {}"
+msgstr "Block {} sa {}"
+
+msgid "Blocks"
+msgstr "Mga block"
+
+msgid "Blocks line"
+msgstr "Linya ng mga block"
+
+msgid "Blue"
+msgstr "Asul"
+
+msgid "Build future send"
+msgstr "Ihanda ang ipapadalang Future"
+
+msgid "Building…"
+msgstr "Ginagawa…"
+
+msgid "Cancel"
+msgstr "Kanselahin"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Hindi makopya dahil sa maraming address"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Hindi makopya dahil sa maraming output"
+
+msgid "Catching up 1 new block"
+msgstr "Sini-sync ang 1 bagong block"
+
+msgid "Catching up {} new blocks"
+msgstr "Sini-sync ang {} bagong block"
+
+msgid "Certificate question"
+msgstr "Tanong tungkol sa sertipiko"
+
+msgid "Change password"
+msgstr "Palitan ang password"
+
+msgid "Change — back to your wallet"
+msgstr "Sukli — babalik sa wallet mo"
+
+msgid "Changes later"
+msgstr "Mga pagbabago sa hinaharap"
+
+msgid "Changing the switch failed — try again"
+msgstr "Hindi mabago ang switch — subukan ulit"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Suriin ang pangalan ng asset gamit ang Raptoreum explorer"
+
+msgid "Check for updates"
+msgstr "Tingnan kung may update"
+
+msgid "Check the fields marked in red."
+msgstr "Suriin ang mga field na nakamarkahan ng pula."
+
+msgid "Check this computer's date and time."
+msgstr "Suriin ang petsa at oras ng computer na ito."
+
+msgid "Checking a few blocks once more"
+msgstr "Sinusuri ulit ang ilang block"
+
+msgid "Checking for spent coins"
+msgstr "Tinitingnan kung aling mga coin ang nagastos na"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Tinitingnan kung aling mga coin ang nagastos na, {} sa {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Sinusuri ang ika-{} sa {} bayad"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Pumili ng backup file na ginawa sa Raptor Lite. Pangalanan ang wallet at ilagay ang password na ginamit sa paggawa ng backup."
+
+msgid "Choose a file name"
+msgstr "Pumili ng pangalan ng file"
+
+msgid "Choose a file name for the backup."
+msgstr "Pumili ng pangalan ng file para sa backup."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Pumili ng folder sa labas ng data folder ng Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Pumili ng bagong password"
+
+msgid "Choose a password"
+msgstr "Pumili ng password"
+
+msgid "Choose a strong password"
+msgstr "Pumili ng matibay na password"
+
+msgid "Choose a wallet name"
+msgstr "Pumili ng pangalan ng wallet"
+
+msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
+msgstr "Pumili kung paano magsisimula: gumawa ng bagong purse, i-restore mula sa mga salita ng pag-restore o backup file, o i-import ang private key o dump file."
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Pumili ng isa sa mga sariling address ng wallet na ito"
+
+msgid "Choose the backup file."
+msgstr "Pumili ng backup file."
+
+msgid "Choose wallet file…"
+msgstr "Pumili ng file ng wallet…"
+
+msgid "Clear end date"
+msgstr "Alisin ang petsa ng pagtatapos"
+
+msgid "Clear start date"
+msgstr "Alisin ang petsa ng simula"
+
+msgid "Close"
+msgstr "Isara"
+
+msgid "Close anyway"
+msgstr "Isara pa rin"
+
+msgid "Close menu"
+msgstr "Isara ang menu"
+
+msgid "Close the status legend"
+msgstr "Isara ang gabay sa mga status"
+
+msgid "Close window note"
+msgstr "Paalala sa pagsasara ng window"
+
+msgid "Code from your app"
+msgstr "Code mula sa iyong app"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Mga coin sa mga Future na mag-a-unlock pagkalipas ng itinakdang bilang ng mga block o sa takdang oras."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Fini-freeze pagkatanggap ang mga coin na hindi sulit ilipat dahil napakaliit ng halaga. I-unfreeze ang isa para magastos ito kasama ng iba mong coin."
+
+msgid "Coins you can spend now."
+msgstr "Mga coin na maaari mong gastusin ngayon."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Mga coin na maaari mong gastusin ngayon. Ang halagang may ≈ ay tantiya sa napili mong currency."
+
+msgid "Colour scheme"
+msgstr "Kombinasyon ng kulay"
+
+msgid "Combine inputs smaller than"
+msgstr "Pagsamahin ang mga input na mas maliit sa"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Pinagsasama ang maraming maliliit na input para maging ilang malalaking input, kaya kasya sa iisang transaksyon ang malalaking bayad."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Kapag pinagsama ang mga input, maiuugnay sa isa’t isa ang mga address ng mga ito sa blockchain. Kung gagamit ka ng address na hindi pa nagagamit, mananatiling hiwalay ang resulta sa mga address na naibahagi mo na."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Kailangan ang mga key ng wallet na ito para pagsamahin ang mga input. Hindi ito magagawa ng watch-only wallet"
+
+msgid "Confirm"
+msgstr "Kumpirmahin"
+
+msgid "Confirm and send"
+msgstr "Kumpirmahin at ipadala"
+
+msgid "Confirmation question"
+msgstr "Tanong para sa pagkumpirma"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Mga kumpirmasyon: {} · Taas ng block: {}"
+
+msgid "Confirmed"
+msgstr "Kumpirmado"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Kumpirmado — 6 na block, o 1 block para sa bayad na naka-lock ng InstantSend."
+
+msgid "Conflicted"
+msgstr "May salungatan"
+
+msgid "Connect to the network"
+msgstr "Kumonekta sa network"
+
+msgid "Connecting"
+msgstr "Kumokonekta"
+
+msgid "Connecting to peers"
+msgstr "Kumokonekta sa mga peer"
+
+msgid "Connecting…"
+msgstr "Kumokonekta…"
+
+msgid "Connections"
+msgstr "Mga Koneksyon"
+
+msgid "Contact address"
+msgstr "Address ng contact"
+
+msgid "Contact address copied"
+msgstr "Nakopya ang contact address"
+
+msgid "Contact name"
+msgstr "Pangalan ng contact"
+
+msgid "Continue"
+msgstr "Magpatuloy"
+
+msgid "Copy address"
+msgstr "Kopyahin ang address"
+
+msgid "Copy amount"
+msgstr "Kopyahin ang halaga"
+
+msgid "Copy contact address"
+msgstr "Kopyahin ang address ng contact"
+
+msgid "Copy contact address {}"
+msgstr "Kopyahin ang address ng contact {}"
+
+msgid "Copy failed"
+msgstr "Hindi nakopya"
+
+msgid "Copy input address"
+msgstr "Kopyahin ang address ng input"
+
+msgid "Copy my address"
+msgstr "Kopyahin ang aking address"
+
+msgid "Copy my address {}"
+msgstr "Kopyahin ang aking address {}"
+
+msgid "Copy output address"
+msgstr "Kopyahin ang address ng output"
+
+msgid "Copy payment link"
+msgstr "Kopyahin ang link sa pagbabayad"
+
+msgid "Copy transaction ID"
+msgstr "Kopyahin ang ID ng transaksyon"
+
+msgid "Copy transaction id"
+msgstr "Kopyahin ang ID ng transaksyon"
+
+msgid "Copy {}"
+msgstr "Kopyahin ang {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Hindi mabuksan ang explorer: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Hindi mabuksan ang link: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Hindi mabuksan ang history ng wallet na ito. Susubukan ulit. Maaaring hindi kumpleto ang balanse at aktibidad hanggang sa mabuksan ang history."
+
+msgid "Could not save the contact"
+msgstr "Hindi na-save ang contact"
+
+msgid "Could not save the label"
+msgstr "Hindi na-save ang label"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Hindi ma-verify ang metadata ng asset {}… — susubukan ulit"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Hindi na-back up ang wallet. Subukang muli."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Hindi mabago ang lock ng collateral. Subukan ulit"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Hindi masuri ang pangalang ito ngayon. Susuriin ito ng network kapag lumikha ka ng asset. Hindi ka sisingilin kung may gumagamit na ng pangalan."
+
+msgid "Couldn't count the transactions."
+msgstr "Hindi nabilang ang mga transaksyon."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Hindi makagawa ng wallet. Subukang muli"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Hindi nakakuha ng address na hindi pa nagagamit. Subukan ulit"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Hindi ma-import ang wallet. Suriin ang inilagay mo at subukang muli"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Hindi ma-load ang aktibidad. Buksan ulit ang pahina ng Aktibidad para subukang i-load ito."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Hindi ma-load ang iyong mga setting. Sinusubukan ulit"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Hindi makagawa ng plano para sa consolidation. Subukan ulit"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Hindi maabot ang mga server ng Electrum. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Hindi nabasa o na-save ang wallet file. Suriin ang folder at ang libreng espasyo sa disk, saka subukang muli"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Hindi mabasa ang file na iyon. Subukang muli o pumili ng ibang file."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Hindi nabasa ang mga transaksyon ng wallet. Subukang muli."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Hindi ma-restore ang backup. Subukang muli."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Hindi ma-restore ang wallet. Suriin ang inilagay mo at subukang muli"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Hindi ma-save ang backup doon. Suriin ang folder at subukang muli."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Hindi na-save ang file doon. Suriin ang folder at subukang muli."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Hindi ma-save ang iyong mga setting. Subukang muli"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Hindi ma-on ang mga preview. Subukan ulit"
+
+msgid "Counting…"
+msgstr "Binibilang…"
+
+msgid "Create a new wallet"
+msgstr "Gumawa ng bagong wallet"
+
+msgid "Create a wallet"
+msgstr "Gumawa ng wallet"
+
+msgid "Create asset"
+msgstr "Gumawa ng asset"
+
+msgid "Create wallet"
+msgstr "Gumawa ng wallet"
+
+msgid "Create {}"
+msgstr "Lumikha ng {}"
+
+msgid "Created asset {}"
+msgstr "Nilikha ang asset {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "May bayad na {} RTM ang paglikha. May karagdagang bayad na {} RTM sa bawat mint. Ang network ang nagtatakda ng bayad na ito. Ang unang gumamit ng pangalan ang makakakuha nito."
+
+msgid "Creation fee"
+msgstr "Bayad sa paglikha"
+
+msgid "Current password"
+msgstr "Kasalukuyang password"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Custom na bayad (sat/vB)"
+
+msgid "Dark"
+msgstr "Madilim"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Ginagamit ang time zone na ito para sa mga petsa sa file. Para baguhin ito, buksan ang Mga Setting → Oras, i-on ang Manwal na i-adjust ang time zone, at pumili ng time zone."
+
+msgid "Day"
+msgstr "Araw"
+
+msgid "Days"
+msgstr "Araw"
+
+msgid "Dec"
+msgstr "Dis"
+
+msgid "December"
+msgstr "Disyembre"
+
+msgid "Decimal places"
+msgstr "Bilang ng desimal"
+
+msgid "Decimals"
+msgstr "Bilang ng desimal"
+
+msgid "Delete"
+msgstr "Burahin"
+
+msgid "Delete {}"
+msgstr "Burahin ang {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Burahin ang {}? Mawawala rin ang pangalan sa mga entry sa kasaysayan ng transaksyon."
+
+msgid "Digits only"
+msgstr "Mga digit lang"
+
+msgid "Dismiss"
+msgstr "Isara"
+
+msgid "Dismiss the 2FA line"
+msgstr "Isara ang paalala tungkol sa 2FA"
+
+msgid "Don't send"
+msgstr "Huwag ipadala"
+
+msgid "Done"
+msgstr "Tapos na"
+
+msgid "Download block headers"
+msgstr "I-download ang mga block header"
+
+msgid "Downloading headers"
+msgstr "Nagda-download ng mga header"
+
+msgid "Downloading headers, {}"
+msgstr "Nagda-download ng mga header, {}"
+
+msgid "Downloading older headers"
+msgstr "Nagda-download ng mas lumang mga header"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Nagda-download lang ng larawan para sa preview mula sa IPFS gateway kapag nagbukas ka ng asset."
+
+msgid "Dropped"
+msgstr "Inalis"
+
+msgid "Duration is too large"
+msgstr "Lampas sa limitasyon ang tagal"
+
+msgid "ETA line"
+msgstr "Linya ng ETA"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Sa bawat mint, eksaktong ganito karaming token ang malilikha. Itinatakda ang halagang ito sa paggawa ng asset at hindi na ito mababago."
+
+msgid "Edit contact"
+msgstr "I-edit ang contact"
+
+msgid "Edit label"
+msgstr "I-edit ang Label"
+
+msgid "Edit label of {}"
+msgstr "I-edit ang label ng {}"
+
+msgid "Edit transaction label"
+msgstr "I-edit ang label ng transaksyon"
+
+msgid "Edit {}"
+msgstr "I-edit ang {}"
+
+msgid "Electrum servers"
+msgstr "Mga Electrum server"
+
+msgid "Electrum, verified"
+msgstr "Electrum, na-verify"
+
+msgid "Empty script"
+msgstr "Script na walang laman"
+
+msgid "Empty: use the curated servers"
+msgstr "Kung blangko, gagamitin ang mga piling server."
+
+msgid "Enable Electrum"
+msgstr "Paganahin ang Electrum"
+
+msgid "End date"
+msgstr "Petsa ng pagtatapos"
+
+msgid "Enter 0 to 8."
+msgstr "Maglagay ng numero mula 0 hanggang 8."
+
+msgid "Enter a duration"
+msgstr "Ilagay ang tagal"
+
+msgid "Enter a file name for the backup."
+msgstr "Ilagay ang pangalan ng file para sa backup."
+
+msgid "Enter a file name for the export."
+msgstr "Ilagay ang pangalan ng file para sa export."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Maglagay ng numero mula 1 hanggang 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Maglagay ng numerong tulad ng 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Ilagay ang bilang ng minuto"
+
+msgid "Enter a password."
+msgstr "Ilagay ang password."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Ilagay ang wastong 12 o 24 salitang phrase"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Maglagay ng wastong RTM address na tatanggap ng mga yunit na na-mint."
+
+msgid "Enter a whole number"
+msgstr "Maglagay ng buong numero"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Maglagay ng buong numero mula 1 hanggang 21,000,000,000."
+
+msgid "Enter an amount"
+msgstr "Maglagay ng halaga"
+
+msgid "Enter an amount above zero"
+msgstr "Maglagay ng halagang higit sa zero"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Ilagay ang tagal sa minuto (1–60)"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Ilagay ang code mula sa iyong authenticator app."
+
+msgid "Enter the password the backup was made with."
+msgstr "Ilagay ang password na ginamit sa paggawa ng backup."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Ilagay ang path ng iyong dumpwallet file"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Ilagay ang reset code na na-save mo noong pinagana mo ang Two-Factor Authentication (2FA), pati ang iyong password. Mao-off ang 2FA at mananatiling naka-lock ang wallet."
+
+msgid "Enter the reset code."
+msgstr "Ilagay ang reset code."
+
+msgid "Enter the wallet password."
+msgstr "Ilagay ang password ng wallet."
+
+msgid "Enter your WIF private key"
+msgstr "Ilagay ang iyong WIF private key"
+
+msgid "Enter your account xpub"
+msgstr "Ilagay ang iyong account xpub"
+
+msgid "Enter your current password"
+msgstr "Ilagay ang kasalukuyang password"
+
+msgid "Enter your password"
+msgstr "Ilagay ang iyong password"
+
+msgid "Enter your password first"
+msgstr "Ilagay muna ang iyong password"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Ilagay ang iyong mga salita sa pag-recover at ang iyong password. Mao-off ang Two-Factor Authentication (2FA) at mananatiling naka-lock ang wallet."
+
+msgid "Enter your recovery words."
+msgstr "Ilagay ang iyong mga salita sa pag-recover."
+
+msgid "Estimating time left"
+msgstr "Tinatantiya ang natitirang oras"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Lumalampas sa hawak na halaga ({})"
+
+msgid "Explorer links"
+msgstr "Mga link ng explorer"
+
+msgid "Explorer notice"
+msgstr "Paalala tungkol sa explorer"
+
+msgid "Explorer notice text"
+msgstr "Teksto ng paalala tungkol sa explorer"
+
+msgid "Export"
+msgstr "I-export"
+
+msgid "Export transactions"
+msgstr "I-export ang mga transaksyon"
+
+msgid "Export transactions…"
+msgstr "I-export ang mga transaksyon…"
+
+msgid "Exported {} to {}"
+msgstr "In-export ang {} sa {}"
+
+msgid "Failed to get a receive address"
+msgstr "Hindi nakakuha ng address para sa pagtanggap ng bayad"
+
+msgid "Failed to load activity history"
+msgstr "Hindi ma-load ang history ng mga aktibidad"
+
+msgid "Failed to load assets"
+msgstr "Hindi ma-load ang mga asset"
+
+msgid "Failed to load futures locks"
+msgstr "Hindi ma-load ang mga future lock"
+
+msgid "Failed to load the address book"
+msgstr "Hindi ma-load ang address book"
+
+msgid "Failed to load your addresses"
+msgstr "Hindi ma-load ang iyong mga address"
+
+msgid "Failed to save the label"
+msgstr "Hindi na-save ang label"
+
+msgid "Fallback note"
+msgstr "Paalala sa alternatibong paraan"
+
+msgid "Fast"
+msgstr "Mabilis"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Maaaring hindi makita sa mode na Mabilis ang mga token na ipinadala sa iyo ng iba. Makikita ang mga iyon sa mode na Pribado."
+
+msgid "Fast mode privacy note"
+msgstr "Paalala sa privacy ng mabilis na mode"
+
+msgid "Fast mode tokens note"
+msgstr "Paalala tungkol sa mga token sa mode na Mabilis"
+
+msgid "Feb"
+msgstr "Peb"
+
+msgid "February"
+msgstr "Pebrero"
+
+msgid "Fee"
+msgstr "Bayad"
+
+msgid "Fee breakdown"
+msgstr "Mga bahagi ng bayad"
+
+msgid "Fee included"
+msgstr "Kasama ang bayad"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Ang bayad ay dapat 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Dapat {} sat/vB ang bayad"
+
+msgid "Fee {}"
+msgstr "Bayad {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Kinukuha ang kasalukuyang presyo ng RTM mula sa CoinGecko. Dahil sa kahilingang ito, malalaman ng CoinGecko ang iyong IP address."
+
+msgid "Few peers connected ({})"
+msgstr "Ilang peer lang ang konektado ({})"
+
+msgid "Finish up"
+msgstr "Tapusin"
+
+msgid "Finishing up"
+msgstr "Tinatapos na ang proseso"
+
+msgid "First transaction"
+msgstr "Unang transaksyon"
+
+msgid "From"
+msgstr "Mula"
+
+msgid "Full history cost"
+msgstr "Oras ng buong pag-scan"
+
+msgid "Fully synchronized"
+msgstr "Kumpleto na ang pag-sync"
+
+msgid "Future locked"
+msgstr "Naka-lock na Future"
+
+msgid "Future unlocked"
+msgstr "Naka-unlock na Future"
+
+msgid "Futures"
+msgstr "Mga Future"
+
+msgid "Futures history"
+msgstr "History ng future"
+
+msgid "General"
+msgstr "Pangkalahatan"
+
+msgid "Header {} of {}"
+msgstr "Header {} sa {}"
+
+msgid "Hide"
+msgstr "Itago"
+
+msgid "Hide WIF"
+msgstr "Itago ang WIF"
+
+msgid "Hide password"
+msgstr "Itago ang password"
+
+msgid "Hide words"
+msgstr "Itago ang mga salita"
+
+msgid "Hides in {}:{}"
+msgstr "Itatago pagkalipas ng {}:{}"
+
+msgid "Hours"
+msgstr "Oras"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Kung ilang beses puwedeng mag-mint ang may-ari. Pinakamataas na supply = halaga bawat mint × bilang ng mga mint."
+
+msgid "How to change the time zone"
+msgstr "Paano baguhin ang time zone"
+
+msgid "I don't know"
+msgstr "Hindi ko alam"
+
+msgid "I have saved this"
+msgstr "Nai-save ko na ito"
+
+msgid "I understand — locked over one year"
+msgstr "Naiintindihan ko — naka-lock nang mahigit isang taon"
+
+msgid "I understand — locked over ten years"
+msgstr "Naiintindihan ko — naka-lock nang mahigit sampung taon"
+
+msgid "I understand, make a new address"
+msgstr "Naiintindihan ko, gumawa ng bagong address"
+
+msgid "I wrote them down"
+msgstr "Naisulat ko na"
+
+msgid "IPFS asset previews"
+msgstr "Mga preview ng asset mula sa IPFS"
+
+msgid "IPFS hash (optional)"
+msgstr "IPFS hash (opsyonal)"
+
+msgid "Idle minutes"
+msgstr "Minutong walang aktibidad"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Kung mawala ang file ng wallet na ito at wala kang backup nito, mawawala ang anumang coin na ipinadala sa isang bagong address."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Kapag in-off mo ito, maaaring magpadala ang sinumang gumagamit ng kompyuter na ito habang naka-unlock ang wallet."
+
+msgid "Import a dump file"
+msgstr "I-import ang dump file"
+
+msgid "Import a private key"
+msgstr "I-import ang private key"
+
+msgid "Import a wallet"
+msgstr "Mag-import ng wallet"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Na-cancel ang import — na-clear ang WIF"
+
+msgid "Import progress"
+msgstr "Progreso ng pag-import"
+
+msgid "Import progress bar"
+msgstr "Bar ng progreso ng pag-import"
+
+msgid "Import wallet"
+msgstr "Mag-import ng wallet"
+
+msgid "Import warnings heading"
+msgstr "Pamagat ng mga babala sa pag-import"
+
+msgid "Include dust in consolidation"
+msgstr "Isama ang dust sa consolidation"
+
+msgid "Incoming"
+msgstr "Papasok"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Mga papasok na coin mula sa mga transaksyong wala pa sa block."
+
+msgid "Incoming locks"
+msgstr "Mga papasok na lock"
+
+msgid "Ink"
+msgstr "Tinta"
+
+msgid "Input consolidation"
+msgstr "Consolidation ng mga input"
+
+msgid "Inputs"
+msgstr "Mga Input"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Hindi magamit ngayon ang mga pagsusuri para sa Instant at ChainLock. Darating pa rin ang mga bayad."
+
+msgid "InstantSend locked"
+msgstr "Naka-lock ng InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Naka-lock ng InstantSend — ni-lock ng network ang bayad na ito."
+
+msgid "Jan"
+msgstr "Ene"
+
+msgid "January"
+msgstr "Enero"
+
+msgid "Jul"
+msgstr "Hul"
+
+msgid "July"
+msgstr "Hulyo"
+
+msgid "Jun"
+msgstr "Hun"
+
+msgid "June"
+msgstr "Hunyo"
+
+msgid "Keep it locked"
+msgstr "Panatilihing naka-lock"
+
+msgid "Keep it on"
+msgstr "Panatilihing naka-on"
+
+msgid "Keep open"
+msgstr "Panatilihing bukas"
+
+msgid "Label caption"
+msgstr "Caption ng Label"
+
+msgid "Label saved"
+msgstr "Nai-save ang label"
+
+msgid "Language"
+msgstr "Wika"
+
+msgid "Later"
+msgstr "Mamaya"
+
+msgid "Latest release: {}"
+msgstr "Pinakabagong release: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Pinakabagong release: {} · update available"
+
+msgid "Leave"
+msgstr "Umalis"
+
+msgid "Leave onboarding?"
+msgstr "Umalis sa onboarding?"
+
+msgid "Less than a minute left"
+msgstr "Wala pang isang minuto ang natitira"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Pinapayagan nitong baguhin ng may-ari ang mga setting na ito sa isang mas bagong bersyon ng Raptor Lite."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Mga lisensya: Nasa ilalim ng lisensyang MIT ang Raptor Lite (tingnan ang LICENSE). Ginawa ito gamit ang Slint toolkit at ang mga crate na secp256k1 at zeroize."
+
+msgid "Light"
+msgstr "Maliwanag"
+
+msgid "Load preview"
+msgstr "I-load ang preview"
+
+msgid "Load preview?"
+msgstr "I-load ang preview?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "I-load ang preview mula sa {}? Natututo ng gateway ang iyong IP address at aling asset ang binuksan mo."
+
+msgid "Loading activity…"
+msgstr "Naglo-load ng aktibidad…"
+
+msgid "Loading addresses…"
+msgstr "Naglo-load ng mga address…"
+
+msgid "Loading older activity…"
+msgstr "Naglo-load ng mas lumang aktibidad…"
+
+msgid "Loading preview"
+msgstr "Naglo-load ng preview"
+
+msgid "Loading preview…"
+msgstr "Naglo-load ng preview…"
+
+msgid "Loading services settings"
+msgstr "Naglo-load ng mga setting ng serbisyo"
+
+msgid "Loading settings"
+msgstr "Naglo-load ng mga setting"
+
+msgid "Loading transaction"
+msgstr "Naglo-load ng transaksyon"
+
+msgid "Loading your settings…"
+msgstr "Naglo-load ng iyong mga setting…"
+
+msgid "Loading…"
+msgstr "Naglo-load…"
+
+msgid "Lock"
+msgstr "I-lock"
+
+msgid "Lock amount "
+msgstr "Halagang naka-lock "
+
+msgid "Lock countdown "
+msgstr "Countdown bago mag-unlock "
+
+msgid "Lock now"
+msgstr "I-lock ngayon"
+
+msgid "Lock wallet"
+msgstr "I-lock ang wallet"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Kandado — isang Future na naka-lock hanggang sa takdang block o oras, saka mag-a-unlock."
+
+msgid "Locked"
+msgstr "Naka-lock"
+
+msgid "Locked (futures)"
+msgstr "Naka-lock (mga Future)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Naka-lock (walang unlock rule)"
+
+msgid "Locked futures balance "
+msgstr "Naka-lock na balanse sa mga Future "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Naka-lock nang mahigit isang taon — kulang ang kumpirmasyong \"Naiintindihan ko\""
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Naka-lock nang mahigit sampung taon — kulang ang mga kumpirmasyong \"Naiintindihan ko\""
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Naka-lock hanggang makalipas ang {} mula sa pagkumpirma ng transaksyon{}{}. Hindi ito magagastos bago iyon."
+
+msgid "Locked: {}"
+msgstr "Naka-lock: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Naka-lock: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Mala-lock pagkalipas ng {}"
+
+msgid "Lost your authenticator"
+msgstr "Nawala ang authenticator mo?"
+
+msgid "Lost your authenticator?"
+msgstr "Nawala ang iyong authenticator?"
+
+msgid "Make this a Future"
+msgstr "Gawing Future ito"
+
+msgid "Manually adjust time zone"
+msgstr "Manwal na i-adjust ang time zone"
+
+msgid "March"
+msgstr "Marso"
+
+msgid "Maturing"
+msgstr "Nagma-mature"
+
+msgid "Maturing balance "
+msgstr "Balanse na nagma-mature "
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Hindi pa puwedeng gamitin ang Max sa pagpapadalang may Future lock. Maglagay ng tiyak na halaga"
+
+msgid "Maximize"
+msgstr "I-maximize"
+
+msgid "Maximum supply"
+msgstr "Pinakamataas na supply"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Pinakamataas na supply: {} × {} mint = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Pinakamataas na supply: {} × {} mint = {} {}"
+
+msgid "May"
+msgstr "Mayo"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Hindi pa na-verify ang metadata — hindi puwedeng magpadala."
+
+msgid "Mine"
+msgstr "Akin"
+
+msgid "Mined"
+msgstr "Namina"
+
+msgid "Miner fee"
+msgstr "Bayad sa miner"
+
+msgid "Miner fee "
+msgstr "Bayad sa miner "
+
+msgid "Miner fee {}"
+msgstr "Bayad ng miner {}"
+
+msgid "Minimize"
+msgstr "I-minimize"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (default ng wallet)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Mga reward mula sa pagmimina o sa smartnode. Magagastos ang mga ito pagkatapos ng 101 kumpirmasyon."
+
+msgid "Mint fee"
+msgstr "Bayad sa mint"
+
+msgid "Mint to"
+msgstr "Mint sa"
+
+msgid "Mint to another wallet?"
+msgstr "Mint sa ibang wallet?"
+
+msgid "Mint to {}"
+msgstr "Mint sa {}"
+
+msgid "Minted asset"
+msgstr "Na-mint ang asset"
+
+msgid "Minted to"
+msgstr "Na-mint sa"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Minted sa {} · labas ng purse na ito"
+
+msgid "Minted {}"
+msgstr "Na-mint ang {}"
+
+msgid "Minted {} {}"
+msgstr "Na-mint ang {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Na-mint: {} sa {} mint ({} {} sa {} {})"
+
+msgid "Minutes"
+msgstr "Minuto"
+
+msgid "Month"
+msgstr "Buwan"
+
+msgid "More RTM decimal places"
+msgstr "Dagdag na desimal sa RTM"
+
+msgid "Must be more than zero"
+msgstr "Dapat higit sa zero"
+
+msgid "My address"
+msgstr "Aking address"
+
+msgid "My address copied"
+msgstr "Nakopya ang aking address"
+
+msgid "My addresses"
+msgstr "Aking mga address"
+
+msgid "Name"
+msgstr "Pangalan"
+
+msgid "Name is required"
+msgstr "Kailangan ng pangalan"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Masyadong mahaba ang pangalan (hanggang 200 bytes lang)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Masyadong mahaba ang pangalan (hanggang 64 na karakter lang)"
+
+msgid "Name looks free."
+msgstr "Mukhang puwede pang gamitin ang pangalan."
+
+msgid "Name or address"
+msgstr "Pangalan o address"
+
+msgid "Name this address"
+msgstr "Pangalanan ang address na ito"
+
+msgid "Names are at most 64 characters"
+msgstr "Hanggang 64 na karakter ang pangalan"
+
+msgid "Names must not contain control characters"
+msgstr "Hindi dapat maglaman ng mga control character ang pangalan"
+
+msgid "Network and peers"
+msgstr "Network at mga peer"
+
+msgid "Network error"
+msgstr "Error sa network"
+
+msgid "Network fee"
+msgstr "Bayad sa network"
+
+msgid "New address"
+msgstr "Bagong address"
+
+msgid "New address error {}"
+msgstr "Error sa bagong address {}"
+
+msgid "New contact"
+msgstr "Bagong contact"
+
+msgid "New key"
+msgstr "Bagong key"
+
+msgid "New key: "
+msgstr "Bagong key: "
+
+msgid "New password"
+msgstr "Bagong password"
+
+msgid "Next"
+msgstr "Susunod"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Walang naka-configure na Electrum server. Magdagdag muna sa Mga Setting."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Walang nakatakdang Electrum server. Magdagdag ng server sa Mga Setting, saka subukan ulit"
+
+msgid "No activity yet"
+msgstr "Wala pang aktibidad"
+
+msgid "No address yet"
+msgstr "Wala pang address"
+
+msgid "No addresses yet"
+msgstr "Wala pang address"
+
+msgid "No asset selected"
+msgstr "Walang napiling asset"
+
+msgid "No assets yet"
+msgstr "Wala pang asset"
+
+msgid "No file chosen yet."
+msgstr "Wala pang piniling file."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Walang available na file dialog. I-install ang xdg-desktop-portal o zenity, tapos subukan ulit."
+
+msgid "No frozen dust"
+msgstr "Walang naka-freeze na dust"
+
+msgid "No futures yet"
+msgstr "Wala pang future"
+
+msgid "No incoming locks"
+msgstr "Walang papasok na lock"
+
+msgid "No label"
+msgstr "Walang label"
+
+msgid "No matches"
+msgstr "Walang tugma"
+
+msgid "No outgoing locks"
+msgstr "Walang palabas na lock"
+
+msgid "No peers"
+msgstr "Walang peers"
+
+msgid "No peers connected"
+msgstr "Walang konektadong peer"
+
+msgid "No preview"
+msgstr "Walang preview"
+
+msgid "No preview."
+msgstr "Walang preview."
+
+msgid "No price available"
+msgstr "Walang available na presyo"
+
+msgid "No saved addresses yet"
+msgstr "Wala pang na-save na address"
+
+msgid "No transactions in this range"
+msgstr "Walang transaksyon sa saklaw na ito"
+
+msgid "No transactions match this search"
+msgstr "Walang transaksyong tumutugma sa iyong paghahanap"
+
+msgid "No unique IDs"
+msgstr "Walang natatanging ID"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Wala pang wallet — gumawa o mag-restore muna ng isa"
+
+msgid "Node reward"
+msgstr "Reward ng node"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Mga node, Electrum at proxy"
+
+msgid "Not a valid address"
+msgstr "Hindi valid ang address"
+
+msgid "Not accepted"
+msgstr "Hindi tinanggap"
+
+msgid "Not allowed"
+msgstr "Hindi pinapayagan"
+
+msgid "Not confirmed in time"
+msgstr "Hindi nakumpirma sa takdang oras"
+
+msgid "Not enough RTM. You need "
+msgstr "Hindi sapat ang RTM. Kailangan mo ng "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Hindi sapat ang RTM. Kailangan mo ng {} RTM para sa bayad."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Hindi sapat ang pondo. Kailangan ng {} RTM para magpadala, pero {} RTM lang ang puwedeng gastusin"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Hindi sapat ang pondo. Kailangang gamitin sa pagpapadalang ito ang naka-lock na collateral ng smartnode. I-unlock lang ito sa Mga Kagamitan kung balak mong itigil na ang smartnode na iyon."
+
+msgid "Not found"
+msgstr "Hindi nahanap"
+
+msgid "Not now"
+msgstr "Hindi ngayon"
+
+msgid "Not sent"
+msgstr "Hindi naipadala"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Walang iko-consolidate na mas mababa sa {} RTM."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Walang narekord; maaari mong ipadala ulit"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Walang ipinadala. Suriin ang plano at subukan ulit"
+
+msgid "Nov"
+msgstr "Nob"
+
+msgid "November"
+msgstr "Nobyembre"
+
+msgid "Number is too large"
+msgstr "Masyadong malaki ang numero"
+
+msgid "Number of mints"
+msgstr "Bilang ng mga mint"
+
+msgid "Oct"
+msgstr "Okt"
+
+msgid "October"
+msgstr "Oktubre"
+
+msgid "Off"
+msgstr "Naka-off"
+
+msgid "Old key"
+msgstr "Lumang key"
+
+msgid "Old key: "
+msgstr "Lumang key: "
+
+msgid "One"
+msgstr "Isa"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Hindi matatapos ang consolidation sa isang beses na pagpapatakbo. May mga bagong output pa ring mas mababa sa threshold. Pagkatapos nito, hintaying makumpirma ang mga transaksyon (karaniwang 1 block), saka patakbuhin ulit ang tool para sa consolidation."
+
+msgid "Only if the wallet has one"
+msgstr "Kung may passphrase lang ang wallet"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Pagkatiwalaan lang ang bagong sertipiko ng {} kung alam mong nagpalit ng key ang server. Kung hindi ka sigurado, pindutin ang Kanselahin. Patuloy na gagamitin ng wallet ang iba pa nitong mga server"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Kapag gumagawa ka lang ng asset. Ipinapadala ang pinili mong pangalan sa explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Buksan"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Buksan ang 6uplabs.com sa iyong browser"
+
+msgid "Open Input Consolidation"
+msgstr "Buksan ang Input Consolidation"
+
+msgid "Open address {} in the explorer"
+msgstr "Buksan ang address {} sa explorer"
+
+msgid "Open asset details"
+msgstr "Buksan ang detalye ng asset"
+
+msgid "Open settings"
+msgstr "Buksan ang mga setting"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Buksan sa GitHub ang source code at mga release ng Raptor Lite"
+
+msgid "Open transaction details"
+msgstr "Buksan ang detalye ng transaksyon"
+
+msgid "Open transaction in the explorer"
+msgstr "Buksan ang transaksyon sa explorer"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Buksan ang iyong authenticator app at i-scan ito, o i-type ang key."
+
+msgid "Optional"
+msgstr "Opsyonal"
+
+msgid "Other"
+msgstr "Iba pa"
+
+msgid "Outbound services"
+msgstr "Mga panlabas na serbisyo"
+
+msgid "Outgoing"
+msgstr "Palabas"
+
+msgid "Outgoing locks"
+msgstr "Mga palabas na lock"
+
+msgid "Outputs"
+msgstr "Mga output"
+
+msgid "Outside this wallet"
+msgstr "Labas ng wallet na ito"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Higit sa isang taon — i-tick ang \"Naiintindihan ko\" para magpatuloy"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Higit sa sampung taon — lagyan ng tsek ang dalawang kahong \"Naiintindihan ko\" para magpatuloy"
+
+msgid "Owner"
+msgstr "May-ari"
+
+msgid "Owner address"
+msgstr "Address ng may-ari"
+
+msgid "Owner of "
+msgstr "May-ari ng "
+
+msgid "Owner of GOLD"
+msgstr "May-ari ng GOLD"
+
+msgid "Owner {}"
+msgstr "May-ari {}"
+
+msgid "P2P only, slower"
+msgstr "P2P lamang, mas mabagal"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Pass {}: muling tinitingnan kung may mga nagastos na coin at mga bagong address"
+
+msgid "Passphrase (optional)"
+msgstr "Passphrase (opsyonal)"
+
+msgid "Password changed"
+msgstr "Binago ang password"
+
+msgid "Password note"
+msgstr "Paalala tungkol sa password"
+
+msgid "Password tip"
+msgstr "Tip sa password"
+
+msgid "Password, words and auto-lock"
+msgstr "Password, mga salita at auto-lock"
+
+msgid "Passwords do not match"
+msgstr "Hindi magkatugma ang mga password"
+
+msgid "Payment link copied"
+msgstr "Nakopya ang payment link"
+
+msgid "Peers line"
+msgstr "Linya ng mga peer"
+
+msgid "Pending"
+msgstr "Nakabinbin"
+
+msgid "Pending balance "
+msgstr "Nakabinbing balanse "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Piko — reward sa pagmimina."
+
+msgid "Plan again at Priority"
+msgstr "Magplano ulit gamit ang Priority"
+
+msgid "Preparing the setup…"
+msgstr "Inihahanda ang setup…"
+
+msgid "Preview consent"
+msgstr "Pahintulot sa preview"
+
+msgid "Preview error"
+msgstr "Error sa preview"
+
+msgid "Preview failed"
+msgstr "Hindi na-load ang preview"
+
+msgid "Preview failed."
+msgstr "Hindi na-load ang preview."
+
+msgid "Previews are off"
+msgstr "Naka-off ang mga preview"
+
+msgid "Previews are off."
+msgstr "Naka-off ang mga preview."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Hindi available ang presyo ngayon. Susubok ulit pagkalipas ng ilang minuto."
+
+msgid "Private"
+msgstr "Pribado"
+
+msgid "Private mode note"
+msgstr "Paalala sa pribadong mode"
+
+msgid "Quit"
+msgstr "Isara"
+
+msgid "RTM decimal places"
+msgstr "Bilang ng desimal sa RTM"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "RTM surplus {} sats ay inabsorb sa bayad (no-change shape)"
+
+msgid "RTM wallet by {}"
+msgstr "RTM wallet mula sa {}"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Hindi nabasa ng Raptor Lite ang settings file nito (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Nakabukas na ang Raptor Lite gamit ang wallet folder na ito"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Nakabukas na ang Raptor Lite gamit ang wallet folder na ito."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Nagpapadala ang Raptor Lite ng mga kahilingang ito sa mga panlabas na serbisyo para sa iyo. Opsyonal ang lahat at puwede mong i-off ang alinman."
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Mga peer ng Raptoreum lang. Maaaring abutin ng isang oras o higit pa ang pag-scan sa key o wallet na may mahabang kasaysayan ng transaksyon."
+
+msgid "Receive"
+msgstr "Tumanggap"
+
+msgid "Received"
+msgstr "Natanggap"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Magagastos ang natanggap na pondo pagkatapos ng 1 block, bago pa ito markahang Kumpirmado."
+
+msgid "Received {}"
+msgstr "Natanggap {}"
+
+msgid "Receiving address {}"
+msgstr "Address ng pagtanggap {}"
+
+msgid "Recent activity"
+msgstr "Kamakailang aktibidad"
+
+msgid "Recipient"
+msgstr "Tagatanggap"
+
+msgid "Recipient gets"
+msgstr "Matatanggap ng tagatanggap"
+
+msgid "Recipient gets {}"
+msgstr "Natatanggap ng tagatanggap {}"
+
+msgid "Reconnecting"
+msgstr "Kumokonekta ulit"
+
+msgid "Reconnecting…"
+msgstr "Kumokonekta ulit…"
+
+msgid "Recovery words"
+msgstr "Mga salita sa pag-recover"
+
+msgid "Refused server certificate"
+msgstr "Tinanggihan ang sertipiko ng server"
+
+msgid "Repeat the new password"
+msgstr "Ulitin ang bagong password"
+
+msgid "Repeat the password"
+msgstr "Ulitin ang password"
+
+msgid "Replace"
+msgstr "Palitan"
+
+msgid "Requesting address…"
+msgstr "Humihingi ng address…"
+
+msgid "Requests {} RTM"
+msgstr "Humihingi ng {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Naghihingi ng {} RTM para sa {}"
+
+msgid "Reset network settings"
+msgstr "I-reset ang mga setting ng network"
+
+msgid "Restore"
+msgstr "Ibalik sa dating laki"
+
+msgid "Restore a wallet"
+msgstr "Mag-restore ng wallet"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Na-cancel ang restore — na-clear ang iyong mga salita"
+
+msgid "Restore from a backup file"
+msgstr "I-restore mula sa backup file"
+
+msgid "Restore from words"
+msgstr "I-restore mula sa mga salita"
+
+msgid "Restore progress"
+msgstr "Progreso ng pag-restore"
+
+msgid "Restore progress bar"
+msgstr "Bar ng progreso ng pag-restore"
+
+msgid "Restore wallet"
+msgstr "I-restore ang wallet"
+
+msgid "Resume"
+msgstr "Ituloy"
+
+msgid "Retrying in {} s"
+msgstr "Susubok ulit pagkalipas ng {} s"
+
+msgid "Review"
+msgstr "Suriin"
+
+msgid "Review asset send"
+msgstr "Suriin ang ipapadalang asset"
+
+msgid "Review future send"
+msgstr "Suriin ang ipapadalang Future"
+
+msgid "Review input consolidation"
+msgstr "Suriin ang pag-consolidate ng mga input"
+
+msgid "Review send"
+msgstr "Suriin ang ipapadala"
+
+msgid "SOCKS5 proxy help"
+msgstr "Tulong sa SOCKS5 proxy"
+
+msgid "SOCKS5 proxy note"
+msgstr "Paalala sa SOCKS5 proxy"
+
+msgid "SVG must be refused"
+msgstr "Dapat tanggihan ang SVG"
+
+msgid "Same as owner"
+msgstr "Kapareho ng sa may-ari"
+
+msgid "Save"
+msgstr "I-save"
+
+msgid "Save services"
+msgstr "I-save ang mga setting ng serbisyo"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "I-save ang reset code, saka i-on ang \"Nai-save ko na ito\"."
+
+msgid "Save wallet file…"
+msgstr "I-save ang file ng wallet…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Nagse-save ng kopya ng wallet na ito na naka-lock gamit ang iyong password. Huwag itong ibahagi dahil makikita ng sinumang may kopya ang iyong mga address at kasaysayan ng transaksyon."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Sine-save bilang CSV file ang mga transaksyon mo sa napiling hanay ng mga petsa. Magagamit ang file sa spreadsheet o sa sarili mong mga tala."
+
+msgid "Saving reconnects the network"
+msgstr "Muling kokonekta ang wallet sa network kapag nag-save ka"
+
+msgid "Saving reconnects the network."
+msgstr "Muling kokonekta ang wallet sa network kapag nag-save ka."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Hindi na-save ang setting ng auto-lock: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "I-scan ang mga block para sa wallet na ito"
+
+msgid "Scan paused"
+msgstr "Naka-pause ang scan"
+
+msgid "Scanned {} blocks"
+msgstr "{} block ang na-scan"
+
+msgid "Scanning blocks"
+msgstr "Nagsa-scan ng mga block"
+
+msgid "Scanning the blockchain"
+msgstr "Nag-scan ng blockchain"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Magsa-scan mula sa unang block. Mga 118 MB ng mga header ang ida-download at aabutin ito ng humigit-kumulang 40 minuto."
+
+msgid "Search"
+msgstr "Hanapin"
+
+msgid "Search "
+msgstr "Hanapin "
+
+msgid "Search labels"
+msgstr "Hanapin ang mga label"
+
+msgid "Search label…"
+msgstr "Hanapin ang label…"
+
+msgid "Security"
+msgstr "Seguridad"
+
+msgid "See all"
+msgstr "Tingnan ang lahat"
+
+msgid "Send"
+msgstr "Ipadala"
+
+msgid "Send a future"
+msgstr "Magpadala ng Future"
+
+msgid "Send again"
+msgstr "Ipadala ulit"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Ipadala ulit sa {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Ipadala ang lahat"
+
+msgid "Send all instead"
+msgstr "Ipadala na lang ang lahat"
+
+msgid "Send failed: {}"
+msgstr "Nabigo ang pagpapadala: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Palaging ipinapakita ang eksaktong halaga sa pagsusuri bago magpadala, sa mga bayad, at sa mga detalye ng transaksyon."
+
+msgid "Send the combined inputs to"
+msgstr "Ipadala ang pinagsamang mga input sa"
+
+msgid "Send wiring missing"
+msgstr "Kulang ang send wiring"
+
+msgid "Sending"
+msgstr "Pagpapadala"
+
+msgid "Sending 1 of {}…"
+msgstr "Ipinapadala ang 1 sa {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Kung magpapadala ka ulit sa Priority, parehong mga coin ang gagamitin, kaya isa lang sa dalawang transaksyon ang maaaring makumpirma."
+
+msgid "Sending disabled"
+msgstr "Hindi puwedeng magpadala"
+
+msgid "Sending needs your code"
+msgstr "Kailangan ang iyong code para magpadala"
+
+msgid "Sending needs your code (or password)."
+msgstr "Kailangan ng iyong code (o password) para magpadala."
+
+msgid "Sending needs your password"
+msgstr "Kailangan ang iyong password para magpadala"
+
+msgid "Sending open for {}"
+msgstr "Puwedeng magpadala sa loob ng {}"
+
+msgid "Sending {} of {}…"
+msgstr "Ipinapadala ang {} sa {}…"
+
+msgid "Sending…"
+msgstr "Nagpapadala…"
+
+msgid "Sent"
+msgstr "Ipinadala"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Ipinadala sa isang peer lamang — hindi tinanggap ng ikalawang peer"
+
+msgid "Sent {}"
+msgstr "Ipinadala {}"
+
+msgid "Sent {}…{}"
+msgstr "Ipinadala {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Naipadala — naghihintay ng kumpirmasyon mula sa network"
+
+msgid "Sep"
+msgstr "Set"
+
+msgid "September"
+msgstr "Setyembre"
+
+msgid "Server — a smartnode reward."
+msgstr "Server — reward ng smartnode."
+
+msgid "Service"
+msgstr "Serbisyo"
+
+msgid "Services"
+msgstr "Mga serbisyo"
+
+msgid "Services saved"
+msgstr "Na-save ang mga serbisyo"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Magtakda ng bilang ng mga block, oras, o pareho. Kapag pareho ang itinakda, mag-a-unlock ito sa unang matutupad na kondisyon."
+
+msgid "Set it up"
+msgstr "I-set up"
+
+msgid "Set up now"
+msgstr "I-set up na"
+
+msgid "Settings"
+msgstr "Mga Setting"
+
+msgid "Settings error"
+msgstr "Error sa mga setting"
+
+msgid "Setup QR code"
+msgstr "QR code ng setup"
+
+msgid "Setup key "
+msgstr "Key ng setup "
+
+msgid "Show"
+msgstr "Ipakita"
+
+msgid "Show "
+msgstr "Ipakita "
+
+msgid "Show RTM prices"
+msgstr "Ipakita ang presyo ng RTM"
+
+msgid "Show WIF"
+msgstr "Ipakita ang WIF"
+
+msgid "Show details"
+msgstr "Ipakita ang mga detalye"
+
+msgid "Show more"
+msgstr "Ipakita pa"
+
+msgid "Show password"
+msgstr "Ipakita ang password"
+
+msgid "Show peers on Home"
+msgstr "Ipakita ang mga peer sa Home"
+
+msgid "Show the words again"
+msgstr "Ipakita ulit ang mga salita"
+
+msgid "Show words"
+msgstr "Ipakita ang mga salita"
+
+msgid "Show words (the backup)"
+msgstr "Ipakita ang mga salita (backup)"
+
+msgid "Show {}"
+msgstr "Ipakita ang {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Hindi naipakita ang mga salita — subukan ulit"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Dito lang ipapakita ang mga salita sa loob ng 5 minuto. Huwag ipaalam sa iba dahil ang mga salitang ito mismo ang backup. Maaari ka ring mag-save ng naka-encrypt na file ng wallet sa Mga Kagamitan."
+
+msgid "Signing…"
+msgstr "Pumipirma…"
+
+msgid "Smartnode collateral"
+msgstr "Collateral ng smartnode"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "May mga transaksyon pang hindi naipadala. Isara pa rin?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Source code at mga release: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Espesyal na bayad (asset)"
+
+msgid "Special (asset) fee {}"
+msgstr "Espesyal na bayad (asset) {}"
+
+msgid "Special (future) fee"
+msgstr "Espesyal na bayad (Future)"
+
+msgid "Special (future) fee {}"
+msgstr "Espesyal na bayad (future) {}"
+
+msgid "Special fee"
+msgstr "Espesyal na Bayad"
+
+msgid "Special fee "
+msgstr "Espesyal na Bayad "
+
+msgid "Spendable"
+msgstr "Maaaring gastusin"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Kapag ginastos mo ang dust kasama ng mga karaniwang coin, maaaring mapag-ugnay ng nagmamasid ang iyong mga address (dust attack). Naka-off ito bilang default."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Kapag ginastos mo ang coin na ito, tuluyang hihinto ang smartnode nito at hindi na ito kikita ng mga reward. I-unlock lang ang coin kung gusto mong ihinto ang smartnode na iyon."
+
+msgid "Start date"
+msgstr "Petsa ng simula"
+
+msgid "Start the setup again."
+msgstr "Simulan muli ang setup."
+
+msgid "Start with default settings"
+msgstr "Magsimula gamit ang mga default na setting"
+
+msgid "Starting"
+msgstr "Nagsisimula"
+
+msgid "Stay"
+msgstr "Manatili"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Hakbang 1 sa 3 — pangalan at password ng vault."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Hakbang 2 sa 3 — isulat ang mga salita."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Hakbang 3 sa 3 — i-verify ang tatlong salita."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Nagsa-scan pa. Hindi pa pinal ang balanseng ito. Naka-disable ang pagpapadala hanggang matapos ang pag-scan."
+
+msgid "Stop"
+msgstr "Ihinto"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Nahinto ang proseso. Naipadala ang {} sa {} transaksyon. Walang naipadala sa mga natira"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Nahinto ang proseso. Naipadala ang {} sa {} transaksyon. Walang naipadala sa mga natira, at hindi nabago ang mga input ng mga iyon"
+
+msgid "Stopping after this transaction…"
+msgstr "Ititigil pagkatapos ng transaksyong ito…"
+
+msgid "Subnets"
+msgstr "Mga Subnet"
+
+msgid "Sync progress"
+msgstr "Progreso ng pag-sync"
+
+msgid "Synced"
+msgstr "Naka-sync"
+
+msgid "Synced · #1,458,817"
+msgstr "Synchronized · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "Naka-sync · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Nagsi-sync 0 %"
+
+msgid "Syncing {} %"
+msgstr "Nagsi-sync {} %"
+
+msgid "System"
+msgstr "Sundin ang system"
+
+msgid "System time zone"
+msgstr "Time zone ng system"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Para sa ibang Raptoreum network ang address na ito. Suriin ito at subukang muli"
+
+msgid "That code is not right. Try again."
+msgstr "Hindi tama ang code na iyon. Subukan ulit."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Hindi na collateral ng smartnode ang coin na iyan sa wallet na ito."
+
+msgid "That did not match this wallet."
+msgstr "Hindi iyon tumugma sa wallet na ito."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Hindi mababasa ang extended key na iyan. I-paste ulit ito, kumpleto at walang pagbabago"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Hindi mababasa ang file na iyan bilang Raptoreum Core dump. Piliin ang file na isinulat ng dumpwallet"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Hindi ito Raptoreum address. Suriin ito at subukang muli"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Hindi mababasa ang private key na iyan. I-paste ulit ito, kumpleto at walang pagbabago"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Malalaman ng Electrum server ang mga address ng wallet na ito. Malalaman din nito ang iyong IP address maliban kung naka-on ang proxy. Sinusuri ng Raptor Lite ang impormasyon mula sa server gamit ang mga block header na ito mismo ang nag-verify."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Hindi nakumpleto ng mga Electrum server ang kahilingan. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Masyadong mabagal ang mga server ng Electrum. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "Masyadong mahaba ang IPFS hash (128 na karakter ang maximum)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Nagsara ang setup ng Two-Factor Authentication (2FA) pagkatapos ng 5 minuto. Simulan ulit sa Mga Setting → Seguridad."
+
+msgid "The amount must be greater than 0"
+msgstr "Dapat higit sa 0 ang halaga"
+
+msgid "The amount must be more than zero"
+msgstr "Dapat higit sa zero ang halaga"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Hindi ma-verify ang asset ngayon. Subukan ulit mamaya"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Nagbago ang bayad para sa asset habang nirerepaso mo ang transaksyon. Walang ipinadala. Suriin ulit."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Nagbago ang mga mint ng asset habang nirerepaso mo ang transaksyon. Walang ipinadala. Suriin ulit."
+
+msgid "The certificate of "
+msgstr "Ang sertipiko ng "
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Hindi nakumpirma ang pagbabago. I-unlock ang wallet gamit ang bago mong password. Kung hindi ito tanggapin, gagana pa rin ang luma mong password."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Hindi tumutugma ang checksum — suriin muli ang mga salita"
+
+msgid "The code you saved"
+msgstr "Ang code na na-save mo"
+
+msgid "The coins changed since this plan was made"
+msgstr "Nagbago ang mga coin mula nang gawin ang planong ito"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Mananatiling nakalaan ang mga coin hanggang makumpirma ang transaksyon (hanggang 48 oras)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Hindi mare-refund ang bayad sa paglikha. Hindi na kailanman mababago ang pangalan at bilang ng decimal place."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Hindi mabuksan o masulatan ang data folder. Suriin ang libreng espasyo sa disk at ang mga pahintulot sa folder, saka buksan ulit ang Raptor Lite."
+
+msgid "The draft expired — go back and send again"
+msgstr "Nag-expire na ang draft — bumalik at magpadala ulit"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Ibabawas ang bayad sa halagang ito. Ito ang kabuuang halagang mababawas sa wallet mo"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Masyadong mababa ang bayad para tanggapin ng network. Pumili ng mas mataas na bayad"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Nasa file ang kasaysayan ng iyong mga transaksyon sa plain text."
+
+msgid "The future lock is too long"
+msgstr "Masyadong mahaba ang future lock"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Nakuha na ang mga header. Lilitaw ang mga coin mo habang sinusuri ng wallet ang mga block. Puwede mong tingnan ang ibang bahagi ng app at baguhin ang mga setting habang naghihintay. Hindi puwedeng magpadala, mag-mint, o mag-consolidate hangga’t hindi tapos ang pag-scan."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Nagbago ang mga input mula nang gawin ang planong ito. Walang ipinadala. Suriin ulit"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Hindi isasama ang naka-lock na collateral ng smartnode (1,800,000 RTM) at mananatili ito sa wallet."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Hindi isasama ang naka-lock na collateral ng smartnode ({} RTM) at mananatili ito sa wallet."
+
+msgid "The name "
+msgstr "Ang pangalan "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nasa network na ang pangalang GOLD. Walang ginastos. Pumili ng ibang pangalan at subukang muli."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Bawal sa pangalan ang mga simbolong '< > : \" / \\\\ ? *' at ang patayong guhit."
+
+msgid "The name cannot end with '.'"
+msgstr "Hindi dapat nagtatapos sa '.' ang pangalan"
+
+msgid "The name cannot end with a space"
+msgstr "Hindi dapat nagtatapos sa space ang pangalan"
+
+msgid "The name cannot start with '.'"
+msgstr "Hindi dapat nagsisimula sa '.' ang pangalan"
+
+msgid "The name contains a control character"
+msgstr "May control character ang pangalan"
+
+msgid "The name is reserved on Windows"
+msgstr "Reserbado ang pangalan sa Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Nasa network na ang pangalang {}. Walang ginastos. Pumili ng ibang pangalan at subukang muli."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Hindi tinanggap ng network ang mint. Walang ginastos. Hintaying matapos ang pag-sync ng wallet, saka subukan ulit."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Hindi tinanggap ito ng network. Walang ginastos. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Hindi tinanggap ng network ito. Walang ginastos. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Hindi tinanggap ng network ito. Walang ginastos. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Hindi ito tinanggap ng network. Walang ginastos. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Wala pa sa anumang block sa network ang asset na ito. Walang ginastos. Subukan ulit pagkatapos ng susunod na block."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Kasalukuyang naka-off ang paglikha ng asset sa network. Subukan ulit mamaya."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Tinanggihan ng network ang pagpapadala dahil masyadong mababa ang bayad. Ipadala ulit sa Priority."
+
+msgid "The network's asset fee is "
+msgstr "Ang bayad ng network para sa asset ay "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Ang bayad sa asset ng network ay 256 RTM, mas mataas sa limit ng wallet na ito na 255 RTM. Walang ipinadala."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Ang bayad ng network para sa asset ay {} RTM, na lampas sa limitasyon ng wallet na {} RTM. Walang ipinadala."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Kakabago lang ng bayad ng network para sa asset. Walang ginastos. Subukan ulit pagkalipas ng isang minuto."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Hindi na-save ang bagong sertipiko: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Dapat isa sa mga sariling address ng wallet na ito ang address ng may-ari."
+
+msgid "The password can have at most 256 characters."
+msgstr "Hanggang 256 karakter lang ang puwede sa password."
+
+msgid "The password cannot be only spaces."
+msgstr "Hindi puwedeng puro space ang password."
+
+msgid "The password needs a lower-case letter."
+msgstr "Dapat may maliit na titik ang password."
+
+msgid "The password needs a number."
+msgstr "Dapat may digit ang password."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Dapat may espesyal na karakter ang password, tulad ng ! o #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Dapat may malaking titik ang password."
+
+msgid "The password needs at least 12 characters."
+msgstr "Dapat may hindi bababa sa 12 karakter ang password."
+
+msgid "The password you use now"
+msgstr "Ang password na ginagamit mo ngayon"
+
+msgid "The passwords don't match"
+msgstr "Hindi tumutugma ang mga password"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Kailangan ng 12 o 24 salita ang phrase"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Hindi ma-load ang preview. Subukan ulit mamaya"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Tapos na ang proseso. Makikita sa Aktibidad ang mga naipadala"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Nahinto ang proseso. Naipadala ang {} sa {} transaksyon. Hindi naipadala ang mga natira"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Nahinto ang proseso. Naipadala ang {} sa {} transaksyon. Hindi naipadala ang mga natira, at hindi nabago ang mga input ng mga iyon"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Sira ang file ng mga naka-save na sertipiko ng server (electrum-pins.txt sa data folder). Kaya ang ginagamit lang ng wallet ay mga server na ang sertipiko ay kasama na sa wallet. Ilipat muna ang file na iyon sa ibang lokasyon para magsimula ulit"
+
+msgid "The sending window closed."
+msgstr "Tapos na ang palugit para magpadala."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Hindi na-verify ng server ang asset na ito. Mananatiling naka-disable ang pagpapadala hanggang ma-verify ang asset"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Hindi masimulan ang setup. Bumalik at subukan ulit."
+
+msgid "The setup timed out. Start it again."
+msgstr "Nag-time out ang setup. Simulan ulit."
+
+msgid "The start date is after the end date."
+msgstr "Mas huli ang petsa ng pagsisimula kaysa sa petsa ng pagtatapos."
+
+msgid "The switch was not changed."
+msgstr "Hindi nabago ang switch."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Nagawa na ang wallet. Maaari mong ipakita ulit ang mga salita nito sa Mga Setting → Seguridad gamit ang iyong password."
+
+msgid "The wallet could not be started"
+msgstr "Hindi masimulan ang wallet"
+
+msgid "The wallet could not be started."
+msgstr "Hindi masimulan ang wallet."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Hindi nakumpirma ng wallet na hawak nito ang key ng may-ari. Walang ipinadala."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Hindi masimulan ng wallet ang paglikha ng asset. Walang ipinadala. Subukan ulit"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Hindi pa alam ng wallet ang bayad ng network para sa asset. Hintaying matapos ang pag-sync, saka subukan ulit."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Binago ang wallet file sa labas ng Raptor Lite at hindi na ito tugma. I-restore ang wallet gamit ang mga salita sa pag-recover o isang backup."
+
+msgid "The wallet is locked"
+msgstr "Naka-lock ang wallet"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Naka-lock ang wallet — i-unlock muna ito"
+
+msgid "The wallet is still locked"
+msgstr "Naka-lock pa rin ang wallet"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Nagsi-sync pa ang wallet. Maaaring simulan ang consolidation kapag naka-sync na ito"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Nagsi-sync pa ang wallet. Maaaring simulan ang consolidation kapag naka-sync na ito."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Nagsi-sync pa ang wallet. Hintaying matapos ang pag-sync bago mag-mint."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Nagsi-sync pa ang wallet. Maaari kang mag-mint kapag naka-sync na ito."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Nagsi-sync pa ang wallet. Maaari kang magpadala kapag naka-sync na ito."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Nag-lock ang wallet habang bukas ang dialog na Save. Walang na-save."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Nag-lock ang wallet. Walang ipinadala"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Awtomatikong magla-lock ang wallet kapag walang aktibidad sa loob ng itinakdang bilang ng minuto."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Magbubukas ang wallet na naka-lock, saka ito magsi-sync mula sa puntong ginawa ang backup."
+
+msgid "The wallet runtime is not available"
+msgstr "Hindi available ang runtime ng wallet"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Hindi tumatakbo ang serbisyo ng wallet. I-restart ang Raptor Lite at subukang muli"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Nagawa ang wallet pero hindi lumabas ang mga salita sa pag-recover — i-restart ang app"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Nagbago ang mga coin ng wallet habang nirerepaso mo ang transaksyon. Walang ipinadala. Suriin ulit."
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Ang address na ito ang kumokontrol sa asset at pumipirma sa bawat mint, kaya dapat itong manatili sa wallet na ito."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Na-save na ang address na ito bilang {}. Palitan ba ito?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Na-import ang address na ito, kaya hindi ito maibabalik gamit ang mga salita sa pag-recover. Itago ang private key na in-import mo. Kung wala ito, walang makakapag-mint ng asset na ito."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "May 1 bayad noong {} na hindi pa kumpirmado sa backup na ito. Maaaring wala na ito sa mga nakabinbing transaksyon sa network at baka nakapagbayad ka na ulit mula noon. Ipadala ulit?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "May {} bayad noong {} na hindi pa kumpirmado sa backup na ito. Maaaring wala na ang mga ito sa mga nakabinbing transaksyon sa network at baka nakapagbayad ka na ulit mula noon. Ipadala ulit?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Mula sa mas bagong bersyon ng Raptor Lite ang backup na ito. I-update muna ang app."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Ang backup na ito ay gawa ng mas bagong bersyon ng Raptor Lite. I-update ang Raptor Lite, tapos i-restore ito."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Ginawa ang backup na ito gamit ang isang naunang test version ng Raptor Lite at hindi ito ma-restore. Buksan ang wallet sa Raptor Lite at gumawa ng bagong backup."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Kasama ang coin na ito sa isang consolidation na kasalukuyang ipinapadala. I-lock ito kapag tapos na ang pagpapadala."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Future pa rin ang draft na ito. I-on ulit ang switch para ipadala ito, o pindutin ang Kanselahin at saka ang Susunod para sa karaniwang pagpapadala."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Hindi Raptor Lite backup ang file na ito, o sira ito."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Hindi ito Raptor Lite backup, o sira ito."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Watch-only wallet ito, kaya hindi ito puwedeng lumikha o mag-mint ng mga asset."
+
+msgid "This is your own address"
+msgstr "Sarili mong address ito"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Hindi ito Raptoreum payment link"
+
+msgid "This name is reserved."
+msgstr "Reserbado ang pangalang ito."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "May gumagamit na ng pangalang ito. Walang bayad ang pag-check ng mga pangalan."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Bubuksan nito ang block explorer sa iyong browser. Makikita ng site ang transaksyon o address na ito at ang iyong IP address. Hindi sakop ng iyong setting ng proxy ang browser."
+
+msgid "This password is too common. Choose another."
+msgstr "Masyadong karaniwan ang password na ito. Pumili ng iba."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Humihingi ang payment link na ito ng halagang zero"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "May hinihingi ang payment link na ito na hindi suportado ng wallet na ito"
+
+msgid "This payment link has an invalid address"
+msgstr "May hindi wastong address ang payment link na ito"
+
+msgid "This payment link has an invalid amount"
+msgstr "May hindi wastong halaga ang payment link na ito"
+
+msgid "This payment link has more than one amount"
+msgstr "May higit sa isang halaga ang payment link na ito"
+
+msgid "This payment link has no address"
+msgstr "Walang address ang payment link na ito"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Para sa ibang Raptoreum network ang payment link na ito"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Maaari pa ring makumpirma ang bayad na ito. Tingnan ang Aktibidad bago magpadala ulit"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Maaaring magpatuloy pa rin ang bayad na ito; suriin ang Activity bago magpadala ulit."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Nag-expire na o napalitan ang planong ito. Walang ipinadala. Suriin ulit"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Ang preview na ito ay hindi larawang kayang ipakita ng wallet"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Kinakailangan ng restore na ito ang {} salita — {} ang iyong naka-type"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Sa prosesong ito, pagsasamahin ng 1 transaksyon ang {} sa iisang output."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Sa prosesong ito, may {} transaksyon. Magsasama ang bawat isa ng hanggang {} sa iisang output."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Future ang ipapadala mo. Pagka-click sa Susunod, pipiliin mo kung kailan ito mag-a-unlock."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Ginagamit ng transaksyong ito ang coin na input din ng transaksyong tinanggihan ng network, kaya isa lang sa dalawang transaksyon ang maaaring makumpirma"
+
+msgid "This wallet can't make new addresses"
+msgstr "Hindi makagawa ng bagong address ang wallet na ito"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Hindi hawak ng wallet na ito ang natatanging ID #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Hindi hawak ng wallet na ito ang mga natatanging ID #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Hindi hawak ng wallet na ito ang natatanging {} {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Hindi pag-aari ng wallet na ito ang asset, kaya hindi nito ito puwedeng i-mint."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Ang wallet na ito ay walang mga salita sa pag-recover. Kapag nakalimutan mo ang password na ito, hindi na mare-recover ang mga key na nasa wallet. Itago ang orihinal mong key o file."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Mga na-import na key lang ang nasa wallet na ito, kaya hindi ito makagawa ng bagong address. Pumili ng isa sa mga address nito."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Masyadong maraming bayad ang wallet na ito para sa mabilis na import. Ginagamit ang peer-to-peer network sa halip (mas mabagal, mas pribado)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Napakaraming maliliit na coin sa wallet na ito para maipadala lahat sa iisang transaksyon."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "May in-import kang private key sa wallet na ito. Hindi mula sa key na iyon ang mga bagong address. Mula ang mga ito sa sariling mga key ng wallet, at hindi maibabalik gamit ang in-import na key."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Mga in-import na private key lang ang nasa wallet na ito, kaya wala itong sariling mga key na magagamit sa paggawa ng bagong address. Maaari ka pa ring tumanggap ng mga coin sa address sa itaas."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Walang mga salita sa pag-recover ang wallet na ito — na-restore ito mula sa isang key"
+
+msgid "This wallet is already on this computer."
+msgstr "Nasa computer na ito ang wallet."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Mga address ng wallet na ito para sa pagtanggap. Sa iyo mapupunta ang mga coin na ipapadala sa mga ito."
+
+msgid "Time"
+msgstr "Oras"
+
+msgid "Time format"
+msgstr "Format ng oras"
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Tip: Madaling i-type at matibay na password ang ilang salitang pinili nang sapalaran, na may malaking titik, numero at simbolo."
+
+msgid "To"
+msgstr "Hanggang"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Upang i-off ang 2FA, ilagay ang iyong password at ang code mula sa iyong authenticator app."
+
+msgid "To turn this back on, enter your password."
+msgstr "Para i-on ulit ito, ilagay ang iyong password."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Para i-off ito, ilagay ang iyong password at ang code mula sa iyong authenticator app."
+
+msgid "To turn this off, enter your password."
+msgstr "Para i-off ito, ilagay ang iyong password."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Para gumamit ng bagong address sa bawat pagbabayad, gumawa ng bagong wallet na may mga salita sa pag-recover at ipadala roon ang iyong mga coin."
+
+msgid "To your own wallet"
+msgstr "Sa sarili mong wallet"
+
+msgid "Today"
+msgstr "Ngayon"
+
+msgid "Toggle WIF visibility"
+msgstr "Ipakita o itago ang WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Pag-aari ng may hawak ng address ang mga token na na-mint sa address na nasa labas ng wallet na ito. Hindi makikita o maililipat ng wallet na ito ang mga token na iyon."
+
+msgid "Tools"
+msgstr "Mga Kagamitan"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Ang default ng Tor ay 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Kabuuan"
+
+msgid "Total fee"
+msgstr "Kabuuang Bayad"
+
+msgid "Total in"
+msgstr "Kabuuang halaga ng mga input"
+
+msgid "Total leaving your wallet"
+msgstr "Kabuuang mababawas sa iyong wallet"
+
+msgid "Total leaving your wallet {}"
+msgstr "Kabuuang lumalabas mula sa iyong purse {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Kabuuang mababawas sa wallet mo: {} (mga bayad lang)"
+
+msgid "Total sent"
+msgstr "Kabuuang ipinadala"
+
+msgid "Total sent {}"
+msgstr "Kabuuang ipinadala {}"
+
+msgid "Total {}"
+msgstr "Kabuuang {}"
+
+msgid "Transaction detail"
+msgstr "Detalye ng Transaksyon"
+
+msgid "Transaction id "
+msgstr "ID ng Transaksyon "
+
+msgid "Transaction id copied"
+msgstr "Nakopya ang transaction id"
+
+msgid "Transaction label "
+msgstr "Label ng Transaksyon "
+
+msgid "Transaction not found"
+msgstr "Hindi nahanap ang transaksyon"
+
+msgid "Transaction time "
+msgstr "Oras ng Transaksyon "
+
+msgid "Transactions"
+msgstr "Mga Transaksyon"
+
+msgid "Trust"
+msgstr "Pagkatiwalaan"
+
+msgid "Trust the new certificate"
+msgstr "Pagkatiwalaan ang bagong sertipiko"
+
+msgid "Trust the new certificate?"
+msgstr "Pagkatiwalaan ang bagong sertipiko?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Iwasang isara ang Raptor Lite habang nag-i-import ito. Kung maisara mo ito, magpapatuloy ang pag-import mula sa puntong nahinto ito."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Iwasang isara ang Raptor Lite habang nagre-restore ito. Kung maisara mo ito, magpapatuloy ang pag-restore mula sa puntong nahinto ito."
+
+msgid "Turn 2FA OFF"
+msgstr "I-off ang 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "I-on ang 2FA"
+
+msgid "Turn off"
+msgstr "I-off"
+
+msgid "Turn on"
+msgstr "I-on"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "I-on ang Two-Factor Authentication (2FA)? Kapag may nakaalam ng password mo, hindi pa rin niya mabubuksan ang Raptor Lite sa kompyuter na ito kung wala siyang authenticator code."
+
+msgid "Turning it off failed — try again"
+msgstr "Hindi ito na-off — subukan ulit"
+
+msgid "Two"
+msgstr "Dalawa"
+
+msgid "Two network peers refused the send"
+msgstr "Tinanggihan ng dalawang peer sa network ang transaksyon"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Tinanggihan ng dalawang peer sa network ang transaksyon dahil masyadong mababa ang bayad nito"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Naka-off ang Two-Factor Authentication (2FA)."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Naka-off ang Two-Factor Authentication (2FA). I-unlock ang wallet gamit ang iyong password."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Naka-on ang Two-Factor Authentication (2FA). Kailangan na ng code sa tuwing mag-a-unlock ka."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Pag-setup ng Two-Factor Authentication (2FA)"
+
+msgid "Type it again"
+msgstr "I-type ulit"
+
+msgid "Type the word"
+msgstr "I-type ang salita"
+
+msgid "Type to search"
+msgstr "Mag-type upang maghanap"
+
+msgid "Type to search time zones"
+msgstr "Mag-type upang maghanap ng time zone"
+
+msgid "Unconfirmed"
+msgstr "Hindi pa kumpirmado"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Hindi pa kumpirmado 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Ang Unconfirmed ay tagumpay"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Hindi pa kumpirmado n/6 — nasa network na at naghihintay ng 6 na block."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Hindi pa kumpirmado {}/{}"
+
+msgid "Unfreeze"
+msgstr "I-unfreeze"
+
+msgid "Unique IDs"
+msgstr "Mga natatanging ID"
+
+msgid "Unknown script"
+msgstr "Hindi kilalang script"
+
+msgid "Unlock"
+msgstr "I-unlock"
+
+msgid "Unlock after (blocks)"
+msgstr "Mga block bago mag-unlock"
+
+msgid "Unlock failed: {}"
+msgstr "Hindi na-unlock ang wallet: {}"
+
+msgid "Unlock rule "
+msgstr "Kondisyon sa pag-unlock "
+
+msgid "Unlock the wallet to export."
+msgstr "I-unlock ang wallet para makapag-export."
+
+msgid "Unlock this coin"
+msgstr "I-unlock ang coin na ito"
+
+msgid "Unlocked"
+msgstr "Naka-unlock"
+
+msgid "Unlocked {}"
+msgstr "Naka-unlock {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Naka-unlock — puwedeng magastos sa pagpapadala"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Maaalis ang lock pagkalipas ng {} mula sa pagkumpirma"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Maaalis ang lock pagkalipas ng {} o {} mula sa pagkumpirma (alinman ang mauna)"
+
+msgid "Unused"
+msgstr "Hindi pa nagagamit"
+
+msgid "Unused address"
+msgstr "Hindi pa nagagamit na address"
+
+msgid "Unverified"
+msgstr "Hindi na-verify"
+
+msgid "Unverified asset"
+msgstr "Asset na hindi na-verify"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Bayad na hindi pa na-verify. Nakita ito ng isang peer at hinihintay pa itong maisama sa isang block."
+
+msgid "Up to 128 characters"
+msgstr "Hanggang 128 karakter"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Gumamit ng 3 hanggang 128 karakter. Puwede ang A-Z, 0-9, tuldok o underscore."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Gumamit ng ID tulad ng 5 o 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Gumamit ng SOCKS5 proxy"
+
+msgid "Use at most 1 decimal place"
+msgstr "Hanggang 1 digit lang ang puwede pagkatapos ng decimal point"
+
+msgid "Use at most {} decimal places"
+msgstr "Hanggang {} digit lang ang puwede pagkatapos ng decimal point"
+
+msgid "Use this address"
+msgstr "Gamitin ang address na ito"
+
+msgid "Used"
+msgstr "Nagamit na"
+
+msgid "Used · 1 payment"
+msgstr "Nagamit na · 1 bayad"
+
+msgid "Used · {} payments"
+msgstr "Nagamit na · {} bayad"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Kung gagamit ka ng bagong address sa bawat pagbabayad, mas mahirap pag-ugnayin ang mga bayad mo."
+
+msgid "Vault password"
+msgstr "Password ng vault"
+
+msgid "Verified"
+msgstr "Na-verify"
+
+msgid "Verify"
+msgstr "I-verify"
+
+msgid "Verify consent"
+msgstr "Pahintulot sa pag-verify"
+
+msgid "Verify failed"
+msgstr "Nabigo ang pag-verify"
+
+msgid "Verify sheet title"
+msgstr "Pamagat ng dialog sa pag-verify"
+
+msgid "Verify this asset"
+msgstr "I-verify ang asset na ito"
+
+msgid "Verifying"
+msgstr "Nagve-verify"
+
+msgid "Version and update check"
+msgstr "Bersyon at pagsuri kung may update"
+
+msgid "Version {}"
+msgstr "Bersyon {}"
+
+msgid "View in explorer"
+msgstr "Tingnan sa explorer"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Maghintay ng {} {}, tapos ilagay ang bagong code."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Maghintay ng {}, pagkatapos ay ilagay ang bagong code."
+
+msgid "Wait {}, then try again."
+msgstr "Maghintay ng {}, tapos subukan ulit."
+
+msgid "Waiting"
+msgstr "Naghihintay"
+
+msgid "Waiting for peers"
+msgstr "Naghihintay ng mga peer"
+
+msgid "Waiting for the asset's first block."
+msgstr "Naghihintay ng unang block ng asset."
+
+msgid "Waiting for the first block"
+msgstr "Naghihintay ng unang block"
+
+msgid "Wallet locked"
+msgstr "Naka-lock ang wallet"
+
+msgid "Wallet name"
+msgstr "Pangalan ng wallet"
+
+msgid "Wallet password"
+msgstr "Password ng wallet"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Naka-unlock ang wallet — i-click para i-lock"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Babala: May mga output na mas mababa sa napili mong threshold para sa consolidation. Para matapos ang consolidation, hintaying makumpirma ang mga transaksyong ito (karaniwang 1 block), saka patakbuhin ulit ang consolidation."
+
+msgid "Warning: {}"
+msgstr "Babala: {}"
+
+msgid "Watch-only notice"
+msgstr "Paalala sa watch-only"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Watch-only: Makakatanggap ang wallet na ito at masusubaybayan ang mga balanse, pero hindi ito makagagastos. Mananatili ang mga private key kung nasaan na ang mga ito."
+
+msgid "Welcome"
+msgstr "Maligayang pagdating"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Maligayang pagdating sa Raptor Lite"
+
+msgid "What a future is"
+msgstr "Ano ang Future"
+
+msgid "What an asset is"
+msgstr "Ano ang asset"
+
+msgid "What the statuses mean"
+msgstr "Ang kahulugan ng mga status"
+
+msgid "When was it created?"
+msgstr "Kailan ito ginawa?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Dito ipapadala ang mga token mula sa bawat mint."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Buong bilang. Ganito karaming token mismo ang malilikha sa bawat mint."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Kung wala ang reset code at mawala ang authenticator mo, kakailanganin mo ang orihinal mong key o file para i-off ang 2FA."
+
+msgid "Word 1"
+msgstr "Salita 1"
+
+msgid "Word 2"
+msgstr "Salita 2"
+
+msgid "Word 3"
+msgstr "Salita 3"
+
+msgid "Word {}"
+msgstr "Salita {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Mali ang salita {} — tingnan ang isinulat mong mga salita"
+
+msgid "Word {} isn't in the list"
+msgstr "Hindi nasa listahan ang salita {}"
+
+msgid "Words hide in 1 minute"
+msgstr "Itatago ang mga salita pagkalipas ng 1 minuto"
+
+msgid "Words hide in less than a minute"
+msgstr "Itatago ang mga salita sa loob ng wala pang isang minuto"
+
+msgid "Words hide in {} minutes"
+msgstr "Itatago ang mga salita pagkalipas ng {} minuto"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} salita))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Isulat ang bawat range mula sa mas mababang numero hanggang sa mas mataas, tulad ng 7-9"
+
+msgid "Write the words down"
+msgstr "Isulat ang mga salita"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Isulat agad ang mga salita. Makikita mo ulit ang mga ito sa Mga Setting → Seguridad gamit ang iyong password."
+
+msgid "Wrong password"
+msgstr "Maling password"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Maling password, o sira ang backup file."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Maling password. Subukan ulit pagkalipas ng {}."
+
+msgid "Year"
+msgstr "Taon"
+
+msgid "Yesterday"
+msgstr "Kahapon"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Mayroon ka nang 20 address na hindi pa nagagamit. Ibahagi ang isa sa mga iyon o maghintay ng bayad."
+
+msgid "You own this asset"
+msgstr "Pag-aari mo ang asset na ito"
+
+msgid "You receive"
+msgstr "Matatanggap mo"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "12 salita ang naka-type — i-switch sa 12 sa itaas (o magpatuloy sa pag-type)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "24 salita ang naka-type — i-switch sa 24 sa itaas"
+
+msgid "Your 12 or 24 words"
+msgstr "Ang iyong 12 o 24 na salita"
+
+msgid "Your addresses"
+msgstr "Ang iyong mga address"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Hindi na-save ang iyong sagot. Subukan ulit."
+
+msgid "Your code"
+msgstr "Ang iyong code"
+
+msgid "Your first address"
+msgstr "Ang iyong unang address"
+
+msgid "Your import left some items behind"
+msgstr "May ilang item na hindi naisama sa pag-import mo"
+
+msgid "Your password"
+msgstr "Ang iyong password"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Mas maikli ang iyong password kaysa sa kasalukuyang rekomendasyon ng Raptor Lite. Baguhin ito sa ibaba."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Mas maikli ang iyong password kaysa sa kasalukuyang rekomendasyon ng Raptor Lite. Baguhin ito sa Mga Setting → Seguridad."
+
+msgid "Your payment is still being sent"
+msgstr "Patuloy pa rin ang pagpapadala ng iyong bayad"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Magagamit pa rin ang iyong mga salita sa pag-recover para buksan ang wallet na ito nang walang code. Ingatan ang mga ito."
+
+msgid "Your wallet password"
+msgstr "Ang password ng iyong wallet"
+
+msgid "Your words, separated by spaces"
+msgstr "Paghiwalayin ng espasyo ang mga salita"
+
+msgid "Yours"
+msgstr "Iyo"
+
+msgid "a consent sheet on the first preview"
+msgstr "dialog na humihingi ng pahintulot sa unang preview"
+
+msgid "a private key from another wallet"
+msgstr "isang private key mula sa ibang wallet"
+
+msgid "a wallet already exists"
+msgstr "mayroon nang wallet"
+
+msgid "add item"
+msgstr "magdagdag ng item"
+
+msgid "are left for the next run"
+msgstr "naiwan para sa susunod na pagpapatakbo"
+
+msgid "are not confirmed yet"
+msgstr "hindi pa kumpirmado"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "mas mababa ang halaga kaysa sa bayad upang ilipat ang mga ito, kaya mananatili ang mga ito"
+
+msgid "around {}"
+msgstr "mga {}"
+
+msgid "around {} {}, {}"
+msgstr "mga {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "error sa auto-lock"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "Ang auto_lock_minutes ay dapat integer"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "hindi matukoy ang lokasyon ng data folder: {}"
+
+msgid "change error"
+msgstr "error sa pagpapalit ng password"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "sinusuri ang mga dating block para sa mga bagong saklaw na address"
+
+msgid "checking {} withheld transactions"
+msgstr "sinusuri ang {} na hawak na transaksyon"
+
+msgid "clipboard unavailable or no address"
+msgstr "hindi available ang clipboard o walang address"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "Dapat string na \"host:port\" ang bawat entry sa connect"
+
+msgid "connect entry {} has an empty host"
+msgstr "Walang laman ang host sa entry {} ng connect"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "Ang connect entry {} ay dapat \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "Ang connect entry {}: hindi 16-bit number ang port"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "Ang connect ay dapat array ng \"host:port\" strings"
+
+msgid "could not save the currency — kept the previous value"
+msgstr "hindi na-save ang currency — pinanatili ang dating napiling currency"
+
+msgid "countdown progress"
+msgstr "Progreso ng countdown"
+
+msgid "creating this asset costs "
+msgstr "ang gastos sa paglikha ng asset na ito ay "
+
+msgid "dismiss sheet"
+msgstr "isara ang sheet"
+
+msgid "draft is stale"
+msgstr "hindi na napapanahon ang draft"
+
+msgid "dumpwallet file path"
+msgstr "Path ng dumpwallet file"
+
+msgid "e.g. main"
+msgstr "hal. main"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "Ang electrum.enabled ay dapat boolean"
+
+msgid "electrum.servers entries must be strings"
+msgstr "Dapat string ang bawat entry sa electrum.servers"
+
+msgid "empty if none"
+msgstr "blangko kung wala"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "gamitin ang socks5://host:port (port 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "Ang explorer_links ay dapat boolean"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "Ang explorer_notice_seen ay dapat boolean"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "hindi nakagawa ng core tokio runtime: {}"
+
+msgid "failed to show the window: {}"
+msgstr "nabigo ipakita ang window: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "hindi nakapag-spawn ng core-commands thread: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "hindi nakapag-spawn ng core-lane-{} worker: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "hindi nakapag-spawn ng core-restart thread: {}"
+
+msgid "fee included: total "
+msgstr "kabuuan kasama ang bayad: "
+
+msgid "fetch previews without asking"
+msgstr "kunin ang mga preview nang hindi muna nagtatanong"
+
+msgid "few peers: {}"
+msgstr "ilang peer: {}"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "Ang gui.toml ay walang laman; binubuksan ang backup (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "hindi valid na TOML ang gui.toml: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: hindi masulatan ang file: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: hindi kilalang network ang {} (dapat \"mainnet\", \"main\" o \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: hindi kilala ang time_zone; ginagamit ang natukoy na time zone"
+
+msgid "history re-fetched: {}"
+msgstr "nakakuha ulit ng kasaysayan: {}"
+
+msgid "import warning {}: {}"
+msgstr "babala sa pag-import {}: {}"
+
+msgid "in {} d {} h"
+msgstr "pagkalipas ng {} d {} h"
+
+msgid "in {} h {} min"
+msgstr "pagkalipas ng {} h {} min"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "hindi kumpleto: hindi pa na-scan ang history sa mga block na mas mababa sa {}"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "instant/chainlock checks unavailable ({}); ang mga bayad ay patuloy na darating"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "hindi wastong SOCKS5 entry ang \"{}\" (dapat socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "card ng IPFS"
+
+msgid "is left for the next run"
+msgstr "naiwan para sa susunod na pagpapatakbo"
+
+msgid "is not confirmed yet"
+msgstr "hindi pa kumpirmado"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "mas mababa ang halaga kaysa sa bayad upang ilipat ito, kaya mananatili ito"
+
+msgid "just now"
+msgstr "ngayong araw"
+
+msgid "latest release"
+msgstr "pinakabagong release"
+
+msgid "locked"
+msgstr "nakakandado"
+
+msgid "looking for fast peers"
+msgstr "naghahanap ng mabilis na peer"
+
+msgid "name check card"
+msgstr "card ng pagsusuri ng pangalan"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Nabigo ang pagpapalit ng network ({}). Nag-restart ang wallet gamit ang dating mga setting ng network"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Nabigo ang pagpapalit ng network ({}){}: walang tumatakbong core para sa wallet"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "Ang network ay dapat string (\"mainnet\", \"main\" o \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "hindi kailanman kukuha ng mga preview"
+
+msgid "no address to copy"
+msgstr "walang address na makopya"
+
+msgid "no balance yet"
+msgstr "wala pang balanse"
+
+msgid "no broadcaster wired"
+msgstr "walang nakakabit na broadcaster"
+
+msgid "no gui.toml loaded"
+msgstr "walang na-load na gui.toml"
+
+msgid "no peers reported yet"
+msgstr "wala pang naiulat na peer"
+
+msgid "no resolve door is wired"
+msgstr "walang nakakabit na resolve door"
+
+msgid "no transaction selected"
+msgstr "walang napiling transaksyon"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "wala pang wallet — gumawa, mag-restore o mag-import muna ng isa"
+
+msgid "nothing to copy"
+msgstr "walang makokopya"
+
+msgid "nothing was sent"
+msgstr "walang ipinadala"
+
+msgid "panicked (no message)"
+msgstr "panicked (walang mensahe)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "Ang peer_limit ay dapat positibong integer"
+
+msgid "prices card"
+msgstr "card ng presyo"
+
+msgid "qr code"
+msgstr "QR code"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: hindi ma-spawn ang shutdown thread; lumalabas nang walang malinis na pag-stop"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: lumampas ang shutdown sa 5 s; lumalabas na may babala"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… o i-paste"
+
+msgid "reading 1 block for futures and assets"
+msgstr "binabasa ang 1 block para sa future at asset"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "binabasa ang {} block para sa future at asset"
+
+msgid "reconnect failed: {}"
+msgstr "nabigo ang koneksyon: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "Tinanggihan ang link sa labas ng explorer: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "Tumanggi ng non-https About link: {}"
+
+msgid "release notes"
+msgstr "mga tala sa release"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "Dapat \"classic\", \"blue\" o \"ink\" ang scheme (nakalagay ang {})"
+
+msgid "scroll position"
+msgstr "posisyon ng scroll"
+
+msgid "second"
+msgstr "segundo"
+
+msgid "seconds"
+msgstr "segundo"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "i-set ang $RL_DATA_DIR o $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "i-set ang $RL_DATA_DIR, $XDG_DATA_HOME o $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "Ang show_peers_on_home ay dapat boolean"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: nabigo ang paglikha: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: may wallet na ang data dir (route Lock); dapat gumamit ng bagong dir ang live test"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "Ang socks5 ay dapat string (isang \"socks5://host:port\" URL o \"\" kung walang proxy)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "Naka-on ang socks5_enabled pero walang laman ang socks5 (ilagay ang address na \"socks5://host:port\" o i-off ang proxy)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "Ang socks5_enabled ay dapat boolean"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "sub-dust RTM change {} sats ay inabsorb sa bayad"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "sub-dust change {} sats ay inabsorb sa bayad"
+
+msgid "the recovery words"
+msgstr "ang mga salita sa pag-recover"
+
+msgid "the reset code"
+msgstr "ang reset code"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "Dapat \"light\", \"dark\" o \"system\" ang theme (nakalagay ang {})"
+
+msgid "this future costs "
+msgstr "ang gastos sa Future na ito ay "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "kumakain ang future na ito ng {} RTM sa network fee sa ibabaw ng miner fee"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "Dapat \"12h\" o \"24h\" ang time_format (nakalagay ang {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "Dapat pangalan ng IANA time zone ang time_zone, gaya ng \"America/New_York\" (nakalagay ang {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "Ang time_zone_manual ay dapat boolean"
+
+msgid "toggle"
+msgstr "i-toggle"
+
+msgid "tomorrow around {}"
+msgstr "bukas tungkol sa {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "Ang two_step_nudge ay dapat \"later\" o \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "maaalis ang lock pagkalipas ng ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "maaalis ang lock pagkalipas ng ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "maaalis ang lock pagkalipas ng {} mula sa pagkumpirma"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "maaalis ang lock pagkalipas ng {} o {} mula sa pagkumpirma (alinman ang mauna)"
+
+msgid "updates card"
+msgstr "card ng update"
+
+msgid "waiting for confirmation"
+msgstr "naghihintay ng kumpirmasyon"
+
+msgid "waiting for confirmation time"
+msgstr "hinihintay ang oras ng kumpirmasyon"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "watch-only — makikita ang balanse, pero hindi puwedeng magpadala"
+
+msgid "word {}"
+msgstr "salita {}"
+
+msgid "word {}: {}"
+msgstr "salita {}: {}"
+
+msgid "words error"
+msgstr "error sa mga salita"
+
+msgid "words warning"
+msgstr "babala sa mga salita"
+
+msgid "your IPFS gateway"
+msgstr "ang iyong IPFS gateway"
+
+msgid "{} (yours) {}"
+msgstr "{} (iyon) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} beses)"
+
+msgid "{} blocks"
+msgstr "{} block"
+
+msgid "{} changed: the guard must refuse"
+msgstr "Nagbago ang {}: dapat tumanggi ang guard"
+
+msgid "{} coins too small to move were left"
+msgstr "Naiwan ang {} coin na napakaliit ng halaga para ilipat"
+
+msgid "{} d ago"
+msgstr "{} d na ang nakalipas"
+
+msgid "{} days"
+msgstr "{} araw"
+
+msgid "{} h ago"
+msgstr "{} h na ang nakalipas"
+
+msgid "{} hours"
+msgstr "{} oras"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "Hindi isasama ang {} naka-lock na collateral ng smartnode ({} RTM) at mananatili ang mga ito sa wallet."
+
+msgid "{} min ago"
+msgstr "{} min na ang nakalipas"
+
+msgid "{} minutes"
+msgstr "{} minuto"
+
+msgid "{} must be a positive integer"
+msgstr "Ang {} ay dapat positibong integer"
+
+msgid "{} of {}"
+msgstr "{} sa {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "Napagsama ang {} sa {}. Hindi tinanggap ang 1 transaksyon"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} ng {} ay pinagsama; 1 transaksyon ay hindi tinanggap: ang kanyang {} ay hindi nabago"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} ng {} ay pinagsama; 1 transaksyon ay hindi tinanggap: ang kanyang {} ay hindi nabago"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "Napagsama ang {} sa {}. Hindi tinanggap ang {} transaksyon"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} ng {} ay pinagsama; {} transaksyon ay hindi tinanggap: ang kanilang {} ay hindi nabago"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} ng {} ay pinagsama; {} transaksyon ay hindi tinanggap: ang kanilang {} ay hindi nabago"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "{} sa {} peer ang konektado, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} sa {} salita"
+
+msgid "{} or {}"
+msgstr "{} o {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} outputs habang ang draft ay nagpapakita ng {}"
+
+msgid "{} peers"
+msgstr "{} peer"
+
+msgid "{} seconds"
+msgstr "{} segundo"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} nagastos na coin para sa {} input"
+
+msgid "{} transactions"
+msgstr "{} transaksyon"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "{} transaksyon ang naipadala. Makikita ang mga ito sa Aktibidad bilang mga transfer sa sarili mong wallet."
+
+msgid "{} units"
+msgstr "{} yunit"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} wallet databases sa ilalim ng {} (v0 ay nagpapatakbo ng isang wallet bawat data dir)"
+
+msgid "{} words"
+msgstr "{} salita"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "{} ay lilikha ng output na mas mababa sa dust threshold. Kapag ibinawas ang {} sat na bayad sa miner, {} sats ang matitira, mas mababa sa threshold na {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · hindi na-verify ang metadata — naka-disable ang pagpapadala"
+
+msgid "{} · outside this wallet"
+msgstr "{} · nasa labas ng wallet na ito"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Tinanggihan ito ng isang peer ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} Peer - {} {}"
+
+msgid "{}: not met"
+msgstr "{}: hindi met"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} ay hindi masuri dahil sira ang file ng mga naka-save na sertipiko ({} sa data folder). Dahil dito, hindi ginagamit ng wallet ang server na ito. Ilipat muna ang file na iyon sa ibang lokasyon para magsimula ulit"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} ay hindi maitala dahil hindi masulatan ang file ng mga naka-save na sertipiko ({} sa data folder). Dahil dito, hindi ginagamit ng wallet ang server na ito. Suriin kung puwedeng sulatan ang data folder at kung may bakanteng espasyo pa"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} ay nagbago, kaya hindi ginagamit ng wallet ang server na ito. Maaaring may bagong key ang server o may sumasagap sa koneksyon"

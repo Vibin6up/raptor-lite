@@ -107,10 +107,33 @@ fn pump() {
     mock_elapsed_time(Duration::from_millis(10));
 }
 
-/// Pick `name` in the language picker (the shared `KitLanguage` control).
-fn pick_language(app: &impl ComponentHandle, label: &str, name: &str) {
+/// Pick `name` in the language picker (the shared `KitLanguage` control): the
+/// list shows a few rows at a time, so its search line narrows it first.
+fn pick_language(app: &rl_gui::App, label: &str, name: &str) {
     click(app, label, AccessibleRole::Combobox);
+    let settings = app.global::<rl_gui::Settings>();
+    settings.set_language_search(name.into());
+    settings.invoke_language_search_edited();
+    pump();
     click(app, name, AccessibleRole::RadioButton);
+}
+
+/// P6-L8: every language is in the list, English first, and the search line
+/// takes a language's own name or its English one.
+#[test]
+fn the_list_has_every_language_and_is_searched_in_english_too() {
+    let mut vm = rl_gui::vm::settings::SettingsVm::default();
+    let all = vm.language_options();
+    assert_eq!(all.len(), 26);
+    assert_eq!(all[0], Language::English);
+    for l in Language::ALL {
+        for word in [l.label(), l.english_name(), l.as_str()] {
+            vm.set_language_search(word);
+            assert!(vm.language_options().contains(&l), "{word}");
+        }
+    }
+    vm.set_language_search("japan");
+    assert_eq!(vm.language_options(), [Language::Japanese]);
 }
 
 // ── the GUI test the card names ────────────────────────────────────────────
@@ -138,7 +161,7 @@ fn settings_language_row_switches_to_german_and_back() {
     );
 
     // Through the real control: open the picker, tap Deutsch.
-    pick_language(&*app, "Language", "Deutsch");
+    pick_language(&app, "Language", "Deutsch");
 
     // At once, no restart: the combobox re-labels itself German and the
     // screen title switches with it.
@@ -163,7 +186,7 @@ fn settings_language_row_switches_to_german_and_back() {
     );
 
     // Back to English through the same control.
-    pick_language(&*app, "Sprache", "English");
+    pick_language(&app, "Sprache", "English");
     by_label(&*app, "Language", AccessibleRole::Combobox);
     assert!(
         ElementHandle::find_by_accessible_label(&*app, "Settings")
@@ -206,7 +229,7 @@ fn welcome_picker_translates_the_welcome() {
         "the English title renders"
     );
 
-    pick_language(&*app, "Language", "Русский");
+    pick_language(&app, "Language", "Русский");
 
     assert!(
         ElementHandle::find_by_accessible_label(&*app, "Добро пожаловать в Raptor Lite")
@@ -216,9 +239,7 @@ fn welcome_picker_translates_the_welcome() {
     );
     // The row labels never translate: Deutsch is still named Deutsch.
     by_label(&*app, "Язык", AccessibleRole::Combobox);
-    click(&*app, "Язык", AccessibleRole::Combobox);
-    by_label(&*app, "Deutsch", AccessibleRole::RadioButton);
-    click(&*app, "Deutsch", AccessibleRole::RadioButton);
+    pick_language(&app, "Язык", "Deutsch");
     assert_eq!(
         vm.lock().expect("vm lock").settings().language(),
         Language::German
@@ -305,7 +326,7 @@ fn choice_survives_a_reload() {
 
     // First start, English: set German through the control.
     let (app, _vm) = app_on(Screen::Settings, cfg.clone());
-    pick_language(&*app, "Language", "Deutsch");
+    pick_language(&app, "Language", "Deutsch");
     let _ = app.hide();
 
     // "The next start": read the file back and apply it as the bootstrap does.

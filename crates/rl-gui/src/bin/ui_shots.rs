@@ -162,11 +162,19 @@ fn main() -> Result<(), String> {
             "RL_SHOTS_SCHEME must be classic, blue or ink (got {v:?})"
         ));
     }
+    if let Ok(v) = std::env::var("RL_SHOTS_LANG")
+        && rl_gui::config::Language::from_name(v.trim()).is_none()
+    {
+        return Err(format!("RL_SHOTS_LANG: no language {v:?}"));
+    }
     let scheme = shots::scheme();
-    let out_name = match scheme {
+    let mut out_name = match scheme {
         rl_gui::config::Scheme::Classic => "ui-shots".to_string(),
         other => format!("ui-shots-{}", other.as_str()),
     };
+    if shots::language() != rl_gui::config::Language::English {
+        out_name = format!("{out_name}-{}", shots::language().as_str());
+    }
     let dir = build_dir()
         .map_err(|e| format!("build dir: {e}"))?
         .join(out_name);

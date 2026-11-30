@@ -1911,6 +1911,7 @@ impl World {
     /// mainnet default + one dead endpoint; the regtest world dials the harness).
     fn cfg(&self) -> GuiConfig {
         let mut cfg = GuiConfig::defaults(self.dir.clone());
+        cfg.language = language();
         // Auto-lock disabled in the live regtest world (P6-FSHOTS): its issuance
         // scenes pump for up to ASSET_ROW_WAIT_SECS with no user action while
         // the wallet's scan works through the DKG-batch backlog — the product's
@@ -2133,6 +2134,7 @@ impl World {
         let app = self.app()?;
         app.global::<rl_gui::Theme>().set_dark(dark);
         app.global::<rl_gui::Theme>().set_scheme(scheme().index());
+        rl_gui::i18n::select(language().as_str());
         window.set_size(PhysicalSize::new(width, height));
         app.window().request_redraw();
         slint::platform::update_timers_and_animations();
@@ -3388,6 +3390,15 @@ pub fn scheme() -> rl_gui::config::Scheme {
         .ok()
         .and_then(|v| rl_gui::config::Scheme::from_name(v.trim()))
         .unwrap_or(rl_gui::config::Scheme::Classic)
+}
+
+/// The language this run renders (P6-L8): `RL_SHOTS_LANG=<code>`, default English. A run in
+/// another language writes to `ui-shots-<code>/`. An unknown code is refused by the binary.
+pub fn language() -> rl_gui::config::Language {
+    std::env::var("RL_SHOTS_LANG")
+        .ok()
+        .and_then(|v| rl_gui::config::Language::from_name(v.trim()))
+        .unwrap_or(rl_gui::config::Language::English)
 }
 
 /// The asset-row wait: `RL_SHOTS_ASSET_WAIT_SECS` when it holds a number, else

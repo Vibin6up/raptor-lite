@@ -148,39 +148,121 @@ impl Scheme {
 pub enum Language {
     /// English (the source language; the default).
     English,
+    /// Indonesian.
+    Indonesian,
+    /// Malay.
+    Malay,
+    /// Czech.
+    Czech,
+    /// Danish.
+    Danish,
     /// German.
     German,
     /// Spanish.
     Spanish,
+    /// Filipino.
+    Filipino,
     /// French.
     French,
+    /// Italian.
+    Italian,
+    /// Hungarian.
+    Hungarian,
+    /// Dutch.
+    Dutch,
+    /// Norwegian.
+    Norwegian,
+    /// Polish.
+    Polish,
+    /// Portuguese (Brazil).
+    Portuguese,
+    /// Romanian.
+    Romanian,
+    /// Finnish.
+    Finnish,
+    /// Swedish.
+    Swedish,
+    /// Vietnamese.
+    Vietnamese,
+    /// Turkish.
+    Turkish,
+    /// Greek.
+    Greek,
     /// Russian.
     Russian,
-    /// Simplified Chinese.
+    /// Ukrainian.
+    Ukrainian,
+    /// Chinese (Simplified).
     Chinese,
+    /// Japanese.
+    Japanese,
+    /// Korean.
+    Korean,
 }
 
 impl Language {
-    /// Every language, in the picker order (= its `language-choice` index).
-    pub const ALL: [Language; 6] = [
+    /// Every language, in the picker order (= its `language-choice` index):
+    /// English, then by the languages' own names.
+    pub const ALL: [Language; 26] = [
         Language::English,
+        Language::Indonesian,
+        Language::Malay,
+        Language::Czech,
+        Language::Danish,
         Language::German,
         Language::Spanish,
+        Language::Filipino,
         Language::French,
+        Language::Italian,
+        Language::Hungarian,
+        Language::Dutch,
+        Language::Norwegian,
+        Language::Polish,
+        Language::Portuguese,
+        Language::Romanian,
+        Language::Finnish,
+        Language::Swedish,
+        Language::Vietnamese,
+        Language::Turkish,
+        Language::Greek,
         Language::Russian,
+        Language::Ukrainian,
         Language::Chinese,
+        Language::Japanese,
+        Language::Korean,
     ];
 
-    /// The `gui.toml` value (`language = "en" | "de" | "es" | "fr" | "ru" | "zh"`).
+    /// The `gui.toml` value (`language = "en" | "de" | …`), also the folder
+    /// under `lang/`.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Language::English => "en",
+            Language::Indonesian => "id",
+            Language::Malay => "ms",
+            Language::Czech => "cs",
+            Language::Danish => "da",
             Language::German => "de",
             Language::Spanish => "es",
+            Language::Filipino => "fil",
             Language::French => "fr",
+            Language::Italian => "it",
+            Language::Hungarian => "hu",
+            Language::Dutch => "nl",
+            Language::Norwegian => "nb",
+            Language::Polish => "pl",
+            Language::Portuguese => "pt",
+            Language::Romanian => "ro",
+            Language::Finnish => "fi",
+            Language::Swedish => "sv",
+            Language::Vietnamese => "vi",
+            Language::Turkish => "tr",
+            Language::Greek => "el",
             Language::Russian => "ru",
+            Language::Ukrainian => "uk",
             Language::Chinese => "zh",
+            Language::Japanese => "ja",
+            Language::Korean => "ko",
         }
     }
 
@@ -189,15 +271,68 @@ impl Language {
     pub fn label(&self) -> &'static str {
         match self {
             Language::English => "English",
+            Language::Indonesian => "Bahasa Indonesia",
+            Language::Malay => "Bahasa Melayu",
+            Language::Czech => "Čeština",
+            Language::Danish => "Dansk",
             Language::German => "Deutsch",
             Language::Spanish => "Español",
+            Language::Filipino => "Filipino",
             Language::French => "Français",
+            Language::Italian => "Italiano",
+            Language::Hungarian => "Magyar",
+            Language::Dutch => "Nederlands",
+            Language::Norwegian => "Norsk bokmål",
+            Language::Polish => "Polski",
+            Language::Portuguese => "Português (Brasil)",
+            Language::Romanian => "Română",
+            Language::Finnish => "Suomi",
+            Language::Swedish => "Svenska",
+            Language::Vietnamese => "Tiếng Việt",
+            Language::Turkish => "Türkçe",
+            Language::Greek => "Ελληνικά",
             Language::Russian => "Русский",
-            Language::Chinese => "中文",
+            Language::Ukrainian => "Українська",
+            Language::Chinese => "简体中文",
+            Language::Japanese => "日本語",
+            Language::Korean => "한국어",
         }
     }
 
-    /// The picker index (0..=5).
+    /// The English name: the list's search line takes it too.
+    #[must_use]
+    pub fn english_name(&self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::Indonesian => "Indonesian",
+            Language::Malay => "Malay",
+            Language::Czech => "Czech",
+            Language::Danish => "Danish",
+            Language::German => "German",
+            Language::Spanish => "Spanish",
+            Language::Filipino => "Filipino",
+            Language::French => "French",
+            Language::Italian => "Italian",
+            Language::Hungarian => "Hungarian",
+            Language::Dutch => "Dutch",
+            Language::Norwegian => "Norwegian",
+            Language::Polish => "Polish",
+            Language::Portuguese => "Portuguese (Brazil)",
+            Language::Romanian => "Romanian",
+            Language::Finnish => "Finnish",
+            Language::Swedish => "Swedish",
+            Language::Vietnamese => "Vietnamese",
+            Language::Turkish => "Turkish",
+            Language::Greek => "Greek",
+            Language::Russian => "Russian",
+            Language::Ukrainian => "Ukrainian",
+            Language::Chinese => "Chinese (Simplified)",
+            Language::Japanese => "Japanese",
+            Language::Korean => "Korean",
+        }
+    }
+
+    /// The picker index.
     #[must_use]
     pub fn index(&self) -> i32 {
         Self::ALL

@@ -577,7 +577,11 @@ impl SettingsVm {
         let want = self.language_search.trim().to_lowercase();
         Language::ALL
             .into_iter()
-            .filter(|l| l.label().to_lowercase().contains(&want) || l.as_str() == want)
+            .filter(|l| {
+                l.label().to_lowercase().contains(&want)
+                    || l.english_name().to_lowercase().contains(&want)
+                    || l.as_str() == want
+            })
             .collect()
     }
 

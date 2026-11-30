@@ -23,13 +23,33 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// The `.po` file each language carries, aligned with
 /// [`crate::config::Language::ALL`] (English has none: its texts ARE the
 /// source texts).
-const PO_SOURCES: [Option<&'static str>; 6] = [
+const PO_SOURCES: [Option<&'static str>; 26] = [
     None,
+    Some(include_str!("../lang/id/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/ms/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/cs/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/da/LC_MESSAGES/rl-gui.po")),
     Some(include_str!("../lang/de/LC_MESSAGES/rl-gui.po")),
     Some(include_str!("../lang/es/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/fil/LC_MESSAGES/rl-gui.po")),
     Some(include_str!("../lang/fr/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/it/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/hu/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/nl/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/nb/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/pl/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/pt/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/ro/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/fi/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/sv/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/vi/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/tr/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/el/LC_MESSAGES/rl-gui.po")),
     Some(include_str!("../lang/ru/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/uk/LC_MESSAGES/rl-gui.po")),
     Some(include_str!("../lang/zh/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/ja/LC_MESSAGES/rl-gui.po")),
+    Some(include_str!("../lang/ko/LC_MESSAGES/rl-gui.po")),
 ];
 
 /// The current language's index into `Language::ALL` (0 = English).
@@ -478,6 +498,10 @@ msgstr "Lese {1} von {0} Blöcken"
             let Some(po) = po else { continue };
             let code = crate::config::Language::ALL[i].as_str();
             let table = parse_po(po);
+            assert!(
+                po.contains(&format!("\"Language: {code}\\n\"")),
+                "{code}: the file at this place is another language's"
+            );
             assert!(!table.is_empty(), "{code}: the table parsed empty");
             for (msgid, msgstr) in &table {
                 assert_eq!(

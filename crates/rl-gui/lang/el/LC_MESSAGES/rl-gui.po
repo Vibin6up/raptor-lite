@@ -1,0 +1,4089 @@
+# Raptor Lite GUI texts, el. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: el\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (περίπου {} αν επιβεβαιωθεί τώρα)"
+
+msgid " Fee Estimate: {}."
+msgstr " Εκτίμηση προμήθειας: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM για την προμήθεια."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, πάνω από το όριο των 255 RTM του πορτοφολιού. Δεν στάλθηκε τίποτα."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Μετά την επιβεβαίωσή τους, εκτελέστε ξανά τη συγχώνευση για να συγχωνεύσετε και αυτές τις εξόδους."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " Το αρχείο αυτό όριζε διακομιστή μεσολάβησης (SOCKS5). Με τις προεπιλεγμένες ρυθμίσεις, η εφαρμογή συνδέεται χωρίς αυτόν."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " υπάρχει ήδη στο δίκτυο. Δεν ξοδεύτηκε τίποτα. Επιλέξτε άλλο όνομα και δοκιμάστε ξανά."
+
+msgid " are already used. Nothing was spent."
+msgstr " έχουν ήδη εξαντληθεί. Δεν ξοδεύτηκε τίποτα."
+
+msgid " decimal place"
+msgstr " δεκαδικό ψηφίο"
+
+msgid " decimal places"
+msgstr " δεκαδικά ψηφία"
+
+msgid " filter"
+msgstr " (φίλτρο)"
+
+msgid " inputs"
+msgstr " είσοδοι"
+
+msgid " mints are used."
+msgstr " εκδόσεις έχουν εξαντληθεί."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "Το νόμισμα «{}» δεν υποστηρίζεται (η λίστα είναι σταθερή)"
+
+msgid "#{} is listed twice"
+msgstr "#{} αναφέρεται δύο φορές"
+
+msgid "#{} is not held"
+msgstr "#{} δεν κατέχεται"
+
+msgid "(unknown)"
+msgstr "(άγνωστο)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", ενώ απέτυχε και η εναλλακτική επανεκκίνηση ({})"
+
+msgid ", ready {}"
+msgstr ", έτοιμο {}"
+
+msgid ", whichever comes first"
+msgstr ", όποιο από τα δύο συμβεί πρώτο"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} εκκίνηση (unix time {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke εκτελείται μόνο σε regtest (το δίκτυο είναι {})"
+
+msgid "0 to 8"
+msgstr "0 έως 8"
+
+msgid "1 block"
+msgstr "1 μπλοκ"
+
+msgid "1 day"
+msgstr "1 ημέρα"
+
+msgid "1 hour"
+msgstr "1 ώρα"
+
+msgid "1 input"
+msgstr "1 είσοδος"
+
+msgid "1 minute"
+msgstr "1 λεπτό"
+
+msgid "1 peer"
+msgstr "1 ομότιμος κόμβος"
+
+msgid "1 second"
+msgstr "1 δευτερόλεπτο"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 έως 65535. Δεν μπορεί να αυξηθεί αργότερα."
+
+msgid "1 transaction"
+msgstr "1 συναλλαγή"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "Στάλθηκε 1 συναλλαγή. Εμφανίζεται στη Δραστηριότητα ως μεταφορά στο δικό σας πορτοφόλι."
+
+msgid "12 characters"
+msgstr "12 χαρακτήρες"
+
+msgid "12 words"
+msgstr "12 λέξεις"
+
+msgid "12-hour"
+msgstr "12 ωρών"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 λέξεις"
+
+msgid "24-hour"
+msgstr "24 ωρών"
+
+msgid "2FA code"
+msgstr "Κωδικός 2FA"
+
+msgid "2FA is off."
+msgstr "Το 2FA είναι απενεργοποιημένο."
+
+msgid "2FA is on."
+msgstr "Το 2FA είναι ενεργό."
+
+msgid "2FA is still on."
+msgstr "Το 2FA είναι ακόμα ενεργό."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "Το 2FA δεν ενεργοποιήθηκε. Επιστρέψτε και ξεκινήστε ξανά τη ρύθμιση."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "Το 2FA απενεργοποιήθηκε με χρήση {} στις {}"
+
+msgid "3 peers"
+msgstr "3 ομότιμοι κόμβοι"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 έως 128 χαρακτήρες: A-Z, 0-9, τελεία, κάτω παύλα"
+
+msgid "6 peers"
+msgstr "6 ομότιμοι κόμβοι"
+
+msgid "6-digit code"
+msgstr "Κωδικός 6 ψηφίων"
+
+msgid "<current month>"
+msgstr "<τρέχων μήνας>"
+
+msgid "<genesis month>"
+msgstr "<μήνας έναρξης του blockchain>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Τα RTM μιας πληρωμής Future στέλνονται τώρα. Ο παραλήπτης μπορεί να τα ξοδέψει μόνο αφού περάσει ο καθορισμένος αριθμός μπλοκ ή το καθορισμένο χρονικό διάστημα από την επιβεβαίωση της πληρωμής."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Ένα νόμισμα σε αυτό το σχέδιο είναι εγγύηση smartnode που έχει κλειδωθεί. Δεν στάλθηκε τίποτα."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Κλειδώνεται ένα νόμισμα αξίας ακριβώς ίσης με το ποσό εγγύησης του smartnode, ώστε να μην μπορεί να δαπανηθεί σε αποστολή, μεταφορά όλων των νομισμάτων από κλειδί ή συγχώνευση εισόδων."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Υπάρχει ήδη αρχείο με αυτό το όνομα. Επιλέξτε άλλο όνομα."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Υπάρχει ήδη αρχείο με αυτό το όνομα. Επιλέξτε άλλο όνομα ή φάκελο."
+
+msgid "A lower-case letter"
+msgstr "Ένα πεζό γράμμα"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Μια ανταμοιβή εξόρυξης και μια ανταμοιβή smartnode."
+
+msgid "A mining reward."
+msgstr "Μια ανταμοιβή εξόρυξης."
+
+msgid "A mint is waiting for a block."
+msgstr "Εκκρεμεί μια έκδοση μέχρι να συμπεριληφθεί σε μπλοκ."
+
+msgid "A number"
+msgstr "Ένα ψηφίο"
+
+msgid "A smartnode reward."
+msgstr "Μια ανταμοιβή smartnode."
+
+msgid "A special character"
+msgstr "Ένας ειδικός χαρακτήρας"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "Υπάρχει ήδη πορτοφόλι σε αυτόν τον φάκελο. Επανεκκινήστε το Raptor Lite για να το ανοίξετε"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "Υπάρχει ήδη πορτοφόλι σε αυτόν τον φάκελο. Επανεκκινήστε το Raptor Lite για να το ανοίξετε."
+
+msgid "A wallet with this name"
+msgstr "Ένα πορτοφόλι με αυτό το όνομα"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Υπάρχει ήδη πορτοφόλι με αυτό το όνομα. Επιλέξτε άλλο όνομα."
+
+msgid "About"
+msgstr "Σχετικά"
+
+msgid "About the time zone"
+msgstr "Σχετικά με τη ζώνη ώρας"
+
+msgid "About {} left"
+msgstr "Περίπου {} ακόμη"
+
+msgid "Account xpub (watch-only)"
+msgstr "xpub λογαριασμού (μόνο για παρακολούθηση)"
+
+msgid "Activity"
+msgstr "Δραστηριότητα"
+
+msgid "Add"
+msgstr "Προσθήκη"
+
+msgid "Address"
+msgstr "Διεύθυνση"
+
+msgid "Address book"
+msgstr "Βιβλίο διευθύνσεων"
+
+msgid "Address copied"
+msgstr "Η διεύθυνση αντιγράφηκε"
+
+msgid "Address is required"
+msgstr "Η διεύθυνση είναι υποχρεωτική"
+
+msgid "Address outside this wallet"
+msgstr "Διεύθυνση εκτός αυτού του πορτοφολιού"
+
+msgid "Addresses I send to"
+msgstr "Διευθύνσεις παραληπτών"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Διευθύνσεις που αποθηκεύσατε για πληρωμές. Τα νομίσματα που στέλνετε σε αυτές φεύγουν από αυτό το πορτοφόλι."
+
+msgid "All"
+msgstr "Όλα"
+
+msgid "All "
+msgstr "Και οι "
+
+msgid "All 3 mints are used."
+msgstr "Και οι 3 εκδόσεις έχουν εξαντληθεί."
+
+msgid "All files"
+msgstr "Όλα τα αρχεία"
+
+msgid "All mints of "
+msgstr "Όλες οι εκδόσεις του "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Όλες οι εκδόσεις του GOLD έχουν ήδη εξαντληθεί. Δεν ξοδεύτηκε τίποτα."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Όλες οι εκδόσεις του {} έχουν ήδη εξαντληθεί. Δεν ξοδεύτηκε τίποτα."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Όλες οι συνδέσεις του πορτοφολιού (ομότιμοι κόμβοι, Electrum, τιμές, ενημερώσεις, IPFS) περνούν από τον διακομιστή μεσολάβησης. Αν ο διακομιστής μεσολάβησης είναι εκτός λειτουργίας, το πορτοφόλι δεν συνδέεται."
+
+msgid "All {} mints are used."
+msgstr "Και οι {} εκδόσεις έχουν εξαντληθεί."
+
+msgid "All {} words valid"
+msgstr "Όλες οι {} λέξεις είναι έγκυρες"
+
+msgid "Allow changes later"
+msgstr "Να επιτρέπονται αλλαγές αργότερα"
+
+msgid "Allow previews"
+msgstr "Να επιτρέπονται οι προεπισκοπήσεις"
+
+msgid "Allowed"
+msgstr "Επιτρέπεται"
+
+msgid "Always on"
+msgstr "Πάντα ενεργό"
+
+msgid "Amount"
+msgstr "Ποσό"
+
+msgid "Amount (RTM)"
+msgstr "Ποσό (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Ποσό (παραστατικό νόμισμα)"
+
+msgid "Amount ({})"
+msgstr "Ποσό ({})"
+
+msgid "Amount copied"
+msgstr "Το ποσό αντιγράφηκε"
+
+msgid "Amount is too large"
+msgstr "Το ποσό είναι πολύ μεγάλο"
+
+msgid "Amount must be more than zero"
+msgstr "Το ποσό πρέπει να είναι μεγαλύτερο από το μηδέν"
+
+msgid "Amount per mint"
+msgstr "Ποσότητα ανά έκδοση"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Τα ποσά στρογγυλοποιούνται πάντα προς τα κάτω: το {} εμφανίζεται ως {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Τα ποσά εμφανίζονται με πλήρη ακρίβεια: {}."
+
+msgid "An ID is too large"
+msgstr "Ένα αναγνωριστικό είναι πολύ μεγάλο"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Ένα περιουσιακό στοιχείο στο Raptoreum είναι ένα token με ανταλλάξιμες μονάδες ή με ένα σύνολο μοναδικών αναγνωριστικών (NFT). Η καταγραφή γίνεται χωριστά για κάθε περιουσιακό στοιχείο."
+
+msgid "An input consolidation is already running"
+msgstr "Εκτελείται ήδη συγχώνευση εισόδων"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Εκτελείται ήδη συγχώνευση εισόδων. Δεν στάλθηκε τίποτα"
+
+msgid "An upper-case letter"
+msgstr "Ένα κεφαλαίο γράμμα"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Μια άλλη συναλλαγή χρησιμοποιεί τα ίδια νομίσματα, οπότε αυτή η πληρωμή πιθανότατα δεν θα επιβεβαιωθεί. Ελέγξτε τη Δραστηριότητα πριν τη στείλετε ξανά. Τα νομίσματα παραμένουν δεσμευμένα μέχρι να επιβεβαιωθεί μία από τις δύο συναλλαγές (έως 48 ώρες)."
+
+msgid "Another wallet's address…"
+msgstr "Διεύθυνση άλλου πορτοφολιού…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Όποιος έχει πρόσβαση σε αυτόν τον υπολογιστή μπορεί να κάνει αποστολές όσο το πορτοφόλι είναι ξεκλειδωμένο."
+
+msgid "Apr"
+msgstr "Απρ"
+
+msgid "April"
+msgstr "Απρίλιος"
+
+msgid "Ask again before sending"
+msgstr "Να ζητείται ξανά πριν από την αποστολή"
+
+msgid "Ask first"
+msgstr "Με συγκατάθεση"
+
+msgid "Ask the Electrum servers"
+msgstr "Ερωτήματα προς τους διακομιστές Electrum"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Να ζητηθεί από το {} τα μεταδεδομένα αυτού του περιουσιακού στοιχείου; Ο διακομιστής μαθαίνει ότι ενδιαφέρεστε για αυτό το περιουσιακό στοιχείο."
+
+msgid "Asking the Electrum servers"
+msgstr "Ερωτήματα προς τους διακομιστές Electrum"
+
+msgid "Asking the server…"
+msgstr "Ζητείται από τον διακομιστή…"
+
+msgid "Asking {}…"
+msgstr "Ζητείται από το {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Στέλνει ερωτήματα σε διακομιστές Electrum, οι οποίοι βλέπουν τη διεύθυνση IP σας και τις διευθύνσεις για τις οποίες ζητάτε στοιχεία (ένα VPN αποκρύπτει τη διεύθυνση IP σας)."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Ελέγχει στο GitHub μία φορά την ημέρα αν υπάρχει νεότερη έκδοση του Raptor Lite. Δεν γίνεται καμία αυτόματη λήψη."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Κατά το ξεκλείδωμα, ζητά έναν κωδικό από την εφαρμογή ελέγχου ταυτότητας. Προστατεύει αυτή την εφαρμογή σε αυτόν τον υπολογιστή. Όποιος έχει αντίγραφο του αρχείου του πορτοφολιού και τον κωδικό πρόσβασής σας μπορεί ακόμη να το ανοίξει. Γι’ αυτό χρησιμοποιήστε ισχυρό κωδικό πρόσβασης."
+
+msgid "Asset ID"
+msgstr "Αναγνωριστικό περιουσιακού στοιχείου"
+
+msgid "Asset amount"
+msgstr "Ποσότητα περιουσιακού στοιχείου"
+
+msgid "Asset caption"
+msgstr "Τίτλος περιουσιακού στοιχείου"
+
+msgid "Asset decimals"
+msgstr "Δεκαδικά περιουσιακού στοιχείου"
+
+msgid "Asset detail"
+msgstr "Λεπτομέρειες περιουσιακού στοιχείου"
+
+msgid "Asset name"
+msgstr "Όνομα περιουσιακού στοιχείου"
+
+msgid "Asset preview"
+msgstr "Προεπισκόπηση περιουσιακού στοιχείου"
+
+msgid "Asset unique IDs"
+msgstr "Μοναδικά αναγνωριστικά περιουσιακού στοιχείου"
+
+msgid "Asset unit"
+msgstr "Μονάδα περιουσιακού στοιχείου"
+
+msgid "Asset · confirmed"
+msgstr "Περιουσιακό στοιχείο · επιβεβαιωμένο"
+
+msgid "Assets"
+msgstr "Περιουσιακά στοιχεία"
+
+msgid "Aug"
+msgstr "Αύγ"
+
+msgid "August"
+msgstr "Αύγουστος"
+
+msgid "Authenticator code"
+msgstr "Κωδικός από την εφαρμογή ελέγχου ταυτότητας"
+
+msgid "Auto-lock"
+msgstr "Αυτόματο κλείδωμα"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Αυτόματο κλείδωμα · αποστολή · κωδικός πρόσβασης · εμφάνιση λέξεων (το αντίγραφο ασφαλείας)"
+
+msgid "Available"
+msgstr "Διαθέσιμα"
+
+msgid "Available "
+msgstr "Διαθέσιμα "
+
+msgid "Available: {} RTM"
+msgstr "Διαθέσιμο: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Διαθέσιμο: … RTM"
+
+msgid "Back"
+msgstr "Πίσω"
+
+msgid "Back up first:"
+msgstr "Κάντε πρώτα αντίγραφο ασφαλείας:"
+
+msgid "Back up the wallet file"
+msgstr "Δημιουργία αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Δημιουργία κρυπτογραφημένου αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
+
+msgid "Backup file"
+msgstr "Αρχείο αντιγράφου ασφαλείας"
+
+msgid "Backup password"
+msgstr "Κωδικός πρόσβασης αντιγράφου ασφαλείας"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Το αντίγραφο ασφαλείας επαναφέρθηκε. Ξεκλειδώστε το πορτοφόλι με τον κωδικό πρόσβασής του. Ο συγχρονισμός συνεχίζεται από το σημείο όπου δημιουργήθηκε το αντίγραφο ασφαλείας."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Το αντίγραφο ασφαλείας αποθηκεύτηκε ({}) ως {}"
+
+msgid "Balance"
+msgstr "Υπόλοιπο"
+
+msgid "Base32 in fours"
+msgstr "Base32 σε τετράδες"
+
+msgid "Before you make a new address"
+msgstr "Πριν δημιουργήσετε νέα διεύθυνση"
+
+msgid "Begin"
+msgstr "Έναρξη"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Έναρξη(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "Ύψος μπλοκ: {}"
+
+msgid "Block {}"
+msgstr "Μπλοκ {}"
+
+msgid "Block {} of {}"
+msgstr "Μπλοκ {} από {}"
+
+msgid "Blocks"
+msgstr "Μπλοκ"
+
+msgid "Blocks line"
+msgstr "Γραμμή μπλοκ"
+
+msgid "Blue"
+msgstr "Μπλε"
+
+msgid "Build future send"
+msgstr "Δημιουργία πληρωμής Future"
+
+msgid "Building…"
+msgstr "Δημιουργία…"
+
+msgid "Button"
+msgstr "Κουμπί"
+
+msgid "CSV file"
+msgstr "Αρχείο CSV"
+
+msgid "Cancel"
+msgstr "Ακύρωση"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Δεν είναι δυνατή η αντιγραφή λόγω πολλαπλών διευθύνσεων"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Δεν είναι δυνατή η αντιγραφή λόγω πολλαπλών εξόδων"
+
+msgid "Catching up 1 new block"
+msgstr "Συγχρονισμός με 1 νέο μπλοκ"
+
+msgid "Catching up {} new blocks"
+msgstr "Συγχρονισμός με {} νέα μπλοκ"
+
+msgid "Certificate question"
+msgstr "Ερώτηση πιστοποιητικού"
+
+msgid "Change password"
+msgstr "Αλλαγή κωδικού πρόσβασης"
+
+msgid "Change — back to your wallet"
+msgstr "Ρέστα — πίσω στο πορτοφόλι σας"
+
+msgid "Changes later"
+msgstr "Αλλαγές αργότερα"
+
+msgid "Changing the switch failed — try again"
+msgstr "Δεν ήταν δυνατή η αλλαγή της θέσης του διακόπτη — δοκιμάστε ξανά"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Έλεγχος ονομάτων περιουσιακών στοιχείων με τον εξερευνητή του Raptoreum"
+
+msgid "Check for updates"
+msgstr "Έλεγχος ενημερώσεων"
+
+msgid "Check the fields marked in red."
+msgstr "Ελέγξτε τα πεδία που σημειώνονται με κόκκινο."
+
+msgid "Check this computer's date and time."
+msgstr "Ελέγξτε την ημερομηνία και την ώρα αυτού του υπολογιστή."
+
+msgid "Checking a few blocks once more"
+msgstr "Επανέλεγχος μερικών μπλοκ"
+
+msgid "Checking for spent coins"
+msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί, {} από {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Έλεγχος πληρωμής {} από {}"
+
+msgid "Chip"
+msgstr "Ετικέτα"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Επιλέξτε ένα αρχείο αντιγράφου ασφαλείας που δημιουργήθηκε με το Raptor Lite, ονομάστε το πορτοφόλι και εισαγάγετε τον κωδικό πρόσβασης που χρησιμοποιήθηκε για τη δημιουργία του αντιγράφου."
+
+msgid "Choose a file name"
+msgstr "Επιλέξτε όνομα αρχείου"
+
+msgid "Choose a file name for the backup."
+msgstr "Επιλέξτε όνομα αρχείου για το αντίγραφο ασφαλείας."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Επιλέξτε έναν φάκελο εκτός του φακέλου δεδομένων του Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Επιλέξτε έναν νέο κωδικό πρόσβασης"
+
+msgid "Choose a password"
+msgstr "Επιλέξτε κωδικό πρόσβασης"
+
+msgid "Choose a strong password"
+msgstr "Επιλέξτε ισχυρό κωδικό πρόσβασης"
+
+msgid "Choose a wallet name"
+msgstr "Επιλέξτε όνομα πορτοφολιού"
+
+msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
+msgstr "Επιλέξτε πώς να ξεκινήσετε: δημιουργήστε ένα νέο πορτοφόλι, επαναφέρετε ένα από τις λέξεις ή ένα αρχείο αντίγραφου ασφαλείας, ή εισάγετε ένα ιδιωτικό κλειδί ή ένα αρχείο dump."
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Επιλέξτε μία από τις διευθύνσεις αυτού του πορτοφολιού"
+
+msgid "Choose the backup file."
+msgstr "Επιλέξτε το αρχείο αντιγράφου ασφαλείας."
+
+msgid "Choose wallet file…"
+msgstr "Επιλογή αρχείου πορτοφολιού…"
+
+msgid "Clear end date"
+msgstr "Αφαίρεση ημερομηνίας λήξης"
+
+msgid "Clear start date"
+msgstr "Αφαίρεση ημερομηνίας έναρξης"
+
+msgid "Close"
+msgstr "Κλείσιμο"
+
+msgid "Close anyway"
+msgstr "Κλείσιμο παρ’ όλα αυτά"
+
+msgid "Close menu"
+msgstr "Κλείσιμο μενού"
+
+msgid "Close the status legend"
+msgstr "Κλείσιμο υπομνήματος καταστάσεων"
+
+msgid "Close window note"
+msgstr "Σημείωση κλεισίματος παραθύρου"
+
+msgid "Code"
+msgstr "Κωδικός"
+
+msgid "Code from your app"
+msgstr "Κωδικός από την εφαρμογή σας"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Νομίσματα σε πληρωμές Future που ξεκλειδώνουν μετά από καθορισμένο αριθμό μπλοκ ή καθορισμένο χρονικό διάστημα."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Τα νομίσματα που είναι πολύ μικρής αξίας για να συμφέρει η μεταφορά τους παγώνουν κατά τη λήψη. Ξεπαγώστε ένα για να το ξοδέψετε μαζί με τα υπόλοιπα νομίσματά σας."
+
+msgid "Coins you can spend now."
+msgstr "Νομίσματα που μπορείτε να ξοδέψετε τώρα."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Νομίσματα που μπορείτε να ξοδέψετε τώρα. Η γραμμή με το σύμβολο ≈ δείχνει την εκτιμώμενη αξία στο νόμισμα που έχετε επιλέξει."
+
+msgid "Colour scheme"
+msgstr "Χρωματικός συνδυασμός"
+
+msgid "Combine inputs smaller than"
+msgstr "Συγχώνευση εισόδων μικρότερων από"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Συγχωνεύει πολλές μικρές εισόδους σε λίγες μεγαλύτερες, ώστε να μπορείτε να κάνετε μεγάλες πληρωμές με μία συναλλαγή."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Η συγχώνευση εισόδων συνδέει μεταξύ τους τις διευθύνσεις τους στο blockchain. Μια διεύθυνση που δεν έχει χρησιμοποιηθεί κρατά το αποτέλεσμα χωριστά από τις διευθύνσεις που έχετε ήδη κοινοποιήσει."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Η συγχώνευση εισόδων απαιτεί τα κλειδιά αυτού του πορτοφολιού. Ένα πορτοφόλι μόνο για παρακολούθηση δεν μπορεί να συγχωνεύσει εισόδους"
+
+msgid "Confirm"
+msgstr "Επιβεβαίωση"
+
+msgid "Confirm and send"
+msgstr "Επιβεβαίωση και αποστολή"
+
+msgid "Confirmation question"
+msgstr "Ερώτηση επιβεβαίωσης"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Επιβεβαιώσεις: {} · Ύψος μπλοκ: {}"
+
+msgid "Confirmed"
+msgstr "Επιβεβαιωμένο"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Επιβεβαιωμένο — 6 μπλοκ, ή 1 μπλοκ για πληρωμή με κλείδωμα InstantSend."
+
+msgid "Conflicted"
+msgstr "Σε σύγκρουση"
+
+msgid "Connect to the network"
+msgstr "Σύνδεση στο δίκτυο"
+
+msgid "Connecting"
+msgstr "Σύνδεση"
+
+msgid "Connecting to peers"
+msgstr "Σύνδεση με ομότιμους κόμβους"
+
+msgid "Connecting…"
+msgstr "Σύνδεση…"
+
+msgid "Connections"
+msgstr "Συνδέσεις"
+
+msgid "Contact"
+msgstr "Επαφή"
+
+msgid "Contact address"
+msgstr "Διεύθυνση επαφής"
+
+msgid "Contact address copied"
+msgstr "Η διεύθυνση επαφής αντιγράφηκε"
+
+msgid "Contact name"
+msgstr "Όνομα επαφής"
+
+msgid "Continue"
+msgstr "Συνέχεια"
+
+msgid "Copied"
+msgstr "Αντιγράφηκε"
+
+msgid "Copy address"
+msgstr "Αντιγραφή διεύθυνσης"
+
+msgid "Copy amount"
+msgstr "Αντιγραφή ποσού"
+
+msgid "Copy contact address"
+msgstr "Αντιγραφή διεύθυνσης επαφής"
+
+msgid "Copy contact address {}"
+msgstr "Αντιγραφή διεύθυνσης επαφής {}"
+
+msgid "Copy failed"
+msgstr "Η αντιγραφή απέτυχε"
+
+msgid "Copy input address"
+msgstr "Αντιγραφή διεύθυνσης εισόδου"
+
+msgid "Copy my address"
+msgstr "Αντιγραφή της διεύθυνσής μου"
+
+msgid "Copy my address {}"
+msgstr "Αντιγραφή της διεύθυνσής μου {}"
+
+msgid "Copy output address"
+msgstr "Αντιγραφή διεύθυνσης εξόδου"
+
+msgid "Copy payment link"
+msgstr "Αντιγραφή συνδέσμου πληρωμής"
+
+msgid "Copy transaction ID"
+msgstr "Αντιγραφή ID συναλλαγής"
+
+msgid "Copy transaction id"
+msgstr "Αντιγραφή αναγνωριστικού συναλλαγής"
+
+msgid "Copy {}"
+msgstr "Αντιγραφή {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Δεν ήταν δυνατό το άνοιγμα του εξερευνητή μπλοκ: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Δεν ήταν δυνατό το άνοιγμα του συνδέσμου: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Δεν ήταν δυνατό το άνοιγμα του ιστορικού του πορτοφολιού. Γίνεται νέα προσπάθεια. Μέχρι να ανοίξει το ιστορικό, το υπόλοιπο και η δραστηριότητα ενδέχεται να εμφανίζονται ελλιπή."
+
+msgid "Could not save the contact"
+msgstr "Δεν ήταν δυνατή η αποθήκευση της επαφής"
+
+msgid "Could not save the label"
+msgstr "Δεν ήταν δυνατή η αποθήκευση της ετικέτας"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Δεν ήταν δυνατή η επαλήθευση των μεταδεδομένων για το περιουσιακό στοιχείο {}… — θα γίνει νέα προσπάθεια"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Δεν ήταν δυνατή η δημιουργία αντιγράφου ασφαλείας του πορτοφολιού. Δοκιμάστε ξανά."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Δεν ήταν δυνατή η αλλαγή του κλειδώματος της εγγύησης. Δοκιμάστε ξανά"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Δεν ήταν δυνατός ο έλεγχος του ονόματος αυτή τη στιγμή. Το δίκτυο θα το ελέγξει κατά τη δημιουργία. Αν το όνομα χρησιμοποιείται ήδη, δεν θα χρεωθείτε."
+
+msgid "Couldn't count the transactions."
+msgstr "Δεν ήταν δυνατή η καταμέτρηση των συναλλαγών."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Δεν ήταν δυνατή η δημιουργία του πορτοφολιού. Δοκιμάστε ξανά"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Δεν ήταν δυνατή η λήψη μιας μη χρησιμοποιημένης διεύθυνσης. Δοκιμάστε ξανά"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Δεν ήταν δυνατή η εισαγωγή του πορτοφολιού. Ελέγξτε τα στοιχεία που εισαγάγατε και δοκιμάστε ξανά"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Δεν ήταν δυνατή η φόρτωση της δραστηριότητας. Ανοίξτε ξανά τη σελίδα «Δραστηριότητα» για νέα προσπάθεια."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Δεν ήταν δυνατή η φόρτωση των ρυθμίσεών σας. Γίνεται νέα προσπάθεια"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Δεν ήταν δυνατή η κατάρτιση του σχεδίου συγχώνευσης. Δοκιμάστε ξανά"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Δεν ήταν δυνατή η σύνδεση με τους διακομιστές Electrum. Χρησιμοποιείται πλέον το ομότιμο δίκτυο, που είναι πιο αργό και προσφέρει μεγαλύτερη προστασία του απορρήτου."
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Δεν ήταν δυνατή η ανάγνωση ή η αποθήκευση αρχείου πορτοφολιού. Ελέγξτε τον φάκελο και τον ελεύθερο χώρο στον δίσκο και δοκιμάστε ξανά"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Δεν ήταν δυνατή η ανάγνωση αυτού του αρχείου. Δοκιμάστε ξανά ή επιλέξτε άλλο αρχείο."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Δεν ήταν δυνατή η ανάγνωση των συναλλαγών του πορτοφολιού. Δοκιμάστε ξανά."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Δεν ήταν δυνατή η επαναφορά του αντιγράφου ασφαλείας. Δοκιμάστε ξανά."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Δεν ήταν δυνατή η επαναφορά του πορτοφολιού. Ελέγξτε τα στοιχεία που εισαγάγατε και δοκιμάστε ξανά"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Δεν ήταν δυνατή η αποθήκευση του αντιγράφου ασφαλείας εκεί. Ελέγξτε τον φάκελο και δοκιμάστε ξανά."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Δεν ήταν δυνατή η αποθήκευση του αρχείου εκεί. Ελέγξτε τον φάκελο και δοκιμάστε ξανά."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Δεν ήταν δυνατή η αποθήκευση των ρυθμίσεών σας. Δοκιμάστε ξανά"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Δεν ήταν δυνατή η ενεργοποίηση των προεπισκοπήσεων. Δοκιμάστε ξανά"
+
+msgid "Counting…"
+msgstr "Καταμέτρηση…"
+
+msgid "Create a new wallet"
+msgstr "Δημιουργία νέου πορτοφολιού"
+
+msgid "Create a wallet"
+msgstr "Δημιουργία πορτοφολιού"
+
+msgid "Create asset"
+msgstr "Δημιουργία περιουσιακού στοιχείου"
+
+msgid "Create wallet"
+msgstr "Δημιουργία πορτοφολιού"
+
+msgid "Create {}"
+msgstr "Δημιουργία {}"
+
+msgid "Created asset {}"
+msgstr "Δημιουργήθηκε περιουσιακό στοιχείο {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Η δημιουργία κοστίζει {} RTM. Κάθε έκδοση κοστίζει επιπλέον {} RTM. Το δίκτυο ορίζει αυτή την προμήθεια. Κάθε όνομα κατοχυρώνεται από όποιον το δηλώσει πρώτος."
+
+msgid "Creation fee"
+msgstr "Προμήθεια δημιουργίας"
+
+msgid "Currency"
+msgstr "Νόμισμα"
+
+msgid "Current password"
+msgstr "Τρέχων κωδικός πρόσβασης"
+
+msgid "Custom"
+msgstr "Προσαρμοσμένη"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Προσαρμοσμένη προμήθεια (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Προσαρμογή · {} sat/vB"
+
+msgid "Dark"
+msgstr "Σκοτεινό"
+
+msgid "Data (OP_RETURN)"
+msgstr "Δεδομένα (OP_RETURN)"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Οι ημερομηνίες του αρχείου εμφανίζονται σε αυτή τη ζώνη ώρας. Για να την αλλάξετε, ανοίξτε Ρυθμίσεις → Ώρα, ενεργοποιήστε την επιλογή «Χειροκίνητη ρύθμιση ζώνης ώρας» και επιλέξτε ζώνη ώρας."
+
+msgid "Day"
+msgstr "Ημέρα"
+
+msgid "Days"
+msgstr "Ημέρες"
+
+msgid "Dec"
+msgstr "Δεκ"
+
+msgid "December"
+msgstr "Δεκέμβριος"
+
+msgid "Decimal places"
+msgstr "Δεκαδικά ψηφία"
+
+msgid "Decimals"
+msgstr "Δεκαδικά"
+
+msgid "Decimals: {}"
+msgstr "Δεκαδικά: {}"
+
+msgid "Delete"
+msgstr "Διαγραφή"
+
+msgid "Delete {}"
+msgstr "Διαγραφή {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Διαγραφή {}; Το όνομα θα πάψει να εμφανίζεται και στις καταχωρίσεις του ιστορικού."
+
+msgid "Details"
+msgstr "Λεπτομέρειες"
+
+msgid "Digits only"
+msgstr "Μόνο ψηφία"
+
+msgid "Dismiss"
+msgstr "Κλείσιμο"
+
+msgid "Dismiss the 2FA line"
+msgstr "Απόκρυψη ειδοποίησης 2FA"
+
+msgid "Don't send"
+msgstr "Μην στείλετε"
+
+msgid "Done"
+msgstr "Ολοκλήρωση"
+
+msgid "Download block headers"
+msgstr "Λήψη κεφαλίδων μπλοκ"
+
+msgid "Downloading headers"
+msgstr "Λήψη κεφαλίδων"
+
+msgid "Downloading headers, {}"
+msgstr "Λήψη κεφαλίδων, {}"
+
+msgid "Downloading older headers"
+msgstr "Λήψη παλαιότερων κεφαλίδων"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Λαμβάνει μια εικόνα προεπισκόπησης από την πύλη IPFS μόνο όταν ανοίγετε ένα περιουσιακό στοιχείο."
+
+msgid "Dropped"
+msgstr "Αφαιρέθηκε"
+
+msgid "Dump file"
+msgstr "Αρχείο dump"
+
+msgid "Duration is too large"
+msgstr "Η διάρκεια είναι πολύ μεγάλη"
+
+msgid "Dust"
+msgstr "Σκόνη"
+
+msgid "ETA line"
+msgstr "Γραμμή αναμενόμενης ώρας"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Κάθε έκδοση δημιουργεί ακριβώς τόσα token. Η ποσότητα ορίζεται κατά τη δημιουργία του περιουσιακού στοιχείου και δεν αλλάζει."
+
+msgid "Economy"
+msgstr "Οικονομική"
+
+msgid "Edit contact"
+msgstr "Επεξεργασία επαφής"
+
+msgid "Edit label"
+msgstr "Επεξεργασία ετικέτας"
+
+msgid "Edit label of {}"
+msgstr "Επεξεργασία ετικέτας {}"
+
+msgid "Edit transaction label"
+msgstr "Επεξεργασία ετικέτας συναλλαγής"
+
+msgid "Edit {}"
+msgstr "Επεξεργασία {}"
+
+msgid "Electrum servers"
+msgstr "Διακομιστές Electrum"
+
+msgid "Electrum, verified"
+msgstr "Electrum, με επαλήθευση"
+
+msgid "Empty script"
+msgstr "Κενό script"
+
+msgid "Empty: use the curated servers"
+msgstr "Κενό: χρήση των επιλεγμένων διακομιστών"
+
+msgid "Enable Electrum"
+msgstr "Ενεργοποίηση Electrum"
+
+msgid "End date"
+msgstr "Ημερομηνία λήξης"
+
+msgid "Enter 0 to 8."
+msgstr "Εισάγετε από 0 έως 8."
+
+msgid "Enter a duration"
+msgstr "Εισάγετε διάρκεια"
+
+msgid "Enter a file name for the backup."
+msgstr "Εισάγετε όνομα αρχείου για το αντίγραφο ασφαλείας."
+
+msgid "Enter a file name for the export."
+msgstr "Εισάγετε ένα όνομα αρχείου για την εξαγωγή."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Εισάγετε έναν αριθμό από 1 έως 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Εισάγετε έναν αριθμό όπως το 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Εισάγετε αριθμό λεπτών"
+
+msgid "Enter a password."
+msgstr "Εισάγετε κωδικό πρόσβασης."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Εισάγετε μια έγκυρη φράση 12 ή 24 λέξεων"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Εισάγετε μια έγκυρη διεύθυνση RTM για να λάβετε τις μονάδες που θα εκδοθούν."
+
+msgid "Enter a whole number"
+msgstr "Εισάγετε έναν ακέραιο αριθμό"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Εισάγετε έναν ακέραιο αριθμό από 1 έως 21.000.000.000."
+
+msgid "Enter an amount"
+msgstr "Εισάγετε ένα ποσό"
+
+msgid "Enter an amount above zero"
+msgstr "Εισάγετε ένα ποσό μεγαλύτερο του μηδενός"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Εισάγετε αριθμό λεπτών από 1 έως 60"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Εισάγετε τον κωδικό από την εφαρμογή ελέγχου ταυτότητας."
+
+msgid "Enter the password the backup was made with."
+msgstr "Εισάγετε τον κωδικό πρόσβασης με τον οποίο δημιουργήθηκε το αντίγραφο ασφαλείας."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Εισάγετε τη διαδρομή του αρχείου dumpwallet"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Εισαγάγετε τον κωδικό επαναφοράς που αποθηκεύσατε όταν ενεργοποιήσατε τον έλεγχο ταυτότητας δύο παραγόντων (2FA), καθώς και τον κωδικό πρόσβασής σας. Ο έλεγχος 2FA απενεργοποιείται, ενώ το πορτοφόλι παραμένει κλειδωμένο."
+
+msgid "Enter the reset code."
+msgstr "Εισάγετε τον κωδικό επαναφοράς."
+
+msgid "Enter the wallet password."
+msgstr "Εισάγετε τον κωδικό πρόσβασης του πορτοφολιού."
+
+msgid "Enter your WIF private key"
+msgstr "Εισάγετε το ιδιωτικό κλειδί WIF"
+
+msgid "Enter your account xpub"
+msgstr "Εισάγετε το xpub του λογαριασμού σας"
+
+msgid "Enter your current password"
+msgstr "Εισάγετε τον τρέχοντα κωδικό πρόσβασης"
+
+msgid "Enter your password"
+msgstr "Εισαγάγετε τον κωδικό πρόσβασής σας"
+
+msgid "Enter your password first"
+msgstr "Εισάγετε πρώτα τον κωδικό πρόσβασής σας"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Εισαγάγετε τις λέξεις ανάκτησης και τον κωδικό πρόσβασής σας. Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) απενεργοποιείται, ενώ το πορτοφόλι παραμένει κλειδωμένο."
+
+msgid "Enter your recovery words."
+msgstr "Εισάγετε τις λέξεις ανάκτησης."
+
+msgid "Estimating time left"
+msgstr "Υπολογισμός χρόνου που απομένει"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Υπερβαίνει το ποσό που κατέχει το πορτοφόλι ({})"
+
+msgid "Explorer links"
+msgstr "Σύνδεσμοι προς τον εξερευνητή"
+
+msgid "Explorer notice"
+msgstr "Ειδοποίηση εξερευνητή"
+
+msgid "Explorer notice text"
+msgstr "Κείμενο ειδοποίησης εξερευνητή"
+
+msgid "Export"
+msgstr "Εξαγωγή"
+
+msgid "Export transactions"
+msgstr "Εξαγωγή συναλλαγών"
+
+msgid "Export transactions…"
+msgstr "Εξαγωγή συναλλαγών…"
+
+msgid "Exported {} to {}"
+msgstr "Ολοκληρώθηκε η εξαγωγή ({}) με προορισμό {}"
+
+msgid "Factory"
+msgstr "Εργοστασιακή"
+
+msgid "Failed to get a receive address"
+msgstr "Δεν ήταν δυνατή η ανάκτηση διεύθυνσης λήψης"
+
+msgid "Failed to load activity history"
+msgstr "Αποτυχία φόρτωσης ιστορικού δραστηριοτήτων"
+
+msgid "Failed to load assets"
+msgstr "Αποτυχία φόρτωσης περιουσιακών στοιχείων"
+
+msgid "Failed to load futures locks"
+msgstr "Αποτυχία φόρτωσης των κλειδωμάτων πληρωμών Future"
+
+msgid "Failed to load the address book"
+msgstr "Αποτυχία φόρτωσης του βιβλίου διευθύνσεων"
+
+msgid "Failed to load your addresses"
+msgstr "Αποτυχία φόρτωσης των διευθύνσεών σας"
+
+msgid "Failed to save the label"
+msgstr "Αποτυχία αποθήκευσης της ετικέτας"
+
+msgid "Fallback note"
+msgstr "Σημείωση εναλλακτικής"
+
+msgid "Fast"
+msgstr "Γρήγορη"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Η γρήγορη λειτουργία μπορεί να μην εντοπίσει token που σας έστειλαν άλλοι. Η ιδιωτική λειτουργία τα εντοπίζει."
+
+msgid "Fast mode privacy note"
+msgstr "Σημείωση ιδιωτικότητας γρήγορης λειτουργίας"
+
+msgid "Fast mode tokens note"
+msgstr "Σημείωση για τα token στη γρήγορη λειτουργία"
+
+msgid "Feb"
+msgstr "Φεβ"
+
+msgid "February"
+msgstr "Φεβρουάριος"
+
+msgid "Fee"
+msgstr "Προμήθεια"
+
+msgid "Fee breakdown"
+msgstr "Ανάλυση προμήθειας"
+
+msgid "Fee included"
+msgstr "Η προμήθεια περιλαμβάνεται"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Η προμήθεια πρέπει να είναι 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Η προμήθεια πρέπει να είναι {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Προμήθεια {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Λαμβάνει την τρέχουσα τιμή του RTM από το CoinGecko. Το αίτημα αποκαλύπτει τη διεύθυνση IP σας στο CoinGecko."
+
+msgid "Few peers connected ({})"
+msgstr "Λίγοι συνδεδεμένοι ομότιμοι κόμβοι ({})"
+
+msgid "Fiat"
+msgstr "Παραστατικό νόμισμα"
+
+msgid "Final"
+msgstr "Τελική"
+
+msgid "Finish up"
+msgstr "Ολοκλήρωση"
+
+msgid "Finishing up"
+msgstr "Ολοκλήρωση"
+
+msgid "First transaction"
+msgstr "Πρώτη συναλλαγή"
+
+msgid "From"
+msgstr "Από"
+
+msgid "Full history cost"
+msgstr "Κόστος πλήρους ιστορικού"
+
+msgid "Fully synchronized"
+msgstr "Πλήρως συγχρονισμένο"
+
+msgid "Future locked"
+msgstr "Κλειδωμένη πληρωμή Future"
+
+msgid "Future unlocked"
+msgstr "Ξεκλειδωμένη πληρωμή Future"
+
+msgid "Futures"
+msgstr "Πληρωμές Future"
+
+msgid "Futures history"
+msgstr "Ιστορικό futures"
+
+msgid "General"
+msgstr "Γενικά"
+
+msgid "Header {} of {}"
+msgstr "Κεφαλίδα {} από {}"
+
+msgid "Hide"
+msgstr "Απόκρυψη"
+
+msgid "Hide WIF"
+msgstr "Απόκρυψη WIF"
+
+msgid "Hide password"
+msgstr "Απόκρυψη κωδικού"
+
+msgid "Hide words"
+msgstr "Απόκρυψη λέξεων"
+
+msgid "Hides in {}:{}"
+msgstr "Απόκρυψη σε {}:{}"
+
+msgid "History"
+msgstr "Ιστορικό"
+
+msgid "Home"
+msgstr "Αρχική"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} γραμμές)"
+
+msgid "Hours"
+msgstr "Ώρες"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Πόσες φορές μπορεί να εκδώσει token ο ιδιοκτήτης. Μέγιστη προσφορά = ποσότητα ανά έκδοση × αριθμός εκδόσεων."
+
+msgid "How to change the time zone"
+msgstr "Πώς να αλλάξετε τη ζώνη ώρας"
+
+msgid "I don't know"
+msgstr "Δεν ξέρω"
+
+msgid "I have saved this"
+msgstr "Το έχω αποθηκεύσει"
+
+msgid "I understand — locked over one year"
+msgstr "Κατανοώ — κλείδωμα για πάνω από έναν χρόνο"
+
+msgid "I understand — locked over ten years"
+msgstr "Κατανοώ — κλείδωμα για πάνω από δέκα χρόνια"
+
+msgid "I understand, make a new address"
+msgstr "Κατανοώ. Δημιουργήστε νέα διεύθυνση"
+
+msgid "I wrote them down"
+msgstr "Τις κατέγραψα"
+
+msgid "IPFS asset previews"
+msgstr "Προεπισκοπήσεις περιουσιακών στοιχείων μέσω IPFS"
+
+msgid "IPFS hash"
+msgstr "Hash IPFS"
+
+msgid "IPFS hash (optional)"
+msgstr "Hash IPFS (προαιρετικό)"
+
+msgid "Idle minutes"
+msgstr "Λεπτά αδράνειας"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Αν χάσετε αυτό το αρχείο πορτοφολιού και δεν έχετε αντίγραφο ασφαλείας του, όλα τα νομίσματα που στέλνονται σε νέα διεύθυνση χάνονται."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Αν απενεργοποιήσετε αυτή την επιλογή, όποιος έχει πρόσβαση σε αυτόν τον υπολογιστή μπορεί να κάνει αποστολές όσο το πορτοφόλι είναι ξεκλειδωμένο."
+
+msgid "Import a dump file"
+msgstr "Εισαγωγή αρχείου dump"
+
+msgid "Import a private key"
+msgstr "Εισαγωγή ιδιωτικού κλειδιού"
+
+msgid "Import a wallet"
+msgstr "Εισαγωγή πορτοφολιού"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Η εισαγωγή ακυρώθηκε — το WIF καθαρίστηκε"
+
+msgid "Import progress"
+msgstr "Πρόοδος εισαγωγής"
+
+msgid "Import progress bar"
+msgstr "Γραμμή προόδου εισαγωγής"
+
+msgid "Import wallet"
+msgstr "Εισαγωγή πορτοφολιού"
+
+msgid "Import warnings heading"
+msgstr "Τίτλος προειδοποιήσεων εισαγωγής"
+
+msgid "Include dust in consolidation"
+msgstr "Συμπερίληψη σκόνης στη συγχώνευση"
+
+msgid "Incoming"
+msgstr "Εισερχόμενα"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Εισερχόμενα νομίσματα σε συναλλαγές που δεν βρίσκονται ακόμα σε μπλοκ."
+
+msgid "Incoming locks"
+msgstr "Εισερχόμενα κλειδώματα"
+
+msgid "Info: {}"
+msgstr "Πληροφορίες: {}"
+
+msgid "Ink"
+msgstr "Μελάνι"
+
+msgid "Input Consolidation"
+msgstr "Συγχώνευση εισόδων"
+
+msgid "Input consolidation"
+msgstr "Συγχώνευση εισόδων"
+
+msgid "Inputs"
+msgstr "Είσοδοι"
+
+msgid "Inputs ({})"
+msgstr "Είσοδοι ({})"
+
+msgid "Instant"
+msgstr "Άμεση"
+
+msgid "Instant Send"
+msgstr "Άμεση αποστολή"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Οι έλεγχοι άμεσης επιβεβαίωσης και ChainLock δεν είναι προς το παρόν διαθέσιμοι. Οι πληρωμές εξακολουθούν να φτάνουν."
+
+msgid "InstantSend locked"
+msgstr "Κλειδωμένο από InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Κλειδωμένο από InstantSend — το δίκτυο έχει κλειδώσει αυτή την πληρωμή."
+
+msgid "Internal"
+msgstr "Εσωτερικό"
+
+msgid "Jan"
+msgstr "Ιαν"
+
+msgid "January"
+msgstr "Ιανουάριος"
+
+msgid "Jul"
+msgstr "Ιούλ"
+
+msgid "July"
+msgstr "Ιούλιος"
+
+msgid "Jun"
+msgstr "Ιούν"
+
+msgid "June"
+msgstr "Ιούνιος"
+
+msgid "Keep it locked"
+msgstr "Διατήρηση κλειδώματος"
+
+msgid "Keep it on"
+msgstr "Να παραμείνει ενεργός"
+
+msgid "Keep open"
+msgstr "Να παραμείνει ανοιχτό"
+
+msgid "K… (compressed)"
+msgstr "K… (συμπιεσμένο)"
+
+msgid "Label"
+msgstr "Ετικέτα"
+
+msgid "Label caption"
+msgstr "Ετικέτα"
+
+msgid "Label saved"
+msgstr "Η ετικέτα αποθηκεύτηκε"
+
+msgid "Language"
+msgstr "Γλώσσα"
+
+msgid "Later"
+msgstr "Αργότερα"
+
+msgid "Latest release: {}"
+msgstr "Τελευταία έκδοση: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Τελευταία έκδοση: {}  ·  διαθέσιμη ενημέρωση"
+
+msgid "Leave"
+msgstr "Έξοδος"
+
+msgid "Leave onboarding?"
+msgstr "Έξοδος από την αρχική ρύθμιση;"
+
+msgid "Less than a minute left"
+msgstr "Απομένει λιγότερο από ένα λεπτό"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Επιτρέπει στον ιδιοκτήτη να αλλάξει αυτές τις ρυθμίσεις σε μια μεταγενέστερη έκδοση του Raptor Lite."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Άδειες: Το Raptor Lite διατίθεται με άδεια MIT (βλ. LICENSE). Βασίζεται στην εργαλειοθήκη Slint και στα πακέτα secp256k1 και zeroize."
+
+msgid "Light"
+msgstr "Φωτεινό"
+
+msgid "Link"
+msgstr "Σύνδεσμος"
+
+msgid "Load preview"
+msgstr "Φόρτωση προεπισκόπησης"
+
+msgid "Load preview?"
+msgstr "Φόρτωση προεπισκόπησης;"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Να φορτωθεί η προεπισκόπηση από {}; Η πύλη μαθαίνει τη διεύθυνση IP σας και το περιουσιακό στοιχείο που ανοίξατε."
+
+msgid "Loading activity…"
+msgstr "Φόρτωση δραστηριότητας…"
+
+msgid "Loading addresses…"
+msgstr "Φόρτωση διευθύνσεων…"
+
+msgid "Loading older activity…"
+msgstr "Φόρτωση παλαιότερης δραστηριότητας…"
+
+msgid "Loading preview"
+msgstr "Φόρτωση προεπισκόπησης"
+
+msgid "Loading preview…"
+msgstr "Φόρτωση προεπισκόπησης…"
+
+msgid "Loading services settings"
+msgstr "Φόρτωση ρυθμίσεων υπηρεσιών"
+
+msgid "Loading settings"
+msgstr "Φόρτωση ρυθμίσεων"
+
+msgid "Loading transaction"
+msgstr "Φόρτωση συναλλαγής"
+
+msgid "Loading your settings…"
+msgstr "Φόρτωση των ρυθμίσεών σας…"
+
+msgid "Loading…"
+msgstr "Φόρτωση…"
+
+msgid "Lock"
+msgstr "Κλείδωμα"
+
+msgid "Lock amount "
+msgstr "Ποσό κλειδώματος "
+
+msgid "Lock countdown "
+msgstr "Αντίστροφη μέτρηση μέχρι το ξεκλείδωμα "
+
+msgid "Lock now"
+msgstr "Κλείδωμα τώρα"
+
+msgid "Lock wallet"
+msgstr "Κλείδωμα πορτοφολιού"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Κλείδωμα — πληρωμή Future που παραμένει κλειδωμένη μέχρι να συμπληρωθεί ο καθορισμένος αριθμός μπλοκ ή να περάσει το καθορισμένο χρονικό διάστημα, οπότε ξεκλειδώνει."
+
+msgid "Locked"
+msgstr "Κλειδωμένο"
+
+msgid "Locked (futures)"
+msgstr "Κλειδωμένα (πληρωμές Future)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Κλειδωμένο (χωρίς κανόνα ξεκλειδώματος)"
+
+msgid "Locked futures balance "
+msgstr "Υπόλοιπο κλειδωμένων πληρωμών Future "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Κλειδωμένο για πάνω από έναν χρόνο — λείπει η επιβεβαίωση «Κατανοώ»"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Κλειδωμένο πάνω από δέκα χρόνια — λείπουν οι επιβεβαιώσεις «Κατανοώ»"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Παραμένει κλειδωμένο για {} μετά την επιβεβαίωση της συναλλαγής{}{}. Δεν μπορεί να ξοδευτεί νωρίτερα."
+
+msgid "Locked: {}"
+msgstr "Κλειδωμένο: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Κλειδωμένο: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Κλειδώνει σε {}"
+
+msgid "Lost your authenticator"
+msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
+
+msgid "Lost your authenticator?"
+msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
+
+msgid "Make this a Future"
+msgstr "Αποστολή ως πληρωμή Future"
+
+msgid "Manually adjust time zone"
+msgstr "Χειροκίνητη ρύθμιση ζώνης ώρας"
+
+msgid "Mar"
+msgstr "Μαρ"
+
+msgid "March"
+msgstr "Μάρτιος"
+
+msgid "Maturing"
+msgstr "Υπό ωρίμανση"
+
+msgid "Maturing balance "
+msgstr "Υπόλοιπο υπό ωρίμανση "
+
+msgid "Max 0.01 RTM"
+msgstr "Μέγ. 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Η επιλογή μέγιστου ποσού δεν υποστηρίζεται ακόμα για πληρωμές Future. Εισάγετε συγκεκριμένο ποσό"
+
+msgid "Maximize"
+msgstr "Μεγιστοποίηση"
+
+msgid "Maximum supply"
+msgstr "Μέγιστη προσφορά"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Μέγιστη προσφορά: {} × {} εκδόσεις = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Μέγιστη προσφορά: {} × {} εκδόσεις = {} {}"
+
+msgid "May"
+msgstr "Μάι"
+
+msgid "Menu"
+msgstr "Μενού"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Μη επαληθευμένα μεταδεδομένα — η αποστολή είναι απενεργοποιημένη."
+
+msgid "Mine"
+msgstr "Δική μου"
+
+msgid "Mined"
+msgstr "Εξορύχθηκε"
+
+msgid "Miner fee"
+msgstr "Προμήθεια εξορυκτή"
+
+msgid "Miner fee "
+msgstr "Προμήθεια εξορυκτή "
+
+msgid "Miner fee {}"
+msgstr "Προμήθεια εξορυκτή {}"
+
+msgid "Minimize"
+msgstr "Ελαχιστοποίηση"
+
+msgid "Minimum"
+msgstr "Ελάχιστο"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Ελάχιστο · {} sat/vB (προεπιλογή πορτοφολιού)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Ανταμοιβές εξόρυξης ή smartnode. Μπορούν να ξοδευτούν μετά από 101 επιβεβαιώσεις."
+
+msgid "Mining reward"
+msgstr "Ανταμοιβή εξόρυξης"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Ανταμοιβή εξόρυξης + ανταμοιβή smartnode"
+
+msgid "Mint"
+msgstr "Έκδοση"
+
+msgid "Mint fee"
+msgstr "Προμήθεια έκδοσης"
+
+msgid "Mint to"
+msgstr "Έκδοση σε"
+
+msgid "Mint to another wallet?"
+msgstr "Έκδοση σε άλλο πορτοφόλι;"
+
+msgid "Mint to {}"
+msgstr "Έκδοση σε {}"
+
+msgid "Mint {}"
+msgstr "Έκδοση {}"
+
+msgid "Mint {} {}"
+msgstr "Έκδοση {} {}"
+
+msgid "Minted asset"
+msgstr "Εκδόθηκε περιουσιακό στοιχείο"
+
+msgid "Minted to"
+msgstr "Παραλήπτης έκδοσης"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Εκδόθηκε σε {} · εκτός αυτού του πορτοφολιού"
+
+msgid "Minted {}"
+msgstr "Εκδόθηκε {}"
+
+msgid "Minted {} {}"
+msgstr "Εκδόθηκαν {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Εκδόσεις: {} από {} ({} {} από {} {})"
+
+msgid "Minutes"
+msgstr "Λεπτά"
+
+msgid "Month"
+msgstr "Μήνας"
+
+msgid "More RTM decimal places"
+msgstr "Περισσότερα δεκαδικά ψηφία RTM"
+
+msgid "Must be more than zero"
+msgstr "Πρέπει να είναι μεγαλύτερο από το μηδέν"
+
+msgid "My address"
+msgstr "Η διεύθυνσή μου"
+
+msgid "My address copied"
+msgstr "Η διεύθυνσή μου αντιγράφηκε"
+
+msgid "My addresses"
+msgstr "Οι διευθύνσεις μου"
+
+msgid "Name"
+msgstr "Όνομα"
+
+msgid "Name is required"
+msgstr "Το όνομα είναι υποχρεωτικό"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Το όνομα υπερβαίνει το όριο των 200 bytes"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Το όνομα υπερβαίνει το όριο των 64 χαρακτήρων"
+
+msgid "Name looks free."
+msgstr "Το όνομα φαίνεται ελεύθερο."
+
+msgid "Name or address"
+msgstr "Όνομα ή διεύθυνση"
+
+msgid "Name this address"
+msgstr "Ονομάστε αυτή τη διεύθυνση"
+
+msgid "Names are at most 64 characters"
+msgstr "Τα ονόματα μπορούν να έχουν έως 64 χαρακτήρες"
+
+msgid "Names must not contain control characters"
+msgstr "Τα ονόματα δεν πρέπει να περιέχουν χαρακτήρες ελέγχου"
+
+msgid "Network"
+msgstr "Δίκτυο"
+
+msgid "Network and peers"
+msgstr "Δίκτυο και ομότιμοι κόμβοι"
+
+msgid "Network error"
+msgstr "Σφάλμα δικτύου"
+
+msgid "Network fee"
+msgstr "Προμήθεια δικτύου"
+
+msgid "New address"
+msgstr "Νέα διεύθυνση"
+
+msgid "New address error {}"
+msgstr "Σφάλμα νέας διεύθυνσης {}"
+
+msgid "New contact"
+msgstr "Νέα επαφή"
+
+msgid "New key"
+msgstr "Νέο κλειδί"
+
+msgid "New key: "
+msgstr "Νέο κλειδί: "
+
+msgid "New password"
+msgstr "Νέος κωδικός πρόσβασης"
+
+msgid "Next"
+msgstr "Επόμενο"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Δεν έχει οριστεί διακομιστής Electrum. Προσθέστε πρώτα έναν στις Ρυθμίσεις."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Δεν έχει οριστεί διακομιστής Electrum. Προσθέστε έναν στις Ρυθμίσεις και δοκιμάστε ξανά"
+
+msgid "No activity yet"
+msgstr "Δεν υπάρχει δραστηριότητα ακόμα"
+
+msgid "No address yet"
+msgstr "Δεν υπάρχει διεύθυνση ακόμα"
+
+msgid "No addresses yet"
+msgstr "Δεν υπάρχουν διευθύνσεις ακόμα"
+
+msgid "No asset selected"
+msgstr "Δεν έχει επιλεγεί περιουσιακό στοιχείο"
+
+msgid "No assets yet"
+msgstr "Δεν υπάρχουν περιουσιακά στοιχεία ακόμα"
+
+msgid "No file chosen yet."
+msgstr "Δεν έχει επιλεγεί αρχείο ακόμα."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Δεν είναι διαθέσιμο παράθυρο επιλογής αρχείου. Εγκαταστήστε xdg-desktop-portal ή zenity και δοκιμάστε ξανά."
+
+msgid "No frozen dust"
+msgstr "Δεν υπάρχει παγωμένη σκόνη"
+
+msgid "No futures yet"
+msgstr "Δεν υπάρχουν futures ακόμα"
+
+msgid "No incoming locks"
+msgstr "Κανένα εισερχόμενο κλείδωμα"
+
+msgid "No label"
+msgstr "Χωρίς ετικέτα"
+
+msgid "No matches"
+msgstr "Κανένα αποτέλεσμα"
+
+msgid "No outgoing locks"
+msgstr "Κανένα εξερχόμενο κλείδωμα"
+
+msgid "No peers"
+msgstr "Κανένας ομότιμος κόμβος"
+
+msgid "No peers connected"
+msgstr "Κανένας συνδεδεμένος ομότιμος κόμβος"
+
+msgid "No preview"
+msgstr "Καμία προεπισκόπηση"
+
+msgid "No preview."
+msgstr "Καμία προεπισκόπηση."
+
+msgid "No price available"
+msgstr "Δεν διατίθεται τιμή"
+
+msgid "No saved addresses yet"
+msgstr "Δεν υπάρχουν αποθηκευμένες διευθύνσεις"
+
+msgid "No transactions in this range"
+msgstr "Δεν υπάρχουν συναλλαγές σε αυτό το διάστημα"
+
+msgid "No transactions match this search"
+msgstr "Καμία συναλλαγή δεν ταιριάζει με αυτή την αναζήτηση"
+
+msgid "No unique IDs"
+msgstr "Κανένα μοναδικό αναγνωριστικό"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Δεν υπάρχει ακόμα πορτοφόλι — πρώτα δημιουργήστε ή επαναφέρετε ένα"
+
+msgid "Node reward"
+msgstr "Ανταμοιβή κόμβου"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Κόμβοι, Electrum και διακομιστής μεσολάβησης"
+
+msgid "Normal"
+msgstr "Κανονική"
+
+msgid "Not a valid address"
+msgstr "Μη έγκυρη διεύθυνση"
+
+msgid "Not accepted"
+msgstr "Δεν έγινε δεκτή"
+
+msgid "Not allowed"
+msgstr "Δεν επιτρέπεται"
+
+msgid "Not confirmed in time"
+msgstr "Δεν επιβεβαιώθηκε εγκαίρως"
+
+msgid "Not enough RTM. You need "
+msgstr "Δεν υπάρχουν αρκετά RTM. Χρειάζεστε "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Δεν υπάρχουν αρκετά RTM. Χρειάζεστε {} RTM για την προμήθεια."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Ανεπαρκή κεφάλαια. Η αποστολή απαιτεί {} RTM, αλλά μόνο {} RTM μπορούν να ξοδευτούν"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Ανεπαρκή κεφάλαια. Η αποστολή χρειάζεται την κλειδωμένη εγγύηση του smartnode. Ξεκλειδώστε την από τα Εργαλεία μόνο αν σκοπεύετε να τερματίσετε αυτό το smartnode."
+
+msgid "Not found"
+msgstr "Δεν βρέθηκε"
+
+msgid "Not now"
+msgstr "Όχι τώρα"
+
+msgid "Not sent"
+msgstr "Δεν στάλθηκε"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Δεν υπάρχει τίποτα προς συγχώνευση κάτω από {} RTM."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Δεν καταγράφηκε τίποτα· μπορείτε να στείλετε ξανά"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Δεν στάλθηκε τίποτα. Ελέγξτε το σχέδιο και δοκιμάστε ξανά"
+
+msgid "Nov"
+msgstr "Νοέ"
+
+msgid "November"
+msgstr "Νοέμβριος"
+
+msgid "Number is too large"
+msgstr "Ο αριθμός είναι πολύ μεγάλος"
+
+msgid "Number of mints"
+msgstr "Αριθμός εκδόσεων"
+
+msgid "Oct"
+msgstr "Οκτ"
+
+msgid "October"
+msgstr "Οκτώβριος"
+
+msgid "Off"
+msgstr "Ανενεργό"
+
+msgid "Old key"
+msgstr "Παλιό κλειδί"
+
+msgid "Old key: "
+msgstr "Παλιό κλειδί: "
+
+msgid "One"
+msgstr "Ένα"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Μία εκτέλεση δεν αρκεί για την ολοκλήρωση της συγχώνευσης. Ορισμένες από τις νέες εξόδους θα παραμείνουν κάτω από το όριο. Περιμένετε να επιβεβαιωθούν οι συναλλαγές αυτής της εκτέλεσης (συνήθως μετά από 1 μπλοκ) και έπειτα εκτελέστε ξανά το εργαλείο συγχώνευσης."
+
+msgid "Only if the wallet has one"
+msgstr "Μόνο αν το πορτοφόλι έχει μία"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Εμπιστευτείτε το νέο πιστοποιητικό του {} μόνο αν γνωρίζετε ότι ο διακομιστής άλλαξε το κλειδί του. Αν δεν είστε βέβαιοι, επιλέξτε «Ακύρωση». Το πορτοφόλι θα συνεχίσει να χρησιμοποιεί τους άλλους διακομιστές του"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Μόνο όταν δημιουργείτε περιουσιακό στοιχείο. Στέλνει το όνομα που επιλέγετε στο explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Άνοιγμα"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Ανοίξτε το 6uplabs.com στον περιηγητή σας"
+
+msgid "Open Input Consolidation"
+msgstr "Άνοιγμα συγχώνευσης εισόδων"
+
+msgid "Open address {} in the explorer"
+msgstr "Άνοιγμα διεύθυνσης {} στον εξερευνητή"
+
+msgid "Open asset details"
+msgstr "Άνοιγμα λεπτομερειών περιουσιακού στοιχείου"
+
+msgid "Open settings"
+msgstr "Άνοιγμα ρυθμίσεων"
+
+msgid "Open sheet"
+msgstr "Άνοιγμα φύλλου"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Ανοίξτε τον πηγαίο κώδικα και τις εκδόσεις του Raptor Lite στο GitHub"
+
+msgid "Open transaction details"
+msgstr "Άνοιγμα λεπτομερειών συναλλαγής"
+
+msgid "Open transaction in the explorer"
+msgstr "Άνοιγμα συναλλαγής στον εξερευνητή"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Ανοίξτε την εφαρμογή ελέγχου ταυτότητας και σαρώστε τον κωδικό QR ή πληκτρολογήστε το κλειδί."
+
+msgid "Optional"
+msgstr "Προαιρετικό"
+
+msgid "Other"
+msgstr "Άλλο"
+
+msgid "Outbound services"
+msgstr "Εξερχόμενες υπηρεσίες"
+
+msgid "Outgoing"
+msgstr "Εξερχόμενα"
+
+msgid "Outgoing locks"
+msgstr "Εξερχόμενα κλειδώματα"
+
+msgid "Outputs"
+msgstr "Έξοδοι"
+
+msgid "Outside this wallet"
+msgstr "Εκτός αυτού του πορτοφολιού"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Πάνω από έναν χρόνο — επιλέξτε το πλαίσιο «Κατανοώ» για να συνεχίσετε"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Πάνω από δέκα χρόνια — επιλέξτε και τα δύο πλαίσια «Κατανοώ» για να συνεχίσετε"
+
+msgid "Owner"
+msgstr "Ιδιοκτήτης"
+
+msgid "Owner address"
+msgstr "Διεύθυνση ιδιοκτήτη"
+
+msgid "Owner of "
+msgstr "Ιδιοκτήτης του "
+
+msgid "Owner of GOLD"
+msgstr "Ιδιοκτήτης του GOLD"
+
+msgid "Owner {}"
+msgstr "Ιδιοκτήτης {}"
+
+msgid "P2P only, slower"
+msgstr "Μόνο P2P, πιο αργή"
+
+msgid "P2PKH test address"
+msgstr "Δοκιμαστική διεύθυνση P2PKH"
+
+msgid "Page"
+msgstr "Σελίδα"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Γύρος {}: νέος έλεγχος για νομίσματα που έχουν ξοδευτεί και για νέες διευθύνσεις"
+
+msgid "Passphrase (optional)"
+msgstr "Φράση πρόσβασης (προαιρετική)"
+
+msgid "Password"
+msgstr "Κωδικός πρόσβασης"
+
+msgid "Password changed"
+msgstr "Ο κωδικός πρόσβασης άλλαξε"
+
+msgid "Password note"
+msgstr "Σημείωση για τον κωδικό πρόσβασης"
+
+msgid "Password tip"
+msgstr "Συμβουλή για τον κωδικό πρόσβασης"
+
+msgid "Password, words and auto-lock"
+msgstr "Κωδικός πρόσβασης, λέξεις ανάκτησης και αυτόματο κλείδωμα"
+
+msgid "Passwords do not match"
+msgstr "Οι κωδικοί πρόσβασης δεν ταιριάζουν"
+
+msgid "Payment link copied"
+msgstr "Ο σύνδεσμος πληρωμής αντιγράφηκε"
+
+msgid "Peers line"
+msgstr "Γραμμή ομότιμων κόμβων"
+
+msgid "Pending"
+msgstr "Σε εκκρεμότητα"
+
+msgid "Pending balance "
+msgstr "Υπόλοιπο σε εκκρεμότητα "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Αξίνα — ανταμοιβή εξόρυξης."
+
+msgid "Plan again at Priority"
+msgstr "Επανασχεδιασμός με «Προτεραιότητα»"
+
+msgid "Preparing the setup…"
+msgstr "Προετοιμασία της ρύθμισης…"
+
+msgid "Preview consent"
+msgstr "Συγκατάθεση για προεπισκόπηση"
+
+msgid "Preview error"
+msgstr "Σφάλμα προεπισκόπησης"
+
+msgid "Preview failed"
+msgstr "Αποτυχία προεπισκόπησης"
+
+msgid "Preview failed."
+msgstr "Αποτυχία προεπισκόπησης."
+
+msgid "Previews are off"
+msgstr "Οι προεπισκοπήσεις είναι απενεργοποιημένες"
+
+msgid "Previews are off."
+msgstr "Οι προεπισκοπήσεις είναι απενεργοποιημένες."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Η τιμή δεν είναι διαθέσιμη αυτή τη στιγμή. Νέα προσπάθεια σε λίγα λεπτά."
+
+msgid "Priority"
+msgstr "Προτεραιότητα"
+
+msgid "Priority · {} sat/vB"
+msgstr "Προτεραιότητα · {} sat/vB"
+
+msgid "Private"
+msgstr "Ιδιωτική"
+
+msgid "Private mode note"
+msgstr "Σημείωση ιδιωτικής λειτουργίας"
+
+msgid "Quit"
+msgstr "Έξοδος"
+
+msgid "RTM decimal places"
+msgstr "Δεκαδικά ψηφία RTM"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "Είσοδοι RTM {} != έξοδοι {} + προμήθεια εξόρυξης {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "Το πλεόνασμα των {} sats σε RTM προστέθηκε στην προμήθεια (χωρίς έξοδο για ρέστα)"
+
+msgid "RTM wallet by {}"
+msgstr "Πορτοφόλι RTM από {}"
+
+msgid "Raptor Lite backup"
+msgstr "Αντίγραφο ασφαλείας Raptor Lite"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Το Raptor Lite δεν μπόρεσε να διαβάσει το αρχείο ρυθμίσεων (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Το Raptor Lite εκτελείται ήδη με αυτόν τον φάκελο πορτοφολιού"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Το Raptor Lite εκτελείται ήδη με αυτόν τον φάκελο πορτοφολιού."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Το Raptor Lite στέλνει αυτά τα αιτήματα σε εξωτερικές υπηρεσίες για λογαριασμό σας. Όλες οι υπηρεσίες είναι προαιρετικές και μπορείτε να απενεργοποιήσετε όποια θέλετε."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — σετ συστατικών 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — σετ συστατικών 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Εξαγωγή dumpwallet από Raptoreum Core"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Μόνο ομότιμοι κόμβοι Raptoreum. Η σάρωση κλειδιού ή πορτοφολιού με εκτενές ιστορικό μπορεί να διαρκέσει μία ώρα ή περισσότερο."
+
+msgid "Receive"
+msgstr "Λήψη"
+
+msgid "Received"
+msgstr "Λήφθηκαν"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Τα εισερχόμενα κεφάλαια μπορούν να δαπανηθούν μετά από 1 μπλοκ, πριν εμφανιστεί η ένδειξη «Επιβεβαιωμένο»."
+
+msgid "Received {}"
+msgstr "Λήφθηκαν {}"
+
+msgid "Receiving address {}"
+msgstr "Διεύθυνση λήψης {}"
+
+msgid "Recent activity"
+msgstr "Πρόσφατη δραστηριότητα"
+
+msgid "Recipient"
+msgstr "Παραλήπτης"
+
+msgid "Recipient gets"
+msgstr "Ο παραλήπτης λαμβάνει"
+
+msgid "Recipient gets {}"
+msgstr "Ο παραλήπτης λαμβάνει {}"
+
+msgid "Reconnecting"
+msgstr "Συνδέεται ξανά"
+
+msgid "Reconnecting…"
+msgstr "Συνδέεται ξανά…"
+
+msgid "Recovery words"
+msgstr "Λέξεις ανάκτησης"
+
+msgid "Refused server certificate"
+msgstr "Απορρίφθηκε πιστοποιητικό διακομιστή"
+
+msgid "Repeat the new password"
+msgstr "Επαναλάβετε τον νέο κωδικό πρόσβασης"
+
+msgid "Repeat the password"
+msgstr "Επαναλάβετε τον κωδικό πρόσβασης"
+
+msgid "Replace"
+msgstr "Αντικατάσταση"
+
+msgid "Requesting address…"
+msgstr "Αίτημα για διεύθυνση…"
+
+msgid "Requests {} RTM"
+msgstr "Αίτημα για {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Ζητά {} RTM για {}"
+
+msgid "Reset code"
+msgstr "Κωδικός επαναφοράς"
+
+msgid "Reset code "
+msgstr "Κωδικός επαναφοράς "
+
+msgid "Reset network settings"
+msgstr "Επαναφορά ρυθμίσεων δικτύου"
+
+msgid "Restore"
+msgstr "Επαναφορά"
+
+msgid "Restore a wallet"
+msgstr "Επαναφορά πορτοφολιού"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Η επαναφορά ακυρώθηκε — οι λέξεις σας καθαρίστηκαν"
+
+msgid "Restore from a backup file"
+msgstr "Επαναφορά από αρχείο αντιγράφου ασφαλείας"
+
+msgid "Restore from words"
+msgstr "Επαναφορά από λέξεις ανάκτησης"
+
+msgid "Restore progress"
+msgstr "Πρόοδος επαναφοράς"
+
+msgid "Restore progress bar"
+msgstr "Γραμμή προόδου επαναφοράς"
+
+msgid "Restore wallet"
+msgstr "Επαναφορά πορτοφολιού"
+
+msgid "Resume"
+msgstr "Συνέχιση"
+
+msgid "Retrying in {} s"
+msgstr "Νέα προσπάθεια σε {} δευτ."
+
+msgid "Review"
+msgstr "Επισκόπηση"
+
+msgid "Review asset send"
+msgstr "Επισκόπηση αποστολής περιουσιακού στοιχείου"
+
+msgid "Review future send"
+msgstr "Επισκόπηση αποστολής πληρωμής Future"
+
+msgid "Review input consolidation"
+msgstr "Επισκόπηση συγχώνευσης εισόδων"
+
+msgid "Review send"
+msgstr "Επισκόπηση αποστολής"
+
+msgid "SOCKS5 proxy"
+msgstr "Διακομιστής μεσολάβησης SOCKS5"
+
+msgid "SOCKS5 proxy help"
+msgstr "Βοήθεια για τον διακομιστή μεσολάβησης SOCKS5"
+
+msgid "SOCKS5 proxy note"
+msgstr "Σημείωση για τον διακομιστή μεσολάβησης SOCKS5"
+
+msgid "SVG must be refused"
+msgstr "Το SVG πρέπει να απορριφθεί"
+
+msgid "Same as owner"
+msgstr "Διεύθυνση ιδιοκτήτη"
+
+msgid "Save"
+msgstr "Αποθήκευση"
+
+msgid "Save services"
+msgstr "Αποθήκευση ρυθμίσεων υπηρεσιών"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Αποθηκεύστε τον κωδικό επαναφοράς και έπειτα ενεργοποιήστε την επιλογή «Το έχω αποθηκεύσει»."
+
+msgid "Save wallet file…"
+msgstr "Αποθήκευση αρχείου πορτοφολιού…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Αποθηκεύει ένα αντίγραφο αυτού του πορτοφολιού, προστατευμένο με τον κωδικό πρόσβασής σας. Μην το κοινοποιείτε: όποιος έχει το αντίγραφο μπορεί επίσης να δει τις διευθύνσεις και το ιστορικό σας."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Αποθηκεύει τις συναλλαγές σας για το επιλεγμένο διάστημα σε αρχείο CSV, για χρήση σε υπολογιστικό φύλλο ή για το αρχείο σας."
+
+msgid "Saving reconnects the network"
+msgstr "Με την αποθήκευση, το πορτοφόλι συνδέεται ξανά στο δίκτυο"
+
+msgid "Saving reconnects the network."
+msgstr "Με την αποθήκευση, το πορτοφόλι συνδέεται ξανά στο δίκτυο."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης αυτόματου κλειδώματος: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Σάρωση μπλοκ για αυτό το πορτοφόλι"
+
+msgid "Scan paused"
+msgstr "Η σάρωση έχει διακοπεί προσωρινά"
+
+msgid "Scanned {} blocks"
+msgstr "Σαρώθηκαν {} μπλοκ"
+
+msgid "Scanning blocks"
+msgstr "Σάρωση μπλοκ"
+
+msgid "Scanning the blockchain"
+msgstr "Σάρωση blockchain"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Η σάρωση ξεκινά από το πρώτο μπλοκ, απαιτεί λήψη περίπου 118 MB κεφαλίδων και διαρκεί περίπου 40 λεπτά."
+
+msgid "Search"
+msgstr "Αναζήτηση"
+
+msgid "Search "
+msgstr "Αναζήτηση "
+
+msgid "Search labels"
+msgstr "Αναζήτηση ετικετών"
+
+msgid "Search label…"
+msgstr "Αναζήτηση ετικέτας…"
+
+msgid "Security"
+msgstr "Ασφάλεια"
+
+msgid "See all"
+msgstr "Προβολή όλων"
+
+msgid "Send"
+msgstr "Αποστολή"
+
+msgid "Send a future"
+msgstr "Αποστολή πληρωμής Future"
+
+msgid "Send again"
+msgstr "Στείλτε ξανά"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Αποστολή ξανά με {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Αποστολή όλων"
+
+msgid "Send all instead"
+msgstr "Εναλλακτικά, στείλτε τα όλα"
+
+msgid "Send failed: {}"
+msgstr "Η αποστολή απέτυχε: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Οι οθόνες επισκόπησης αποστολής, οι προμήθειες και οι λεπτομέρειες συναλλαγών εμφανίζουν πάντα το ακριβές ποσό."
+
+msgid "Send the combined inputs to"
+msgstr "Αποστολή των συγχωνευμένων εισόδων σε"
+
+msgid "Send wiring missing"
+msgstr "Λείπει η διαδρομή αποστολής"
+
+msgid "Sending"
+msgstr "Αποστολή"
+
+msgid "Sending 1 of {}…"
+msgstr "Αποστολή 1 από {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Η νέα αποστολή με Προτεραιότητα χρησιμοποιεί τα ίδια νομίσματα. Μόνο μία από τις δύο συναλλαγές μπορεί να επιβεβαιωθεί."
+
+msgid "Sending disabled"
+msgstr "Η αποστολή είναι απενεργοποιημένη"
+
+msgid "Sending needs your code"
+msgstr "Η αποστολή απαιτεί τον κωδικό σας"
+
+msgid "Sending needs your code (or password)."
+msgstr "Η αποστολή χρειάζεται τον κωδικό σας (ή τον κωδικό πρόσβασης)."
+
+msgid "Sending needs your password"
+msgstr "Η αποστολή απαιτεί τον κωδικό πρόσβασής σας"
+
+msgid "Sending open for {}"
+msgstr "Η αποστολή είναι διαθέσιμη για {}"
+
+msgid "Sending {} of {}…"
+msgstr "Αποστολή {} από {}…"
+
+msgid "Sending…"
+msgstr "Αποστολή…"
+
+msgid "Sent"
+msgstr "Στάλθηκαν"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Η συναλλαγή στάλθηκε μόνο σε έναν ομότιμο κόμβο — ο δεύτερος δεν τη δέχτηκε"
+
+msgid "Sent {}"
+msgstr "Αποστέλλονται {}"
+
+msgid "Sent {}…{}"
+msgstr "Στάλθηκε {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Στάλθηκε — αναμονή επιβεβαίωσης από το δίκτυο"
+
+msgid "Sep"
+msgstr "Σεπ"
+
+msgid "September"
+msgstr "Σεπτέμβριος"
+
+msgid "Server — a smartnode reward."
+msgstr "Διακομιστής — μια ανταμοιβή smartnode."
+
+msgid "Service"
+msgstr "Υπηρεσία"
+
+msgid "Services"
+msgstr "Υπηρεσίες"
+
+msgid "Services saved"
+msgstr "Οι ρυθμίσεις υπηρεσιών αποθηκεύτηκαν"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Ορίστε αριθμό μπλοκ, χρονική διάρκεια ή και τα δύο. Αν ορίσετε και τα δύο, η πληρωμή ξεκλειδώνει μόλις εκπληρωθεί η πρώτη από τις δύο προϋποθέσεις."
+
+msgid "Set it up"
+msgstr "Ρύθμιση"
+
+msgid "Set up now"
+msgstr "Ρύθμιση τώρα"
+
+msgid "Settings"
+msgstr "Ρυθμίσεις"
+
+msgid "Settings error"
+msgstr "Σφάλμα ρυθμίσεων"
+
+msgid "Setup QR code"
+msgstr "Κωδικός QR ρύθμισης"
+
+msgid "Setup key "
+msgstr "Κλειδί ρύθμισης "
+
+msgid "Sheet content"
+msgstr "Περιεχόμενο φύλλου"
+
+msgid "Show"
+msgstr "Εμφάνιση"
+
+msgid "Show "
+msgstr "Εμφάνιση "
+
+msgid "Show RTM prices"
+msgstr "Εμφάνιση τιμών RTM"
+
+msgid "Show WIF"
+msgstr "Εμφάνιση WIF"
+
+msgid "Show details"
+msgstr "Εμφάνιση λεπτομερειών"
+
+msgid "Show more"
+msgstr "Περισσότερα"
+
+msgid "Show password"
+msgstr "Εμφάνιση κωδικού"
+
+msgid "Show peers on Home"
+msgstr "Εμφάνιση ομότιμων κόμβων στην Αρχική"
+
+msgid "Show the words again"
+msgstr "Επανεμφάνιση λέξεων"
+
+msgid "Show words"
+msgstr "Εμφάνιση λέξεων"
+
+msgid "Show words (the backup)"
+msgstr "Εμφάνιση λέξεων (το αντίγραφο ασφαλείας)"
+
+msgid "Show {}"
+msgstr "Εμφάνιση {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Δεν ήταν δυνατή η εμφάνιση των λέξεων ανάκτησης — δοκιμάστε ξανά"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Εμφανίζονται μόνο εδώ, για 5 λεπτά. Μην τις κοινοποιείτε: ΕΙΝΑΙ το αντίγραφο ασφαλείας. Από τα «Εργαλεία» μπορείτε επίσης να αποθηκεύσετε ένα κρυπτογραφημένο αρχείο πορτοφολιού."
+
+msgid "Signing…"
+msgstr "Υπογραφή…"
+
+msgid "Smartnode collateral"
+msgstr "Εγγύηση smartnode"
+
+msgid "Smartnode reward"
+msgstr "Ανταμοιβή smartnode"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Ορισμένες συναλλαγές δεν έχουν σταλεί ακόμα. Θέλετε να κλείσετε παρ’ όλα αυτά;"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Πηγαίος κώδικας και εκδόσεις: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Ειδική προμήθεια (περιουσιακό στοιχείο)"
+
+msgid "Special (asset) fee {}"
+msgstr "Ειδική (περιουσιακό) προμήθεια {}"
+
+msgid "Special (future) fee"
+msgstr "Ειδική προμήθεια (Future)"
+
+msgid "Special (future) fee {}"
+msgstr "Ειδική (πληρωμή future) προμήθεια {}"
+
+msgid "Special fee"
+msgstr "Ειδική προμήθεια"
+
+msgid "Special fee "
+msgstr "Ειδική προμήθεια "
+
+msgid "Spendable"
+msgstr "Διαθέσιμο για δαπάνη"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Η δαπάνη σκόνης μαζί με νομίσματα μεγαλύτερης αξίας επιτρέπει σε έναν παρατηρητή να συσχετίσει τις διευθύνσεις σας (επίθεση σκόνης). Η επιλογή αυτή είναι απενεργοποιημένη από προεπιλογή."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Αν δαπανήσετε αυτό το νόμισμα, το smartnode παύει να λειτουργεί και να αποφέρει ανταμοιβές. Ξεκλειδώστε το νόμισμα μόνο αν σκοπεύετε να τερματίσετε τη λειτουργία αυτού του smartnode."
+
+msgid "Start date"
+msgstr "Ημερομηνία έναρξης"
+
+msgid "Start the setup again."
+msgstr "Ξεκινήστε ξανά τη ρύθμιση."
+
+msgid "Start with default settings"
+msgstr "Εκκίνηση με προεπιλεγμένες ρυθμίσεις"
+
+msgid "Starting"
+msgstr "Έναρξη"
+
+msgid "Stay"
+msgstr "Μείνετε"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Βήμα 1 από 3 — όνομα και κωδικός πρόσβασης στο θησαυροφυλάκιο."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Βήμα 2 από 3 — σημειώστε τις λέξεις."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Βήμα 3 από 3 — επαληθεύστε τρεις λέξεις."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Η σάρωση συνεχίζεται. Το υπόλοιπο δεν είναι ακόμα οριστικό. Η αποστολή παραμένει απενεργοποιημένη μέχρι να ολοκληρωθεί η σάρωση."
+
+msgid "Stop"
+msgstr "Διακοπή"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Διακοπή: {} από {} συναλλαγές στάλθηκαν. Οι υπόλοιπες δεν στάλθηκαν"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Διακοπή: {} από {} συναλλαγές στάλθηκαν. Οι υπόλοιπες δεν στάλθηκαν και οι είσοδοί τους δεν άλλαξαν"
+
+msgid "Stopping after this transaction…"
+msgstr "Διακοπή μετά από αυτή τη συναλλαγή…"
+
+msgid "Subnet"
+msgstr "Υποδίκτυο"
+
+msgid "Subnets"
+msgstr "Υποδίκτυα"
+
+msgid "Sync progress"
+msgstr "Πρόοδος συγχρονισμού"
+
+msgid "Synced"
+msgstr "Συγχρονισμένο"
+
+msgid "Synced · #1,458,817"
+msgstr "Συγχρονισμένο · #1.458.817"
+
+msgid "Synced · #{}"
+msgstr "Συγχρονισμένο · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Συγχρονισμός 0 %"
+
+msgid "Syncing {} %"
+msgstr "Συγχρονισμός {} %"
+
+msgid "System"
+msgstr "Σύστημα"
+
+msgid "System time zone"
+msgstr "Ζώνη ώρας συστήματος"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Αυτή η διεύθυνση είναι για διαφορετικό δίκτυο Raptoreum. Ελέγξτε την και δοκιμάστε ξανά"
+
+msgid "That code is not right. Try again."
+msgstr "Αυτός ο κωδικός δεν είναι σωστός. Δοκιμάστε ξανά."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Αυτό το νόμισμα δεν είναι πλέον εγγύηση smartnode σε αυτό το πορτοφόλι."
+
+msgid "That did not match this wallet."
+msgstr "Τα στοιχεία που δώσατε δεν αντιστοιχούν σε αυτό το πορτοφόλι."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Αυτό το επεκταμένο κλειδί δεν μπορεί να διαβαστεί. Επικολλήστε το ξανά, πλήρες και χωρίς αλλαγές"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Αυτό το αρχείο δεν μπορεί να διαβαστεί ως dump Raptoreum Core. Επιλέξτε το αρχείο που έγραψε το dumpwallet"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "Δεν είναι διεύθυνση Raptoreum. Ελέγξτε την και δοκιμάστε ξανά"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Αυτό το ιδιωτικό κλειδί δεν μπορεί να διαβαστεί. Επικολλήστε το ξανά, πλήρες και χωρίς αλλαγές"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Ο διακομιστής Electrum μαθαίνει τις διευθύνσεις αυτού του πορτοφολιού. Μαθαίνει επίσης τη διεύθυνση IP σας, εκτός αν χρησιμοποιείτε ενεργό διακομιστή μεσολάβησης. Το Raptor Lite διασταυρώνει τα στοιχεία του διακομιστή με τις κεφαλίδες των μπλοκ που έχει επαληθεύσει το ίδιο."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Οι διακομιστές Electrum δεν μπόρεσαν να ολοκληρώσουν το αίτημα. Χρήση του δικτύου peer-to-peer αντί γι' αυτό (αργότερο, πιο ιδιωτικό)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Οι διακομιστές Electrum αποκρίθηκαν πολύ αργά. Χρησιμοποιείται πλέον το ομότιμο δίκτυο, που είναι πιο αργό και προσφέρει μεγαλύτερη προστασία του απορρήτου."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "Το hash IPFS είναι πολύ μεγάλο (έως 128 χαρακτήρες)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Η ρύθμιση του ελέγχου ταυτότητας δύο παραγόντων (2FA) τερματίστηκε μετά από 5 λεπτά. Ξεκινήστε ξανά από Ρυθμίσεις → Ασφάλεια."
+
+msgid "The amount must be greater than 0"
+msgstr "Το ποσό πρέπει να είναι μεγαλύτερο από 0"
+
+msgid "The amount must be more than zero"
+msgstr "Το ποσό πρέπει να είναι μεγαλύτερο από το μηδέν"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Το περιουσιακό στοιχείο δεν μπόρεσε να επαληθευτεί αυτή τη στιγμή. Δοκιμάστε ξανά αργότερα"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Η προμήθεια για περιουσιακά στοιχεία άλλαξε όσο την ελέγχατε. Δεν στάλθηκε τίποτα. Ελέγξτε ξανά."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Οι εκδόσεις του περιουσιακού στοιχείου άλλαξαν όσο τις ελέγχατε. Δεν στάλθηκε τίποτα. Ελέγξτε ξανά."
+
+msgid "The certificate of "
+msgstr "Το πιστοποιητικό του "
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Δεν ήταν δυνατή η επιβεβαίωση της αλλαγής. Ξεκλειδώστε το πορτοφόλι με τον νέο σας κωδικό πρόσβασης. Αν απορριφθεί, ο παλιός σας κωδικός πρόσβασης εξακολουθεί να λειτουργεί."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Ο έλεγχος ακεραιότητας δεν ταιριάζει — ελέγξτε ξανά τις λέξεις"
+
+msgid "The code you saved"
+msgstr "Ο κωδικός που αποθηκεύσατε"
+
+msgid "The coins changed since this plan was made"
+msgstr "Τα νομίσματα άλλαξαν από τότε που δημιουργήθηκε αυτό το σχέδιο"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Τα νομίσματα παραμένουν δεσμευμένα μέχρι να επιβεβαιωθεί η συναλλαγή (έως 48 ώρες)"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Η προμήθεια δημιουργίας δεν επιστρέφεται. Το όνομα και ο αριθμός των δεκαδικών ψηφίων δεν μπορούν ποτέ να αλλάξουν."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Δεν ήταν δυνατό το άνοιγμα του φακέλου δεδομένων ή η εγγραφή σε αυτόν. Ελέγξτε τον ελεύθερο χώρο στον δίσκο και τα δικαιώματα του φακέλου. Έπειτα εκκινήστε ξανά το Raptor Lite."
+
+msgid "The draft expired — go back and send again"
+msgstr "Το προσχέδιο έληξε — επιστρέψτε και στείλτε ξανά"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Η προμήθεια αφαιρείται από αυτό το ποσό. Από το πορτοφόλι σας θα φύγει ολόκληρο το ποσό που ορίσατε"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Η προμήθεια είναι πολύ χαμηλή για το δίκτυο. Επιλέξτε υψηλότερη προμήθεια"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Το αρχείο περιέχει το ιστορικό των συναλλαγών σας σε απλό κείμενο."
+
+msgid "The future lock is too long"
+msgstr "Η διάρκεια κλειδώματος της πληρωμής Future είναι υπερβολικά μεγάλη"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Οι κεφαλίδες έχουν ληφθεί. Τα νομίσματά σας εμφανίζονται καθώς το πορτοφόλι σαρώνει τα μπλοκ. Στο μεταξύ, μπορείτε να περιηγηθείτε στην εφαρμογή και να αλλάξετε τις ρυθμίσεις. Η αποστολή, η έκδοση και η συγχώνευση παραμένουν απενεργοποιημένες μέχρι να ολοκληρωθεί η σάρωση."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Οι είσοδοι άλλαξαν μετά την κατάρτιση του σχεδίου. Δεν στάλθηκε τίποτα. Ελέγξτε ξανά το σχέδιο"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Η κλειδωμένη εγγύηση smartnode (1.800.000 RTM) παραλείπεται και παραμένει στο πορτοφόλι."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Η κλειδωμένη εγγύηση smartnode ({} RTM) εξαιρείται και παραμένει στο πορτοφόλι."
+
+msgid "The name "
+msgstr "Το όνομα "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Το όνομα GOLD υπάρχει ήδη στο δίκτυο. Δεν ξοδεύτηκε τίποτα. Επιλέξτε άλλο όνομα και δοκιμάστε ξανά."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Το όνομα δεν μπορεί να περιέχει κατακόρυφη γραμμή ή κάποιον από τους χαρακτήρες «< > : \" / \\\\ ? *»"
+
+msgid "The name cannot end with '.'"
+msgstr "Το όνομα δεν μπορεί να τελειώνει με '.'"
+
+msgid "The name cannot end with a space"
+msgstr "Το όνομα δεν μπορεί να τελειώνει με κενό"
+
+msgid "The name cannot start with '.'"
+msgstr "Το όνομα δεν μπορεί να ξεκινά με '.'"
+
+msgid "The name contains a control character"
+msgstr "Το όνομα περιέχει χαρακτήρα ελέγχου"
+
+msgid "The name is reserved on Windows"
+msgstr "Το όνομα είναι δεσμευμένο στα Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Το όνομα {} υπάρχει ήδη στο δίκτυο. Δεν ξοδεύτηκε τίποτα. Επιλέξτε άλλο όνομα και δοκιμάστε ξανά."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Το δίκτυο δεν δέχτηκε την έκδοση. Δεν ξοδεύτηκε τίποτα. Αφήστε το πορτοφόλι να ολοκληρώσει τον συγχρονισμό και δοκιμάστε ξανά."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Το δίκτυο δεν το δέχτηκε. Δεν ξοδεύτηκε τίποτα. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Το δίκτυο δεν το δέχτηκε. Δεν ξοδεύτηκε τίποτα. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Το δίκτυο δεν το δέχτηκε. Δεν ξοδεύτηκε τίποτα. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Το δίκτυο δεν αποδέχτηκε τη συναλλαγή. Δεν δαπανήθηκε τίποτα. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Το περιουσιακό στοιχείο δεν έχει συμπεριληφθεί ακόμα σε μπλοκ του δικτύου. Δεν ξοδεύτηκε τίποτα. Δοκιμάστε ξανά μετά το επόμενο μπλοκ."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Το δίκτυο έχει απενεργοποιήσει τη δημιουργία περιουσιακών στοιχείων αυτή τη στιγμή. Δοκιμάστε ξανά αργότερα."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Το δίκτυο απέρριψε αυτήν την αποστολή επειδή η προμήθεια είναι πολύ χαμηλή. Στείλτε ξανά με Προτεραιότητα."
+
+msgid "The network's asset fee is "
+msgstr "Η προμήθεια του δικτύου για περιουσιακά στοιχεία είναι "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Η προμήθεια περιουσιακού στοιχείου του δικτύου είναι 256 RTM, πάνω από το όριο 255 RTM αυτού του πορτοφολιού. Δεν στάλθηκε τίποτα."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Η προμήθεια του δικτύου για περιουσιακά στοιχεία είναι {} RTM, πάνω από το όριο των {} RTM του πορτοφολιού. Δεν στάλθηκε τίποτα."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Η προμήθεια του δικτύου για περιουσιακά στοιχεία μόλις άλλαξε. Δεν ξοδεύτηκε τίποτα. Δοκιμάστε ξανά σε ένα λεπτό."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Το νέο πιστοποιητικό δεν αποθηκεύτηκε: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Η διεύθυνση ιδιοκτήτη πρέπει να είναι μία από τις διευθύνσεις αυτού του πορτοφολιού."
+
+msgid "The password can have at most 256 characters."
+msgstr "Ο κωδικός πρόσβασης μπορεί να έχει το πολύ 256 χαρακτήρες."
+
+msgid "The password cannot be only spaces."
+msgstr "Ο κωδικός πρόσβασης δεν μπορεί να αποτελείται μόνο από κενά."
+
+msgid "The password needs a lower-case letter."
+msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει ένα πεζό γράμμα."
+
+msgid "The password needs a number."
+msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει ένα ψηφίο."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει έναν ειδικό χαρακτήρα, όπως ! ή #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει ένα κεφαλαίο γράμμα."
+
+msgid "The password needs at least 12 characters."
+msgstr "Ο κωδικός πρόσβασης πρέπει να έχει τουλάχιστον 12 χαρακτήρες."
+
+msgid "The password you use now"
+msgstr "Ο κωδικός πρόσβασης που χρησιμοποιείτε τώρα"
+
+msgid "The passwords don't match"
+msgstr "Οι κωδικοί πρόσβασης δεν ταιριάζουν"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Η φράση χρειάζεται 12 ή 24 λέξεις"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Η προεπισκόπηση δεν μπόρεσε να φορτωθεί. Δοκιμάστε ξανά αργότερα"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Η εκτέλεση τερματίστηκε. Στη Δραστηριότητα εμφανίζεται ό,τι στάλθηκε"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Η εκτέλεση σταμάτησε: {} από {} συναλλαγές στάλθηκαν. Οι υπόλοιπες δεν στάλθηκαν"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Η εκτέλεση σταμάτησε. Στάλθηκαν {} από {} συναλλαγές. Οι υπόλοιπες δεν στάλθηκαν και οι είσοδοί τους δεν άλλαξαν"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Το αρχείο αποθηκευμένων πιστοποιητικών διακομιστών (electrum-pins.txt στον φάκελο δεδομένων) είναι κατεστραμμένο. Το πορτοφόλι χρησιμοποιεί μόνο διακομιστές των οποίων τα πιστοποιητικά περιλαμβάνονται στο Raptor Lite. Μετακινήστε το αρχείο σε άλλη θέση για να ξεκινήσετε από την αρχή"
+
+msgid "The sending window closed."
+msgstr "Το παράθυρο αποστολής έκλεισε."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Ο διακομιστής δεν μπόρεσε να επαληθεύσει αυτό το περιουσιακό στοιχείο. Η αποστολή παραμένει απενεργοποιημένη μέχρι να επαληθευτεί"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Η ρύθμιση δεν μπόρεσε να ξεκινήσει. Επιστρέψτε και δοκιμάστε ξανά."
+
+msgid "The setup timed out. Start it again."
+msgstr "Έληξε ο χρόνος για τη ρύθμιση. Ξεκινήστε τη ρύθμιση ξανά."
+
+msgid "The start date is after the end date."
+msgstr "Η ημερομηνία έναρξης είναι μετά την ημερομηνία λήξης."
+
+msgid "The switch was not changed."
+msgstr "Η θέση του διακόπτη δεν άλλαξε."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Το πορτοφόλι έχει ήδη δημιουργηθεί. Μπορείτε να εμφανίσετε ξανά τις λέξεις του στις Ρυθμίσεις → Ασφάλεια, χρησιμοποιώντας τον κωδικό πρόσβασής σας."
+
+msgid "The wallet could not be started"
+msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού"
+
+msgid "The wallet could not be started."
+msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Το πορτοφόλι δεν μπόρεσε να επιβεβαιώσει ότι κατέχει το κλειδί του ιδιοκτήτη. Δεν στάλθηκε τίποτα."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Το πορτοφόλι δεν μπόρεσε να ξεκινήσει τη δημιουργία. Δεν στάλθηκε τίποτα. Δοκιμάστε ξανά"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Το πορτοφόλι δεν γνωρίζει ακόμα την προμήθεια του δικτύου για περιουσιακά στοιχεία. Περιμένετε να ολοκληρωθεί ο συγχρονισμός και δοκιμάστε ξανά."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Το αρχείο του πορτοφολιού άλλαξε εκτός Raptor Lite και δεν αντιστοιχεί πλέον στο πορτοφόλι. Επαναφέρετε το πορτοφόλι με τις λέξεις ανάκτησης ή από αντίγραφο ασφαλείας."
+
+msgid "The wallet is locked"
+msgstr "Το πορτοφόλι είναι κλειδωμένο"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Το πορτοφόλι είναι κλειδωμένο — ξεκλειδώστε το πρώτα"
+
+msgid "The wallet is still locked"
+msgstr "Το πορτοφόλι είναι ακόμα κλειδωμένο"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγχώνευση μπορεί να ξεκινήσει μόλις συγχρονιστεί"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγχώνευση μπορεί να ξεκινήσει μόλις συγχρονιστεί."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Περιμένετε να ολοκληρωθεί ο συγχρονισμός και μετά προχωρήστε στην έκδοση."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να προχωρήσετε στην έκδοση μόλις ολοκληρωθεί ο συγχρονισμός."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να στείλετε μόλις συγχρονιστεί."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Το πορτοφόλι κλειδώθηκε ενώ ήταν ανοιχτό το παράθυρο αποθήκευσης. Δεν αποθηκεύτηκε τίποτα."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Το πορτοφόλι κλειδώθηκε. Δεν στάλθηκε τίποτα"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Το πορτοφόλι κλειδώνει από μόνο του μετά από τόσα λεπτά αδράνειας."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Το πορτοφόλι ανοίγει κλειδωμένο και συγχρονίζεται από το σημείο στο οποίο βρισκόταν όταν δημιουργήθηκε το αντίγραφο ασφαλείας."
+
+msgid "The wallet runtime is not available"
+msgstr "Το περιβάλλον εκτέλεσης του πορτοφολιού δεν είναι διαθέσιμο"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Η υπηρεσία πορτοφολιού δεν εκτελείται. Επανεκκινήστε το Raptor Lite και δοκιμάστε ξανά"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Το πορτοφόλι δημιουργήθηκε, αλλά η εφαρμογή δεν έλαβε τις λέξεις ανάκτησης — επανεκκινήστε την εφαρμογή"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Τα νομίσματα του πορτοφολιού άλλαξαν όσο τα ελέγχατε. Δεν στάλθηκε τίποτα. Ελέγξτε ξανά."
+
+msgid "Theme"
+msgstr "Θέμα"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Αυτή η διεύθυνση ελέγχει το περιουσιακό στοιχείο και υπογράφει κάθε έκδοση, οπότε πρέπει να παραμείνει σε αυτό το πορτοφόλι."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Αυτή η διεύθυνση είναι ήδη αποθηκευμένη ως {}. Να γίνει αντικατάσταση;"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Η διεύθυνση αυτή έχει εισαχθεί στο πορτοφόλι, γι’ αυτό η φράση ανάκτησης δεν μπορεί να την επαναφέρει. Φυλάξτε το ιδιωτικό κλειδί που εισαγάγατε. Χωρίς αυτό, κανείς δεν μπορεί να εκδώσει μονάδες αυτού του περιουσιακού στοιχείου."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Το αντίγραφο ασφαλείας περιέχει 1 ανεπιβεβαίωτη πληρωμή από {}. Η πληρωμή μπορεί να έχει ήδη αφαιρεθεί από τις εκκρεμείς συναλλαγές του δικτύου και μπορεί να έχετε ξαναπληρώσει στο μεταξύ. Θέλετε να τη στείλετε ξανά;"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Το αντίγραφο ασφαλείας περιέχει {} ανεπιβεβαίωτες πληρωμές από {}. Οι πληρωμές μπορεί να έχουν ήδη αφαιρεθεί από τις εκκρεμείς συναλλαγές του δικτύου και μπορεί να έχετε ξαναπληρώσει στο μεταξύ. Θέλετε να τις στείλετε ξανά;"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Αυτό το αντίγραφο ασφαλείας προέρχεται από νεότερη έκδοση του Raptor Lite. Ενημερώστε πρώτα την εφαρμογή."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Το αντίγραφο ασφαλείας αυτό δημιουργήθηκε από νεότερη έκδοση του Raptor Lite. Ενημερώστε το Raptor Lite και στη συνέχεια κάντε επαναφορά."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Αυτό το αντίγραφο ασφαλείας δημιουργήθηκε από αρχική δοκιμαστική έκδοση του Raptor Lite και δεν μπορεί να επαναφερθεί. Ανοίξτε το πορτοφόλι στο Raptor Lite και δημιουργήστε νέο αντίγραφο ασφαλείας."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Το νόμισμα συμμετέχει σε συγχώνευση της οποίας η αποστολή είναι σε εξέλιξη. Κλειδώστε το μόλις ολοκληρωθεί η αποστολή."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Το προσχέδιο αφορά ακόμα πληρωμή Future. Ενεργοποιήστε ξανά τον διακόπτη για να τη στείλετε ή πατήστε «Ακύρωση» και μετά «Επόμενο» για απλή αποστολή."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Αυτό το αρχείο δεν είναι αντίγραφο ασφαλείας Raptor Lite ή είναι κατεστραμμένο."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Αυτό το αρχείο δεν είναι αντίγραφο ασφαλείας Raptor Lite ή είναι κατεστραμμένο."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Αυτό είναι πορτοφόλι μόνο για παρακολούθηση, οπότε δεν μπορεί να δημιουργεί ή να εκδίδει περιουσιακά στοιχεία."
+
+msgid "This is your own address"
+msgstr "Αυτή είναι η δική σας διεύθυνση"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Αυτό δεν είναι σύνδεσμος πληρωμής Raptoreum"
+
+msgid "This name is reserved."
+msgstr "Αυτό το όνομα είναι δεσμευμένο."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Αυτό το όνομα χρησιμοποιείται. Ο έλεγχος ονομάτων δεν κοστίζει τίποτα."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Ανοίγει τον εξερευνητή μπλοκ στον περιηγητή σας. Ο ιστότοπος θα δει τη συγκεκριμένη συναλλαγή ή διεύθυνση, καθώς και τη διεύθυνση IP σας. Η ρύθμιση του διακομιστή μεσολάβησης δεν ισχύει για τον περιηγητή."
+
+msgid "This password is too common. Choose another."
+msgstr "Αυτός ο κωδικός πρόσβασης είναι πολύ συνηθισμένος. Επιλέξτε άλλον."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Αυτός ο σύνδεσμος πληρωμής ζητά μηδενικό ποσό"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Αυτός ο σύνδεσμος πληρωμής ζητά κάτι που αυτό το πορτοφόλι δεν υποστηρίζει"
+
+msgid "This payment link has an invalid address"
+msgstr "Αυτός ο σύνδεσμος πληρωμής έχει άκυρη διεύθυνση"
+
+msgid "This payment link has an invalid amount"
+msgstr "Αυτός ο σύνδεσμος πληρωμής έχει μη έγκυρο ποσό"
+
+msgid "This payment link has more than one amount"
+msgstr "Αυτός ο σύνδεσμος πληρωμής έχει περισσότερα από ένα ποσά"
+
+msgid "This payment link has no address"
+msgstr "Αυτός ο σύνδεσμος πληρωμής δεν έχει διεύθυνση"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Αυτός ο σύνδεσμος πληρωμής είναι για διαφορετικό δίκτυο Raptoreum"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Η πληρωμή αυτή μπορεί ακόμη να επιβεβαιωθεί. Ελέγξτε τη Δραστηριότητα πριν τη στείλετε ξανά"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Αυτή η πληρωμή μπορεί ακόμα να περάσει· ελέγξτε τη Δραστηριότητα πριν στείλετε ξανά."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Το σχέδιο έληξε ή αντικαταστάθηκε. Δεν στάλθηκε τίποτα. Ελέγξτε ξανά το σχέδιο"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Αυτή η προεπισκόπηση δεν είναι εικόνα που μπορεί να εμφανίσει το πορτοφόλι"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Αυτή η επαναφορά απαιτεί {} λέξεις — πληκτρολογήσατε {}"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "Σε αυτή την εκτέλεση θα γίνει 1 συναλλαγή που θα συγχωνεύσει {} σε μία έξοδο."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Σε αυτή την εκτέλεση θα γίνουν {} συναλλαγές. Καθεμία θα συγχωνεύσει έως {} σε μία έξοδο."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Αυτή η αποστολή είναι πληρωμή Future. Πατήστε «Επόμενο» για να επιλέξετε πότε θα ξεκλειδώσει."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Η αποστολή αυτή χρησιμοποιεί ένα νόμισμα που χρησιμοποιεί και άλλη αποστολή την οποία απέρριψε το δίκτυο. Μόνο μία από τις δύο μπορεί να επιβεβαιωθεί"
+
+msgid "This wallet can't make new addresses"
+msgstr "Αυτό το πορτοφόλι δεν μπορεί να δημιουργήσει νέες διευθύνσεις"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Αυτό το πορτοφόλι δεν κατέχει μοναδικό id #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Αυτό το πορτοφόλι δεν κατέχει μοναδικά ids #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Το πορτοφόλι δεν κατέχει τα εξής μοναδικά αναγνωριστικά: {} {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Αυτό το πορτοφόλι δεν κατέχει το περιουσιακό στοιχείο, οπότε δεν μπορεί να εκδώσει μονάδες του."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Αυτό το πορτοφόλι δεν έχει λέξεις ανάκτησης. Αν ξεχάσετε αυτόν τον κωδικό πρόσβασης, δεν θα μπορέσετε να ανακτήσετε τα κλειδιά που περιέχει. Κρατήστε το αρχικό σας κλειδί ή αρχείο."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Αυτό το πορτοφόλι περιέχει μόνο κλειδιά που έχουν εισαχθεί και δεν διαθέτει νέα διεύθυνση. Επιλέξτε μία από τις υπάρχουσες διευθύνσεις του."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Αυτό το πορτοφόλι έχει πάρα πολλές πληρωμές για γρήγορη εισαγωγή. Χρήση του δικτύου peer-to-peer αντί γι' αυτό (αργότερο, πιο ιδιωτικό)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Το πορτοφόλι έχει υπερβολικά πολλά νομίσματα μικρής αξίας για να σταλούν σε μία συναλλαγή."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Αυτό το πορτοφόλι περιέχει ένα ιδιωτικό κλειδί που εισαγάγατε. Οι νέες διευθύνσεις προέρχονται από τα κλειδιά του ίδιου του πορτοφολιού. Δεν προέρχονται από το εισαγόμενο κλειδί και δεν μπορούν να ανακτηθούν με αυτό."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Αυτό το πορτοφόλι περιέχει μόνο εισαγόμενα ιδιωτικά κλειδιά, οπότε δεν έχει δικά του κλειδιά από τα οποία να δημιουργήσει νέες διευθύνσεις. Μπορείτε να συνεχίσετε να λαμβάνετε πληρωμές στην παραπάνω διεύθυνση."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Αυτό το πορτοφόλι δεν περιέχει λέξεις ανάκτησης — επαναφέρθηκε από κλειδί"
+
+msgid "This wallet is already on this computer."
+msgstr "Αυτό το πορτοφόλι υπάρχει ήδη σε αυτόν τον υπολογιστή."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Διευθύνσεις λήψης αυτού του πορτοφολιού. Τα νομίσματα που στέλνονται σε αυτές καταλήγουν στο πορτοφόλι σας."
+
+msgid "Time"
+msgstr "Ώρα"
+
+msgid "Time format"
+msgstr "Μορφή ώρας"
+
+msgid "Time zone"
+msgstr "Ζώνη ώρας"
+
+msgid "Time zone: "
+msgstr "Ζώνη ώρας: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Συμβουλή: Μερικές τυχαίες λέξεις μαζί με ένα κεφαλαίο γράμμα, ένα ψηφίο και ένα σύμβολο σχηματίζουν έναν ισχυρό κωδικό πρόσβασης που πληκτρολογείται εύκολα."
+
+msgid "To"
+msgstr "Έως"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Για να απενεργοποιήσετε τον έλεγχο 2FA, εισαγάγετε τον κωδικό πρόσβασής σας και τον κωδικό από την εφαρμογή ελέγχου ταυτότητας."
+
+msgid "To turn this back on, enter your password."
+msgstr "Για να το ενεργοποιήσετε ξανά, εισάγετε τον κωδικό πρόσβασης."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Για να το απενεργοποιήσετε, εισάγετε τον κωδικό πρόσβασης και τον κωδικό από την εφαρμογή ελέγχου ταυτότητας."
+
+msgid "To turn this off, enter your password."
+msgstr "Για να το απενεργοποιήσετε, εισάγετε τον κωδικό πρόσβασης."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Για να χρησιμοποιείτε νέα διεύθυνση για κάθε πληρωμή, δημιουργήστε νέο πορτοφόλι με λέξεις ανάκτησης και στείλτε τα νομίσματά σας σε αυτό."
+
+msgid "To your own wallet"
+msgstr "Στο δικό σας πορτοφόλι"
+
+msgid "Today"
+msgstr "Σήμερα"
+
+msgid "Toggle WIF visibility"
+msgstr "Εναλλαγή ορατότητας WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Τα token που εκδίδονται σε διεύθυνση εκτός αυτού του πορτοφολιού ανήκουν στον κάτοχο της διεύθυνσης. Αυτό το πορτοφόλι δεν μπορεί να τα δει ούτε να τα μετακινήσει."
+
+msgid "Tools"
+msgstr "Εργαλεία"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Η προεπιλογή του Tor είναι 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Σύνολο"
+
+msgid "Total fee"
+msgstr "Συνολική προμήθεια"
+
+msgid "Total in"
+msgstr "Συνολικό ποσό εισόδων"
+
+msgid "Total leaving your wallet"
+msgstr "Συνολικό ποσό που φεύγει από το πορτοφόλι σας"
+
+msgid "Total leaving your wallet {}"
+msgstr "Σύνολο που φεύγει από το πορτοφόλι σας {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Συνολικό ποσό που θα φύγει από το πορτοφόλι σας: {} (μόνο προμήθειες)"
+
+msgid "Total sent"
+msgstr "Συνολικό ποσό αποστολής"
+
+msgid "Total sent {}"
+msgstr "Σύνολο αποσταλθέντων {}"
+
+msgid "Total {}"
+msgstr "Σύνολο {}"
+
+msgid "Transaction detail"
+msgstr "Λεπτομέρειες συναλλαγής"
+
+msgid "Transaction id "
+msgstr "Αναγνωριστικό συναλλαγής "
+
+msgid "Transaction id copied"
+msgstr "Το αναγνωριστικό της συναλλαγής αντιγράφηκε"
+
+msgid "Transaction label "
+msgstr "Ετικέτα συναλλαγής "
+
+msgid "Transaction not found"
+msgstr "Η συναλλαγή δεν βρέθηκε"
+
+msgid "Transaction time "
+msgstr "Ώρα συναλλαγής "
+
+msgid "Transactions"
+msgstr "Συναλλαγές"
+
+msgid "Trust"
+msgstr "Αποδοχή"
+
+msgid "Trust the new certificate"
+msgstr "Εμπιστευτείτε το νέο πιστοποιητικό"
+
+msgid "Trust the new certificate?"
+msgstr "Να εμπιστευτείτε το νέο πιστοποιητικό;"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Προσπαθήστε να μην κλείσετε το Raptor Lite κατά την εισαγωγή. Αν το κάνετε, η εισαγωγή συνεχίζει από εκεί που σταμάτησε."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Προσπαθήστε να μην κλείσετε το Raptor Lite κατά την επαναφορά. Αν το κάνετε, η επαναφορά συνεχίζει από εκεί που σταμάτησε."
+
+msgid "Turn 2FA OFF"
+msgstr "Απενεργοποίηση 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "Ενεργοποίηση 2FA"
+
+msgid "Turn off"
+msgstr "Απενεργοποίηση"
+
+msgid "Turn on"
+msgstr "Ενεργοποίηση"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Ενεργοποίηση ελέγχου ταυτότητας δύο παραγόντων (2FA); Ο κωδικός από την εφαρμογή ελέγχου ταυτότητας εμποδίζει όποιον μάθει τον κωδικό πρόσβασής σας να ανοίξει το Raptor Lite σε αυτόν τον υπολογιστή."
+
+msgid "Turning it off failed — try again"
+msgstr "Η απενεργοποίηση απέτυχε — δοκιμάστε ξανά"
+
+msgid "Two"
+msgstr "Δύο"
+
+msgid "Two network peers refused the send"
+msgstr "Δύο ομότιμοι κόμβοι του δικτύου απέρριψαν τη συναλλαγή"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Δύο ομότιμοι κόμβοι του δικτύου απέρριψαν τη συναλλαγή επειδή η προμήθεια ήταν πολύ χαμηλή"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Έλεγχος ταυτότητας δύο παραγόντων (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος. Ξεκλειδώστε το πορτοφόλι με τον κωδικό πρόσβασής σας."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι ενεργοποιημένος. Πλέον χρειάζεται κωδικός σε κάθε ξεκλείδωμα."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Ρύθμιση ελέγχου ταυτότητας δύο παραγόντων (2FA)"
+
+msgid "Type it again"
+msgstr "Πληκτρολογήστε τον ξανά"
+
+msgid "Type the word"
+msgstr "Πληκτρολογήστε τη λέξη"
+
+msgid "Type to search"
+msgstr "Πληκτρολογήστε για αναζήτηση"
+
+msgid "Type to search time zones"
+msgstr "Πληκτρολογήστε για αναζήτηση ζωνών ώρας"
+
+msgid "Unconfirmed"
+msgstr "Ανεπιβεβαίωτο"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Ανεπιβεβαίωτο 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Το ανεπιβεβαίωτο είναι επιτυχία"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Ανεπιβεβαίωτο n/6 — στο δίκτυο, σε αναμονή μέχρι να συμπληρωθούν 6 μπλοκ."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Ανεπιβεβαίωτο {}/{}"
+
+msgid "Unfreeze"
+msgstr "Ξεπάγωμα"
+
+msgid "Unique IDs"
+msgstr "Μοναδικά αναγνωριστικά"
+
+msgid "Unique IDs: {}"
+msgstr "Μοναδικοί Κωδικοί: {}"
+
+msgid "Unknown script"
+msgstr "Άγνωστο script"
+
+msgid "Unlock"
+msgstr "Ξεκλείδωμα"
+
+msgid "Unlock after (blocks)"
+msgstr "Μπλοκ μέχρι το ξεκλείδωμα"
+
+msgid "Unlock failed: {}"
+msgstr "Αποτυχία ξεκλειδώματος: {}"
+
+msgid "Unlock rule "
+msgstr "Κανόνας ξεκλειδώματος "
+
+msgid "Unlock the wallet to export."
+msgstr "Ξεκλειδώστε το πορτοφόλι για εξαγωγή."
+
+msgid "Unlock this coin"
+msgstr "Ξεκλείδωμα αυτού του νομίσματος"
+
+msgid "Unlocked"
+msgstr "Ξεκλειδωμένο"
+
+msgid "Unlocked {}"
+msgstr "Ξεκλειδωμένο {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Ξεκλειδωμένο. Μπορεί να ξοδευτεί σε αποστολή"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Ξεκλειδώνει {} μετά την επιβεβαίωση"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Ξεκλειδώνει {} ή {} μετά την επιβεβαίωση (όποιο από τα δύο συμβεί πρώτο)"
+
+msgid "Unused"
+msgstr "Μη χρησιμοποιημένη"
+
+msgid "Unused address"
+msgstr "Μη χρησιμοποιημένη διεύθυνση"
+
+msgid "Unverified"
+msgstr "Μη επαληθευμένο"
+
+msgid "Unverified asset"
+msgstr "Μη επαληθευμένο περιουσιακό στοιχείο"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Μη επαληθευμένη πληρωμή. Την έχει δει ένας ομότιμος κόμβος. Αναμονή για μπλοκ."
+
+msgid "Up to 128 characters"
+msgstr "Έως 128 χαρακτήρες"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Χρησιμοποιήστε από 3 έως 128 χαρακτήρες: A-Z, 0-9, τελεία ή κάτω παύλα."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Χρησιμοποιήστε αναγνωριστικά όπως 5 ή 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Χρήση διακομιστή μεσολάβησης SOCKS5"
+
+msgid "Use at most 1 decimal place"
+msgstr "Χρησιμοποιήστε το πολύ 1 δεκαδικό ψηφίο"
+
+msgid "Use at most {} decimal places"
+msgstr "Χρησιμοποιήστε το πολύ {} δεκαδικά ψηφία"
+
+msgid "Use this address"
+msgstr "Χρήση αυτής της διεύθυνσης"
+
+msgid "Used"
+msgstr "Χρησιμοποιημένη"
+
+msgid "Used · 1 payment"
+msgstr "Χρησιμοποιημένη · 1 πληρωμή"
+
+msgid "Used · {} payments"
+msgstr "Χρησιμοποιημένη · {} πληρωμές"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Η χρήση νέας διεύθυνσης για κάθε πληρωμή δυσκολεύει τη συσχέτιση των πληρωμών σας μεταξύ τους."
+
+msgid "Vault password"
+msgstr "Κωδικός πρόσβασης θησαυροφυλακίου"
+
+msgid "Verified"
+msgstr "Επαληθευμένο"
+
+msgid "Verify"
+msgstr "Επαλήθευση"
+
+msgid "Verify consent"
+msgstr "Συγκατάθεση για επαλήθευση"
+
+msgid "Verify failed"
+msgstr "Αποτυχία επαλήθευσης"
+
+msgid "Verify sheet title"
+msgstr "Τίτλος παραθύρου επαλήθευσης"
+
+msgid "Verify this asset"
+msgstr "Επαλήθευση αυτού του περιουσιακού στοιχείου"
+
+msgid "Verifying"
+msgstr "Επαλήθευση"
+
+msgid "Version and update check"
+msgstr "Έκδοση και έλεγχος ενημερώσεων"
+
+msgid "Version {}"
+msgstr "Έκδοση {}"
+
+msgid "View in explorer"
+msgstr "Προβολή σε explorer"
+
+msgid "WIF private key"
+msgstr "Ιδιωτικό κλειδί WIF"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Περιμένετε {} {} και μετά εισάγετε νέο κωδικό."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Περιμένετε {} και μετά εισάγετε νέο κωδικό."
+
+msgid "Wait {}, then try again."
+msgstr "Περιμένετε {} και μετά δοκιμάστε ξανά."
+
+msgid "Waiting"
+msgstr "Αναμονή"
+
+msgid "Waiting for peers"
+msgstr "Αναμονή για ομότιμους κόμβους"
+
+msgid "Waiting for the asset's first block."
+msgstr "Αναμονή για το πρώτο μπλοκ του περιουσιακού στοιχείου."
+
+msgid "Waiting for the first block"
+msgstr "Αναμονή για το πρώτο μπλοκ"
+
+msgid "Wallet locked"
+msgstr "Το πορτοφόλι είναι κλειδωμένο"
+
+msgid "Wallet name"
+msgstr "Όνομα πορτοφολιού"
+
+msgid "Wallet password"
+msgstr "Κωδικός πρόσβασης πορτοφολιού"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Το πορτοφόλι είναι ξεκλειδωμένο — κάντε κλικ για να το κλειδώσετε"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Προειδοποίηση: Ορισμένες έξοδοι ήταν κάτω από το όριο συγχώνευσης που επιλέξατε. Για να ολοκληρώσετε τη συγχώνευση, περιμένετε να επιβεβαιωθούν αυτές οι συναλλαγές (συνήθως μετά από 1 μπλοκ) και έπειτα εκτελέστε ξανά τη διαδικασία."
+
+msgid "Warning: {}"
+msgstr "Προειδοποίηση: {}"
+
+msgid "Watch-only notice"
+msgstr "Ειδοποίηση για τη λειτουργία παρακολούθησης"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Μόνο για παρακολούθηση: αυτό το πορτοφόλι μπορεί να λαμβάνει πληρωμές και να εμφανίζει τα υπόλοιπα, αλλά δεν μπορεί να ξοδέψει τα νομίσματα. Τα ιδιωτικά κλειδιά παραμένουν εκεί όπου βρίσκονται."
+
+msgid "Welcome"
+msgstr "Καλώς ήρθατε"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Καλώς ήρθατε στο Raptor Lite"
+
+msgid "What a future is"
+msgstr "Τι είναι μια πληρωμή Future"
+
+msgid "What an asset is"
+msgstr "Τι είναι ένα περιουσιακό στοιχείο"
+
+msgid "What the statuses mean"
+msgstr "Τι σημαίνουν οι καταστάσεις"
+
+msgid "When was it created?"
+msgstr "Πότε δημιουργήθηκε;"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Πού στέλνονται τα token κάθε έκδοσης."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Ακέραιος αριθμός. Κάθε έκδοση δημιουργεί ακριβώς τόσα."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Χωρίς τον κωδικό επαναφοράς, αν χάσετε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας, θα χρειαστείτε το αρχικό σας κλειδί ή αρχείο για να απενεργοποιήσετε τον έλεγχο 2FA."
+
+msgid "Word 1"
+msgstr "Λέξη 1"
+
+msgid "Word 2"
+msgstr "Λέξη 2"
+
+msgid "Word 3"
+msgstr "Λέξη 3"
+
+msgid "Word {}"
+msgstr "Λέξη {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Η λέξη {} είναι λάθος — ελέγξτε τα σημειώματά σας"
+
+msgid "Word {} isn't in the list"
+msgstr "Η λέξη {} δεν υπάρχει στη λίστα"
+
+msgid "Words hide in 1 minute"
+msgstr "Οι λέξεις κρύβονται σε 1 λεπτό"
+
+msgid "Words hide in less than a minute"
+msgstr "Οι λέξεις κρύβονται σε λιγότερο από ένα λεπτό"
+
+msgid "Words hide in {} minutes"
+msgstr "Οι λέξεις κρύβονται σε {} λεπτά"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "WordsExport(Ok({} λέξεις))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Γράψτε κάθε εύρος με τον μικρότερο αριθμό πρώτο, όπως 7-9"
+
+msgid "Write the words down"
+msgstr "Καταγράψτε τις λέξεις"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Καταγράψτε τις λέξεις τώρα. Μπορείτε να τις δείτε ξανά αργότερα στις Ρυθμίσεις → Ασφάλεια, χρησιμοποιώντας τον κωδικό πρόσβασής σας."
+
+msgid "Wrong password"
+msgstr "Λάθος κωδικός πρόσβασης"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Λάθος κωδικός πρόσβασης ή το αρχείο αντιγράφου ασφαλείας είναι κατεστραμμένο."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Λάθος κωδικός πρόσβασης. Δοκιμάστε ξανά σε {}."
+
+msgid "Year"
+msgstr "Έτος"
+
+msgid "Yesterday"
+msgstr "Χθες"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Έχετε ήδη 20 μη χρησιμοποιημένες διευθύνσεις. Κοινοποιήστε μία από αυτές ή περιμένετε να λάβετε πληρωμή."
+
+msgid "You own this asset"
+msgstr "Αυτό το περιουσιακό στοιχείο σας ανήκει"
+
+msgid "You receive"
+msgstr "Λαμβάνετε"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Πληκτρολογήσατε 12 λέξεις — αλλάξτε σε 12 παραπάνω (ή συνεχίστε να πληκτρολογείτε)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Πληκτρολογήσατε 24 λέξεις — αλλάξτε σε 24 παραπάνω"
+
+msgid "Your 12 or 24 words"
+msgstr "Οι 12 ή 24 λέξεις σας"
+
+msgid "Your addresses"
+msgstr "Οι διευθύνσεις σας"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Η απάντησή σας δεν αποθηκεύτηκε. Δοκιμάστε ξανά."
+
+msgid "Your code"
+msgstr "Ο κωδικός σας"
+
+msgid "Your first address"
+msgstr "Η πρώτη σας διεύθυνση"
+
+msgid "Your import left some items behind"
+msgstr "Ορισμένα στοιχεία δεν εισήχθησαν"
+
+msgid "Your password"
+msgstr "Ο κωδικός πρόσβασής σας"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Ο κωδικός πρόσβασής σας έχει λιγότερους χαρακτήρες από όσους συνιστά πλέον το Raptor Lite. Αλλάξτε τον παρακάτω."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Ο κωδικός πρόσβασής σας έχει λιγότερους χαρακτήρες από όσους συνιστά πλέον το Raptor Lite. Αλλάξτε τον στις Ρυθμίσεις → Ασφάλεια."
+
+msgid "Your payment is still being sent"
+msgstr "Η πληρωμή σας στέλνεται ακόμα"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Οι λέξεις ανάκτησης εξακολουθούν να σας δίνουν πρόσβαση σε αυτό το πορτοφόλι χωρίς κωδικό 2FA. Φυλάξτε τις με ασφάλεια."
+
+msgid "Your wallet password"
+msgstr "Ο κωδικός πρόσβασης του πορτοφολιού σας"
+
+msgid "Your words, separated by spaces"
+msgstr "Οι λέξεις σας, χωρισμένες με κενά"
+
+msgid "Yours"
+msgstr "Δικά σας"
+
+msgid "a consent sheet on the first preview"
+msgstr "παράθυρο συγκατάθεσης κατά την πρώτη προεπισκόπηση"
+
+msgid "a private key from another wallet"
+msgstr "ένα ιδιωτικό κλειδί από άλλο πορτοφόλι"
+
+msgid "a wallet already exists"
+msgstr "ένα πορτοφόλι υπάρχει ήδη"
+
+msgid "add item"
+msgstr "προσθήκη στοιχείου"
+
+msgid "are left for the next run"
+msgstr "αφήνονται για την επόμενη εκτέλεση"
+
+msgid "are not confirmed yet"
+msgstr "δεν έχουν επιβεβαιωθεί ακόμα"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "έχουν αξία μικρότερη από την προμήθεια για τη μεταφορά τους, οπότε παραμένουν"
+
+msgid "around {}"
+msgstr "περίπου {}"
+
+msgid "around {} {}, {}"
+msgstr "περίπου {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "σφάλμα αυτόματου κλειδώματος"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "Το auto_lock_minutes πρέπει να είναι ακέραιος"
+
+msgid "available {} RTM"
+msgstr "διαθέσιμα {} RTM"
+
+msgid "bottom sheet"
+msgstr "παράθυρο στο κάτω μέρος"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "Δεν ήταν δυνατός ο προσδιορισμός της διαδρομής του φακέλου δεδομένων: {}"
+
+msgid "change error"
+msgstr "σφάλμα αλλαγής"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "έλεγχος παλαιότερων μπλοκ για νέες καλυμμένες διευθύνσεις"
+
+msgid "checking {} withheld transactions"
+msgstr "έλεγχος {} κρατημένων συναλλαγών"
+
+msgid "clipboard unavailable or no address"
+msgstr "το πρόχειρο δεν είναι διαθέσιμο ή δεν υπάρχει διεύθυνση"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "Οι εγγραφές connect πρέπει να είναι συμβολοσειρές \"host:port\""
+
+msgid "connect entry {} has an empty host"
+msgstr "Η εγγραφή connect {} έχει κενό host"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "Η εγγραφή connect {} πρέπει να είναι \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "Εγγραφή connect {}: η θύρα δεν είναι αριθμός 16 bit"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "Το connect πρέπει να είναι πίνακας συμβολοσειρών \"host:port\""
+
+msgid "could not save the currency — kept the previous value"
+msgstr "δεν ήταν δυνατή η αποθήκευση του νομίσματος — διατηρήθηκε η προηγούμενη τιμή"
+
+msgid "countdown progress"
+msgstr "Πρόοδος αντίστροφης μέτρησης"
+
+msgid "creating this asset costs "
+msgstr "η δημιουργία αυτού του περιουσιακού στοιχείου κοστίζει "
+
+msgid "dismiss sheet"
+msgstr "κλείσιμο παραθύρου"
+
+msgid "draft is stale"
+msgstr "το σχέδιο είναι παλιό"
+
+msgid "dumpwallet file path"
+msgstr "Διαδρομή αρχείου dumpwallet"
+
+msgid "e.g. main"
+msgstr "π.χ. κύριο"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "Το electrum.enabled πρέπει να είναι λογική τιμή"
+
+msgid "electrum.servers entries must be strings"
+msgstr "Οι εγγραφές electrum.servers πρέπει να είναι συμβολοσειρές"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "διαφωνία ιστορικού electrum/p2p: {}"
+
+msgid "empty if none"
+msgstr "κενό αν δεν υπάρχει"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "αναμενόταν socks5://host:port (θύρα 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "Το explorer_links πρέπει να είναι λογική τιμή"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "Το explorer_notice_seen πρέπει να είναι λογική τιμή"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "αποτυχία δημιουργίας του runtime tokio του Core: {}"
+
+msgid "failed to show the window: {}"
+msgstr "αποτυχία εμφάνισης του παραθύρου: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "αποτυχία δημιουργίας του νήματος core-commands: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "αποτυχία δημιουργίας του worker core-lane-{}: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "αποτυχία δημιουργίας του νήματος core-restart: {}"
+
+msgid "fee included: total "
+msgstr "σύνολο με την προμήθεια "
+
+msgid "fetch previews without asking"
+msgstr "λήψη προεπισκοπήσεων χωρίς να ζητείται συγκατάθεση"
+
+msgid "few peers: {}"
+msgstr "λίγα peers: {}"
+
+msgid "field"
+msgstr "πεδίο"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "Το gui.toml είναι κενό; φόρτωση του αντιγράφου ασφαλείας (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "Το gui.toml δεν είναι έγκυρο TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: αδυναμία εγγραφής του αρχείου: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: άγνωστο δίκτυο {} (επιτρεπτές τιμές: \"mainnet\", \"main\" ή \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: άγνωστη ζώνη ώρας; χρήση της εντοπισμένης ζώνης ώρας"
+
+msgid "history re-fetched: {}"
+msgstr "ιστορικό ανακτήθηκε ξανά: {}"
+
+msgid "import warning {}: {}"
+msgstr "Προειδοποίηση εισαγωγής {}: {}"
+
+msgid "import warnings card"
+msgstr "Κάρτα προειδοποιήσεων εισαγωγής"
+
+msgid "in {} d {} h"
+msgstr "σε {} ημ. {} ώρ."
+
+msgid "in {} h {} min"
+msgstr "σε {} ώρ. {} λεπ."
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "ελλιπές ιστορικό: δεν έχουν σαρωθεί ακόμα τα μπλοκ πριν από το {}"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "έλεγχοι instant/chainlock μη διαθέσιμοι ({})· οι πληρωμές συνεχίζουν να φτάνουν"
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "Μη έγκυρη καταχώριση SOCKS5: «{}» (αναμενόταν socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "Κάρτα IPFS"
+
+msgid "is left for the next run"
+msgstr "αφήνεται για την επόμενη εκτέλεση"
+
+msgid "is not confirmed yet"
+msgstr "δεν έχει επιβεβαιωθεί ακόμα"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "έχει αξία μικρότερη από την προμήθεια για τη μεταφορά του, οπότε παραμένει"
+
+msgid "just now"
+msgstr "μόλις τώρα"
+
+msgid "kit — address input"
+msgstr "σετ — πεδίο διεύθυνσης"
+
+msgid "kit — amount input"
+msgstr "σετ — πεδίο ποσού"
+
+msgid "kit — amount text"
+msgstr "σετ — κείμενο ποσού"
+
+msgid "kit — countdown"
+msgstr "kit — αντίστροφη μέτρηση"
+
+msgid "kit — date picker"
+msgstr "kit — επιλογέας ημερομηνίας"
+
+msgid "kit — lock button"
+msgstr "kit — κουμπί κλειδώματος"
+
+msgid "kit — page header"
+msgstr "kit — κεφαλίδα σελίδας"
+
+msgid "kit — qr view"
+msgstr "σετ — προβολή QR"
+
+msgid "kit — sheet"
+msgstr "σετ — φύλλο"
+
+msgid "kit — skeleton"
+msgstr "kit — σκελετός"
+
+msgid "kit — toast"
+msgstr "σετ — ειδοποίηση"
+
+msgid "latest release"
+msgstr "τελευταία έκδοση"
+
+msgid "locked"
+msgstr "κλειδωμένο"
+
+msgid "looking for fast peers"
+msgstr "αναζήτηση γρήγορων peers"
+
+msgid "name check card"
+msgstr "Κάρτα ελέγχου ονόματος"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "Αποτυχία αλλαγής δικτύου ({}). Το πορτοφόλι επανεκκινήθηκε με τις προηγούμενες ρυθμίσεις δικτύου"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "αποτυχία αλλαγής δικτύου ({}){}: το πορτοφόλι δεν έχει ενεργό Core"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "Το network πρέπει να είναι συμβολοσειρά (\"mainnet\", \"main\" ή \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "καμία λήψη προεπισκοπήσεων"
+
+msgid "no address to copy"
+msgstr "Καμία διεύθυνση προς αντιγραφή"
+
+msgid "no balance yet"
+msgstr "δεν υπάρχει ακόμη υπόλοιπο"
+
+msgid "no broadcaster wired"
+msgstr "δεν υπάρχει συνδεδεμένος διακινητής"
+
+msgid "no gui.toml loaded"
+msgstr "δεν φορτώθηκε gui.toml"
+
+msgid "no peers reported yet"
+msgstr "δεν έχουν αναφερθεί ακόμη ομότιμοι κόμβοι"
+
+msgid "no resolve door is wired"
+msgstr "δεν υπάρχει συνδεδεμένη πόρτα ανάλυσης"
+
+msgid "no transaction selected"
+msgstr "δεν έχει επιλεγεί συναλλαγή"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "δεν υπάρχει ακόμα πορτοφόλι — πρώτα δημιουργήστε, επαναφέρετε ή εισάγετε ένα"
+
+msgid "nothing to copy"
+msgstr "Δεν υπάρχει τίποτα για αντιγραφή"
+
+msgid "nothing was sent"
+msgstr "δεν στάλθηκε τίποτα"
+
+msgid "panicked (no message)"
+msgstr "panicked (χωρίς μήνυμα)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "Το peer_limit πρέπει να είναι θετικός ακέραιος"
+
+msgid "prices card"
+msgstr "Κάρτα τιμών"
+
+msgid "qr code"
+msgstr "Κωδικός QR"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: αδυναμία δημιουργίας νήματος τερματισμού· έξοδος χωρίς καθαρό τερματισμό"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: ο τερματισμός ξεπέρασε τα 5 δευτ.· έξοδος με προειδοποίηση"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… ή επικόλληση"
+
+msgid "reading 1 block for futures and assets"
+msgstr "ανάγνωση 1 μπλοκ για πληρωμές future και περιουσιακά στοιχεία"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "ανάγνωση {} μπλοκ για πληρωμές future και περιουσιακά στοιχεία"
+
+msgid "reconnect failed: {}"
+msgstr "η επανασύνδεση απέτυχε: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "απέρριψε σύνδεσμο εκτός εξερευνητή: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "απορρίφθηκε σύνδεσμος About που δεν είναι https: {}"
+
+msgid "release notes"
+msgstr "σημειώσεις έκδοσης"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "Το scheme πρέπει να είναι \"classic\", \"blue\" ή \"ink\" (λήφθηκε {})"
+
+msgid "scroll position"
+msgstr "Θέση κύλισης"
+
+msgid "second"
+msgstr "δευτερόλεπτο"
+
+msgid "seconds"
+msgstr "δευτερόλεπτα"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "ορίστε $RL_DATA_DIR ή $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "ορίστε $RL_DATA_DIR, $XDG_DATA_HOME ή $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "Το show_peers_on_home πρέπει να είναι λογική τιμή"
+
+msgid "skeleton content"
+msgstr "περίγραμμα περιεχομένου"
+
+msgid "skeleton row"
+msgstr "περίγραμμα γραμμής"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: η δημιουργία απέτυχε: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: ο κατάλογος δεδομένων περιέχει ήδη ένα πορτοφόλι (διαδρομή Lock); η ζωντανή δοκιμή πρέπει να χρησιμοποιήσει έναν νέο κατάλογο"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "Το socks5 πρέπει να είναι συμβολοσειρά (URL \"socks5://host:port\" ή \"\" για σύνδεση χωρίς διακομιστή μεσολάβησης)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "Το socks5_enabled είναι true αλλά το socks5 είναι κενό (ορίστε διεύθυνση \"socks5://host:port\" ή απενεργοποιήστε τον διακομιστή μεσολάβησης)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "Το socks5_enabled πρέπει να είναι λογική τιμή"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "ρεστά RTM κάτω από το όριο σκόνης {} sats απορροφήθηκαν στην προμήθεια"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "ρεστά κάτω από το όριο σκόνης {} sats απορροφήθηκαν στην προμήθεια"
+
+msgid "subnet"
+msgstr "υποδίκτυο"
+
+msgid "subnets"
+msgstr "υποδίκτυα"
+
+msgid "the recovery words"
+msgstr "των λέξεων ανάκτησης"
+
+msgid "the reset code"
+msgstr "του κωδικού επαναφοράς"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "Το theme πρέπει να είναι \"light\", \"dark\" ή \"system\" (λήφθηκε {})"
+
+msgid "this future costs "
+msgstr "αυτή η πληρωμή Future κοστίζει "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "αυτή η πληρωμή future κοστίζει {} RTM σε προμήθειες δικτύου εκτός από την προμήθεια εξορυκτικού"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "Το time_format πρέπει να είναι \"12h\" ή \"24h\" (λήφθηκε {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "Το time_zone πρέπει να είναι όνομα ζώνης ώρας IANA όπως \"America/New_York\" (λήφθηκε {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "Το time_zone_manual πρέπει να είναι λογική τιμή"
+
+msgid "toggle"
+msgstr "εναλλαγή"
+
+msgid "tomorrow around {}"
+msgstr "αύριο περίπου {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "Το two_step_nudge πρέπει να είναι \"later\" ή \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "ξεκλειδώνει σε ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "ξεκλειδώνει σε ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "ξεκλειδώνει {} μετά την επιβεβαίωση"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "ξεκλειδώνει {} ή {} μετά την επιβεβαίωση (όποιο από τα δύο συμβεί πρώτο)"
+
+msgid "updates card"
+msgstr "Κάρτα ενημερώσεων"
+
+msgid "waiting for confirmation"
+msgstr "αναμονή για επιβεβαίωση"
+
+msgid "waiting for confirmation time"
+msgstr "αναμονή για την ώρα επιβεβαίωσης"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "μόνο για παρακολούθηση — εμφανίζει υπόλοιπα, δεν επιτρέπει αποστολές"
+
+msgid "word {}"
+msgstr "λέξη {}"
+
+msgid "word {}: {}"
+msgstr "λέξη {}: {}"
+
+msgid "words error"
+msgstr "Σφάλμα λέξεων"
+
+msgid "words warning"
+msgstr "Προειδοποίηση λέξεων"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (βάθος {})"
+
+msgid "your IPFS gateway"
+msgstr "την πύλη IPFS σας"
+
+msgid "{} (yours) {}"
+msgstr "{} (δικό σας) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({} φορές)"
+
+msgid "{} blocks"
+msgstr "{} μπλοκ"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} άλλαξε: ο έλεγχος ασφαλείας πρέπει να απορρίψει τη συναλλαγή"
+
+msgid "{} coins too small to move were left"
+msgstr "Παρέμειναν στο πορτοφόλι {} νομίσματα με αξία πολύ μικρή για μεταφορά"
+
+msgid "{} d ago"
+msgstr "πριν από {} ημ."
+
+msgid "{} days"
+msgstr "{} ημέρες"
+
+msgid "{} h ago"
+msgstr "πριν από {} ώρ."
+
+msgid "{} h {} min"
+msgstr "{} ώρ. {} λεπ."
+
+msgid "{} hours"
+msgstr "{} ώρες"
+
+msgid "{} inputs"
+msgstr "{} εισαγωγές"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "{} κλειδωμένες εγγυήσεις smartnode ({} RTM) εξαιρούνται και παραμένουν στο πορτοφόλι."
+
+msgid "{} min"
+msgstr "{} λεπ."
+
+msgid "{} min ago"
+msgstr "πριν από {} λεπ."
+
+msgid "{} minutes"
+msgstr "{} λεπτά"
+
+msgid "{} must be a positive integer"
+msgstr "Το {} πρέπει να είναι θετικός ακέραιος"
+
+msgid "{} of {}"
+msgstr "{} από {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "Συγχωνεύτηκαν {} από {}. 1 συναλλαγή δεν έγινε δεκτή"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "{} από {} συνδυάστηκαν· 1 συναλλαγή δεν αποδεχτήθηκε: τα {} παραμένουν αμετάβλητα"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "{} από {} συνδυάστηκαν· 1 συναλλαγή δεν αποδεχτήθηκε: το {} παραμένει αμετάβλητο"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "Συγχωνεύτηκαν {} από {}. {} συναλλαγές δεν έγιναν δεκτές"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "{} από {} συνδυάστηκαν· {} συναλλαγές δεν αποδεχτήθηκαν: τα {} παραμένουν αμετάβλητα"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "{} από {} συνδυάστηκαν· {} συναλλαγές δεν αποδεχτήθηκαν: το {} παραμένει αμετάβλητο"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "Συνδεδεμένοι ομότιμοι κόμβοι: {} από {}, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} από {} λέξεις"
+
+msgid "{} or {}"
+msgstr "{} ή {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} εξόδους όπου το σχέδιο δείχνει {}"
+
+msgid "{} peers"
+msgstr "{} ομότιμοι κόμβοι"
+
+msgid "{} seconds"
+msgstr "{} δευτερόλεπτα"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} δαπανημένα νομίσματα για {} εισόδους"
+
+msgid "{} transactions"
+msgstr "{} συναλλαγές"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "Στάλθηκαν {} συναλλαγές. Εμφανίζονται στη Δραστηριότητα ως μεταφορές στο δικό σας πορτοφόλι."
+
+msgid "{} units"
+msgstr "{} μονάδες"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} βάσεις δεδομένων πορτοφολιού κάτω από {} (η έκδοση v0 τρέχει ένα πορτοφόλι ανά φάκελο δεδομένων)"
+
+msgid "{} words"
+msgstr "{} λέξεις"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "Το {} θα δημιουργούσε έξοδο κάτω από το ελάχιστο όριο. Μετά την προμήθεια εξόρυξης των {} sat απομένουν {} sats, κάτω από το όριο των {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · μη επαληθευμένα μεταδεδομένα — η αποστολή είναι απενεργοποιημένη"
+
+msgid "{} · outside this wallet"
+msgstr "{} · εκτός αυτού του πορτοφολιού"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} εκδόσεις = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Ένας ομότιμος κόμβος απέρριψε τη συναλλαγή ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} ομότιμοι κόμβοι · {} {}"
+
+msgid "{}: met"
+msgstr "{}: ικανοποιήθηκε"
+
+msgid "{}: not met"
+msgstr "{}: δεν ικανοποιήθηκε"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} δεν μπορεί να ελεγχθεί επειδή το αρχείο αποθηκευμένων πιστοποιητικών ({} στον φάκελο δεδομένων) είναι κατεστραμμένο. Το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή. Μετακινήστε το αρχείο σε άλλη θέση για να ξεκινήσετε από την αρχή"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} δεν μπορεί να καταγραφεί επειδή δεν είναι δυνατή η εγγραφή στο αρχείο αποθηκευμένων πιστοποιητικών ({} στον φάκελο δεδομένων). Το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή. Ελέγξτε ότι έχετε δικαίωμα εγγραφής στον φάκελο δεδομένων και ότι υπάρχει ελεύθερος χώρος"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} άλλαξε, οπότε το πορτοφόλι δεν χρησιμοποιεί αυτόν τον διακομιστή. Ο διακομιστής μπορεί να έχει νέο κλειδί ή κάποιος μπορεί να υποκλέπτει την επικοινωνία"

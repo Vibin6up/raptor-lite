@@ -1,0 +1,4059 @@
+# Raptor Lite GUI texts, cs. Written by fillpo.py; do not edit by hand.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: cs\n"
+
+msgid " (about {} if confirmed now)"
+msgstr " (přibližně {} při potvrzení nyní)"
+
+msgid " Fee Estimate: {}."
+msgstr " Odhad poplatku: {}."
+
+msgid " RTM for the fee."
+msgstr " RTM na poplatek."
+
+msgid " RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr " RTM, což přesahuje limit této peněženky 255 RTM. Nic nebylo odesláno."
+
+msgid " Run again after they confirm to combine those."
+msgstr " Po potvrzení transakcí spusťte sloučení znovu, aby se sloučily i tyto výstupy."
+
+msgid " This file set a proxy (socks5). Default settings connect without it."
+msgstr " V tomto souboru byl nastaven proxy server SOCKS5. S výchozím nastavením se aplikace připojuje bez něj."
+
+msgid " already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr " již v síti existuje. Nic nebylo utraceno. Vyberte jiný název a zkuste to znovu."
+
+msgid " are already used. Nothing was spent."
+msgstr " už byla využita. Nic nebylo utraceno."
+
+msgid " decimal place"
+msgstr " desetinné místo"
+
+msgid " decimal places"
+msgstr " desetinných míst"
+
+msgid " filter"
+msgstr " filtr"
+
+msgid " inputs"
+msgstr " vstupy"
+
+msgid " mints are used."
+msgstr " vydání už byla využita."
+
+msgid "\"{}\" is not a supported currency (the list is fixed)"
+msgstr "„{}“ není podporovaná měna (seznam je pevný)"
+
+msgid "#{} is listed twice"
+msgstr "#{} je uvedeno dvakrát"
+
+msgid "#{} is not held"
+msgstr "#{} není drženo"
+
+msgid "(unknown)"
+msgstr "(neznámé)"
+
+msgid ", and the fallback restart failed too ({})"
+msgstr ", a záložní restart také selhal ({})"
+
+msgid ", ready {}"
+msgstr ", připraveno {}"
+
+msgid ", whichever comes first"
+msgstr ", podle toho, co nastane dříve"
+
+msgid "--- raptor-lite {} start (unix time {})"
+msgstr "--- raptor-lite {} start (unix čas {})"
+
+msgid "--smoke runs on regtest only (network is {})"
+msgstr "--smoke běží pouze na regtest (síť je {})"
+
+msgid "0 to 8"
+msgstr "0 až 8"
+
+msgid "1 block"
+msgstr "1 blok"
+
+msgid "1 day"
+msgstr "1 den"
+
+msgid "1 hour"
+msgstr "1 hodina"
+
+msgid "1 input"
+msgstr "1 vstup"
+
+msgid "1 minute"
+msgstr "1 minuta"
+
+msgid "1 second"
+msgstr "1 sekunda"
+
+msgid "1 to 65535. This cannot be raised later."
+msgstr "1 až 65535. Toto nelze později zvýšit."
+
+msgid "1 transaction"
+msgstr "1 transakce"
+
+msgid "1 transaction sent. It appears in Activity as a transfer to yourself."
+msgstr "Odeslána 1 transakce. V části Aktivita se zobrazí jako převod do vlastní peněženky."
+
+msgid "12 characters"
+msgstr "12 znaků"
+
+msgid "12 words"
+msgstr "12 slov"
+
+msgid "12-hour"
+msgstr "12hodinový"
+
+msgid "12.5 RTM"
+msgstr "12,5 RTM"
+
+msgid "24 words"
+msgstr "24 slov"
+
+msgid "24-hour"
+msgstr "24hodinový"
+
+msgid "2FA code"
+msgstr "Kód 2FA"
+
+msgid "2FA is off."
+msgstr "2FA je vypnuté."
+
+msgid "2FA is on."
+msgstr "2FA je zapnuté."
+
+msgid "2FA is still on."
+msgstr "2FA je stále zapnuté."
+
+msgid "2FA was not turned on. Go back and start the setup again."
+msgstr "2FA nebylo zapnuto. Vraťte se a spusťte nastavení znovu."
+
+msgid "2FA was turned off with {} on {}"
+msgstr "2FA bylo vypnuto. Způsob ověření: {}. Kdy: {}"
+
+msgid "3 peers"
+msgstr "3 peery"
+
+msgid "3 to 128 characters: A-Z, 0-9, dot, underscore"
+msgstr "3 až 128 znaků: A-Z, 0-9, tečka, podtržítko"
+
+msgid "6 peers"
+msgstr "6 peerů"
+
+msgid "6-digit code"
+msgstr "6místný kód"
+
+msgid "<current month>"
+msgstr "<aktuální měsíc>"
+
+msgid "<genesis month>"
+msgstr "<měsíc vzniku blockchainu>"
+
+msgid "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation."
+msgstr "Future je RTM odeslané nyní, které příjemce může utratit až po uplynutí nastaveného počtu bloků (nebo času) od potvrzení."
+
+msgid "A coin in this plan is a locked smartnode collateral. Nothing was sent."
+msgstr "Tento plán zahrnuje minci, která slouží jako zamčený kolaterál smartnodu. Nic nebylo odesláno."
+
+msgid "A coin of exactly the smartnode collateral amount is locked, so no send, sweep or consolidation spends it."
+msgstr "Mince v hodnotě přesně odpovídající kolaterálu smartnodu je zamčená. Nelze ji utratit odesláním, převodem všech prostředků z klíče ani sloučením vstupů."
+
+msgid "A file with that name is already there. Pick another name."
+msgstr "Soubor s tímto názvem už existuje. Zvolte jiný název."
+
+msgid "A file with this name is already there. Choose another name or folder."
+msgstr "Soubor s tímto názvem už existuje. Zvolte jiný název nebo složku."
+
+msgid "A lower-case letter"
+msgstr "Malé písmeno"
+
+msgid "A mining reward and a smartnode reward."
+msgstr "Odměna za těžbu a odměna za smartnode."
+
+msgid "A mining reward."
+msgstr "Odměna za těžbu."
+
+msgid "A mint is waiting for a block."
+msgstr "Vydání čeká na zařazení do bloku."
+
+msgid "A number"
+msgstr "Číslice"
+
+msgid "A smartnode reward."
+msgstr "Odměna za smartnode."
+
+msgid "A special character"
+msgstr "Speciální znak"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it"
+msgstr "V této složce už existuje peněženka. Restartujte Raptor Lite, aby se otevřela"
+
+msgid "A wallet already exists in this folder. Restart Raptor Lite to open it."
+msgstr "V této složce už existuje peněženka. Restartujte Raptor Lite, aby se otevřela."
+
+msgid "A wallet with this name"
+msgstr "Peněženka s tímto názvem"
+
+msgid "A wallet with this name is already here. Pick another name."
+msgstr "Peněženka s tímto názvem už existuje. Zvolte jiný název."
+
+msgid "About"
+msgstr "O aplikaci"
+
+msgid "About the time zone"
+msgstr "O časovém pásmu"
+
+msgid "About {} left"
+msgstr "Zbývá asi {}"
+
+msgid "Account xpub (watch-only)"
+msgstr "xpub účtu (pouze ke sledování)"
+
+msgid "Activity"
+msgstr "Aktivita"
+
+msgid "Add"
+msgstr "Přidat"
+
+msgid "Address"
+msgstr "Adresa"
+
+msgid "Address book"
+msgstr "Adresář"
+
+msgid "Address copied"
+msgstr "Adresa zkopírována"
+
+msgid "Address is required"
+msgstr "Adresa je povinná"
+
+msgid "Address outside this wallet"
+msgstr "Adresa mimo tuto peněženku"
+
+msgid "Addresses I send to"
+msgstr "Adresy, na které posílám"
+
+msgid "Addresses you saved to pay. Coins sent to them leave this wallet."
+msgstr "Adresy, které jste si uložili pro platby. Mince odeslané na tyto adresy odejdou z této peněženky."
+
+msgid "All"
+msgstr "Vše"
+
+msgid "All "
+msgstr "Všechna "
+
+msgid "All 3 mints are used."
+msgstr "Všechna 3 vydání už byla využita."
+
+msgid "All files"
+msgstr "Všechny soubory"
+
+msgid "All mints of "
+msgstr "Všechna vydání aktiva "
+
+msgid "All mints of GOLD are already used. Nothing was spent."
+msgstr "Všechna vydání aktiva GOLD už byla využita. Nic nebylo utraceno."
+
+msgid "All mints of {} are already used. Nothing was spent."
+msgstr "Všechna vydání aktiva {} už byla využita. Nic nebylo utraceno."
+
+msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
+msgstr "Všechna připojení peněženky (peery, Electrum, ceny, aktualizace, IPFS) procházejí přes proxy. Pokud je proxy nedostupná, peněženka se nepřipojí."
+
+msgid "All {} mints are used."
+msgstr "Všechna {} vydání už byla využita."
+
+msgid "All {} words valid"
+msgstr "Všechna {} slova jsou platná"
+
+msgid "Allow changes later"
+msgstr "Povolit změny později"
+
+msgid "Allow previews"
+msgstr "Povolit náhledy"
+
+msgid "Allowed"
+msgstr "Povoleny"
+
+msgid "Always on"
+msgstr "Vždy zapnuto"
+
+msgid "Amount"
+msgstr "Částka"
+
+msgid "Amount (RTM)"
+msgstr "Částka (RTM)"
+
+msgid "Amount (fiat)"
+msgstr "Částka ve fiat měně"
+
+msgid "Amount ({})"
+msgstr "Částka ({})"
+
+msgid "Amount copied"
+msgstr "Částka zkopírována"
+
+msgid "Amount is too large"
+msgstr "Částka je příliš velká"
+
+msgid "Amount must be more than zero"
+msgstr "Částka musí být větší než nula"
+
+msgid "Amount per mint"
+msgstr "Množství na jedno vydání"
+
+msgid "Amounts always rounded down: {} shows as {}."
+msgstr "Částky jsou vždy zaokrouhleny dolů: {} se zobrazí jako {}."
+
+msgid "Amounts show in full: {}."
+msgstr "Částky se zobrazují v plné přesnosti: {}."
+
+msgid "An ID is too large"
+msgstr "ID je příliš velké"
+
+msgid "An asset is a token on Raptoreum: a fungible amount, or a set of unique IDs (NFTs), tracked per asset."
+msgstr "Aktivum je token v síti Raptoreum. U každého aktiva se eviduje buď množství zaměnitelných jednotek, nebo sada unikátních ID (NFT)."
+
+msgid "An input consolidation is already running"
+msgstr "Sloučení vstupů již probíhá"
+
+msgid "An input consolidation is already running. Nothing was sent"
+msgstr "Sloučení vstupů již probíhá. Nic nebylo odesláno"
+
+msgid "An upper-case letter"
+msgstr "Velké písmeno"
+
+msgid "Another transaction is spending the same coins, so this payment will probably not go through. Check Activity before sending again. The coins stay reserved until one of them confirms (up to 48 h)"
+msgstr "Jiná transakce se pokouší utratit stejné mince, takže tato platba pravděpodobně neprojde. Než ji odešlete znovu, zkontrolujte část Aktivita. Mince zůstanou rezervované do potvrzení jedné z těchto transakcí, nejdéle 48 h"
+
+msgid "Another wallet's address…"
+msgstr "Adresa jiné peněženky…"
+
+msgid "Anyone at this computer can send while the wallet is unlocked."
+msgstr "Kdokoli u tohoto počítače může odesílat platby, dokud je peněženka odemčená."
+
+msgid "Apr"
+msgstr "Dub"
+
+msgid "April"
+msgstr "Duben"
+
+msgid "Ask again before sending"
+msgstr "Zeptat se znovu před odesláním"
+
+msgid "Ask first"
+msgstr "Nejprve se zeptat"
+
+msgid "Ask the Electrum servers"
+msgstr "Dotaz na servery Electrum"
+
+msgid "Ask {} for this asset's metadata? The server learns you are interested in this asset."
+msgstr "Zeptat se {} na metadata tohoto aktiva? Server se dozví, že vás toto aktivum zajímá."
+
+msgid "Asking the Electrum servers"
+msgstr "Dotaz na servery Electrum"
+
+msgid "Asking the server…"
+msgstr "Dotaz na server…"
+
+msgid "Asking {}…"
+msgstr "Dotaz na {}…"
+
+msgid "Asks Electrum servers, which see your IP address and the addresses you ask about (a VPN hides your IP)."
+msgstr "Peněženka se dotazuje serverů Electrum. Ty vidí vaši IP adresu a adresy, na které se peněženka dotazuje. VPN před nimi vaši IP adresu skryje."
+
+msgid "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically."
+msgstr "Jednou denně zjišťuje na GitHubu, zda je k dispozici novější verze Raptor Lite. Nic se automaticky nestahuje."
+
+msgid "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password."
+msgstr "Při odemykání vyžaduje kód z ověřovací aplikace. Chrání tuto aplikaci na tomto počítači. Kdokoli má kopii souboru peněženky a zná vaše heslo, může ji stále otevřít. Používejte proto silné heslo."
+
+msgid "Asset ID"
+msgstr "ID aktiva"
+
+msgid "Asset amount"
+msgstr "Množství aktiva"
+
+msgid "Asset caption"
+msgstr "Název aktiva"
+
+msgid "Asset decimals"
+msgstr "Desetinná místa aktiva"
+
+msgid "Asset detail"
+msgstr "Detail aktiva"
+
+msgid "Asset name"
+msgstr "Název aktiva"
+
+msgid "Asset preview"
+msgstr "Náhled aktiva"
+
+msgid "Asset unique IDs"
+msgstr "Unikátní ID aktiva"
+
+msgid "Asset unit"
+msgstr "Jednotka aktiva"
+
+msgid "Asset · confirmed"
+msgstr "Aktivum · potvrzeno"
+
+msgid "Assets"
+msgstr "Aktiva"
+
+msgid "Aug"
+msgstr "Srp"
+
+msgid "August"
+msgstr "Srpen"
+
+msgid "Authenticator code"
+msgstr "Kód z ověřovací aplikace"
+
+msgid "Auto-lock"
+msgstr "Automatické zamknutí"
+
+msgid "Auto-lock · sending · password · show words (the backup)"
+msgstr "Automatické zamknutí · odesílání · heslo · zobrazit slova pro obnovu (záloha)"
+
+msgid "Available"
+msgstr "Dostupné"
+
+msgid "Available "
+msgstr "Dostupné "
+
+msgid "Available: {} RTM"
+msgstr "Dostupné: {} RTM"
+
+msgid "Available: … RTM"
+msgstr "Dostupné: … RTM"
+
+msgid "Back"
+msgstr "Zpět"
+
+msgid "Back up first:"
+msgstr "Nejprve zálohujte:"
+
+msgid "Back up the wallet file"
+msgstr "Zálohovat soubor peněženky"
+
+msgid "Back up the wallet file (encrypted)"
+msgstr "Vytvořit šifrovanou zálohu souboru peněženky"
+
+msgid "Backup file"
+msgstr "Záložní soubor"
+
+msgid "Backup password"
+msgstr "Heslo zálohy"
+
+msgid "Backup restored. Unlock it with its password; it catches up from where the backup was made."
+msgstr "Záloha byla obnovena. Odemkněte peněženku jejím heslem. Synchronizace naváže na stav při vytvoření zálohy."
+
+msgid "Backup saved ({}) as {}"
+msgstr "Záloha uložena ({}) do souboru {}"
+
+msgid "Balance"
+msgstr "Zůstatek"
+
+msgid "Base32 in fours"
+msgstr "Base32 ve čtveřicích"
+
+msgid "Before you make a new address"
+msgstr "Před vytvořením nové adresy"
+
+msgid "Begin"
+msgstr "Začít"
+
+msgid "Begin(Ok(redacted))"
+msgstr "Začít(Ok(redacted))"
+
+msgid "Block height: {}"
+msgstr "Výška bloku: {}"
+
+msgid "Block {}"
+msgstr "Blok {}"
+
+msgid "Block {} of {}"
+msgstr "Blok {} z {}"
+
+msgid "Blocks"
+msgstr "Bloky"
+
+msgid "Blocks line"
+msgstr "Řádek bloků"
+
+msgid "Blue"
+msgstr "Modrá"
+
+msgid "Build future send"
+msgstr "Připravit platbu Future"
+
+msgid "Building…"
+msgstr "Vytváření…"
+
+msgid "Button"
+msgstr "Tlačítko"
+
+msgid "CSV file"
+msgstr "Soubor CSV"
+
+msgid "Cancel"
+msgstr "Zrušit"
+
+msgid "Cannot copy due to multiple addresses"
+msgstr "Nelze zkopírovat kvůli více adresám"
+
+msgid "Cannot copy due to multiple outputs"
+msgstr "Nelze zkopírovat kvůli více výstupům"
+
+msgid "Catching up 1 new block"
+msgstr "Synchronizace 1 nového bloku"
+
+msgid "Catching up {} new blocks"
+msgstr "Synchronizace nových bloků ({})"
+
+msgid "Certificate question"
+msgstr "Otázka k certifikátu"
+
+msgid "Change password"
+msgstr "Změnit heslo"
+
+msgid "Change — back to your wallet"
+msgstr "Zbytek ze vstupů — zpět do vaší peněženky"
+
+msgid "Changes later"
+msgstr "Pozdější změny"
+
+msgid "Changing the switch failed — try again"
+msgstr "Stav přepínače se nepodařilo změnit. Zkuste to znovu"
+
+msgid "Check asset names with the Raptoreum explorer"
+msgstr "Kontrolovat názvy aktiv v průzkumníku blockchainu Raptoreum"
+
+msgid "Check for updates"
+msgstr "Zkontrolovat aktualizace"
+
+msgid "Check the fields marked in red."
+msgstr "Zkontrolujte pole označená červeně."
+
+msgid "Check this computer's date and time."
+msgstr "Zkontrolujte datum a čas na tomto počítači."
+
+msgid "Checking a few blocks once more"
+msgstr "Znovu se kontroluje několik bloků"
+
+msgid "Checking for spent coins"
+msgstr "Zjišťování, které mince už byly utraceny"
+
+msgid "Checking for spent coins, {} of {}"
+msgstr "Zjišťování, které mince už byly utraceny, {} z {}"
+
+msgid "Checking payment {} of {}"
+msgstr "Kontrola platby {} z {}"
+
+msgid "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with."
+msgstr "Vyberte záložní soubor vytvořený v Raptor Lite, pojmenujte peněženku a zadejte heslo, s nímž byl vytvořen."
+
+msgid "Choose a file name"
+msgstr "Zvolte název souboru"
+
+msgid "Choose a file name for the backup."
+msgstr "Zvolte název souboru pro zálohu."
+
+msgid "Choose a folder outside Raptor Lite's data folder."
+msgstr "Vyberte složku mimo datovou složku Raptor Lite."
+
+msgid "Choose a new password"
+msgstr "Vyberte nové heslo"
+
+msgid "Choose a password"
+msgstr "Zvolte heslo"
+
+msgid "Choose a strong password"
+msgstr "Zvolte silné heslo"
+
+msgid "Choose a wallet name"
+msgstr "Vyberte název peněženky"
+
+msgid "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key or a dump file."
+msgstr "Vyberte způsob spuštění: vytvořit novou peněženku, obnovit ji ze slov nebo záložního souboru, nebo importovat soukromý klíč nebo soubor s výpisem."
+
+msgid "Choose one of this wallet's own addresses"
+msgstr "Vyberte jednu z vlastních adres této peněženky"
+
+msgid "Choose the backup file."
+msgstr "Vyberte soubor zálohy."
+
+msgid "Choose wallet file…"
+msgstr "Vybrat soubor peněženky…"
+
+msgid "Clear end date"
+msgstr "Vymazat koncové datum"
+
+msgid "Clear start date"
+msgstr "Vymazat počáteční datum"
+
+msgid "Close"
+msgstr "Zavřít"
+
+msgid "Close anyway"
+msgstr "Přesto zavřít"
+
+msgid "Close menu"
+msgstr "Zavřít menu"
+
+msgid "Close the status legend"
+msgstr "Zavřít legendu stavů"
+
+msgid "Close window note"
+msgstr "Poznámka o zavření okna"
+
+msgid "Code"
+msgstr "Kód"
+
+msgid "Code from your app"
+msgstr "Kód z vaší aplikace"
+
+msgid "Coins in futures that unlock after a set number of blocks or a set time."
+msgstr "Mince v platbách Future se odemknou po určeném počtu bloků nebo po uplynutí stanovené doby."
+
+msgid "Coins too small to move economically are frozen when they arrive. Unfreeze one to spend it with your other coins."
+msgstr "Mince, které jsou příliš malé na to, aby se je vyplatilo převádět, se při přijetí zmrazí. Chcete-li některou utratit spolu s ostatními mincemi, rozmrazte ji."
+
+msgid "Coins you can spend now."
+msgstr "Mince, které můžete utratit nyní."
+
+msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
+msgstr "Mince, které můžete utratit nyní. Na řádku se symbolem ≈ je odhad jejich hodnoty ve zvolené měně."
+
+msgid "Colour scheme"
+msgstr "Barevné schéma"
+
+msgid "Combine inputs smaller than"
+msgstr "Sloučit vstupy menší než"
+
+msgid "Combines many small inputs into a few large ones, so large payments fit in one transaction."
+msgstr "Sloučí mnoho malých vstupů do několika velkých, aby se velké platby vešly do jedné transakce."
+
+msgid "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared."
+msgstr "Sloučením vstupů se jejich adresy v blockchainu vzájemně propojí. Pokud použijete dosud nepoužitou adresu, sloučené prostředky zůstanou oddělené od adres, které jste již sdíleli."
+
+msgid "Combining inputs needs this wallet's keys. A watch-only wallet can't combine inputs"
+msgstr "Sloučení vstupů vyžaduje klíče této peněženky. Peněženka pouze pro sledování nemůže sloučit vstupy"
+
+msgid "Confirm"
+msgstr "Potvrdit"
+
+msgid "Confirm and send"
+msgstr "Potvrdit a odeslat"
+
+msgid "Confirmation question"
+msgstr "Potvrzení akce"
+
+msgid "Confirmations: {} · Block height: {}"
+msgstr "Potvrzení: {} · Výška bloku: {}"
+
+msgid "Confirmed"
+msgstr "Potvrzeno"
+
+msgid "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment."
+msgstr "Potvrzeno — 6 bloků, u platby zamčené přes InstantSend stačí 1 blok."
+
+msgid "Conflicted"
+msgstr "Konflikt"
+
+msgid "Connect to the network"
+msgstr "Připojení k síti"
+
+msgid "Connecting"
+msgstr "Připojování"
+
+msgid "Connecting to peers"
+msgstr "Připojování k peerům"
+
+msgid "Connecting…"
+msgstr "Připojování…"
+
+msgid "Connections"
+msgstr "Připojení"
+
+msgid "Contact"
+msgstr "Kontakt"
+
+msgid "Contact address"
+msgstr "Adresa kontaktu"
+
+msgid "Contact address copied"
+msgstr "Adresa kontaktu zkopírována"
+
+msgid "Contact name"
+msgstr "Jméno kontaktu"
+
+msgid "Continue"
+msgstr "Pokračovat"
+
+msgid "Copied"
+msgstr "Zkopírováno"
+
+msgid "Copy address"
+msgstr "Kopírovat adresu"
+
+msgid "Copy amount"
+msgstr "Zkopírovat částku"
+
+msgid "Copy contact address"
+msgstr "Kopírovat adresu kontaktu"
+
+msgid "Copy contact address {}"
+msgstr "Zkopírovat adresu kontaktu {}"
+
+msgid "Copy failed"
+msgstr "Kopírování selhalo"
+
+msgid "Copy input address"
+msgstr "Kopírovat vstupní adresu"
+
+msgid "Copy my address"
+msgstr "Kopírovat mou adresu"
+
+msgid "Copy my address {}"
+msgstr "Zkopírovat mou adresu {}"
+
+msgid "Copy output address"
+msgstr "Kopírovat výstupní adresu"
+
+msgid "Copy payment link"
+msgstr "Kopírovat odkaz na platbu"
+
+msgid "Copy transaction ID"
+msgstr "Kopírovat ID transakce"
+
+msgid "Copy transaction id"
+msgstr "Kopírovat ID transakce"
+
+msgid "Copy {}"
+msgstr "Kopírovat {}"
+
+msgid "Could not open the explorer: {}"
+msgstr "Nepodařilo se otevřít průzkumník blockchainu: {}"
+
+msgid "Could not open the link: {}"
+msgstr "Nepodařilo se otevřít odkaz: {}"
+
+msgid "Could not open this wallet's history — retrying. Balance and activity may be incomplete until it opens."
+msgstr "Historii této peněženky se nepodařilo otevřít. Probíhá další pokus. Zůstatek a přehled aktivit mohou být neúplné, dokud se historie neotevře."
+
+msgid "Could not save the contact"
+msgstr "Nepodařilo se uložit kontakt"
+
+msgid "Could not save the label"
+msgstr "Štítek se nepodařilo uložit"
+
+msgid "Could not verify metadata for asset {}… — will retry"
+msgstr "Nepodařilo se ověřit metadata aktiva {}… Pokus se zopakuje"
+
+msgid "Couldn't back up the wallet. Try again."
+msgstr "Peněženku se nepodařilo zálohovat. Zkuste to znovu."
+
+msgid "Couldn't change the collateral lock. Try again"
+msgstr "Stav zamčení kolaterálu se nepodařilo změnit. Zkuste to znovu"
+
+msgid "Couldn't check this name right now. The network checks it when you create, and a taken name costs nothing."
+msgstr "Název se teď nepodařilo ověřit. Síť ho ověří při vytvoření aktiva. Pokud je už obsazený, žádný poplatek se nestrhne."
+
+msgid "Couldn't count the transactions."
+msgstr "Transakce se nepodařilo spočítat."
+
+msgid "Couldn't create the wallet. Try again"
+msgstr "Peněženku se nepodařilo vytvořit. Zkuste to znovu"
+
+msgid "Couldn't get an unused address. Try again"
+msgstr "Nepodařilo se získat nepoužitou adresu. Zkuste to znovu"
+
+msgid "Couldn't import the wallet. Check what you entered and try again"
+msgstr "Peněženku se nepodařilo importovat. Zkontrolujte, co jste zadali, a zkuste to znovu"
+
+msgid "Couldn't load activity. Open Activity page again to retry."
+msgstr "Aktivitu se nepodařilo načíst. Zkuste stránku Aktivita otevřít znovu."
+
+msgid "Couldn't load your settings. Trying again"
+msgstr "Nastavení se nepodařilo načíst. Probíhá další pokus"
+
+msgid "Couldn't plan the consolidation. Try again"
+msgstr "Sloučení se nepodařilo naplánovat. Zkuste to znovu"
+
+msgid "Couldn't reach the Electrum servers. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Nepodařilo se spojit se servery Electrum. Používá se síť peer-to-peer, která je pomalejší, ale lépe chrání soukromí."
+
+msgid "Couldn't read or save a wallet file. Check the folder and free disk space, then try again"
+msgstr "Soubor peněženky se nepodařilo přečíst nebo uložit. Zkontrolujte složku a volné místo na disku a zkuste to znovu"
+
+msgid "Couldn't read that file. Try again or choose another file."
+msgstr "Tento soubor se nepodařilo přečíst. Zkuste to znovu nebo vyberte jiný soubor."
+
+msgid "Couldn't read the wallet's transactions. Try again."
+msgstr "Transakce peněženky se nepodařilo načíst. Zkuste to znovu."
+
+msgid "Couldn't restore the backup. Try again."
+msgstr "Zálohu se nepodařilo obnovit. Zkuste to znovu."
+
+msgid "Couldn't restore the wallet. Check what you entered and try again"
+msgstr "Peněženku se nepodařilo obnovit. Zkontrolujte, co jste zadali, a zkuste to znovu"
+
+msgid "Couldn't save the backup there. Check the folder and try again."
+msgstr "Zálohu se nepodařilo uložit do vybrané složky. Zkontrolujte složku a zkuste to znovu."
+
+msgid "Couldn't save the file there. Check the folder and try again."
+msgstr "Soubor se tam nepodařilo uložit. Zkontrolujte složku a zkuste to znovu."
+
+msgid "Couldn't save your settings. Try again"
+msgstr "Vaše nastavení se nepodařilo uložit. Zkuste to znovu"
+
+msgid "Couldn't turn on previews. Try again"
+msgstr "Náhledy se nepodařilo zapnout. Zkuste to znovu"
+
+msgid "Counting…"
+msgstr "Počítání…"
+
+msgid "Create a new wallet"
+msgstr "Vytvořit novou peněženku"
+
+msgid "Create a wallet"
+msgstr "Vytvořit peněženku"
+
+msgid "Create asset"
+msgstr "Vytvořit aktivum"
+
+msgid "Create wallet"
+msgstr "Vytvořit peněženku"
+
+msgid "Create {}"
+msgstr "Vytvořit {}"
+
+msgid "Created asset {}"
+msgstr "Vytvořeno aktivum {}"
+
+msgid "Creating costs {} RTM. Each mint costs {} RTM more. The network sets this fee. Names are first come, first served."
+msgstr "Vytvoření stojí {} RTM. Za každé vydání se platí dalších {} RTM. Výši poplatku určuje síť. Název získá ten, kdo ho zaregistruje jako první."
+
+msgid "Creation fee"
+msgstr "Poplatek za vytvoření"
+
+msgid "Currency"
+msgstr "Měna"
+
+msgid "Current password"
+msgstr "Aktuální heslo"
+
+msgid "Custom"
+msgstr "Vlastní"
+
+msgid "Custom fee (sat/vB)"
+msgstr "Vlastní poplatek (sat/vB)"
+
+msgid "Custom · {} sat/vB"
+msgstr "Vlastní · {} sat/vB"
+
+msgid "Dark"
+msgstr "Tmavý"
+
+msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
+msgstr "Datum a čas se v souboru uvádějí v tomto časovém pásmu. Chcete-li pásmo změnit, v Nastavení → Čas zapněte volbu „Ruční úprava časového pásma“ a vyberte pásmo."
+
+msgid "Day"
+msgstr "Den"
+
+msgid "Days"
+msgstr "Dny"
+
+msgid "Dec"
+msgstr "Pro"
+
+msgid "December"
+msgstr "Prosinec"
+
+msgid "Decimal places"
+msgstr "Desetinná místa"
+
+msgid "Decimals"
+msgstr "Desetinná místa"
+
+msgid "Decimals: {}"
+msgstr "Desetinná místa: {}"
+
+msgid "Delete"
+msgstr "Smazat"
+
+msgid "Delete {}"
+msgstr "Smazat {}"
+
+msgid "Delete {}? The name will also disappear from history rows."
+msgstr "Smazat {}? Jméno zmizí také z přehledu transakcí."
+
+msgid "Details"
+msgstr "Podrobnosti"
+
+msgid "Digits only"
+msgstr "Pouze číslice"
+
+msgid "Dismiss"
+msgstr "Zavřít"
+
+msgid "Dismiss the 2FA line"
+msgstr "Skrýt řádek 2FA"
+
+msgid "Don't send"
+msgstr "Neodesílat"
+
+msgid "Done"
+msgstr "Hotovo"
+
+msgid "Download block headers"
+msgstr "Stahování hlaviček bloků"
+
+msgid "Downloading headers"
+msgstr "Stahování hlaviček"
+
+msgid "Downloading headers, {}"
+msgstr "Stahování hlaviček, {}"
+
+msgid "Downloading older headers"
+msgstr "Stahování starších hlaviček"
+
+msgid "Downloads a preview image from the IPFS gateway only when you open an asset."
+msgstr "Stahuje náhledový obrázek z brány IPFS pouze při otevření aktiva."
+
+msgid "Dropped"
+msgstr "Vyřazeno"
+
+msgid "Dump file"
+msgstr "Soubor s exportem peněženky"
+
+msgid "Duration is too large"
+msgstr "Zadaná doba je příliš dlouhá"
+
+msgid "Dust"
+msgstr "Prach"
+
+msgid "ETA line"
+msgstr "Řádek odhadu dokončení"
+
+msgid "Each mint creates exactly this many tokens. It is fixed when the asset is created."
+msgstr "Při každém vydání vznikne přesně tolik tokenů. Tato hodnota se stanoví při vytvoření aktiva a už se nemění."
+
+msgid "Economy"
+msgstr "Ekonomická"
+
+msgid "Edit contact"
+msgstr "Upravit kontakt"
+
+msgid "Edit label"
+msgstr "Upravit štítek"
+
+msgid "Edit label of {}"
+msgstr "Upravit štítek {}"
+
+msgid "Edit transaction label"
+msgstr "Upravit štítek transakce"
+
+msgid "Edit {}"
+msgstr "Upravit {}"
+
+msgid "Electrum servers"
+msgstr "Servery Electrum"
+
+msgid "Electrum, verified"
+msgstr "Electrum s ověřováním"
+
+msgid "Empty script"
+msgstr "Prázdný skript"
+
+msgid "Empty: use the curated servers"
+msgstr "Necháte-li pole prázdné, použijí se předem vybrané servery."
+
+msgid "Enable Electrum"
+msgstr "Povolit Electrum"
+
+msgid "End date"
+msgstr "Koncové datum"
+
+msgid "Enter 0 to 8."
+msgstr "Zadejte 0 až 8."
+
+msgid "Enter a duration"
+msgstr "Zadejte dobu trvání"
+
+msgid "Enter a file name for the backup."
+msgstr "Zadejte název souboru pro zálohu."
+
+msgid "Enter a file name for the export."
+msgstr "Zadejte název souboru pro export."
+
+msgid "Enter a number from 1 to 65535."
+msgstr "Zadejte číslo od 1 do 65535."
+
+msgid "Enter a number like 1.5"
+msgstr "Zadejte číslo, například 1.5"
+
+msgid "Enter a number of minutes"
+msgstr "Zadejte počet minut"
+
+msgid "Enter a password."
+msgstr "Zadejte heslo."
+
+msgid "Enter a valid 12 or 24 word phrase"
+msgstr "Zadejte platnou frázi o 12 nebo 24 slovech"
+
+msgid "Enter a valid RTM address to receive the minted units."
+msgstr "Zadejte platnou adresu RTM pro příjem vydaných jednotek."
+
+msgid "Enter a whole number"
+msgstr "Zadejte celé číslo"
+
+msgid "Enter a whole number from 1 to 21,000,000,000."
+msgstr "Zadejte celé číslo od 1 do 21 000 000 000."
+
+msgid "Enter an amount"
+msgstr "Zadejte částku"
+
+msgid "Enter an amount above zero"
+msgstr "Zadejte částku vyšší než nula"
+
+msgid "Enter between 1 and 60 minutes"
+msgstr "Zadejte počet minut od 1 do 60"
+
+msgid "Enter the code from your authenticator app."
+msgstr "Zadejte kód ze své ověřovací aplikace."
+
+msgid "Enter the password the backup was made with."
+msgstr "Zadejte heslo použité při vytvoření zálohy."
+
+msgid "Enter the path to your dumpwallet file"
+msgstr "Zadejte cestu k souboru dumpwallet"
+
+msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+msgstr "Zadejte resetovací kód, který jste si uložili při zapnutí dvoufaktorového ověření (2FA), a své heslo. Tím se 2FA vypne. Peněženka zůstane zamčená."
+
+msgid "Enter the reset code."
+msgstr "Zadejte resetovací kód."
+
+msgid "Enter the wallet password."
+msgstr "Zadejte heslo peněženky."
+
+msgid "Enter your WIF private key"
+msgstr "Zadejte svůj soukromý klíč WIF"
+
+msgid "Enter your account xpub"
+msgstr "Zadejte xpub svého účtu"
+
+msgid "Enter your current password"
+msgstr "Zadejte své aktuální heslo"
+
+msgid "Enter your password"
+msgstr "Zadejte své heslo"
+
+msgid "Enter your password first"
+msgstr "Nejprve zadejte heslo"
+
+msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
+msgstr "Zadejte svá slova pro obnovu a své heslo. Tím se dvoufaktorové ověření (2FA) vypne. Peněženka zůstane zamčená."
+
+msgid "Enter your recovery words."
+msgstr "Zadejte slova pro obnovu."
+
+msgid "Escape"
+msgstr "Esc"
+
+msgid "Estimating time left"
+msgstr "Odhad zbývajícího času"
+
+msgid "Exceeds the held amount ({})"
+msgstr "Překračuje držené množství ({})"
+
+msgid "Explorer links"
+msgstr "Odkazy na průzkumník blockchainu"
+
+msgid "Explorer notice"
+msgstr "Upozornění k průzkumníku blockchainu"
+
+msgid "Explorer notice text"
+msgstr "Text upozornění k průzkumníku blockchainu"
+
+msgid "Export"
+msgstr "Exportovat"
+
+msgid "Export transactions"
+msgstr "Exportovat transakce"
+
+msgid "Export transactions…"
+msgstr "Exportovat transakce…"
+
+msgid "Exported {} to {}"
+msgstr "Exportováno {} do {}"
+
+msgid "Failed to get a receive address"
+msgstr "Nepodařilo se získat adresu pro příjem"
+
+msgid "Failed to load activity history"
+msgstr "Nepodařilo se načíst historii aktivit"
+
+msgid "Failed to load assets"
+msgstr "Nepodařilo se načíst aktiva"
+
+msgid "Failed to load futures locks"
+msgstr "Nepodařilo se načíst zamčené platby Future"
+
+msgid "Failed to load the address book"
+msgstr "Nepodařilo se načíst adresář"
+
+msgid "Failed to load your addresses"
+msgstr "Nepodařilo se načíst vaše adresy"
+
+msgid "Failed to save the label"
+msgstr "Uložení štítku selhalo"
+
+msgid "Fallback note"
+msgstr "Poznámka o záložním řešení"
+
+msgid "Fast"
+msgstr "Rychlý"
+
+msgid "Fast can miss tokens other people sent you. Private finds those."
+msgstr "Rychlý režim může přehlédnout tokeny, které vám ostatní poslali. Soukromý režim je najde."
+
+msgid "Fast mode privacy note"
+msgstr "Poznámka o soukromí rychlého režimu"
+
+msgid "Fast mode tokens note"
+msgstr "Poznámka o tokenech v rychlém režimu"
+
+msgid "Feb"
+msgstr "Úno"
+
+msgid "February"
+msgstr "Únor"
+
+msgid "Fee"
+msgstr "Poplatek"
+
+msgid "Fee breakdown"
+msgstr "Rozpis poplatků"
+
+msgid "Fee included"
+msgstr "Poplatek zahrnut"
+
+msgid "Fee must be 1–1000 sat/vB"
+msgstr "Sazba poplatku musí být 1–1000 sat/vB"
+
+msgid "Fee must be {} sat/vB"
+msgstr "Sazba poplatku musí být {} sat/vB"
+
+msgid "Fee {}"
+msgstr "Poplatek {}"
+
+msgid "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them."
+msgstr "Získává aktuální cenu RTM od služby CoinGecko. Tento požadavek službě zpřístupní vaši IP adresu."
+
+msgid "Few peers connected ({})"
+msgstr "Připojeno málo peerů ({})"
+
+msgid "Fiat"
+msgstr "Fiat měna"
+
+msgid "Final"
+msgstr "Konečné"
+
+msgid "Finish up"
+msgstr "Dokončení"
+
+msgid "Finishing up"
+msgstr "Dokončování"
+
+msgid "First transaction"
+msgstr "První transakce"
+
+msgid "From"
+msgstr "Od"
+
+msgid "Full history cost"
+msgstr "Náročnost načtení celé historie"
+
+msgid "Fully synchronized"
+msgstr "Plně synchronizováno"
+
+msgid "Future locked"
+msgstr "Platba Future zamčena"
+
+msgid "Future unlocked"
+msgstr "Platba Future odemčena"
+
+msgid "Futures"
+msgstr "Platby Future"
+
+msgid "Futures history"
+msgstr "Historie future"
+
+msgid "General"
+msgstr "Obecné"
+
+msgid "Header {} of {}"
+msgstr "Hlavička {} z {}"
+
+msgid "Hide"
+msgstr "Skrýt"
+
+msgid "Hide WIF"
+msgstr "Skrýt WIF"
+
+msgid "Hide password"
+msgstr "Skrýt heslo"
+
+msgid "Hide words"
+msgstr "Skrýt slova"
+
+msgid "Hides in {}:{}"
+msgstr "Skryje se za {}:{}"
+
+msgid "History"
+msgstr "Historie"
+
+msgid "Home"
+msgstr "Domů"
+
+msgid "HomeHistory({} rows)"
+msgstr "HomeHistory({} řádků)"
+
+msgid "Hours"
+msgstr "Hodiny"
+
+msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
+msgstr "Kolikrát může vlastník vydat tokeny. Maximální zásoba = množství na jedno vydání × počet vydání."
+
+msgid "How to change the time zone"
+msgstr "Jak změnit časové pásmo"
+
+msgid "I don't know"
+msgstr "Nevím"
+
+msgid "I have saved this"
+msgstr "Toto jsem uložil(a)"
+
+msgid "I understand — locked over one year"
+msgstr "Rozumím — zamčeno na více než rok"
+
+msgid "I understand — locked over ten years"
+msgstr "Rozumím — zamčeno na více než deset let"
+
+msgid "I understand, make a new address"
+msgstr "Rozumím, vytvořit novou adresu"
+
+msgid "I wrote them down"
+msgstr "Mám je zapsaná"
+
+msgid "IPFS asset previews"
+msgstr "Náhledy aktiv přes IPFS"
+
+msgid "IPFS hash"
+msgstr "Hash IPFS"
+
+msgid "IPFS hash (optional)"
+msgstr "Hash IPFS (volitelný)"
+
+msgid "Idle minutes"
+msgstr "Doba nečinnosti v minutách"
+
+msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
+msgstr "Pokud ztratíte soubor této peněženky a nemáte jeho zálohu, mince odeslané na novou adresu se ztratí."
+
+msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
+msgstr "Pokud tuto volbu vypnete, může kdokoli u tohoto počítače odesílat platby, dokud je peněženka odemčená."
+
+msgid "Import a dump file"
+msgstr "Importovat soubor dump"
+
+msgid "Import a private key"
+msgstr "Importovat soukromý klíč"
+
+msgid "Import a wallet"
+msgstr "Importovat peněženku"
+
+msgid "Import cancelled — the WIF was cleared"
+msgstr "Import zrušen — WIF byl vymazán"
+
+msgid "Import progress"
+msgstr "Průběh importu"
+
+msgid "Import progress bar"
+msgstr "Průběhová lišta importu"
+
+msgid "Import wallet"
+msgstr "Importovat peněženku"
+
+msgid "Import warnings heading"
+msgstr "Nadpis varování při importu"
+
+msgid "Include dust in consolidation"
+msgstr "Zahrnout prach do sloučení vstupů"
+
+msgid "Incoming"
+msgstr "Příchozí"
+
+msgid "Incoming coins in transactions that are not in a block yet."
+msgstr "Příchozí mince v transakcích, které ještě nejsou v bloku."
+
+msgid "Incoming locks"
+msgstr "Příchozí platby Future"
+
+msgid "Ink"
+msgstr "Inkoustová"
+
+msgid "Input Consolidation"
+msgstr "Sloučení vstupů"
+
+msgid "Input consolidation"
+msgstr "Sloučení vstupů"
+
+msgid "Inputs"
+msgstr "Vstupy"
+
+msgid "Inputs ({})"
+msgstr "Vstupy ({})"
+
+msgid "Instant"
+msgstr "Okamžité"
+
+msgid "Instant Send"
+msgstr "InstantSend"
+
+msgid "Instant and ChainLock checks are unavailable for now; payments still arrive."
+msgstr "Kontroly stavů InstantSend a ChainLock teď nejsou dostupné. Platby lze i nadále přijímat."
+
+msgid "InstantSend locked"
+msgstr "Zamčeno přes InstantSend"
+
+msgid "InstantSend locked — the network has locked this payment."
+msgstr "Zamčeno přes InstantSend — síť tuto platbu zamkla."
+
+msgid "Internal"
+msgstr "Interní"
+
+msgid "Jan"
+msgstr "Led"
+
+msgid "January"
+msgstr "Leden"
+
+msgid "Jul"
+msgstr "Čvc"
+
+msgid "July"
+msgstr "Červenec"
+
+msgid "Jun"
+msgstr "Čvn"
+
+msgid "June"
+msgstr "Červen"
+
+msgid "Keep it locked"
+msgstr "Ponechat zamčenou"
+
+msgid "Keep it on"
+msgstr "Ponechat zapnuté"
+
+msgid "Keep open"
+msgstr "Nechat otevřené"
+
+msgid "K… (compressed)"
+msgstr "K… (komprimovaný)"
+
+msgid "Label"
+msgstr "Štítek"
+
+msgid "Label caption"
+msgstr "Název štítku"
+
+msgid "Label saved"
+msgstr "Štítek uložen"
+
+msgid "Language"
+msgstr "Jazyk"
+
+msgid "Later"
+msgstr "Později"
+
+msgid "Latest release: {}"
+msgstr "Nejnovější verze: {}"
+
+msgid "Latest release: {}  ·  update available"
+msgstr "Nejnovější verze: {} · dostupná aktualizace"
+
+msgid "Leave"
+msgstr "Odejít"
+
+msgid "Leave onboarding?"
+msgstr "Ukončit úvodního průvodce?"
+
+msgid "Less than a minute left"
+msgstr "Zbývá méně než minuta"
+
+msgid "Lets the owner change these settings in a later version of Raptor Lite."
+msgstr "Umožní vlastníku změnit tato nastavení v pozdější verzi Raptor Lite."
+
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Licence: Raptor Lite je k dispozici pod licencí MIT (viz LICENSE). Využívá sadu nástrojů Slint a knihovny secp256k1 a zeroize."
+
+msgid "Light"
+msgstr "Světlý"
+
+msgid "Link"
+msgstr "Odkaz"
+
+msgid "Load preview"
+msgstr "Načíst náhled"
+
+msgid "Load preview?"
+msgstr "Načíst náhled?"
+
+msgid "Load the preview from {}? The gateway learns your IP address and which asset you opened."
+msgstr "Načíst náhled z {}? Brána se dozví vaši IP adresu a které aktivum jste otevřeli."
+
+msgid "Loading activity…"
+msgstr "Načítání aktivity…"
+
+msgid "Loading addresses…"
+msgstr "Načítání adres…"
+
+msgid "Loading older activity…"
+msgstr "Načítání starší aktivity…"
+
+msgid "Loading preview"
+msgstr "Načítání náhledu"
+
+msgid "Loading preview…"
+msgstr "Načítání náhledu…"
+
+msgid "Loading services settings"
+msgstr "Načítání nastavení služeb"
+
+msgid "Loading settings"
+msgstr "Načítání nastavení"
+
+msgid "Loading transaction"
+msgstr "Načítání transakce"
+
+msgid "Loading your settings…"
+msgstr "Načítání vašich nastavení…"
+
+msgid "Loading…"
+msgstr "Načítání…"
+
+msgid "Lock"
+msgstr "Zamknout"
+
+msgid "Lock amount "
+msgstr "Zamčená částka "
+
+msgid "Lock countdown "
+msgstr "Odpočet do odemčení "
+
+msgid "Lock now"
+msgstr "Zamknout nyní"
+
+msgid "Lock wallet"
+msgstr "Zamknout peněženku"
+
+msgid "Lock — a future: locked until its block or time, then unlocked."
+msgstr "Zámek — platba Future zůstane zamčená do určeného bloku nebo času. Pak se odemkne."
+
+msgid "Locked"
+msgstr "Zamčeno"
+
+msgid "Locked (futures)"
+msgstr "Zamčeno (platby Future)"
+
+msgid "Locked (no unlock rule)"
+msgstr "Zamčeno (bez pravidla pro odemknutí)"
+
+msgid "Locked futures balance "
+msgstr "Zůstatek zamčený v platbách Future "
+
+msgid "Locked over a year — the \"I understand\" confirmation is missing"
+msgstr "Zamčení na více než rok — chybí potvrzení „Rozumím“"
+
+msgid "Locked over ten years — the \"I understand\" confirmations are missing"
+msgstr "Zamčení na více než deset let — chybí potvrzení „Rozumím“"
+
+msgid "Locked until {} after the transaction confirms{}{}. Can't be spent before."
+msgstr "Prostředky zůstanou zamčené ještě {} po potvrzení transakce{}{}. Do té doby je nelze utratit."
+
+msgid "Locked: {}"
+msgstr "Zamčeno: {}"
+
+msgid "Locked: {} / {}"
+msgstr "Zamčeno: {} / {}"
+
+msgid "Locks in {}"
+msgstr "Zamkne se za {}"
+
+msgid "Lost your authenticator"
+msgstr "Ztratili jste přístup k ověřovací aplikaci?"
+
+msgid "Lost your authenticator?"
+msgstr "Ztratili jste přístup k ověřovací aplikaci?"
+
+msgid "Make this a Future"
+msgstr "Odeslat jako platbu Future"
+
+msgid "Manually adjust time zone"
+msgstr "Ručně upravit časové pásmo"
+
+msgid "Mar"
+msgstr "Bře"
+
+msgid "March"
+msgstr "Březen"
+
+msgid "Maturing"
+msgstr "Dozrávající odměny"
+
+msgid "Maturing balance "
+msgstr "Zůstatek dozrávajících odměn "
+
+msgid "Max 0.01 RTM"
+msgstr "Max 0,01 RTM"
+
+msgid "Max amount does not combine with a future wrapper yet: pass a fixed amount"
+msgstr "Maximální částku zatím nelze použít u platby Future. Zadejte pevnou částku"
+
+msgid "Maximize"
+msgstr "Maximalizovat"
+
+msgid "Maximum supply"
+msgstr "Maximální zásoba"
+
+msgid "Maximum supply: {} × {} mints = {}"
+msgstr "Maximální zásoba: {} × {} vydání = {}"
+
+msgid "Maximum supply: {} × {} mints = {} {}"
+msgstr "Maximální zásoba: {} × {} vydání = {} {}"
+
+msgid "May"
+msgstr "Kvě"
+
+msgid "Metadata unverified — sending disabled."
+msgstr "Metadata neověřena — odesílání zakázáno."
+
+msgid "Mine"
+msgstr "Moje"
+
+msgid "Mined"
+msgstr "Vytěženo"
+
+msgid "Miner fee"
+msgstr "Poplatek těžaři"
+
+msgid "Miner fee "
+msgstr "Poplatek těžaři "
+
+msgid "Miner fee {}"
+msgstr "Poplatek těžaře {}"
+
+msgid "Minimize"
+msgstr "Minimalizovat"
+
+msgid "Minimum · {} sat/vB (wallet default)"
+msgstr "Minimum · {} sat/vB (výchozí sazba peněženky)"
+
+msgid "Mining or smartnode rewards. They can be spent after 101 confirmations."
+msgstr "Odměny za těžbu nebo provoz smartnodu. Lze je utratit po 101 potvrzeních."
+
+msgid "Mining reward"
+msgstr "Odměna za těžbu"
+
+msgid "Mining reward + Smartnode reward"
+msgstr "Odměna za těžbu + Odměna za smartnode"
+
+msgid "Mint"
+msgstr "Vydání"
+
+msgid "Mint fee"
+msgstr "Poplatek za vydání"
+
+msgid "Mint to"
+msgstr "Vydat na"
+
+msgid "Mint to another wallet?"
+msgstr "Vydat tokeny do jiné peněženky?"
+
+msgid "Mint to {}"
+msgstr "Vydat na {}"
+
+msgid "Mint {}"
+msgstr "Vydat {}"
+
+msgid "Mint {} {}"
+msgstr "Vydat {} {}"
+
+msgid "Minted asset"
+msgstr "Vydáno aktivum"
+
+msgid "Minted to"
+msgstr "Vydáno na adresu"
+
+msgid "Minted to {} · outside this wallet"
+msgstr "Vydáno na {} · mimo tuto peněženku"
+
+msgid "Minted {}"
+msgstr "Vydáno {}"
+
+msgid "Minted {} {}"
+msgstr "Vydáno {} {}"
+
+msgid "Minted: {} of {} mints ({} {} of {} {})"
+msgstr "Vydáno: {} z {} vydání ({} {} z {} {})"
+
+msgid "Minutes"
+msgstr "Minuty"
+
+msgid "Month"
+msgstr "Měsíc"
+
+msgid "More RTM decimal places"
+msgstr "Více desetinných míst RTM"
+
+msgid "Must be more than zero"
+msgstr "Musí být větší než nula"
+
+msgid "My address"
+msgstr "Moje adresa"
+
+msgid "My address copied"
+msgstr "Moje adresa zkopírována"
+
+msgid "My addresses"
+msgstr "Moje adresy"
+
+msgid "Name"
+msgstr "Jméno"
+
+msgid "Name is required"
+msgstr "Jméno je povinné"
+
+msgid "Name is too long (200 bytes max)"
+msgstr "Název je příliš dlouhý (max. 200 bajtů)"
+
+msgid "Name is too long (64 characters max)"
+msgstr "Název je příliš dlouhý (max. 64 znaků)"
+
+msgid "Name looks free."
+msgstr "Název se zdá být volný."
+
+msgid "Name or address"
+msgstr "Jméno nebo adresa"
+
+msgid "Name this address"
+msgstr "Pojmenovat tuto adresu"
+
+msgid "Names are at most 64 characters"
+msgstr "Jména mají maximálně 64 znaků"
+
+msgid "Names must not contain control characters"
+msgstr "Jména nesmějí obsahovat řídicí znaky"
+
+msgid "Network"
+msgstr "Síť"
+
+msgid "Network and peers"
+msgstr "Síť a peery"
+
+msgid "Network error"
+msgstr "Chyba sítě"
+
+msgid "Network fee"
+msgstr "Síťový poplatek"
+
+msgid "New address"
+msgstr "Nová adresa"
+
+msgid "New address error {}"
+msgstr "Chyba nové adresy {}"
+
+msgid "New contact"
+msgstr "Nový kontakt"
+
+msgid "New key"
+msgstr "Nový klíč"
+
+msgid "New key: "
+msgstr "Nový klíč: "
+
+msgid "New password"
+msgstr "Nové heslo"
+
+msgid "Next"
+msgstr "Další"
+
+msgid "No Electrum server is configured. Add one in Settings first."
+msgstr "Není nastaven žádný server Electrum. Nejprve ho přidejte v Nastavení."
+
+msgid "No Electrum server is set. Add one in Settings, then try again"
+msgstr "Není nastaven žádný server Electrum. Přidejte ho v Nastavení a zkuste to znovu"
+
+msgid "No activity yet"
+msgstr "Zatím žádná aktivita"
+
+msgid "No address yet"
+msgstr "Zatím žádná adresa"
+
+msgid "No addresses yet"
+msgstr "Zatím žádné adresy"
+
+msgid "No asset selected"
+msgstr "Není vybráno žádné aktivum"
+
+msgid "No assets yet"
+msgstr "Zatím žádná aktiva"
+
+msgid "No file chosen yet."
+msgstr "Zatím nebyl vybrán žádný soubor."
+
+msgid "No file dialog is available. Install xdg-desktop-portal or zenity, then try again."
+msgstr "Dialog pro výběr souboru není k dispozici. Nainstalujte xdg-desktop-portal nebo zenity a zkuste to znovu."
+
+msgid "No frozen dust"
+msgstr "Žádný zmrazený prach"
+
+msgid "No futures yet"
+msgstr "Zatím žádné future"
+
+msgid "No incoming locks"
+msgstr "Žádné příchozí platby Future"
+
+msgid "No label"
+msgstr "Bez štítku"
+
+msgid "No matches"
+msgstr "Žádné výsledky"
+
+msgid "No outgoing locks"
+msgstr "Žádné odchozí platby Future"
+
+msgid "No peers"
+msgstr "Žádné peery"
+
+msgid "No peers connected"
+msgstr "Nejsou připojeny žádné peery"
+
+msgid "No preview"
+msgstr "Žádný náhled"
+
+msgid "No preview."
+msgstr "Žádný náhled."
+
+msgid "No price available"
+msgstr "Cena není k dispozici"
+
+msgid "No saved addresses yet"
+msgstr "Zatím žádné uložené adresy"
+
+msgid "No transactions in this range"
+msgstr "V tomto rozmezí nejsou žádné transakce"
+
+msgid "No transactions match this search"
+msgstr "Žádné transakce neodpovídají tomuto vyhledávání"
+
+msgid "No unique IDs"
+msgstr "Žádná unikátní ID"
+
+msgid "No wallet yet — create or restore one first"
+msgstr "Zatím tu není žádná peněženka. Nejprve ji vytvořte nebo obnovte"
+
+msgid "Node reward"
+msgstr "Odměna za uzel"
+
+msgid "Nodes, Electrum and the proxy"
+msgstr "Uzly, Electrum a proxy"
+
+msgid "Normal"
+msgstr "Normální"
+
+msgid "Not a valid address"
+msgstr "Neplatná adresa"
+
+msgid "Not accepted"
+msgstr "Nepřijato"
+
+msgid "Not allowed"
+msgstr "Nepovoleny"
+
+msgid "Not confirmed in time"
+msgstr "Nepotvrzeno včas"
+
+msgid "Not enough RTM. You need "
+msgstr "Nedostatek RTM. Potřebujete "
+
+msgid "Not enough RTM. You need {} RTM for the fee."
+msgstr "Nedostatek RTM. Potřebujete {} RTM na poplatek."
+
+msgid "Not enough funds: the send needs {} RTM but only {} RTM is spendable"
+msgstr "Nedostatek prostředků. K odeslání potřebujete {} RTM, ale utratit lze jen {} RTM"
+
+msgid "Not enough funds: this send needs the locked smartnode collateral. Unlock it in Tools only if you mean to end that smartnode."
+msgstr "Nedostatek prostředků. K odeslání je potřeba použít zamčený kolaterál smartnodu. V Nástrojích ho odemkněte, jen pokud chcete ukončit provoz tohoto smartnodu."
+
+msgid "Not found"
+msgstr "Nenalezeno"
+
+msgid "Not now"
+msgstr "Teď ne"
+
+msgid "Not sent"
+msgstr "Neodesláno"
+
+msgid "Nothing to consolidate under {} RTM."
+msgstr "Žádné vstupy pod {} RTM nelze sloučit."
+
+msgid "Nothing was recorded; you can send again"
+msgstr "Nic nebylo zaznamenáno; můžete odeslat znovu"
+
+msgid "Nothing was sent. Review the plan and try again"
+msgstr "Nic nebylo odesláno. Zkontrolujte plán a zkuste to znovu"
+
+msgid "Nov"
+msgstr "Lis"
+
+msgid "November"
+msgstr "Listopad"
+
+msgid "Number is too large"
+msgstr "Číslo je příliš velké"
+
+msgid "Number of mints"
+msgstr "Počet vydání"
+
+msgid "Oct"
+msgstr "Říj"
+
+msgid "October"
+msgstr "Říjen"
+
+msgid "Off"
+msgstr "Vypnuto"
+
+msgid "Old key"
+msgstr "Starý klíč"
+
+msgid "Old key: "
+msgstr "Starý klíč: "
+
+msgid "One"
+msgstr "Jeden"
+
+msgid "One run will not finish consolidation: some of the new outputs will still be under the threshold. After this run, wait for its transactions to confirm (usually 1 block), then run the consolidation tool again."
+msgstr "Jedno kolo k dokončení sloučení nestačí. Některé nové výstupy zůstanou pod zvolenou hranicí. Počkejte na potvrzení transakcí z tohoto kola (obvykle stačí jeden blok) a pak spusťte nástroj pro sloučení znovu."
+
+msgid "Only if the wallet has one"
+msgstr "Pouze pokud ji peněženka má"
+
+msgid "Only trust the new certificate of {} if you know the server changed its key. If you're not sure, cancel: the wallet keeps using its other servers"
+msgstr "Novému certifikátu serveru {} důvěřujte jen tehdy, pokud víte, že server změnil svůj klíč. Pokud si nejste jistí, akci zrušte. Peněženka bude dál používat ostatní servery"
+
+msgid "Only when you create an asset. Sends the name you pick to explorer.raptoreum.com."
+msgstr "Pouze při vytváření aktiva. Odesílá vybraný název na explorer.raptoreum.com."
+
+msgid "Open"
+msgstr "Otevřít"
+
+msgid "Open 6uplabs.com in your browser"
+msgstr "Otevřít 6uplabs.com ve vašem prohlížeči"
+
+msgid "Open Input Consolidation"
+msgstr "Přejít na sloučení vstupů"
+
+msgid "Open address {} in the explorer"
+msgstr "Otevřít adresu {} v prohledávači"
+
+msgid "Open asset details"
+msgstr "Otevřít detail aktiva"
+
+msgid "Open settings"
+msgstr "Otevřít nastavení"
+
+msgid "Open sheet"
+msgstr "Otevřít list"
+
+msgid "Open the Raptor Lite source and releases on GitHub"
+msgstr "Otevřít zdrojový kód a vydání Raptor Lite na GitHubu"
+
+msgid "Open transaction details"
+msgstr "Otevřít detail transakce"
+
+msgid "Open transaction in the explorer"
+msgstr "Otevřít transakci v průzkumníku blockchainu"
+
+msgid "Open your authenticator app and scan this, or type the key."
+msgstr "Otevřete ověřovací aplikaci a naskenujte tento QR kód nebo zadejte klíč."
+
+msgid "Optional"
+msgstr "Volitelné"
+
+msgid "Other"
+msgstr "Jiné"
+
+msgid "Outbound services"
+msgstr "Externí služby"
+
+msgid "Outgoing"
+msgstr "Odchozí"
+
+msgid "Outgoing locks"
+msgstr "Odchozí platby Future"
+
+msgid "Outputs"
+msgstr "Výstupy"
+
+msgid "Outside this wallet"
+msgstr "Mimo tuto peněženku"
+
+msgid "Over one year — tick \"I understand\" to continue"
+msgstr "Více než rok — pokračujte zaškrtnutím políčka „Rozumím“"
+
+msgid "Over ten years — tick both \"I understand\" boxes to continue"
+msgstr "Více než deset let — pokračujte zaškrtnutím obou políček „Rozumím“"
+
+msgid "Owner"
+msgstr "Vlastník"
+
+msgid "Owner address"
+msgstr "Adresa vlastníka"
+
+msgid "Owner of "
+msgstr "Vlastník "
+
+msgid "Owner of GOLD"
+msgstr "Vlastník GOLD"
+
+msgid "Owner {}"
+msgstr "Vlastník {}"
+
+msgid "P2P only, slower"
+msgstr "Pouze P2P, pomalejší"
+
+msgid "P2PKH test address"
+msgstr "Testovací adresa P2PKH"
+
+msgid "Page"
+msgstr "Stránka"
+
+msgid "Pass {}: checking again for spent coins and new addresses"
+msgstr "Průchod {}: znovu se ověřuje, které mince byly utraceny, a hledají se nové adresy"
+
+msgid "Passphrase (optional)"
+msgstr "Heslová fráze (volitelná)"
+
+msgid "Password"
+msgstr "Heslo"
+
+msgid "Password changed"
+msgstr "Heslo změněno"
+
+msgid "Password note"
+msgstr "Poznámka k heslu"
+
+msgid "Password tip"
+msgstr "Tip k heslu"
+
+msgid "Password, words and auto-lock"
+msgstr "Heslo, slova a automatické zamknutí"
+
+msgid "Passwords do not match"
+msgstr "Hesla se neshodují"
+
+msgid "Payment link copied"
+msgstr "Platební odkaz zkopírován"
+
+msgid "Peers line"
+msgstr "Řádek peerů"
+
+msgid "Pending"
+msgstr "Čekající"
+
+msgid "Pending balance "
+msgstr "Čekající zůstatek "
+
+msgid "Pickaxe — a mining reward."
+msgstr "Krumpáč — odměna za těžbu."
+
+msgid "Plan again at Priority"
+msgstr "Znovu naplánovat s prioritním poplatkem"
+
+msgid "Preparing the setup…"
+msgstr "Připravuje se nastavení…"
+
+msgid "Preview consent"
+msgstr "Souhlas s načtením náhledu"
+
+msgid "Preview error"
+msgstr "Chyba náhledu"
+
+msgid "Preview failed"
+msgstr "Náhled se nepodařilo zobrazit"
+
+msgid "Preview failed."
+msgstr "Náhled se nepodařilo zobrazit."
+
+msgid "Previews are off"
+msgstr "Náhledy jsou vypnuté"
+
+msgid "Previews are off."
+msgstr "Náhledy jsou vypnuté."
+
+msgid "Price not available right now. Trying again in a few minutes."
+msgstr "Cena není nyní k dispozici. Další pokus proběhne za několik minut."
+
+msgid "Priority"
+msgstr "Prioritní"
+
+msgid "Priority · {} sat/vB"
+msgstr "Priorita · {} sat/vB"
+
+msgid "Private"
+msgstr "Soukromý"
+
+msgid "Private mode note"
+msgstr "Poznámka o soukromém režimu"
+
+msgid "Quit"
+msgstr "Ukončit"
+
+msgid "RTM decimal places"
+msgstr "Desetinná místa RTM"
+
+msgid "RTM inputs {} != outputs {} + miner fee {}"
+msgstr "Vstupy RTM {} != výstupy {} + poplatek těžaře {}"
+
+msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
+msgstr "Přebytek RTM ve výši {} sat byl připočten k poplatku. Transakce nemá výstup pro vrácení zbytku"
+
+msgid "RTM wallet by {}"
+msgstr "Peněženka pro RTM od {}"
+
+msgid "Raptor Lite backup"
+msgstr "Záloha Raptor Lite"
+
+msgid "Raptor Lite could not read its settings file (gui.toml): {}."
+msgstr "Aplikaci Raptor Lite se nepodařilo přečíst soubor s nastavením (gui.toml): {}."
+
+msgid "Raptor Lite is already running with this wallet folder"
+msgstr "Raptor Lite již běží s touto složkou peněženky"
+
+msgid "Raptor Lite is already running with this wallet folder."
+msgstr "Raptor Lite už běží s touto složkou peněženky."
+
+msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
+msgstr "Raptor Lite za vás odesílá tyto požadavky. Všechny tyto služby jsou volitelné a kteroukoli můžete vypnout."
+
+msgid "Raptor Lite — component kit 1"
+msgstr "Raptor Lite — sada komponent 1"
+
+msgid "Raptor Lite — component kit 2"
+msgstr "Raptor Lite — sada komponent 2"
+
+msgid "Raptoreum Core dumpwallet output"
+msgstr "Výstup dumpwallet z Raptoreum Core"
+
+msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
+msgstr "Připojení pouze k peerům sítě Raptoreum. Načtení dlouhé historie klíče nebo peněženky může trvat hodinu i déle."
+
+msgid "Receive"
+msgstr "Přijmout"
+
+msgid "Received"
+msgstr "Přijato"
+
+msgid "Received funds can be spent after 1 block, before they read Confirmed."
+msgstr "Přijaté prostředky lze utratit už po 1 bloku, ještě před zobrazením stavu Potvrzeno."
+
+msgid "Received {}"
+msgstr "Přijato {}"
+
+msgid "Receiving address {}"
+msgstr "Přijímací adresa {}"
+
+msgid "Recent activity"
+msgstr "Poslední aktivita"
+
+msgid "Recipient"
+msgstr "Příjemce"
+
+msgid "Recipient gets"
+msgstr "Příjemce obdrží"
+
+msgid "Recipient gets {}"
+msgstr "Příjemce obdrží {}"
+
+msgid "Reconnecting"
+msgstr "Obnovování připojení"
+
+msgid "Reconnecting…"
+msgstr "Obnovování připojení…"
+
+msgid "Recovery words"
+msgstr "Slova pro obnovu"
+
+msgid "Refused server certificate"
+msgstr "Odmítnutý certifikát serveru"
+
+msgid "Repeat the new password"
+msgstr "Zopakujte nové heslo"
+
+msgid "Repeat the password"
+msgstr "Zadejte heslo znovu"
+
+msgid "Replace"
+msgstr "Nahradit"
+
+msgid "Requesting address…"
+msgstr "Získávání adresy…"
+
+msgid "Requests {} RTM"
+msgstr "Požadovaná částka: {} RTM"
+
+msgid "Requests {} RTM for {}"
+msgstr "Požaduje {} RTM za {}"
+
+msgid "Reset code"
+msgstr "Resetovací kód"
+
+msgid "Reset code "
+msgstr "Resetovací kód "
+
+msgid "Reset network settings"
+msgstr "Vrátit výchozí nastavení sítě"
+
+msgid "Restore"
+msgstr "Obnovit"
+
+msgid "Restore a wallet"
+msgstr "Obnovit peněženku"
+
+msgid "Restore cancelled — your words were cleared"
+msgstr "Obnova zrušena — vaše slova byla vymazána"
+
+msgid "Restore from a backup file"
+msgstr "Obnovit ze záložního souboru"
+
+msgid "Restore from words"
+msgstr "Obnovit pomocí slov pro obnovu"
+
+msgid "Restore progress"
+msgstr "Průběh obnovy"
+
+msgid "Restore progress bar"
+msgstr "Průběhová lišta obnovy"
+
+msgid "Restore wallet"
+msgstr "Obnovit peněženku"
+
+msgid "Resume"
+msgstr "Pokračovat"
+
+msgid "Retrying in {} s"
+msgstr "Další pokus za {} s"
+
+msgid "Return"
+msgstr "Enter"
+
+msgid "Review"
+msgstr "Zkontrolovat"
+
+msgid "Review asset send"
+msgstr "Zkontrolovat odeslání aktiva"
+
+msgid "Review future send"
+msgstr "Zkontrolovat platbu Future"
+
+msgid "Review input consolidation"
+msgstr "Zkontrolovat sloučení vstupů"
+
+msgid "Review send"
+msgstr "Zkontrolovat odeslání"
+
+msgid "SOCKS5 proxy help"
+msgstr "Nápověda k SOCKS5 proxy"
+
+msgid "SOCKS5 proxy note"
+msgstr "Poznámka k SOCKS5 proxy"
+
+msgid "SVG must be refused"
+msgstr "SVG musí být zamítnuto"
+
+msgid "Same as owner"
+msgstr "Stejná adresa jako u vlastníka"
+
+msgid "Save"
+msgstr "Uložit"
+
+msgid "Save services"
+msgstr "Uložit nastavení služeb"
+
+msgid "Save the reset code, then switch on \"I have saved this\"."
+msgstr "Uložte resetovací kód a pak zapněte přepínač „Toto jsem uložil(a)“."
+
+msgid "Save wallet file…"
+msgstr "Uložit soubor peněženky…"
+
+msgid "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it."
+msgstr "Uloží kopii této peněženky chráněnou vaším heslem. Uchovávejte ji v tajnosti. Kdokoli, kdo má tuto kopii, z ní může zjistit vaše adresy a historii transakcí."
+
+msgid "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records."
+msgstr "Uloží transakce za vybrané období do souboru CSV, který můžete otevřít v tabulkovém procesoru nebo si ho ponechat pro vlastní evidenci."
+
+msgid "Saving reconnects the network"
+msgstr "Po uložení se peněženka znovu připojí k síti"
+
+msgid "Saving reconnects the network."
+msgstr "Po uložení se peněženka znovu připojí k síti."
+
+msgid "Saving the auto-lock failed: {}"
+msgstr "Nepodařilo se uložit nastavení automatického zamknutí: {}"
+
+msgid "Scan blocks for this wallet"
+msgstr "Prohledání bloků pro tuto peněženku"
+
+msgid "Scan paused"
+msgstr "Prohledávání pozastaveno"
+
+msgid "Scanned {} blocks"
+msgstr "Počet prohledaných bloků: {}"
+
+msgid "Scanning blocks"
+msgstr "Prohledávání bloků"
+
+msgid "Scanning the blockchain"
+msgstr "Prohledávání blockchainu"
+
+msgid "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+msgstr "Prohledávání od prvního bloku: přibližně 118 MB hlaviček a asi 40 minut."
+
+msgid "Search"
+msgstr "Hledat"
+
+msgid "Search "
+msgstr "Hledat "
+
+msgid "Search labels"
+msgstr "Hledat podle štítků"
+
+msgid "Search label…"
+msgstr "Hledat podle štítku…"
+
+msgid "Security"
+msgstr "Zabezpečení"
+
+msgid "See all"
+msgstr "Zobrazit vše"
+
+msgid "Send"
+msgstr "Odeslat"
+
+msgid "Send a future"
+msgstr "Odeslat platbu Future"
+
+msgid "Send again"
+msgstr "Odeslat znovu"
+
+msgid "Send again at {} ({} sat/vB)"
+msgstr "Odeslat znovu se sazbou {} ({} sat/vB)"
+
+msgid "Send all"
+msgstr "Odeslat vše"
+
+msgid "Send all instead"
+msgstr "Místo toho odeslat vše"
+
+msgid "Send failed: {}"
+msgstr "Odeslání selhalo: {}"
+
+msgid "Send reviews, fees and transaction details always show the exact amount."
+msgstr "Při kontrole před odesláním, v poplatcích i v podrobnostech transakcí se vždy zobrazují přesné částky."
+
+msgid "Send the combined inputs to"
+msgstr "Odeslat sloučené vstupy na"
+
+msgid "Send wiring missing"
+msgstr "Chybí propojení pro odeslání"
+
+msgid "Sending"
+msgstr "Odesílání"
+
+msgid "Sending 1 of {}…"
+msgstr "Odesílání 1 z {}…"
+
+msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+msgstr "Při opětovném odeslání se sazbou „Prioritní“ se použijí stejné mince, takže se může potvrdit jen jedna z obou transakcí."
+
+msgid "Sending disabled"
+msgstr "Odesílání zakázáno"
+
+msgid "Sending needs your code"
+msgstr "Odesílání vyžaduje váš kód"
+
+msgid "Sending needs your code (or password)."
+msgstr "Odesílání vyžaduje váš kód (nebo heslo)."
+
+msgid "Sending needs your password"
+msgstr "Odesílání vyžaduje vaše heslo"
+
+msgid "Sending open for {}"
+msgstr "Odesílání je povoleno ještě na {}"
+
+msgid "Sending {} of {}…"
+msgstr "Odesílání {} z {}…"
+
+msgid "Sending…"
+msgstr "Odesílání…"
+
+msgid "Sent"
+msgstr "Odesláno"
+
+msgid "Sent to one peer only — the second peer did not take it"
+msgstr "Transakce byla odeslána jen jednomu peeru. Druhý peer ji nepřijal"
+
+msgid "Sent {}"
+msgstr "Odesláno {}"
+
+msgid "Sent {}…{}"
+msgstr "Odesláno {}…{}"
+
+msgid "Sent — waiting for the network to confirm it"
+msgstr "Odesláno — čeká se na potvrzení ze sítě"
+
+msgid "Sep"
+msgstr "Zář"
+
+msgid "September"
+msgstr "Září"
+
+msgid "Server — a smartnode reward."
+msgstr "Server — odměna za provoz smartnodu."
+
+msgid "Service"
+msgstr "Služba"
+
+msgid "Services"
+msgstr "Služby"
+
+msgid "Services saved"
+msgstr "Služby uloženy"
+
+msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
+msgstr "Nastavte počet bloků, čas nebo obojí. Pokud nastavíte obojí, platba se odemkne, jakmile se splní jedna z těchto podmínek."
+
+msgid "Set it up"
+msgstr "Nastavit"
+
+msgid "Set up now"
+msgstr "Nastavit nyní"
+
+msgid "Settings"
+msgstr "Nastavení"
+
+msgid "Settings error"
+msgstr "Chyba nastavení"
+
+msgid "Setup QR code"
+msgstr "QR kód pro nastavení"
+
+msgid "Setup key "
+msgstr "Klíč pro nastavení "
+
+msgid "Sheet content"
+msgstr "Obsah listu"
+
+msgid "Show"
+msgstr "Zobrazit"
+
+msgid "Show "
+msgstr "Zobrazit "
+
+msgid "Show RTM prices"
+msgstr "Zobrazit ceny RTM"
+
+msgid "Show WIF"
+msgstr "Zobrazit WIF"
+
+msgid "Show details"
+msgstr "Zobrazit podrobnosti"
+
+msgid "Show more"
+msgstr "Zobrazit více"
+
+msgid "Show password"
+msgstr "Zobrazit heslo"
+
+msgid "Show peers on Home"
+msgstr "Zobrazit peery na stránce Domů"
+
+msgid "Show the words again"
+msgstr "Zobrazit slova znovu"
+
+msgid "Show words"
+msgstr "Zobrazit slova"
+
+msgid "Show words (the backup)"
+msgstr "Zobrazit slova pro obnovu (záloha)"
+
+msgid "Show {}"
+msgstr "Zobrazit {}"
+
+msgid "Showing the words failed — try again"
+msgstr "Zobrazení slov selhalo — zkuste to znovu"
+
+msgid "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file."
+msgstr "Slova se zobrazí pouze zde a jen na 5 minut. Uchovávejte je v tajnosti. Tato slova JSOU vaší zálohou. V nabídce Nástroje můžete také uložit šifrovaný soubor peněženky."
+
+msgid "Signing…"
+msgstr "Podepisování…"
+
+msgid "Smartnode collateral"
+msgstr "Kolaterál smartnodu"
+
+msgid "Smartnode reward"
+msgstr "Odměna za smartnode"
+
+msgid "Some transactions have not been sent yet. Close anyway?"
+msgstr "Některé transakce ještě nebyly odeslány. Zavřít přesto?"
+
+msgid "Source and releases: github.com/Vibin6up/raptor-lite"
+msgstr "Zdrojový kód a vydání: github.com/Vibin6up/raptor-lite"
+
+msgid "Special (asset) fee"
+msgstr "Speciální poplatek za aktivum"
+
+msgid "Special (asset) fee {}"
+msgstr "Speciální (aktivum) poplatek {}"
+
+msgid "Special (future) fee"
+msgstr "Speciální poplatek za platbu Future"
+
+msgid "Special (future) fee {}"
+msgstr "Speciální (future) poplatek {}"
+
+msgid "Special fee"
+msgstr "Speciální poplatek"
+
+msgid "Special fee "
+msgstr "Speciální poplatek "
+
+msgid "Spendable"
+msgstr "Lze utratit"
+
+msgid "Spending dust together with real coins lets an observer link your addresses (a dust attack). This is off by default."
+msgstr "Když utratíte prach spolu s běžnými mincemi, může někdo při sledování blockchainu propojit vaše adresy (prachový útok). Tato možnost je ve výchozím nastavení vypnutá."
+
+msgid "Spending this coin ends its smartnode: the smartnode stops and earns no more rewards. Unlock it only if you mean to end that smartnode."
+msgstr "Utracením této mince ukončíte provoz příslušného smartnodu. Přestane fungovat i získávat odměny. Minci odemkněte pouze tehdy, chcete-li tento smartnode ukončit."
+
+msgid "Start date"
+msgstr "Počáteční datum"
+
+msgid "Start the setup again."
+msgstr "Spusťte nastavení znovu."
+
+msgid "Start with default settings"
+msgstr "Spustit s výchozím nastavením"
+
+msgid "Starting"
+msgstr "Spouštění"
+
+msgid "Stay"
+msgstr "Zůstat"
+
+msgid "Step 1 of 3 — name and vault password."
+msgstr "Krok 1 ze 3 — název peněženky a heslo trezoru."
+
+msgid "Step 2 of 3 — write down the words."
+msgstr "Krok 2 ze 3 — zapište si slova."
+
+msgid "Step 3 of 3 — verify three words."
+msgstr "Krok 3 ze 3 — ověřte tři slova."
+
+msgid "Still scanning. This balance is not final yet. Sending is off until the scan is done."
+msgstr "Prohledávání bloků stále probíhá. Zůstatek ještě není konečný. Odesílání zůstane vypnuté, dokud prohledávání neskončí."
+
+msgid "Stop"
+msgstr "Zastavit"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Zastaveno. Odesláno {} z {} transakcí. Zbývající transakce nebyly odeslány"
+
+msgid "Stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Zastaveno. Odesláno {} z {} transakcí. Zbývající transakce nebyly odeslány. Jejich vstupy zůstaly beze změny"
+
+msgid "Stopping after this transaction…"
+msgstr "Odesílání se zastaví po této transakci…"
+
+msgid "Subnet"
+msgstr "Podsíť"
+
+msgid "Subnets"
+msgstr "Podsítě"
+
+msgid "Sync progress"
+msgstr "Průběh synchronizace"
+
+msgid "Synced"
+msgstr "Synchronizováno"
+
+msgid "Synced · #1,458,817"
+msgstr "Synchronizováno · #1,458,817"
+
+msgid "Synced · #{}"
+msgstr "Synchronizováno · #{}"
+
+msgid "Syncing 0 %"
+msgstr "Synchronizace 0 %"
+
+msgid "Syncing {} %"
+msgstr "Synchronizace {} %"
+
+msgid "System"
+msgstr "Systém"
+
+msgid "System time zone"
+msgstr "Systémové časové pásmo"
+
+msgid "That address is for a different Raptoreum network. Check it and try again"
+msgstr "Tato adresa je pro jinou síť Raptoreum. Zkontrolujte ji a zkuste to znovu"
+
+msgid "That code is not right. Try again."
+msgstr "Tento kód není správný. Zkuste to znovu."
+
+msgid "That coin is no longer a smartnode collateral in this wallet."
+msgstr "Tato mince už v této peněžence neslouží jako kolaterál smartnodu."
+
+msgid "That did not match this wallet."
+msgstr "Zadané údaje neodpovídají této peněžence."
+
+msgid "That extended key can't be read. Paste it again, complete and without changes"
+msgstr "Tento rozšířený klíč nelze přečíst. Vložte ho znovu, kompletně a bez úprav"
+
+msgid "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote"
+msgstr "Tento soubor nelze přečíst jako dump Raptoreum Core. Vyberte soubor, který vytvořila funkce dumpwallet"
+
+msgid "That isn't a Raptoreum address. Check it and try again"
+msgstr "To není adresa Raptoreum. Zkontrolujte ji a zkuste to znovu"
+
+msgid "That private key can't be read. Paste it again, complete and without changes"
+msgstr "Tento soukromý klíč nelze přečíst. Vložte ho znovu, kompletně a bez úprav"
+
+msgid "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself."
+msgstr "Server Electrum zjistí adresy této peněženky. Pokud nemáte zapnutou proxy, zjistí také vaši IP adresu. Raptor Lite porovnává údaje ze serveru s hlavičkami bloků, které sám ověřil."
+
+msgid "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Servery Electrum nedokázaly dokončit požadavek. Místo toho se používá síť peer-to-peer (pomalější, soukromější)."
+
+msgid "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Servery Electrum odpovídaly příliš pomalu. Používá se síť peer-to-peer, která je pomalejší, ale lépe chrání soukromí."
+
+msgid "The IPFS hash is too long (128 characters at most)."
+msgstr "IPFS hash je příliš dlouhý (maximálně 128 znaků)."
+
+msgid "The Two-Factor Authentication (2FA) setup closed after 5 minutes. Start it again in Settings, Security."
+msgstr "Nastavení dvoufaktorového ověření (2FA) se po 5 minutách ukončilo. Spusťte ho znovu v Nastavení → Zabezpečení."
+
+msgid "The amount must be greater than 0"
+msgstr "Množství musí být větší než 0"
+
+msgid "The amount must be more than zero"
+msgstr "Částka musí být větší než nula"
+
+msgid "The asset couldn't be verified right now. Try again later"
+msgstr "Aktivum se teď nedá ověřit. Zkuste to později"
+
+msgid "The asset fee changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Během kontroly se změnil poplatek za aktivum. Nic nebylo odesláno. Zkontrolujte návrh znovu."
+
+msgid "The asset's mints changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Během kontroly se změnily údaje o vydáních tohoto aktiva. Nic nebylo odesláno. Zkontrolujte návrh znovu."
+
+msgid "The certificate of "
+msgstr "Certifikát serveru "
+
+msgid "The change could not be confirmed. Unlock with your new password; if it is refused, your old password still works."
+msgstr "Změnu se nepodařilo potvrdit. Zkuste peněženku odemknout novým heslem. Pokud ho peněženka nepřijme, stále platí původní heslo."
+
+msgid "The checksum doesn't match — re-check the words"
+msgstr "Kontrolní součet neodpovídá — zkontrolujte slova"
+
+msgid "The code you saved"
+msgstr "Kód, který jste uložili"
+
+msgid "The coins changed since this plan was made"
+msgstr "Mince se změnily od vytvoření tohoto plánu"
+
+msgid "The coins stay reserved until it confirms (up to 48 h)"
+msgstr "Mince zůstanou rezervované do potvrzení transakce, nejdéle 48 h"
+
+msgid "The creation fee is not refundable. The name and decimals can never be changed."
+msgstr "Poplatek za vytvoření se nevrací. Název ani počet desetinných míst nelze nikdy změnit."
+
+msgid "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+msgstr "Složku s daty nelze otevřít nebo do ní zapisovat. Zkontrolujte volný prostor na disku a oprávnění ke složce, poté spusťte Raptor Lite znovu."
+
+msgid "The draft expired — go back and send again"
+msgstr "Platnost návrhu vypršela. Vraťte se a odešlete transakci znovu"
+
+msgid "The fee comes out of this amount: it is the total that leaves your wallet"
+msgstr "Poplatek se odečte z této částky. Z peněženky tak celkem odejde právě tato částka"
+
+msgid "The fee is too low for the network. Choose a higher fee"
+msgstr "Poplatek je pro síť příliš nízký. Zvolte vyšší poplatek"
+
+msgid "The file holds your transaction history in plain text."
+msgstr "Soubor obsahuje historii vašich transakcí v prostém textu."
+
+msgid "The future lock is too long"
+msgstr "Zamčení platby Future je příliš dlouhé"
+
+msgid "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done."
+msgstr "Hlavičky bloků jsou načtené. Mince se budou zobrazovat průběžně, jak peněženka prohledává bloky. Mezitím si můžete peněženku prohlížet a měnit nastavení. Odesílat, vydávat tokeny a slučovat vstupy bude možné až po dokončení prohledávání."
+
+msgid "The inputs changed since this plan was made. Nothing was sent. Review it again"
+msgstr "Vstupy se změnily od vytvoření tohoto plánu. Nic nebylo odesláno. Zkontrolujte to znovu"
+
+msgid "The locked smartnode collateral (1,800,000 RTM) is left out and stays in the wallet."
+msgstr "Zamčený kolaterál smartnodu (1 800 000 RTM) se do sloučení nezahrne a zůstane v peněžence."
+
+msgid "The locked smartnode collateral ({} RTM) is left out and stays in the wallet."
+msgstr "Zamčený kolaterál smartnodu ({} RTM) se do sloučení nezahrne a zůstane v peněžence."
+
+msgid "The name "
+msgstr "Název "
+
+msgid "The name GOLD already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Název GOLD již v síti existuje. Nic nebylo utraceno. Vyberte jiný název a zkuste to znovu."
+
+msgid "The name cannot contain '< > : \" / \\\\ | ? *'"
+msgstr "Název nesmí obsahovat znaky < > : \" / ? * ani zpětné lomítko nebo svislou čáru"
+
+msgid "The name cannot end with '.'"
+msgstr "Název nemůže končit tečkou"
+
+msgid "The name cannot end with a space"
+msgstr "Název nemůže končit mezerou"
+
+msgid "The name cannot start with '.'"
+msgstr "Název nemůže začínat tečkou"
+
+msgid "The name contains a control character"
+msgstr "Název obsahuje řídicí znak"
+
+msgid "The name is reserved on Windows"
+msgstr "Název je rezervován v systému Windows"
+
+msgid "The name {} already exists on the network. Nothing was spent. Pick another name and try again."
+msgstr "Název {} již v síti existuje. Nic nebylo utraceno. Vyberte jiný název a zkuste to znovu."
+
+msgid "The network did not accept the mint. Nothing was spent. Let the wallet finish syncing, then try again."
+msgstr "Síť vydání nepřijala. Nic nebylo utraceno. Nechte peněženku dokončit synchronizaci a pak to zkuste znovu."
+
+msgid "The network did not accept this. Nothing was spent. ("
+msgstr "Síť toto nepřijala. Nic nebylo utraceno. ("
+
+msgid "The network did not accept this. Nothing was spent. (bad-assets-name)"
+msgstr "Síť toto nepřijala. Nic nebylo utraceno. (bad-assets-name)"
+
+msgid "The network did not accept this. Nothing was spent. (bad-txns-inputs-missingorspent)"
+msgstr "Síť toto nepřijala. Nic nebylo utraceno. (bad-txns-inputs-missingorspent)"
+
+msgid "The network did not accept this. Nothing was spent. ({})"
+msgstr "Síť transakci nepřijala. Žádné prostředky nebyly utraceny. ({})"
+
+msgid "The network doesn't have this asset in a block yet. Nothing was spent. Try again after the next block."
+msgstr "Toto aktivum zatím není zařazeno do žádného bloku. Nic nebylo utraceno. Zkuste to znovu po přidání dalšího bloku."
+
+msgid "The network has asset creation switched off right now. Try again later."
+msgstr "Síť má nyní vypnuté vytváření aktiv. Zkuste to později."
+
+msgid "The network refused this send because its fee is too low. Send again at Priority."
+msgstr "Síť transakci odmítla kvůli příliš nízkému poplatku. Odešlete ji znovu se sazbou „Prioritní“."
+
+msgid "The network's asset fee is "
+msgstr "Síťový poplatek za aktivum je "
+
+msgid "The network's asset fee is 256 RTM, above this wallet's limit of 255 RTM. Nothing was sent."
+msgstr "Síťový poplatek za aktivum je 256 RTM, což přesahuje limit této peněženky 255 RTM. Nic nebylo odesláno."
+
+msgid "The network's asset fee is {} RTM, above this wallet's limit of {} RTM. Nothing was sent."
+msgstr "Síťový poplatek za aktivum je {} RTM, což přesahuje limit této peněženky {} RTM. Nic nebylo odesláno."
+
+msgid "The network's asset fee just changed. Nothing was spent. Try again in a minute."
+msgstr "Síťový poplatek za aktivum se právě změnil. Nic nebylo utraceno. Zkuste to za minutu."
+
+msgid "The new certificate wasn't saved: {}"
+msgstr "Nový certifikát nebyl uložen: {}"
+
+msgid "The owner must be one of this wallet's own addresses."
+msgstr "Adresou vlastníka musí být jedna z vlastních adres této peněženky."
+
+msgid "The password can have at most 256 characters."
+msgstr "Heslo může mít nejvýše 256 znaků."
+
+msgid "The password cannot be only spaces."
+msgstr "Heslo nesmí obsahovat pouze mezery."
+
+msgid "The password needs a lower-case letter."
+msgstr "Heslo musí obsahovat malé písmeno."
+
+msgid "The password needs a number."
+msgstr "Heslo musí obsahovat číslici."
+
+msgid "The password needs a special character, such as ! or #."
+msgstr "Heslo musí obsahovat speciální znak, např. ! nebo #."
+
+msgid "The password needs an upper-case letter."
+msgstr "Heslo musí obsahovat velké písmeno."
+
+msgid "The password needs at least 12 characters."
+msgstr "Heslo musí mít alespoň 12 znaků."
+
+msgid "The password you use now"
+msgstr "Heslo, které nyní používáte"
+
+msgid "The passwords don't match"
+msgstr "Hesla neodpovídají"
+
+msgid "The phrase needs 12 or 24 words"
+msgstr "Fráza vyžaduje 12 nebo 24 slov"
+
+msgid "The preview couldn't be loaded. Try again later"
+msgstr "Náhled se nedal načíst. Zkuste to později"
+
+msgid "The run ended. Activity shows what was sent"
+msgstr "Kolo sloučení skončilo. Odeslané transakce najdete v části Aktivita"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent"
+msgstr "Kolo sloučení bylo zastaveno. Odesláno {} z {} transakcí. Zbývající transakce nebyly odeslány"
+
+msgid "The run stopped: {} of {} transactions went out. The rest were not sent; their inputs are unchanged"
+msgstr "Kolo sloučení bylo zastaveno. Odesláno {} z {} transakcí. Zbývající transakce nebyly odeslány. Jejich vstupy zůstaly beze změny"
+
+msgid "The saved server certificates file (electrum-pins.txt in the data folder) is damaged, so the wallet only uses servers whose certificates it ships with: move that file aside to start over"
+msgstr "Soubor s uloženými certifikáty serverů (electrum-pins.txt ve složce s daty) je poškozený. Peněženka proto používá pouze servery, jejichž certifikáty jsou součástí aplikace. Přesuňte soubor jinam, aby peněženka mohla začít s novým souborem certifikátů"
+
+msgid "The sending window closed."
+msgstr "Okno pro odeslání se uzavřelo."
+
+msgid "The server could not verify this asset. Sending stays off until it is verified"
+msgstr "Server nemohl ověřit toto aktivum. Odesílání zůstane vypnuté, dokud nebude ověřeno"
+
+msgid "The setup could not start. Go back and try again."
+msgstr "Nastavení se nepodařilo spustit. Vraťte se a zkuste to znovu."
+
+msgid "The setup timed out. Start it again."
+msgstr "Vypršel čas na nastavení. Spusťte ho znovu."
+
+msgid "The start date is after the end date."
+msgstr "Počáteční datum je pozdější než koncové."
+
+msgid "The switch was not changed."
+msgstr "Stav přepínače se nezměnil."
+
+msgid "The wallet already exists. You can show its words again in Settings → Security with your password."
+msgstr "Peněženka už existuje. Její slova pro obnovu si můžete pomocí hesla znovu zobrazit v nabídce Nastavení → Zabezpečení."
+
+msgid "The wallet could not be started"
+msgstr "Peněženku se nepodařilo spustit"
+
+msgid "The wallet could not be started."
+msgstr "Peněženku se nepodařilo spustit."
+
+msgid "The wallet could not confirm it holds the owner key. Nothing was sent."
+msgstr "Peněženka nemohla potvrdit, že má klíč vlastníka. Nic nebylo odesláno."
+
+msgid "The wallet couldn't start the create. Nothing was sent. Try again"
+msgstr "Peněžence se nepodařilo zahájit vytváření aktiva. Nic nebylo odesláno. Zkuste to znovu"
+
+msgid "The wallet doesn't know the network's asset fee yet. Wait for sync to finish, then try again."
+msgstr "Peněženka ještě nezná síťový poplatek za aktivum. Počkejte na dokončení synchronizace a pak to zkuste znovu."
+
+msgid "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+msgstr "Soubor peněženky byl změněn mimo Raptor Lite a již neodpovídá. Obnovte peněženku ze slov pro obnovu nebo ze zálohy."
+
+msgid "The wallet is locked"
+msgstr "Peněženka je zamčená"
+
+msgid "The wallet is locked — unlock it first"
+msgstr "Peněženka je zamčená — nejdříve ji odemkněte"
+
+msgid "The wallet is still locked"
+msgstr "Peněženka je stále zamčená"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced"
+msgstr "Peněženka se stále synchronizuje. Sloučení lze zahájit po dokončení synchronizace"
+
+msgid "The wallet is still syncing. Consolidation can start once it is synced."
+msgstr "Peněženka se stále synchronizuje. Sloučení může začít, jakmile bude synchronizováno."
+
+msgid "The wallet is still syncing. Wait for sync to finish, then mint."
+msgstr "Peněženka se stále synchronizuje. Počkejte na dokončení synchronizace a pak jednotky vydejte."
+
+msgid "The wallet is still syncing. You can mint once it is synced."
+msgstr "Peněženka se stále synchronizuje. Vydávání bude možné po dokončení synchronizace."
+
+msgid "The wallet is still syncing. You can send once it is synced."
+msgstr "Peněženka se stále synchronizuje. Odesílat můžete po dokončení synchronizace."
+
+msgid "The wallet locked while the Save dialog was open. Nothing was saved."
+msgstr "Peněženka se zamkla, zatímco byl dialog Uložit otevřen. Nic nebylo uloženo."
+
+msgid "The wallet locked. Nothing was sent"
+msgstr "Peněženka se zamkla. Nic nebylo odesláno"
+
+msgid "The wallet locks itself after this many idle minutes."
+msgstr "Peněženka se po tomto počtu minut nečinnosti sama zamkne."
+
+msgid "The wallet opens locked, then catches up from where the backup was made."
+msgstr "Peněženka se otevře zamčená a poté doplní data od okamžiku vytvoření zálohy."
+
+msgid "The wallet runtime is not available"
+msgstr "Provozní prostředí peněženky není k dispozici"
+
+msgid "The wallet service isn't running. Restart Raptor Lite and try again"
+msgstr "Služba peněženky neběží. Restartujte Raptor Lite a zkuste to znovu"
+
+msgid "The wallet was created but no words were returned — restart the app"
+msgstr "Peněženka byla vytvořena, ale slova pro obnovu nejsou k dispozici. Restartujte aplikaci"
+
+msgid "The wallet's coins changed while you were reviewing. Nothing was sent. Review again."
+msgstr "Mince v peněžence se během kontroly změnily. Nic nebylo odesláno. Zkontrolujte návrh znovu."
+
+msgid "Theme"
+msgstr "Motiv"
+
+msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
+msgstr "Tato adresa ovládá aktivum a podepisuje každé vydání, takže musí zůstat v této peněžence."
+
+msgid "This address is already saved as {}. Replace it?"
+msgstr "Tato adresa je už uložená pod jménem {}. Nahradit záznam?"
+
+msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
+msgstr "Tato adresa byla importována, takže ji nelze obnovit pomocí slov pro obnovu. Uschovejte si importovaný soukromý klíč. Bez něj nebude moci nikdo vydávat další jednotky tohoto aktiva."
+
+msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
+msgstr "Tato záloha obsahuje 1 nepotvrzenou platbu z {}. Síť ji už mohla vyřadit a možná jste mezitím zaplatili znovu. Odeslat ji znovu?"
+
+msgid "This backup has {} unconfirmed payments from {}. They may have been dropped already, and you may have paid again since. Send them again?"
+msgstr "Tato záloha obsahuje nepotvrzené platby (počet: {}) z {}. Síť je už mohla vyřadit a možná jste mezitím zaplatili znovu. Odeslat je znovu?"
+
+msgid "This backup is from a newer version of Raptor Lite. Update the app first."
+msgstr "Tato záloha je z novější verze Raptor Lite. Nejprve aktualizujte aplikaci."
+
+msgid "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+msgstr "Tato záloha byla vytvořena novější verzí Raptor Lite. Aktualizujte Raptor Lite a poté ji obnovte."
+
+msgid "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+msgstr "Tato záloha byla vytvořena ranou testovací verzí Raptor Lite a nelze ji obnovit. Otevřete peněženku v Raptor Lite a vytvořte novou zálohu."
+
+msgid "This coin is in a consolidation that is being sent. Lock it once that finishes."
+msgstr "Tato mince je součástí právě odesílaného sloučení. Zamkněte ji, až odesílání skončí."
+
+msgid "This draft is still a Future. Turn the switch back on to send it, or Cancel and press Next for a plain send."
+msgstr "Tento návrh je stále platba Future. Chcete-li ji odeslat, znovu zapněte přepínač. Pro běžné odeslání klikněte na „Zrušit“ a potom na „Další“."
+
+msgid "This file is not a Raptor Lite backup, or it is damaged."
+msgstr "Tento soubor buď není zálohou Raptor Lite, nebo je poškozený."
+
+msgid "This file isn't a Raptor Lite backup, or it is damaged."
+msgstr "Tento soubor buď není zálohou Raptor Lite, nebo je poškozený."
+
+msgid "This is a watch-only wallet, so it can't create or mint assets."
+msgstr "Toto je peněženka pouze pro sledování, takže nemůže vytvářet ani vydávat aktiva."
+
+msgid "This is your own address"
+msgstr "Toto je vaše vlastní adresa"
+
+msgid "This isn't a Raptoreum payment link"
+msgstr "Toto není platební odkaz Raptoreum"
+
+msgid "This name is reserved."
+msgstr "Tento název je vyhrazený."
+
+msgid "This name is taken. Checking names costs nothing."
+msgstr "Tento název je obsazený. Kontrola názvů nic nestojí."
+
+msgid "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser."
+msgstr "Tím se v prohlížeči otevře průzkumník blockchainu. Web uvidí, kterou transakci nebo adresu otevíráte, i vaši IP adresu. Nastavení proxy v peněžence se na prohlížeč nevztahuje."
+
+msgid "This password is too common. Choose another."
+msgstr "Toto heslo je příliš běžné. Zvolte jiné."
+
+msgid "This payment link asks for an amount of zero"
+msgstr "Tento platební odkaz požaduje nulovou částku"
+
+msgid "This payment link asks for something this wallet doesn't support"
+msgstr "Tento platební odkaz vyžaduje něco, co tato peněženka nepodporuje"
+
+msgid "This payment link has an invalid address"
+msgstr "Tento platební odkaz obsahuje neplatnou adresu"
+
+msgid "This payment link has an invalid amount"
+msgstr "Tento platební odkaz má neplatnou částku"
+
+msgid "This payment link has more than one amount"
+msgstr "Tento platební odkaz obsahuje více než jednu částku"
+
+msgid "This payment link has no address"
+msgstr "V tomto platebním odkazu chybí adresa"
+
+msgid "This payment link is for a different Raptoreum network"
+msgstr "Tento platební odkaz patří k jiné síti Raptoreum"
+
+msgid "This payment may still go through; check Activity before sending again"
+msgstr "Platba může ještě projít. Než ji odešlete znovu, zkontrolujte část Aktivita"
+
+msgid "This payment may still go through; check Activity before sending again."
+msgstr "Tato platba může stále proběhnout; před dalším odesláním zkontrolujte Aktivitu."
+
+msgid "This plan expired or was replaced. Nothing was sent. Review it again"
+msgstr "Platnost tohoto plánu vypršela nebo byl plán nahrazen. Nic nebylo odesláno. Zkontrolujte ho znovu"
+
+msgid "This preview isn't an image the wallet can show"
+msgstr "Tento náhled není obrázek, který peněženka umí zobrazit"
+
+msgid "This restore takes {} words — you've typed {}"
+msgstr "Tato obnova vyžaduje {} slov — napsali jste {}"
+
+msgid "This run: 1 transaction, combining {} into one output."
+msgstr "V tomto kole se v 1 transakci sloučí {} do jednoho výstupu."
+
+msgid "This run: {} transactions, each combining up to {} into one output."
+msgstr "Počet transakcí v tomto kole: {}. Každá sloučí až {} do jednoho výstupu."
+
+msgid "This send is a Future. After Next, you choose when it unlocks."
+msgstr "Odesíláte platbu Future. Po kliknutí na Další vyberete, kdy se odemkne."
+
+msgid "This send spends a coin of a send the network refused, so only one of the two can ever go through"
+msgstr "Tato transakce používá minci, kterou utrácí i transakce odmítnutá sítí. Potvrdit se může jen jedna z nich"
+
+msgid "This wallet can't make new addresses"
+msgstr "Tato peněženka nemůže vytvářet nové adresy"
+
+msgid "This wallet does not hold unique id #99."
+msgstr "Tato peněženka neobsahuje unikátní id #99."
+
+msgid "This wallet does not hold unique ids #3, #17."
+msgstr "Tato peněženka neobsahuje unikátní ID #3, #17."
+
+msgid "This wallet does not hold unique {} {}."
+msgstr "Tato peněženka neobsahuje unikátní {} {}."
+
+msgid "This wallet doesn't own this asset, so it can't mint it."
+msgstr "Tato peněženka nevlastní toto aktivum, takže nemůže vydávat jeho jednotky."
+
+msgid "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file."
+msgstr "Tato peněženka nemá slova pro obnovu. Pokud zapomenete toto heslo, klíče v ní nelze obnovit. Uchovejte si svůj původní klíč nebo soubor."
+
+msgid "This wallet has only imported keys, so it has no new address. Pick one of its addresses."
+msgstr "Tato peněženka má pouze importované klíče, takže nemůže vygenerovat novou adresu. Vyberte jednu z adres této peněženky."
+
+msgid "This wallet has too many payments for a Fast import. Using the peer-to-peer network instead (slower, more private)."
+msgstr "Tato peněženka má příliš mnoho plateb pro rychlý import. Místo toho se používá síť peer-to-peer (pomalější, soukromější)."
+
+msgid "This wallet has too many small coins to send in one transaction."
+msgstr "Tato peněženka má příliš mnoho malých mincí na odeslání v jedné transakci."
+
+msgid "This wallet holds a private key you imported. New addresses do not come from that key: they come from this wallet's own keys, and the imported key cannot bring them back."
+msgstr "Tato peněženka obsahuje soukromý klíč, který jste importovali. Nové adresy se odvozují z vlastních klíčů peněženky. Importovaným klíčem je neobnovíte."
+
+msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
+msgstr "Tato peněženka obsahuje pouze importované soukromé klíče, takže nemá vlastní klíče pro tvorbu nových adres. Platby můžete dál přijímat na výše uvedenou adresu."
+
+msgid "This wallet holds no words — it was restored from a key"
+msgstr "Tato peněženka neobsahuje slova pro obnovu, protože byla obnovena z klíče"
+
+msgid "This wallet is already on this computer."
+msgstr "Tato peněženka už je na tomto počítači."
+
+msgid "This wallet's receiving addresses. Coins sent to them come to you."
+msgstr "Přijímací adresy této peněženky. Mince odeslané na tyto adresy obdržíte vy."
+
+msgid "Time"
+msgstr "Čas"
+
+msgid "Time format"
+msgstr "Formát času"
+
+msgid "Time zone"
+msgstr "Časové pásmo"
+
+msgid "Time zone: "
+msgstr "Časové pásmo: "
+
+msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
+msgstr "Tip: Několik náhodných slov doplněných velkým písmenem, číslicí a symbolem tvoří silné heslo, které se snadno zadává."
+
+msgid "To"
+msgstr "Do"
+
+msgid "To turn off 2FA, enter your password and the code from your authenticator app."
+msgstr "Chcete-li 2FA vypnout, zadejte své heslo a kód z ověřovací aplikace."
+
+msgid "To turn this back on, enter your password."
+msgstr "Chcete-li to znovu zapnout, zadejte své heslo."
+
+msgid "To turn this off, enter your password and the code from your authenticator app."
+msgstr "Chcete-li to vypnout, zadejte své heslo a kód z ověřovací aplikace."
+
+msgid "To turn this off, enter your password."
+msgstr "Chcete-li to vypnout, zadejte své heslo."
+
+msgid "To use a new address for each payment, create a new wallet with recovery words and send your coins to it."
+msgstr "Chcete-li pro každou platbu používat novou adresu, vytvořte peněženku se slovy pro obnovu a své mince do ní odešlete."
+
+msgid "To your own wallet"
+msgstr "Do vlastní peněženky"
+
+msgid "Today"
+msgstr "Dnes"
+
+msgid "Toggle WIF visibility"
+msgstr "Přepnout viditelnost WIF"
+
+msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
+msgstr "Tokeny vydané na adresu mimo tuto peněženku patří tomu, kdo má nad touto adresou kontrolu. Tato peněženka je nemůže zobrazit ani převést."
+
+msgid "Tools"
+msgstr "Nástroje"
+
+msgid "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150)."
+msgstr "Výchozí adresa proxy pro Tor je 127.0.0.1:9050 (Tor Browser: 9150)."
+
+msgid "Total"
+msgstr "Celkem"
+
+msgid "Total fee"
+msgstr "Celkový poplatek"
+
+msgid "Total in"
+msgstr "Součet vstupů"
+
+msgid "Total leaving your wallet"
+msgstr "Z peněženky celkem odejde"
+
+msgid "Total leaving your wallet {}"
+msgstr "Celkem opouští vaši peněženku {}"
+
+msgid "Total leaving your wallet: {} (fees only)"
+msgstr "Z peněženky celkem odejde {} (pouze poplatky)"
+
+msgid "Total sent"
+msgstr "Celkem odesláno"
+
+msgid "Total sent {}"
+msgstr "Celkem odesláno {}"
+
+msgid "Total {}"
+msgstr "Celkem {}"
+
+msgid "Transaction detail"
+msgstr "Detail transakce"
+
+msgid "Transaction id "
+msgstr "ID transakce "
+
+msgid "Transaction id copied"
+msgstr "ID transakce zkopírováno"
+
+msgid "Transaction label "
+msgstr "Štítek transakce "
+
+msgid "Transaction not found"
+msgstr "Transakce nenalezena"
+
+msgid "Transaction time "
+msgstr "Čas transakce "
+
+msgid "Transactions"
+msgstr "Transakce"
+
+msgid "Trust"
+msgstr "Důvěřovat"
+
+msgid "Trust the new certificate"
+msgstr "Důvěřovat novému certifikátu"
+
+msgid "Trust the new certificate?"
+msgstr "Důvěřovat novému certifikátu?"
+
+msgid "Try not to close Raptor Lite while it imports. If you do, the import picks up where it left off."
+msgstr "Během importu Raptor Lite pokud možno nezavírejte. Pokud ji zavřete, import po opětovném spuštění naváže tam, kde skončil."
+
+msgid "Try not to close Raptor Lite while it restores. If you do, the restore picks up where it left off."
+msgstr "Během obnovy Raptor Lite pokud možno nezavírejte. Pokud ji zavřete, obnova po opětovném spuštění naváže tam, kde skončila."
+
+msgid "Turn 2FA OFF"
+msgstr "Vypnout 2FA"
+
+msgid "Turn 2FA ON"
+msgstr "Zapnout 2FA"
+
+msgid "Turn off"
+msgstr "Vypnout"
+
+msgid "Turn on"
+msgstr "Zapnout"
+
+msgid "Turn on Two-Factor Authentication (2FA)? An authenticator code stops someone who learns your password from opening Raptor Lite on this computer."
+msgstr "Zapnout dvoufaktorové ověření (2FA)? Kód z ověřovací aplikace zabrání tomu, aby někdo, kdo zjistí vaše heslo, otevřel Raptor Lite na tomto počítači."
+
+msgid "Turning it off failed — try again"
+msgstr "Vypnutí selhalo — zkuste to znovu"
+
+msgid "Two"
+msgstr "Dva"
+
+msgid "Two network peers refused the send"
+msgstr "Dva peery v síti transakci odmítly"
+
+msgid "Two network peers refused the send: its fee was too low"
+msgstr "Dva peery v síti transakci odmítly kvůli příliš nízkému poplatku"
+
+msgid "Two-Factor Authentication (2FA)"
+msgstr "Dvoufaktorové ověření (2FA)"
+
+msgid "Two-Factor Authentication (2FA) is off."
+msgstr "Dvoufaktorové ověření (2FA) je vypnuté."
+
+msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
+msgstr "Dvoufaktorové ověření (2FA) je vypnuté. Odemkněte heslem."
+
+msgid "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code."
+msgstr "Dvoufaktorové ověření (2FA) je zapnuté. Každé odemčení nyní vyžaduje kód."
+
+msgid "Two-Factor Authentication (2FA) setup"
+msgstr "Nastavení dvoufaktorového ověření (2FA)"
+
+msgid "Type it again"
+msgstr "Zadejte ho znovu"
+
+msgid "Type the word"
+msgstr "Napište slovo"
+
+msgid "Type to search"
+msgstr "Zadejte hledaný výraz"
+
+msgid "Type to search time zones"
+msgstr "Zadejte hledané časové pásmo"
+
+msgid "Unconfirmed"
+msgstr "Nepotvrzeno"
+
+msgid "Unconfirmed 0/{}"
+msgstr "Nepotvrzeno 0/{}"
+
+msgid "Unconfirmed is a success"
+msgstr "Nepotvrzeno je úspěch"
+
+msgid "Unconfirmed n/6 — on the network, waiting for 6 blocks."
+msgstr "Nepotvrzeno n/6 — transakce je v síti a čeká na 6 bloků."
+
+msgid "Unconfirmed {}/{}"
+msgstr "Nepotvrzeno {}/{}"
+
+msgid "Unfreeze"
+msgstr "Rozmrazit"
+
+msgid "Unique IDs"
+msgstr "Unikátní ID"
+
+msgid "Unique IDs: {}"
+msgstr "Unikátní ID: {}"
+
+msgid "Unknown script"
+msgstr "Neznámý skript"
+
+msgid "Unlock"
+msgstr "Odemknout"
+
+msgid "Unlock after (blocks)"
+msgstr "Počet bloků do odemčení"
+
+msgid "Unlock failed: {}"
+msgstr "Odemčení se nezdařilo: {}"
+
+msgid "Unlock rule "
+msgstr "Pravidlo odemčení "
+
+msgid "Unlock the wallet to export."
+msgstr "Pro export odemkněte peněženku."
+
+msgid "Unlock this coin"
+msgstr "Odemknout tuto minci"
+
+msgid "Unlocked"
+msgstr "Odemčeno"
+
+msgid "Unlocked {}"
+msgstr "Odemčeno {}"
+
+msgid "Unlocked: a send can spend it"
+msgstr "Odemčeno. Tuto minci lze při odesílání utratit"
+
+msgid "Unlocks {} after confirmation"
+msgstr "Odemkne se {} po potvrzení"
+
+msgid "Unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "Po potvrzení se odemkne {} nebo {} (podle toho, co nastane dříve)"
+
+msgid "Unused"
+msgstr "Nepoužito"
+
+msgid "Unused address"
+msgstr "Nepoužitá adresa"
+
+msgid "Unverified"
+msgstr "Neověřeno"
+
+msgid "Unverified asset"
+msgstr "Neověřené aktivum"
+
+msgid "Unverified payment: seen by one peer; waiting for a block."
+msgstr "Neověřená platba. Zaznamenal ji jeden peer. Čeká se na zařazení do bloku."
+
+msgid "Up to 128 characters"
+msgstr "Až 128 znaků"
+
+msgid "Use 3 to 128 characters: A-Z, 0-9, dot or underscore."
+msgstr "Použijte 3 až 128 znaků: A-Z, 0-9, tečka nebo podtržítko."
+
+msgid "Use IDs like 5 or 7-9"
+msgstr "Použijte ID jako 5 nebo 7-9"
+
+msgid "Use a SOCKS5 proxy"
+msgstr "Použít SOCKS5 proxy"
+
+msgid "Use at most 1 decimal place"
+msgstr "Použijte nejvýše 1 desetinné místo"
+
+msgid "Use at most {} decimal places"
+msgstr "Maximální počet desetinných míst: {}"
+
+msgid "Use this address"
+msgstr "Použít tuto adresu"
+
+msgid "Used"
+msgstr "Použito"
+
+msgid "Used · 1 payment"
+msgstr "Použito · 1 platba"
+
+msgid "Used · {} payments"
+msgstr "Použito · počet plateb: {}"
+
+msgid "Using a new address for each payment keeps your payments harder to link."
+msgstr "Použijete-li pro každou platbu novou adresu, bude těžší vaše platby vzájemně propojit."
+
+msgid "Vault password"
+msgstr "Heslo trezoru"
+
+msgid "Verified"
+msgstr "Ověřeno"
+
+msgid "Verify"
+msgstr "Ověřit"
+
+msgid "Verify consent"
+msgstr "Souhlas s ověřením"
+
+msgid "Verify failed"
+msgstr "Ověření selhalo"
+
+msgid "Verify sheet title"
+msgstr "Ověření aktiva"
+
+msgid "Verify this asset"
+msgstr "Ověřit toto aktivum"
+
+msgid "Verifying"
+msgstr "Ověřování"
+
+msgid "Version and update check"
+msgstr "Verze a kontrola aktualizací"
+
+msgid "Version {}"
+msgstr "Verze {}"
+
+msgid "View in explorer"
+msgstr "Zobrazit v prohlížeči"
+
+msgid "WIF private key"
+msgstr "Soukromý klíč WIF"
+
+msgid "Wait {} {}, then enter a new code."
+msgstr "Počkejte {} {}, poté zadejte nový kód."
+
+msgid "Wait {}, then enter a new code."
+msgstr "Počkejte {}, poté zadejte nový kód."
+
+msgid "Wait {}, then try again."
+msgstr "Počkejte {} a pak to zkuste znovu."
+
+msgid "Waiting"
+msgstr "Čeká se"
+
+msgid "Waiting for peers"
+msgstr "Čeká se na peery"
+
+msgid "Waiting for the asset's first block."
+msgstr "Čeká se na první blok s tímto aktivem."
+
+msgid "Waiting for the first block"
+msgstr "Čeká se na první blok"
+
+msgid "Wallet locked"
+msgstr "Peněženka zamknuta"
+
+msgid "Wallet name"
+msgstr "Název peněženky"
+
+msgid "Wallet password"
+msgstr "Heslo peněženky"
+
+msgid "Wallet unlocked — click to lock"
+msgstr "Peněženka odemčena — klikněte pro zamknutí"
+
+msgid "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again."
+msgstr "Některé výstupy měly hodnotu nižší než zvolená hranice pro sloučení. K dokončení sloučení počkejte na potvrzení těchto transakcí (obvykle stačí jeden blok) a pak sloučení spusťte znovu."
+
+msgid "Warning: {}"
+msgstr "Upozornění: {}"
+
+msgid "Watch-only notice"
+msgstr "Upozornění k režimu pouze ke sledování"
+
+msgid "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are."
+msgstr "Pouze ke sledování. Tato peněženka může přijímat platby a zobrazovat zůstatky. Nelze z ní utrácet a soukromé klíče zůstávají tam, kde jsou."
+
+msgid "Welcome"
+msgstr "Vítejte"
+
+msgid "Welcome to Raptor Lite"
+msgstr "Vítejte v Raptor Lite"
+
+msgid "What a future is"
+msgstr "Co je platba Future"
+
+msgid "What an asset is"
+msgstr "Co je aktivum"
+
+msgid "What the statuses mean"
+msgstr "Co stavy znamenají"
+
+msgid "When was it created?"
+msgstr "Kdy byla vytvořena?"
+
+msgid "Where each mint's tokens are sent."
+msgstr "Kam se odešlou tokeny z každého vydání."
+
+msgid "Whole number. Every mint makes exactly this many."
+msgstr "Celé číslo. Při každém vydání vznikne přesně tolik tokenů."
+
+msgid "Without it you will need your original key or file to turn 2FA off if you lose your authenticator."
+msgstr "Pokud ztratíte přístup k ověřovací aplikaci a nemáte tento kód, budete k vypnutí 2FA potřebovat původní klíč nebo soubor."
+
+msgid "Word 1"
+msgstr "Slovo 1"
+
+msgid "Word 2"
+msgstr "Slovo 2"
+
+msgid "Word 3"
+msgstr "Slovo 3"
+
+msgid "Word {}"
+msgstr "Slovo {}"
+
+msgid "Word {} is wrong — check your notes"
+msgstr "Slovo {} je špatně — zkontrolujte si poznámky"
+
+msgid "Word {} isn't in the list"
+msgstr "Slovo {} není v seznamu"
+
+msgid "Words hide in 1 minute"
+msgstr "Slova se skryjí za 1 minutu"
+
+msgid "Words hide in less than a minute"
+msgstr "Slova se skryjí za méně než minutu"
+
+msgid "Words hide in {} minutes"
+msgstr "Slova se skryjí za {} min"
+
+msgid "WordsExport(Ok({} words))"
+msgstr "ExportSlov(Ok({} slov))"
+
+msgid "Write each range low to high, like 7-9"
+msgstr "Každý rozsah zadejte od menšího ID k většímu, například 7-9"
+
+msgid "Write the words down"
+msgstr "Zapište si slova"
+
+msgid "Write them down now; you can see them again later in Settings → Security with your password."
+msgstr "Zapište si je hned. Později si je můžete pomocí hesla znovu zobrazit v nabídce Nastavení → Zabezpečení."
+
+msgid "Wrong password"
+msgstr "Špatné heslo"
+
+msgid "Wrong password, or the backup file is damaged."
+msgstr "Špatné heslo nebo poškozený soubor zálohy."
+
+msgid "Wrong password. Try again in {}."
+msgstr "Špatné heslo. Zkuste to znovu za {}."
+
+msgid "Year"
+msgstr "Rok"
+
+msgid "Yesterday"
+msgstr "Včera"
+
+msgid "You already have 20 unused addresses: share one of those, or wait for a payment."
+msgstr "Už máte 20 nepoužitých adres. Sdílejte jednu z nich nebo počkejte na platbu."
+
+msgid "You own this asset"
+msgstr "Toto aktivum vlastníte"
+
+msgid "You receive"
+msgstr "Obdržíte"
+
+msgid "You've typed 12 words — switch to 12 above (or keep typing)"
+msgstr "Napsali jste 12 slov — přepněte na 12 výše (nebo pokračujte)"
+
+msgid "You've typed 24 words — switch to 24 above"
+msgstr "Napsali jste 24 slov — přepněte na 24 výše"
+
+msgid "Your 12 or 24 words"
+msgstr "Vašich 12 nebo 24 slov"
+
+msgid "Your addresses"
+msgstr "Vaše adresy"
+
+msgid "Your answer was not saved. Try again."
+msgstr "Vaše odpověď nebyla uložena. Zkuste to znovu."
+
+msgid "Your code"
+msgstr "Váš kód"
+
+msgid "Your first address"
+msgstr "Vaše první adresa"
+
+msgid "Your import left some items behind"
+msgstr "Některé položky nebyly importovány"
+
+msgid "Your password"
+msgstr "Vaše heslo"
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it below."
+msgstr "Vaše heslo je kratší, než Raptor Lite nyní doporučuje. Změňte ho níže."
+
+msgid "Your password is shorter than Raptor Lite now recommends. Change it in Settings → Security."
+msgstr "Vaše heslo je kratší, než Raptor Lite nyní doporučuje. Změňte ho v Nastavení → Zabezpečení."
+
+msgid "Your payment is still being sent"
+msgstr "Vaše platba se stále odesílá"
+
+msgid "Your recovery words still open this wallet without a code. Keep them safe."
+msgstr "Pomocí slov pro obnovu můžete peněženku i nadále otevřít bez kódu. Pečlivě si je uschovejte."
+
+msgid "Your wallet password"
+msgstr "Heslo vaší peněženky"
+
+msgid "Your words, separated by spaces"
+msgstr "Vaše slova oddělená mezerami"
+
+msgid "Yours"
+msgstr "Vaše"
+
+msgid "a consent sheet on the first preview"
+msgstr "Panel se žádostí o souhlas při prvním náhledu"
+
+msgid "a private key from another wallet"
+msgstr "soukromý klíč z jiné peněženky"
+
+msgid "a wallet already exists"
+msgstr "již existuje"
+
+msgid "add item"
+msgstr "přidat položku"
+
+msgid "are left for the next run"
+msgstr "zbývají do dalšího kola"
+
+msgid "are not confirmed yet"
+msgstr "zatím nemají potvrzení"
+
+msgid "are worth less than the fee to move them, so they stay"
+msgstr "mají hodnotu nižší než poplatek za jejich přesun, takže zůstávají"
+
+msgid "around {}"
+msgstr "kolem {}"
+
+msgid "around {} {}, {}"
+msgstr "kolem {} {}, {}"
+
+msgid "auto-lock error"
+msgstr "Chyba automatického zamknutí"
+
+msgid "auto_lock_minutes must be an integer"
+msgstr "auto_lock_minutes musí být celé číslo"
+
+msgid "available {} RTM"
+msgstr "dostupné {} RTM"
+
+msgid "bottom sheet"
+msgstr "spodní panel"
+
+msgid "cannot resolve the data dir: {}"
+msgstr "nelze určit složku s daty: {}"
+
+msgid "change error"
+msgstr "Chyba při změně"
+
+msgid "checking earlier blocks for newly covered addresses"
+msgstr "kontroluji dřívější bloky pro nově pokryté adresy"
+
+msgid "checking {} withheld transactions"
+msgstr "kontroluji {} zdržených transakcí"
+
+msgid "clipboard unavailable or no address"
+msgstr "schránka nedostupná nebo chybí adresa"
+
+msgid "connect entries must be \"host:port\" strings"
+msgstr "položky connect musí být řetězce \"host:port\""
+
+msgid "connect entry {} has an empty host"
+msgstr "v položce connect {} chybí název nebo adresa hostitele"
+
+msgid "connect entry {} must be \"host:port\""
+msgstr "položka connect {} musí být \"host:port\""
+
+msgid "connect entry {}: the port is not a 16-bit number"
+msgstr "položka connect {}: port není 16bitové číslo"
+
+msgid "connect must be an array of \"host:port\" strings"
+msgstr "connect musí být pole řetězců \"host:port\""
+
+msgid "could not save the currency — kept the previous value"
+msgstr "Měnu se nepodařilo uložit — zůstala nastavena předchozí hodnota"
+
+msgid "countdown progress"
+msgstr "Postup odpočtu"
+
+msgid "creating this asset costs "
+msgstr "vytvoření tohoto aktiva stojí "
+
+msgid "dismiss sheet"
+msgstr "zavřít panel"
+
+msgid "draft is stale"
+msgstr "koncept už není aktuální"
+
+msgid "dumpwallet file path"
+msgstr "Cesta k souboru dumpwallet"
+
+msgid "e.g. main"
+msgstr "např. hlavní"
+
+msgid "electrum.enabled must be a boolean"
+msgstr "electrum.enabled musí být boolean"
+
+msgid "electrum.servers entries must be strings"
+msgstr "položky electrum.servers musí být řetězce"
+
+msgid "electrum/p2p history disagreement: {}"
+msgstr "Nesoulad historie electrum/p2p: {}"
+
+msgid "empty if none"
+msgstr "Pokud žádnou nemáte, nechte pole prázdné"
+
+msgid "expected socks5://host:port (port 1–65535)"
+msgstr "očekává se socks5://host:port (port 1–65535)"
+
+msgid "explorer_links must be a boolean"
+msgstr "explorer_links musí být boolean"
+
+msgid "explorer_notice_seen must be a boolean"
+msgstr "explorer_notice_seen musí být boolean"
+
+msgid "failed to build the core tokio runtime: {}"
+msgstr "selhalo sestavení tokio runtime pro Core: {}"
+
+msgid "failed to show the window: {}"
+msgstr "nelze zobrazit okno: {}"
+
+msgid "failed to spawn the core-commands thread: {}"
+msgstr "selhalo spuštění vlákna core-commands: {}"
+
+msgid "failed to spawn the core-lane-{} worker: {}"
+msgstr "selhalo spuštění pracovního procesu core-lane-{}: {}"
+
+msgid "failed to spawn the core-restart thread: {}"
+msgstr "selhalo spuštění vlákna core-restart: {}"
+
+msgid "fee included: total "
+msgstr "včetně poplatku: celkem "
+
+msgid "fetch previews without asking"
+msgstr "Stahovat náhledy bez dotazu"
+
+msgid "few peers: {}"
+msgstr "málo peerů: {}"
+
+msgid "field"
+msgstr "pole"
+
+msgid "gui.toml is empty; loading the backup (gui.toml.bak)"
+msgstr "gui.toml je prázdný; načítám zálohu (gui.toml.bak)"
+
+msgid "gui.toml is not valid TOML: {}"
+msgstr "soubor gui.toml nemá platný formát TOML: {}"
+
+msgid "gui.toml: cannot write the file: {}"
+msgstr "gui.toml: nelze zapsat soubor: {}"
+
+msgid "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")"
+msgstr "gui.toml: neznámá síť {} (očekává se \"mainnet\", \"main\" nebo \"regtest\")"
+
+msgid "gui.toml: unknown time_zone; using the detected time zone"
+msgstr "gui.toml: neznámé time_zone; používám zjištěné časové pásmo"
+
+msgid "history re-fetched: {}"
+msgstr "historie znovu načtena: {}"
+
+msgid "import warning {}: {}"
+msgstr "Varování při importu {}: {}"
+
+msgid "import warnings card"
+msgstr "Karta s varováními při importu"
+
+msgid "in {} d {} h"
+msgstr "za {} d {} h"
+
+msgid "in {} h {} min"
+msgstr "za {} h {} min"
+
+msgid "incomplete: history below {} not scanned yet"
+msgstr "neúplné: historie před blokem {} ještě nebyla prohledána"
+
+msgid "instant/chainlock checks unavailable ({}); payments still arrive"
+msgstr "Ověření InstantSend a ChainLock není dostupné ({}). Platby stále přicházejí."
+
+msgid "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)"
+msgstr "neplatný záznam SOCKS5: „{}“ (očekává se socks5://host:port)"
+
+msgid "ipfs card"
+msgstr "Karta IPFS"
+
+msgid "is left for the next run"
+msgstr "zbývá do dalšího kola"
+
+msgid "is not confirmed yet"
+msgstr "zatím nemá potvrzení"
+
+msgid "is worth less than the fee to move it, so it stays"
+msgstr "má hodnotu nižší než poplatek za jeho přesun, takže zůstává"
+
+msgid "just now"
+msgstr "právě teď"
+
+msgid "kit — address input"
+msgstr "sada — vstup adresy"
+
+msgid "kit — amount input"
+msgstr "sada — vstup částky"
+
+msgid "kit — amount text"
+msgstr "sada — text částky"
+
+msgid "kit — date picker"
+msgstr "kit — výběr data"
+
+msgid "kit — page header"
+msgstr "kit — nadpis stránky"
+
+msgid "kit — qr view"
+msgstr "sada — zobrazení QR"
+
+msgid "kit — sheet"
+msgstr "sada — list"
+
+msgid "kit — toast"
+msgstr "sada — toast"
+
+msgid "latest release"
+msgstr "nejnovější vydání"
+
+msgid "locked"
+msgstr "zamčeno"
+
+msgid "looking for fast peers"
+msgstr "hledám rychlé peery"
+
+msgid "name check card"
+msgstr "Karta kontroly názvů"
+
+msgid "network change failed ({}); the wallet restarted on the previous network settings"
+msgstr "změna sítě selhala ({}); peněženka byla restartována s předchozími nastaveními sítě"
+
+msgid "network change failed ({}){}: the wallet has no running core"
+msgstr "Změna sítě selhala ({}){}: Core peněženky neběží"
+
+msgid "network must be a string (\"mainnet\", \"main\" or \"regtest\")"
+msgstr "network musí být řetězec (\"mainnet\", \"main\" nebo \"regtest\")"
+
+msgid "never fetch previews"
+msgstr "Nikdy nestahovat náhledy"
+
+msgid "no address to copy"
+msgstr "Žádná adresa ke zkopírování"
+
+msgid "no balance yet"
+msgstr "zatím žádný zůstatek"
+
+msgid "no broadcaster wired"
+msgstr "není připojen žádný šířitel"
+
+msgid "no gui.toml loaded"
+msgstr "není načteno gui.toml"
+
+msgid "no peers reported yet"
+msgstr "zatím nebyly hlášeny žádné peery"
+
+msgid "no resolve door is wired"
+msgstr "není připojen žádný resolve door"
+
+msgid "no transaction selected"
+msgstr "není vybrána žádná transakce"
+
+msgid "no wallet yet — create, restore or import one first"
+msgstr "zatím žádná peněženka — nejdřív ji vytvořte, obnovte nebo importujte"
+
+msgid "nothing to copy"
+msgstr "nic ke kopírování"
+
+msgid "nothing was sent"
+msgstr "nic nebylo odesláno"
+
+msgid "panicked (no message)"
+msgstr "panika (bez zprávy)"
+
+msgid "peer_limit must be a positive integer"
+msgstr "peer_limit musí být kladné celé číslo"
+
+msgid "prices card"
+msgstr "Karta cen"
+
+msgid "qr code"
+msgstr "QR kód"
+
+msgid "raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop"
+msgstr "raptor-lite: nelze spustit vlákno pro ukončení; ukončuji bez čistého zastavení"
+
+msgid "raptor-lite: shutdown exceeded 5 s; exiting with a warning"
+msgstr "raptor-lite: ukončení přesáhlo 5 s; ukončuji s varováním"
+
+msgid "raptoreum:… or paste"
+msgstr "raptoreum:… nebo vložit"
+
+msgid "reading 1 block for futures and assets"
+msgstr "čtu 1 blok pro future a aktiva"
+
+msgid "reading {} blocks for futures and assets"
+msgstr "čtu {} bloků pro future a aktiva"
+
+msgid "reconnect failed: {}"
+msgstr "připojení se nezdařilo: {}"
+
+msgid "refused a link outside the explorer: {}"
+msgstr "odkaz mimo průzkumník blockchainu byl odmítnut: {}"
+
+msgid "refused a non-https About link: {}"
+msgstr "Odmítnut odkaz About, který není https: {}"
+
+msgid "release notes"
+msgstr "poznámky k vydání"
+
+msgid "scheme must be \"classic\", \"blue\" or \"ink\" (got {})"
+msgstr "scheme musí být \"classic\", \"blue\" nebo \"ink\" (získáno {})"
+
+msgid "scroll position"
+msgstr "pozice posuvu"
+
+msgid "second"
+msgstr "sekunda"
+
+msgid "seconds"
+msgstr "sekundy"
+
+msgid "set $RL_DATA_DIR or $APPDATA"
+msgstr "nastavte $RL_DATA_DIR nebo $APPDATA"
+
+msgid "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+msgstr "nastavte $RL_DATA_DIR, $XDG_DATA_HOME nebo $HOME"
+
+msgid "show_peers_on_home must be a boolean"
+msgstr "show_peers_on_home musí být boolean"
+
+msgid "skeleton content"
+msgstr "kostra obsahu"
+
+msgid "skeleton row"
+msgstr "kostra řádku"
+
+msgid "smoke: create failed: {}"
+msgstr "smoke: vytvoření selhalo: {}"
+
+msgid "smoke: the data dir already holds a wallet (route Lock); the live test must use a fresh dir"
+msgstr "smoke: datový adresář již obsahuje peněženku (trasa Lock); živý test musí použít nový adresář"
+
+msgid "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
+msgstr "socks5 musí být řetězec (URL \"socks5://host:port\" nebo \"\" pro připojení bez proxy)"
+
+msgid "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+msgstr "socks5_enabled je true, ale socks5 je prázdné (nastavte adresu \"socks5://host:port\" nebo vypněte proxy)"
+
+msgid "socks5_enabled must be a boolean"
+msgstr "socks5_enabled musí být boolean"
+
+msgid "sub-dust RTM change {} sats absorbed into the fee"
+msgstr "podprachové vrácené drobné RTM {} satů absorbováno do poplatku"
+
+msgid "sub-dust change {} sats absorbed into the fee"
+msgstr "podprachová vrácená drobná {} satů absorbována do poplatku"
+
+msgid "subnets"
+msgstr "subnety"
+
+msgid "the recovery words"
+msgstr "slova pro obnovu"
+
+msgid "the reset code"
+msgstr "resetovací kód"
+
+msgid "theme must be \"light\", \"dark\" or \"system\" (got {})"
+msgstr "theme musí být \"light\", \"dark\" nebo \"system\" (získáno {})"
+
+msgid "this future costs "
+msgstr "tato platba Future stojí "
+
+msgid "this future costs {} RTM in network fees on top of the miner fee"
+msgstr "tato future platba stojí {} RTM v síťových poplatcích kromě poplatku těžaře"
+
+msgid "time_format must be \"12h\" or \"24h\" (got {})"
+msgstr "time_format musí být \"12h\" nebo \"24h\" (získáno {})"
+
+msgid "time_zone must be an IANA time zone name such as \"America/New_York\" (got {})"
+msgstr "time_zone musí být název časového pásma IANA, např. \"America/New_York\" (získáno {})"
+
+msgid "time_zone_manual must be a boolean"
+msgstr "time_zone_manual musí být boolean"
+
+msgid "toggle"
+msgstr "přepnout"
+
+msgid "tomorrow around {}"
+msgstr "zítra kolem {}"
+
+msgid "two_step_nudge must be \"later\" or \"dismissed\""
+msgstr "two_step_nudge musí být \"later\" nebo \"dismissed\""
+
+msgid "unlocks in ~{}"
+msgstr "odemkne se za ~{}"
+
+msgid "unlocks in ~{} (~{})"
+msgstr "odemkne se za ~{} (~{})"
+
+msgid "unlocks {} after confirmation"
+msgstr "odemkne se {} po potvrzení"
+
+msgid "unlocks {} or {} after confirmation (whichever comes first)"
+msgstr "po potvrzení se odemkne {} nebo {} (podle toho, co nastane dříve)"
+
+msgid "updates card"
+msgstr "Karta aktualizací"
+
+msgid "waiting for confirmation"
+msgstr "čeká na potvrzení"
+
+msgid "waiting for confirmation time"
+msgstr "čeká na čas potvrzení"
+
+msgid "watch-only — can see balances, cannot send"
+msgstr "pouze ke sledování — zobrazí zůstatky, platby odesílat nelze"
+
+msgid "word {}"
+msgstr "slovo {}"
+
+msgid "word {}: {}"
+msgstr "slovo {}: {}"
+
+msgid "words error"
+msgstr "Chyba při zobrazení slov pro obnovu"
+
+msgid "words warning"
+msgstr "Upozornění ke slovům pro obnovu"
+
+msgid "xpub… / tpub… (depth {})"
+msgstr "xpub… / tpub… (hloubka {})"
+
+msgid "your IPFS gateway"
+msgstr "vaše brána IPFS"
+
+msgid "{} (yours) {}"
+msgstr "{} (váš) {}"
+
+msgid "{} ({} times)"
+msgstr "{} ({}×)"
+
+msgid "{} blocks"
+msgstr "{} bloků"
+
+msgid "{} bytes"
+msgstr "{} B"
+
+msgid "{} changed: the guard must refuse"
+msgstr "{} se změnilo: ochrana musí odmítnout"
+
+msgid "{} coins too small to move were left"
+msgstr "V peněžence zůstaly mince s příliš nízkou hodnotou na přesun (počet: {})"
+
+msgid "{} d ago"
+msgstr "před {} d"
+
+msgid "{} days"
+msgstr "{} d"
+
+msgid "{} h ago"
+msgstr "před {} h"
+
+msgid "{} hours"
+msgstr "{} h"
+
+msgid "{} inputs"
+msgstr "{} vstupy"
+
+msgid "{} locked smartnode collaterals ({} RTM) are left out and stay in the wallet."
+msgstr "Zamčené kolaterály smartnodů (počet: {}, celkem {} RTM) se do sloučení nezahrnou a zůstanou v peněžence."
+
+msgid "{} min ago"
+msgstr "před {} min"
+
+msgid "{} minutes"
+msgstr "{} min"
+
+msgid "{} must be a positive integer"
+msgstr "{} musí být kladné celé číslo"
+
+msgid "{} of {}"
+msgstr "{} z {}"
+
+msgid "{} of {} combined; 1 transaction was not accepted"
+msgstr "Sloučeno {} z {}; 1 transakce nebyla přijata"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} are unchanged"
+msgstr "sloučeno {} z {}; 1 transakce nebyla přijata: její {} zůstaly beze změny"
+
+msgid "{} of {} combined; 1 transaction was not accepted: its {} is unchanged"
+msgstr "sloučeno {} z {}; 1 transakce nebyla přijata: její {} zůstalo beze změny"
+
+msgid "{} of {} combined; {} transactions were not accepted"
+msgstr "Sloučeno {} z {}. Počet nepřijatých transakcí: {}"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} are unchanged"
+msgstr "sloučeno {} z {}; {} transakcí nebylo přijato: jejich {} zůstaly beze změny"
+
+msgid "{} of {} combined; {} transactions were not accepted: their {} is unchanged"
+msgstr "sloučeno {} z {}; {} transakcí nebylo přijato: jejich {} zůstalo beze změny"
+
+msgid "{} of {} peers connected, {} {}"
+msgstr "Připojené peery: {} z {}, {} {}"
+
+msgid "{} of {} words"
+msgstr "{} z {} slov"
+
+msgid "{} or {}"
+msgstr "{} nebo {}"
+
+msgid "{} outputs where the draft shows {}"
+msgstr "{} výstupy, kde koncept ukazuje {}"
+
+msgid "{} peers"
+msgstr "Peery: {}"
+
+msgid "{} sats · {} RTM"
+msgstr "{} sat · {} RTM"
+
+msgid "{} seconds"
+msgstr "{} s"
+
+msgid "{} spent coins for {} inputs"
+msgstr "{} utratilo mince pro {} vstupy"
+
+msgid "{} transactions"
+msgstr "Počet transakcí: {}"
+
+msgid "{} transactions sent. They appear in Activity as transfers to yourself."
+msgstr "Odeslané transakce (celkem {}) se v části Aktivita zobrazí jako převody do vlastní peněženky."
+
+msgid "{} units"
+msgstr "Počet jednotek: {}"
+
+msgid "{} wallet databases under {} (v0 runs one wallet per data dir)"
+msgstr "{} databází peněženek pod {} (v0 běží jedna peněženka na datový adresář)"
+
+msgid "{} words"
+msgstr "{} slov"
+
+msgid "{} would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {} sat threshold"
+msgstr "Pro {} by vznikl výstup pod minimální hodnotou. Po odečtení poplatku těžaři ve výši {} sat zbývá {} sat, méně než požadovaných {} sat"
+
+msgid "{} {} ({} NFTs)"
+msgstr "{} {} ({} NFT)"
+
+msgid "{} · metadata unverified — sending disabled"
+msgstr "{} · metadata neověřena — odesílání zakázáno"
+
+msgid "{} · outside this wallet"
+msgstr "{} · mimo tuto peněženku"
+
+msgid "{} × {} mints = {} {}"
+msgstr "{} × {} vydání = {} {}"
+
+msgid "{}. A peer rejected it ({}). {}. {}"
+msgstr "{}. Jeden peer transakci odmítl ({}). {}. {}"
+
+msgid "{}/{} Peers - {} {}"
+msgstr "{}/{} peerů – {} {}"
+
+msgid "{}: met"
+msgstr "{}: splněno"
+
+msgid "{}: not met"
+msgstr "{}: nesplněno"
+
+msgid "{}{} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
+msgstr "{}{} nelze ověřit, protože soubor s uloženými certifikáty ({} ve složce s daty) je poškozený. Peněženka proto tento server nepoužívá. Přesuňte soubor jinam, aby peněženka mohla začít s novým souborem certifikátů"
+
+msgid "{}{} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+msgstr "{}{} nelze uložit, protože do souboru s uloženými certifikáty ({} ve složce s daty) nelze zapisovat. Peněženka proto tento server nepoužívá. Zkontrolujte oprávnění k zápisu do složky s daty a volné místo na disku"
+
+msgid "{}{} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+msgstr "{}{} se změnil, a proto peněženka tento server nepoužívá. Server mohl změnit klíč nebo někdo může zachytávat komunikaci"
