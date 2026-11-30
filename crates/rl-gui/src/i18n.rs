@@ -127,20 +127,90 @@ pub fn tr_args(template: &'static str, args: &[&str]) -> String {
 
 /// Like [`tr`] for a sentence that is not a `&'static str`: the words of a
 /// lower layer (a Core `Display`, a password rule's sentence) reach the
-/// screen at the moment it is shown, so the WHOLE sentence is looked up
-/// here — and shown as it is when there is no translation. English is the
-/// sentence itself.
+/// screen at the moment it is shown. The WHOLE sentence is looked up first,
+/// then the template it was built from ("All mints of {} are already used.
+/// …"); a sentence with neither is shown as it is. English is the sentence
+/// itself.
 #[must_use]
 pub fn tr_dyn(text: &str) -> String {
     let i = CURRENT.load(Ordering::Relaxed) as usize;
     if i == 0 {
         return text.to_owned();
     }
-    let tables = tables().lock().unwrap_or_else(|p| p.into_inner());
-    match tables[i].as_ref().and_then(|m| m.get(text)) {
-        Some(s) if !s.is_empty() && count_placeholders(s) == count_placeholders(text) => s.clone(),
-        _ => text.to_owned(),
+    let table = tables().lock().unwrap_or_else(|p| p.into_inner())[i].clone();
+    match table {
+        Some(table) => built_lookup(&table, text, true),
+        None => text.to_owned(),
     }
+}
+
+/// [`tr_dyn`]'s lookup. Parts of a built sentence that are sentences of
+/// their own ("{}. A peer rejected it ({}). {}. {}") are looked up too, but
+/// only long ones: an asset may be named like a short text.
+fn built_lookup(table: &HashMap<String, String>, text: &str, parts: bool) -> String {
+    const SENTENCE: usize = 30;
+    if let Some(s) = table.get(text)
+        && !s.is_empty()
+        && count_placeholders(s) == count_placeholders(text)
+    {
+        return s.clone();
+    }
+    if !parts {
+        return text.to_owned();
+    }
+    let best = table
+        .iter()
+        .filter(|(en, s)| {
+            count_placeholders(en) > 0 && count_placeholders(en) == count_placeholders(s)
+        })
+        .filter_map(|(en, s)| built_from(en, text).map(|args| (en.len(), en, s, args)))
+        .max_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let Some((_, _, s, args)) = best else {
+        return text.to_owned();
+    };
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|a| {
+            if a.len() >= SENTENCE {
+                built_lookup(table, a, false)
+            } else {
+                a.to_owned()
+            }
+        })
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    fill(s, &args)
+}
+
+/// The arguments that make `template` into `text`, if any. Only templates
+/// with positional `{}` and enough words of their own to be recognised.
+fn built_from<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
+    const OWN_LETTERS: usize = 12;
+    let own: Vec<&str> = template.split("{}").collect();
+    if own.iter().any(|p| p.contains(['{', '}']))
+        || own
+            .iter()
+            .flat_map(|p| p.chars())
+            .filter(|c| c.is_alphabetic())
+            .count()
+            < OWN_LETTERS
+    {
+        return None;
+    }
+    let (first, rest) = own.split_first()?;
+    let (last, middle) = rest.split_last()?;
+    let mut left = text.strip_prefix(first)?.strip_suffix(last)?;
+    let mut args = Vec::with_capacity(rest.len());
+    for p in middle {
+        if p.is_empty() {
+            return None;
+        }
+        let (arg, after) = left.split_once(p)?;
+        args.push(arg);
+        left = after;
+    }
+    args.push(left);
+    args.iter().all(|a| !a.is_empty()).then_some(args)
 }
 
 /// Render a (possibly indexed) placeholder template with the given
@@ -417,5 +487,60 @@ msgstr "Lese {1} von {0} Blöcken"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_built_sentence_is_found_by_its_template() {
+        let table: HashMap<String, String> = [
+            (
+                "{}. A peer rejected it ({}). {}. {}",
+                "{}. Ein Peer ({}) lehnte ab. {}. {}",
+            ),
+            (
+                "All mints of {} are already used. Nothing was spent.",
+                "Alle Prägungen von {} sind verbraucht.",
+            ),
+            (
+                "This payment may still go through; check Activity",
+                "Geht vielleicht noch durch",
+            ),
+            (
+                "The coins stay reserved until it confirms",
+                "Die Coins bleiben reserviert",
+            ),
+            ("Sent — waiting for the network to confirm it", "Gesendet"),
+            ("Fee", "Gebühr"),
+            ("{} of {}", "{} von {}"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .collect();
+        let dyn_ = |t: &str| built_lookup(&table, t, true);
+        // The asset's name stays what it is, whatever it is called.
+        assert_eq!(
+            dyn_("All mints of Fee are already used. Nothing was spent."),
+            "Alle Prägungen von Fee sind verbraucht."
+        );
+        // Its long parts are sentences of their own.
+        let built = "Sent — waiting for the network to confirm it. A peer rejected it (a. b). This payment may still go through; check Activity. The coins stay reserved until it confirms";
+        assert_eq!(
+            dyn_(built),
+            "Gesendet. Ein Peer (a. b) lehnte ab. Geht vielleicht noch durch. Die Coins bleiben reserviert"
+        );
+        assert_eq!(dyn_("unknown words 3 of 4"), "unknown words 3 of 4");
+        assert_eq!(dyn_("3 of 4"), "3 of 4", "too few words of its own");
+        assert_eq!(
+            built_from("{}. A peer rejected it ({}). {}. {}", built),
+            Some(vec![
+                "Sent — waiting for the network to confirm it",
+                "a. b",
+                "This payment may still go through; check Activity",
+                "The coins stay reserved until it confirms",
+            ])
+        );
+        assert_eq!(
+            built_from("The {0} of the template {1}", "The a of the template b"),
+            None
+        );
     }
 }

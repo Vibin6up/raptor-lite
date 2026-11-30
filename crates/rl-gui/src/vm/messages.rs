@@ -398,8 +398,8 @@ pub fn wallet_setup_failed(flow: WalletSetup, e: &CoreError) -> String {
         // Core's password rule already speaks to the user (finding 064's
         // wording); only the trailing period goes.
         CoreError::WeakPassword(p) => {
-            let s = p.to_string();
-            crate::i18n::tr_dyn(s.trim_end_matches('.'))
+            let s = crate::i18n::tr_dyn(&p.to_string());
+            s.trim_end_matches(['.', '。']).to_owned()
         }
         CoreError::AlreadyRunning => crate::i18n::tr(ALREADY_RUNNING).into_owned(),
         CoreError::NotStarted => crate::i18n::tr(SERVICE_NOT_RUNNING).into_owned(),
@@ -561,14 +561,8 @@ pub fn asset_draft_refusal(e: &CoreError) -> String {
         CoreError::Other(_) => crate::i18n::tr(NOT_STARTED).into_owned(),
         // Its own text is about consolidating.
         CoreError::StillSyncing => crate::i18n::tr(super::asset_mint::NOT_SYNCED).into_owned(),
-        typed => {
-            let words = super::send::confirm_error_message(typed);
-            if words.starts_with("Send failed: ") {
-                crate::i18n::tr(NOT_STARTED).into_owned()
-            } else {
-                words
-            }
-        }
+        typed => super::send::confirm_own_words(typed)
+            .unwrap_or_else(|| crate::i18n::tr(NOT_STARTED).into_owned()),
     }
 }
 

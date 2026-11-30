@@ -459,12 +459,16 @@ fn may_have_gone_out(m: &str) -> bool {
 #[must_use]
 pub fn create_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::BroadcastRejected { reason, .. } if is_core_sentence(reason) => reason.clone(),
+        CoreError::BroadcastRejected { reason, .. } if is_core_sentence(reason) => {
+            crate::i18n::tr_dyn(reason)
+        }
         CoreError::BroadcastRejected { reason, .. } => crate::i18n::tr_args(
             "The network did not accept this. Nothing was spent. ({})",
             &[reason.as_str()],
         ),
-        CoreError::Other(m) if is_core_sentence(m) || m.contains(MAY_STILL_GO_THROUGH) => m.clone(),
+        CoreError::Other(m) if is_core_sentence(m) || m.contains(MAY_STILL_GO_THROUGH) => {
+            crate::i18n::tr_dyn(m)
+        }
         // P6-X101 (P6-AS9b-R F1): the stale draft is Core's pre-signing
         // refusal — nothing was sent, so the form reads it as such (its own
         // words, not the network's). A missing broadcaster keeps the send's

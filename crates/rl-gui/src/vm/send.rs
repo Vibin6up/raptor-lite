@@ -1925,9 +1925,9 @@ pub fn parse_duration_part(text: &str) -> Result<Option<i32>, String> {
     // 10-digit values above i32::MAX.
     let v: i64 = t
         .parse()
-        .map_err(|_| messages::NUMBER_TOO_LARGE.to_owned())?;
+        .map_err(|_| crate::i18n::tr(messages::NUMBER_TOO_LARGE).into_owned())?;
     if v > i32::MAX as i64 {
-        return Err(messages::NUMBER_TOO_LARGE.to_owned());
+        return Err(crate::i18n::tr(messages::NUMBER_TOO_LARGE).into_owned());
     }
     Ok(Some(v as i32))
 }
@@ -2140,7 +2140,16 @@ pub fn future_params(
 /// password itself never appears — PLAN §8).
 #[must_use]
 pub fn confirm_error_message(e: &CoreError) -> String {
-    match e {
+    confirm_own_words(e).unwrap_or_else(|| {
+        let raw = e.to_string();
+        crate::i18n::tr_args("Send failed: {}", &[&crate::i18n::tr_dyn(&raw)])
+    })
+}
+
+/// The send's own words for `e`, if it has any (else "Send failed: …").
+#[must_use]
+pub fn confirm_own_words(e: &CoreError) -> Option<String> {
+    Some(match e {
         CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
         CoreError::UnknownDraft => {
             crate::i18n::tr("The draft expired — go back and send again").into_owned()
@@ -2173,13 +2182,13 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // the Priority offer rides on it).
         CoreError::BroadcastRejected { fee: true, .. } => format!(
             "{}. {}",
-            rl_core::broadcast::FEE_TOO_LOW,
-            rl_core::broadcast::NOTHING_RECORDED
+            crate::i18n::tr(rl_core::broadcast::FEE_TOO_LOW),
+            crate::i18n::tr(rl_core::broadcast::NOTHING_RECORDED)
         ),
         CoreError::BroadcastRejected { reason: d, .. } => format!(
             "{} ({d}). {}",
-            rl_core::broadcast::REFUSED_BY_TWO_PEERS,
-            rl_core::broadcast::NOTHING_RECORDED
+            crate::i18n::tr(rl_core::broadcast::REFUSED_BY_TWO_PEERS),
+            crate::i18n::tr(rl_core::broadcast::NOTHING_RECORDED)
         ),
         CoreError::WalletLocked => {
             crate::i18n::tr("The wallet is locked — unlock it first").into_owned()
@@ -2220,22 +2229,26 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // kept (rl-core's `RecordingBroadcaster`): Core's own two sentences,
         // as they are. No "Send failed:" in front: the payment may still go
         // through, and the toast stays until dismissed (`is_send_caveat`).
-        CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => m.clone(),
+        CoreError::Other(m) if m.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH) => {
+            crate::i18n::tr_dyn(m)
+        }
         // P6-X88: Core's own sentence ("Not enough funds: this send needs
         // the locked smartnode collateral. …"), worded in messages.rs.
-        CoreError::CollateralLocked { .. } => messages::COLLATERAL_LOCKED.to_owned(),
+        CoreError::CollateralLocked { .. } => {
+            crate::i18n::tr(messages::COLLATERAL_LOCKED).into_owned()
+        }
         // P6-X77-f1 (X77 review C5): Core's own sentence, word for word —
         // worded in messages.rs (`FIRST_SCAN_PENDING`) and pinned to Core's
         // Display by the send.rs test, so the GUI can never drift from the
         // words Core prints. The send is refused while the wallet's saved
         // first-scan-pending flag is set (restore/import until the runtime
         // settles the first scan).
-        CoreError::FirstScanPending => messages::FIRST_SCAN_PENDING.to_owned(),
+        CoreError::FirstScanPending => crate::i18n::tr(messages::FIRST_SCAN_PENDING).into_owned(),
         // P6-X126: a file I/O failure (a wallet file could not be read or
         // saved) gets the plain folder words, not the raw error.
-        CoreError::Io(_) => messages::FILE_PROBLEM.to_owned(),
-        other => crate::i18n::tr_args("Send failed: {}", &[&other.to_string()]),
-    }
+        CoreError::Io(_) => crate::i18n::tr(messages::FILE_PROBLEM).into_owned(),
+        _ => return None,
+    })
 }
 
 /// P6-V19b: a confirm refusal the user answers on the sheet itself — a

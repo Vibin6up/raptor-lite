@@ -82,13 +82,13 @@ pub fn unlock_error_message(e: &CoreError) -> String {
         | CoreError::SecondFactorWrong
         | CoreError::SecondFactorWait { .. }
         | CoreError::ClockOff
-        | CoreError::WalletFileChanged => e.to_string(),
+        | CoreError::WalletFileChanged => crate::i18n::tr_dyn(&e.to_string()),
         // P6-X126: a file I/O failure (the wallet file could not be read)
         // gets the plain folder words, not the raw error.
-        CoreError::Io(_) => crate::vm::messages::FILE_PROBLEM.to_owned(),
-        CoreError::Other(m) if m.starts_with(NEWER_WALLET_CORE_TEXT) => m.clone(),
+        CoreError::Io(_) => crate::i18n::tr(crate::vm::messages::FILE_PROBLEM).into_owned(),
+        CoreError::Other(m) if m.starts_with(NEWER_WALLET_CORE_TEXT) => crate::i18n::tr_dyn(m),
         other => {
-            let message = other.to_string();
+            let message = crate::i18n::tr_dyn(&other.to_string());
             crate::i18n::tr_args("Unlock failed: {}", &[&message])
         }
     }

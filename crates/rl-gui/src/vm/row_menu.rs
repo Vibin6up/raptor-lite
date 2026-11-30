@@ -166,7 +166,7 @@ pub fn address_for_copy(detail: &TxDetail, params: &Params) -> (bool, String, St
             _ => (
                 false,
                 String::new(),
-                messages::CANNOT_COPY_MULTIPLE_OUTPUTS.to_owned(),
+                crate::i18n::tr(messages::CANNOT_COPY_MULTIPLE_OUTPUTS).into_owned(),
             ),
         }
     } else if detail.summary.net_sats > 0 {
@@ -177,7 +177,7 @@ pub fn address_for_copy(detail: &TxDetail, params: &Params) -> (bool, String, St
             _ => (
                 false,
                 String::new(),
-                messages::CANNOT_COPY_MULTIPLE_ADDRESSES.to_owned(),
+                crate::i18n::tr(messages::CANNOT_COPY_MULTIPLE_ADDRESSES).into_owned(),
             ),
         }
     } else {

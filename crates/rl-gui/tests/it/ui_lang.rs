@@ -379,7 +379,6 @@ fn send_label_switches_to_german_and_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 // ── P6-L2: the asset screens ────────────────────────────────────────────────
 
 /// P6-L2: the Assets screen's labels go German at once and back — the Slint
@@ -493,7 +492,6 @@ fn lock_title_switches_to_german_and_back() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 
 // ── P6-L6: the app chrome's menu scrim label ────────────────────────────────
 

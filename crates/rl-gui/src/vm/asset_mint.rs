@@ -97,9 +97,9 @@ pub fn mint_error_message(e: &CoreError) -> String {
         // The network's answer: Core wrote the whole sentence ("… Nothing was
         // spent. …"). The send's wrapper would say it twice.
         CoreError::BroadcastRejected { reason, fee: false } if is_core_sentence(reason) => {
-            reason.clone()
+            crate::i18n::tr_dyn(reason)
         }
-        CoreError::Other(m) if is_core_sentence(m) => m.clone(),
+        CoreError::Other(m) if is_core_sentence(m) => crate::i18n::tr_dyn(m),
         // Its own text is about consolidating.
         CoreError::StillSyncing => crate::i18n::tr(NOT_SYNCED).into_owned(),
         other => send::confirm_error_message(other),

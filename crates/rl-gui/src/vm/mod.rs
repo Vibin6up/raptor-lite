@@ -342,7 +342,8 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 /// warning ("… {MAY_STILL_GO_THROUGH}. {COINS_RESERVED}") — so a text that
 /// only quotes it (a peer's reason, say) is not one. P6-X79: a peer's
 /// double-spend report ("Another transaction is spending the same coins …")
-/// is one too, in Core's words.
+/// is one too, in Core's words. P6-L6: a message that is already in the
+/// user's language counts by the same sentences in that language.
 fn is_send_caveat(message: &str) -> bool {
     use rl_core::broadcast::{
         COINS_RESERVED, CONFLICT_WARNING, MAY_STILL_GO_THROUGH, ONE_PEER_WARNING,
@@ -355,6 +356,10 @@ fn is_send_caveat(message: &str) -> bool {
             .strip_suffix(COINS_RESERVED)
             .and_then(|m| m.strip_suffix(". "))
             .is_some_and(caution_ends)
+        || (crate::i18n::current_code() != "en"
+            && (message.contains(&*crate::i18n::tr(MAY_STILL_GO_THROUGH))
+                || message == crate::i18n::tr(ONE_PEER_WARNING)
+                || message == crate::i18n::tr(CONFLICT_WARNING)))
 }
 
 /// P6-X17: the toast for a receive call Core refused with
