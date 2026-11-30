@@ -3474,11 +3474,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if let Some(v) = self.pending_from.get_mut(&from) {
             v.retain(|(t, _)| *t != txid);
         }
-        let (height, delivered, requeued) = match self.expected.get(&txid) {
-            Some(e) => (e.height, e.delivered, e.requeued),
+        let (height, delivered, withheld, requeued) = match self.expected.get(&txid) {
+            Some(e) => (e.height, e.delivered, e.withheld, e.requeued),
             None => return Ok(false),
         };
-        if delivered || self.withheld.iter().any(|(t, _)| *t == txid) {
+        // The flag, not the list: the list is emptied when a batch closes,
+        // and a second give-up would count the height down twice.
+        if delivered || withheld {
             tlog!("TRACE notfound-already peer={from} txid={txid} height={height}");
             return Ok(false);
         }
