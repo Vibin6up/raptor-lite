@@ -496,10 +496,11 @@ impl AssetsVm {
             caption: if a.created_confirmed {
                 String::new()
             } else {
-                asset_mint::WAITING_ROW.to_owned()
+                crate::i18n::tr(asset_mint::WAITING_ROW).into_owned()
             },
             amount: format!("0 {}", a.name),
-            status: if unverified { "Unverified" } else { "Verified" }.to_owned(),
+            status: crate::i18n::tr(if unverified { "Unverified" } else { "Verified" })
+                .into_owned(),
             unverified,
             yours: true,
         }
@@ -513,14 +514,14 @@ impl AssetsVm {
             has_asset: true,
             name: a.name.clone(),
             asset_id: a.asset_id.clone(),
-            status: if !a.created_confirmed {
+            status: crate::i18n::tr(if !a.created_confirmed {
                 asset_mint::WAITING_ROW
             } else if unverified {
                 "Unverified"
             } else {
                 "Verified"
-            }
-            .to_owned(),
+            })
+            .into_owned(),
             send_enabled: false,
             unverified,
             waiting: !a.created_confirmed,
@@ -582,7 +583,7 @@ impl AssetsVm {
         // sub-line, P6-X68), raw base units, sending disabled (PLAN §6.8).
         AssetDetailView {
             has_asset: true,
-            name: "Unverified asset".to_owned(),
+            name: crate::i18n::tr("Unverified asset").into_owned(),
             asset_id: b.asset_id.clone(),
             status,
             send_enabled: false,
@@ -859,11 +860,11 @@ impl AssetsVm {
             }
         };
         self.amount_error = if base <= 0 {
-            "The amount must be greater than 0".to_owned()
+            crate::i18n::tr("The amount must be greater than 0").into_owned()
         } else if base > b.balance {
-            format!(
+            crate::i18n::tr_args(
                 "Exceeds the held amount ({})",
-                decimal_amount(b.balance, m.decimals)
+                &[decimal_amount(b.balance, m.decimals).as_str()],
             )
         } else {
             String::new()
@@ -1025,7 +1026,7 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
             },
             // The amount carries the ticker (ui-design-pass part 2).
             amount: format!("{} {}", decimal_amount(balance.balance, m.decimals), m.name),
-            status: "Verified".to_owned(),
+            status: crate::i18n::tr("Verified").into_owned(),
             unverified: false,
             yours: false, // P6-AS10: `AssetsVm::view` knows
         };
@@ -1033,13 +1034,16 @@ pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowV
     let short = short_id(&balance.asset_id);
     AssetRowView {
         asset_id: balance.asset_id.clone(),
-        name: "Unverified asset".to_owned(),
+        name: crate::i18n::tr("Unverified asset").into_owned(),
         // The sentence that used to sit in the badge is the caption now
         // (ui-design-pass part 2); the badge says only the status word.
-        caption: format!("{short} · metadata unverified — sending disabled"),
+        caption: crate::i18n::tr_args(
+            "{} · metadata unverified — sending disabled",
+            &[short.as_str()],
+        ),
         // Unverified rows show raw base units, suffixed "units".
         amount: format!("{} units", grouped_i64(balance.balance)),
-        status: "Unverified".to_owned(),
+        status: crate::i18n::tr("Unverified").into_owned(),
         unverified: true,
         yours: false,
     }
@@ -1065,7 +1069,7 @@ fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, b
             }
         }
     };
-    (status.to_owned(), verified)
+    (crate::i18n::tr(status).into_owned(), verified)
 }
 
 /// A held-asset amount on Core's 10^8 (COIN) grid, like RTM: base units
@@ -1162,7 +1166,7 @@ fn first_unheld(held: &[u64], lo: u64, hi: u64) -> u64 {
 pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, String> {
     let s = s.trim();
     if s.is_empty() {
-        return Err("No unique IDs".to_owned());
+        return Err(crate::i18n::tr("No unique IDs").into_owned());
     }
     let mut pairs: Vec<(u64, u64)> = Vec::new();
     for tok in s.split(',') {
@@ -1173,12 +1177,15 @@ pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, 
         let (lo, hi) = unique_token(t)?;
         let miss = first_unheld(held, lo, hi);
         if miss <= hi {
-            return Err(format!("#{miss} is not held"));
+            return Err(crate::i18n::tr_args(
+                "#{} is not held",
+                &[miss.to_string().as_str()],
+            ));
         }
         pairs.push((lo, hi));
     }
     if pairs.is_empty() {
-        return Err("No unique IDs".to_owned());
+        return Err(crate::i18n::tr("No unique IDs").into_owned());
     }
     // Sorted by start; an overlap between two tokens is a duplicate id.
     pairs.sort_by_key(|&(lo, _)| lo);
@@ -1186,7 +1193,10 @@ pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, 
     let mut first_seen = true;
     for (lo, hi) in &pairs {
         if !first_seen && *lo <= last_hi {
-            return Err(format!("#{lo} is listed twice"));
+            return Err(crate::i18n::tr_args(
+                "#{} is listed twice",
+                &[lo.to_string().as_str()],
+            ));
         }
         last_hi = *hi;
         first_seen = false;

@@ -140,16 +140,16 @@ export component AssetDetailScreen inherits Rectangle {
             // back step; the task screens have no rail, so Back is the way
             // out beside Escape) + the title (P6-UI2a's task-screen pattern).
             header := KitPageHeader {
-                title: "Asset detail";
+                title: @tr("Asset detail");
             }
 
             if !AssetDetail.has-asset:
             empty-t := Text {
-                text: "No asset selected";
+                text: @tr("No asset selected");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "No asset selected";
+                accessible-label: @tr("No asset selected");
             }
 
             if AssetDetail.has-asset:
@@ -163,7 +163,7 @@ export component AssetDetailScreen inherits Rectangle {
                 font-size: Theme.t-title;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Asset name";
+                accessible-label: @tr("Asset name");
             }
 
             if AssetDetail.has-asset:
@@ -191,7 +191,7 @@ export component AssetDetailScreen inherits Rectangle {
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset ID";
+                accessible-label: @tr("Asset ID");
             }
 
             if AssetDetail.has-asset:
@@ -199,7 +199,7 @@ export component AssetDetailScreen inherits Rectangle {
                 text: AssetDetail.amount;
                 text-color: Theme.text;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset amount";
+                accessible-label: @tr("Asset amount");
             }
 
             if AssetDetail.has-asset && AssetDetail.unit != "":
@@ -214,26 +214,26 @@ export component AssetDetailScreen inherits Rectangle {
                 font-size: Theme.t-body;
                 font-weight: 500;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset unit";
+                accessible-label: @tr("Asset unit");
             }
 
             if AssetDetail.has-asset && AssetDetail.decimals != "":
             decimals-t := Text {
-                text: "Decimals: " + AssetDetail.decimals;
+                text: @tr("Decimals: {}", AssetDetail.decimals);
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset decimals";
+                accessible-label: @tr("Asset decimals");
             }
 
             if AssetDetail.has-asset && AssetDetail.ranges != "":
             ranges-t := Text {
-                text: "Unique IDs: " + AssetDetail.ranges;
+                text: @tr("Unique IDs: {}", AssetDetail.ranges);
                 wrap: word-wrap;
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset unique IDs";
+                accessible-label: @tr("Asset unique IDs");
             }
 
             // The owner block (P6-AS10): what this wallet's own asset has
@@ -255,7 +255,7 @@ export component AssetDetailScreen inherits Rectangle {
                     cross-axis-alignment: start;
 
                     owner-title-t := Text {
-                        text: "You own this asset";
+                        text: @tr("You own this asset");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
@@ -275,7 +275,7 @@ export component AssetDetailScreen inherits Rectangle {
                     }
 
                     owner-label-t := Text {
-                        text: "Owner";
+                        text: @tr("Owner");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         accessible-role: none;
@@ -288,11 +288,11 @@ export component AssetDetailScreen inherits Rectangle {
                         color: Theme.text;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Owner " + self.text;
+                        accessible-label: @tr("Owner {}", self.text);
                     }
 
                     target-label-t := Text {
-                        text: "Mint to";
+                        text: @tr("Mint to");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         accessible-role: none;
@@ -305,7 +305,7 @@ export component AssetDetailScreen inherits Rectangle {
                         color: Theme.text;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Mint to " + self.text;
+                        accessible-label: @tr("Mint to {}", self.text);
                     }
 
                     if AssetDetail.outside != "":
@@ -342,12 +342,12 @@ export component AssetDetailScreen inherits Rectangle {
 
             if AssetDetail.has-asset && AssetDetail.unverified:
             warn-t := Text {
-                text: "Metadata unverified — sending disabled.";
+                text: @tr("Metadata unverified — sending disabled.");
                 color: Theme.warning;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Sending disabled";
+                accessible-label: @tr("Sending disabled");
             }
 
             // "Verify this asset" (P5-FX-024b, Fable 024 item 2): shown for
@@ -355,7 +355,7 @@ export component AssetDetailScreen inherits Rectangle {
             // sheet is up — the sheet's own buttons take over.
             if AssetDetail.has-asset && AssetDetail.unverified && AssetDetail.verify-state == "":
             verify-b := KitButton {
-                text: "Verify this asset";
+                text: @tr("Verify this asset");
                 clicked => {
                     AssetDetail.verify-opened();
                 }
@@ -369,11 +369,11 @@ export component AssetDetailScreen inherits Rectangle {
             // be invisible in every shot).
             if AssetDetail.has-asset && AssetDetail.preview-state == "loading":
             preview-loading-t := Text {
-                text: "Loading preview…";
+                text: @tr("Loading preview…");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Loading preview";
+                accessible-label: @tr("Loading preview");
             }
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "off":
@@ -391,17 +391,17 @@ export component AssetDetailScreen inherits Rectangle {
                     cross-axis-alignment: center;
 
                     preview-off-t := Text {
-                        text: "Previews are off.";
+                        text: @tr("Previews are off.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         horizontal-stretch: 1;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Previews are off";
+                        accessible-label: @tr("Previews are off");
                     }
 
                     preview-settings-b := KitButton {
-                        text: "Open settings";
+                        text: @tr("Open settings");
                         clicked => {
                             AssetDetail.preview-open-settings();
                         }
@@ -421,29 +421,28 @@ export component AssetDetailScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     preview-consent-title-t := Text {
-                        text: "Load preview?";
+                        text: @tr("Load preview?");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Load preview";
+                        accessible-label: @tr("Load preview");
                     }
 
                     preview-consent-body-t := Text {
-                        text: "Load the preview from " + AssetDetail.preview-gateway
-                            + "? The gateway learns your IP address and which asset you opened.";
+                        text: @tr("Load the preview from {}? The gateway learns your IP address and which asset you opened.", AssetDetail.preview-gateway);
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Preview consent";
+                        accessible-label: @tr("Preview consent");
                     }
 
                     HorizontalLayout {
                         spacing: Theme.s2;
 
                         preview-allow-b := KitButton {
-                            text: "Allow previews";
+                            text: @tr("Allow previews");
                             clicked => {
                                 AssetDetail.preview-allow();
                             }
@@ -452,7 +451,7 @@ export component AssetDetailScreen inherits Rectangle {
                         preview-notnow-b := KitButton {
                             // P5-V-F3 F3: the dismiss is the secondary action.
                             secondary: true;
-                            text: "Not now";
+                            text: @tr("Not now");
                             clicked => {
                                 AssetDetail.preview-not-now();
                             }
@@ -475,16 +474,16 @@ export component AssetDetailScreen inherits Rectangle {
                     : 0px;
                 image-fit: contain;
                 accessible-role: AccessibleRole.image;
-                accessible-label: "Asset preview";
+                accessible-label: @tr("Asset preview");
             }
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "no-preview":
             preview-none-t := Text {
-                text: "No preview.";
+                text: @tr("No preview.");
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "No preview";
+                accessible-label: @tr("No preview");
             }
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "failed":
@@ -499,11 +498,11 @@ export component AssetDetailScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     preview-failed-t := Text {
-                        text: "Preview failed.";
+                        text: @tr("Preview failed.");
                         color: Theme.warning;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Preview failed";
+                        accessible-label: @tr("Preview failed");
                     }
 
                     preview-failed-detail-t := Text {
@@ -512,7 +511,7 @@ export component AssetDetailScreen inherits Rectangle {
                         font-size: Theme.t-caption;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Preview error";
+                        accessible-label: @tr("Preview error");
                     }
                 }
             }
@@ -536,12 +535,12 @@ export component AssetDetailScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     verify-title-t := Text {
-                        text: "Verify this asset";
+                        text: @tr("Verify this asset");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Verify sheet title";
+                        accessible-label: @tr("Verify sheet title");
                     }
 
                     if AssetDetail.verify-state == "open":
@@ -551,25 +550,24 @@ export component AssetDetailScreen inherits Rectangle {
                         // §6.8); with no server configured it says so and
                         // Verify stays disabled below.
                         text: AssetDetail.verify-server != ""
-                            ? "Ask " + AssetDetail.verify-server
-                              + " for this asset's metadata? The server learns you are interested in this asset."
-                            : "No Electrum server is configured. Add one in Settings first.";
+                            ? @tr("Ask {} for this asset's metadata? The server learns you are interested in this asset.", AssetDetail.verify-server)
+                            : @tr("No Electrum server is configured. Add one in Settings first.");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Verify consent";
+                        accessible-label: @tr("Verify consent");
                     }
 
                     if AssetDetail.verify-state == "running":
                     verify-running-t := Text {
-                        text: "Asking "
-                            + (AssetDetail.verify-server != "" ? AssetDetail.verify-server : "the server")
-                            + "…";
+                        text: AssetDetail.verify-server != ""
+                            ? @tr("Asking {}…", AssetDetail.verify-server)
+                            : @tr("Asking the server…");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Verifying";
+                        accessible-label: @tr("Verifying");
                     }
 
                     if AssetDetail.verify-state == "failed":
@@ -579,14 +577,14 @@ export component AssetDetailScreen inherits Rectangle {
                         font-size: Theme.t-body;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Verify failed";
+                        accessible-label: @tr("Verify failed");
                     }
 
                     HorizontalLayout {
                         spacing: Theme.s2;
 
                         verify-run-b := KitButton {
-                            text: "Verify";
+                            text: @tr("Verify");
                             // Only from the open sheet (a result is never
                             // re-run twice) and only with a server to ask.
                             disabled: AssetDetail.verify-state != "open"
@@ -599,7 +597,7 @@ export component AssetDetailScreen inherits Rectangle {
                         verify-cancel-b := KitButton {
                             // P5-V-F3 F3: the dismiss is the secondary action.
                             secondary: true;
-                            text: "Cancel";
+                            text: @tr("Cancel");
                             // A resolve in flight cannot be cancelled (the
                             // door has no cancel) — it lands and applies.
                             disabled: AssetDetail.verify-state == "running";
@@ -615,10 +613,10 @@ export component AssetDetailScreen inherits Rectangle {
             // unverified state shows the warning above, no form).
             if AssetDetail.has-asset && AssetDetail.send-enabled:
             addr-f := KitAddressInput {
-                label: "Address";
+                label: @tr("Address");
                 value <=> AssetDetail.address-value;
                 error: AssetDetail.address-error;
-                placeholder: "raptoreum:… or paste";
+                placeholder: @tr("raptoreum:… or paste");
                 text-edited(t) => {
                     AssetDetail.address-edited(t);
                 }
@@ -629,7 +627,7 @@ export component AssetDetailScreen inherits Rectangle {
             // field stands alone when read by a screen reader).
             if AssetDetail.has-asset && AssetDetail.send-enabled && !AssetDetail.is-unique:
             amt-f := KitAmountInput {
-                label: "Amount" + (AssetDetail.unit != "" ? " (" + AssetDetail.unit + ")" : "");
+                label: AssetDetail.unit != "" ? @tr("Amount ({})", AssetDetail.unit) : @tr("Amount");
                 value <=> AssetDetail.amount-value;
                 error: AssetDetail.amount-error;
                 placeholder: "0";
@@ -642,10 +640,10 @@ export component AssetDetailScreen inherits Rectangle {
             // VM expands the ranges for the request, decision 2).
             if AssetDetail.has-asset && AssetDetail.send-enabled && AssetDetail.is-unique:
             unique-f := KitAmountInput {
-                label: "Unique IDs";
+                label: @tr("Unique IDs");
                 value <=> AssetDetail.unique-value;
                 error: AssetDetail.unique-error;
-                placeholder: "e.g. 5, 7-9";
+                placeholder: @tr("e.g. 5, 7-9");
                 text-edited(t) => {
                     AssetDetail.unique-edited(t);
                 }
@@ -655,7 +653,7 @@ export component AssetDetailScreen inherits Rectangle {
             // (the page has no form then).
             if AssetDetail.has-asset && (AssetDetail.send-enabled || AssetDetail.unverified):
             send-b := KitButton {
-                text: "Send";
+                text: @tr("Send");
                 // Verified (PLAN §6.8) AND the form is complete/valid, and
                 // nothing is in flight (the double-send guard, P5-A4-1b).
                 disabled: !AssetDetail.send-enabled || !AssetDetail.send-ready || AssetDetail.send-busy;

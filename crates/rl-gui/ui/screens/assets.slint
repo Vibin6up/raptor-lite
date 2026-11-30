@@ -138,7 +138,7 @@ component AssetListRow inherits Rectangle {
                 max-width: root.amount-max;
                 overflow: elide;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Asset amount";
+                accessible-label: @tr("Asset amount");
             }
         }
 
@@ -160,7 +160,7 @@ component AssetListRow inherits Rectangle {
             font-size: Theme.t-caption;
             wrap: word-wrap;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Asset caption";
+            accessible-label: @tr("Asset caption");
         }
 
         // Second line: the unverified badge takes the caption line's slot
@@ -197,7 +197,7 @@ component AssetListRow inherits Rectangle {
                 x: root.unverified ? verified-badge.width + Theme.s2 : 0px;
                 y: 0;
                 badge-status: BadgeStatus.confirmed;
-                label: "Yours";
+                label: @tr("Yours");
             }
         }
 
@@ -210,7 +210,7 @@ component AssetListRow inherits Rectangle {
             font-size: Theme.t-body;
             font-weight: 600;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Asset amount";
+            accessible-label: @tr("Asset amount");
         }
     }
 
@@ -225,7 +225,7 @@ component AssetListRow inherits Rectangle {
         width: parent.width;
         height: parent.height;
         accessible-role: AccessibleRole.button;
-        accessible-label: "Open asset details";
+        accessible-label: @tr("Open asset details");
         clicked => {
             root.picked();
             Assets.row-clicked(root.asset-id);
@@ -276,7 +276,7 @@ export component AssetsScreen inherits Rectangle {
                 cross-axis-alignment: start;
 
                 title-t := Text {
-                    text: "Assets";
+                    text: @tr("Assets");
                     color: Theme.text;
                     // P5-V-F3 F1: page titles use the page size.
                     font-size: Theme.t-page;
@@ -284,10 +284,10 @@ export component AssetsScreen inherits Rectangle {
                     overflow: elide;
                     horizontal-stretch: 1;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Assets";
+                    accessible-label: @tr("Assets");
                 }
                 create-b := KitButton {
-                    text: "Create asset";
+                    text: @tr("Create asset");
                     clicked => {
                         Assets.create-requested();
                     }
@@ -301,16 +301,16 @@ export component AssetsScreen inherits Rectangle {
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "What an asset is";
+                accessible-label: @tr("What an asset is");
             }
 
             if Assets.rows.length == 0:
             empty-t := Text {
-                text: "No assets yet";
+                text: @tr("No assets yet");
                 color: Theme.muted;
                 font-size: Theme.t-body;
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "No assets yet";
+                accessible-label: @tr("No assets yet");
             }
 
             for row[idx] in Assets.rows:

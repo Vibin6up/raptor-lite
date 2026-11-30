@@ -169,9 +169,24 @@ pub fn max_supply_line(name: &str, amount: &str, mints: &str) -> String {
         return String::new();
     };
     if name.is_empty() {
-        format!("Maximum supply: {amount} × {mints} mints = {total}")
+        crate::i18n::tr_args(
+            "Maximum supply: {} × {} mints = {}",
+            &[
+                amount.to_string().as_str(),
+                mints.to_string().as_str(),
+                total.to_string().as_str(),
+            ],
+        )
     } else {
-        format!("Maximum supply: {amount} × {mints} mints = {total} {name}")
+        crate::i18n::tr_args(
+            "Maximum supply: {} × {} mints = {} {}",
+            &[
+                amount.to_string().as_str(),
+                mints.to_string().as_str(),
+                total.to_string().as_str(),
+                name,
+            ],
+        )
     }
 }
 
@@ -445,17 +460,23 @@ fn may_have_gone_out(m: &str) -> bool {
 pub fn create_error_message(e: &CoreError) -> String {
     match e {
         CoreError::BroadcastRejected { reason, .. } if is_core_sentence(reason) => reason.clone(),
-        CoreError::BroadcastRejected { reason, .. } => {
-            format!("The network did not accept this. Nothing was spent. ({reason})")
-        }
+        CoreError::BroadcastRejected { reason, .. } => crate::i18n::tr_args(
+            "The network did not accept this. Nothing was spent. ({})",
+            &[reason.as_str()],
+        ),
         CoreError::Other(m) if is_core_sentence(m) || m.contains(MAY_STILL_GO_THROUGH) => m.clone(),
         // P6-X101 (P6-AS9b-R F1): the stale draft is Core's pre-signing
         // refusal — nothing was sent, so the form reads it as such (its own
         // words, not the network's). A missing broadcaster keeps the send's
         // line (the `other` arm below).
-        CoreError::Other(m) if m.starts_with("draft is stale") => m::ASSET_CREATE_STALE.to_owned(),
-        CoreError::Other(m) if may_have_gone_out(m) => format!("{MAY_STILL_GO_THROUGH}."),
-        CoreError::StillSyncing => NOT_SYNCED.to_owned(),
+        CoreError::Other(m) if m.starts_with("draft is stale") => {
+            crate::i18n::tr(m::ASSET_CREATE_STALE).into_owned()
+        }
+        CoreError::Other(m) if may_have_gone_out(m) => crate::i18n::tr(
+            "This payment may still go through; check Activity before sending again.",
+        )
+        .into_owned(),
+        CoreError::StillSyncing => crate::i18n::tr(NOT_SYNCED).into_owned(),
         other => send::confirm_error_message(other),
     }
 }
@@ -471,7 +492,7 @@ pub fn press_context(press: u64) -> String {
 fn labelled(label: Option<&str>, address: &str) -> String {
     let short = short_address(address);
     match label {
-        Some(l) if !l.is_empty() => format!("{l} · {short}"),
+        Some(l) if !l.is_empty() => crate::i18n::tr_args("{} · {}", &[l, short.as_str()]),
         _ => short,
     }
 }
@@ -496,7 +517,7 @@ pub fn create_sheet(
         &d.owner.display(params),
     );
     let target = if d.target == d.owner {
-        m::SAME_AS_OWNER.to_owned()
+        crate::i18n::tr(m::SAME_AS_OWNER).into_owned()
     } else if d.target_in_wallet {
         labelled(label_of(&d.target), &d.target.display(params))
     } else {
@@ -504,51 +525,68 @@ pub fn create_sheet(
     };
     let mints = u64::from(d.max_mints);
     let mut rows = vec![
-        ("Name", d.name.clone()),
-        ("Decimals", d.decimals.to_string()),
-        ("Amount per mint", group_digits(d.amount_per_mint)),
-        ("Number of mints", group_digits(mints)),
+        (crate::i18n::tr("Name").into_owned(), d.name.clone()),
         (
-            "Maximum supply",
-            format!(
+            crate::i18n::tr("Decimals").into_owned(),
+            d.decimals.to_string(),
+        ),
+        (
+            crate::i18n::tr("Amount per mint").into_owned(),
+            group_digits(d.amount_per_mint),
+        ),
+        (
+            crate::i18n::tr("Number of mints").into_owned(),
+            group_digits(mints),
+        ),
+        (
+            crate::i18n::tr("Maximum supply").into_owned(),
+            crate::i18n::tr_args(
                 "{} × {} mints = {} {}",
-                group_digits(d.amount_per_mint),
-                group_digits(mints),
-                group_digits(d.amount_per_mint.saturating_mul(mints)),
-                d.name
+                &[
+                    group_digits(d.amount_per_mint).as_str(),
+                    group_digits(mints).as_str(),
+                    group_digits(d.amount_per_mint.saturating_mul(mints)).as_str(),
+                    d.name.as_str(),
+                ],
             ),
         ),
         (
-            "Changes later",
-            if d.updatable {
+            crate::i18n::tr("Changes later").into_owned(),
+            crate::i18n::tr(if d.updatable {
                 "Allowed"
             } else {
                 "Not allowed"
-            }
-            .to_owned(),
+            })
+            .into_owned(),
         ),
     ];
     if !d.reference_hash.is_empty() {
-        rows.push(("IPFS hash", d.reference_hash.clone()));
+        rows.push((
+            crate::i18n::tr("IPFS hash").into_owned(),
+            d.reference_hash.clone(),
+        ));
     }
     rows.extend([
-        ("Owner", owner),
-        ("Mint to", target),
+        (crate::i18n::tr("Owner").into_owned(), owner),
+        (crate::i18n::tr("Mint to").into_owned(), target),
         (
-            "Creation fee",
+            crate::i18n::tr("Creation fee").into_owned(),
             format!("{} RTM", group_digits(u64::from(d.fee_rtm))),
         ),
-        ("Network fee", format::amount_string(d.draft.miner_fee_sats)),
+        (
+            crate::i18n::tr("Network fee").into_owned(),
+            format::amount_string(d.draft.miner_fee_sats),
+        ),
     ]);
     IssueSheet {
         asset_id: context.to_owned(),
         kind: IssueKind::Create {
             name: d.name.clone(),
         },
-        title: format!("Create {}", d.name),
+        title: crate::i18n::tr_args("Create {}", &[d.name.as_str()]),
         rows: rows.into_iter().map(|(l, v)| (l.to_owned(), v)).collect(),
-        note: m::ASSET_CREATE_NOTE.to_owned(),
-        confirm: m::ASSET_CREATE_CONFIRM.to_owned(),
+        note: crate::i18n::tr(m::ASSET_CREATE_NOTE).into_owned(),
+        confirm: crate::i18n::tr(m::ASSET_CREATE_CONFIRM).into_owned(),
     }
 }
 
@@ -1257,7 +1295,7 @@ impl AssetCreateVm {
     fn imported_warning(&self) -> String {
         match self.owner_sel {
             Some(OwnerSel::Row(i)) if self.choices.get(i as usize).is_some_and(|c| c.imported) => {
-                m::ASSET_IMPORTED_OWNER_WARNING.to_owned()
+                crate::i18n::tr(m::ASSET_IMPORTED_OWNER_WARNING).into_owned()
             }
             _ => String::new(),
         }
@@ -1267,7 +1305,10 @@ impl AssetCreateVm {
     fn owner_box(&self) -> (String, String) {
         let params = params_for(self.network);
         match self.owner_sel {
-            Some(OwnerSel::New) => (m::NEW_ADDRESS_LABEL.to_owned(), String::new()),
+            Some(OwnerSel::New) => (
+                crate::i18n::tr(m::NEW_ADDRESS_LABEL).into_owned(),
+                String::new(),
+            ),
             Some(OwnerSel::Row(i)) => self.choices.get(i as usize).map_or_else(
                 || (String::new(), String::new()),
                 |c| {
@@ -1286,7 +1327,7 @@ impl AssetCreateVm {
         match self.target_sel {
             TargetSel::SameAsOwner => {
                 let short = self.owner_box().1;
-                (m::SAME_AS_OWNER.to_owned(), short)
+                (crate::i18n::tr(m::SAME_AS_OWNER).into_owned(), short)
             }
             TargetSel::Row(i) => self.choices.get(i as usize).map_or_else(
                 || (String::new(), String::new()),
@@ -1297,7 +1338,7 @@ impl AssetCreateVm {
                 },
             ),
             TargetSel::Other => (
-                m::OUTSIDE_ROW_LABEL.to_owned(),
+                crate::i18n::tr(m::OUTSIDE_ROW_LABEL).into_owned(),
                 short_address(&self.outside_address),
             ),
         }
@@ -1307,9 +1348,9 @@ impl AssetCreateVm {
     /// then the outside-address row (spec Q3).
     fn target_rows(&self) -> Vec<String> {
         let params = params_for(self.network);
-        let mut rows = vec![m::SAME_AS_OWNER.to_owned()];
+        let mut rows = vec![crate::i18n::tr(m::SAME_AS_OWNER).into_owned()];
         rows.extend(self.choices.iter().map(|c| choice_row(c, params)));
-        rows.push(m::OUTSIDE_ROW_LABEL.to_owned());
+        rows.push(crate::i18n::tr(m::OUTSIDE_ROW_LABEL).into_owned());
         rows
     }
 
