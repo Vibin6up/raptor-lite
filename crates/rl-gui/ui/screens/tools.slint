@@ -49,9 +49,9 @@ export global Tools {
     // shortened to its first and last six ("REJf93…3anB3e"; "" while not
     // known yet) — and both as one line, the box's accessible value
     // ("Your first address · REJf93…3anB3e").
-    in property<string> destination-title: "Your first address";
+    in property<string> destination-title: @tr("Your first address");
     in property<string> destination-short: "";
-    in property<string> destination-text: "Your first address";
+    in property<string> destination-text: @tr("Your first address");
     // The dropdown is open, its rows (row 0 is "Your first address"), and
     // the chosen row (-1 = none of them: an unused address).
     in property<bool> destination-open: false;
@@ -88,7 +88,7 @@ export global Tools {
     // box replaces the password box.
     in property<bool> unlocked: false;
     // The row's text ("Unlocked 3:10").
-    in property<string> unlocked-text: "Unlocked";
+    in property<string> unlocked-text: @tr("Unlocked");
     in property<bool> code-shown: false;
     // The code DATA (the code box two-way binds it); read into a
     // SecretString at the press and emptied on every exit path.
@@ -210,7 +210,7 @@ export component ToolsScreen inherits Rectangle {
         // Tab never lands on a control the opaque sheet covers.
         header := KitPageHeader {
             visible: !root.page-covered;
-            title: "Tools";
+            title: @tr("Tools");
         }
 
         tools-flick := Flickable {
@@ -274,7 +274,7 @@ export component ToolsScreen inherits Rectangle {
                         alignment: start;
 
                         Text {
-                            text: "Input Consolidation";
+                            text: @tr("Input Consolidation");
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
@@ -282,7 +282,7 @@ export component ToolsScreen inherits Rectangle {
                             accessible-label: self.text;
                         }
                         Text {
-                            text: "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
+                            text: @tr("Combines many small inputs into a few large ones, so large payments fit in one transaction.");
                             wrap: word-wrap;
                             color: Theme.muted;
                             font-size: Theme.t-body;
@@ -302,7 +302,7 @@ export component ToolsScreen inherits Rectangle {
                                 spacing: Theme.s2;
                                 threshold-field := KitField {
                                     horizontal-stretch: 1;
-                                    label: "Combine inputs smaller than";
+                                    label: @tr("Combine inputs smaller than");
                                     value <=> Tools.threshold;
                                     error: Tools.threshold-error;
                                     edited(t) => {
@@ -328,7 +328,7 @@ export component ToolsScreen inherits Rectangle {
                             // the address is over the short address, so
                             // neither is cut off in a small window.
                             Text {
-                                text: "Send the combined inputs to";
+                                text: @tr("Send the combined inputs to");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
@@ -340,7 +340,7 @@ export component ToolsScreen inherits Rectangle {
                                 border-width: 1px;
                                 border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
                                 accessible-role: AccessibleRole.combobox;
-                                accessible-label: "Send the combined inputs to";
+                                accessible-label: @tr("Send the combined inputs to");
                                 accessible-value: Tools.destination-text;
                                 accessible-expandable: true;
                                 accessible-expanded: Tools.destination-open;
@@ -406,7 +406,7 @@ export component ToolsScreen inherits Rectangle {
                             HorizontalLayout {
                                 alignment: start;
                                 unused-btn := KitButton {
-                                    text: "Unused address";
+                                    text: @tr("Unused address");
                                     secondary: true;
                                     clicked => {
                                         Tools.unused-pressed();
@@ -417,7 +417,7 @@ export component ToolsScreen inherits Rectangle {
                             // The Send form's fee control (same chips, same
                             // rate line, same custom field).
                             Text {
-                                text: "Fee";
+                                text: @tr("Fee");
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
@@ -433,7 +433,7 @@ export component ToolsScreen inherits Rectangle {
                                 alignment: start;
 
                                 chip-row := KitChipRow {
-                                    options: ["Minimum", "Priority", "Custom"];
+                                    options: [@tr("Minimum"), @tr("Priority"), @tr("Custom")];
                                     selected-index: Tools.preset-index;
                                     spacing: Theme.s2;
                                     changed(idx) => {
@@ -452,7 +452,7 @@ export component ToolsScreen inherits Rectangle {
                                 height: Tools.preset-index == 2 ? Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 : 0;
                                 KitField {
                                     width: parent.width;
-                                    label: "Custom fee (sat/vB)";
+                                    label: @tr("Custom fee (sat/vB)");
                                     value <=> Tools.custom-rate;
                                     error: Tools.custom-error;
                                     placeholder: "1–1000";
@@ -488,7 +488,7 @@ export component ToolsScreen inherits Rectangle {
                             HorizontalLayout {
                                 alignment: start;
                                 start-btn := KitButton {
-                                    text: "Input Consolidation";
+                                    text: @tr("Input Consolidation");
                                     disabled: !Tools.start-enabled;
                                     clicked => {
                                         Tools.start-pressed();
@@ -560,20 +560,20 @@ export component ToolsScreen inherits Rectangle {
                                 alignment: start;
                                 spacing: Theme.s3;
                                 if Tools.stop-shown: KitButton {
-                                    text: "Stop";
+                                    text: @tr("Stop");
                                     secondary: true;
                                     clicked => {
                                         Tools.stop-pressed();
                                     }
                                 }
                                 if Tools.priority-shown: KitButton {
-                                    text: "Plan again at Priority";
+                                    text: @tr("Plan again at Priority");
                                     clicked => {
                                         Tools.priority-pressed();
                                     }
                                 }
                                 if Tools.done-shown: KitButton {
-                                    text: "Done";
+                                    text: @tr("Done");
                                     secondary: Tools.priority-shown;
                                     clicked => {
                                         Tools.done-pressed();
@@ -637,7 +637,7 @@ export component ToolsScreen inherits Rectangle {
                     cross-axis-alignment: stretch;
 
                     Text {
-                        text: "Review input consolidation";
+                        text: @tr("Review input consolidation");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
@@ -646,9 +646,9 @@ export component ToolsScreen inherits Rectangle {
                         accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
                     }
-                    ToolsReviewRow { name: "Inputs"; value: Tools.review-coins; }
-                    ToolsReviewRow { name: "Total in"; value: Tools.review-total-in; }
-                    ToolsReviewRow { name: "Transactions"; value: Tools.review-txs; }
+                    ToolsReviewRow { name: @tr("Inputs"); value: Tools.review-coins; }
+                    ToolsReviewRow { name: @tr("Total in"); value: Tools.review-total-in; }
+                    ToolsReviewRow { name: @tr("Transactions"); value: Tools.review-txs; }
                     for r in Tools.review-round-rows: Text {
                         text: r;
                         color: Theme.muted;
@@ -656,10 +656,10 @@ export component ToolsScreen inherits Rectangle {
                         accessible-role: AccessibleRole.text;
                         accessible-label: r;
                     }
-                    ToolsReviewRow { name: "Total fee"; value: Tools.review-fee; }
+                    ToolsReviewRow { name: @tr("Total fee"); value: Tools.review-fee; }
 
                     Text {
-                        text: "To";
+                        text: @tr("To");
                         color: Theme.muted;
                         font-size: Theme.t-body;
                         accessible-role: none;
@@ -706,7 +706,7 @@ export component ToolsScreen inherits Rectangle {
                     }
 
                     Text {
-                        text: "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
+                        text: @tr("Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.");
                         wrap: word-wrap;
                         color: Theme.muted;
                         font-size: Theme.t-caption;
@@ -778,7 +778,7 @@ export component ToolsScreen inherits Rectangle {
                     }
 
                     lock-now := KitButton {
-                        text: "Lock now";
+                        text: @tr("Lock now");
                         secondary: true;
                         disabled: Tools.confirming;
                         clicked => {
@@ -804,7 +804,7 @@ export component ToolsScreen inherits Rectangle {
                             self.focus();
                         }
                     }
-                    label: "Password";
+                    label: @tr("Password");
                     password: true;
                     value <=> Tools.password;
                     // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
@@ -842,7 +842,7 @@ export component ToolsScreen inherits Rectangle {
                             self.focus();
                         }
                     }
-                    label: "Code";
+                    label: @tr("Code");
                     value <=> Tools.code;
                     // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
                     // refusal that keeps the sheet (a wrong code or password) the box
@@ -854,7 +854,7 @@ export component ToolsScreen inherits Rectangle {
                         }
                     }
                     error: Tools.confirm-error;
-                    placeholder: "6-digit code";
+                    placeholder: @tr("6-digit code");
                     show-error-line: false;
                     submitted => {
                         if Tools.code != "" && !Tools.confirming {
@@ -878,7 +878,7 @@ export component ToolsScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     KitButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         secondary: true;
                         disabled: Tools.confirming;
                         clicked => {
@@ -887,7 +887,7 @@ export component ToolsScreen inherits Rectangle {
                     }
 
                     KitButton {
-                        text: Tools.confirming ? "Signing…" : "Confirm and send";
+                        text: Tools.confirming ? @tr("Signing…") : @tr("Confirm and send");
                         // The shown box must hold text; the row needs none
                         // (P6-V47, the Send sheet's rule).
                         disabled: (!Tools.unlocked && (Tools.code-shown ? Tools.code == "" : Tools.password == ""))
@@ -953,14 +953,14 @@ export component ToolsCloseWarning inherits Rectangle {
                 alignment: end;
                 spacing: Theme.s3;
                 KitButton {
-                    text: "Keep open";
+                    text: @tr("Keep open");
                     secondary: true;
                     clicked => {
                         Tools.close-kept();
                     }
                 }
                 KitButton {
-                    text: "Close anyway";
+                    text: @tr("Close anyway");
                     clicked => {
                         Tools.close-anyway();
                     }

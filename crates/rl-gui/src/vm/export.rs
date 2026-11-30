@@ -310,7 +310,10 @@ pub fn iso_day(d: Ymd) -> String {
 #[must_use]
 pub fn day_text(d: Ymd) -> String {
     let m = usize::try_from(d.month - 1).unwrap_or(0).min(11);
-    format!("{} {}, {}", MONTHS[m], d.day, d.year)
+    let month = crate::i18n::tr(MONTHS[m]).into_owned();
+    let day = d.day.to_string();
+    let year = d.year.to_string();
+    crate::i18n::tr_args("{} {}, {}", &[&month, &day, &year])
 }
 
 // ---- the CSV ----------------------------------------------------------------
@@ -1203,14 +1206,14 @@ impl ExportVm {
     pub fn count_text(&self) -> String {
         match self.count {
             Count::Idle => String::new(),
-            Count::Counting => COUNTING.to_owned(),
-            Count::Done(0) => NO_TRANSACTIONS.to_owned(),
-            Count::Done(1) => "1 transaction".to_owned(),
-            Count::Done(n) => format!(
+            Count::Counting => crate::i18n::tr(COUNTING).into_owned(),
+            Count::Done(0) => crate::i18n::tr(NO_TRANSACTIONS).into_owned(),
+            Count::Done(1) => crate::i18n::tr("1 transaction").into_owned(),
+            Count::Done(n) => crate::i18n::tr_args(
                 "{} transactions",
-                format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
+                &[&format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))],
             ),
-            Count::Failed => COUNT_FAILED.to_owned(),
+            Count::Failed => crate::i18n::tr(COUNT_FAILED).into_owned(),
         }
     }
 
@@ -1229,8 +1232,12 @@ impl ExportVm {
 
     /// The line that says why Export is off ("" = none).
     #[must_use]
-    pub fn reason_text(&self) -> &'static str {
-        if self.range_ok() { "" } else { START_AFTER_END }
+    pub fn reason_text(&self) -> String {
+        if self.range_ok() {
+            String::new()
+        } else {
+            crate::i18n::tr(START_AFTER_END).into_owned()
+        }
     }
 
     /// A side's text: its day, or its default.
@@ -1239,8 +1246,10 @@ impl ExportVm {
         match side {
             Side::From => self
                 .from
-                .map_or_else(|| FIRST_TRANSACTION.to_owned(), day_text),
-            Side::To => self.to.map_or_else(|| TODAY.to_owned(), day_text),
+                .map_or_else(|| crate::i18n::tr(FIRST_TRANSACTION).into_owned(), day_text),
+            Side::To => self
+                .to
+                .map_or_else(|| crate::i18n::tr(TODAY).into_owned(), day_text),
         }
     }
 
@@ -1386,7 +1395,7 @@ impl AppVm {
         g.set_busy(e.sheet_busy());
         g.set_picking(e.picking.map_or(0, Side::ui));
         g.set_zone_text(e.zone_line.as_str().into());
-        g.set_zone_note(ZONE_NOTE.into());
+        g.set_zone_note(crate::i18n::tr(ZONE_NOTE).into_owned().into());
         g.set_zone_note_open(e.note_open);
     }
 
@@ -1428,7 +1437,7 @@ impl AppVm {
     /// shows the new line, and a picked day's bounds may have moved, so the
     /// range is counted again.
     fn export_zone_line(&mut self, zone: &dyn ExportZone, now: i64) -> bool {
-        let line = format!("{ZONE_PREFIX}{}", zone.describe(now));
+        let line = format!("{}{}", crate::i18n::tr(ZONE_PREFIX), zone.describe(now));
         if line == self.export.zone_line {
             return false;
         }
@@ -1755,16 +1764,16 @@ impl AppVm {
                             self.export.close();
                         }
                         let rows = if n == 1 {
-                            "1 transaction".to_owned()
+                            crate::i18n::tr("1 transaction").into_owned()
                         } else {
-                            format!(
+                            crate::i18n::tr_args(
                                 "{} transactions",
-                                format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
+                                &[&format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))],
                             )
                         };
                         Toast {
                             kind: ToastKind::Success,
-                            message: format!("Exported {rows} to {name}"),
+                            message: crate::i18n::tr_args("Exported {} to {}", &[&rows, &name]),
                             sticky: false,
                         }
                     }
@@ -1773,7 +1782,7 @@ impl AppVm {
                         tracing::warn!("transaction export failed: {e:?}");
                         Toast {
                             kind: ToastKind::Error,
-                            message: e.message().to_owned(),
+                            message: crate::i18n::tr(e.message()).into_owned(),
                             sticky: false,
                         }
                     }

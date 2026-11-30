@@ -217,6 +217,72 @@ fn welcome_picker_translates_the_welcome() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-L3: a Tools label follows the process-wide language switch (the picker
+/// lives on Settings and Welcome; the switch itself is the same `i18n::select`
+/// they run) and comes back — English stays letter for letter.
+#[test]
+fn tools_labels_follow_the_language_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("tools-lang");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    let (app, _vm) = app_on(Screen::Tools, cfg);
+
+    // English first: the screen title and a section label render exactly as
+    // written.
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Tools")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Export transactions")
+            .next()
+            .is_some(),
+        "the English export label renders"
+    );
+
+    // The switch: the same elements go German at once, no restart.
+    assert!(i18n::select("de"), "the .po parses");
+    i18n::sync_with_slint();
+    pump();
+
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Werkzeuge")
+            .next()
+            .is_some(),
+        "the title is German after the switch"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Transaktionen exportieren")
+            .next()
+            .is_some(),
+        "the export label is German after the switch"
+    );
+
+    // Back to English: the original wording returns, letter for letter.
+    i18n::select("en");
+    i18n::sync_with_slint();
+    pump();
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Tools")
+            .next()
+            .is_some(),
+        "the English title is back"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Export transactions")
+            .next()
+            .is_some(),
+        "the English export label is back"
+    );
+
+    let _ = app.hide();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A saved choice survives the next start: a fresh app, built from the reloaded
 /// config the way the bootstrap applies it, opens already in German.
 #[test]

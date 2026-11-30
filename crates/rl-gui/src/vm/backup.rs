@@ -223,9 +223,10 @@ pub fn replace_with_backup(
 /// "1 second" / "N seconds" (lock.rs's wording).
 fn seconds_words(n: u64) -> String {
     if n == 1 {
-        "1 second".to_owned()
+        crate::i18n::tr("1 second").into_owned()
     } else {
-        format!("{n} seconds")
+        let n = n.to_string();
+        crate::i18n::tr_args("{} seconds", &[&n])
     }
 }
 
@@ -256,11 +257,14 @@ pub fn size_words(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)] // display only
     let b = bytes as f64;
     if bytes < 1024 {
-        format!("{bytes} bytes")
+        let s = bytes.to_string();
+        crate::i18n::tr_args("{} bytes", &[&s])
     } else if b < KB * KB {
-        format!("{:.1} KB", b / KB)
+        let s = format!("{:.1}", b / KB);
+        crate::i18n::tr_args("{} KB", &[&s])
     } else {
-        format!("{:.1} MB", b / (KB * KB))
+        let s = format!("{:.1}", b / (KB * KB));
+        crate::i18n::tr_args("{} MB", &[&s])
     }
 }
 
@@ -313,9 +317,9 @@ impl BackupVm {
     /// The code box's line: the wait counts down in V19a's words.
     fn code_line(&self) -> String {
         if self.wait_secs > 0 {
-            format!(
+            crate::i18n::tr_args(
                 "Wait {}, then enter a new code.",
-                seconds_words(self.wait_secs)
+                &[&seconds_words(self.wait_secs)],
             )
         } else {
             self.code_error.clone()
@@ -350,13 +354,18 @@ impl BackupVm {
                 if !info.wallet_name.is_empty() {
                     self.wallet_name = Some(info.wallet_name);
                 }
-                self.done_text = format!("Backup saved ({}) as {name}", size_words(info.bytes));
+                self.done_text = crate::i18n::tr_args(
+                    "Backup saved ({}) as {}",
+                    &[&size_words(info.bytes), name],
+                );
                 return;
             }
             Err(e) => e,
         };
         match e {
-            CoreError::BackupFileExists => self.file_error = FILE_EXISTS.to_owned(),
+            CoreError::BackupFileExists => {
+                self.file_error = crate::i18n::tr(FILE_EXISTS).into_owned()
+            }
             CoreError::WrongPassword => self.password_error = unlock_error_message(&e),
             CoreError::SecondFactorRequired
             | CoreError::SecondFactorWrong
@@ -372,16 +381,18 @@ impl BackupVm {
                 }
             }
             CoreError::Other(m) if m.starts_with("Choose a file name") => {
-                self.file_error = ENTER_FILE_NAME.to_owned();
+                self.file_error = crate::i18n::tr(ENTER_FILE_NAME).into_owned();
             }
             // P6-X13 / P6-X29: a target in the data folder (the VM's own
             // check or Core's).
-            CoreError::BackupInDataFolder => self.file_error = IN_DATA_FOLDER.to_owned(),
-            CoreError::Io(_) => self.file_error = WRITE_FAILED.to_owned(),
+            CoreError::BackupInDataFolder => {
+                self.file_error = crate::i18n::tr(IN_DATA_FOLDER).into_owned()
+            }
+            CoreError::Io(_) => self.file_error = crate::i18n::tr(WRITE_FAILED).into_owned(),
             CoreError::NoWallet | CoreError::NotStarted | CoreError::WalletFileChanged => {
                 self.password_error = unlock_error_message(&e);
             }
-            _ => self.file_error = BACKUP_FAILED.to_owned(),
+            _ => self.file_error = crate::i18n::tr(BACKUP_FAILED).into_owned(),
         }
     }
 
@@ -427,9 +438,10 @@ impl RestoreBackupVm {
 
     /// The chosen file's name (never its folder), or [`NO_FILE_CHOSEN`].
     fn file_text(&self) -> String {
-        self.chosen
-            .as_deref()
-            .map_or_else(|| NO_FILE_CHOSEN.to_owned(), file_name_of)
+        self.chosen.as_deref().map_or_else(
+            || crate::i18n::tr(NO_FILE_CHOSEN).into_owned(),
+            file_name_of,
+        )
     }
 
     fn clear_lines(&mut self) {
@@ -442,19 +454,25 @@ impl RestoreBackupVm {
     /// Apply a refused restore (success is handled by the app VM).
     fn apply_error(&mut self, e: &CoreError) {
         match e {
-            CoreError::BackupDamaged => self.file_error = DAMAGED.to_owned(),
-            CoreError::BackupTooNew => self.file_error = TOO_NEW.to_owned(),
-            CoreError::BackupOldFormat => self.file_error = OLD_FORMAT.to_owned(),
-            CoreError::Io(_) => self.file_error = READ_FAILED.to_owned(),
-            CoreError::WrongPassword => self.password_error = WRONG_PASSWORD.to_owned(),
-            CoreError::WalletAlreadyHere => self.form_error = ALREADY_HERE.to_owned(),
+            CoreError::BackupDamaged => self.file_error = crate::i18n::tr(DAMAGED).into_owned(),
+            CoreError::BackupTooNew => self.file_error = crate::i18n::tr(TOO_NEW).into_owned(),
+            CoreError::BackupOldFormat => {
+                self.file_error = crate::i18n::tr(OLD_FORMAT).into_owned()
+            }
+            CoreError::Io(_) => self.file_error = crate::i18n::tr(READ_FAILED).into_owned(),
+            CoreError::WrongPassword => {
+                self.password_error = crate::i18n::tr(WRONG_PASSWORD).into_owned()
+            }
+            CoreError::WalletAlreadyHere => {
+                self.form_error = crate::i18n::tr(ALREADY_HERE).into_owned()
+            }
             CoreError::Other(m) if m.starts_with("A wallet with this name") => {
-                self.name_error = NAME_TAKEN.to_owned();
+                self.name_error = crate::i18n::tr(NAME_TAKEN).into_owned();
             }
             CoreError::Other(m) if m.starts_with("a wallet already exists") => {
-                self.form_error = ONE_WALLET.to_owned();
+                self.form_error = crate::i18n::tr(ONE_WALLET).into_owned();
             }
-            _ => self.form_error = RESTORE_FAILED.to_owned(),
+            _ => self.form_error = crate::i18n::tr(RESTORE_FAILED).into_owned(),
         }
     }
 }
@@ -551,7 +569,7 @@ impl AppVm {
             .get_password()
             .is_empty()
         {
-            self.backup.password_error = ENTER_PASSWORD.to_owned();
+            self.backup.password_error = crate::i18n::tr(ENTER_PASSWORD).into_owned();
             self.sync_backup();
             return;
         }
@@ -609,7 +627,7 @@ impl AppVm {
         g.set_code(SharedString::new());
         self.backup.clear_lines();
         if password.is_empty() {
-            self.backup.password_error = ENTER_PASSWORD.to_owned();
+            self.backup.password_error = crate::i18n::tr(ENTER_PASSWORD).into_owned();
             self.sync_backup();
             return;
         }
@@ -700,7 +718,7 @@ impl AppVm {
                     r.name_error.clear();
                     r.form_error.clear();
                 }
-                None if !available => r.file_error = NO_DIALOG.to_owned(),
+                None if !available => r.file_error = crate::i18n::tr(NO_DIALOG).into_owned(),
                 None => {}
             }
         }
@@ -721,13 +739,13 @@ impl AppVm {
         r.clear_lines();
         let chosen = r.chosen.clone();
         if chosen.is_none() {
-            r.file_error = CHOOSE_BACKUP_FILE.to_owned();
+            r.file_error = crate::i18n::tr(CHOOSE_BACKUP_FILE).into_owned();
         }
         if let Some(ne) = rl_core::wallet_name_error(&name) {
             r.name_error = ne.message().to_owned();
         }
         if password.is_empty() {
-            r.password_error = ENTER_BACKUP_PASSWORD.to_owned();
+            r.password_error = crate::i18n::tr(ENTER_BACKUP_PASSWORD).into_owned();
         }
         let Some(src) = chosen.filter(|_| r.name_error.is_empty() && r.password_error.is_empty())
         else {
@@ -801,7 +819,7 @@ impl AppVm {
                         // TODO(P6-V21): the 2FA nudge after a backup restore (only when two-step unlock is off).
                         self.push_toast(super::Toast {
                             kind: super::ToastKind::Info,
-                            message: RESTORED_NOTICE.to_owned(),
+                            message: crate::i18n::tr(RESTORED_NOTICE).into_owned(),
                             sticky: false,
                         });
                         self.show_lock();
