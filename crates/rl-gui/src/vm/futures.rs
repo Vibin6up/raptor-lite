@@ -65,9 +65,9 @@ pub struct FuturesView {
     pub history: Vec<home::Row>,
 }
 
-/// How many futures-history rows the page shows (P6-X130) — the newest 100;
-/// no paging, no list view (the page scrolls as it does today).
-pub const HISTORY_LIMIT: usize = 100;
+/// How many rows the page's "Recent activity" shows (P6-X130; five since the
+/// owner's rc3f: the whole list is Activity's, with only futures on).
+pub const HISTORY_LIMIT: usize = 5;
 
 /// The screen VM (P5-B1-4): the locks (each carrying its
 /// [`FutureDirection`] and, for outgoing rows, its recipient), the tip and
@@ -708,6 +708,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         }
     }

@@ -41,6 +41,8 @@ export global About {
     // P6-X89: the credits' source line was pressed — the VM opens the
     // GitHub source-and-releases page (`about::SOURCE_URL`).
     callback open-source-page;
+    // "Report a problem": the issues page (`about::PROBLEMS_URL`).
+    callback open-problems-page;
 }
 
 export component AboutScreen inherits Rectangle {
@@ -385,6 +387,71 @@ export component AboutScreen inherits Rectangle {
                                 shown: source-link.has-focus && source-link.keyboard-focus;
                                 target-width: source-link.width;
                                 target-height: source-link.height;
+                                target-radius: Theme.r-sm;
+                            }
+                        }
+                    }
+
+                    // The owner's rc3f (note 11): the issues page, nothing else.
+                    HorizontalLayout {
+                        alignment: start;
+
+                        problem-link := FocusScope {
+                            width: problem-t.preferred-width;
+                            height: problem-t.preferred-height;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: @tr("Report a problem on GitHub");
+
+                            property<bool> keyboard-focus: false;
+
+                            focus-gained(reason) => {
+                                problem-link.keyboard-focus = reason != FocusReason.pointer-click;
+                            }
+                            focus-lost(_reason) => {
+                                problem-link.keyboard-focus = false;
+                            }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    About.open-problems-page();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            problem-t := Text {
+                                text: @tr("Report a problem");
+                                color: Theme.accent-text;
+                                font-size: Theme.t-caption;
+                                accessible-role: none;
+                            }
+
+                            problem-underline := Rectangle {
+                                visible: problem-touch.has-hover || problem-link.has-focus;
+                                x: 0;
+                                y: problem-t.height - Theme.s1 / 4;
+                                width: problem-t.preferred-width;
+                                height: Theme.s1 / 4;
+                                background: Theme.accent-text;
+                            }
+
+                            problem-touch := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        problem-link.keyboard-focus = false;
+                                    }
+                                }
+                                clicked => {
+                                    About.open-problems-page();
+                                }
+                            }
+
+                            problem-ring := KitFocusRing {
+                                shown: problem-link.has-focus && problem-link.keyboard-focus;
+                                target-width: problem-link.width;
+                                target-height: problem-link.height;
                                 target-radius: Theme.r-sm;
                             }
                         }

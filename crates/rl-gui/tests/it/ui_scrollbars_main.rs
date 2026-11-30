@@ -307,6 +307,7 @@ fn home_at(size: (f32, f32)) -> (Rc<App>, Last) {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         })
         .collect();
@@ -430,6 +431,7 @@ fn received_with(inputs: usize) -> rl_core::api::TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: (0..inputs)

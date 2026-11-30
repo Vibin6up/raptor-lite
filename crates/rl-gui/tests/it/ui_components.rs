@@ -2875,6 +2875,7 @@ fn g34_detail_200(label: String) -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {

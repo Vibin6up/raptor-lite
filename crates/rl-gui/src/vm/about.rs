@@ -41,6 +41,9 @@ pub const MAKER_SITE_URL: &str = "https://www.6uplabs.com";
 /// drifting apart.
 pub const SOURCE_URL: &str = "https://github.com/Vibin6up/raptor-lite";
 
+/// "Report a problem" (the owner's rc3f, note 11): the repo's issues page.
+pub const PROBLEMS_URL: &str = "https://github.com/Vibin6up/raptor-lite/issues";
+
 /// P6-X89: why an About link was refused before any process started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusedSiteUrl(pub String);
@@ -58,7 +61,7 @@ impl std::error::Error for RefusedSiteUrl {}
 /// `<system_root>\explorer.exe` on Windows (the full path: no PATH search,
 /// no command shell, so nothing a shell could read as syntax is ever
 /// parsed), `open` on macOS, `xdg-open` elsewhere — the URL the only
-/// argument. Only https URLs are accepted; the callers pass the two
+/// argument. Only https URLs are accepted; the callers pass the three
 /// compile-time constants above, never network or user data. (A value, like
 /// `tx_detail::browser_command`, so every platform's command is
 /// unit-testable on any host.)
@@ -315,6 +318,7 @@ mod tests {
         // P6-X89: the release-page gate is the releases path OF the source
         // page — the constants can't drift apart (a renamed repo would
         // break BOTH).
+        assert_eq!(PROBLEMS_URL, format!("{SOURCE_URL}/issues"));
         let releases_of_source = format!("{SOURCE_URL}/releases/");
         assert!(RELEASE_PAGE_PREFIX.starts_with(releases_of_source.as_str()));
         assert_eq!(RELEASE_PAGE_PREFIX, releases_of_source);

@@ -120,6 +120,7 @@ fn summary() -> TxSummary {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }

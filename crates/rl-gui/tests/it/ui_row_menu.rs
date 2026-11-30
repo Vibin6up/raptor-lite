@@ -66,6 +66,7 @@ fn tx(last: u8, net_sats: i64, age_secs: i64) -> TxSummary {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -84,6 +85,7 @@ fn sent_detail() -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {

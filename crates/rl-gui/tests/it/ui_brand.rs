@@ -309,7 +309,7 @@ fn title_bar_mark_follows_dark_and_light() {
 /// About, in the owner's order (11-30), top to bottom: the version, the "Check for updates"
 /// button, the Raptor Lite block (the mark, and beside it "Raptor Lite", "Brought to you
 /// by:" and the 6up Labs logo; its label kept; on-dark art in dark mode, on-light in light
-/// mode), the licenses, the Slint badge, the source line, the site line and the copyright,
+/// mode), the licenses, the Slint badge, the source line, the problem link, the site line and the copyright,
 /// all at the column's left edge. The gaps follow the spacing rule: 8 from a label to its
 /// control, 16 inside a group, 24 between groups.
 #[test]
@@ -327,6 +327,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             let licenses = labelled(app, "AboutScreen::licenses-t", "licenses");
             let badge = by_id(app, "AboutScreen::slint-badge");
             let source = by_id(app, "AboutScreen::source-link");
+            let problem = by_id(app, "AboutScreen::problem-link");
             let site = by_id(app, "AboutScreen::site-link");
             let slint_logo = by_label(app, "#MadeWithSlint", AccessibleRole::Image);
             (
@@ -342,6 +343,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
                     px_rect(&licenses),
                     px_rect(&badge),
                     px_rect(&source),
+                    px_rect(&problem),
                     px_rect(&site),
                     px_rect(&copyright),
                 ],
@@ -358,6 +360,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             licenses,
             badge,
             source,
+            problem,
             site,
             copyright,
         ] = layout;
@@ -379,7 +382,8 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             ("6up Labs logo -> licenses", logo.3, licenses.1, 24),
             ("licenses -> Slint badge", licenses.3, badge.1, 16),
             ("Slint badge -> source line", badge.3, source.1, 16),
-            ("source line -> site line", source.3, site.1, 16),
+            ("source line -> problem link", source.3, problem.1, 16),
+            ("problem link -> site line", problem.3, site.1, 16),
             ("site line -> copyright", site.3, copyright.1, 16),
         ];
         for (what, above_bottom, below_top, gap) in steps {

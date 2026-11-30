@@ -40,6 +40,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -281,6 +282,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 instant_locked: false,
                 consolidation: false,
                 reward: None,
+                kind: Default::default(),
                 issue: None,
             },
         ],
@@ -1833,6 +1835,7 @@ fn the_unconfirmed_future_home_row_fits_its_row_at_480_560_757_and_1280() {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     };
     vm.lock().expect("vm lock").handle_flush(&UiFlush {

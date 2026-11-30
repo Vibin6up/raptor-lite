@@ -226,6 +226,7 @@ fn tx(n: u8, day: Ymd, net_sats: i64, status: TxStatus, label: Option<&str>) -> 
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     });
     if net_sats < 0 {
@@ -1243,6 +1244,7 @@ fn tx_at(n: u8, unix: i64) -> ExportTx {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     })
 }

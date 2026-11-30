@@ -16,6 +16,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
+import { KitToggle } from "../components/kit.slint"; // P6-X142: the kind switches
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 
@@ -47,8 +48,17 @@ export struct ActivityItem {
 export global Activity {
     // The current view's rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityItem]> rows;
-    // The selected chip (0 All, 1 Received, 2 Sent, 3 Futures, 4 Assets).
+    // The selected chip (0 All, 1 Received, 2 Sent).
     in property<int> selected-filter: 0;
+    // P6-X142: the kinds the list keeps, one switch each. A kind this wallet never had
+    // has no switch; without futures and assets there is no switch at all.
+    in-out property<bool> kind-rtm: true;
+    in-out property<bool> kind-futures: true;
+    in-out property<bool> kind-assets: true;
+    in property<bool> has-futures: false;
+    in property<bool> has-assets: false;
+    // A chip, a switch or the dates narrow the list (the empty list says so).
+    in property<bool> narrowed: false;
     // The label search text ("" = none; overrides the chips while non-empty).
     // P6-V01 (Fable 007): the search box is its ONLY writer — the VM never
     // writes it back (a write-back of the committed text replaced newer
@@ -71,8 +81,10 @@ export global Activity {
     in-out property<bool> legend-open: false;
     // The visible row count (test mirror of the model length).
     out property<int> row-count: rows.length;
-    // A chip was pressed (argument = the chip index 0–4).
+    // A chip was pressed (argument = the chip index 0–2).
     callback filter-selected(int);
+    // A switch was pressed (0 RTM, 1 Futures, 2 Assets; on or off).
+    callback kind-toggled(int, bool);
     // The search text changed (argument = the new text, "" clears).
     callback label-changed(string);
     // The user scrolled to the end: load the next 200 rows.
@@ -104,8 +116,7 @@ export component ActivityScreen inherits Rectangle {
     background: Theme.bg;
 
     pure function chip-text-of(i: int) -> string {
-        return i == 0 ? @tr("All") : i == 1 ? @tr("Received") :
-            i == 2 ? @tr("Sent") : i == 3 ? @tr("Futures") : @tr("Assets");
+        return i == 0 ? @tr("All") : i == 1 ? @tr("Received") : @tr("Sent");
     }
 
     VerticalLayout {
@@ -190,7 +201,7 @@ export component ActivityScreen inherits Rectangle {
         // the filter, Space/Return re-fire it, a click selects (it was a hand-made row no
         // key could reach). Each chip keeps its accessible name ("All filter").
         chip-row := KitChipRow {
-            options: [chip-text-of(0), chip-text-of(1), chip-text-of(2), chip-text-of(3), chip-text-of(4)];
+            options: [chip-text-of(0), chip-text-of(1), chip-text-of(2)];
             selected-index: Activity.selected-filter;
             label-suffix: @tr(" filter");
             // P6-V35 (Fable 062 item 7): a search covers every transaction, so the
@@ -200,6 +211,47 @@ export component ActivityScreen inherits Rectangle {
             opacity: Activity.label-active ? 0.5 : 1.0;
             changed(i) => {
                 Activity.filter-selected(i);
+            }
+        }
+
+        // P6-X142: what the list shows besides plain payments. The last switch
+        // that is on cannot go off.
+        if Activity.has-futures || Activity.has-assets: HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s4;
+
+            rtm-switch := KitToggle {
+                label: "RTM";
+                accessible-label: "RTM" + @tr(" filter");
+                checked <=> Activity.kind-rtm;
+                disabled: Activity.label-active || (Activity.kind-rtm
+                    && !(Activity.has-futures && Activity.kind-futures)
+                    && !(Activity.has-assets && Activity.kind-assets));
+                changed => {
+                    Activity.kind-toggled(0, self.checked);
+                }
+            }
+
+            if Activity.has-futures: futures-switch := KitToggle {
+                label: @tr("Futures");
+                accessible-label: @tr("Futures") + @tr(" filter");
+                checked <=> Activity.kind-futures;
+                disabled: Activity.label-active || (Activity.kind-futures && !Activity.kind-rtm
+                    && !(Activity.has-assets && Activity.kind-assets));
+                changed => {
+                    Activity.kind-toggled(1, self.checked);
+                }
+            }
+
+            if Activity.has-assets: assets-switch := KitToggle {
+                label: @tr("Assets");
+                accessible-label: @tr("Assets") + @tr(" filter");
+                checked <=> Activity.kind-assets;
+                disabled: Activity.label-active || (Activity.kind-assets && !Activity.kind-rtm
+                    && !(Activity.has-futures && Activity.kind-futures));
+                changed => {
+                    Activity.kind-toggled(2, self.checked);
+                }
             }
         }
 
@@ -222,7 +274,8 @@ export component ActivityScreen inherits Rectangle {
         // comes first, since neither other line would be true.
         if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
             text: Activity.load-failed ? @tr("Couldn't load activity. Open Activity page again to retry.")
-                : Activity.label-active ? @tr("No transactions match this search") : @tr("No activity yet");
+                : Activity.label-active ? @tr("No transactions match this search")
+                : Activity.narrowed ? @tr("No transactions match these filters") : @tr("No activity yet");
             color: Theme.muted;
             font-size: Theme.t-body;
             // The failure line is the longest: it wraps at 480 px.

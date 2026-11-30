@@ -1938,6 +1938,7 @@ mod tests {
             consolidation,
             issue: None,
             reward: None,
+            kind: Default::default(),
         }
     }
 

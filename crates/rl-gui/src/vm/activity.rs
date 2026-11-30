@@ -17,8 +17,9 @@
 //! (decision 3: 200 rows, then more on scroll).
 //!
 //! Fable 020 (P5-FX-020b): the chips and the search are SERVER-side now.
-//! Received/Sent pass `HistoryQuery::direction`, the Futures chip passes
-//! `futures_only`, and the label view passes the text as a case-insensitive
+//! Received/Sent pass `HistoryQuery::direction`, the RTM / Futures / Assets
+//! switches pass `kinds`, the date drop-down passes `from` and `to` (P6-X142),
+//! and the label view passes the text as a case-insensitive
 //! SUBSTRING (`queries::history` semantics) — a tab reaches rows beyond the
 //! pages already loaded. Paging rides the keyset `before` cursor (the
 //! `(time, txid)` of the view's last returned row — Core orders time DESC,
@@ -27,12 +28,13 @@
 //! can't stall them. The search text is debounced 200 ms (at most one query
 //! per window, trailing edge — the P5-FX-014 `check_words` shape).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rl_core::Txid;
 use rl_core::api::{
-    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, IssueKind, TxSummary,
+    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, IssueKind, TxKind, TxKinds,
+    TxSummary,
 };
 
 use crate::events::UiFlush;
@@ -40,6 +42,8 @@ use crate::vm::router::Screen;
 use crate::{Activity as ActivityGlobal, ActivityItem, App, BadgeStatus};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use super::date_pick::Ymd;
+use super::export::{ExportZone, TsRange};
 use super::format;
 
 /// One page of history (decision 3: load 200 rows, then more on scroll).
@@ -53,30 +57,25 @@ pub const PAGE_SIZE: u32 = 200;
 /// window opens, so the last typed value is always searched.
 pub const LABEL_DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// The activity filters (decision 1): received/sent by the sign of `net_sats`
-/// — passed to Core as `HistoryQuery::direction` (Fable 020 item 1, so a tab
-/// reaches rows beyond the pages already loaded), futures = the txids from
-/// `Core::futures` (passed as `futures_only` — the same utxos predicate
-/// `Core::futures` lists), assets = one `history` call with
-/// `asset_id: Some(id)` per held asset, label search through
-/// `HistoryQuery.label` (a case-insensitive SUBSTRING — Fable 020 item 2).
+/// The direction chips (decision 1): received/sent by the sign of `net_sats`,
+/// passed to Core as `HistoryQuery::direction` (Fable 020 item 1, so a tab
+/// reaches rows beyond the pages already loaded). Futures and assets are the
+/// switches beside them (P6-X142, [`ActivityVm::set_kind`]); a label search
+/// runs through `HistoryQuery.label` (a case-insensitive SUBSTRING, Fable 020
+/// item 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Filter {
-    /// The base RTM view: every tx that moves RTM.
+    /// Both directions.
     #[default]
     All,
     /// Rows with `net_sats > 0` (received).
     Received,
     /// Rows with `net_sats < 0` (sent).
     Sent,
-    /// Rows whose txid is a future lock (`Core::futures`).
-    Futures,
-    /// Asset rows: one `history` call per held asset.
-    Assets,
 }
 
 impl Filter {
-    /// The chip order in the screen (`0`–`4`, the `filter-selected` callback's
+    /// The chip order in the screen (`0`–`2`, the `filter-selected` callback's
     /// argument).
     #[must_use]
     pub const fn discriminant(self) -> i32 {
@@ -84,8 +83,6 @@ impl Filter {
             Filter::All => 0,
             Filter::Received => 1,
             Filter::Sent => 2,
-            Filter::Futures => 3,
-            Filter::Assets => 4,
         }
     }
 
@@ -95,30 +92,102 @@ impl Filter {
         match d {
             1 => Filter::Received,
             2 => Filter::Sent,
-            3 => Filter::Futures,
-            4 => Filter::Assets,
             _ => Filter::All,
         }
     }
 
     /// The `HistoryQuery::direction` this chip sets (Fable 020 item 1):
-    /// the sign of `net_sats`, the GUI's Received/Sent rule — `None` for
-    /// the chips that keep both directions.
+    /// the sign of `net_sats`, the GUI's Received/Sent rule.
     #[must_use]
     pub const fn direction(self) -> Option<Direction> {
         match self {
             Filter::Received => Some(Direction::Received),
             Filter::Sent => Some(Direction::Sent),
-            _ => None,
+            Filter::All => None,
+        }
+    }
+}
+
+/// The date drop-down's choice (P6-X142). The days are calendar days in the
+/// zone the app shows times in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Dates {
+    /// All time.
+    #[default]
+    All,
+    /// Today and the 7 days before it.
+    Past7,
+    /// Today and the 30 days before it.
+    Past30,
+    /// From January 1st of this year.
+    YearToDate,
+    /// The days picked on the wheels, both included (`None` = open).
+    Custom {
+        /// The first day.
+        from: Option<Ymd>,
+        /// The last day.
+        to: Option<Ymd>,
+    },
+}
+
+impl Dates {
+    /// The drop-down's order.
+    #[must_use]
+    pub const fn discriminant(self) -> i32 {
+        match self {
+            Dates::All => 0,
+            Dates::Past7 => 1,
+            Dates::Past30 => 2,
+            Dates::YearToDate => 3,
+            Dates::Custom { .. } => 4,
         }
     }
 
-    /// Whether this chip sets `HistoryQuery::futures_only` (Fable 020 item
-    /// 1): keep only rows whose txid has an unspent future-locked utxo —
-    /// exactly the set [`rl_core::api::Core::futures`] lists.
+    /// A drop-down index back to a choice (`Custom` starts with both days
+    /// open; anything out of range is `All`).
     #[must_use]
-    pub const fn futures_only(self) -> bool {
-        matches!(self, Filter::Futures)
+    pub const fn from_ui(d: i32) -> Self {
+        match d {
+            1 => Dates::Past7,
+            2 => Dates::Past30,
+            3 => Dates::YearToDate,
+            4 => Dates::Custom {
+                from: None,
+                to: None,
+            },
+            _ => Dates::All,
+        }
+    }
+
+    /// The choice as inclusive Unix seconds in `zone`, `now` being "today".
+    /// The past days have an open end: a payment that arrives while the list
+    /// is open belongs to them.
+    #[must_use]
+    pub fn range(self, zone: &dyn ExportZone, now: i64) -> TsRange {
+        let back = |days: i64| {
+            let noon = zone.day_start(zone.local_day(now)) + 43_200;
+            TsRange {
+                from: Some(zone.day_start(zone.local_day(noon - days * 86_400))),
+                to: None,
+            }
+        };
+        match self {
+            Dates::All => TsRange::default(),
+            Dates::Past7 => back(7),
+            Dates::Past30 => back(30),
+            Dates::YearToDate => TsRange {
+                from: Some(zone.day_start(Ymd {
+                    year: zone.local_day(now).year,
+                    month: 1,
+                    day: 1,
+                })),
+                to: None,
+            },
+            Dates::Custom { from, to } => TsRange {
+                from: from.map(|d| zone.day_start(d)),
+                to: to.map(|d| zone.day_end(d)),
+            },
+        }
     }
 }
 
@@ -193,6 +262,8 @@ impl AssetRef {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct QuestionKey {
     filter: Filter,
+    kinds: TxKinds,
+    range: (Option<i64>, Option<i64>),
     label: String,
     asset_id: Option<String>,
 }
@@ -262,6 +333,15 @@ pub struct ActivityVm {
     rows: Vec<LoadedRow>,
     /// The active chip filter.
     filter: Filter,
+    /// The kinds the switches keep (P6-X142; all on at first).
+    kinds: TxKinds,
+    /// This wallet has had a future / an asset, as far as the VM knows: a kind
+    /// it never had shows no switch.
+    had_futures: bool,
+    had_assets: bool,
+    /// The date drop-down's choice, and that choice as Unix seconds.
+    dates: Dates,
+    range: TsRange,
     /// The committed label search text ("" = none; overrides the chips while
     /// non-empty). Kept in step with Core's substring search (Fable 020 item
     /// 2): the view filters loaded rows the same way `queries::history` does.
@@ -274,7 +354,7 @@ pub struct ActivityVm {
     /// When the last committed label fired its query — the debounce window
     /// anchor (at most one query per [`LABEL_DEBOUNCE`]).
     label_last: Option<Instant>,
-    /// The futures locks (`Core::futures`): the Futures filter + countdowns.
+    /// The futures locks (`Core::futures`): the countdowns.
     futures: Vec<FutureLock>,
     /// The held assets (`Core::assets`): the Assets filter's pages.
     assets: Vec<AssetRef>,
@@ -443,6 +523,114 @@ impl ActivityVm {
         }
     }
 
+    /// The switches' state: the kinds they keep.
+    #[must_use]
+    pub fn kinds(&self) -> TxKinds {
+        self.kinds
+    }
+
+    /// The kinds this wallet has ever had (a kind it never had shows no
+    /// switch; plain RTM is always there).
+    #[must_use]
+    pub fn has(&self) -> TxKinds {
+        TxKinds {
+            rtm: true,
+            futures: self.had_futures,
+            assets: self.had_assets,
+        }
+    }
+
+    /// Core's answer to "which kinds has this wallet ever had"
+    /// (`Core::history_kinds`), added to what the rows have shown.
+    pub fn note_kinds(&mut self, had: TxKinds) {
+        self.had_futures |= had.futures;
+        self.had_assets |= had.assets;
+    }
+
+    /// A switch was pressed: a new question. `false` (nothing changes) when
+    /// it would turn the last shown switch off.
+    pub fn set_kind(&mut self, kind: TxKind, on: bool) -> bool {
+        let mut k = self.kinds;
+        match kind {
+            TxKind::Rtm => k.rtm = on,
+            TxKind::Future => k.futures = on,
+            TxKind::Asset => k.assets = on,
+        }
+        if !(k.rtm || (k.futures && self.had_futures) || (k.assets && self.had_assets)) {
+            return false;
+        }
+        self.set_kinds(k);
+        true
+    }
+
+    fn set_kinds(&mut self, kinds: TxKinds) {
+        if kinds == self.kinds {
+            return;
+        }
+        self.kinds = kinds;
+        if self.label.is_empty() {
+            self.reset_view();
+        }
+    }
+
+    /// The "See all" of the Futures and Assets pages: only this kind, both
+    /// directions, all time, no search (the app clears the box's text).
+    pub fn show_only(&mut self, kind: TxKind) {
+        self.had_futures |= kind == TxKind::Future;
+        self.had_assets |= kind == TxKind::Asset;
+        self.kinds = TxKinds {
+            rtm: kind == TxKind::Rtm,
+            futures: kind == TxKind::Future,
+            assets: kind == TxKind::Asset,
+        };
+        self.filter = Filter::All;
+        self.dates = Dates::All;
+        self.range = TsRange::default();
+        self.label.clear();
+        self.label_pending = None;
+        self.reset_view();
+    }
+
+    /// The date drop-down's choice.
+    #[must_use]
+    pub fn dates(&self) -> Dates {
+        self.dates
+    }
+
+    /// The dates changed (`range` = the choice as Unix seconds, from
+    /// [`Dates::range`]): a new question, a search included. The same choice
+    /// with the same seconds is none.
+    pub fn set_dates(&mut self, dates: Dates, range: TsRange) {
+        if (dates, range) != (self.dates, self.range) {
+            self.dates = dates;
+            self.range = range;
+            self.reset_view();
+        }
+    }
+
+    /// The view is narrowed by a chip, a switch or the dates (the empty list
+    /// then says so).
+    #[must_use]
+    pub fn narrowed(&self) -> bool {
+        let has = self.has();
+        self.filter != Filter::All
+            || self.dates != Dates::All
+            || !self.kinds.rtm
+            || (has.futures && !self.kinds.futures)
+            || (has.assets && !self.kinds.assets)
+    }
+
+    /// Only assets are on (a future switch that is not shown does not count).
+    fn only_assets(&self) -> bool {
+        self.kinds.assets && !self.kinds.rtm && !(self.kinds.futures && self.had_futures)
+    }
+
+    /// Whether the dates and the switches keep this transaction (a search
+    /// covers every kind).
+    fn keeps(&self, s: &TxSummary) -> bool {
+        self.range.contains(s.timestamp) && (!self.label.is_empty() || self.kinds.has(s.kind))
+    }
+
     /// Set the label search ("" clears it back to the chip filter). The text
     /// is trimmed for the query only (P6-V01: the trimmed copy never goes
     /// back into the box — the box is the only writer of its text). Debounced (Fable 020 item 2): a call inside
@@ -603,10 +791,12 @@ impl ActivityVm {
             && self.view_rows().is_empty()
     }
 
-    /// The current question is the per-asset one (the Assets chip, no
-    /// search): one view per held asset; otherwise one base view.
+    /// The current question is the per-asset one (only the Assets switch on,
+    /// no search): one view per held asset; otherwise one base view. A wallet
+    /// that holds no asset any more asks the base view for its asset
+    /// transactions.
     fn per_asset(&self) -> bool {
-        self.label.is_empty() && matches!(self.filter, Filter::Assets)
+        self.label.is_empty() && self.only_assets() && !self.assets.is_empty()
     }
 
     /// The current question's key for one view (`None` = the base view).
@@ -617,6 +807,8 @@ impl ActivityVm {
             } else {
                 Filter::All
             },
+            kinds: self.kinds,
+            range: (self.range.from, self.range.to),
             label: self.label.clone(),
             asset_id: asset_id.map(str::to_owned),
         }
@@ -668,6 +860,7 @@ impl ActivityVm {
             .collect();
         let mut changed = false;
         for t in page {
+            self.note_kind(t.kind);
             if let Some(&i) = at.get(&t.txid) {
                 if self.rows[i].summary != *t {
                     self.rows[i].summary = t.clone();
@@ -750,6 +943,7 @@ impl ActivityVm {
     /// in place. Fable 059 item 7: a row whose time changed (first seen →
     /// block time) moves to its place.
     pub fn apply_tx(&mut self, tx: &TxSummary) {
+        self.note_kind(tx.kind);
         let mut resort = false;
         for r in self
             .rows
@@ -792,7 +986,7 @@ impl ActivityVm {
     /// its loaded pages reach — nothing loaded yet (the first page dedupes
     /// by txid), every page loaded, or the row sorts above the cursor.
     fn base_takes_new(&self, tx: &TxSummary) -> bool {
-        if self.per_asset() {
+        if self.per_asset() || !self.keeps(tx) {
             return false;
         }
         match self.pages.get(&self.key(None)) {
@@ -804,6 +998,12 @@ impl ActivityVm {
             Some(s) if !s.more => true,
             Some(s) => s.cursor.is_none_or(|c| (tx.timestamp, tx.txid) > c),
         }
+    }
+
+    /// A row of this kind was seen: the wallet has it.
+    fn note_kind(&mut self, kind: TxKind) {
+        self.had_futures |= kind == TxKind::Future;
+        self.had_assets |= kind == TxKind::Asset;
     }
 
     /// Insert a new base-view row at its sorted position (Core's display
@@ -902,13 +1102,18 @@ impl ActivityVm {
         self.tip_height = Some(height);
     }
 
-    /// The futures locks (the Futures filter + the countdowns).
+    /// The futures locks (the countdowns).
     pub fn set_futures(&mut self, locks: Vec<FutureLock>) {
+        self.had_futures |= !locks.is_empty();
         self.futures = locks;
     }
 
-    /// The held assets (the Assets filter's pages + row names).
+    /// The held assets (the Assets view's pages + row names). Holding the
+    /// first asset, or the last one gone, changes which question "only
+    /// assets" asks (`Self::per_asset`).
     pub fn set_assets(&mut self, balances: Vec<AssetBalance>) {
+        let before = self.per_asset();
+        self.had_assets |= !balances.is_empty();
         self.assets = balances.iter().map(AssetRef::of).collect();
         self.asset_decimals = balances
             .iter()
@@ -916,6 +1121,9 @@ impl ActivityVm {
             .collect();
         for a in self.assets.clone() {
             self.rename_asset(&a);
+        }
+        if self.per_asset() != before {
+            self.reset_view();
         }
     }
 
@@ -958,30 +1166,29 @@ impl ActivityVm {
     #[must_use]
     pub fn view_rows(&self) -> Vec<&LoadedRow> {
         let label = self.label.trim().to_lowercase();
-        let futures: HashSet<Txid> = if self.futures.is_empty() {
-            HashSet::new()
-        } else {
-            self.futures.iter().map(|l| l.txid).collect()
-        };
+        let per_asset = self.per_asset();
         self.rows
             .iter()
             .filter(|r| {
                 let base = r.asset.is_none();
+                if base == per_asset || !self.range.contains(r.summary.timestamp) {
+                    return false;
+                }
                 if !label.is_empty() {
-                    return base
-                        && r.summary
-                            .label
-                            .as_deref()
-                            .map(|l| l.to_lowercase().contains(&label))
-                            .unwrap_or(false);
+                    return r
+                        .summary
+                        .label
+                        .as_deref()
+                        .map(|l| l.to_lowercase().contains(&label))
+                        .unwrap_or(false);
                 }
-                match self.filter {
-                    Filter::All => base,
-                    Filter::Received => base && r.summary.net_sats > 0,
-                    Filter::Sent => base && r.summary.net_sats < 0,
-                    Filter::Futures => base && futures.contains(&r.summary.txid),
-                    Filter::Assets => !base,
-                }
+                per_asset
+                    || (self.kinds.has(r.summary.kind)
+                        && match self.filter {
+                            Filter::All => true,
+                            Filter::Received => r.summary.net_sats > 0,
+                            Filter::Sent => r.summary.net_sats < 0,
+                        })
             })
             .collect()
     }
@@ -1083,24 +1290,25 @@ impl ActivityVm {
     }
 
     /// The `HistoryQuery` for one page of a view (Fable 020 items 1–3):
-    /// `asset_id` for asset pages; the chip's `direction` / `futures_only`
-    /// for base-view chips (the label view overrides both — Core ANDs its
-    /// `label` filter with the others, and the GUI's label view is label-ONLY);
-    /// `label` = the committed search text (Core matches a case-insensitive
-    /// substring); `before` = the keyset cursor (first page: `None`); the
-    /// page cap. `to` stays `None` — the inclusive boundary is gone.
+    /// `asset_id` for asset pages; the chip's `direction` and the switches'
+    /// `kinds` for base-view pages (the label view overrides both — Core ANDs
+    /// its `label` filter with the others, and the GUI's label view covers
+    /// every kind); `label` = the committed search text (Core matches a
+    /// case-insensitive substring); `before` = the keyset cursor (first page:
+    /// `None`); the page cap. `from` / `to` are the date drop-down's.
     #[must_use]
     pub fn page_query(&self, ctx: &Option<AssetRef>, before: Option<PageCursor>) -> HistoryQuery {
         let label_active = !self.label.trim().is_empty();
         let chip = ctx.is_none() && !label_active;
         HistoryQuery {
-            from: None,
-            to: None,
+            from: self.range.from,
+            to: self.range.to,
             label: label_active.then(|| self.label.clone()),
             asset_id: ctx.as_ref().map(|a| a.asset_id.clone()),
             direction: chip.then(|| self.filter.direction()).flatten(),
-            futures_only: chip && self.filter.futures_only(),
+            futures_only: false,
             futures_history: false,
+            kinds: if chip { self.kinds } else { TxKinds::ALL },
             before,
             limit: Some(PAGE_SIZE),
         }
@@ -1205,6 +1413,13 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     apply_rows(vm.row_model(), items);
     g.set_rows(vm.row_model_rc().clone());
     g.set_selected_filter(vm.filter().discriminant());
+    let (on, has) = (vm.kinds(), vm.has());
+    g.set_kind_rtm(on.rtm);
+    g.set_kind_futures(on.futures);
+    g.set_kind_assets(on.assets);
+    g.set_has_futures(has.futures);
+    g.set_has_assets(has.assets);
+    g.set_narrowed(vm.narrowed());
     // P6-V01 (Fable 007): the search text is NOT written back — the box is
     // its only writer. Writing the committed text here replaced a newer
     // keystroke parked in the debounce (the box's report echoed the old
@@ -1229,6 +1444,7 @@ mod tests {
     // Only the tests name `TxStatus` directly (the production code hands
     // statuses to `format::status_badge` without naming the type).
     use rl_core::api::TxStatus;
+    use std::collections::HashSet;
 
     /// P6-BADGE-2 item 2: the legend is the three status words the user reads,
     /// one line each — "Final" / "Instant" no longer appear (the lock icon
@@ -1258,6 +1474,27 @@ mod tests {
         );
     }
 
+    /// A held asset whose metadata is not known yet.
+    fn held(id: &str) -> AssetBalance {
+        AssetBalance {
+            asset_id: id.into(),
+            meta: None,
+            balance: 1,
+            unique_ids: Vec::new(),
+        }
+    }
+
+    /// The five views the tests pick among: All, Received, Sent, only
+    /// futures, only assets (P6-X142: the last two are the switches).
+    fn choose(vm: &mut ActivityVm, d: i32) {
+        vm.set_filter(Filter::from_ui(d));
+        vm.set_kinds(TxKinds {
+            rtm: d < 3,
+            futures: d != 4,
+            assets: d != 3,
+        });
+    }
+
     fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         tx_labeled(id, timestamp, status, net, None)
     }
@@ -1279,6 +1516,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         }
     }
@@ -1382,7 +1620,10 @@ mod tests {
         let mut vm = ActivityVm::new();
         let core = FakeCore {
             txs: vec![
-                tx(42, 1000, TxStatus::Confirmed, -100),
+                TxSummary {
+                    kind: TxKind::Future,
+                    ..tx(42, 1000, TxStatus::Confirmed, -100)
+                },
                 tx(8, 900, TxStatus::Final, 10),
             ],
             futures: vec![lock_id(42, Some(10), None, Some(100))],
@@ -1393,7 +1634,7 @@ mod tests {
         // Futures: only the lock's txid, with its badge (maturity 10 from
         // confirmation at 100, tip at 104 → 5 blocks left — the spend lands
         // in the NEXT block, the Futures page's count).
-        vm.set_filter(Filter::Futures);
+        choose(&mut vm, 3);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         assert_eq!(v.len(), 1);
@@ -1402,7 +1643,7 @@ mod tests {
         assert!(!v[0].badge_unlocked);
         assert_eq!(v[0].badge_word, "Locked: 5 blocks");
         // The badge renders on future rows in EVERY view (decision 2).
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         run_first(&mut vm, &core);
         let v = vm.visible(1_700_000_000);
         let fut = v
@@ -1587,7 +1828,7 @@ mod tests {
         ]);
         // Selecting the Assets chip makes the first page(s) one query per
         // held asset (decision 1).
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 4);
         vm.enter();
         let plan = vm.first_page_plan();
         assert_eq!(plan.len(), 2);
@@ -1609,7 +1850,7 @@ mod tests {
             }),
             &[tx(3, 300, TxStatus::Final, -1)],
         );
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 4);
         let v = vm.visible(600);
         assert_eq!(v.len(), 3);
         // Asset rows show the asset name (decision 2).
@@ -1618,7 +1859,7 @@ mod tests {
         assert!(names.contains(&"bbb"));
         // Asset rows do not leak into the base view (no base page was ever
         // applied — the view must stay empty, asset titles included).
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         assert!(vm.visible(600).is_empty());
     }
 
@@ -1648,7 +1889,7 @@ mod tests {
             unique_ids: Vec::new(),
         }]);
         // Asset view: a page under the asset's context (metadata name).
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 4);
         vm.apply_page(
             Some(AssetRef {
                 asset_id: "aaa".into(),
@@ -1673,7 +1914,7 @@ mod tests {
         // Base view: the same mint row arrives WITHOUT a context — the name
         // resolves from the held asset. (`All` first: a flush row only joins
         // the base view when the question is not per-asset.)
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         vm.apply_tx(&tx_issue(4, 200, TxStatus::Final, -1, Some(minted)));
         let v = vm.visible(600);
         assert_eq!(v[0].title, "Minted 10 RLAS1.B4DA");
@@ -1743,6 +1984,7 @@ mod tests {
             instant_locked: true,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         };
         let mut v2 = ActivityVm::new();
@@ -1845,23 +2087,31 @@ mod tests {
             ),
             (Some(PAGE_SIZE), None, None, None, None, false, None)
         );
-        // The chips query Core with their direction / futures_only (Fable
-        // 020 item 1). One fresh VM per case: the debounce makes at most one
-        // label commit per 200 ms window, so each VM commits its label at
-        // most once.
+        // The chips query Core with their direction (Fable 020 item 1) and
+        // the switches with their kinds (P6-X142). One fresh VM per case: the
+        // debounce makes at most one label commit per 200 ms window, so each
+        // VM commits its label at most once.
+        assert_eq!(q.kinds, TxKinds::ALL);
         let mut vm = ActivityVm::new();
+        vm.note_kinds(TxKinds::ALL);
         vm.set_filter(Filter::Received);
         let q = vm.page_query(&None, None);
         assert_eq!(q.direction, Some(Direction::Received));
-        assert!(!q.futures_only);
         vm.set_filter(Filter::Sent);
         let q = vm.page_query(&None, None);
         assert_eq!(q.direction, Some(Direction::Sent));
-        assert!(!q.futures_only);
-        vm.set_filter(Filter::Futures);
+        assert!(vm.set_kind(TxKind::Asset, false));
         let q = vm.page_query(&None, None);
-        assert_eq!(q.direction, None);
-        assert!(q.futures_only);
+        assert_eq!(q.direction, Some(Direction::Sent), "both narrow the list");
+        assert!(q.kinds.rtm && q.kinds.futures && !q.kinds.assets);
+        assert!(!q.futures_only && !q.futures_history);
+        let range = TsRange {
+            from: Some(10),
+            to: Some(20),
+        };
+        vm.set_dates(Dates::from_ui(4), range);
+        let q = vm.page_query(&None, None);
+        assert_eq!((q.from, q.to), (Some(10), Some(20)));
         // An asset page: the asset id; the chip's direction never applies to
         // asset pages (they are asset views, not direction views).
         let ctx = Some(AssetRef {
@@ -1872,7 +2122,8 @@ mod tests {
         assert_eq!(q.asset_id.as_deref(), Some("aaa"));
         assert_eq!(q.label, None);
         assert_eq!(q.direction, None);
-        assert!(!q.futures_only);
+        assert_eq!(q.kinds, TxKinds::ALL);
+        assert_eq!((q.from, q.to), (Some(10), Some(20)), "the dates do apply");
         // The label view overrides the chips (Core ANDs its filters; the
         // GUI's label view is label-only) and carries the text as-is (Core
         // matches a case-insensitive substring).
@@ -1882,7 +2133,7 @@ mod tests {
         let q = vm.page_query(&None, None);
         assert_eq!(q.label.as_deref(), Some("ali"));
         assert_eq!(q.direction, None, "the label view is label-only");
-        assert!(!q.futures_only);
+        assert_eq!(q.kinds, TxKinds::ALL);
         // A later page carries the view's keyset cursor; cursor + label
         // compose.
         let cur: PageCursor = (251, tx(199, 251, TxStatus::Final, 1).txid);
@@ -1891,11 +2142,135 @@ mod tests {
         assert_eq!(q.label.as_deref(), Some("ali"));
     }
 
+    /// P6-X142: the switches. The last shown one stays on; a wallet that never
+    /// had a future or an asset has only RTM, which cannot go off.
+    #[test]
+    fn the_last_switch_stays_on() {
+        let mut vm = ActivityVm::new();
+        assert!(!vm.set_kind(TxKind::Rtm, false), "nothing else is shown");
+        assert!(!vm.narrowed());
+        vm.note_kinds(TxKinds {
+            rtm: true,
+            futures: true,
+            assets: false,
+        });
+        assert!(vm.set_kind(TxKind::Rtm, false));
+        assert!(vm.narrowed());
+        assert!(!vm.set_kind(TxKind::Future, false), "the last one");
+        assert!(vm.kinds().futures);
+        assert!(vm.set_kind(TxKind::Rtm, true));
+        assert!(vm.set_kind(TxKind::Future, false));
+        assert!(vm.narrowed());
+        // A payment of a new kind shows its switch.
+        assert!(!vm.has().assets);
+        vm.apply_tx(&TxSummary {
+            kind: TxKind::Asset,
+            ..tx(5, 10, TxStatus::Final, -1)
+        });
+        assert!(vm.has().assets);
+    }
+
+    /// P6-X142: only plain RTM, only the kinds asked for, and a future that
+    /// arrives while its switch is off stays out.
+    #[test]
+    fn the_switches_narrow_the_list_and_what_arrives() {
+        let core = FakeCore::wallet(120);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        run_first(&mut vm, &core);
+        assert_eq!(shown(&vm).len(), 120);
+        assert!(vm.set_kind(TxKind::Future, false));
+        run_first(&mut vm, &core);
+        assert_eq!(shown(&vm).len(), 117, "i = 7, 57 and 107 are futures");
+        let mut late = tx(900, 200_000, TxStatus::Unconfirmed, 5);
+        late.kind = TxKind::Future;
+        vm.apply_tx(&late);
+        assert_eq!(shown(&vm).len(), 117);
+        vm.apply_tx(&tx(901, 200_001, TxStatus::Unconfirmed, 5));
+        assert_eq!(shown(&vm).len(), 118);
+        // See all futures: only them, whatever was set before.
+        vm.set_filter(Filter::Sent);
+        vm.show_only(TxKind::Future);
+        run_first(&mut vm, &core);
+        assert_eq!(shown(&vm).len(), 3);
+        assert_eq!(vm.filter(), Filter::All);
+    }
+
+    /// P6-X142: the dates cut the list on both sides, in a search as well,
+    /// and a payment outside them stays out.
+    #[test]
+    fn the_dates_narrow_the_list() {
+        use crate::vm::export::FixedZone;
+        let zone = FixedZone::UTC;
+        // 2026-03-01 12:00:00 UTC.
+        let now = 1_772_366_400;
+        let day = 86_400;
+        assert_eq!(Dates::All.range(&zone, now), TsRange::default());
+        assert_eq!(
+            Dates::Past7.range(&zone, now).from,
+            Some(now - day / 2 - 7 * day)
+        );
+        assert_eq!(
+            Dates::Past30.range(&zone, now).from,
+            Some(now - day / 2 - 30 * day)
+        );
+        assert_eq!(
+            Dates::YearToDate.range(&zone, now).from,
+            Some(1_767_225_600),
+            "2026-01-01"
+        );
+        let d = Ymd {
+            year: 2026,
+            month: 2,
+            day: 27,
+        };
+        let custom = Dates::Custom {
+            from: Some(d),
+            to: Some(d),
+        };
+        assert_eq!(
+            custom.range(&zone, now),
+            TsRange {
+                from: Some(1_772_150_400),
+                to: Some(1_772_236_799),
+            }
+        );
+        let core = FakeCore::wallet(300);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        run_first(&mut vm, &core);
+        vm.set_dates(
+            custom,
+            TsRange {
+                from: Some(99_901),
+                to: Some(99_950),
+            },
+        );
+        assert!(vm.narrowed());
+        run_first(&mut vm, &core);
+        assert_eq!(shown(&vm).len(), 50);
+        vm.apply_tx(&tx(901, 200_001, TxStatus::Unconfirmed, 5));
+        assert_eq!(shown(&vm).len(), 50);
+        assert!(search(&mut vm, "ali"));
+        run_first(&mut vm, &core);
+        let hits = shown(&vm).len();
+        assert!(
+            (16..=17).contains(&hits),
+            "{hits}: the search keeps the dates"
+        );
+    }
+
     #[test]
     fn filter_discriminants_roundtrip() {
-        for d in 0..4 {
+        for d in 0..3 {
             assert_eq!(Filter::from_ui(d).discriminant(), d);
         }
+        for d in 0..5 {
+            assert_eq!(Dates::from_ui(d).discriminant(), d);
+        }
+        assert_eq!(Dates::from_ui(9), Dates::All);
         assert_eq!(Filter::from_ui(99), Filter::All, "out of range → All");
     }
 
@@ -2219,7 +2594,7 @@ mod tests {
             vm.apply_tx(&t);
             match rng.pick(10) {
                 3 => vm.set_tip(100 + rng.next_u64() as u32 % 50),
-                4 => vm.set_filter(Filter::from_ui(rng.pick(4) as i32)),
+                4 => choose(&mut vm, rng.pick(4) as i32),
                 _ => {}
             }
         }
@@ -2295,7 +2670,7 @@ mod tests {
 
     /// A fake `Core::history` (Fable 059): `queries::history`'s contract as
     /// the VM relies on it — Core's order (time DESC, txid DESC), the chip's
-    /// `direction` / `futures_only`, the label as a case-insensitive
+    /// `direction`, the kinds and dates, the label as a case-insensitive
     /// substring, one asset's own rows, the keyset `before` (rows strictly
     /// after the cursor) and the page cap.
     struct FakeCore {
@@ -2313,7 +2688,14 @@ mod tests {
                 .map(|i| {
                     let net = if i % 2 == 0 { 1_000 } else { -1_000 };
                     let label = [Some("alice"), Some("Bob"), None][(i % 3) as usize];
-                    tx_labeled(i, 100_000 - i64::from(i), TxStatus::Final, net, label)
+                    TxSummary {
+                        kind: if i % 50 == 7 {
+                            TxKind::Future
+                        } else {
+                            TxKind::Rtm
+                        },
+                        ..tx_labeled(i, 100_000 - i64::from(i), TxStatus::Final, net, label)
+                    }
                 })
                 .collect();
             let futures = (0..n)
@@ -2357,7 +2739,6 @@ mod tests {
                     .map_or(&[][..], |(_, rows)| rows.as_slice()),
                 None => &self.txs,
             };
-            let futures: HashSet<Txid> = self.futures.iter().map(|l| l.txid).collect();
             let needle = q.label.as_deref().map(str::to_lowercase);
             let mut out: Vec<TxSummary> = src
                 .iter()
@@ -2367,7 +2748,9 @@ mod tests {
                         Some(Direction::Sent) => t.net_sats < 0,
                         _ => true,
                     };
-                    dir && (!q.futures_only || futures.contains(&t.txid))
+                    dir && q.kinds.has(t.kind)
+                        && q.from.is_none_or(|f| t.timestamp >= f)
+                        && q.to.is_none_or(|e| t.timestamp <= e)
                         && needle.as_ref().is_none_or(|n| {
                             t.label
                                 .as_deref()
@@ -2465,7 +2848,7 @@ mod tests {
         assert_eq!(shown(&vm).len(), 200);
         vm.set_filter(Filter::Received);
         run_first(&mut vm, &core);
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         run_first(&mut vm, &core);
         let plan = vm.next_page_plan();
         assert_eq!(plan.len(), 1, "All may page again after the round trip");
@@ -2495,7 +2878,7 @@ mod tests {
         run_first(&mut vm, &core);
         run_to_end(&mut vm, &core);
         assert_eq!(shown(&vm).len(), 225, "every receive");
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         run_first(&mut vm, &core);
         run_to_end(&mut vm, &core);
         let ids: HashSet<Txid> = shown(&vm).into_iter().collect();
@@ -2518,7 +2901,7 @@ mod tests {
         let mut vm = ActivityVm::new();
         core.seed(&mut vm);
         // Futures asked first; its answer is still in flight…
-        vm.set_filter(Filter::Futures);
+        choose(&mut vm, 3);
         vm.enter();
         assert_eq!(vm.first_page_plan(), vec![None]);
         let stale_gen = vm.generation();
@@ -2529,7 +2912,7 @@ mod tests {
             "a partial page"
         );
         // …when the user goes back to All, whose page lands first.
-        vm.set_filter(Filter::All);
+        choose(&mut vm, 0);
         run_first(&mut vm, &core);
         let plan = vm.next_page_plan();
         let rows = shown(&vm);
@@ -2728,7 +3111,7 @@ mod tests {
         let core = FakeCore::wallet(20);
         let mut vm = ActivityVm::new();
         core.seed(&mut vm);
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 4);
         vm.enter();
         let plan = vm.first_page_plan();
         assert_eq!(plan.len(), 2, "one page 1 per held asset");
@@ -2738,8 +3121,8 @@ mod tests {
         vm.apply_page(plan[0].clone(), &page);
         assert!(vm.page_failed_at(vm.generation(), Some("bbbb2222")));
         assert!(!vm.load_failed(), "Coin A's rows show");
-        vm.set_filter(Filter::All);
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 0);
+        choose(&mut vm, 4);
         let plan = vm.first_page_plan();
         vm.note_outgoing();
         vm.note_outgoing();
@@ -2762,7 +3145,7 @@ mod tests {
         let core = FakeCore::wallet(20);
         let mut vm = ActivityVm::new();
         core.seed(&mut vm);
-        vm.set_filter(Filter::Assets);
+        choose(&mut vm, 4);
         vm.enter();
         let plan = vm.first_page_plan();
         assert_eq!(plan.len(), 2, "one page 1 per held asset");
@@ -2805,7 +3188,8 @@ mod tests {
     #[test]
     fn asset_rows_sharing_a_txid_all_take_the_new_status() {
         let mut vm = ActivityVm::new();
-        vm.set_filter(Filter::Assets);
+        vm.set_assets(vec![held("aaaa1111"), held("bbbb2222")]);
+        choose(&mut vm, 4);
         vm.set_tip(1_000);
         let mut t = tx(7, 500, TxStatus::Unconfirmed, 0);
         t.height = None;
@@ -2832,7 +3216,8 @@ mod tests {
     fn an_asset_name_resolving_between_pages_adds_no_duplicate() {
         let id = "cccc3333dddd";
         let mut vm = ActivityVm::new();
-        vm.set_filter(Filter::Assets);
+        vm.set_assets(vec![held(id)]);
+        choose(&mut vm, 4);
         let page1: Vec<TxSummary> = (0..PAGE_SIZE)
             .map(|i| tx(i, 5_000 - i64::from(i), TxStatus::Final, -1))
             .collect();
@@ -2942,7 +3327,7 @@ mod tests {
             for step in 0..40 {
                 match rng.pick(5) {
                     0 => {
-                        vm.set_filter(Filter::from_ui(rng.pick(5) as i32));
+                        choose(&mut vm, rng.pick(5) as i32);
                         if run_first(&mut vm, &core) > 0 {
                             pages = 1;
                         }
@@ -2972,12 +3357,11 @@ mod tests {
                     }
                 }
                 // Core's answer to the current question, `pages` pages deep.
-                let views: Vec<Option<AssetRef>> =
-                    if vm.label().is_empty() && vm.filter() == Filter::Assets {
-                        vm.assets().iter().cloned().map(Some).collect()
-                    } else {
-                        vec![None]
-                    };
+                let views: Vec<Option<AssetRef>> = if vm.per_asset() {
+                    vm.assets().iter().cloned().map(Some).collect()
+                } else {
+                    vec![None]
+                };
                 let mut want: Vec<Txid> = Vec::new();
                 for ctx in views {
                     let mut q = vm.page_query(&ctx, None);

@@ -30,7 +30,6 @@ use rl_gui::qr::qr_to_pixels;
 use rl_gui::vm::receive::ReceiveData;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, Model, SharedString};
 
 // ── fixtures (the small node-less shapes each screen consumes) ──────────────
@@ -46,6 +45,7 @@ fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -200,14 +200,6 @@ fn activity_countdown_reads_as_its_own_text() {
         .expect("vm lock")
         .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
 
-    // The Futures filter shows the single lock row (so its countdown renders).
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Futures filter")
-        .next()
-        .expect("the Futures chip")
-        .mock_single_click(PointerEventButton::Left);
-    vm.lock()
-        .expect("vm lock")
-        .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
     vm.lock()
         .expect("vm lock")
         .apply_aux(vec![future_lock(90, 3_600, 3_600)], vec![]);

@@ -121,8 +121,6 @@ pub const COUNTING: &str = "Counting…";
 pub const NO_TRANSACTIONS: &str = "No transactions in this range";
 /// The count line when the source failed.
 pub const COUNT_FAILED: &str = "Couldn't count the transactions.";
-/// The sheet's privacy line (the brief's words).
-pub const PRIVACY_LINE: &str = "The file holds your transaction history in plain text.";
 /// The zone line's info note (P6-V46b, the owner, 11-24): Settings → Time's
 /// own section and control names.
 pub const ZONE_NOTE: &str = "Dates in the file use this time zone. To change it, open \
@@ -1345,7 +1343,7 @@ impl AppVm {
 
     /// The zone the export uses now: the pinned one, else the effective
     /// zone (P6-V46b: Settings → Time's, read again at each call).
-    fn export_zone(&self) -> Arc<dyn ExportZone> {
+    pub(super) fn export_zone(&self) -> Arc<dyn ExportZone> {
         self.export_zone.clone().unwrap_or_else(effective_zone)
     }
 
@@ -1859,6 +1857,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         }
     }

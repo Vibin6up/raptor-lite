@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   machine-checked; a text without a translation stays English.
 - A menu on every transaction row (right-click or the Menu key): details, copy the id, the address or the amount, edit
   the label, open the explorer.
-- The Futures page has a history of the futures you received and sent.
+- The Futures page shows the five newest futures you received or sent, and says when none is locked.
 - The welcome screen has **Import a dump file** beside **Import a private key**.
 - The time left for every step of an import or restore, and how many payments were read.
 - **Forgot your password?** on the lock screen: the recovery words set a new one. Coins, history and labels stay as they

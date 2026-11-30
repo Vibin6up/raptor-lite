@@ -826,6 +826,8 @@ pub struct HistoryQuery {
     /// `x'0700'`). A row without `raw` (a legacy NULL) is kept only when it
     /// is in the [`Self::futures_only`] keep-set of today.
     pub futures_history: bool,
+    /// The kinds of transaction to keep (P6-X142; every kind by default).
+    pub kinds: TxKinds,
     /// Keyset cursor (Fable 020 item 3): the `(time, txid)` of the last row
     /// of the previous page. Keep only rows strictly after it in the existing
     /// order (time DESC, txid DESC) — exclusive, so pages never overlap and a
@@ -906,6 +908,59 @@ pub enum RewardTag {
     MinedAndNode,
 }
 
+/// What a transaction is (P6-X142, the Activity filter), read from its own
+/// bytes: transaction type 7 is a future; an asset create, update or mint
+/// (types 8 to 10) and any transaction with an asset output is an asset
+/// one; everything else, a row without bytes included, is plain RTM. Later
+/// spends of a matured future are plain RTM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TxKind {
+    /// A plain RTM transaction.
+    #[default]
+    Rtm,
+    /// A future.
+    Future,
+    /// An asset transaction (its RTM fee and change included).
+    Asset,
+}
+
+/// A choice of [`TxKind`]s: which ones a [`HistoryQuery`] keeps, or which
+/// ones the wallet has ([`Core::history_kinds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TxKinds {
+    /// [`TxKind::Rtm`].
+    pub rtm: bool,
+    /// [`TxKind::Future`].
+    pub futures: bool,
+    /// [`TxKind::Asset`].
+    pub assets: bool,
+}
+
+impl TxKinds {
+    /// Every kind.
+    pub const ALL: Self = Self {
+        rtm: true,
+        futures: true,
+        assets: true,
+    };
+
+    /// Whether `kind` is one of them.
+    #[must_use]
+    pub const fn has(self, kind: TxKind) -> bool {
+        match kind {
+            TxKind::Rtm => self.rtm,
+            TxKind::Future => self.futures,
+            TxKind::Asset => self.assets,
+        }
+    }
+}
+
+impl Default for TxKinds {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// One row of history (PLAN §4.7 `TxChanged(TxSummary)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxSummary {
@@ -950,6 +1005,8 @@ pub struct TxSummary {
     /// height (unconfirmed) and for a coinbase none of whose outputs pay
     /// this wallet.
     pub reward: Option<RewardTag>,
+    /// What the transaction is (P6-X142), from the same raw bytes.
+    pub kind: TxKind,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -2014,6 +2071,23 @@ impl Core {
     ) -> Result<Vec<TxSummary>, CoreError> {
         match crate::core::with_runtime(|rt| crate::queries::history_every_view(rt, from, to)) {
             Err(CoreError::NoWallet) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+
+    /// P6-X142: which kinds of transaction this wallet has ever had (a wallet
+    /// without futures and assets shows no switches for them in Activity).
+    /// No wallet reads as none; corrupt ledger data is a typed error.
+    ///
+    /// # Errors
+    /// The ledger's typed error (never secret material).
+    pub async fn history_kinds(&self) -> Result<TxKinds, CoreError> {
+        match crate::core::with_runtime(|rt| crate::queries::history_kinds(rt)) {
+            Err(CoreError::NoWallet) => Ok(TxKinds {
+                rtm: false,
+                futures: false,
+                assets: false,
+            }),
             other => other,
         }
     }
@@ -4133,6 +4207,7 @@ mod tests {
                 consolidation: false,
                 issue: None,
                 reward: None,
+                kind: TxKind::Rtm,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

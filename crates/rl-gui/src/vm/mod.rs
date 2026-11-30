@@ -69,7 +69,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{
     AssetBalance, AssetMintDraft, CoreConfig, CoreError, CoreWarning, Draft, FutureLock,
-    HistoryQuery, SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
+    HistoryQuery, SecretString, Settings, TxDetail, TxKind, TxKinds, TxSummary, UpdateInfo,
+    WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -444,12 +445,15 @@ pub enum VmResult {
         rows: Vec<TxSummary>,
     },
     /// The activity aux fetch landed (P5-B1-2 decision 1): the futures locks
-    /// (Futures filter + countdowns) and the held assets (Assets filter).
+    /// (the countdowns), the held assets (the Assets view) and the kinds of
+    /// transaction the wallet has ever had (the switches, P6-X142).
     ActivityAux {
         /// The futures locks (`Core::futures`).
         futures: Vec<FutureLock>,
         /// The held assets (`Core::assets`).
         assets: Vec<AssetBalance>,
+        /// `Core::history_kinds` (`None`: the read failed, no change).
+        kinds: Option<TxKinds>,
     },
     /// The activity aux fetch failed on the command thread (one toast).
     ActivityError,
@@ -788,7 +792,9 @@ impl fmt::Debug for VmResult {
                 "ActivityLabelRefresh {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
             ),
-            Self::ActivityAux { futures, assets } => write!(
+            Self::ActivityAux {
+                futures, assets, ..
+            } => write!(
                 f,
                 "ActivityAux {{ futures: {}, assets: {} }}",
                 futures.len(),
@@ -1692,6 +1698,7 @@ impl AppVm {
                     // P6-X130: Home's recent rows are the wallet's ordinary
                     // activity, not its futures (the Futures page owns those).
                     futures_history: false,
+                    kinds: Default::default(),
                     before: None,
                     limit: Some(5),
                 }))
@@ -3643,8 +3650,15 @@ impl AppVm {
                     self.sections.activity.dirty = true;
                     self.apply_activity_label_refresh(asset_id, &rows);
                 }
-                VmResult::ActivityAux { futures, assets } => {
+                VmResult::ActivityAux {
+                    futures,
+                    assets,
+                    kinds,
+                } => {
                     self.sections.activity.dirty = true;
+                    if let Some(k) = kinds {
+                        self.activity.note_kinds(k);
+                    }
                     self.apply_aux(futures, assets);
                 }
                 VmResult::ActivityError => {
@@ -4751,8 +4765,10 @@ impl AppVm {
     /// The screen was entered: make sure its current view gets its first
     /// page(s), fetch the futures/assets aux (the countdowns + the Assets
     /// filter) and sync. Idempotent — a re-entry with a loaded view only
-    /// refreshes the aux (local wallet queries, never network).
+    /// refreshes the aux (local wallet queries, never network). The past days
+    /// move with the calendar, so their dates are read again.
     pub fn enter_activity(&mut self) {
+        self.apply_activity_dates(self.activity.dates());
         self.activity.enter();
         self.issue_aux();
         let plan = self.activity.first_page_plan();
@@ -4768,11 +4784,53 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// The screen's `filter-selected` callback (chip index 0–4): switch the
+    /// The screen's `filter-selected` callback (chip index 0–2): switch the
     /// view, re-plan its first page and sync.
     pub fn on_activity_filter(&mut self, d: i32) {
         self.note_activity();
         self.activity.set_filter(activity::Filter::from_ui(d));
+        self.ask_first_pages();
+    }
+
+    /// The screen's `kind-toggled` callback (P6-X142: 0 RTM, 1 Futures, 2
+    /// Assets): a refused one (the last switch) is written back as it was.
+    pub fn on_activity_kind(&mut self, i: i32, on: bool) {
+        self.note_activity();
+        let kind = match i {
+            1 => TxKind::Future,
+            2 => TxKind::Asset,
+            _ => TxKind::Rtm,
+        };
+        self.activity.set_kind(kind, on);
+        self.ask_first_pages();
+    }
+
+    /// The date drop-down or its wheels changed (P6-X142).
+    pub fn on_activity_dates(&mut self, dates: activity::Dates) {
+        self.note_activity();
+        self.apply_activity_dates(dates);
+        self.ask_first_pages();
+    }
+
+    /// The choice as seconds in the zone times show in, as of now.
+    fn apply_activity_dates(&mut self, dates: activity::Dates) {
+        let range = dates.range(&*self.export_zone(), home::unix_now());
+        self.activity.set_dates(dates, range);
+    }
+
+    /// "See all" on the Futures or Assets page (P6-X142): Activity with only
+    /// that kind.
+    pub fn show_activity_of(&mut self, kind: TxKind) {
+        self.note_activity();
+        self.activity.show_only(kind);
+        self.app
+            .global::<crate::Activity>()
+            .set_label_query(Default::default());
+        self.nav_to(Screen::Activity);
+    }
+
+    /// Ask the current view's first page(s), if it needs them, and sync.
+    fn ask_first_pages(&mut self) {
         let plan = self.activity.first_page_plan();
         for ctx in plan {
             self.issue_history(ctx, None);
@@ -5009,11 +5067,15 @@ impl AppVm {
             move |core, rt| {
                 let futures = rt.block_on(core.futures());
                 let assets = rt.block_on(core.assets());
-                (futures, assets)
+                (futures, assets, rt.block_on(core.history_kinds()).ok())
             },
             move |res| match res {
-                Ok((futures, assets)) => {
-                    let _ = tx.send(VmResult::ActivityAux { futures, assets });
+                Ok((futures, assets, kinds)) => {
+                    let _ = tx.send(VmResult::ActivityAux {
+                        futures,
+                        assets,
+                        kinds,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::ActivityError);
@@ -5687,6 +5749,12 @@ impl AppVm {
     /// source-and-releases page.
     pub fn about_open_source_page(&mut self) {
         self.open_about_url(about::SOURCE_URL);
+    }
+
+    /// About's "Report a problem": the repo's issues page
+    /// ([`about::PROBLEMS_URL`]) in the browser.
+    pub fn about_open_problems_page(&mut self) {
+        self.open_about_url(about::PROBLEMS_URL);
     }
 
     /// P6-X89: the shared About-link launcher: build the per-platform
@@ -9051,6 +9119,11 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         with_vm(&v, |vm| vm.on_activity_filter(d));
     });
     let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_kind_toggled(move |i, on| {
+            with_vm(&v, |vm| vm.on_activity_kind(i, on));
+        });
+    let v = vm.clone();
     app.global::<ActivityGlobal>().on_label_changed(move |q| {
         with_vm(&v, |vm| vm.on_activity_label(q.to_string()));
     });
@@ -9105,6 +9178,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_history_row_clicked(move |txid| {
             with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
         });
+    let v = vm.clone();
+    app.global::<FuturesGlobal>().on_see_all_requested(move || {
+        with_vm(&v, |vm| vm.show_activity_of(TxKind::Future));
+    });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
@@ -9339,6 +9416,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AboutGlobal>().on_open_source_page(move || {
         with_vm(&v, |vm| vm.about_open_source_page());
+    });
+    let v = vm.clone();
+    app.global::<AboutGlobal>().on_open_problems_page(move || {
+        with_vm(&v, |vm| vm.about_open_problems_page());
     });
 
     // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
@@ -10103,6 +10184,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         });
         let lock = FutureLock {

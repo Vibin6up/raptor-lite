@@ -530,8 +530,9 @@ a set time, past its confirmation.
 
 The **Futures** screen lists your **Incoming** and **Outgoing** locks, each with its amount,
 unlock rule (blocks or time) and a live countdown. A lock is spendable when either trigger has
-fired. **History** below them lists the futures you received and sent, newest first (the last
-100), also after they are spent. **Send a future** opens the Send screen.
+fired. Without any, it says "No actively locked futures transactions detected for the addresses
+in this wallet": if you expected one, rescan the wallet. **Recent activity** below shows the five newest futures you received or sent, also after they are spent; **See all** opens
+Activity with only futures. **Send a future** opens the Send screen.
 
 To send a future, fill in the Send form as usual and press **Next**. On the review sheet, turn
 on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time from now in

@@ -40,7 +40,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Address;
 use crate::api::{
     AssetBalance, CoreError, Direction, FutureDirection, FutureLock, HistoryQuery, IssueKind,
-    RewardTag, ScriptView, Settings, TxDetail, TxStatus, TxSummary,
+    RewardTag, ScriptView, Settings, TxDetail, TxKind, TxKinds, TxStatus, TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -325,6 +325,46 @@ fn is_tracked_coin(conn: &Connection, txid: &[u8], vout: u32) -> Result<bool, Co
         |r| r.get(0),
     )
     .map_err(db_err)
+}
+
+/// P6-X142: what a transaction is, from its own bytes ([`TxKind`]).
+fn tx_kind(tx: Option<&RawTx>) -> TxKind {
+    let Some(tx) = tx else {
+        return TxKind::Rtm;
+    };
+    if tx.tx_type == TX_TYPE_FUTURE {
+        return TxKind::Future;
+    }
+    let issue = matches!(tx.tx_type, 8..=10);
+    if issue
+        || tx
+            .outputs
+            .iter()
+            .any(|o| Script::new(o.script.clone()).is_asset_script())
+    {
+        return TxKind::Asset;
+    }
+    TxKind::Rtm
+}
+
+/// P6-X142: which kinds of transaction the ledger holds: a future by its
+/// type (bytes 3-4 of `raw`, as in [`fetch_history_page`]) or its flag, an
+/// asset by a coin that carries one or by the issue types.
+pub(crate) fn history_kinds(rt: &CoreRuntime) -> Result<TxKinds, CoreError> {
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let conn = db.conn();
+    let exists = |sql: &str| -> Result<bool, CoreError> {
+        conn.query_row(sql, [], |r| r.get(0)).map_err(db_err)
+    };
+    Ok(TxKinds {
+        rtm: exists("SELECT EXISTS (SELECT 1 FROM transactions)")?,
+        futures: exists(&format!(
+            "SELECT EXISTS (SELECT 1 FROM utxos WHERE (flags & {FLAG_FUTURE_LOCKED}) != 0)              OR EXISTS (SELECT 1 FROM transactions WHERE substr(raw, 3, 2) = x'0700')"
+        ))?,
+        assets: exists(
+            "SELECT EXISTS (SELECT 1 FROM utxos WHERE asset_id IS NOT NULL) OR EXISTS              (SELECT 1 FROM transactions WHERE substr(raw, 3, 2) IN (x'0800', x'0900', x'0a00'))",
+        )?,
+    })
 }
 
 /// P6-AS8 (asset-create spec §3.4/§4): the issue kind of a decoded tx — an
@@ -692,6 +732,11 @@ fn history_rows(
                     _ => {}
                 }
             }
+            // P6-X142: the kinds the Activity switches keep.
+            let kind = tx_kind(raw_tx.as_ref());
+            if !q.kinds.has(kind) {
+                continue;
+            }
             let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
             match &q.asset_id {
                 _ if every_view => {}
@@ -729,6 +774,7 @@ fn history_rows(
                 consolidation,
                 issue,
                 reward,
+                kind,
             });
         }
         if short {
@@ -847,6 +893,11 @@ pub(crate) fn history_oracle(
                 _ => {}
             }
         }
+        // P6-X142: the kinds the Activity switches keep.
+        let kind = tx_kind(raw_tx.as_ref());
+        if !q.kinds.has(kind) {
+            continue;
+        }
         // Futures chip (Fable 020 item 1): keep only future-lock txids.
         if q.futures_only && !future_txids.contains(txid_bytes) {
             continue;
@@ -901,6 +952,7 @@ pub(crate) fn history_oracle(
             consolidation,
             issue,
             reward,
+            kind,
         });
         if out.len() >= limit {
             break;
@@ -1178,6 +1230,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         consolidation,
         issue: issue_kind(&raw_tx),
         reward,
+        kind: tx_kind(Some(&raw_tx)),
     };
     // The special fee is paid out of the inputs too: it is not a miner fee.
     let special_fee = special_fee_sats(&raw_tx).filter(|_| all_inputs_known);
@@ -1835,6 +1888,7 @@ pub(crate) fn summaries_for(
             consolidation,
             issue,
             reward,
+            kind: tx_kind(raw_tx),
         })
     };
     Ok(txids
@@ -1901,6 +1955,7 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
         consolidation,
         issue,
         reward,
+        kind: tx_kind(raw_tx.as_ref()),
     })
 }
 
@@ -2669,7 +2724,24 @@ mod tests {
                 script: p2pkh(other),
             }],
         );
+        let spend_txid = spend.txid();
         mine_at(&spend, 403);
+        // P6-X142: an asset payment (with a little RTM beside it).
+        let asset_pay = plain_tx(
+            vec![zero_input(7)],
+            vec![
+                TxOut {
+                    value: 0,
+                    script: asset_out(mine, 50),
+                },
+                TxOut {
+                    value: 300,
+                    script: p2pkh(mine),
+                },
+            ],
+        );
+        let asset_txid = asset_pay.txid();
+        mine_at(&asset_pay, 403);
         // A sent future: consumes our normal coin, pays an external address.
         let mut sent = future_tx_hist(
             vec![TxOut {
@@ -2729,6 +2801,33 @@ mod tests {
             got,
             history_oracle(&rt, &q).expect("oracle"),
             "batched path diverged from the oracle"
+        );
+        // P6-X142: one kind at a time, and all of them (the asset payment
+        // above carries RTM too, so it is in the base view).
+        let ask = |rtm: bool, futures: bool, assets: bool| {
+            let q = HistoryQuery {
+                kinds: TxKinds {
+                    rtm,
+                    futures,
+                    assets,
+                },
+                ..Default::default()
+            };
+            let rows = history(&rt, &q).expect("kinds");
+            assert_eq!(rows, history_oracle(&rt, &q).expect("oracle"), "{q:?}");
+            rows.iter().map(|t| (t.txid, t.kind)).collect::<Vec<_>>()
+        };
+        let futures_rows: Vec<_> = ids.iter().map(|t| (*t, TxKind::Future)).collect();
+        assert_eq!(ask(false, true, false), futures_rows);
+        assert_eq!(
+            ask(true, false, false),
+            vec![(spend_txid, TxKind::Rtm), (normal_txid, TxKind::Rtm)]
+        );
+        assert_eq!(ask(false, false, true), vec![(asset_txid, TxKind::Asset)]);
+        assert_eq!(ask(true, true, true).len(), 6);
+        assert_eq!(
+            history_kinds(&rt).expect("kinds of the wallet"),
+            TxKinds::ALL
         );
         // `futures_only` keeps its meaning: only the still-unspent
         // future-locked coin (the chip is unchanged by this card).

@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
-use rl_core::api::{AssetBalance, FutureDirection, FutureLock, TxStatus, TxSummary};
+use rl_core::api::{AssetBalance, FutureDirection, FutureLock, TxKind, TxStatus, TxSummary};
 use rl_core::{AssetMeta, BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
@@ -45,6 +45,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -60,6 +61,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -688,14 +690,20 @@ fn activity_filters_switch() {
     );
     assert!(recv.iter().all(|r| r.trailing.as_str().starts_with('+')));
 
-    // Futures (chip 3): the lock row with its countdown.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Futures filter")
-        .next()
-        .expect("the Futures chip")
-        .mock_single_click(PointerEventButton::Left);
-    vm.lock()
-        .expect("vm lock")
-        .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
+    // Only futures (P6-X142: the RTM and Assets switches off): the lock row
+    // with its countdown. The last switch left on cannot go off.
+    click(&app, "All filter");
+    click(&app, "RTM filter");
+    click(&app, "Assets filter");
+    click(&app, "Futures filter");
+    assert!(activity(&app).get_kind_futures(), "the last one stays on");
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[TxSummary {
+            kind: TxKind::Future,
+            ..tx(90, 450, TxStatus::Confirmed, -2_000_000_000)
+        }],
+    );
     let fut = activity(&app).get_rows();
     assert_eq!(fut.row_count(), 1, "Futures shows the lock row");
     // P6-X111: the lock row carries its badge in the countdown slot.
@@ -711,11 +719,9 @@ fn activity_filters_switch() {
         "the unlock badge renders ({word})"
     );
 
-    // Assets (chip 4): the per-asset rows, titled by the asset name.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Assets filter")
-        .next()
-        .expect("the Assets chip")
-        .mock_single_click(PointerEventButton::Left);
+    // Only assets: the per-asset rows, titled by the asset name.
+    click(&app, "Assets filter");
+    click(&app, "Futures filter");
     vm.lock().expect("vm lock").apply_activity_page(
         Some("aaaa1111".to_owned()),
         &[tx(5, 500, TxStatus::Final, -1_000_000)],
@@ -728,11 +734,10 @@ fn activity_filters_switch() {
         "the row is titled by the asset name"
     );
 
-    // Back to All.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "All filter")
-        .next()
-        .expect("the All chip")
-        .mock_single_click(PointerEventButton::Left);
+    // Back to everything.
+    click(&app, "RTM filter");
+    click(&app, "Futures filter");
+    assert!(!activity(&app).get_narrowed());
     vm.lock().expect("vm lock").apply_activity_page(
         None,
         &[
@@ -1374,7 +1379,7 @@ fn search_then_clear_pages_all_from_its_own_last_row() {
     assert_eq!(activity(&app).get_rows().row_count(), 200);
 }
 
-/// Fable 059 item 3, on screen: the Futures page is still in flight when the
+/// Fable 059 item 3, on screen: the Received page is still in flight when the
 /// user taps All; it lands after All's page and is dropped (an older
 /// generation): All's rows and paging state stay as they were.
 #[test]
@@ -1384,10 +1389,10 @@ fn a_late_page_of_the_previous_chip_is_dropped() {
     let all = core_page(&wallet, |_| true, None);
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
 
-    click(&app, "Futures filter");
+    click(&app, "Received filter");
     let stale_gen = vm.lock().expect("vm lock").activity().generation();
-    // Futures' answer: three old rows the All page does not hold.
-    let futures: Vec<TxSummary> = wallet[300..303].to_vec();
+    // Its answer: three old rows the All page does not hold.
+    let late: Vec<TxSummary> = wallet[300..303].to_vec();
 
     click(&app, "All filter");
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
@@ -1395,11 +1400,11 @@ fn a_late_page_of_the_previous_chip_is_dropped() {
 
     vm.lock()
         .expect("vm lock")
-        .apply_activity_page_at(stale_gen, None, &futures);
+        .apply_activity_page_at(stale_gen, None, &late);
     assert_eq!(
         activity(&app).get_rows().row_count(),
         200,
-        "the late Futures rows never show under All"
+        "the late rows never show under All"
     );
     assert_eq!(
         vm.lock().expect("vm lock").activity().next_page_plan(),
@@ -1419,7 +1424,7 @@ fn asset_rows_sharing_a_txid_both_confirm_on_a_zero_net_flush() {
         Vec::new(),
         vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
     );
-    click(&app, "Assets filter");
+    click(&app, "RTM filter");
     let mut t = tx(7, 500, TxStatus::Unconfirmed, 0);
     t.height = None;
     for id in ["aaaa1111", "bbbb2222"] {
@@ -2291,7 +2296,7 @@ fn one_failing_asset_leaves_the_other_loading_and_paging() {
         Vec::new(),
         vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
     );
-    click(&app, "Assets filter");
+    click(&app, "RTM filter");
     {
         let mut v = vm.lock().expect("vm lock");
         v.note_activity_page_in_flight();
