@@ -2336,6 +2336,9 @@ msgstr "全 {} 件のうち1件目を送信中…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "「優先」で再送金すると同じコインを使うため、成立し得るのはどちらか一方だけです。"
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "アセットの送金には取引手数料として RTM が必要です。先にアセットを送金せずに RTM をすべて送金すると、後でアセットを移動するには、このウォレットに RTM を送り直す必要があります。"
+
 msgid "Sending disabled"
 msgstr "送金不可"
 
@@ -3493,9 +3496,6 @@ msgstr "あなたのアドレス"
 
 msgid "Your answer was not saved. Try again."
 msgstr "回答が保存されませんでした。もう一度お試しください。"
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "アセットはこのウォレットに留まります。アセットも移動する場合は、RTM より先にアセットを送金してください。アセットの送金には手数料として RTM が必要です。"
 
 msgid "Your code"
 msgstr "コード"

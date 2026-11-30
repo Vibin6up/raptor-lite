@@ -2348,6 +2348,9 @@ msgstr "正在发送第 1 笔，共 {} 笔…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "选择“优先”重新发送会动用同一批币，因此两笔交易最多只有一笔能成功。"
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "发送资产需要 RTM 支付交易手续费。如果您未先发送资产就发送了全部 RTM，以后要转移这些资产时，就必须再向此钱包发送 RTM。"
+
 msgid "Sending disabled"
 msgstr "发送已禁用"
 
@@ -3508,9 +3511,6 @@ msgstr "您的地址"
 
 msgid "Your answer was not saved. Try again."
 msgstr "您的答案未保存。请重试。"
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "您的资产仍保留在此钱包中。若要一并转移，请先发送它们，再发送 RTM，因为发送资产需要 RTM 作为手续费。"
 
 msgid "Your code"
 msgstr "您的验证码"

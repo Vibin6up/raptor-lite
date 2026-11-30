@@ -2300,6 +2300,9 @@ msgstr "Invio 1 di {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Inviare di nuovo con Priorità usa le stesse monete, quindi solo uno dei due invii può andare a buon fine."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Per inviare gli asset servono RTM per pagare la commissione di transazione. Se invii tutti i tuoi RTM senza prima inviare gli asset, dovrai inviare di nuovo RTM a questo portafoglio per poter trasferire gli asset in seguito."
+
 msgid "Sending disabled"
 msgstr "Invio disabilitato"
 
@@ -3454,9 +3457,6 @@ msgstr "I tuoi indirizzi"
 
 msgid "Your answer was not saved. Try again."
 msgstr "La risposta non è stata salvata. Riprova."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "I tuoi asset restano in questo portafoglio. Per spostarli anche, inviali prima dei tuoi RTM, perché per inviarli serve RTM per la commissione."
 
 msgid "Your code"
 msgstr "Il tuo codice"

@@ -1269,10 +1269,10 @@ msgid "I have saved this"
 msgstr "Я зберіг(-ла) код"
 
 msgid "I understand — locked over one year"
-msgstr "Розумію, що кошти буде заблоковано понад рік"
+msgstr "Розумію: блокування понад рік"
 
 msgid "I understand — locked over ten years"
-msgstr "Розумію, що кошти буде заблоковано понад десять років"
+msgstr "Розумію: блокування понад десять років"
 
 msgid "I understand, make a new address"
 msgstr "Розумію. Створити нову адресу"
@@ -1992,7 +1992,7 @@ msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Прохід {}: повторно перевіряємо, які монети вже витрачено, і шукаємо нові адреси"
 
 msgid "Passphrase (optional)"
-msgstr "Парольна фраза (необов'язково)"
+msgstr "Парольна фраза (необов.)"
 
 msgid "Password"
 msgstr "Пароль"
@@ -2341,6 +2341,9 @@ msgstr "Надсилання транзакції 1 з {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Повторне надсилання з рівнем «Пріоритетний» витрачає ті самі монети, тому мережа може підтвердити лише один із двох платежів."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Для надсилання активів потрібні RTM для сплати комісії за транзакцію. Якщо ви надішлете всі свої RTM, не надіславши спершу активи, вам доведеться знову надіслати RTM на цей гаманець, щоб згодом переказати активи."
 
 msgid "Sending disabled"
 msgstr "Надсилання недоступне"
@@ -3502,9 +3505,6 @@ msgstr "Ваші адреси"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Вашу відповідь не збережено. Спробуйте ще раз."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Ваші активи залишаються в цьому гаманці. Щоб перенести й активи, надішліть їх перш ніж переказувати RTM. Для сплати комісії за надсилання активів потрібні монети RTM."
 
 msgid "Your code"
 msgstr "Ваш код"

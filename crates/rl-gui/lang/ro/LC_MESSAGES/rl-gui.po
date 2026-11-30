@@ -1254,10 +1254,10 @@ msgid "I have saved this"
 msgstr "Am salvat codul"
 
 msgid "I understand — locked over one year"
-msgstr "Înțeleg că fondurile rămân blocate mai mult de un an"
+msgstr "Înțeleg: blocare de peste un an"
 
 msgid "I understand — locked over ten years"
-msgstr "Înțeleg că fondurile rămân blocate mai mult de zece ani"
+msgstr "Înțeleg: blocare de peste zece ani"
 
 msgid "I understand, make a new address"
 msgstr "Înțeleg, creează o adresă nouă"
@@ -2314,6 +2314,9 @@ msgstr "Se trimite tranzacția 1 din {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Dacă retrimiteți cu opțiunea Prioritar, se folosesc aceleași monede. Numai una dintre cele două tranzacții poate fi confirmată."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Pentru a trimite active, aveți nevoie de RTM ca să plătiți comisionul de tranzacție. Dacă trimiteți întregul sold în RTM fără să trimiteți mai întâi activele, va trebui să trimiteți din nou RTM în acest portofel pentru a putea transfera activele mai târziu."
 
 msgid "Sending disabled"
 msgstr "Trimitere dezactivată"
@@ -3466,9 +3469,6 @@ msgstr "Adresele dvs."
 
 msgid "Your answer was not saved. Try again."
 msgstr "Răspunsul dvs. nu a fost salvat. Încercați din nou."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Activele rămân în acest portofel. Pentru a le muta și pe ele, trimiteți-le înainte de a trimite RTM, deoarece aveți nevoie de RTM pentru a plăti comisionul."
 
 msgid "Your code"
 msgstr "Codul dvs."

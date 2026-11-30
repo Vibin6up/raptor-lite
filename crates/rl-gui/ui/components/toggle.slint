@@ -15,6 +15,13 @@ export component KitToggle inherits FocusScope {
     in property<bool> disabled: false;
     in-out property<bool> checked: false;
     callback changed;
+    // P6-L9: the width the switch may take (0 = as wide as its label). A longer
+    // label wraps and the switch grows with it: "Check asset names with the
+    // Raptoreum explorer" pushed the whole Settings column out of a 480 px window
+    // in 14 languages.
+    in property<length> room: 0px;
+    private property<length> zone: Theme.s7 + Theme.s4 + Theme.s2;
+    private property<bool> tight: root.room > 0px && one-line-t.preferred-width + root.zone > root.room;
 
     function do-toggle() {
         if (root.disabled) {
@@ -37,9 +44,8 @@ export component KitToggle inherits FocusScope {
     // root.width - s7 - s4, so without the gap the label's last glyph lands under
     // the track (the measured label width is also slightly short of the rendered
     // one, which the gap absorbs).
-    width: max(label-t.width + Theme.s7 + Theme.s4 + Theme.s2,
-               Theme.s7 + Theme.s4 + Theme.s2);
-    height: Theme.s7;
+    width: root.tight ? root.room : one-line-t.preferred-width + root.zone;
+    height: max(Theme.s7, label-t.preferred-height);
     enabled: !root.disabled;
 
     // P6-MT1a a11y: the switch's name lives on the root, and the inherited
@@ -74,10 +80,21 @@ export component KitToggle inherits FocusScope {
         target-height: root.height;
     }
 
+    // The label's width on one line, drawn or not (`label-t` itself may wrap).
+    one-line-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: root.label;
+        font-size: Theme.t-body;
+        font-weight: 400;
+    }
+
     label-t := Text {
         accessible-role: none;
         x: 0;
         y: (root.height - self.height) / 2;
+        width: root.tight ? root.room - root.zone : self.preferred-width;
+        wrap: root.tight ? TextWrap.word-wrap : TextWrap.no-wrap;
         text: root.label;
         color: root.disabled ? Theme.muted : Theme.text;
         font-size: Theme.t-body;

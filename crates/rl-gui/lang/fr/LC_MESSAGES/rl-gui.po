@@ -1257,10 +1257,10 @@ msgid "I have saved this"
 msgstr "J’ai conservé ce code"
 
 msgid "I understand — locked over one year"
-msgstr "Je comprends — fonds verrouillés pendant plus d’un an"
+msgstr "Je comprends : blocage de plus d’un an"
 
 msgid "I understand — locked over ten years"
-msgstr "Je comprends — fonds verrouillés pendant plus de dix ans"
+msgstr "Je comprends : blocage de plus de dix ans"
 
 msgid "I understand, make a new address"
 msgstr "J'ai compris, créer une nouvelle adresse"
@@ -1605,7 +1605,7 @@ msgid "Mint to"
 msgstr "Adresse de destination"
 
 msgid "Mint to another wallet?"
-msgstr "Émettre les jetons à destination d’un autre portefeuille ?"
+msgstr "Émettre vers un autre portefeuille ?"
 
 msgid "Mint to {}"
 msgstr "Adresse de destination : {}"
@@ -2317,6 +2317,9 @@ msgstr "Envoi de la transaction 1 sur {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Relancer l'envoi avec l'option « Prioritaire » utilise les mêmes pièces. Un seul des deux envois pourra aboutir."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "L’envoi d’actifs nécessite des RTM pour payer les frais de transaction. Si vous envoyez tous vos RTM sans envoyer d’abord vos actifs, vous devrez renvoyer des RTM vers ce portefeuille pour transférer les actifs plus tard."
 
 msgid "Sending disabled"
 msgstr "Envoi désactivé"
@@ -3463,9 +3466,6 @@ msgstr "Vos adresses"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Votre réponse n'a pas été enregistrée. Réessayez."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Vos actifs restent dans ce portefeuille. Pour les déplacer également, envoyez-les avant votre RTM, car leur envoi nécessite du RTM pour les frais."
 
 msgid "Your code"
 msgstr "Votre code"

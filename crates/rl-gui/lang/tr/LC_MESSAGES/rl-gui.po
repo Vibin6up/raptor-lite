@@ -1287,7 +1287,7 @@ msgid "IPFS hash (optional)"
 msgstr "IPFS özeti (isteğe bağlı)"
 
 msgid "Idle minutes"
-msgstr "Boşta kalma süresi (dakika)"
+msgstr "Boşta kalma (dk)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Bu cüzdan dosyasını kaybederseniz ve dosyanın yedeği yoksa, yeni bir adrese gönderilen tüm coinler kaybolur."
@@ -1530,7 +1530,7 @@ msgid "Lost your authenticator"
 msgstr "Kimlik doğrulama uygulamanıza erişiminizi mi kaybettiniz?"
 
 msgid "Lost your authenticator?"
-msgstr "Kimlik doğrulama uygulamanıza erişiminizi mi kaybettiniz?"
+msgstr "Kimlik doğrulama uygulamanızı mı kaybettiniz?"
 
 msgid "Make this a Future"
 msgstr "Vadeli gönderime dönüştür"
@@ -1614,7 +1614,7 @@ msgid "Mint to"
 msgstr "Basım alıcısı"
 
 msgid "Mint to another wallet?"
-msgstr "Basılan tokenler başka bir cüzdana gönderilsin mi?"
+msgstr "Başka bir cüzdana basılsın mı?"
 
 msgid "Mint to {}"
 msgstr "Basım alıcısı: {}"
@@ -2332,6 +2332,9 @@ msgstr "1 / {} işlem gönderiliyor…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Öncelikli düzeyde yeniden göndermek aynı coinleri harcar. Bu yüzden iki işlemden yalnızca biri gerçekleşebilir."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Varlık göndermek için işlem ücretini RTM ile ödemeniz gerekir. Varlıklarınızı göndermeden önce tüm RTM bakiyenizi gönderirseniz, varlıklarınızı daha sonra aktarabilmek için bu cüzdana yeniden RTM göndermeniz gerekir."
 
 msgid "Sending disabled"
 msgstr "Gönderim devre dışı"
@@ -3493,9 +3496,6 @@ msgstr "Adresleriniz"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Cevabınız kaydedilmedi. Tekrar deneyin."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Varlıklarınız bu cüzdanda kalır. Bunları da taşımak istiyorsanız önce varlıklarınızı, ardından RTM’nizi gönderin. Varlık gönderim ücretini ödemek için RTM gerekir."
 
 msgid "Your code"
 msgstr "Kodunuz"

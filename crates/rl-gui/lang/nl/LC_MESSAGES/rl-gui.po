@@ -2267,6 +2267,9 @@ msgstr "Verzenden 1 van {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Bij opnieuw verzenden met Prioriteit worden dezelfde munten gebruikt. Hoogstens één van beide transacties kan doorgaan."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Om assets te verzenden, hebt u RTM nodig om de transactiekosten te betalen. Als u al uw RTM verzendt zonder eerst uw assets te verzenden, moet u opnieuw RTM naar deze wallet verzenden om de assets later te kunnen overdragen."
+
 msgid "Sending disabled"
 msgstr "Verzenden uitgeschakeld"
 
@@ -3421,9 +3424,6 @@ msgstr "Uw adressen"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Uw antwoord is niet opgeslagen. Probeer het opnieuw."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Uw assets blijven in deze wallet. Wilt u ze ook verplaatsen, verzend ze dan voordat u uw RTM verzendt. U hebt RTM nodig om de verzendkosten voor uw assets te betalen."
 
 msgid "Your code"
 msgstr "Uw code"

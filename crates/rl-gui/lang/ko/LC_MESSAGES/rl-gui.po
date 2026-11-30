@@ -2339,6 +2339,9 @@ msgstr "전체 {}건 중 첫 거래 전송 중…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "수수료를 ‘우선’으로 설정해 다시 보내면 같은 코인을 사용하므로 두 거래 중 하나만 처리될 수 있습니다."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "자산을 보내려면 거래 수수료로 RTM이 필요합니다. 자산을 먼저 보내지 않고 RTM을 모두 보내면, 나중에 자산을 옮기기 위해 이 지갑으로 RTM을 다시 보내야 합니다."
+
 msgid "Sending disabled"
 msgstr "전송 불가"
 
@@ -3499,9 +3502,6 @@ msgstr "내 주소"
 
 msgid "Your answer was not saved. Try again."
 msgstr "답변이 저장되지 않았습니다. 다시 시도해 주세요."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "자산은 이 지갑에 남습니다. 자산도 옮기려면 RTM을 보내기 전에 자산부터 보내세요. 자산 전송 수수료는 RTM으로 지불해야 합니다."
 
 msgid "Your code"
 msgstr "코드"

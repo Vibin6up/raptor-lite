@@ -1278,7 +1278,7 @@ msgid "IPFS hash (optional)"
 msgstr "Hash IPFS (volitelný)"
 
 msgid "Idle minutes"
-msgstr "Doba nečinnosti v minutách"
+msgstr "Nečinnost (min)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Pokud ztratíte soubor této peněženky a nemáte jeho zálohu, mince odeslané na novou adresu se ztratí."
@@ -2317,6 +2317,9 @@ msgstr "Odesílání 1 z {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Při opětovném odeslání se sazbou „Prioritní“ se použijí stejné mince, takže se může potvrdit jen jedna z obou transakcí."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "K odeslání aktiv potřebujete RTM na transakční poplatek. Pokud odešlete celý zůstatek v RTM, aniž byste nejprve odeslali aktiva, budete muset poslat RTM zpět do této peněženky, abyste mohli aktiva odeslat později."
 
 msgid "Sending disabled"
 msgstr "Odesílání zakázáno"
@@ -3478,9 +3481,6 @@ msgstr "Vaše adresy"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Vaše odpověď nebyla uložena. Zkuste to znovu."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Vaše aktiva zůstávají v této peněžence. Chcete-li je také přesunout, odešlete je dříve, než odešlete RTM, protože k odeslání aktiv potřebujete RTM na poplatek."
 
 msgid "Your code"
 msgstr "Váš kód"

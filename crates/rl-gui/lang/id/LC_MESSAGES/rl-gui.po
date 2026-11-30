@@ -1257,7 +1257,7 @@ msgid "IPFS hash (optional)"
 msgstr "Hash IPFS (opsional)"
 
 msgid "Idle minutes"
-msgstr "Waktu tidak aktif (menit)"
+msgstr "Menit tanpa aktivitas"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Jika file dompet ini hilang dan Anda tidak memiliki cadangannya, semua koin yang dikirim ke alamat baru akan hilang."
@@ -2278,6 +2278,9 @@ msgstr "Mengirim 1 dari {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Mengirim ulang dengan Prioritas menggunakan koin yang sama, jadi hanya satu dari dua yang bisa berhasil."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Untuk mengirim aset, Anda memerlukan RTM guna membayar biaya transaksi. Jika Anda mengirim seluruh saldo RTM tanpa mengirim aset terlebih dahulu, Anda harus mengirim RTM kembali ke dompet ini agar dapat memindahkan aset tersebut nanti."
 
 msgid "Sending disabled"
 msgstr "Pengiriman dinonaktifkan"
@@ -3424,9 +3427,6 @@ msgstr "Alamat Anda"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Jawaban Anda tidak disimpan. Coba lagi."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Aset Anda tetap di dompet ini. Jika Anda juga ingin memindahkannya, kirim aset tersebut sebelum mengirim RTM Anda karena biaya pengiriman aset dibayar dengan RTM."
 
 msgid "Your code"
 msgstr "Kode Anda"

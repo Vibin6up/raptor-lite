@@ -447,7 +447,7 @@ msgid "Back up first:"
 msgstr "Haga una copia de seguridad primero:"
 
 msgid "Back up the wallet file"
-msgstr "Guardar una copia de seguridad del archivo de la billetera"
+msgstr "Respaldar el archivo de la billetera"
 
 msgid "Back up the wallet file (encrypted)"
 msgstr "Crear una copia cifrada del archivo de la billetera"
@@ -2321,6 +2321,9 @@ msgstr "Enviando 1 de {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Si vuelve a enviar con Prioridad, se usarán las mismas monedas. Como máximo, uno de los dos envíos podrá confirmarse."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Para enviar activos, necesita RTM para pagar la comisión de la transacción. Si envía todos sus RTM sin enviar antes sus activos, tendrá que volver a enviar RTM a esta billetera para transferir los activos más adelante."
+
 msgid "Sending disabled"
 msgstr "Envío desactivado"
 
@@ -3475,9 +3478,6 @@ msgstr "Sus direcciones"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Su respuesta no se guardó. Inténtelo de nuevo."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Sus activos permanecen en esta billetera. Para moverlos también, envíelos antes de su RTM, ya que enviarlos requiere RTM para la comisión."
 
 msgid "Your code"
 msgstr "Su código"

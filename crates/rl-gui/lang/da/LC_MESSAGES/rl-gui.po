@@ -2303,6 +2303,9 @@ msgstr "Sender 1 af {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Hvis du sender igen med Prioritet, bruges de samme mønter, så kun én af de to overførsler kan gå igennem."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Du skal bruge RTM til at betale transaktionsgebyret, når du sender aktiver. Hvis du sender alle dine RTM uden først at sende dine aktiver, skal du sende RTM tilbage til denne tegnebog for at kunne overføre aktiverne senere."
+
 msgid "Sending disabled"
 msgstr "Afsendelse deaktiveret"
 
@@ -3454,9 +3457,6 @@ msgstr "Dine adresser"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Dit svar blev ikke gemt. Prøv igen."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Dine aktiver forbliver i denne tegnebog. Hvis du også vil flytte dem, skal du sende dem, før du sender dine RTM, da gebyret skal betales i RTM."
 
 msgid "Your code"
 msgstr "Din kode"

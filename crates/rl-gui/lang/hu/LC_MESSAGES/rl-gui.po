@@ -1269,10 +1269,10 @@ msgid "I have saved this"
 msgstr "Elmentettem"
 
 msgid "I understand — locked over one year"
-msgstr "Tudomásul veszem, hogy a zárolás egy évnél tovább tart"
+msgstr "Értem: a zárolás egy évnél tovább tart"
 
 msgid "I understand — locked over ten years"
-msgstr "Tudomásul veszem, hogy a zárolás tíz évnél tovább tart"
+msgstr "Értem: a zárolás tíz évnél tovább tart"
 
 msgid "I understand, make a new address"
 msgstr "Értem, kérek új címet"
@@ -2339,6 +2339,9 @@ msgstr "1 / {} küldése…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Ha a Prioritás díjbeállítással küldi újra, a két tranzakció ugyanazokat az érméket költené el. Ezért legfeljebb az egyik teljesülhet."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Az eszközök küldésekor a tranzakciós díjat RTM-ben kell megfizetnie. Ha a teljes RTM-egyenlegét elküldi anélkül, hogy előbb elküldené az eszközeit, újra RTM-et kell küldenie ebbe a tárcába, hogy később áthelyezhesse az eszközeit."
+
 msgid "Sending disabled"
 msgstr "Küldés letiltva"
 
@@ -3399,7 +3402,7 @@ msgid "Welcome"
 msgstr "Üdvözöljük"
 
 msgid "Welcome to Raptor Lite"
-msgstr "Üdvözöljük a Raptor Lite alkalmazásban!"
+msgstr "Üdvözli Önt a Raptor Lite"
 
 msgid "What a future is"
 msgstr "Mi az időzárolt utalás?"
@@ -3499,9 +3502,6 @@ msgstr "Saját címek"
 
 msgid "Your answer was not saved. Try again."
 msgstr "A válasz mentése nem sikerült. Próbálja újra."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Az eszközei ebben a tárcában maradnak. Ha ezeket is át szeretné helyezni, az RTM elküldése előtt küldje el őket, mert az eszközök küldési díját RTM-ben kell fizetni."
 
 msgid "Your code"
 msgstr "A kódja"

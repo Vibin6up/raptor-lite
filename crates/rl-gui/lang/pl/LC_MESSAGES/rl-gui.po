@@ -1281,7 +1281,7 @@ msgid "IPFS hash (optional)"
 msgstr "Skrót IPFS (opcjonalnie)"
 
 msgid "Idle minutes"
-msgstr "Czas bezczynności (min)"
+msgstr "Bezczynność (min)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Jeśli stracisz ten plik portfela i nie masz jego kopii zapasowej, stracisz wszystkie monety wysłane na nowy adres."
@@ -2317,6 +2317,9 @@ msgstr "Wysyłanie 1 z {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Ponowne wysłanie z opcją „Priorytetowa” wykorzystuje te same monety. Tylko jedna z tych dwóch transakcji może zostać zrealizowana."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Do wysłania aktywów potrzebne są RTM na opłatę transakcyjną. Jeśli wyślesz wszystkie swoje RTM, nie wysyłając najpierw aktywów, trzeba będzie ponownie przesłać RTM do tego portfela, aby móc później przenieść aktywa."
 
 msgid "Sending disabled"
 msgstr "Wysyłanie wyłączone"
@@ -3478,9 +3481,6 @@ msgstr "Twoje adresy"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Twoja odpowiedź nie została zapisana. Spróbuj ponownie."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Twoje aktywa pozostają w tym portfelu. Aby je również przenieść, wyślij je przed RTM, ponieważ ich wysłanie wymaga RTM na opłatę."
 
 msgid "Your code"
 msgstr "Twój kod"

@@ -1284,7 +1284,7 @@ msgid "IPFS hash (optional)"
 msgstr "Mã băm IPFS (tùy chọn)"
 
 msgid "Idle minutes"
-msgstr "Số phút không hoạt động"
+msgstr "Phút không hoạt động"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Nếu mất tệp ví này mà không có bản sao lưu, bạn sẽ mất toàn bộ số coin được gửi đến địa chỉ mới."
@@ -2332,6 +2332,9 @@ msgstr "Đang gửi giao dịch 1/{}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Gửi lại ở mức Ưu tiên sẽ chi cùng các coin, nên tối đa một trong hai giao dịch có thể thành công."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Để gửi tài sản, bạn cần RTM để trả phí giao dịch. Nếu bạn gửi hết RTM mà không gửi tài sản trước, bạn sẽ phải gửi RTM trở lại ví này để có thể chuyển tài sản sau này."
 
 msgid "Sending disabled"
 msgstr "Không thể gửi"
@@ -3493,9 +3496,6 @@ msgstr "Địa chỉ của bạn"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Câu trả lời của bạn không được lưu. Hãy thử lại."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Tài sản của bạn vẫn nằm trong ví này. Để chuyển cả tài sản, hãy gửi tài sản trước khi gửi RTM, vì bạn cần RTM để trả phí gửi tài sản."
 
 msgid "Your code"
 msgstr "Mã của bạn"

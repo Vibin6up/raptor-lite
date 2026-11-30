@@ -1161,10 +1161,10 @@ msgid "I have saved this"
 msgstr "Nai-save ko na ito"
 
 msgid "I understand — locked over one year"
-msgstr "Naiintindihan ko — naka-lock nang mahigit isang taon"
+msgstr "Nauunawaan ko: naka-lock nang mahigit isang taon"
 
 msgid "I understand — locked over ten years"
-msgstr "Naiintindihan ko — naka-lock nang mahigit sampung taon"
+msgstr "Nauunawaan ko: naka-lock nang mahigit sampung taon"
 
 msgid "I understand, make a new address"
 msgstr "Naiintindihan ko, gumawa ng bagong address"
@@ -1179,7 +1179,7 @@ msgid "IPFS hash (optional)"
 msgstr "IPFS hash (opsyonal)"
 
 msgid "Idle minutes"
-msgstr "Minutong walang aktibidad"
+msgstr "Walang galaw (min)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Kung mawala ang file ng wallet na ito at wala kang backup nito, mawawala ang anumang coin na ipinadala sa isang bagong address."
@@ -2131,6 +2131,9 @@ msgstr "Ipinapadala ang 1 sa {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Kung magpapadala ka ulit sa Priority, parehong mga coin ang gagamitin, kaya isa lang sa dalawang transaksyon ang maaaring makumpirma."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Kailangan ng RTM para sa bayad sa transaksyon kapag nagpapadala ng mga asset. Kung ipapadala mo ang lahat ng RTM mo nang hindi muna ipinapadala ang mga asset mo, kailangan mong magpadala ulit ng RTM sa wallet na ito para mailipat ang mga asset sa ibang pagkakataon."
 
 msgid "Sending disabled"
 msgstr "Hindi puwedeng magpadala"
@@ -3268,9 +3271,6 @@ msgstr "Ang iyong mga address"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Hindi na-save ang iyong sagot. Subukan ulit."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Mananatili sa wallet na ito ang iyong mga asset. Kung gusto mo ring ilipat ang mga ito, ipadala ang mga ito bago mo ipadala ang iyong RTM, dahil kailangan ng RTM para sa bayad sa pagpapadala."
 
 msgid "Your code"
 msgstr "Ang iyong code"

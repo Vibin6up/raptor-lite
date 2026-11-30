@@ -2199,7 +2199,7 @@ msgid "Review future send"
 msgstr "Se over den tidslåste betalingen"
 
 msgid "Review input consolidation"
-msgstr "Se over sammenslåingen av transaksjonsinnganger"
+msgstr "Se over sammenslåingen av innganger"
 
 msgid "Review send"
 msgstr "Se over betalingen"
@@ -2320,6 +2320,9 @@ msgstr "Sender 1 av {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Sender du på nytt med Prioritet, brukes de samme myntene. Bare én av de to sendingene kan gå gjennom."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "For å sende aktiva trenger du RTM til å betale transaksjonsgebyret. Hvis du sender hele RTM-saldoen din uten først å sende aktivaene dine, må du sende RTM tilbake til denne lommeboken for å kunne overføre aktivaene senere."
 
 msgid "Sending disabled"
 msgstr "Sending deaktivert"
@@ -3478,9 +3481,6 @@ msgstr "Adressene dine"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Svaret ditt ble ikke lagret. Prøv igjen."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Aktivaene dine forblir i denne lommeboken. Hvis du også vil flytte dem, må du sende dem før du sender RTM. Du trenger RTM for å betale gebyret."
 
 msgid "Your code"
 msgstr "Koden din"

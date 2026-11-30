@@ -2303,6 +2303,9 @@ msgstr "Menghantar 1 daripada {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Penghantaran semula dengan pilihan Keutamaan menggunakan syiling yang sama. Hanya satu daripada dua transaksi itu boleh berjaya."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Anda memerlukan RTM untuk membayar yuran transaksi semasa menghantar aset. Jika anda menghantar semua RTM tanpa menghantar aset anda terlebih dahulu, anda perlu menghantar RTM semula ke dompet ini untuk memindahkan aset tersebut kemudian."
+
 msgid "Sending disabled"
 msgstr "Penghantaran dilumpuhkan"
 
@@ -3457,9 +3460,6 @@ msgstr "Alamat anda"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Jawapan anda tidak disimpan. Cuba lagi."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Aset anda kekal dalam dompet ini. Untuk memindahkannya juga, hantar aset tersebut sebelum menghantar RTM anda kerana yuran penghantaran aset perlu dibayar dalam RTM."
 
 msgid "Your code"
 msgstr "Kod anda"

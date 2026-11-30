@@ -86,6 +86,9 @@ export component KitField inherits Rectangle {
         accessible-role: none;
         x: 0;
         y: 0;
+        // P6-L9: a label wider than its field ran over the field beside it.
+        width: root.width;
+        overflow: elide;
         text: root.label;
         color: Theme.muted;
         // P6-UI1: labels are read first, so `t-label` (13/500), not caption grey.

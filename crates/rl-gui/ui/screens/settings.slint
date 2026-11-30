@@ -647,6 +647,7 @@ export component SettingsScreen inherits Rectangle {
 
                             name-check-toggle := KitToggle {
                                 label: @tr("Check asset names with the Raptoreum explorer");
+                                room: form-flick.width - 2 * Theme.s3;
                                 checked <=> Settings.services-name-check;
                                 changed => {
                                     Settings.services-name-check-changed(self.checked);
@@ -710,6 +711,7 @@ export component SettingsScreen inherits Rectangle {
                             : @tr("never fetch previews");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
+                    wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
                     accessible-label: ipfs-caption-t.text;
                 }

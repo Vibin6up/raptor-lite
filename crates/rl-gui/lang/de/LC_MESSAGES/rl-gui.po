@@ -2273,6 +2273,9 @@ msgstr "Sende 1 von {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Wenn Sie erneut mit Priorität senden, werden dieselben Coins verwendet. Daher kann höchstens eine der beiden Transaktionen bestätigt werden."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Zum Senden von Assets benötigen Sie RTM für die Transaktionsgebühr. Wenn Sie Ihr gesamtes RTM-Guthaben senden, ohne vorher Ihre Assets zu senden, müssen Sie wieder RTM an dieses Wallet senden, um die Assets später zu übertragen."
+
 msgid "Sending disabled"
 msgstr "Senden deaktiviert"
 
@@ -3421,9 +3424,6 @@ msgstr "Ihre Adressen"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Ihre Antwort wurde nicht gespeichert. Versuchen Sie es erneut."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Ihre Assets verbleiben in diesem Wallet. Wenn Sie sie ebenfalls übertragen möchten, senden Sie zuerst die Assets und danach Ihre RTM. Für die Gebühr der Asset-Zahlung benötigen Sie RTM."
 
 msgid "Your code"
 msgstr "Ihr Code"

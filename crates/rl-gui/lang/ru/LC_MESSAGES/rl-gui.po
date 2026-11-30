@@ -1263,10 +1263,10 @@ msgid "I have saved this"
 msgstr "Я сохранил это"
 
 msgid "I understand — locked over one year"
-msgstr "Понимаю: блокировка продлится больше года"
+msgstr "Понимаю: блокировка дольше года"
 
 msgid "I understand — locked over ten years"
-msgstr "Понимаю: блокировка продлится больше десяти лет"
+msgstr "Понимаю: блокировка дольше десяти лет"
 
 msgid "I understand, make a new address"
 msgstr "Понимаю. Создать новый адрес"
@@ -1284,7 +1284,7 @@ msgid "IPFS hash (optional)"
 msgstr "Хеш IPFS (необязательно)"
 
 msgid "Idle minutes"
-msgstr "Время бездействия (мин)"
+msgstr "Бездействие (мин)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Если файл этого кошелька будет потерян, а резервной копии нет, все монеты, отправленные на новый адрес, будут потеряны."
@@ -1485,7 +1485,7 @@ msgid "Lock countdown "
 msgstr "До разблокировки "
 
 msgid "Lock now"
-msgstr "Заблокировать сейчас"
+msgstr "Заблокировать"
 
 msgid "Lock wallet"
 msgstr "Заблокировать кошелёк"
@@ -1620,7 +1620,7 @@ msgid "Mint to"
 msgstr "Адрес получателя"
 
 msgid "Mint to another wallet?"
-msgstr "Выпустить токены на адрес другого кошелька?"
+msgstr "Выпустить на другой кошелёк?"
 
 msgid "Mint to {}"
 msgstr "Выпустить на адрес получателя {}"
@@ -1989,7 +1989,7 @@ msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Проход {}: снова проверяем потраченные монеты и новые адреса"
 
 msgid "Passphrase (optional)"
-msgstr "Парольная фраза (необязательно)"
+msgstr "Парольная фраза (необяз.)"
 
 msgid "Password"
 msgstr "Пароль"
@@ -2335,6 +2335,9 @@ msgstr "Отправка 1 из {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "При повторной отправке с уровнем «Приоритетный» расходуются те же монеты. Подтвердиться может только одна из двух транзакций."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Для отправки активов нужны RTM для оплаты комиссии за транзакцию. Если вы отправите все свои RTM, не отправив сначала активы, вам придётся снова отправить RTM на этот кошелёк, чтобы перевести активы позже."
 
 msgid "Sending disabled"
 msgstr "Отправка отключена"
@@ -3496,9 +3499,6 @@ msgstr "Ваши адреса"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Ваш ответ не был сохранён. Попробуйте ещё раз."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Ваши активы останутся в этом кошельке. Чтобы перевести и их, отправьте активы до отправки RTM. Для оплаты комиссии за отправку активов нужны RTM."
 
 msgid "Your code"
 msgstr "Ваш код"

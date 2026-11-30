@@ -447,7 +447,7 @@ msgid "Back up first:"
 msgstr "Κάντε πρώτα αντίγραφο ασφαλείας:"
 
 msgid "Back up the wallet file"
-msgstr "Δημιουργία αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
+msgstr "Αντίγραφο ασφαλείας αρχείου πορτοφολιού"
 
 msgid "Back up the wallet file (encrypted)"
 msgstr "Δημιουργία κρυπτογραφημένου αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
@@ -1530,7 +1530,7 @@ msgid "Lost your authenticator"
 msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
 
 msgid "Lost your authenticator?"
-msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
+msgstr "Χάσατε την εφαρμογή ελέγχου ταυτότητας;"
 
 msgid "Make this a Future"
 msgstr "Αποστολή ως πληρωμή Future"
@@ -1989,7 +1989,7 @@ msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Γύρος {}: νέος έλεγχος για νομίσματα που έχουν ξοδευτεί και για νέες διευθύνσεις"
 
 msgid "Passphrase (optional)"
-msgstr "Φράση πρόσβασης (προαιρετική)"
+msgstr "Φράση πρόσβασης (προαιρ.)"
 
 msgid "Password"
 msgstr "Κωδικός πρόσβασης"
@@ -2148,7 +2148,7 @@ msgid "Repeat the new password"
 msgstr "Επαναλάβετε τον νέο κωδικό πρόσβασης"
 
 msgid "Repeat the password"
-msgstr "Επαναλάβετε τον κωδικό πρόσβασης"
+msgstr "Επανάληψη κωδικού"
 
 msgid "Replace"
 msgstr "Αντικατάσταση"
@@ -2335,6 +2335,9 @@ msgstr "Αποστολή 1 από {}…"
 
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Η νέα αποστολή με Προτεραιότητα χρησιμοποιεί τα ίδια νομίσματα. Μόνο μία από τις δύο συναλλαγές μπορεί να επιβεβαιωθεί."
+
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Για να στείλετε περιουσιακά στοιχεία, χρειάζεστε RTM για την προμήθεια της συναλλαγής. Αν στείλετε όλα τα RTM σας χωρίς να στείλετε πρώτα τα περιουσιακά σας στοιχεία, θα πρέπει να στείλετε ξανά RTM σε αυτό το πορτοφόλι για να μεταφέρετε τα περιουσιακά στοιχεία αργότερα."
 
 msgid "Sending disabled"
 msgstr "Η αποστολή είναι απενεργοποιημένη"
@@ -2817,7 +2820,7 @@ msgid "The wallet already exists. You can show its words again in Settings → S
 msgstr "Το πορτοφόλι έχει ήδη δημιουργηθεί. Μπορείτε να εμφανίσετε ξανά τις λέξεις του στις Ρυθμίσεις → Ασφάλεια, χρησιμοποιώντας τον κωδικό πρόσβασής σας."
 
 msgid "The wallet could not be started"
-msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού"
+msgstr "Αδυναμία εκκίνησης του πορτοφολιού"
 
 msgid "The wallet could not be started."
 msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού."
@@ -3180,7 +3183,7 @@ msgid "Two-Factor Authentication (2FA)"
 msgstr "Έλεγχος ταυτότητας δύο παραγόντων (2FA)"
 
 msgid "Two-Factor Authentication (2FA) is off."
-msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος."
+msgstr "Ο έλεγχος ταυτότητας 2FA είναι ανενεργός."
 
 msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
 msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος. Ξεκλειδώστε το πορτοφόλι με τον κωδικό πρόσβασής σας."
@@ -3312,7 +3315,7 @@ msgid "Using a new address for each payment keeps your payments harder to link."
 msgstr "Η χρήση νέας διεύθυνσης για κάθε πληρωμή δυσκολεύει τη συσχέτιση των πληρωμών σας μεταξύ τους."
 
 msgid "Vault password"
-msgstr "Κωδικός πρόσβασης θησαυροφυλακίου"
+msgstr "Κωδικός θησαυροφυλακίου"
 
 msgid "Verified"
 msgstr "Επαληθευμένο"
@@ -3496,9 +3499,6 @@ msgstr "Οι διευθύνσεις σας"
 
 msgid "Your answer was not saved. Try again."
 msgstr "Η απάντησή σας δεν αποθηκεύτηκε. Δοκιμάστε ξανά."
-
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Τα περιουσιακά σας στοιχεία παραμένουν σε αυτό το πορτοφόλι. Για να μεταφέρετε και αυτά, στείλτε τα πριν στείλετε τα RTM σας, καθώς η αποστολή τους απαιτεί RTM για την προμήθεια."
 
 msgid "Your code"
 msgstr "Ο κωδικός σας"
@@ -3972,7 +3972,7 @@ msgid "waiting for confirmation time"
 msgstr "αναμονή για την ώρα επιβεβαίωσης"
 
 msgid "watch-only — can see balances, cannot send"
-msgstr "μόνο για παρακολούθηση — εμφανίζει υπόλοιπα, δεν επιτρέπει αποστολές"
+msgstr "μόνο παρακολούθηση — προβολή υπολοίπων, χωρίς αποστολή"
 
 msgid "word {}"
 msgstr "λέξη {}"
