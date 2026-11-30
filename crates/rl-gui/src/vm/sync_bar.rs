@@ -140,8 +140,8 @@ pub struct SyncBar {
     /// The fraction the estimate is fed: the total, or the re-check's own
     /// (the total stands still during a re-check).
     eta_fraction: f64,
-    /// The first height this re-check reported.
-    recheck_from: Option<u32>,
+    /// The height this re-check's estimate starts at, and its last one.
+    recheck_span: Option<(u32, u32)>,
     /// The last line's numbers and when they last changed.
     moved: Option<(i64, (SyncPhase, u32, u32))>,
     /// Core's process slots at the last update.
@@ -304,14 +304,27 @@ impl SyncBar {
         if self.eta_key != Some(key) {
             self.eta_key = Some(key);
             self.eta.reset();
-            self.recheck_from = None;
+            self.recheck_span = None;
         }
         let numbers = (sync.phase, sync.height, sync.target_height);
         if self.moved.is_none_or(|(_, n)| n != numbers) {
             self.moved = Some((now, numbers));
         }
         self.eta_fraction = if recheck && sync.phase == SyncPhase::Scanning {
-            let from = *self.recheck_from.get_or_insert(sync.height);
+            // P6-X129: a lower height starts the estimate over. The re-check
+            // is announced before its first line, so the line at hand here
+            // may still be the main scan's last one (its top: no span, no
+            // pace for the whole pass); a grown window repeats the range.
+            let (from, last) = self
+                .recheck_span
+                .filter(|&(_, last)| sync.height >= last)
+                .unwrap_or_else(|| {
+                    if self.recheck_span.is_some() {
+                        self.eta.reset();
+                    }
+                    (sync.height, sync.height)
+                });
+            self.recheck_span = Some((from, last.max(sync.height)));
             let span = sync.target_height.saturating_sub(from);
             if span == 0 {
                 0.0
@@ -467,4 +480,58 @@ pub fn unix_now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(height: u32, target: u32) -> SyncProgress {
+        SyncProgress {
+            phase: SyncPhase::Scanning,
+            height,
+            target_height: target,
+            peers: 4,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }
+    }
+
+    /// One line at `t` ms, as the VM feeds it.
+    fn at(bar: &mut SyncBar, t: i64, height: u32, state: ScanState) {
+        let l = line(height, 1_400_000);
+        bar.set_time_ms(Some(t));
+        bar.note(Some(&l), None);
+        bar.update(Some(&l), &ScanContext::default(), Some(state), false);
+    }
+
+    fn right(bar: &SyncBar, height: u32) -> String {
+        bar.right(Some(&line(height, 1_400_000))).0
+    }
+
+    /// P6-X129: the spent-coin pass is announced while the bar still holds
+    /// the main scan's last line. Its estimate must follow the pass itself
+    /// (it read "Estimating time left" to the end), and again when a grown
+    /// window makes the pass repeat its range.
+    #[test]
+    fn x129_the_recheck_has_a_time_left() {
+        let mut bar = SyncBar::default();
+        let mut t = 0;
+        for h in [0, 400_000, 800_000, 1_399_000] {
+            at(&mut bar, t, h, ScanState::Initial);
+            t += 5_000;
+        }
+        for _pass in 0..2 {
+            // The old line under the new state.
+            at(&mut bar, t, 1_399_000, ScanState::Recheck);
+            for i in 1..=40 {
+                t += 1_000;
+                at(&mut bar, t, i * 10_000, ScanState::Recheck);
+            }
+            // 400,000 of 1,400,000 at 10,000 a second: 100 s are left.
+            assert_eq!(right(&bar, 400_000), "About 2 min left");
+        }
+    }
 }
