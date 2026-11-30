@@ -305,3 +305,52 @@ async fn every_dead_endpoint_reports_the_last_endpoint_error_per_hash() {
         );
     }
 }
+
+/// P6-X116: the single-block fetch asks a resting peer (its connect failed in
+/// a batch) last, so a block the other peer has costs no dead connect.
+#[tokio::test]
+async fn the_single_fetch_asks_a_resting_peer_last() {
+    let pairs = blocks(16);
+    let blocks = Arc::new(map_of(&pairs));
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let conns = Arc::new(AtomicUsize::new(0));
+    let addr = scripted_peer(&conns, move |t| {
+        let b = Arc::clone(&blocks);
+        async move {
+            let mut t = t;
+            serve_in_order(&mut t, &b).await;
+        }
+    })
+    .await;
+    let fetcher = TcpHiddenFetcher::new(
+        MAGIC,
+        vec![
+            Endpoint::new("127.0.0.1", dead_port),
+            Endpoint::new("127.0.0.1", addr.port()),
+        ],
+        None,
+    );
+    let res = fetcher.fetch_many(&hashes_of(&pairs), None).await;
+    assert!(res.iter().all(Result::is_ok), "the live peer serves all");
+
+    // The dead port counts its connects from here on.
+    let back = tokio::net::TcpListener::bind(("127.0.0.1", dead_port))
+        .await
+        .unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let a = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while back.accept().await.is_ok() {
+            a.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let got = fetcher.fetch(pairs[3].0).await.unwrap();
+    assert_eq!(got.header.hash(), pairs[3].0);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "the resting peer is not asked"
+    );
+}
