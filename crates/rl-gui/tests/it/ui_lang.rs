@@ -437,7 +437,6 @@ fn assets_labels_switch_to_german_and_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 /// P6-L4: a label on the lock screen (this card's file) changes with the
 /// language and changes back: the first frame is German when the table is,
 /// and English again when it is back. (Each start runs on its own thread —
@@ -541,7 +540,6 @@ fn menu_scrim_label_switches_to_german_and_back() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 
 // ── P6-L7: the setup screens ───────────────────────────────────────────────
 

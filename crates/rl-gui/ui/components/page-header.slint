@@ -40,8 +40,8 @@ export component KitPageHeader inherits Rectangle {
         // ring and the "Back" tooltip (KitIconButton).
         if Nav.can-go-back: back-btn := KitIconButton {
             icon: "←";
-            accessible-text: "Back";
-            tooltip: "Back";
+            accessible-text: @tr("Back");
+            tooltip: @tr("Back");
             clicked => {
                 Nav.back();
             }

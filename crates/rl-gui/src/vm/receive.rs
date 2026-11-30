@@ -680,7 +680,7 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
         None => slint::Image::default(),
     });
     g.set_amount_value(vm.amount_text().into());
-    g.set_amount_error(vm.amount_error().into());
+    g.set_amount_error(crate::i18n::tr_dyn(vm.amount_error()).into());
     g.set_label_value(vm.label_text().into());
     g.set_label_error(vm.label_error().into());
     g.set_label_note(vm.label_note().into());

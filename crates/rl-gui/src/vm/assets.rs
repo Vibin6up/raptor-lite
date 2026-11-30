@@ -1341,9 +1341,9 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     // The send form (P5-A4-1b): the field VALUES are never written back
     // (two-way bound user input — writing would stomp a half-typed value);
     // only the VM-side state is.
-    g.set_address_error(f.address_error.clone().into());
-    g.set_amount_error(f.amount_error.clone().into());
-    g.set_unique_error(f.unique_error.clone().into());
+    g.set_address_error(crate::i18n::tr_dyn(&f.address_error).into());
+    g.set_amount_error(crate::i18n::tr_dyn(&f.amount_error).into());
+    g.set_unique_error(crate::i18n::tr_dyn(&f.unique_error).into());
     g.set_is_unique(f.is_unique);
     g.set_send_ready(f.send_ready);
     g.set_send_busy(f.send_busy);

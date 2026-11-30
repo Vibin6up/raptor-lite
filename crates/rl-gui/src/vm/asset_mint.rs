@@ -238,10 +238,9 @@ pub fn owner_view(
         } else {
             String::new()
         },
-        mint_label: format!(
+        mint_label: crate::i18n::tr_args(
             "Mint {} {}",
-            group_digits(a.amount_per_mint),
-            short_name(&a.name)
+            &[&group_digits(a.amount_per_mint), &short_name(&a.name)],
         ),
         mint_enabled: off.is_none() && !busy,
         line: off.unwrap_or_else(|| refusal.to_owned()),

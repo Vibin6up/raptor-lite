@@ -1128,7 +1128,7 @@ impl ScanContext {
         Some(if withheld {
             crate::i18n::tr(WITHHELD_WORDS).into_owned()
         } else {
-            super::sync_bar::capitalize_first(step)
+            super::sync_bar::capitalize_first(&crate::i18n::tr_dyn(step))
         })
     }
 

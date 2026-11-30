@@ -47,16 +47,18 @@ pub struct UriParts {
 /// address field.
 pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
     let link = PaymentUri::parse_link(uri).map_err(|e| match e {
-        PaymentUriError::NotALink => messages::LINK_NOT_A_LINK.to_owned(),
-        PaymentUriError::NoAddress => messages::LINK_NO_ADDRESS.to_owned(),
+        PaymentUriError::NotALink => crate::i18n::tr(messages::LINK_NOT_A_LINK).into_owned(),
+        PaymentUriError::NoAddress => crate::i18n::tr(messages::LINK_NO_ADDRESS).into_owned(),
         PaymentUriError::UnknownRequirement(k) => {
             messages::link_unknown_requirement(&k).into_owned()
         }
-        PaymentUriError::AmountRepeated => messages::LINK_AMOUNT_REPEATED.to_owned(),
+        PaymentUriError::AmountRepeated => {
+            crate::i18n::tr(messages::LINK_AMOUNT_REPEATED).into_owned()
+        }
     })?;
     let address = link.address.trim();
     if address.is_empty() {
-        return Err(messages::LINK_NO_ADDRESS.to_owned());
+        return Err(crate::i18n::tr(messages::LINK_NO_ADDRESS).into_owned());
     }
     if let Some(m) = messages::link_address_error(address, params) {
         return Err(m.into_owned());
@@ -64,10 +66,10 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
     let amount = match link.amount.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(v) => {
-            let sats =
-                parse_rtm_to_sats(v).map_err(|_| messages::LINK_AMOUNT_INVALID.to_owned())?;
+            let sats = parse_rtm_to_sats(v)
+                .map_err(|_| crate::i18n::tr(messages::LINK_AMOUNT_INVALID).into_owned())?;
             if sats == 0 {
-                return Err(messages::LINK_AMOUNT_ZERO.to_owned());
+                return Err(crate::i18n::tr(messages::LINK_AMOUNT_ZERO).into_owned());
             }
             Some(v.to_owned())
         }

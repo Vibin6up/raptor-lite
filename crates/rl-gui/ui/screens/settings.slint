@@ -489,8 +489,8 @@ export component SettingsScreen inherits Rectangle {
                     accessible-role: AccessibleRole.groupbox;
                     accessible-label: @tr("RTM decimal places");
                     options: ["0", "1", "2", "3", "4"];
-                    label-suffix: " decimal places";
-                    label-suffix-one: " decimal place";
+                    label-suffix: @tr(" decimal places");
+                    label-suffix-one: @tr(" decimal place");
                     selected-index: Settings.rtm-decimals-choice;
                     changed(idx) => {
                         Settings.rtm-decimals-choice = idx;
@@ -502,7 +502,7 @@ export component SettingsScreen inherits Rectangle {
                     accessible-role: AccessibleRole.groupbox;
                     accessible-label: @tr("More RTM decimal places");
                     options: ["5", "6", "7", "8"];
-                    label-suffix: " decimal places";
+                    label-suffix: @tr(" decimal places");
                     selected-index: Settings.rtm-decimals-choice - 5;
                     changed(idx) => {
                         Settings.rtm-decimals-choice = idx + 5;
@@ -682,7 +682,7 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 ipfs-chips := KitChipRow {
-                    options: ["Ask first", "Always on", "Off"];
+                    options: [@tr("Ask first"), @tr("Always on"), @tr("Off")];
                     selected-index: Settings.services-ipfs-sel;
                     changed(idx) => {
                         Settings.services-ipfs-selected(idx);
@@ -691,10 +691,10 @@ export component SettingsScreen inherits Rectangle {
 
                 ipfs-caption-t := Text {
                     text: Settings.services-ipfs-sel == 0
-                        ? "a consent sheet on the first preview"
+                        ? @tr("a consent sheet on the first preview")
                         : Settings.services-ipfs-sel == 1
-                            ? "fetch previews without asking"
-                            : "never fetch previews";
+                            ? @tr("fetch previews without asking")
+                            : @tr("never fetch previews");
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     accessible-role: AccessibleRole.text;

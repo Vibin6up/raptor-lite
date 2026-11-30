@@ -71,7 +71,7 @@ impl PasswordChecklist {
         if r.too_long {
             PasswordProblem::TooLong.to_string()
         } else if r.all_whitespace {
-            PasswordProblem::AllWhitespace.to_string()
+            crate::i18n::tr_dyn(&PasswordProblem::AllWhitespace.to_string())
         } else if r.checklist_met() && r.too_common() {
             crate::i18n::tr(TOO_COMMON).into_owned()
         } else {

@@ -1437,12 +1437,12 @@ pub fn sync_to_global(app: &Rc<App>, vm: &mut AssetCreateVm) {
     if v.outside_clears != outside_clears {
         g.set_outside_text(SharedString::default());
     }
-    g.set_name_error(SharedString::from(v.name_error));
-    g.set_name_note(SharedString::from(v.name_note));
-    g.set_decimals_error(SharedString::from(v.decimals_error));
-    g.set_amount_error(SharedString::from(v.amount_error));
-    g.set_mints_error(SharedString::from(v.mints_error));
-    g.set_ref_hash_error(SharedString::from(v.ref_hash_error));
+    g.set_name_error(SharedString::from(crate::i18n::tr_dyn(&v.name_error)));
+    g.set_name_note(SharedString::from(crate::i18n::tr_dyn(&v.name_note)));
+    g.set_decimals_error(SharedString::from(crate::i18n::tr_dyn(&v.decimals_error)));
+    g.set_amount_error(SharedString::from(crate::i18n::tr_dyn(&v.amount_error)));
+    g.set_mints_error(SharedString::from(crate::i18n::tr_dyn(&v.mints_error)));
+    g.set_ref_hash_error(SharedString::from(crate::i18n::tr_dyn(&v.ref_hash_error)));
     g.set_max_supply(SharedString::from(v.max_supply));
     g.set_updatable(v.updatable);
     g.set_owner_title(SharedString::from(v.owner_title));
@@ -1460,7 +1460,7 @@ pub fn sync_to_global(app: &Rc<App>, vm: &mut AssetCreateVm) {
     g.set_target_sel(v.target_sel);
     g.set_target_open(v.target_open);
     g.set_outside_shown(v.outside_shown);
-    g.set_outside_error(SharedString::from(v.outside_error));
+    g.set_outside_error(SharedString::from(crate::i18n::tr_dyn(&v.outside_error)));
     g.set_outside_done(v.outside_done);
     g.set_popup_open(v.popup_open);
     g.set_review_enabled(v.review_enabled);

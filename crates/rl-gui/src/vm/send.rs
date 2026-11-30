@@ -1601,8 +1601,8 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // Send all is on; off again, it shows the user's own choice.
     g.set_fee_included(vm.fee_included_shown());
     g.set_fee_included_hint(vm.fee_included_hint().as_ref().into());
-    g.set_address_error(vm.address_error().into());
-    g.set_amount_error(vm.amount_error().into());
+    g.set_address_error(crate::i18n::tr_dyn(vm.address_error()).into());
+    g.set_amount_error(crate::i18n::tr_dyn(vm.amount_error()).into());
     g.set_fiat_available(vm.price().is_some());
     g.set_fiat_result(vm.fiat_rtm_text().into());
     g.set_preset_index(preset_index(vm.preset()));
@@ -3883,7 +3883,7 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     let warns: Vec<SharedString> = vm
         .warnings()
         .iter()
-        .map(|w| SharedString::from(w.as_str()))
+        .map(|w| SharedString::from(crate::i18n::tr_dyn(w)))
         .collect();
     if let Some(m) = rows_in_place(&g.get_warnings(), warns) {
         g.set_warnings(m);

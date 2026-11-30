@@ -612,7 +612,7 @@ impl AppVm {
             g.set_password(SharedString::new());
             g.set_code(SharedString::new());
             if !self.file_dialog.available() {
-                self.backup.file_error = NO_DIALOG.to_owned();
+                self.backup.file_error = crate::i18n::tr(NO_DIALOG).into_owned();
             }
             self.sync_backup();
             return;

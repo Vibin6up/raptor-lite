@@ -367,9 +367,9 @@ impl SetupVm {
     #[must_use]
     pub fn code_error(&self) -> String {
         if self.waiting() {
-            format!(
+            crate::i18n::tr_args(
                 "Wait {}, then enter a new code.",
-                seconds_words(self.wait_secs)
+                &[&seconds_words(self.wait_secs)],
             )
         } else {
             self.code_error.clone()
@@ -880,7 +880,7 @@ impl AppVm {
                         } else {
                             self.push_toast(Toast {
                                 kind: ToastKind::Success,
-                                message: TURNED_ON.to_owned(),
+                                message: crate::i18n::tr(TURNED_ON).into_owned(),
                                 sticky: false,
                             });
                         }
@@ -1203,7 +1203,7 @@ impl AppVm {
         if std::mem::take(&mut self.second_factor.turned_on_while_locked) {
             self.push_toast(Toast {
                 kind: ToastKind::Success,
-                message: TURNED_ON.to_owned(),
+                message: crate::i18n::tr(TURNED_ON).into_owned(),
                 sticky: false,
             });
         }

@@ -1696,7 +1696,7 @@ impl AppVm {
         if go && chosen.is_none() && !self.file_dialog.available() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: NO_DIALOG.to_owned(),
+                message: crate::i18n::tr(NO_DIALOG).into_owned(),
                 sticky: false,
             });
         }

@@ -223,7 +223,8 @@ impl OnboardingServicesVm {
             }
             Err(e) => {
                 self.error = if matches!(e, CoreError::NoWallet) {
-                    "no wallet yet — create, restore or import one first".to_string()
+                    crate::i18n::tr("no wallet yet — create, restore or import one first")
+                        .into_owned()
                 } else {
                     messages::settings_load_failed(&e).into_owned()
                 };
@@ -274,7 +275,8 @@ impl OnboardingServicesVm {
         }
         let Some(base) = self.base.as_ref() else {
             if self.error.is_empty() {
-                self.error = "no wallet yet — create, restore or import one first".to_string();
+                self.error = crate::i18n::tr("no wallet yet — create, restore or import one first")
+                    .into_owned();
             }
             return None;
         };
@@ -307,7 +309,8 @@ impl OnboardingServicesVm {
             }
             Err(e) => {
                 self.error = if matches!(e, CoreError::NoWallet) {
-                    "no wallet yet — create, restore or import one first".to_string()
+                    crate::i18n::tr("no wallet yet — create, restore or import one first")
+                        .into_owned()
                 } else {
                     messages::settings_save_failed(&e).into_owned()
                 };

@@ -134,7 +134,7 @@ pub fn tr_args(template: &'static str, args: &[&str]) -> String {
 #[must_use]
 pub fn tr_dyn(text: &str) -> String {
     let i = CURRENT.load(Ordering::Relaxed) as usize;
-    if i == 0 {
+    if i == 0 || text.is_empty() {
         return text.to_owned();
     }
     let table = tables().lock().unwrap_or_else(|p| p.into_inner())[i].clone();

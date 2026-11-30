@@ -5706,7 +5706,7 @@ impl AppVm {
             s.set_auto_lock(auto_lock.into());
             self.auto_lock_pushed = Some(auto_lock.to_owned());
         }
-        s.set_auto_lock_error(self.settings.auto_lock_error().into());
+        s.set_auto_lock_error(crate::i18n::tr_dyn(self.settings.auto_lock_error()).into());
         // Show words (the backup).
         if sec.take_clear_words_password() {
             s.set_words_password(SharedString::new());
@@ -5739,9 +5739,9 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
             s.set_change_code(SharedString::new());
         }
-        s.set_change_error(sec.change_error().into());
+        s.set_change_error(crate::i18n::tr_dyn(sec.change_error()).into());
         s.set_checks(sec.new_checklist().to_ui());
-        s.set_weak_password_line(sec.weak_password_line().into());
+        s.set_weak_password_line(crate::i18n::tr(sec.weak_password_line()).as_ref().into());
         s.set_change_in_flight(sec.change_in_flight());
         s.set_change_code_shown(sec.change_code_shown());
         s.set_change_code_error(sec.change_code_error().into());

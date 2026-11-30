@@ -437,11 +437,7 @@ pub fn sync_pill(
     if let Some(step) = step {
         // Work is running: name it (the leading letter capitalized —
         // the slot's wording is sentence-style for the CLI line).
-        let mut chars = step.chars();
-        let text = match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => String::new(),
-        };
+        let text = super::sync_bar::capitalize_first(&crate::i18n::tr_dyn(step));
         return (text, true, String::new());
     }
     let (text, syncing) = sync_text(phase, height, target, uncovered_below, percent);

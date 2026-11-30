@@ -168,7 +168,7 @@ export component ActivityScreen inherits Rectangle {
             // reveals the legend as an overlay so the list never reflows.
             info-btn := KitIconButton {
                 icon: "i";
-                accessible-text: "What the statuses mean";
+                accessible-text: @tr("What the statuses mean");
                 clicked => {
                     Activity.legend-open = !Activity.legend-open;
                 }

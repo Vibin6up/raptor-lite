@@ -27,7 +27,7 @@ export component KitQrView inherits Rectangle {
     border-width: Theme.s1 / 2;
 
     accessible-role: AccessibleRole.image;
-    accessible-label: "qr code";
+    accessible-label: @tr("qr code");
 
     qr := Image {
         source: root.code;
