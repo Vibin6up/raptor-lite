@@ -3299,6 +3299,16 @@ impl LiveNet {
         }
     }
 
+    /// The newest row of the embedded mainnet table (P6-X128): the anchor of
+    /// the Electrum proofs for blocks below a header store's base. A mainnet
+    /// store never starts above this row ([`Self::cold_base_for`] takes a
+    /// table row and the warm window starts below it), so every block below
+    /// any base has a proof to it. `None`: the embedded table failed to load.
+    #[must_use]
+    pub fn newest_mainnet_checkpoint() -> Option<Checkpoint> {
+        Self::mainnet_rows().ok()?.last().copied()
+    }
+
     /// Load, validate and convert the embedded mainnet table (the
     /// committed `checkpoints_mainnet.json` — provenance in
     /// [`gen_checkpoints`]). Shared by [`Self::resolve_base`] and

@@ -5115,13 +5115,17 @@ impl SpvRuntime {
     /// table, so its store always starts at base 0).
     fn electrum_anchor(chain: Chain) -> Option<CheckpointAnchor> {
         match chain {
-            Chain::Mainnet => rl_spv::store::checkpoints::MAINNET
-                .iter()
-                .max_by_key(|c| c.height)
-                .map(|cp| CheckpointAnchor {
+            // P6-X128: the newest row of the table the header store starts
+            // from, never Core's own list (its newest is 1,352,257): a server
+            // refuses a proof whose block is above the anchor, so every
+            // payment between that height and the store's base failed the
+            // whole Fast import.
+            Chain::Mainnet => {
+                rl_spv::live::LiveNet::newest_mainnet_checkpoint().map(|cp| CheckpointAnchor {
                     height: cp.height,
                     root: cp.merkle_root,
-                }),
+                })
+            }
             Chain::Regtest => Some(CheckpointAnchor {
                 height: 0,
                 root: Params::REGTEST.genesis_hash,
@@ -11804,6 +11808,36 @@ pub(crate) mod tests {
     /// gap windows 0..250 — max_used 200 + gap 50 per chain) is identical
     /// to a from-scratch derivation — same hashes, same order (external
     /// ascending, then internal ascending), no outpoints without a db.
+    /// P6-X128: the Electrum proofs below a mainnet store's base anchor at
+    /// the newest row of the table that store starts from. With Core's own
+    /// list (its newest row is 1,352,257) a server refused every payment
+    /// between that height and the base, and no Fast import of a key with
+    /// one ever finished.
+    #[test]
+    fn x128_the_mainnet_proof_anchor_is_the_newest_table_row() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../rl-spv/checkpoints_mainnet.json"))
+                .expect("the committed table parses");
+        let rows = table["checkpoints"].as_array().expect("rows");
+        let newest = rows.last().expect("a newest row");
+        let warm = table["headers"].as_array().expect("warm window").len() as u64;
+        let anchor = SpvRuntime::electrum_anchor(Chain::Mainnet).expect("an anchor");
+        assert_eq!(Some(anchor.height), newest["height"].as_u64());
+        assert_eq!(
+            Some(anchor.root.to_display_hex().as_str()),
+            newest["merkleRoot"].as_str()
+        );
+        // Every block below the lowest header a fresh store keeps is below
+        // the anchor, so each has a proof to it.
+        let core_newest = rl_spv::store::checkpoints::MAINNET
+            .iter()
+            .map(|c| c.height)
+            .max()
+            .expect("Core's list");
+        let base = anchor.height - warm;
+        assert!(core_newest < base, "the case this test is about");
+    }
+
     #[test]
     fn p6_f016_watch_set_matches_scratch_for_500_address_wallet() {
         let dir = std::env::temp_dir().join(format!("p6f016-rt-{}", std::process::id()));
