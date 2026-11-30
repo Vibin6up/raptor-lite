@@ -277,6 +277,17 @@ impl ScanPeer for FilterPeer {
     }
 }
 
+/// A clock that goes on by 100 ms with every look at it. P6-X120: a live
+/// session has time for a tx it owes, so it is not given up on a clock that
+/// stands still.
+fn quick_clock() -> Box<dyn Fn() -> u32> {
+    let looks = std::cell::Cell::new(0u32);
+    Box::new(move || {
+        looks.set(looks.get() + 1);
+        NOW + looks.get() / 10
+    })
+}
+
 /// A [`FilterPeer`] that models the disagreement the missing-tx defence
 /// exists to catch: while it holds its *first* filterload (the main
 /// scan's partition) it lists `withheld` in its PMTs but never delivers
@@ -500,7 +511,7 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
         watch,
         PART_KEY,
         StdRng::seed_from_u64(seed),
-        Box::new(|| NOW),
+        quick_clock(),
         0,
         ScanControl::default(),
     )
@@ -592,7 +603,7 @@ fn disagreement_warns_and_triggers_extra_pass() {
         watch,
         PART_KEY,
         StdRng::seed_from_u64(seed),
-        Box::new(|| NOW),
+        quick_clock(),
         0,
         ScanControl::default(),
     )
@@ -998,7 +1009,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
         watch,
         PART_KEY,
         StdRng::seed_from_u64(SEED),
-        Box::new(|| NOW),
+        quick_clock(),
         0,
         ScanControl::default(),
     )
