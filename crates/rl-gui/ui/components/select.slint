@@ -225,7 +225,7 @@ export component KitSelect inherits VerticalLayout {
                 font-size: Theme.t-body;
                 enabled: root.is-open;
                 accessible-role: AccessibleRole.text-input;
-                accessible-label: "Search " + root.label;
+                accessible-label: @tr("Search ") + root.label;
                 accessible-value: self.text;
                 edited => {
                     root.highlight = 0;

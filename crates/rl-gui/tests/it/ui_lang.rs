@@ -257,3 +257,59 @@ fn choice_survives_a_reload() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-L4: a label on the lock screen (this card's file) changes with the
+/// language and changes back: the first frame is German when the table is,
+/// and English again when it is back. (Each start runs on its own thread —
+/// the test platform is set once per thread.)
+#[test]
+fn lock_title_switches_to_german_and_back() {
+    let _lang = ResetLang;
+    let dir = temp_dir("lock-screen");
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect("seed gui.toml");
+
+    // English first: the lock screen's title renders in English.
+    let (app, _vm) = app_on(Screen::Lock, cfg.clone());
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Wallet locked")
+            .next()
+            .is_some(),
+        "the English title renders"
+    );
+    let _ = app.hide();
+
+    // German: a fresh start reads the table the way the bootstrap does, and
+    // the very first frame carries the German title.
+    assert!(i18n::select("de"), "the .po parses at start");
+    let german_cfg = cfg.clone();
+    std::thread::spawn(move || {
+        let (app2, _vm2) = app_on(Screen::Lock, german_cfg);
+        assert!(
+            ElementHandle::find_by_accessible_label(&*app2, "Wallet gesperrt")
+                .next()
+                .is_some(),
+            "the lock title is German"
+        );
+        let _ = app2.hide();
+    })
+    .join()
+    .expect("the German start");
+
+    // And back: a further fresh start is English again.
+    i18n::select("en");
+    std::thread::spawn(move || {
+        let (app3, _vm3) = app_on(Screen::Lock, cfg);
+        assert!(
+            ElementHandle::find_by_accessible_label(&*app3, "Wallet locked")
+                .next()
+                .is_some(),
+            "the English title is back"
+        );
+        let _ = app3.hide();
+    })
+    .join()
+    .expect("the English start");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -99,9 +99,10 @@ const CODE_EMPTY: &str = "Enter the reset code.";
 /// "1 second" / "N seconds" (V19a's wording).
 fn seconds_words(n: u64) -> String {
     if n == 1 {
-        "1 second".to_owned()
+        crate::i18n::tr("1 second").into_owned()
     } else {
-        format!("{n} seconds")
+        let count = n.to_string();
+        crate::i18n::tr_args("{} seconds", &[&count])
     }
 }
 
@@ -287,7 +288,7 @@ impl SetupVm {
                 self.ready = true;
                 self.has_reset_code = has_reset_code;
             }
-            Err(_) => self.begin_error = BEGIN_FAILED.to_owned(),
+            Err(_) => self.begin_error = crate::i18n::tr(BEGIN_FAILED).into_owned(),
         }
         true
     }
@@ -304,7 +305,7 @@ impl SetupVm {
         self.code_error.clear();
         self.note.clear();
         if self.has_reset_code && !saved {
-            self.note = SAVE_FIRST.to_owned();
+            self.note = crate::i18n::tr(SAVE_FIRST).into_owned();
             return false;
         }
         if !code_typed {
@@ -312,7 +313,7 @@ impl SetupVm {
             return false;
         }
         if !password_typed {
-            self.password_error = PASSWORD_EMPTY.to_owned();
+            self.password_error = crate::i18n::tr(PASSWORD_EMPTY).into_owned();
             return false;
         }
         self.in_flight = true;
@@ -340,7 +341,9 @@ impl SetupVm {
             return ConfirmOutcome::Stale;
         }
         match &e {
-            CoreError::WrongPassword => self.password_error = "Wrong password".to_owned(),
+            CoreError::WrongPassword => {
+                self.password_error = crate::i18n::tr("Wrong password").into_owned()
+            }
             CoreError::SecondFactorWait { seconds } if *seconds > 0 => {
                 self.waiting = true;
                 self.wait_until = Some(now + Duration::from_secs(*seconds));
@@ -348,7 +351,7 @@ impl SetupVm {
             }
             _ => match code_error_message(&e) {
                 Some(line) => self.code_error = line,
-                None => self.note = NOT_TURNED_ON.to_owned(),
+                None => self.note = crate::i18n::tr(NOT_TURNED_ON).into_owned(),
             },
         }
         ConfirmOutcome::Refused
@@ -435,7 +438,8 @@ impl ResetVm {
     #[must_use]
     pub fn error(&self) -> String {
         if self.waiting() {
-            format!("Wait {}, then try again.", seconds_words(self.wait_secs))
+            let left = seconds_words(self.wait_secs);
+            crate::i18n::tr_args("Wait {}, then try again.", &[&left])
         } else {
             self.error.clone()
         }
@@ -451,14 +455,13 @@ impl ResetVm {
         self.error.clear();
         if !secret_typed {
             self.error = match kind {
-                ResetKind::Words => WORDS_EMPTY,
-                ResetKind::Code => CODE_EMPTY,
-            }
-            .to_owned();
+                ResetKind::Words => crate::i18n::tr(WORDS_EMPTY).into_owned(),
+                ResetKind::Code => crate::i18n::tr(CODE_EMPTY).into_owned(),
+            };
             return false;
         }
         if !password_typed {
-            self.error = PASSWORD_EMPTY.to_owned();
+            self.error = crate::i18n::tr(PASSWORD_EMPTY).into_owned();
             return false;
         }
         self.in_flight = true;
@@ -481,7 +484,7 @@ impl ResetVm {
                 false
             }
             Err(_) => {
-                self.error = RESET_FAILED.to_owned();
+                self.error = crate::i18n::tr(RESET_FAILED).into_owned();
                 false
             }
         }
@@ -800,7 +803,7 @@ impl AppVm {
             self.leave_setup_page();
             self.push_toast(Toast {
                 kind: ToastKind::Info,
-                message: TIMED_OUT.to_owned(),
+                message: crate::i18n::tr(TIMED_OUT).into_owned(),
                 sticky: false,
             });
         }
@@ -1167,7 +1170,7 @@ impl AppVm {
     pub(super) fn lock_notice_text(&self) -> SharedString {
         let own = self.lock.notice();
         if own.is_empty() && self.second_factor.lock_line {
-            LOCK_LINE.into()
+            crate::i18n::tr(LOCK_LINE).into_owned().into()
         } else {
             own.into()
         }

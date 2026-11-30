@@ -124,9 +124,15 @@ pub fn reset_network_settings(cfg: &mut GuiConfig) {
 /// Pure (no I/O, no Slint): the `run()` caller builds it before showing the
 /// window.
 pub fn settings_failure_text(err: &ConfigError, proxy: bool) -> String {
-    let mut text = format!("Raptor Lite could not read its settings file (gui.toml): {err}.");
+    let message = err.to_string();
+    let mut text = crate::i18n::tr_args(
+        "Raptor Lite could not read its settings file (gui.toml): {}.",
+        &[&message],
+    );
     if proxy {
-        text.push_str(" This file set a proxy (socks5). Default settings connect without it.");
+        text.push_str(&crate::i18n::tr(
+            " This file set a proxy (socks5). Default settings connect without it.",
+        ));
     }
     text
 }
@@ -167,10 +173,13 @@ impl std::fmt::Display for StartFailure {
             }
             // P6-X126: the plain folder words (the raw I/O error is
             // logged, never shown).
-            StartFailure::DataFolder => write!(
-                f,
-                "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
-            ),
+            StartFailure::DataFolder => {
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr("The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again.").into_owned()
+                )
+            }
             StartFailure::Failed(msg) => f.write_str(msg),
             StartFailure::Settings { message, .. } => f.write_str(message),
         }
@@ -573,7 +582,8 @@ pub fn bootstrap_with_send_door(
     });
 
     if let Err(e) = app.show() {
-        return Err(format!("failed to show the window: {e}").into());
+        let message = e.to_string();
+        return Err(crate::i18n::tr_args("failed to show the window: {}", &[&message]).into());
     }
 
     Ok(RunningApp {

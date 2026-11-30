@@ -81,12 +81,17 @@ impl WordsCountdown {
         let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
         let (m, s) = (secs / 60, secs % 60);
         let label = match m {
-            0 => "Words hide in less than a minute".to_owned(),
-            1 => "Words hide in 1 minute".to_owned(),
-            n => format!("Words hide in {n} minutes"),
+            0 => crate::i18n::tr("Words hide in less than a minute").into_owned(),
+            1 => crate::i18n::tr("Words hide in 1 minute").into_owned(),
+            n => {
+                let count = n.to_string();
+                crate::i18n::tr_args("Words hide in {} minutes", &[&count])
+            }
         };
+        let secs_padded = format!("{s:02}");
+        let minutes = m.to_string();
         Self {
-            text: format!("Hides in {m}:{s:02}"),
+            text: crate::i18n::tr_args("Hides in {}:{}", &[&minutes, &secs_padded]),
             warning: secs <= WORDS_WARN_WITHIN.as_secs(),
             label,
         }
@@ -100,10 +105,14 @@ impl WordsCountdown {
 #[must_use]
 pub fn show_words_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::NoWords => "This wallet holds no words — it was restored from a key".to_owned(),
-        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        _ => "Showing the words failed — try again".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::NoWords => {
+            crate::i18n::tr("This wallet holds no words — it was restored from a key").into_owned()
+        }
+        CoreError::NoWallet => {
+            crate::i18n::tr("No wallet yet — create or restore one first").into_owned()
+        }
+        _ => crate::i18n::tr("Showing the words failed — try again").into_owned(),
     }
 }
 
@@ -119,17 +128,21 @@ pub fn show_words_error_message(e: &CoreError) -> String {
 #[must_use]
 pub fn change_password_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::NoWallet => {
+            crate::i18n::tr("No wallet yet — create or restore one first").into_owned()
+        }
         // P6-V20: Core's rule refused the new password (e.g. the name check
         // the GUI cannot run: it does not know the wallet's name).
         CoreError::WeakPassword(PasswordProblem::Common | PasswordProblem::ContainsWalletName) => {
-            password_checklist::TOO_COMMON.to_owned()
+            crate::i18n::tr(password_checklist::TOO_COMMON).into_owned()
         }
         CoreError::WeakPassword(p) => p.to_string(),
-        _ => "The change could not be confirmed. Unlock with your new \
-              password; if it is refused, your old password still works."
-            .to_owned(),
+        _ => crate::i18n::tr(
+            "The change could not be confirmed. Unlock with your new \
+              password; if it is refused, your old password still works.",
+        )
+        .into_owned(),
     }
 }
 
@@ -153,10 +166,12 @@ pub fn code_error_message(e: &CoreError) -> Option<String> {
 #[must_use]
 pub fn ask_again_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::WalletLocked => "The wallet is locked".to_owned(),
-        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        _ => "Changing the switch failed — try again".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::WalletLocked => crate::i18n::tr("The wallet is locked").into_owned(),
+        CoreError::NoWallet => {
+            crate::i18n::tr("No wallet yet — create or restore one first").into_owned()
+        }
+        _ => crate::i18n::tr("Changing the switch failed — try again").into_owned(),
     }
 }
 
@@ -177,9 +192,9 @@ pub const TWO_STEP_STILL_ON: &str = "2FA is still on.";
 #[must_use]
 pub fn turn_off_error_message(e: &CoreError) -> String {
     match e {
-        CoreError::WrongPassword => "Wrong password".to_owned(),
-        CoreError::WalletLocked => "The wallet is locked".to_owned(),
-        _ => "Turning it off failed — try again".to_owned(),
+        CoreError::WrongPassword => crate::i18n::tr("Wrong password").into_owned(),
+        CoreError::WalletLocked => crate::i18n::tr("The wallet is locked").into_owned(),
+        _ => crate::i18n::tr("Turning it off failed — try again").into_owned(),
     }
 }
 
@@ -198,21 +213,20 @@ pub fn reset_note(at: i64, kind: ResetKind) -> String {
 #[must_use]
 pub fn reset_note_in(at: i64, kind: ResetKind, zone: &TimeZone) -> String {
     let how = match kind {
-        ResetKind::Words => "the recovery words",
-        ResetKind::Code => "the reset code",
+        ResetKind::Words => crate::i18n::tr("the recovery words").into_owned(),
+        ResetKind::Code => crate::i18n::tr("the reset code").into_owned(),
     };
-    format!(
-        "2FA was turned off with {how} on {}",
-        crate::vm::send::about_date(at, 0, zone)
-    )
+    let when = crate::vm::send::about_date(at, 0, zone);
+    crate::i18n::tr_args("2FA was turned off with {} on {}", &[&how, &when])
 }
 
 /// "1 second" / "N seconds" (the code wait's countdown, V19a's wording).
 fn seconds_words(n: u64) -> String {
     if n == 1 {
-        "1 second".to_owned()
+        crate::i18n::tr("1 second").into_owned()
     } else {
-        format!("{n} seconds")
+        let count = n.to_string();
+        crate::i18n::tr_args("{} seconds", &[&count])
     }
 }
 
@@ -424,7 +438,7 @@ impl SettingsSecurityVm {
     /// Clear the show-words error when it is a validation line (a core
     /// error survives edits — see [`Self::words_password_edited`]).
     fn clear_stale_words_error(&mut self) {
-        if self.words_error == WORDS_VALIDATION_EMPTY {
+        if self.words_error == crate::i18n::tr(WORDS_VALIDATION_EMPTY).into_owned() {
             self.words_error.clear();
         }
     }
@@ -439,7 +453,7 @@ impl SettingsSecurityVm {
         }
         self.words_code.error.clear();
         if password.is_empty() {
-            self.words_error = WORDS_VALIDATION_EMPTY.to_owned();
+            self.words_error = crate::i18n::tr(WORDS_VALIDATION_EMPTY).into_owned();
             return false;
         }
         self.words_error.clear();
@@ -793,10 +807,8 @@ impl SettingsSecurityVm {
     /// A box's line: the countdown while the wait runs on it, else its own.
     fn code_line(&self, b: &CodeBox) -> String {
         if b.waiting && self.code_wait_secs > 0 {
-            format!(
-                "Wait {}, then enter a new code.",
-                seconds_words(self.code_wait_secs)
-            )
+            let left = seconds_words(self.code_wait_secs);
+            crate::i18n::tr_args("Wait {}, then enter a new code.", &[&left])
         } else {
             b.error.clone()
         }
@@ -903,24 +915,27 @@ impl SettingsSecurityVm {
 
     /// The prompt's sentence.
     #[must_use]
-    pub fn ask_prompt_text(&self) -> &'static str {
+    pub fn ask_prompt_text(&self) -> String {
         match self.ask_target {
-            Some(false) if self.ask_code_shown() => {
-                "To turn this off, enter your password and the code from your authenticator app."
+            Some(false) if self.ask_code_shown() => crate::i18n::tr(
+                "To turn this off, enter your password and the code from your authenticator app.",
+            )
+            .into_owned(),
+            Some(false) => crate::i18n::tr("To turn this off, enter your password.").into_owned(),
+            Some(true) => {
+                crate::i18n::tr("To turn this back on, enter your password.").into_owned()
             }
-            Some(false) => "To turn this off, enter your password.",
-            Some(true) => "To turn this back on, enter your password.",
-            None => "",
+            None => String::new(),
         }
     }
 
     /// The prompt's confirm button.
     #[must_use]
-    pub fn ask_confirm_text(&self) -> &'static str {
+    pub fn ask_confirm_text(&self) -> String {
         if self.ask_target == Some(true) {
-            "Turn on"
+            crate::i18n::tr("Turn on").into_owned()
         } else {
-            "Turn off"
+            crate::i18n::tr("Turn off").into_owned()
         }
     }
 
@@ -938,11 +953,11 @@ impl SettingsSecurityVm {
 
     /// The prompt's note: the switch stayed where it was ("" = none).
     #[must_use]
-    pub const fn ask_note(&self) -> &'static str {
+    pub fn ask_note(&self) -> String {
         if self.ask_refused {
-            ASK_NOT_CHANGED
+            crate::i18n::tr(ASK_NOT_CHANGED).into_owned()
         } else {
-            ""
+            String::new()
         }
     }
 
@@ -981,7 +996,7 @@ impl SettingsSecurityVm {
         self.ask_refused = false;
         self.ask_code.error.clear();
         if password.is_empty() {
-            self.ask_error = WORDS_VALIDATION_EMPTY.to_owned();
+            self.ask_error = crate::i18n::tr(WORDS_VALIDATION_EMPTY).into_owned();
             return None;
         }
         self.ask_error.clear();
@@ -1068,13 +1083,13 @@ impl SettingsSecurityVm {
 
     /// The section's state line.
     #[must_use]
-    pub fn two_step_state_text(&self) -> &'static str {
+    pub fn two_step_state_text(&self) -> String {
         if !self.two_step_known() {
-            ""
+            String::new()
         } else if self.second_factor {
-            "2FA is on."
+            crate::i18n::tr("2FA is on.").into_owned()
         } else {
-            "2FA is off."
+            crate::i18n::tr("2FA is off.").into_owned()
         }
     }
 
@@ -1132,11 +1147,11 @@ impl SettingsSecurityVm {
 
     /// The prompt's note after a refusal ("" = none).
     #[must_use]
-    pub const fn off_note(&self) -> &'static str {
+    pub fn off_note(&self) -> String {
         if self.off_refused {
-            TWO_STEP_STILL_ON
+            crate::i18n::tr(TWO_STEP_STILL_ON).into_owned()
         } else {
-            ""
+            String::new()
         }
     }
 
@@ -1154,7 +1169,7 @@ impl SettingsSecurityVm {
         self.off_error.clear();
         self.off_code.error.clear();
         if password.is_empty() {
-            self.off_error = WORDS_VALIDATION_EMPTY.to_owned();
+            self.off_error = crate::i18n::tr(WORDS_VALIDATION_EMPTY).into_owned();
             return false;
         }
         if !code_typed {

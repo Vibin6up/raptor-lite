@@ -369,20 +369,41 @@ impl std::fmt::Display for ConfigError {
         match self {
             ConfigError::NoBaseDir => {
                 #[cfg(windows)]
-                let hint = "set $RL_DATA_DIR or $APPDATA";
+                let hint = crate::i18n::tr("set $RL_DATA_DIR or $APPDATA").into_owned();
                 #[cfg(not(windows))]
-                let hint = "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME";
-                write!(f, "cannot resolve the data dir: {hint}")
+                let hint =
+                    crate::i18n::tr("set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME").into_owned();
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr_args("cannot resolve the data dir: {}", &[&hint])
+                )
             }
-            ConfigError::Parse(m) => write!(f, "gui.toml is not valid TOML: {m}"),
+            ConfigError::Parse(m) => {
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr_args("gui.toml is not valid TOML: {}", &[m])
+                )
+            }
             ConfigError::UnknownNetwork(n) => {
                 write!(
                     f,
-                    "gui.toml: unknown network {n:?} (want \"mainnet\", \"main\" or \"regtest\")"
+                    "{}",
+                    crate::i18n::tr_args(
+                        "gui.toml: unknown network {} (want \"mainnet\", \"main\" or \"regtest\")",
+                        &[&format!("{n:?}")]
+                    )
                 )
             }
             ConfigError::InvalidValue(m) => write!(f, "gui.toml: {m}"),
-            ConfigError::Io(m) => write!(f, "gui.toml: cannot write the file: {m}"),
+            ConfigError::Io(m) => {
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr_args("gui.toml: cannot write the file: {}", &[m])
+                )
+            }
         }
     }
 }
@@ -474,8 +495,7 @@ impl GuiConfig {
                 Some(s) => cfg.socks5 = Some(s.to_string()),
                 None => {
                     return Err(ConfigError::InvalidValue(
-                        "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
-                            .into(),
+                        crate::i18n::tr("socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)").into_owned()
                     ));
                 }
             }
@@ -486,7 +506,9 @@ impl GuiConfig {
         // a boolean is an error, never a default (finding 046).
         cfg.socks5_enabled = match value.get("socks5_enabled") {
             Some(v) => v.as_bool().ok_or_else(|| {
-                ConfigError::InvalidValue("socks5_enabled must be a boolean".into())
+                ConfigError::InvalidValue(
+                    crate::i18n::tr("socks5_enabled must be a boolean").into(),
+                )
             })?,
             None => value
                 .get("socks5")
@@ -497,8 +519,7 @@ impl GuiConfig {
         // connection.
         if cfg.socks5_enabled && cfg.socks5.as_deref().is_none_or(|s| s.trim().is_empty()) {
             return Err(ConfigError::InvalidValue(
-                "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
-                    .into(),
+                crate::i18n::tr("socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)").into_owned()
             ));
         }
         if let Some(electrum) = value.get("electrum") {
@@ -508,7 +529,7 @@ impl GuiConfig {
                     // Present but not a boolean: an error, never a default.
                     None => {
                         return Err(ConfigError::InvalidValue(
-                            "electrum.enabled must be a boolean".into(),
+                            crate::i18n::tr("electrum.enabled must be a boolean").into(),
                         ));
                     }
                 }
@@ -522,7 +543,7 @@ impl GuiConfig {
                         Some(s) => cfg.electrum_servers.push(s.to_string()),
                         None => {
                             return Err(ConfigError::InvalidValue(
-                                "electrum.servers entries must be strings".into(),
+                                crate::i18n::tr("electrum.servers entries must be strings").into(),
                             ));
                         }
                     }
@@ -535,16 +556,18 @@ impl GuiConfig {
                 "dark" => Theme::Dark,
                 "system" => Theme::System,
                 other => {
-                    return Err(ConfigError::InvalidValue(format!(
-                        "theme must be \"light\", \"dark\" or \"system\" (got {other:?})"
+                    return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+                        "theme must be \"light\", \"dark\" or \"system\" (got {})",
+                        &[&format!("{other:?}")],
                     )));
                 }
             };
         }
         if let Some(scheme) = value.get("scheme").and_then(toml::Value::as_str) {
             cfg.scheme = Scheme::from_name(scheme).ok_or_else(|| {
-                ConfigError::InvalidValue(format!(
-                    "scheme must be \"classic\", \"blue\" or \"ink\" (got {scheme:?})"
+                ConfigError::InvalidValue(crate::i18n::tr_args(
+                    "scheme must be \"classic\", \"blue\" or \"ink\" (got {})",
+                    &[&format!("{scheme:?}")],
                 ))
             })?;
         }
@@ -560,7 +583,7 @@ impl GuiConfig {
                 Some(b) => b,
                 None => {
                     return Err(ConfigError::InvalidValue(
-                        "explorer_links must be a boolean".into(),
+                        crate::i18n::tr("explorer_links must be a boolean").into(),
                     ));
                 }
             },
@@ -572,7 +595,7 @@ impl GuiConfig {
                 Some(b) => b,
                 None => {
                     return Err(ConfigError::InvalidValue(
-                        "explorer_notice_seen must be a boolean".into(),
+                        crate::i18n::tr("explorer_notice_seen must be a boolean").into(),
                     ));
                 }
             },
@@ -580,7 +603,9 @@ impl GuiConfig {
         };
         cfg.show_peers_on_home = match value.get("show_peers_on_home") {
             Some(v) => v.as_bool().ok_or_else(|| {
-                ConfigError::InvalidValue("show_peers_on_home must be a boolean".into())
+                ConfigError::InvalidValue(
+                    crate::i18n::tr("show_peers_on_home must be a boolean").into(),
+                )
             })?,
             // P6-W27: on by default, so an absent key is on too.
             None => true,
@@ -591,8 +616,9 @@ impl GuiConfig {
                 Some("12h") => TimeFormat::H12,
                 Some("24h") => TimeFormat::H24,
                 _ => {
-                    return Err(ConfigError::InvalidValue(format!(
-                        "time_format must be \"12h\" or \"24h\" (got {v})"
+                    return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+                        "time_format must be \"12h\" or \"24h\" (got {})",
+                        &[&format!("{v}")],
                     )));
                 }
             },
@@ -600,7 +626,9 @@ impl GuiConfig {
         };
         cfg.time_zone_manual = match value.get("time_zone_manual") {
             Some(v) => v.as_bool().ok_or_else(|| {
-                ConfigError::InvalidValue("time_zone_manual must be a boolean".into())
+                ConfigError::InvalidValue(
+                    crate::i18n::tr("time_zone_manual must be a boolean").into(),
+                )
             })?,
             None => false,
         };
@@ -621,9 +649,10 @@ impl GuiConfig {
                     }
                 },
                 None => {
-                    return Err(ConfigError::InvalidValue(format!(
+                    return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
                         "time_zone must be an IANA time zone name such as \
-                         \"America/New_York\" (got {v})"
+                         \"America/New_York\" (got {})",
+                        &[&format!("{v}")],
                     )));
                 }
             },
@@ -645,7 +674,7 @@ impl GuiConfig {
                 Some("dismissed") => TwoStepNudge::Dismissed,
                 _ => {
                     return Err(ConfigError::InvalidValue(
-                        "two_step_nudge must be \"later\" or \"dismissed\"".into(),
+                        crate::i18n::tr("two_step_nudge must be \"later\" or \"dismissed\"").into(),
                     ));
                 }
             },
@@ -970,7 +999,8 @@ fn parse_network(value: &toml::Value) -> Result<Chain, ConfigError> {
     };
     let Some(s) = raw.as_str() else {
         return Err(ConfigError::InvalidValue(
-            "network must be a string (\"mainnet\", \"main\" or \"regtest\")".into(),
+            crate::i18n::tr("network must be a string (\"mainnet\", \"main\" or \"regtest\")")
+                .into(),
         ));
     };
     match s {
@@ -988,7 +1018,7 @@ fn parse_peer_limit(value: &toml::Value) -> Result<u32, ConfigError> {
     };
     let Some(n) = raw.as_integer() else {
         return Err(ConfigError::InvalidValue(
-            "peer_limit must be a positive integer".into(),
+            crate::i18n::tr("peer_limit must be a positive integer").into(),
         ));
     };
     positive_u32(n, "peer_limit")
@@ -1008,7 +1038,7 @@ fn parse_auto_lock(value: &toml::Value) -> Result<u32, ConfigError> {
     };
     let Some(n) = raw.as_integer() else {
         return Err(ConfigError::InvalidValue(
-            "auto_lock_minutes must be an integer".into(),
+            crate::i18n::tr("auto_lock_minutes must be an integer").into(),
         ));
     };
     let (lo, hi) = (*AUTO_LOCK_MINUTES.start(), *AUTO_LOCK_MINUTES.end());
@@ -1024,29 +1054,32 @@ fn parse_connect(value: &toml::Value) -> Result<Vec<(String, u16)>, ConfigError>
     };
     let Some(list) = raw.as_array() else {
         return Err(ConfigError::InvalidValue(
-            "connect must be an array of \"host:port\" strings".into(),
+            crate::i18n::tr("connect must be an array of \"host:port\" strings").into(),
         ));
     };
     let mut out = Vec::new();
     for e in list {
         let Some(s) = e.as_str() else {
             return Err(ConfigError::InvalidValue(
-                "connect entries must be \"host:port\" strings".into(),
+                crate::i18n::tr("connect entries must be \"host:port\" strings").into(),
             ));
         };
         let Some((host, port)) = s.rsplit_once(':') else {
-            return Err(ConfigError::InvalidValue(format!(
-                "connect entry {s:?} must be \"host:port\""
+            return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+                "connect entry {} must be \"host:port\"",
+                &[&format!("{s:?}")],
             )));
         };
         if host.is_empty() {
-            return Err(ConfigError::InvalidValue(format!(
-                "connect entry {s:?} has an empty host"
+            return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+                "connect entry {} has an empty host",
+                &[&format!("{s:?}")],
             )));
         }
         let Ok(port) = port.parse::<u16>() else {
-            return Err(ConfigError::InvalidValue(format!(
-                "connect entry {s:?}: the port is not a 16-bit number"
+            return Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+                "connect entry {}: the port is not a 16-bit number",
+                &[&format!("{s:?}")],
             )));
         };
         out.push((host.to_string(), port));
@@ -1058,8 +1091,9 @@ fn parse_connect(value: &toml::Value) -> Result<Vec<(String, u16)>, ConfigError>
 fn positive_u32(n: i64, what: &str) -> Result<u32, ConfigError> {
     match u32::try_from(n) {
         Ok(v) if v > 0 => Ok(v),
-        _ => Err(ConfigError::InvalidValue(format!(
-            "{what} must be a positive integer"
+        _ => Err(ConfigError::InvalidValue(crate::i18n::tr_args(
+            "{} must be a positive integer",
+            &[what],
         ))),
     }
 }

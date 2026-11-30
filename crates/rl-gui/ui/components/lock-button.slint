@@ -33,7 +33,7 @@ export component KitLockButton {
 
     // The tooltip text (also each button's accessible description).
     out property<string> tooltip-text: root.detail != "" ? root.detail
-        : root.locked ? "Wallet locked" : "Wallet unlocked — click to lock";
+        : root.locked ? @tr("Wallet locked") : @tr("Wallet unlocked — click to lock");
     // P6-V19b: the tooltip is on screen (either branch; a branch swap starts hidden).
     out property<bool> tooltip-showing: false;
 
@@ -42,7 +42,7 @@ export component KitLockButton {
 
     if !root.locked : unlocked-btn := KitIconButton {
         icon: "🔓";
-        accessible-text: "Lock wallet";
+        accessible-text: @tr("Lock wallet");
         tooltip: root.tooltip-text;
         tooltip-end: true;
         init => {
@@ -58,7 +58,7 @@ export component KitLockButton {
 
     if root.locked : locked-btn := KitIconButton {
         icon: "🔒";
-        accessible-text: "Wallet locked";
+        accessible-text: @tr("Wallet locked");
         tooltip: root.tooltip-text;
         tooltip-end: true;
         init => {

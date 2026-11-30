@@ -58,7 +58,7 @@ export component LockResetScreen inherits Rectangle {
 
         // Back = Escape: back to the lock screen, the boxes emptied.
         header := KitPageHeader {
-            title: "Lost your authenticator?";
+            title: @tr("Lost your authenticator?");
         }
 
         form-flick := Flickable {
@@ -75,8 +75,8 @@ export component LockResetScreen inherits Rectangle {
 
                 intro-t := Text {
                     text: LockReset.code-kind
-                        ? "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
-                        : "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked.";
+                        ? @tr("Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked.")
+                        : @tr("Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked.");
                     color: Theme.text;
                     font-size: Theme.t-body;
                     wrap: TextWrap.word-wrap;
@@ -95,9 +95,9 @@ export component LockResetScreen inherits Rectangle {
                             self.focus();
                         }
                     }
-                    label: "Recovery words";
+                    label: @tr("Recovery words");
                     value <=> LockReset.words;
-                    placeholder: "Your words, separated by spaces";
+                    placeholder: @tr("Your words, separated by spaces");
                     show-error-line: false;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -106,10 +106,10 @@ export component LockResetScreen inherits Rectangle {
                 }
 
                 if !LockReset.code-kind: passphrase-field := KitField {
-                    label: "Passphrase (optional)";
+                    label: @tr("Passphrase (optional)");
                     password: true;
                     value <=> LockReset.passphrase;
-                    placeholder: "Only if the wallet has one";
+                    placeholder: @tr("Only if the wallet has one");
                     show-error-line: false;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -128,9 +128,9 @@ export component LockResetScreen inherits Rectangle {
                             self.focus();
                         }
                     }
-                    label: "Reset code";
+                    label: @tr("Reset code");
                     value <=> LockReset.reset-code;
-                    placeholder: "The code you saved";
+                    placeholder: @tr("The code you saved");
                     show-error-line: false;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -139,10 +139,10 @@ export component LockResetScreen inherits Rectangle {
                 }
 
                 pw-field := KitField {
-                    label: "Wallet password";
+                    label: @tr("Wallet password");
                     password: true;
                     value <=> LockReset.password;
-                    placeholder: "Your wallet password";
+                    placeholder: @tr("Your wallet password");
                     show-error-line: false;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -164,7 +164,7 @@ export component LockResetScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     reset-btn := KitButton {
-                        text: "Turn 2FA OFF";
+                        text: @tr("Turn 2FA OFF");
                         disabled: LockReset.in-flight || LockReset.waiting;
                         clicked => {
                             LockReset.reset-requested();
