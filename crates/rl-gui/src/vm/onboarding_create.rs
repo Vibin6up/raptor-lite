@@ -418,7 +418,10 @@ impl OnboardingCreateVm {
         }
         for (slot, answer) in answers.iter().enumerate() {
             let want = &self.words[self.verify_positions[slot]];
-            if answer != want.as_str() {
+            // P6-X126: the check trims and ignores ASCII case — a word
+            // typed with capital letters or stray spaces is still the
+            // right word; an empty or wrong word is refused as before.
+            if !answer.trim().eq_ignore_ascii_case(want.as_str()) {
                 self.wrong_slot = Some(slot);
                 let pos = self.verify_positions[slot] + 1;
                 self.error = format!("Word {pos} is wrong — check your notes");
@@ -790,6 +793,46 @@ mod tests {
         assert!(vm.submit_verify(&answers));
         assert_eq!(vm.step(), Step::Done);
         assert!(vm.wrong_slot().is_none());
+    }
+
+    /// P6-X126: the check trims and ignores ASCII case — capital letters
+    /// and trailing spaces still pass; a wrong word is still refused with
+    /// the same text.
+    #[test]
+    fn verify_trims_and_ignores_ascii_case() {
+        let mut vm = vm_with_words();
+        vm.i_wrote_them_down();
+        assert_eq!(vm.step(), Step::Verify);
+        let pos = vm.verify_positions();
+        // Capital letters and trailing spaces: still the right words.
+        let answers = [
+            vm.words()[pos[0]].to_uppercase(),
+            format!("{}  ", vm.words()[pos[1]]),
+            vm.words()[pos[2]].to_uppercase(),
+        ];
+        assert!(vm.submit_verify(&answers));
+        assert_eq!(vm.step(), Step::Done);
+
+        // A wrong word is still refused, with the same text.
+        let mut vm = vm_with_words();
+        vm.i_wrote_them_down();
+        let pos = vm.verify_positions();
+        let wrong = if vm.words()[pos[1]] == "about" {
+            "abandon"
+        } else {
+            "about"
+        };
+        let answers = [
+            vm.words()[pos[0]].to_string(),
+            wrong.to_string(),
+            vm.words()[pos[2]].to_string(),
+        ];
+        assert!(!vm.submit_verify(&answers));
+        assert_eq!(vm.wrong_slot(), Some(1));
+        assert_eq!(
+            vm.error(),
+            &format!("Word {} is wrong — check your notes", pos[1] + 1)
+        );
     }
 
     #[test]

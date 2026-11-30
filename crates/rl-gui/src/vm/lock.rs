@@ -71,6 +71,9 @@ pub fn unlock_error_message(e: &CoreError) -> String {
         | CoreError::SecondFactorWait { .. }
         | CoreError::ClockOff
         | CoreError::WalletFileChanged => e.to_string(),
+        // P6-X126: a file I/O failure (the wallet file could not be read)
+        // gets the plain folder words, not the raw error.
+        CoreError::Io(_) => crate::vm::messages::FILE_PROBLEM.to_owned(),
         other => format!("Unlock failed: {other}"),
     }
 }
@@ -346,6 +349,12 @@ mod tests {
         assert_eq!(
             unlock_error_message(&CoreError::NoWallet),
             "No wallet yet — create or restore one first"
+        );
+        // P6-X126: a file I/O failure gets the plain folder words, not
+        // the raw error.
+        assert_eq!(
+            unlock_error_message(&CoreError::Io("wallet.sqlite: no space left".into())),
+            crate::vm::messages::FILE_PROBLEM
         );
     }
 
