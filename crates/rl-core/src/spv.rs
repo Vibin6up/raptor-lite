@@ -638,6 +638,12 @@ pub const ONE_PEER_HINT: &str = "Unverified payment: seen by one peer; waiting f
 pub const ATTACH_FAILED_WARNING: &str = "Could not open this wallet's history — retrying. \
                                          Balance and activity may be incomplete until it opens.";
 
+/// P6-X136: the notice a fresh wallet (no watched addresses yet) gets once it
+/// reaches the scan pass — with nothing to watch the scan and mempool phases
+/// are skipped. The CLI prints it; the GUI shows nothing.
+pub const NO_WATCHED_ADDRESSES_WARNING: &str =
+    "no watched addresses: scan and mempool phases skipped";
+
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
 /// [`SpvRuntime::on_event`].
@@ -2362,7 +2368,7 @@ impl SpvRuntime {
                     self.set_watch(watch.clone());
                     if watch.is_empty() {
                         self.emit(Event::Warning(CoreWarning::Message(
-                            "no watched addresses: scan and mempool phases skipped".into(),
+                            NO_WATCHED_ADDRESSES_WARNING.into(),
                         )));
                         // Still report steady state: the CLI poll decides
                         // exit on `SteadyState`, and a wallet-less `sync`

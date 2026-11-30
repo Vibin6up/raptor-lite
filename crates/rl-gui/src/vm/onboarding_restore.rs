@@ -460,7 +460,10 @@ impl OnboardingRestoreVm {
     /// month (the birthday bounds the scan — no cost line needed).
     #[must_use]
     pub fn birthday_hint(&self) -> &'static str {
-        if self.birthday_sel == 0 {
+        // P6-X136 item 3: "scans from the first block" is only true in Private
+        // mode — while Fast is selected the line stays empty (it follows the
+        // mode choice, not just the "I don't know" row).
+        if self.birthday_sel == 0 && self.mode == Mode::Private {
             "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
         } else {
             ""
@@ -2107,7 +2110,12 @@ mod tests {
     fn full_history_option_says_what_it_costs() {
         // P5-FX-004b card test 4 (the owner D3): the "I don't know (full
         // history)" row carries its cost; a picked month does not.
-        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        // P6-X136: the cost is a Private-mode fact (a P2P full-history scan
+        // costs that; Fast pulls via Electrum) — with Fast selected the
+        // line is empty, and it follows the mode choice.
+        let mut vm = OnboardingRestoreVm::with_now(NOW); // default: Fast
+        assert_eq!(vm.birthday_hint(), "", "Fast: no cost line");
+        vm.mode_selected(0); // Private
         assert_eq!(
             vm.birthday_hint(),
             "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
@@ -2119,6 +2127,8 @@ mod tests {
             vm.birthday_hint(),
             "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
         );
+        vm.mode_selected(1); // Fast again — the line follows the mode
+        assert_eq!(vm.birthday_hint(), "");
     }
 
     #[test]

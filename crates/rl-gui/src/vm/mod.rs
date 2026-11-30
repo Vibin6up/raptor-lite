@@ -258,6 +258,12 @@ impl ToastQueue {
 /// lands; its "Sent …" toast or its error follows).
 pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
+/// P6-X136: a notice for the command line only (a user without a wallet has
+/// nothing to do about it): no toast.
+fn is_cli_only_notice(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::Message(m) if m == rl_core::spv::NO_WATCHED_ADDRESSES_WARNING)
+}
+
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
 /// `ElectrumDisagreement` error (sticky until dismissed; P6-X113: a fast
 /// restore that ran out of time is a plain warning, `is_slow_fallback`),
@@ -1984,7 +1990,12 @@ impl AppVm {
         // an ask-before-leaving shows first (Escape on the ask stays).
         if self.router.current() == Screen::OnboardingCreate {
             match self.onboarding_create.escape_request() {
-                onboarding_create::EscapeOutcome::GoBack => {}
+                // P6-X136 item 2: Cancel (and Escape) leave step 1 — the typed
+                // name, password and confirm are wiped with the route (the
+                // fields are the slint screen's; the VM keeps no copy of them).
+                onboarding_create::EscapeOutcome::GoBack => {
+                    self.clear_create_form();
+                }
                 onboarding_create::EscapeOutcome::AskToLeave
                 | onboarding_create::EscapeOutcome::Stay => {
                     self.sync_all();
@@ -2047,6 +2058,36 @@ impl AppVm {
         }
     }
 
+    /// P6-X136: the create form is left: what was typed goes.
+    fn clear_create_form(&mut self) {
+        let g = self.app.global::<OnboardingGlobal>();
+        g.set_name(SharedString::new());
+        g.set_password(SharedString::new());
+        g.set_confirm_password(SharedString::new());
+        self.onboarding_create.cancel_identity();
+    }
+
+    /// P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    /// returns to the Welcome screen — the wizard's only entry (it is reached
+    /// only from Welcome). The typed name, password and confirm clear with it.
+    /// A wizard started at the root (a cold start straight into Create, as the
+    /// UI test does) has no stack to pop, so it lands on Welcome directly.
+    pub fn cancel_create(&mut self) {
+        self.note_activity();
+        if self.router.current() != Screen::OnboardingCreate
+            || self.onboarding_create.create_in_flight()
+        {
+            return;
+        }
+        self.clear_create_form();
+        if self.router.can_go_back() {
+            let _ = self.router.go_back();
+        } else {
+            self.router.reset_root(Screen::OnboardingWelcome);
+        }
+        self.sync_all();
+    }
+
     /// Record user activity (resets the auto-lock idle clock).
     pub fn note_activity(&mut self) {
         self.last_activity = Instant::now();
@@ -2086,7 +2127,7 @@ impl AppVm {
             // P6-V26: a running consolidation's one-peer warnings fold
             // into one line on the Tools card (with a count), not a toast
             // per transaction.
-            if self.tools_fold_warning(w) {
+            if self.tools_fold_warning(w) || is_cli_only_notice(w) {
                 continue;
             }
             // P6-V31: a refused Electrum server — Settings → Network re-reads
@@ -8606,6 +8647,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_create_requested(move || {
             with_vm(&v, |vm| vm.request_create());
         });
+    // P6-X136 item 2: the Cancel button beside Create abandons the wizard and
+    // returns to Welcome (its only entry), clearing the typed identity.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_create());
+        });
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_password_edited(
         move |t: SharedString, name: SharedString| {
@@ -9588,6 +9636,15 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Warning);
         assert!(!t.sticky);
         assert_eq!(t.message, rl_core::spv::ATTACH_FAILED_WARNING);
+
+        // P6-X136: the "no watched addresses" notice is the CLI's; no toast.
+        let of = |m: &str| CoreWarning::Message(m.to_owned());
+        assert!(is_cli_only_notice(&of(
+            rl_core::spv::NO_WATCHED_ADDRESSES_WARNING
+        )));
+        assert!(!is_cli_only_notice(&of(
+            rl_core::spv::ATTACH_FAILED_WARNING
+        )));
 
         // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
         // the user — one plain toast regardless of which phase fell.

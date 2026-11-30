@@ -69,6 +69,10 @@ export global OnboardingRestore {
     // P6-X121: the repeat field lost the focus.
     callback confirm-blurred(password: string, confirm: string);
     callback confirm-edited;
+    // P6-X136: the ui-shots scene renders the month list open — the software
+    // renderer cannot click the select button, so the scene sets this flag and
+    // the screen shows (or closes) the popup when it changes.
+    in-out property <bool> months-open: false;
 }
 
 // P6-X63b: the mode cards (and their keyboard stops) live in
@@ -90,6 +94,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
         || OnboardingRestore.password-error != ""
         || OnboardingRestore.confirm-error != ""
         || OnboardingRestore.word-error != "";
+
+    // P6-X136: the words box's border colour (app.slint mirrors it; the
+    // red-state test reads it — the box is red while its counter line is an
+    // error).
+    out property<color> words-input-border: words-field.input-border;
 
     // P6-X121: the form's one submit (the button, Return). A refused form gives its
     // first field with an error the keyboard focus, in view.
@@ -123,6 +132,20 @@ export component OnboardingRestoreScreen inherits FocusScope {
         } else if (top + height > steps-scroll.absolute-position.y + steps-scroll.height) {
             steps-scroll.content-y -=
                 top + height - steps-scroll.absolute-position.y - steps-scroll.height;
+        }
+    }
+
+    // P6-X136: the ui-shots scene renders the month list open. The software
+    // renderer cannot click bday-sel, so the scene sets the global flag;
+    // app.slint mirrors it into this local, and the list shows (or closes,
+    // after the draw) on its change. (A global cannot be a handler subject in
+    // 1.18.1, hence the mirror.)
+    in property <bool> months-open: false;
+    changed months-open => {
+        if (months-open) {
+            bday-popup.show();
+        } else {
+            bday-popup.close();
         }
     }
 
@@ -275,6 +298,10 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             value <=> OnboardingRestore.words;
                             placeholder: "abandon ability able abscond ...";
                             width: parent.width;
+                            // P6-X136 item 3: the box goes red while its counter line
+                            // is an error (that line is the only one that says it).
+                            error: OnboardingRestore.word-error;
+                            show-error-line: false;
                             changed value => {
                                 OnboardingRestore.words-edited(self.value);
                             }
@@ -369,8 +396,12 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     font-size: Theme.t-caption;
                                     width: parent.width;
                                     wrap: word-wrap;
-                                    visible: OnboardingRestore.birthday-sel == 0;
-                                    height: OnboardingRestore.birthday-sel == 0 ? self.preferred-height : 0;
+                                    // P6-X136 item 3: show only while the hint has text —
+                                    // it is a Private-mode fact, so it follows the mode
+                                    // choice (empty while Fast is selected), not just the
+                                    // "I don't know" row.
+                                    visible: OnboardingRestore.birthday-hint != "";
+                                    height: OnboardingRestore.birthday-hint != "" ? self.preferred-height : 0;
                                     accessible-role: AccessibleRole.text;
                                     accessible-label: "Full history cost";
                                 }
@@ -537,12 +568,19 @@ export component OnboardingRestoreScreen inherits FocusScope {
         x: (root.width - self.width) / 2;
         y: Math.max(Theme.s4, (root.height - self.height) / 2);
         width: bday-sel.width;
-        height: Theme.s6 * 3 + Theme.s1 / 2;
+        // P6-X136 item 3: up to nine rows, clamped to the window height — the
+        // three-row box read as a stray strip. Centring is unchanged; the clamp
+        // keeps it inside at 480x360 (smaller windows scroll as before). The
+        // height is exactly nine rows (no slack) so a tenth never peeks in.
+        height: Math.min(Theme.s6 * 9, root.height - Theme.s4 * 2);
 
         Rectangle {
             width: 100%;
             height: 100%;
             background: Theme.surface;
+            // P6-X136 item 3: a 1px border line like the app's other popups.
+            border-color: Theme.border;
+            border-width: 1px;
             border-radius: Theme.r-md;
 
             bday-fs := FocusScope {

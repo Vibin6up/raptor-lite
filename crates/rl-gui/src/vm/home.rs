@@ -823,7 +823,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_held_sends_busy(vm.held_answer().is_some());
     // P6-V15 (finding 024): the optional peers pill under the sync pill.
     g.set_peers_visible(vm.show_peers());
-    let (text, tone, label) = format::peers_pill(vm.peers());
+    let (text, tone, label) = format::peers_pill(vm.peers(), vm.sync());
     g.set_peers_text(SharedString::from(text));
     g.set_peers_tone(tone);
     g.set_peers_label(SharedString::from(label));

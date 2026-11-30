@@ -7,7 +7,8 @@
 //! strings to the `Home` global (ui/screens/home.slint).
 
 use rl_core::api::{
-    FINALITY_DEPTH, FiatPrice, FutureLock, IssueKind, PeerSummary, SyncPhase, TxStatus, TxSummary,
+    FINALITY_DEPTH, FiatPrice, FutureLock, IssueKind, PeerSummary, SyncPhase, SyncProgress,
+    TxStatus, TxSummary,
 };
 
 use crate::{BadgeStatus, StatusTone};
@@ -490,7 +491,10 @@ pub fn routine_round(
 /// Not colour alone: the words carry the count, and `label` is the
 /// accessible sentence ("8 of 8 peers connected, 5 subnets"; "1 subnet").
 #[must_use]
-pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
+pub fn peers_pill(
+    peers: Option<PeerSummary>,
+    sync: Option<SyncProgress>,
+) -> (String, StatusTone, String) {
     let Some(p) = peers else {
         return (
             "Connecting…".to_owned(),
@@ -499,6 +503,20 @@ pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
         );
     };
     if p.connected == 0 {
+        // P6-X136 item 5: a zero count in the connect (Idle) or header (Headers)
+        // step means "not there yet" — the count is published later, so the chip
+        // says "Connecting…". A step that is failing (backoff) is offline, and a
+        // wallet past those steps simply has no peers: "No peers" for both.
+        let active = sync.is_some_and(|s| {
+            matches!(s.phase, SyncPhase::Idle | SyncPhase::Headers) && s.last_error.is_none()
+        });
+        if active {
+            return (
+                "Connecting…".to_owned(),
+                StatusTone::Off,
+                "Connecting to peers".to_owned(),
+            );
+        }
         return (
             "No peers".to_owned(),
             StatusTone::Off,

@@ -164,6 +164,9 @@ fn pick_positions(word_count: usize) -> [usize; VERIFY_SLOTS] {
         filled.push(candidate);
         *p = candidate;
     }
+    // P6-X136 item 2: the three words are asked in ascending grid order; which
+    // three were picked stays random.
+    positions.sort_unstable();
     positions
 }
 
@@ -229,6 +232,16 @@ impl OnboardingCreateVm {
     #[must_use]
     pub const fn checklist(&self) -> &PasswordChecklist {
         &self.checklist
+    }
+
+    /// P6-X136 item 2: Cancel (and Escape) leave step 1 — the name the VM
+    /// learned and the password it holds for the flight are wiped with the
+    /// route (the slint fields are cleared by the caller, which owns them).
+    pub fn cancel_identity(&mut self) {
+        self.name.clear();
+        self.password.clear();
+        self.error.clear();
+        self.clear_checklist();
     }
 
     /// The password or the name field was edited: judge the password again
@@ -484,6 +497,10 @@ impl OnboardingCreateVm {
             self.leave_ask = false;
             return EscapeOutcome::Stay;
         }
+        // P6-X136: a wallet that is being created has words to show.
+        if self.create_in_flight {
+            return EscapeOutcome::Stay;
+        }
         if self.step == Step::NamePassword || self.step == Step::Done {
             return EscapeOutcome::GoBack;
         }
@@ -635,6 +652,17 @@ mod tests {
         let mut vm = OnboardingCreateVm::new();
         assert!(vm.apply_create(Ok(info_with_words(V12))));
         vm
+    }
+
+    /// P6-X136: the three verify words are asked in ascending grid order
+    /// (the positions stay random; only the order of the questions changes).
+    #[test]
+    fn verify_positions_are_asked_in_ascending_order() {
+        for _ in 0..10 {
+            let vm = vm_with_words();
+            let p = vm.verify_positions();
+            assert!(p[0] < p[1] && p[1] < p[2], "ascending: {p:?}");
+        }
     }
 
     #[test]

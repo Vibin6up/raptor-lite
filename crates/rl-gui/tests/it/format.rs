@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rl_core::Txid;
-use rl_core::api::{FiatPrice, FutureDirection, FutureLock, SyncPhase};
+use rl_core::api::{FiatPrice, FutureDirection, FutureLock, SyncPhase, SyncProgress};
 use rl_gui::vm::format::{
     SATS_PER_RTM, TimeZone, amount_string, countdown, fiat_line, group_digits, net_amount,
     relative_time_in, rtm_amount, sync_percent, sync_text,
@@ -287,6 +287,21 @@ fn peers(connected: u32, limit: u32, groups: u32) -> Option<rl_core::api::PeerSu
     })
 }
 
+/// A `SyncProgress` fixture for the peers-pill tests: only the phase and the
+/// failing flag (backoff) matter to the chip.
+fn sp(phase: SyncPhase, failing: Option<&str>) -> SyncProgress {
+    SyncProgress {
+        phase,
+        height: 0,
+        target_height: 0,
+        peers: 0,
+        eta_secs: None,
+        last_error: failing.map(str::to_owned),
+        next_retry_secs: failing.map(|_| 8),
+        uncovered_below: None,
+    }
+}
+
 #[test]
 fn peers_pill_text_and_tone_for_limit_8() {
     use rl_gui::StatusTone::{Bad, Good, Off, Warn};
@@ -300,25 +315,45 @@ fn peers_pill_text_and_tone_for_limit_8() {
         (6, 4, Good),
         (8, 5, Good),
     ] {
-        let (text, t, _) = peers_pill(peers(n, 8, groups));
+        let (text, t, _) = peers_pill(peers(n, 8, groups), Some(sp(SyncPhase::SteadyState, None)));
         assert_eq!(t, tone, "{n} of 8");
         // P6-X38 (the owner, 11-26): "Peers" stays plural, "Subnet" is singular for 1.
         let sw = if groups == 1 { "Subnet" } else { "Subnets" };
         assert_eq!(text, format!("{n}/8 Peers - {groups} {sw}"));
     }
-    let (text, tone, label) = peers_pill(peers(8, 8, 5));
+    let (text, tone, label) = peers_pill(peers(8, 8, 5), Some(sp(SyncPhase::SteadyState, None)));
     assert_eq!(text, "8/8 Peers - 5 Subnets");
     assert_eq!(tone, Good);
     assert_eq!(label, "8 of 8 peers connected, 5 subnets");
-    let (text, _, label) = peers_pill(peers(1, 8, 1));
+    let (text, _, label) = peers_pill(peers(1, 8, 1), Some(sp(SyncPhase::SteadyState, None)));
     assert_eq!(text, "1/8 Peers - 1 Subnet");
     assert_eq!(label, "1 of 8 peers connected, 1 subnet");
-    // Zero: "No peers", grey — never "0/8 Peers - 0 Subnets".
-    let (text, tone, label) = peers_pill(peers(0, 8, 0));
+    // Zero past the connect/header steps (steady state): "No peers", grey —
+    // never "0/8 Peers - 0 Subnets".
+    let (text, tone, label) = peers_pill(peers(0, 8, 0), Some(sp(SyncPhase::SteadyState, None)));
     assert_eq!((text.as_str(), tone), ("No peers", Off));
     assert_eq!(label, "No peers connected");
-    // Before the first pass: "Connecting…", grey — never a red "0 peers".
-    let (text, tone, label) = peers_pill(None);
+    // P6-X136 item 5: a zero count during the connect (Idle) or header (Headers)
+    // step says "Connecting…" — the count simply hasn't arrived yet.
+    for phase in [SyncPhase::Idle, SyncPhase::Headers] {
+        let (text, tone, label) = peers_pill(peers(0, 8, 0), Some(sp(phase, None)));
+        assert_eq!((text.as_str(), tone), ("Connecting…", Off), "{phase:?}");
+        assert_eq!(label, "Connecting to peers", "{phase:?}");
+    }
+    // A zero count in the header step while that step is FAILING (backoff) is
+    // offline, not "connecting": "No peers" (the offline-backoff Home case).
+    let (text, tone, label) = peers_pill(
+        peers(0, 8, 0),
+        Some(sp(SyncPhase::Headers, Some("no peer handshake"))),
+    );
+    assert_eq!((text.as_str(), tone), ("No peers", Off));
+    assert_eq!(label, "No peers connected");
+    // A real count in the header step is shown normally (not "Connecting…").
+    let (text, _, label) = peers_pill(peers(5, 8, 3), Some(sp(SyncPhase::Headers, None)));
+    assert_eq!(text, "5/8 Peers - 3 Subnets");
+    assert_eq!(label, "5 of 8 peers connected, 3 subnets");
+    // Before the first pass (no summary at all): "Connecting…", grey.
+    let (text, tone, label) = peers_pill(None, None);
     assert_eq!((text.as_str(), tone), ("Connecting…", Off));
     assert_eq!(label, "Connecting to peers");
 }
@@ -329,6 +364,10 @@ fn peers_pill_bands_follow_the_limit() {
     use rl_gui::vm::format::peers_pill;
     // limit 4: ≥ 75 % (3-4) green, ≥ 37 % (2) yellow, 1 red, 0 grey.
     for (n, tone) in [(0, Off), (1, Bad), (2, Warn), (3, Good), (4, Good)] {
-        assert_eq!(peers_pill(peers(n, 4, 1)).1, tone, "{n} of 4");
+        assert_eq!(
+            peers_pill(peers(n, 4, 1), Some(sp(SyncPhase::SteadyState, None))).1,
+            tone,
+            "{n} of 4"
+        );
     }
 }
