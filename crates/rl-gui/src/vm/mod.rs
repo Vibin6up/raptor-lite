@@ -2854,11 +2854,21 @@ impl AppVm {
         // `SecretString`s; the confirm + WIF copies wipe after the
         // validation (`begin_import` carried them into the frozen
         // `RestoreSource`).
-        let password: SecretString = Zeroizing::new(o.get_password().to_string());
-        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         let dump_path = o.get_dump_path().to_string();
         let mut wif: SecretString = Zeroizing::new(o.get_wif().to_string());
         let xpub = o.get_xpub().to_string();
+        // P6-X135: a key the parser cannot read is caught BEFORE anything
+        // is cleared and before the password is even read out: the field
+        // says it there (the same sentence a failed import shows), the
+        // form scrolls to it and focuses it, and the passwords and the
+        // key stay as typed.
+        if !self.onboarding_import.source_precheck(&wif, &xpub) {
+            wif.zeroize();
+            self.sync_all();
+            return;
+        }
+        let password: SecretString = Zeroizing::new(o.get_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         let Some(req) = self
             .onboarding_import
             .begin_import(&name, &password, &confirm, &dump_path, &wif, &xpub)
@@ -2927,7 +2937,14 @@ impl AppVm {
         self.note_activity();
         let outcome = self.onboarding_import.cancel_import();
         match outcome {
-            onboarding_import::CancelImportOutcome::None => {}
+            onboarding_import::CancelImportOutcome::None => {
+                // P6-X135: the form-step Cancel is this form's Escape —
+                // every secret field clears and the form comes back to
+                // Welcome (a wrong entry is not a reason to be stuck).
+                if self.router.current() == Screen::OnboardingImport && self.router.can_go_back() {
+                    let _ = self.router.go_back();
+                }
+            }
             onboarding_import::CancelImportOutcome::PreVault
             | onboarding_import::CancelImportOutcome::PostVault => {
                 // Requirement 4: the pause is queued on the command thread
@@ -7635,6 +7652,9 @@ impl AppVm {
         o.set_confirm_error(oi.confirm_error().into());
         o.set_source_sel(oi.source_sel().discriminant());
         o.set_source_error(oi.source_error().into());
+        // P6-X135: the field's sentence landed — the form scrolls to it and
+        // focuses it (P6-X121's first-field-in-error path).
+        o.set_source_focus_seq(oi.source_focus_seq());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -8338,6 +8358,18 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-X135: the key field blurred while not empty: judged like the
+    // submit pre-check (the same sentence a failed import shows).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_source_blurred(
+        move |kind: i32, text: SharedString| {
+            let t = text.to_string();
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_blurred(kind, &t);
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {

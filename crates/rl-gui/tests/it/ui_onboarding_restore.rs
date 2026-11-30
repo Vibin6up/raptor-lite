@@ -5,7 +5,7 @@
 //!
 //!   (a) an unknown word     → `Core::check_words` names its position
 //!   (b) a bad checksum      → the checksum lands at the end of the phrase
-//!   (c) the valid vector    → "all 12 words valid"
+//!   (c) the valid vector    → "All 12 words valid"
 //!   (d) the birthday        → the picker covers the chain's genesis month
 //!                              through the current month (newest first,
 //!                              P5-A2-2-F1), and the month pick sends the
@@ -310,28 +310,28 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     words_field.set_accessible_value(UNKNOWN_WORD);
     flush();
     pump_until(&vm, |v| {
-        v.onboarding_restore().word_error() == "word 2 isn't in the list"
+        v.onboarding_restore().word_error() == "Word 2 isn't in the list"
     });
-    assert_eq!(g().get_word_error().as_str(), "word 2 isn't in the list");
+    assert_eq!(g().get_word_error().as_str(), "Word 2 isn't in the list");
 
     // 4. (b) List-valid words with a broken checksum: the checksum lands at
     //    the end of the phrase (decision 1).
     words_field.set_accessible_value(BAD_CHECKSUM);
     flush();
     pump_until(&vm, |v| {
-        v.onboarding_restore().word_error() == "the checksum doesn't match — re-check the words"
+        v.onboarding_restore().word_error() == "The checksum doesn't match — re-check the words"
     });
     assert_eq!(
         g().get_word_error().as_str(),
-        "the checksum doesn't match — re-check the words"
+        "The checksum doesn't match — re-check the words"
     );
 
-    // 5. (c) The valid vector: the counter lands on "all 12 words valid".
+    // 5. (c) The valid vector: the counter lands on "All 12 words valid".
     words_field.set_accessible_value(GOOD_WORDS);
     flush();
     pump_until(&vm, |v| v.onboarding_restore().words_ok());
     assert_eq!(g().get_word_error().as_str(), "");
-    assert_eq!(g().get_word_counter().as_str(), "all 12 words valid");
+    assert_eq!(g().get_word_counter().as_str(), "All 12 words valid");
 
     // 6. (d) The birthday: "I don't know" (sel 0) sends `None` = full
     //    history; the FIRST month row is the current month (newest first,
@@ -555,7 +555,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert!(!v.onboarding_restore().restore_in_flight());
         assert_eq!(
             v.onboarding_restore().error(),
-            "restore cancelled — your words were cleared"
+            "Restore cancelled — your words were cleared"
         );
         assert!(!v.onboarding_restore().created());
         assert_eq!(

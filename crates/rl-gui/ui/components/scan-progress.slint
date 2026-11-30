@@ -187,9 +187,12 @@ export component ScanProgress inherits VerticalLayout {
         accessible-value: self.text;
     }
 
-    // Cancel (non-primary, P5-V F3): the row is centred.
+    // Cancel (non-primary, P5-V F3): the row is centred — P6-X135: the
+    // BUTTON is centred too (it was left), like every other line of the
+    // progress column.
     cancel-row := HorizontalLayout {
         width: parent.width;
+        alignment: center;
         cross-axis-alignment: center;
 
         cancel-btn := KitButton {

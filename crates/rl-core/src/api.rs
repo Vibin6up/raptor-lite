@@ -19,10 +19,10 @@ pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, U
 
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
-use rl_primitives::network::Chain;
+use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, Txid};
 use rl_wallet::ledger::{Ledger, LedgerError};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// A secret value crossing the API (passwords, passphrases).
 ///
@@ -677,6 +677,42 @@ pub struct RestoreWallet {
     /// clamps to zero, mirroring the importers. An explicit value takes
     /// precedence over any birthday the dump/WIF importer derived.
     pub birthday: Option<i64>,
+}
+
+/// P6-X135: does `source` read as an import source — judged *before* the
+/// form clears anything, so a wrong key is refused where it was typed.
+/// Runs the SAME parsers the import runs and nothing else (no file, no
+/// wallet, no log line): a WIF through the importer's `decode_wif`, an
+/// xpub through the same `WatchOnly::from_xpub` call the restore makes
+/// (account-level shape, network checked); a dump file path carries no
+/// parse to judge, so it is `true` — the file itself is what the import
+/// reads. Mnemonic words are judged by `check_words` on the restore
+/// screen, not here. A decoded key is zeroed before returning; the
+/// answer is a bare `bool`, so no key material can escape.
+#[must_use]
+pub fn import_source_reads(source: &RestoreSource, network: Chain) -> bool {
+    let params = Params::for_chain(network);
+    match source {
+        RestoreSource::Wif(w) => {
+            let mut decoded = [0u8; 32];
+            let reads = match rl_wallet::import::decode_wif(w, &params) {
+                Ok((key, _)) => {
+                    decoded = key;
+                    true
+                }
+                Err(_) => false,
+            };
+            decoded.zeroize();
+            reads
+        }
+        RestoreSource::Xpub(x) => rl_wallet::keys::WatchOnly::from_xpub(
+            x,
+            crate::wallet_runtime::DEFAULT_ACCOUNT,
+            &params,
+        )
+        .is_ok(),
+        RestoreSource::DumpFile(_) | RestoreSource::Mnemonic { .. } => true,
+    }
 }
 
 /// Info returned by create/restore. `words` is returned **once** (PLAN §4.7)
@@ -3044,6 +3080,7 @@ mod tests {
     use rl_primitives::hash::Hash256;
     use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
     use rl_store::WalletDb;
+    use rl_wallet::keys::{Keychain, Mnemonic};
     use rl_wallet::ledger::{Ledger, LedgerEvent};
     use std::path::{Path, PathBuf};
 
@@ -4156,5 +4193,77 @@ mod tests {
             services: ServicesSettings::default(),
         };
         assert_eq!(s.fee_rate_sats_per_vb, Some(5));
+    }
+
+    /// P6-X135: the pre-import source check — the same parsers the import
+    /// runs, nothing else. Throwaway keys generated here are test data.
+    #[test]
+    fn import_source_reads_judges_wif_and_xpub() {
+        let params = Params::REGTEST;
+        // A valid regtest WIF (throwaway key, generated in the test).
+        let key = [7u8; 32];
+        let wif = rl_primitives::address::wif_encode(&key, true, &params);
+        assert!(import_source_reads(
+            &RestoreSource::Wif(wif.clone()),
+            Chain::Regtest
+        ));
+        // Truncated: the checksum no longer holds.
+        assert!(!import_source_reads(
+            &RestoreSource::Wif(wif[..wif.len() - 1].to_string()),
+            Chain::Regtest
+        ));
+        // One letter changed: base58Check catches it.
+        let mut chars: Vec<char> = wif.chars().collect();
+        let last = *chars.last().expect("a WIF has a last letter");
+        let n = chars.len();
+        chars[n - 1] = if last == 'a' { 'b' } else { 'a' };
+        let flipped: String = chars.into_iter().collect();
+        assert!(!import_source_reads(
+            &RestoreSource::Wif(flipped),
+            Chain::Regtest
+        ));
+        // Empty: not a key.
+        assert!(!import_source_reads(
+            &RestoreSource::Wif(String::new()),
+            Chain::Regtest
+        ));
+        // An address is not a key: neither parser reads it.
+        let addr =
+            Address::p2pkh(rl_primitives::hash::Hash160::from_stored([0x42; 20])).display(&params);
+        assert!(!import_source_reads(
+            &RestoreSource::Wif(addr.clone()),
+            Chain::Regtest
+        ));
+        assert!(!import_source_reads(
+            &RestoreSource::Xpub(addr),
+            Chain::Regtest
+        ));
+        // An account xpub from a throwaway mnemonic reads on its own chain…
+        let mn = Mnemonic::generate_core_default().expect("test mnemonic");
+        let kc = Keychain::from_mnemonic(&mn, "", &params).expect("test keychain");
+        let xpub = kc.xpub_for_account(0).expect("account xpub").to_string();
+        assert!(import_source_reads(
+            &RestoreSource::Xpub(xpub.clone()),
+            Chain::Regtest
+        ));
+        // …and is refused on the other one (the network check is the
+        // parser's own).
+        assert!(!import_source_reads(
+            &RestoreSource::Xpub(xpub),
+            Chain::Mainnet
+        ));
+        // A dump file path carries no parse to judge; words are judged by
+        // check_words.
+        assert!(import_source_reads(
+            &RestoreSource::DumpFile(PathBuf::from("/nonexistent/dump.txt")),
+            Chain::Regtest
+        ));
+        assert!(import_source_reads(
+            &RestoreSource::Mnemonic {
+                words: "abandon ".repeat(12).trim().to_string(),
+                passphrase: None
+            },
+            Chain::Regtest
+        ));
     }
 }

@@ -74,6 +74,7 @@ pub mod onboarding_create;
 pub mod onboarding_create_verify; // P6-W6b
 pub mod onboarding_import;
 pub mod onboarding_import_progress; // P6-X118
+pub mod onboarding_import_wrong_key; // P6-X135
 pub mod onboarding_restore;
 pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
@@ -288,6 +289,12 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Onboarding,
         world: ShotWorld::Mainnet,
         render: onboarding_import::render,
+    },
+    Shot {
+        name: "onboarding-import-wrong-key",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_import_wrong_key::render,
     },
     Shot {
         name: "onboarding-import-progress",
@@ -688,6 +695,10 @@ const VAULT_PASSWORD: &str = "Vq7#xZ2!mLp4";
 /// constant; the vault holds `VAULT_PASSWORD`, so the attempt always fails with the
 /// product's own "Wrong password" error line).
 const WRONG_PASSWORD: &str = "shot-wrong-password-2026";
+/// The deliberately UNREADABLE WIF for the `onboarding-import-wrong-key` scene
+/// (a shot constant; a junk string, not a key — the masked field renders it
+/// as dots and the parser refuses it, which is the point of the scene).
+const JUNK_WIF: &str = "definitely-not-a-wif";
 /// The official BIP39 128-bit zero-entropy vector (the published spec example — the
 /// same twelve words rl-core's tests parse, `wallet_runtime.rs` M12): eleven
 /// "abandon" + "about". Public spec data, not a secret; it only ever lives in the

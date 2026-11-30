@@ -301,9 +301,9 @@ pub struct OnboardingRestoreVm {
     check_gen: Option<u32>,
     /// Bumped on every edit — stale check results carry an older generation.
     edit_gen: u32,
-    /// Field-level word error ("word 5 isn't in the list" / checksum).
+    /// Field-level word error ("Word 5 isn't in the list" / checksum).
     word_error: String,
-    /// The live counter line ("5 of 12 words" / "all 12 words valid").
+    /// The live counter line ("5 of 12 words" / "All 12 words valid").
     word_counter: String,
     /// The month the picker covers THROUGH (the clock at form open —
     /// P5-A2-2-F1): every month from `Month::GENESIS` to `now`.
@@ -625,12 +625,12 @@ impl OnboardingRestoreVm {
     fn too_many_message(&self) -> String {
         let n = self.word_count_typed();
         if n == 24 && self.word_count_sel == 12 {
-            "you've typed 24 words — switch to 24 above".to_string()
+            "You've typed 24 words — switch to 24 above".to_string()
         } else if n == 12 && self.word_count_sel == 24 {
-            "you've typed 12 words — switch to 12 above (or keep typing)".to_string()
+            "You've typed 12 words — switch to 12 above (or keep typing)".to_string()
         } else {
             format!(
-                "this restore takes {} words — you've typed {n}",
+                "This restore takes {} words — you've typed {n}",
                 self.word_count_sel
             )
         }
@@ -646,7 +646,7 @@ impl OnboardingRestoreVm {
         } else if n > sel {
             format!("{n} words")
         } else if self.words_ok {
-            format!("all {sel} words valid")
+            format!("All {sel} words valid")
         } else {
             "checking…".to_string()
         };
@@ -688,15 +688,15 @@ impl OnboardingRestoreVm {
             Err(WordError::Unknown { position }) => {
                 // Core positions are 0-indexed; the user counts from 1.
                 self.words_ok = false;
-                self.word_error = format!("word {} isn't in the list", position + 1);
+                self.word_error = format!("Word {} isn't in the list", position + 1);
             }
             Err(WordError::Checksum) => {
                 self.words_ok = false;
-                self.word_error = "the checksum doesn't match — re-check the words".to_string();
+                self.word_error = "The checksum doesn't match — re-check the words".to_string();
             }
             Err(WordError::Count) => {
                 self.words_ok = false;
-                self.word_error = "the phrase needs 12 or 24 words".to_string();
+                self.word_error = "The phrase needs 12 or 24 words".to_string();
             }
         }
         self.refresh_word_counter();
@@ -733,7 +733,7 @@ impl OnboardingRestoreVm {
         self.confirm_error = if password == confirm {
             String::new()
         } else {
-            "the passwords don't match".to_owned()
+            "The passwords don't match".to_owned()
         };
     }
 
@@ -770,7 +770,7 @@ impl OnboardingRestoreVm {
         let name_err = super::onboarding_create::name_error_for(name);
         self.name_error = name_err.map(|s| s.to_string()).unwrap_or_default();
         if password.is_empty() {
-            self.password_error = "choose a password".to_string();
+            self.password_error = "Choose a password".to_string();
         } else {
             // P6-V20: Core's rule (the button is disabled until it passes).
             self.password_error =
@@ -779,7 +779,7 @@ impl OnboardingRestoreVm {
         self.judge_confirm(password, confirm);
         if !self.words_ok {
             if self.word_error.is_empty() {
-                self.word_error = "enter a valid 12 or 24 word phrase".to_string();
+                self.word_error = "Enter a valid 12 or 24 word phrase".to_string();
             }
             self.refresh_word_counter();
         }
@@ -929,7 +929,7 @@ impl OnboardingRestoreVm {
         self.restore_in_flight = false;
         self.clear_progress_lines();
         self.wipe_words();
-        self.error = "restore cancelled — your words were cleared".to_string();
+        self.error = "Restore cancelled — your words were cleared".to_string();
         CancelOutcome::PreVault
     }
 
@@ -1137,8 +1137,9 @@ impl ScanContext {
 pub struct RestoreLines {
     /// "Downloading headers" / "Scanning blocks" / "Starting" / "Finishing
     /// up", the runtime step text (first char uppercased), "Retrying in
-    /// 45 s", or the pill's "incomplete: …" line; P6-X60: "Downloading
-    /// older headers" or "Pass 2: checking again for spent coins and new
+    /// 45 s", or the uncovered-range phase's words ("Downloading older
+    /// headers", P6-X135 — the Home pill keeps its "incomplete: …"
+    /// wording); P6-X60: "Pass 2: checking again for spent coins and new
     /// addresses" (a growth rescan: the first pass booked a coin, whose
     /// spends need a second look, or found a new address).
     pub title: String,
@@ -1150,8 +1151,9 @@ pub struct RestoreLines {
     /// the payments are counted.
     pub bar_visible: bool,
     /// "Block 412,000 of 1,475,836" (grouped digits; "Block 412,000" while
-    /// the target is 0); "Header 12,000 of 400,000" during an extension;
-    /// "Checking payment 1,200 of 3,815" during the Electrum exchange.
+    /// the target is 0; "" while the done height is 0, P6-X135); "Header
+    /// 12,000 of 400,000" during an extension; "Checking payment 1,200 of
+    /// 3,815" during the Electrum exchange.
     pub blocks: String,
     /// "6 peers" / "1 peer".
     pub peers: String,
@@ -1206,7 +1208,11 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
     } else {
         0.0
     };
-    let mut blocks = if bar_visible {
+    let mut blocks = if height == 0 {
+        // P6-X135: no "Block 0" / "Block 0 of N" while the done height is
+        // 0 — the space it takes stays, so nothing jumps.
+        String::new()
+    } else if bar_visible {
         format!(
             "Block {} of {}",
             super::format::group_digits(height),
@@ -1255,8 +1261,10 @@ pub fn scan_lines(p: &SyncProgress, ctx: &ScanContext) -> RestoreLines {
         // the range again — said, not hidden (the owner, 11-27). A WIF import
         // has one address, so the words must cover both kinds of growth.
         format!("Pass {pass}: checking again for spent coins and new addresses")
-    } else if let Some(base) = p.uncovered_below {
-        format!("incomplete: history below {base} not scanned yet")
+    } else if p.uncovered_below.is_some() {
+        // P6-X135: the phase's own words on the first-scan screens — the
+        // Home pill keeps its "incomplete: …" wording.
+        "Downloading older headers".to_string()
     } else {
         match p.phase {
             SyncPhase::Idle => "Starting".to_string(),
@@ -1449,7 +1457,7 @@ mod tests {
         let mut vm = vm_with_phrase(&words.join(" "));
         let generation = vm.begin_check().expect("a full phrase is checkable");
         vm.apply_check_words(generation, Err(WordError::Unknown { position: 4 }));
-        assert_eq!(vm.word_error(), "word 5 isn't in the list");
+        assert_eq!(vm.word_error(), "Word 5 isn't in the list");
         assert!(!vm.words_ok());
     }
 
@@ -1472,7 +1480,7 @@ mod tests {
         vm.apply_check_words(generation, Ok(()));
         assert!(vm.words_ok());
         assert_eq!(vm.word_error(), "");
-        assert_eq!(vm.word_counter(), "all 12 words valid");
+        assert_eq!(vm.word_counter(), "All 12 words valid");
     }
 
     #[test]
@@ -1768,10 +1776,7 @@ mod tests {
         p.height = 120_000;
         p.uncovered_below = Some(12);
         assert!(!vm.sync_progress(&p), "uncovered history is not settled");
-        assert_eq!(
-            vm.progress_title(),
-            "incomplete: history below 12 not scanned yet"
-        );
+        assert_eq!(vm.progress_title(), "Downloading older headers");
         assert_eq!(vm.step(), Step::Restoring);
 
         p.uncovered_below = None;
@@ -2094,7 +2099,7 @@ mod tests {
         let uncovered = sp(SyncPhase::SteadyState, 99, 99, 2, None, None, Some(12));
         assert_eq!(
             restore_lines(&uncovered, None).title,
-            "incomplete: history below 12 not scanned yet"
+            "Downloading older headers"
         );
     }
 
@@ -2271,7 +2276,10 @@ mod tests {
         ] {
             let l = scan_lines(&p, &ctx(over, Some((3_815, 3_815))));
             assert_eq!(l.title, "Scanning blocks");
-            assert_eq!(l.blocks, "Block 0 of 1,475,836");
+            assert_eq!(
+                l.blocks, "",
+                "the done height is 0 — the line is not shown (P6-X135)"
+            );
         }
     }
 }
