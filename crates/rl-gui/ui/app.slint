@@ -467,7 +467,7 @@ export component App inherits Window {
                 width: parent.width;
                 height: parent.height;
                 accessible-role: button;
-                accessible-label: "Close menu";
+                accessible-label: @tr("Close menu");
                 clicked => {
                     Nav.open = false;
                 }
@@ -548,8 +548,8 @@ export component App inherits Window {
         width: parent.width;
         height: parent.height - root.chrome-h;
         shown: Home.scan-notice-shown && Router.route == 5;
-        title: "Scanning the blockchain";
-        text: "The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done.";
+        title: @tr("Scanning the blockchain");
+        text: @tr("The headers are in. Your coins appear while the wallet scans the blocks. You can look around and change settings meanwhile. Sending, minting and consolidating stay off until the scan is done.");
         closed => {
             Home.scan-notice-closed();
         }

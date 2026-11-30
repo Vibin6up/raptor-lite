@@ -49,7 +49,9 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
     let link = PaymentUri::parse_link(uri).map_err(|e| match e {
         PaymentUriError::NotALink => messages::LINK_NOT_A_LINK.to_owned(),
         PaymentUriError::NoAddress => messages::LINK_NO_ADDRESS.to_owned(),
-        PaymentUriError::UnknownRequirement(k) => messages::link_unknown_requirement(&k).to_owned(),
+        PaymentUriError::UnknownRequirement(k) => {
+            messages::link_unknown_requirement(&k).into_owned()
+        }
         PaymentUriError::AmountRepeated => messages::LINK_AMOUNT_REPEATED.to_owned(),
     })?;
     let address = link.address.trim();
@@ -57,7 +59,7 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
         return Err(messages::LINK_NO_ADDRESS.to_owned());
     }
     if let Some(m) = messages::link_address_error(address, params) {
-        return Err(m.to_owned());
+        return Err(m.into_owned());
     }
     let amount = match link.amount.as_deref().map(str::trim) {
         None | Some("") => None,

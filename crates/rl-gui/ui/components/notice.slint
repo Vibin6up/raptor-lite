@@ -92,7 +92,7 @@ export component KitNotice inherits Rectangle {
                 HorizontalLayout {
                     alignment: end;
                     ok-btn := KitButton {
-                        text: "OK";
+                        text: @tr("OK");
                         clicked => {
                             root.closed();
                         }

@@ -277,35 +277,35 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
     match w {
         CoreWarning::LowPeers(n) => Toast {
             kind: ToastKind::Info,
-            message: format!("Few peers connected ({n})"),
+            message: crate::i18n::tr_args("Few peers connected ({})", &[&n.to_string()]),
             sticky: false,
         },
         CoreWarning::Rescan(m) => Toast {
             kind: ToastKind::Warning,
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
             sticky: false,
         },
         CoreWarning::ElectrumDisagreement(_) if is_slow_fallback(w) => Toast {
             kind: ToastKind::Warning,
-            message: scan_steps::SLOW_LINE.to_owned(),
+            message: crate::i18n::tr(scan_steps::SLOW_LINE).into_owned(),
             sticky: false,
         },
         // P6-X121: a history too long for a fast import — the P2P scan
         // takes over; the plain words, same treatment as the too-slow one.
         CoreWarning::ElectrumDisagreement(_) if is_history_too_large(w) => Toast {
             kind: ToastKind::Warning,
-            message: HISTORY_TOO_LARGE_LINE.to_owned(),
+            message: crate::i18n::tr(HISTORY_TOO_LARGE_LINE).into_owned(),
             sticky: false,
         },
         // P6-X121: an exchange that broke off contradicts nothing.
         CoreWarning::ElectrumDisagreement(_) if is_exchange_failed(w) => Toast {
             kind: ToastKind::Warning,
-            message: EXCHANGE_FAILED_LINE.to_owned(),
+            message: crate::i18n::tr(EXCHANGE_FAILED_LINE).into_owned(),
             sticky: false,
         },
         CoreWarning::ElectrumDisagreement(m) => Toast {
             kind: ToastKind::Error,
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
             sticky: true,
         },
         CoreWarning::Message(m) => Toast {
@@ -316,13 +316,15 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             } else {
                 ToastKind::Info
             },
-            message: m.clone(),
+            message: crate::i18n::tr_dyn(m),
             sticky: is_send_caveat(m),
         },
         CoreWarning::FinalityUnavailable { .. } => Toast {
             kind: ToastKind::Warning,
-            message: "Instant and ChainLock checks are unavailable for now; payments still arrive."
-                .to_owned(),
+            message: crate::i18n::tr(
+                "Instant and ChainLock checks are unavailable for now; payments still arrive.",
+            )
+            .into_owned(),
             sticky: false,
         },
     }
@@ -2669,7 +2671,7 @@ impl AppVm {
             self.weak_notice_shown = true;
             self.push_toast(Toast {
                 kind: ToastKind::Warning,
-                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                message: crate::i18n::tr(password_checklist::WEAK_UNLOCK_NOTICE).into_owned(),
                 sticky: true,
             });
         }
@@ -3328,7 +3330,7 @@ impl AppVm {
                         if self.left_while_sending {
                             self.push_toast(Toast {
                                 kind: ToastKind::Info,
-                                message: SEND_STILL_RUNNING.to_owned(),
+                                message: crate::i18n::tr(SEND_STILL_RUNNING).into_owned(),
                                 sticky: false,
                             });
                         }
@@ -3346,7 +3348,8 @@ impl AppVm {
                         if std::mem::take(&mut self.save_lost_to_lock) {
                             self.push_toast(Toast {
                                 kind: ToastKind::Warning,
-                                message: file_dialog::LOCKED_WHILE_SAVING.to_owned(),
+                                message: crate::i18n::tr(file_dialog::LOCKED_WHILE_SAVING)
+                                    .into_owned(),
                                 sticky: false,
                             });
                         }
@@ -3545,7 +3548,7 @@ impl AppVm {
                     if ok {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Services saved".into(),
+                            message: crate::i18n::tr("Services saved").into_owned(),
                             sticky: false,
                         });
                         self.start_services_load();
@@ -3590,7 +3593,7 @@ impl AppVm {
                     if ok {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Password changed".into(),
+                            message: crate::i18n::tr("Password changed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3655,7 +3658,7 @@ impl AppVm {
                     // keeps its last rows (or stays empty); one toast.
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load futures locks".into(),
+                        message: crate::i18n::tr("Failed to load futures locks").into_owned(),
                         sticky: false,
                     });
                 }
@@ -3674,7 +3677,7 @@ impl AppVm {
                     if let Some(msg) = self.settings.settle_currency(&res) {
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: msg,
+                            message: crate::i18n::tr_dyn(&msg),
                             sticky: false,
                         });
                     }
@@ -3704,7 +3707,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Address copied".into(),
+                            message: crate::i18n::tr("Address copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3712,7 +3715,7 @@ impl AppVm {
                         tracing::error!("receive copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3721,7 +3724,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Payment link copied".into(),
+                            message: crate::i18n::tr("Payment link copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3729,7 +3732,7 @@ impl AppVm {
                         tracing::error!("payment link copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3754,7 +3757,7 @@ impl AppVm {
                     Ok(()) => {
                         self.push_toast(Toast {
                             kind: ToastKind::Success,
-                            message: "Transaction id copied".into(),
+                            message: crate::i18n::tr("Transaction id copied").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3762,7 +3765,7 @@ impl AppVm {
                         tracing::error!("txid copy failed: {e}");
                         self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: "Copy failed".into(),
+                            message: crate::i18n::tr("Copy failed").into_owned(),
                             sticky: false,
                         });
                     }
@@ -3776,14 +3779,14 @@ impl AppVm {
                         (CopyWhich::Address, Ok(())) => {
                             self.push_toast(Toast {
                                 kind: ToastKind::Success,
-                                message: "Address copied".into(),
+                                message: crate::i18n::tr("Address copied").into_owned(),
                                 sticky: false,
                             });
                         }
                         (CopyWhich::Amount, Ok(())) => {
                             self.push_toast(Toast {
                                 kind: ToastKind::Success,
-                                message: "Amount copied".into(),
+                                message: crate::i18n::tr("Amount copied").into_owned(),
                                 sticky: false,
                             });
                         }
@@ -3791,7 +3794,7 @@ impl AppVm {
                             tracing::error!("row menu copy failed ({which:?}): {e}");
                             self.push_toast(Toast {
                                 kind: ToastKind::Error,
-                                message: "Copy failed".into(),
+                                message: crate::i18n::tr("Copy failed").into_owned(),
                                 sticky: false,
                             });
                         }
@@ -4025,7 +4028,7 @@ impl AppVm {
                         // The card stays: the user can answer again.
                         Err(_) => self.push_toast(Toast {
                             kind: ToastKind::Error,
-                            message: home::HELD_SENDS_NOT_SAVED.to_owned(),
+                            message: crate::i18n::tr(home::HELD_SENDS_NOT_SAVED).into_owned(),
                             sticky: false,
                         }),
                     }
@@ -4208,7 +4211,7 @@ impl AppVm {
         {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -4221,7 +4224,7 @@ impl AppVm {
         if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("Could not open the explorer: {e}"),
+                message: crate::i18n::tr_args("Could not open the explorer: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
@@ -4559,7 +4562,7 @@ impl AppVm {
         if unreachable {
             self.push_toast(Toast {
                 kind: ToastKind::Warning,
-                message: scan_steps::FALLBACK_LINE.to_owned(),
+                message: crate::i18n::tr(scan_steps::FALLBACK_LINE).into_owned(),
                 sticky: false,
             });
         }
@@ -5603,7 +5606,10 @@ impl AppVm {
                     self.settings.revert_auto_lock();
                     self.push_toast(Toast {
                         kind: ToastKind::Error,
-                        message: format!("Saving the auto-lock failed: {e}"),
+                        message: crate::i18n::tr_args(
+                            "Saving the auto-lock failed: {}",
+                            &[&e.to_string()],
+                        ),
                         sticky: false,
                     });
                 }
@@ -5672,7 +5678,7 @@ impl AppVm {
         if let Err(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("Could not open the link: {e}"),
+                message: crate::i18n::tr_args("Could not open the link: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
@@ -5829,7 +5835,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_explorer_links(on) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5851,7 +5857,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_theme(theme) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5868,7 +5874,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_scheme(scheme) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5882,7 +5888,7 @@ impl AppVm {
         if let Err(e) = self.settings.pick_language(index) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5928,7 +5934,7 @@ impl AppVm {
         {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -5981,7 +5987,7 @@ impl AppVm {
         if let Err(e) = res {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -6064,7 +6070,7 @@ impl AppVm {
         if let Err(e) = self.settings.set_show_peers_on_home(on) {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -6087,7 +6093,7 @@ impl AppVm {
             Err(e) => {
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: e.to_string(),
+                    message: crate::i18n::tr_dyn(&e.to_string()),
                     sticky: false,
                 });
                 self.sync_network();
@@ -6124,14 +6130,14 @@ impl AppVm {
         if let Err(e) = &res {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("reconnect failed: {e}"),
+                message: crate::i18n::tr_args("reconnect failed: {}", &[&e.to_string()]),
                 sticky: false,
             });
         }
         if let Some(e) = persist_err {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: e.to_string(),
+                message: crate::i18n::tr_dyn(&e.to_string()),
                 sticky: false,
             });
         }
@@ -6212,7 +6218,10 @@ impl AppVm {
         if let Err(e) = self.cert_pins.confirm() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: format!("The new certificate wasn't saved: {e}"),
+                message: crate::i18n::tr_args(
+                    "The new certificate wasn't saved: {}",
+                    &[&e.to_string()],
+                ),
                 sticky: false,
             });
         }
@@ -6420,7 +6429,7 @@ impl AppVm {
             tracing::error!("receive label save failed: {e}");
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Failed to save the label".into(),
+                message: crate::i18n::tr("Failed to save the label").into_owned(),
                 sticky: false,
             });
         }
@@ -6472,7 +6481,7 @@ impl AppVm {
                 } else {
                     Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load your addresses".into(),
+                        message: crate::i18n::tr("Failed to load your addresses").into_owned(),
                         sticky: false,
                     }
                 });
@@ -6896,7 +6905,8 @@ impl AppVm {
                     } else {
                         Toast {
                             kind: ToastKind::Error,
-                            message: "Failed to get a receive address".into(),
+                            message: crate::i18n::tr("Failed to get a receive address")
+                                .into_owned(),
                             sticky: false,
                         }
                     });
@@ -6968,7 +6978,7 @@ impl AppVm {
                 } else {
                     Toast {
                         kind: ToastKind::Error,
-                        message: "Failed to load your addresses".into(),
+                        message: crate::i18n::tr("Failed to load your addresses").into_owned(),
                         sticky: false,
                     }
                 });
@@ -7016,18 +7026,17 @@ impl AppVm {
             Ok(()) => self.push_toast(Toast {
                 kind: ToastKind::Success,
                 message: if mine {
-                    "My address copied"
+                    crate::i18n::tr("My address copied").into_owned()
                 } else {
-                    "Contact address copied"
-                }
-                .into(),
+                    crate::i18n::tr("Contact address copied").into_owned()
+                },
                 sticky: false,
             }),
             Err(e) => {
                 tracing::error!("address book copy failed: {e}");
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Copy failed".into(),
+                    message: crate::i18n::tr("Copy failed").into_owned(),
                     sticky: false,
                 });
             }
@@ -7230,7 +7239,7 @@ impl AppVm {
                 tracing::error!("address_book failed: {e}");
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Failed to load the address book".into(),
+                    message: crate::i18n::tr("Failed to load the address book").into_owned(),
                     sticky: false,
                 });
             }
@@ -7273,7 +7282,7 @@ impl AppVm {
         if res.is_err() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Could not save the contact".into(),
+                message: crate::i18n::tr("Could not save the contact").into_owned(),
                 sticky: false,
             });
         }
@@ -7382,7 +7391,7 @@ impl AppVm {
     pub fn apply_assets_error(&mut self) {
         self.push_toast(Toast {
             kind: ToastKind::Error,
-            message: "Failed to load assets".into(),
+            message: crate::i18n::tr("Failed to load assets").into_owned(),
             sticky: false,
         });
     }
@@ -7476,7 +7485,7 @@ impl AppVm {
             self.assets.end_send();
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Send wiring missing".into(),
+                message: crate::i18n::tr("Send wiring missing").into_owned(),
                 sticky: false,
             });
             return;
@@ -7539,7 +7548,7 @@ impl AppVm {
             self.assets.end_send();
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: "Send wiring missing".into(),
+                message: crate::i18n::tr("Send wiring missing").into_owned(),
                 sticky: false,
             });
             return;
@@ -7970,7 +7979,7 @@ impl AppVm {
                 self.tx_detail.finish_label_edit(false);
                 self.push_toast(Toast {
                     kind: ToastKind::Error,
-                    message: "Could not save the label".into(),
+                    message: crate::i18n::tr("Could not save the label").into_owned(),
                     sticky: false,
                 });
             }
@@ -9530,7 +9539,7 @@ pub fn wire_send(
 fn activity_error_toast() -> Toast {
     Toast {
         kind: ToastKind::Error,
-        message: "Failed to load activity history".into(),
+        message: crate::i18n::tr("Failed to load activity history").into_owned(),
         sticky: false,
     }
 }

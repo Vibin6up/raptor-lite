@@ -225,7 +225,7 @@ impl OnboardingServicesVm {
                 self.error = if matches!(e, CoreError::NoWallet) {
                     "no wallet yet — create, restore or import one first".to_string()
                 } else {
-                    messages::settings_load_failed(&e).to_owned()
+                    messages::settings_load_failed(&e).into_owned()
                 };
                 self.load_state = LoadState::Error;
             }
@@ -309,7 +309,7 @@ impl OnboardingServicesVm {
                 self.error = if matches!(e, CoreError::NoWallet) {
                     "no wallet yet — create, restore or import one first".to_string()
                 } else {
-                    messages::settings_save_failed(&e).to_owned()
+                    messages::settings_save_failed(&e).into_owned()
                 };
                 false
             }

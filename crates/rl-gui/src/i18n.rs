@@ -125,6 +125,24 @@ pub fn tr_args(template: &'static str, args: &[&str]) -> String {
     fill(&resolve(template), args)
 }
 
+/// Like [`tr`] for a sentence that is not a `&'static str`: the words of a
+/// lower layer (a Core `Display`, a password rule's sentence) reach the
+/// screen at the moment it is shown, so the WHOLE sentence is looked up
+/// here — and shown as it is when there is no translation. English is the
+/// sentence itself.
+#[must_use]
+pub fn tr_dyn(text: &str) -> String {
+    let i = CURRENT.load(Ordering::Relaxed) as usize;
+    if i == 0 {
+        return text.to_owned();
+    }
+    let tables = tables().lock().unwrap_or_else(|p| p.into_inner());
+    match tables[i].as_ref().and_then(|m| m.get(text)) {
+        Some(s) if !s.is_empty() && count_placeholders(s) == count_placeholders(text) => s.clone(),
+        _ => text.to_owned(),
+    }
+}
+
 /// Render a (possibly indexed) placeholder template with the given
 /// arguments: `{}` positionally, `{n}` by index. Public for the unit tests
 /// (the reordering case cannot be driven through a real msgid).

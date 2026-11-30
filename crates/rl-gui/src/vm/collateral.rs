@@ -241,7 +241,7 @@ impl AppVm {
             CollateralResult::Set(res) => {
                 self.collateral.busy = false;
                 if let Err(e) = res {
-                    self.collateral.error = messages::collateral_change_failed(&e).to_owned();
+                    self.collateral.error = messages::collateral_change_failed(&e).into_owned();
                 }
                 // The list again, from Core.
                 self.read_collateral();

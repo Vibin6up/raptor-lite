@@ -1576,7 +1576,7 @@ impl AppVm {
         if let Err(e) = res {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
-                message: m::settings_save_failed(&e).to_owned(),
+                message: m::settings_save_failed(&e).into_owned(),
                 sticky: false,
             });
         }
