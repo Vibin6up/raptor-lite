@@ -139,6 +139,12 @@ pub enum StartFailure {
     /// 012): the start-failure window says so, with no "Reset network
     /// settings" (a reset cannot help), and the process exits.
     AlreadyRunning,
+    /// The data folder could not be opened or written (P6-X126 — a
+    /// `CoreError::Io` from the live start): the window shows the plain
+    /// folder words, with no "Reset network settings" (a reset cannot
+    /// help a folder the disk will not take) and no `gui.toml` path. The
+    /// raw error goes to the log only.
+    DataFolder,
     /// Any other start failure (a bad proxy or Electrum endpoint, a window
     /// that would not build): the message the start-failure window shows,
     /// with "Reset network settings" + "Quit".
@@ -159,6 +165,12 @@ impl std::fmt::Display for StartFailure {
             StartFailure::AlreadyRunning => {
                 write!(f, "{}", rl_core::api::CoreError::AlreadyRunning)
             }
+            // P6-X126: the plain folder words (the raw I/O error is
+            // logged, never shown).
+            StartFailure::DataFolder => write!(
+                f,
+                "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+            ),
             StartFailure::Failed(msg) => f.write_str(msg),
             StartFailure::Settings { message, .. } => f.write_str(message),
         }
@@ -179,11 +191,11 @@ impl From<String> for StartFailure {
 /// network settings" records [`StartFailureAction::Reset`], "Start with
 /// default settings" [`StartFailureAction::StartDefaults`], and "Quit"
 /// leaves the choice at [`StartFailureAction::Quit`]; all three end the
-/// event loop. For [`StartFailure::AlreadyRunning`] the window has no first
-/// button and no path: only the plain message and "Quit". For
-/// [`StartFailure::Settings`] with a proxy, Quit is the default action
-/// (Fable 052: one Enter must never start direct). [`open_start_failure`]
-/// shows it and points the initial focus.
+/// event loop. For [`StartFailure::AlreadyRunning`] and
+/// [`StartFailure::DataFolder`] the window has no first button and no path:
+/// only the plain message and "Quit". For [`StartFailure::Settings`] with a
+/// proxy, Quit is the default action (Fable 052: one Enter must never start
+/// direct). [`open_start_failure`] shows it and points the initial focus.
 pub fn start_failure_window(
     failure: &StartFailure,
     cfg: &GuiConfig,
@@ -204,7 +216,9 @@ pub fn start_failure_window(
             .into()
     };
     match failure {
-        StartFailure::AlreadyRunning => {
+        // P6-X126: the data-folder kind wears the same shape as "already
+        // running" — a reset cannot help a folder the disk will not take.
+        StartFailure::AlreadyRunning | StartFailure::DataFolder => {
             win.set_can_reset(false);
             win.set_config_path("".into());
         }
@@ -238,6 +252,18 @@ pub fn start_failure_window(
         let _ = slint::quit_event_loop();
     });
     Ok((win, choice))
+}
+
+/// The start-failure kind for a `LiveDriver::start` error (finding 012;
+/// P6-X126): another copy holds the folder lock (`AlreadyRunning`), the
+/// folder could not be opened or written (`DataFolder` — a
+/// `CoreError::Io`), anything else the network kind (`Failed`).
+fn start_failure_for(e: &rl_core::api::CoreError) -> StartFailure {
+    match e {
+        rl_core::api::CoreError::AlreadyRunning => StartFailure::AlreadyRunning,
+        rl_core::api::CoreError::Io(_) => StartFailure::DataFolder,
+        e => StartFailure::Failed(format!("start failed: {e}")),
+    }
 }
 
 /// [`start_failure_window`], shown, with its initial focus — everything but
@@ -313,11 +339,12 @@ pub fn bootstrap_with_send_door(
     let connect = cfg.connect_list();
     // Finding 012: `Core::start` takes the data folder's lock; another
     // copy holding it is its own failure kind (the window offers no reset).
-    let (core, driver) =
-        LiveDriver::start(base_core_cfg.clone(), connect).map_err(|e| match e {
-            rl_core::api::CoreError::AlreadyRunning => StartFailure::AlreadyRunning,
-            e => StartFailure::Failed(format!("start failed: {e}")),
-        })?;
+    let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect).map_err(|e| {
+        // P6-X126: the raw error goes to the log only; the window shows
+        // the plain words for the kind (no raw I/O text on screen).
+        tracing::error!("live start failed: {e}");
+        start_failure_for(&e)
+    })?;
     // P5-FX-001 (Fable 001): pick the first route BEFORE the `Core` moves
     // into the handle — a read of the runtime slot with no disk or network
     // I/O beyond what `LiveDriver::start` already did. A data dir holding a
@@ -602,4 +629,33 @@ fn stop_with_watchdog(handle: CoreHandle) {
     // Past the bound: leave the thread running; the process exits within
     // milliseconds (after the event loop returns) and the driver has
     // already warned on its own 5 s join bounds.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::api::CoreError;
+
+    /// P6-X126: a `CoreError::Io` from the live start (the data folder
+    /// can't be opened or written) is the `DataFolder` kind, whose plain
+    /// text names the folder — never the raw error; every other failure
+    /// keeps its old shape ("already running", "start failed: …").
+    #[test]
+    fn io_start_error_is_the_data_folder_kind() {
+        let io = CoreError::Io("wallet.sqlite: no space left on device".to_owned());
+        assert_eq!(start_failure_for(&io), StartFailure::DataFolder);
+        assert_eq!(
+            StartFailure::DataFolder.to_string(),
+            "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+        );
+        assert_eq!(
+            start_failure_for(&CoreError::AlreadyRunning),
+            StartFailure::AlreadyRunning
+        );
+        let other = CoreError::Other("boom".to_owned());
+        assert_eq!(
+            start_failure_for(&other),
+            StartFailure::Failed("start failed: boom".to_owned())
+        );
+    }
 }

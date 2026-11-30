@@ -2195,6 +2195,9 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // first-scan-pending flag is set (restore/import until the runtime
         // settles the first scan).
         CoreError::FirstScanPending => messages::FIRST_SCAN_PENDING.to_owned(),
+        // P6-X126: a file I/O failure (a wallet file could not be read or
+        // saved) gets the plain folder words, not the raw error.
+        CoreError::Io(_) => messages::FILE_PROBLEM.to_owned(),
         other => format!("Send failed: {other}"),
     }
 }
@@ -6930,6 +6933,12 @@ mod tests {
         assert_eq!(
             CoreError::FirstScanPending.to_string(),
             "The wallet is still syncing. You can send once it is synced."
+        );
+        // P6-X126: a file I/O failure gets the plain folder words, not
+        // the raw error.
+        assert_eq!(
+            confirm_error_message(&CoreError::Io("wallet.sqlite: no space left".into())),
+            messages::FILE_PROBLEM
         );
     }
 

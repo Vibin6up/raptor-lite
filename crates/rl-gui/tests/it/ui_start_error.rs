@@ -286,3 +286,29 @@ fn already_running_has_no_first_button_and_no_default_focus() {
     press_return(&win);
     assert!(!reset_fired.load(Ordering::SeqCst), "Enter never resets");
 }
+
+/// P6-X126: the data-folder kind (a `CoreError::Io` from the live start —
+/// the folder can't be opened or written) shows its own plain words, no
+/// `gui.toml` path and no "Reset network settings" button: a reset cannot
+/// help a folder the disk will not take (the same shape as "already
+/// running").
+#[test]
+fn data_folder_failure_shows_its_words_and_has_no_reset_button() {
+    init_no_event_loop();
+    let cfg = GuiConfig::defaults(PathBuf::from("/tmp/data"));
+    let (win, _choice) =
+        open_start_failure(&StartFailure::DataFolder, &cfg).expect("the window opens");
+    assert_eq!(
+        win.get_message().as_str(),
+        "The data folder can't be opened or written. Check the free disk space and the folder's permissions, then start Raptor Lite again."
+    );
+    assert_eq!(win.get_config_path().as_str(), "", "no gui.toml path");
+    assert!(
+        ElementHandle::find_by_accessible_label(&win, "Reset network settings")
+            .next()
+            .is_none(),
+        "no Reset button"
+    );
+    assert!(!win.get_first_focused(), "nothing holds the focus");
+    assert!(!win.get_quit_focused(), "nor Quit");
+}
