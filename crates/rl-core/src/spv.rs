@@ -5212,11 +5212,9 @@ impl SpvRuntime {
     ///    newest block answers `block.header(our tip)` with a JSON-RPC
     ///    error, but it always knows its own tip. The subscription is
     ///    only used to read the tip; [`ElectrumClient::headers_unsubscribe`]
-    ///    ends it so the pushed `new_block` lines cannot land between
-    ///    the replies of a later pipelined burst (an unsolicited line
-    ///    would fail the burst as malformed). An unsubscribe failure is
-    ///    tolerated: at worst a push lands later and fails the burst
-    ///    with a typed error — the next server is tried then.
+    ///    ends it on servers that know the method (protocol 1.4 does
+    ///    not); the client skips a new-block push that still lands
+    ///    between the replies of a later burst (P6-X128).
     /// 2. A server 3 or more blocks behind us is a disagreement
     ///    (`TipMismatch`): it cannot prove any entry at or above its
     ///    height, and the lag exceeds the accepted 2-block window

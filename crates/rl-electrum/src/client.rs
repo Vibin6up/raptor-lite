@@ -6,8 +6,11 @@
 //! sequential — one outstanding request at a time — so a reply line that
 //! is not the one requested (wrong `id`, an unsolicited notification
 //! while a request is pending) is a malformed response, never silently
-//! consumed. Pipelined bursts ([`ElectrumClient::request_many`] and the
-//! typed [`ElectrumClient::scripthash_get_histories`]) keep up to the
+//! consumed. The one exception is the new-block push of a headers
+//! subscription, which a protocol 1.4 server cannot be asked to stop
+//! (P6-X128): it is skipped wherever a reply is awaited. Pipelined bursts
+//! ([`ElectrumClient::request_many`] and the typed
+//! [`ElectrumClient::scripthash_get_histories`]) keep up to the
 //! 32-reply window (`PIPELINE_WINDOW`) in flight on the same connection
 //! and match each reply by its id, in any arrival order. The typed bursts
 //! stream (finding 041, P6-V40a): each reply is checked as it arrives and
@@ -629,9 +632,9 @@ impl ElectrumClient {
     }
 
     /// `blockchain.headers.unsubscribe` — end the subscription started
-    /// by [`Self::headers_subscribe`], so the `new_block` pushes cannot
-    /// land between the replies of a later pipelined burst (where an
-    /// unsolicited line would fail the burst as malformed).
+    /// by [`Self::headers_subscribe`]. Protocol 1.4 does not have the
+    /// method (the curated servers answer with an RPC error): a push that
+    /// arrives later is skipped (P6-X128).
     pub async fn headers_unsubscribe(&mut self) -> Result<bool, ElectrumError> {
         let id = self.next_id();
         self.write_line(&json!({
@@ -658,7 +661,7 @@ impl ElectrumClient {
     ///
     /// One JSON-RPC error object (any id), a malformed line, a reply for
     /// an id this burst did not assign (including a pushed
-    /// notification), a timeout or an EOF fails the whole burst — nothing
+    /// notification other than a new block's), a timeout or an EOF fails the whole burst — nothing
     /// is returned partial. Returns one `result` value per request, in
     /// request order. The typed bursts stream instead (finding 041,
     /// P6-V40a): they check each reply as it arrives and keep only the
@@ -849,20 +852,11 @@ impl ElectrumClient {
         cap: usize,
         check: LineCheck,
     ) -> Result<(usize, Value), ElectrumError> {
-        let line = self
-            .read_line(cap)
-            .await
-            .map_err(|e| read_end_error_for(e, check))?;
-        if check == LineCheck::History {
-            history_line_check(&line)?;
-        }
-        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
-            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
-        })?;
+        let mut v = self.read_reply(cap, check).await?;
         let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
             ElectrumError::Malformed(format!(
                 "reply without an unsigned-integer id in {}",
-                truncate(&line, 120)
+                truncate(&v.to_string(), 120)
             ))
         })?;
         let pos = pending
@@ -992,6 +986,38 @@ impl ElectrumClient {
         }
     }
 
+    /// Read the next reply line and parse it, skipping the new-block pushes
+    /// of a headers subscription (P6-X128). With [`LineCheck::History`] a
+    /// line that cannot hold a history within the caps is refused before it
+    /// is parsed (finding 041, P6-V40a).
+    ///
+    /// Protocol 1.4 has no `headers.unsubscribe`, so once the tip was read
+    /// ([`Self::headers_subscribe`]) the server pushes a line at every new
+    /// block for as long as the connection lives. Before, such a line failed
+    /// the whole exchange: every Fast import that ran into a new block.
+    /// Each push starts a new read bound (the read deadline stays), so one
+    /// wait takes at most [`MAX_HEADER_PUSHES`] of them.
+    async fn read_reply(&mut self, cap: usize, check: LineCheck) -> Result<Value, ElectrumError> {
+        for _ in 0..=MAX_HEADER_PUSHES {
+            let line = self
+                .read_line(cap)
+                .await
+                .map_err(|e| read_end_error_for(e, check))?;
+            if check == LineCheck::History {
+                history_line_check(&line)?;
+            }
+            let v: Value = serde_json::from_str(&line).map_err(|e| {
+                ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
+            })?;
+            if !is_header_push(&v) {
+                return Ok(v);
+            }
+        }
+        Err(ElectrumError::Malformed(
+            "new-block announcements instead of a reply".into(),
+        ))
+    }
+
     /// Read the single-object reply for `id` and hand back its `result`
     /// value; a JSON-RPC error object becomes [`ElectrumError::Rpc`].
     /// The reply line is bounded by the method's cap (`cap`).
@@ -1009,16 +1035,7 @@ impl ElectrumClient {
         cap: usize,
         check: LineCheck,
     ) -> Result<Value, ElectrumError> {
-        let line = self
-            .read_line(cap)
-            .await
-            .map_err(|e| read_end_error_for(e, check))?;
-        if check == LineCheck::History {
-            history_line_check(&line)?;
-        }
-        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
-            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
-        })?;
+        let mut v = self.read_reply(cap, check).await?;
         let got = v.get("id").and_then(Value::as_u64).unwrap_or(u64::MAX);
         if got != id {
             return Err(ElectrumError::Malformed(format!(
@@ -1039,6 +1056,17 @@ impl ElectrumClient {
             .map(Value::take)
             .ok_or_else(|| ElectrumError::Malformed(format!("id {id}: neither result nor error")))
     }
+}
+
+/// The new-block pushes one wait for a reply skips at most (P6-X128): a
+/// mainnet block takes two minutes, a wait for one reply seconds.
+const MAX_HEADER_PUSHES: usize = 8;
+
+/// Whether `v` is the push of a headers subscription: that method, and no
+/// request id (absent as ElectrumX sends it, or null).
+fn is_header_push(v: &Value) -> bool {
+    v.get("id").is_none_or(Value::is_null)
+        && v.get("method").and_then(Value::as_str) == Some("blockchain.headers.subscribe")
 }
 
 /// Why [`ElectrumClient::read_line`] ended without a line.
