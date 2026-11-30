@@ -151,7 +151,9 @@ export component AboutScreen inherits Rectangle {
                                 spacing: Theme.s2;
 
                                 tag-t := Text {
-                                    text: @tr("Latest release: {}{}", About.update-tag, About.update-newer ? "  ·  update available" : "");
+                                    text: About.update-newer
+                                        ? @tr("Latest release: {}  ·  update available", About.update-tag)
+                                        : @tr("Latest release: {}", About.update-tag);
                                     color: Theme.text;
                                     font-size: Theme.t-body;
                                     accessible-role: AccessibleRole.text;
