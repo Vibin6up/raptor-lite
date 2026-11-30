@@ -440,11 +440,50 @@ impl OnboardingImportVm {
     /// with rl-core's rule (P6-V20).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            "the passwords don't match".to_owned()
+        };
+    }
+
+    /// P6-X121: the password or the repeat field was edited: a stale
+    /// mismatch goes (the next blur or submit says it again).
+    pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
+    }
+
+    /// P6-X121: the source field was edited: its error goes.
+    pub fn source_edited(&mut self) {
+        self.source_error.clear();
     }
 
     /// The password field was cleared (leaving the screen, a result).
     pub fn clear_checklist(&mut self) {
         self.checklist.clear();
+        // P6-X121: errors about the emptied fields go with them.
+        self.name_error.clear();
+        self.password_error.clear();
+        self.confirm_error.clear();
+        self.source_error.clear();
     }
 
     /// Validate the form and capture the submit (mirrors
@@ -475,11 +514,10 @@ impl OnboardingImportVm {
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if password != confirm {
-            self.confirm_error = "the passwords don't match".to_string();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
+        // P6-X121: judged again on every submit (a form refused once for an empty
+        // source stayed refused after the field was filled).
+        self.source_error.clear();
         let source = match self.source_sel {
             Source::DumpFile if dump_path.trim().is_empty() => {
                 self.source_error = "enter the path to your dumpwallet file".to_string();

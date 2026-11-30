@@ -70,6 +70,10 @@ export global OnboardingImport {
     callback import-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
+    // P6-X121: the repeat field lost the focus.
+    callback confirm-blurred(password: string, confirm: string);
+    callback confirm-edited;
+    callback source-edited;
 }
 
 export component OnboardingImportScreen inherits FocusScope {
@@ -81,8 +85,46 @@ export component OnboardingImportScreen inherits FocusScope {
     // focus() still forwards to the first control.
     focus-on-tab-navigation: false;
 
-    // Test mirror (PLAN §7): did focus land in the name field.
-    out property<bool> name-focused: name-field.has-focus;
+    // Test mirror (PLAN §7).
+    out property<bool> name-focused: name-field.focus-ring-shown;
+    // P6-X121: any field error stands: the line beside the button shows.
+    property<bool> fields-in-error: OnboardingImport.name-error != ""
+        || OnboardingImport.password-error != ""
+        || OnboardingImport.confirm-error != ""
+        || OnboardingImport.source-error != "";
+
+    // The source fields sit in `if` blocks (no ids out here): each watches this.
+    property<int> source-focus-seq;
+    // P6-X121: the form's one submit (the button, Return). A refused form gives its
+    // first field with an error the keyboard focus, in view.
+    function submit() {
+        if (OnboardingImport.step != 0) {
+            return;
+        }
+        OnboardingImport.import-requested();
+        if (OnboardingImport.name-error != "") {
+            name-field.focus();
+            root.reveal(name-field.absolute-position.y, name-field.height);
+        } else if (OnboardingImport.password-error != "") {
+            pw-field.focus();
+            root.reveal(pw-field.absolute-position.y, pw-field.height);
+        } else if (OnboardingImport.confirm-error != "") {
+            cf-field.focus();
+            root.reveal(cf-field.absolute-position.y, cf-field.height);
+        } else if (OnboardingImport.source-error != "") {
+            root.source-focus-seq += 1;
+        }
+    }
+    // The whole field in view, its label and error line too (focus() alone scrolls to
+    // the input's line). `top` is in the window, like `absolute-position`.
+    function reveal(top: length, height: length) {
+        if (top < steps-scroll.absolute-position.y) {
+            steps-scroll.content-y += steps-scroll.absolute-position.y - top;
+        } else if (top + height > steps-scroll.absolute-position.y + steps-scroll.height) {
+            steps-scroll.content-y -=
+                top + height - steps-scroll.absolute-position.y - steps-scroll.height;
+        }
+    }
 
     background := Rectangle {
         width: parent.width;
@@ -94,9 +136,7 @@ export component OnboardingImportScreen inherits FocusScope {
     KeyBinding {
         keys: @keys(Return);
         activated => {
-            if OnboardingImport.step == 0 {
-                OnboardingImport.import-requested();
-            }
+            root.submit();
         }
     }
 
@@ -163,6 +203,7 @@ export component OnboardingImportScreen inherits FocusScope {
                             changed value => {
                                 OnboardingImport.password-edited(OnboardingImport.password, self.value);
                             }
+                            submitted => { root.submit(); }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -183,6 +224,13 @@ export component OnboardingImportScreen inherits FocusScope {
                                 changed value => {
                                     OnboardingImport.password-edited(self.value, OnboardingImport.name);
                                 }
+                                // P6-X121: a mismatch can be mended here too.
+                                edited => {
+                                    if (OnboardingImport.confirm-error != "") {
+                                        OnboardingImport.confirm-edited();
+                                    }
+                                }
+                                submitted => { root.submit(); }
                             }
 
                             cf-field := KitField {
@@ -192,6 +240,14 @@ export component OnboardingImportScreen inherits FocusScope {
                                 error: OnboardingImport.confirm-error;
                                 placeholder: "Type it again";
                                 width: (parent.width - Theme.s2) / 2;
+                                // P6-X121: a stale mismatch line goes while the user fixes it.
+                                edited => {
+                                    OnboardingImport.confirm-edited();
+                                }
+                                left-field => {
+                                    OnboardingImport.confirm-blurred(OnboardingImport.password, OnboardingImport.confirm-password);
+                                }
+                                submitted => { root.submit(); }
                             }
                         }
 
@@ -260,6 +316,13 @@ export component OnboardingImportScreen inherits FocusScope {
                             error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
                             placeholder: "/path/to/dump.txt";
                             width: parent.width;
+                            property<int> focus-seq: root.source-focus-seq;
+                            changed focus-seq => {
+                                dump-field.focus();
+                                root.reveal(dump-field.absolute-position.y, dump-field.height);
+                            }
+                            edited => { OnboardingImport.source-edited(); }
+                            submitted => { root.submit(); }
                         }
 
                         // P5-FX-014 (Fable 014): the WIF is masked by default
@@ -278,6 +341,13 @@ export component OnboardingImportScreen inherits FocusScope {
                                 password: !OnboardingImport.wif-revealed;
                                 error: OnboardingImport.source-error;
                                 placeholder: "K… (compressed)";
+                                property<int> focus-seq: root.source-focus-seq;
+                                changed focus-seq => {
+                                    wif-field.focus();
+                                    root.reveal(wif-field.absolute-position.y, wif-field.height);
+                                }
+                                edited => { OnboardingImport.source-edited(); }
+                                submitted => { root.submit(); }
                             }
 
                             // P6-V28 (finding 031): a KitTextButton — a tab stop that
@@ -301,6 +371,13 @@ export component OnboardingImportScreen inherits FocusScope {
                             // derives it — mainnet 200', regtest 1').
                             placeholder: "xpub… / tpub… (depth " + OnboardingImport.xpub-hint + ")";
                             width: parent.width;
+                            property<int> focus-seq: root.source-focus-seq;
+                            changed focus-seq => {
+                                xpub-field.focus();
+                                root.reveal(xpub-field.absolute-position.y, xpub-field.height);
+                            }
+                            edited => { OnboardingImport.source-edited(); }
+                            submitted => { root.submit(); }
                         }
 
                         // The watch-only caveat, once it matters.
@@ -333,12 +410,33 @@ export component OnboardingImportScreen inherits FocusScope {
                             width: parent.width;
                         }
 
-                        import-btn := KitButton {
-                            text: "Import wallet";
-                            // P6-V20: enabled only when Core's rule passes.
-                            disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
-                            clicked => {
-                                OnboardingImport.import-requested();
+                        // P6-X121: the line beside the button while a field error stands (the
+                        // button keeps its place: a press that also blurs a field must not miss it).
+                        button-row := Rectangle {
+                            width: parent.width;
+                            height: import-btn.height;
+
+                            import-btn := KitButton {
+                                x: (parent.width - self.width) / 2;
+                                text: "Import wallet";
+                                // P6-V20: enabled only when Core's rule passes.
+                                disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
+                                clicked => {
+                                    root.submit();
+                                }
+                            }
+
+                            if root.fields-in-error : Text {
+                                x: import-btn.x + import-btn.width + Theme.s3;
+                                width: parent.width - self.x;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "Check the fields marked in red.";
+                                color: Theme.danger;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
                             }
                         }
                     }

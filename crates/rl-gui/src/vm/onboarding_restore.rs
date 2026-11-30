@@ -712,11 +712,44 @@ impl OnboardingRestoreVm {
     /// with rl-core's rule (P6-V20).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if super::onboarding_create::name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            "the passwords don't match".to_owned()
+        };
+    }
+
+    /// P6-X121: the password or the repeat field was edited: a stale
+    /// mismatch goes (the next blur or submit says it again).
+    pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
     }
 
     /// The password field was cleared (leaving the screen, a result).
     pub fn clear_checklist(&mut self) {
         self.checklist.clear();
+        // P6-X121: errors about the emptied fields go with them.
+        self.name_error.clear();
+        self.password_error.clear();
+        self.confirm_error.clear();
     }
 
     // ── submit / progress / cancel ──────────────────────────────────────────
@@ -743,11 +776,7 @@ impl OnboardingRestoreVm {
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if password != confirm {
-            self.confirm_error = "the passwords don't match".to_string();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
         if !self.words_ok {
             if self.word_error.is_empty() {
                 self.word_error = "enter a valid 12 or 24 word phrase".to_string();

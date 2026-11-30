@@ -56,6 +56,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
+use crate::support::input::{click, type_into};
+use crate::ui_focus;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, SyncPhase, SyncProgress, WalletInfo};
@@ -1534,4 +1536,73 @@ fn back_wipes_the_typed_words_and_passphrase() {
         Some("")
     );
     assert_eq!(g().get_word_counter().to_string(), fresh_counter);
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the restore form. A real `Core` checks the words (`check_words`
+/// needs no node), so the repeat is the only error left; the words typed
+/// while the repeat's error stands all land in their own box.
+#[test]
+fn restore_wrong_repeat_password_stays_in_view_at_480x360() {
+    init_no_event_loop();
+    let dir = temp_dir("ui-x121-restore");
+    let servers = vec!["127.0.0.1:50001".to_string(), "127.0.0.1:50002".to_string()];
+    let (core, driver) = LiveDriver::start(
+        cfg(dir, servers, false),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let _stop_guard = StopOnDrop::new(&handle);
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    ui_focus::pump();
+    let screen = "OnboardingRestoreScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Restore wallet", PASSWORD, |scroll| {
+        let el = ui_focus::wheel_to(&app, scroll, "Your 12 or 24 words", -24.0);
+        type_into(&*app, &el, GOOD_WORDS);
+        pump_until(&vm, |v| v.onboarding_restore().words_ok());
+    });
+    handle.stop();
+}
+
+/// A press without words: the words box gets the focus, and its counter line
+/// (the words' error) is in view above the footer.
+#[test]
+fn restore_without_words_takes_the_focus_to_the_words_box() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingRestore, 480.0, 360.0);
+    let box_ = |label: &str| ui_focus::control(&*app, label);
+    type_into(&*app, &box_("Wallet name"), "Test wallet");
+    type_into(&*app, &box_("Vault password"), PASSWORD);
+    type_into(&*app, &box_("Repeat the password"), PASSWORD);
+    ui_focus::pump();
+    click(&*app, &box_("Restore wallet"));
+    ui_focus::pump();
+    ui_focus::pump();
+    let words = "Your 12 or 24 words";
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(words));
+    let bx = |id: &str| {
+        let id = format!("OnboardingRestoreScreen::{id}");
+        let e = ElementHandle::find_by_element_id(&*app, &id).next();
+        ui_focus::Bx::of(&e.expect("the element renders"))
+    };
+    let view = bx("steps-scroll");
+    for id in ["words-field", "counter-row"] {
+        assert!(view.holds(&bx(id)), "{id} {:?} in {view:?}", bx(id));
+    }
 }

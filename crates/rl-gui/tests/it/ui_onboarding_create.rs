@@ -18,6 +18,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
+use crate::support::input::{click, press_key, type_into, type_keys_focused};
+use crate::ui_focus;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, WalletInfo};
@@ -610,5 +612,67 @@ fn words_again_button_is_secondary() {
         color_hex(ob().get_words_again_label_color()),
         "1A1A1A",
         "the re-show button carries the text (not on-accent) label (light)"
+    );
+}
+
+// ── P6-X121 ────────────────────────────────────────────────────────────────
+
+/// Item 1 on the create form.
+#[test]
+fn create_wrong_repeat_password_stays_in_view_at_480x360() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingCreate, 480.0, 360.0);
+    let screen = "OnboardingCreateScreen";
+    ui_focus::wrong_repeat_case(&app, screen, "Create wallet", PASSWORD, |_| {});
+}
+
+/// The three word boxes are one Tab press apart, both ways; Return in a box
+/// verifies, and the first wrong word's box gets the focus, in view.
+#[test]
+fn verify_word_boxes_are_one_tab_press_apart_and_a_wrong_word_takes_the_focus() {
+    let app = app_on_words_step();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    ui_focus::pump();
+    let scroll = "OnboardingCreateScreen::steps-scroll";
+    click(
+        &*app,
+        &ui_focus::wheel_to(&app, scroll, "I wrote them down", -24.0),
+    );
+    ui_focus::pump();
+    let labels: Vec<String> = app
+        .global::<rl_gui::Onboarding>()
+        .get_verify_labels()
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    ui_focus::tab_walk(&app, &labels);
+
+    // "Word 7": the first word is right, the second is wrong, the third empty.
+    let nth: usize = labels[0].trim_start_matches("Word ").parse().expect("n");
+    let right = W24.split_whitespace().nth(nth - 1).expect("the word");
+    type_into(&*app, &ui_focus::control(&*app, labels[0]), right);
+    press_key(&*app, Key::Tab);
+    type_keys_focused(&*app, "wrong");
+    press_key(&*app, Key::Tab);
+    ui_focus::pump();
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(labels[2]));
+    press_key(&*app, Key::Return);
+    ui_focus::pump();
+    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(labels[1]));
+    let error = ui_focus::control(&*app, labels[1]).accessible_description();
+    assert!(error.unwrap_or_default().contains("is wrong"), "it says so");
+    let view = ElementHandle::find_by_element_id(&*app, scroll)
+        .next()
+        .expect("form");
+    let field = ElementHandle::find_by_element_id(&*app, "OnboardingCreateScreen::v1")
+        .next()
+        .expect("the box");
+    assert!(
+        ui_focus::Bx::of(&view).holds(&ui_focus::Bx::of(&field)),
+        "in view"
     );
 }

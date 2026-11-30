@@ -270,6 +270,19 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             message: scan_steps::SLOW_LINE.to_owned(),
             sticky: false,
         },
+        // P6-X121: a history too long for a fast import — the P2P scan
+        // takes over; the plain words, same treatment as the too-slow one.
+        CoreWarning::ElectrumDisagreement(_) if is_history_too_large(w) => Toast {
+            kind: ToastKind::Warning,
+            message: HISTORY_TOO_LARGE_LINE.to_owned(),
+            sticky: false,
+        },
+        // P6-X121: an exchange that broke off contradicts nothing.
+        CoreWarning::ElectrumDisagreement(_) if is_exchange_failed(w) => Toast {
+            kind: ToastKind::Warning,
+            message: EXCHANGE_FAILED_LINE.to_owned(),
+            sticky: false,
+        },
         CoreWarning::ElectrumDisagreement(m) => Toast {
             kind: ToastKind::Error,
             message: m.clone(),
@@ -1267,6 +1280,37 @@ pub fn is_slow_fallback(w: &CoreWarning) -> bool {
     matches!(w, CoreWarning::ElectrumDisagreement(d)
         if d.starts_with(rl_core::spv::ELECTRUM_TOO_SLOW))
 }
+
+/// P6-X121: the fallback warning of a fast restore a server refused because
+/// the wallet's history is too long for a fast import (`rl_core::spv::
+/// HISTORY_TOO_LARGE`): the P2P scan takes over — slower, more private.
+#[must_use]
+pub fn is_history_too_large(w: &CoreWarning) -> bool {
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.starts_with(rl_core::spv::HISTORY_TOO_LARGE))
+}
+
+/// P6-X121: the toast's line for [`is_history_too_large`] (a Warning, not
+/// sticky, the same treatment as the too-slow fallback).
+pub const HISTORY_TOO_LARGE_LINE: &str = "This wallet has too many payments for a Fast import. \
+     Using the peer-to-peer network instead (slower, more private).";
+
+/// P6-X121: the fallback warning of a fast restore whose exchange broke off
+/// (a dropped connection, a reply that does not decode) and NOT one where the
+/// servers disagreed (the completeness cross-check carries the same start).
+#[must_use]
+pub fn is_exchange_failed(w: &CoreWarning) -> bool {
+    use rl_core::spv::{ELECTRUM_CROSS_CHECK_DISAGREED, ELECTRUM_EXCHANGE_FAILED};
+    matches!(w, CoreWarning::ElectrumDisagreement(d)
+        if d.strip_prefix(ELECTRUM_EXCHANGE_FAILED)
+            .and_then(|d| d.strip_prefix(": "))
+            .is_some_and(|d| !d.starts_with(ELECTRUM_CROSS_CHECK_DISAGREED)))
+}
+
+/// P6-X121: the toast's line for [`is_exchange_failed`]. A restore from words
+/// raises it as well as an import, so it names neither.
+pub const EXCHANGE_FAILED_LINE: &str = "The Electrum servers couldn't finish the request. \
+     Using the peer-to-peer network instead (slower, more private).";
 
 /// P6-X63b: the step rows as the screens' `ScanStep` model.
 fn scan_step_model(rows: &[scan_steps::StepRow]) -> slint::ModelRc<crate::ScanStep> {
@@ -2386,7 +2430,7 @@ impl AppVm {
                 self.sync_security();
             }
             Screen::OnboardingCreate => {
-                self.onboarding_create.password_edited("", "");
+                self.onboarding_create.clear_checklist();
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -8101,6 +8145,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             vm.sync_all();
         });
     });
+    // P6-X121: the repeat field's blur.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_confirm_blurred(move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_create_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        });
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_wrote_down(move || {
         with_vm(&v, |vm| {
@@ -8153,6 +8207,25 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+    // P6-X121: the repeat field's blur and edit.
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_confirm_blurred(
+        move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        },
+    );
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_confirm_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut().confirm_edited();
+                vm.sync_all();
+            });
+        });
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -8205,6 +8278,33 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+    // P6-X121: the repeat field's blur and edit.
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_confirm_blurred(
+        move |p: SharedString, c: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .confirm_blurred(p.as_str(), c.as_str());
+                vm.sync_all();
+            });
+        },
+    );
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_confirm_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().confirm_edited();
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_source_edited(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_edited();
+                vm.sync_all();
+            });
+        });
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {
@@ -8918,12 +9018,43 @@ mod tests {
             t.message,
             "The Electrum servers were too slow. Using the peer-to-peer network instead (slower, more private)."
         );
+        // P6-X121: a history too long for a fast import is a plain warning
+        // that leaves on its own; both forms carry the same plain words and
+        // every other class keeps Core's own words, sticky.
+        for text in [
+            format!(
+                "{}: over the 10000-entry cap (history burst: one address over the cap)",
+                rl_core::spv::HISTORY_TOO_LARGE
+            ),
+            format!(
+                "{}: history.burst: electrum rpc error (code -8): History too large",
+                rl_core::spv::HISTORY_TOO_LARGE
+            ),
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Warning, "{text}");
+            assert!(!t.sticky, "{text}");
+            assert_eq!(t.message, HISTORY_TOO_LARGE_LINE, "{text}");
+        }
+        // P6-X121: a broken exchange is a plain passing warning too; the
+        // cross-check's disagreement starts the same and stays (below).
+        for text in [
+            "electrum exchange failed: prove burst: electrum server closed the connection",
+            "electrum exchange failed: electrum completeness cross-check failed: server closed",
+        ] {
+            let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
+            assert_eq!(t.kind, ToastKind::Warning, "{text}");
+            assert!(!t.sticky, "{text}");
+            assert_eq!(
+                t.message,
+                "The Electrum servers couldn't finish the request. Using the peer-to-peer network instead (slower, more private)."
+            );
+        }
         for text in [
             "no reachable electrum server: a:1: refused",
             "electrum tip disagreement: the server's tip is another block",
             "electrum exchange failed: electrum completeness cross-check disagreed: status differs",
             "unproven electrum fact",
-            "electrum exchange failed: prove burst: electrum server closed the connection",
         ] {
             let t = warning_toast(&CoreWarning::ElectrumDisagreement(text.to_owned()));
             assert_eq!(t.kind, ToastKind::Error, "{text}");

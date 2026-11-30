@@ -236,10 +236,42 @@ impl OnboardingCreateVm {
     /// the wallet's name is refused).
     pub fn password_edited(&mut self, password: &str, name: &str) {
         self.checklist.edited(password, name);
+        // P6-X121: a standing error goes when its field is right.
+        if name_error_for(name).is_none() {
+            self.name_error.clear();
+        }
+        if self.checklist.ok() {
+            self.password_error.clear();
+        }
     }
 
     /// The confirm field was edited: a stale mismatch error is invalid.
     pub fn confirm_edited(&mut self) {
+        self.confirm_error.clear();
+    }
+
+    /// P6-X121: the repeat field lost the focus: it says its mismatch there,
+    /// not only on the submit (an empty field has nothing to say yet).
+    pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
+        if !confirm.is_empty() {
+            self.judge_confirm(password, confirm);
+        }
+    }
+
+    fn judge_confirm(&mut self, password: &str, confirm: &str) {
+        self.confirm_error = if password == confirm {
+            String::new()
+        } else {
+            "Passwords do not match".to_owned()
+        };
+    }
+
+    /// P6-X121: the screen was left, its password boxes emptied: the checklist
+    /// and the fields' errors go with them.
+    pub fn clear_checklist(&mut self) {
+        self.checklist.clear();
+        self.name_error.clear();
+        self.password_error.clear();
         self.confirm_error.clear();
     }
 
@@ -260,11 +292,7 @@ impl OnboardingCreateVm {
             self.password_error =
                 password_checklist::problem_message(password, name).unwrap_or_default();
         }
-        if confirm != password {
-            self.confirm_error = "Passwords do not match".to_owned();
-        } else {
-            self.confirm_error.clear();
-        }
+        self.judge_confirm(password, confirm);
         if self.name_error.is_empty()
             && self.password_error.is_empty()
             && self.confirm_error.is_empty()
