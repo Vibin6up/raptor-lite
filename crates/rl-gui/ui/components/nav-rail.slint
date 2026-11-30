@@ -167,31 +167,31 @@ export component NavRail inherits Rectangle {
         }
 
         nav-home := NavRow {
-            label: "Home";
+            label: @tr("Home");
             route: 5; // Screen::Home
             selected: root.selected-route == 5;
         }
 
         nav-activity := NavRow {
-            label: "Activity";
+            label: @tr("Activity");
             route: 6; // Screen::Activity
             selected: root.selected-route == 6;
         }
 
         nav-assets := NavRow {
-            label: "Assets";
+            label: @tr("Assets");
             route: 12; // Screen::Assets
             selected: root.selected-route == 12;
         }
 
         nav-futures := NavRow {
-            label: "Futures";
+            label: @tr("Futures");
             route: 8; // Screen::Futures
             selected: root.selected-route == 8;
         }
 
         nav-address-book := NavRow {
-            label: "Address book";
+            label: @tr("Address book");
             route: 15; // Screen::AddressBook
             selected: root.selected-route == 15;
         }
@@ -199,13 +199,13 @@ export component NavRail inherits Rectangle {
         // P6-V26 (finding 039): Tools, the seventh row, above Settings — the
         // Input consolidation card lives there.
         nav-tools := NavRow {
-            label: "Tools";
+            label: @tr("Tools");
             route: 21; // Screen::Tools
             selected: root.selected-route == 21;
         }
 
         nav-settings := NavRow {
-            label: "Settings";
+            label: @tr("Settings");
             route: 16; // Screen::Settings
             // The settings pages (Network 17, Security 18, About 19) keep
             // the Settings row lit.
@@ -289,7 +289,7 @@ export component KitMenuButton inherits FocusScope {
         height: parent.height;
         enabled: !root.disabled;
         accessible-role: button;
-        accessible-label: "Menu";
+        accessible-label: @tr("Menu");
         accessible-enabled: !root.disabled;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {

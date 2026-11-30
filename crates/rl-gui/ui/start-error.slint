@@ -23,7 +23,7 @@ export component StartError inherits Window {
     background: Theme.bg;
     /// The start failure's message (the Core error / the settings error,
     /// user-safe).
-    in property<string> message: "The wallet could not be started.";
+    in property<string> message: @tr("The wallet could not be started.");
     /// The `gui.toml` path (the file a reset rewrites without socks5 /
     /// electrum, the file a default-start quarantines).
     in property<string> config-path: "";
@@ -70,7 +70,7 @@ export component StartError inherits Window {
         }
     }
 
-    title: root.settings-error ? "Settings error" : (root.can-reset ? "Network error" : "Raptor Lite");
+    title: root.settings-error ? @tr("Settings error") : (root.can-reset ? @tr("Network error") : "Raptor Lite");
     width: Theme.min-width;
     height: self.preferred-height;
 
@@ -87,7 +87,7 @@ export component StartError inherits Window {
             x: Theme.s4;
             y: Theme.s4;
             width: parent.width - Theme.s8;
-            text: root.settings-error ? "Settings error" : "The wallet could not be started";
+            text: root.settings-error ? @tr("Settings error") : @tr("The wallet could not be started");
             color: Theme.text;
             font-size: Theme.t-title;
             font-weight: 600;
@@ -121,7 +121,7 @@ export component StartError inherits Window {
             y: path-text.y + path-text.height + Theme.s5;
             visible: root.can-reset;
             disabled: !root.can-reset;
-            text: root.settings-error ? "Start with default settings" : "Reset network settings";
+            text: root.settings-error ? @tr("Start with default settings") : @tr("Reset network settings");
             // Secondary only in the settings kind with quit-is-default
             // (Quit is then the primary). Network kind: always primary.
             secondary: root.settings-error && root.quit-is-default;
@@ -136,7 +136,7 @@ export component StartError inherits Window {
         quit-btn := KitButton {
             x: root.can-reset ? first-btn.x + first-btn.width + Theme.s3 : Theme.s4;
             y: first-btn.y;
-            text: "Quit";
+            text: @tr("Quit");
             // Primary (accent) exactly when quit-is-default; otherwise
             // secondary — as the network kind always had it.
             secondary: !root.quit-is-default;
