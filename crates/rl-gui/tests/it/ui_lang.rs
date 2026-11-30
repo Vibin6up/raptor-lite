@@ -481,4 +481,3 @@ fn lock_title_switches_to_german_and_back() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-

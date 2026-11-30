@@ -433,7 +433,9 @@ fn status_word(s: &TxSummary, tip: Option<u32>) -> &'static str {
         TxStatus::Conflicted => "Conflicted",
         TxStatus::Dropped => "Dropped",
         _ => {
-            if format::status_badge(s.status, s.height, tip, s.instant_locked).label == "Confirmed"
+            // By the badge, not its words: the file is English in every language.
+            if format::status_badge(s.status, s.height, tip, s.instant_locked).badge
+                == crate::BadgeStatus::Confirmed
             {
                 "Confirmed"
             } else {
