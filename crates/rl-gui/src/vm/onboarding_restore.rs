@@ -1781,7 +1781,7 @@ mod tests {
         assert_eq!(vm.progress_title(), "Downloading headers");
         assert!(vm.bar_visible());
         assert_eq!(vm.blocks_line(), "Block 500 of 120,000");
-        assert_eq!(vm.eta_line(), "Estimating time left");
+        assert_eq!(vm.eta_line(), "");
 
         // An uncovered range below the store base blocks the settle gate,
         // whatever the heights say (Fable 016 D3).

@@ -1316,7 +1316,7 @@ mod tests {
         assert!(vm.bar_visible());
         assert!((vm.bar_fraction() - 0.03).abs() < 1e-9);
         assert_eq!(vm.blocks_line(), "Header 12,000 of 400,000");
-        assert_eq!(vm.eta_line(), "Estimating time left");
+        assert_eq!(vm.eta_line(), "");
         assert_eq!(vm.peers_line(), "3 peers");
 
         assert!(!vm.sync_progress_in(&scan_mid(), &none));

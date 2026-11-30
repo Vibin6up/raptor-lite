@@ -1179,14 +1179,13 @@ impl Drop for ResetTime {
 }
 
 /// The zone line in Phoenix (UTC−7, no summer time).
-const PHOENIX_LINE: &str = "Time zone: America/Phoenix (MST, UTC-7)";
+const PHOENIX_LINE: &str = "America/Phoenix (MST, UTC-7)";
 /// The zone line in Tokyo (UTC+9).
-const TOKYO_LINE: &str = "Time zone: Asia/Tokyo (JST, UTC+9)";
+const TOKYO_LINE: &str = "Asia/Tokyo (JST, UTC+9)";
 /// The zone line in Kolkata (UTC+5:30).
-const KOLKATA_LINE: &str = "Time zone: Asia/Kolkata (IST, UTC+5:30)";
+const KOLKATA_LINE: &str = "Asia/Kolkata (IST, UTC+5:30)";
 /// The info button's name and its tooltip (= accessible description).
-const ZONE_INFO: &str = "About the time zone";
-const ZONE_TIP: &str = "How to change the time zone";
+const ZONE_LABEL: &str = "Current time zone selected";
 use rl_gui::vm::export::ZONE_NOTE;
 
 fn zone(id: &str) -> rl_gui::vm::format::TimeZone {
@@ -1514,61 +1513,45 @@ fn the_zone_line_follows_the_zone_and_the_time_settings() {
     let _ = std::fs::remove_dir_all(&gui);
 }
 
-/// (c) P6-V46b: the zone line's info button — a tooltip that is also its
-/// accessible description — opens and closes the note by real input (its
-/// press; Escape closes the note before the sheet), and the note closing
-/// gives the focus back to the button: after Tab moved it away, Escape
-/// closes the note and Space presses the button again. Red: no info
-/// button (P6-V46); a screen without the focus return (Space after Tab +
-/// Escape lands elsewhere).
+/// (c) The owner, 11-30: the zone is named as the current selection; pointing at
+/// it, or tabbing to it, says how to change it; a press does nothing, and Escape
+/// closes the sheet, not the tip first.
 #[test]
-fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
+fn the_zone_says_how_to_change_it_on_hover_and_by_keyboard() {
     let dir = scratch("zone-note");
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     let (app, vm, _dialog) = unlocked_at_tools(&h);
     open_sheet(&app, &vm);
+    assert!(says(&app, "EST (UTC-5)"), "the pinned zone's line");
+    let zone = get(&app, ZONE_LABEL, AccessibleRole::ContentInfo);
+    assert_eq!(zone.accessible_description().as_deref(), Some(ZONE_NOTE));
+    assert!(!says(&app, ZONE_NOTE), "no tip at first");
+    for name in ["About the time zone", "How to change the time zone"] {
+        assert!(!says(&app, name), "no info button: {name}");
+    }
+
+    let (p, z) = (zone.absolute_position(), zone.size());
+    let over = slint::LogicalPosition::new(p.x + z.width / 2.0, p.y + z.height / 2.0);
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved { position: over });
+    tick(60);
+    assert!(says(&app, ZONE_NOTE), "pointing at the zone shows the tip");
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(2.0, 2.0),
+        });
+    tick(4);
+    assert!(!says(&app, ZONE_NOTE), "it goes with the pointer");
+
+    tab_to(&app, &zone, "the zone", 8);
+    tick(60);
+    assert!(says(&app, ZONE_NOTE), "the keyboard shows it too");
+    key(&app, slint::platform::Key::Escape);
     assert!(
-        says(&app, "Time zone: EST (UTC-5)"),
-        "the pinned zone's line"
+        !vm.lock().expect("vm lock").export().is_open(),
+        "Escape closes the sheet"
     );
-
-    let info = button(&app, ZONE_INFO);
-    assert_eq!(info.accessible_description().as_deref(), Some(ZONE_TIP));
-    assert!(!says(&app, ZONE_NOTE), "the note is closed at first");
-    press(&app, ZONE_INFO);
-    assert!(says(&app, ZONE_NOTE), "a press opens the note");
-    press(&app, ZONE_INFO);
-    assert!(!says(&app, ZONE_NOTE), "a second press closes it");
-
-    // Escape closes the note first; the sheet stays, the focus goes to the
-    // button (Space opens the note again).
-    press(&app, ZONE_INFO);
-    key(&app, slint::platform::Key::Escape);
-    assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
-    assert!(
-        vm.lock().expect("vm lock").export().is_open(),
-        "not the sheet"
-    );
-    key(&app, slint::platform::Key::Space);
-    assert!(says(&app, ZONE_NOTE), "Space on the button opens it again");
-
-    // Tab moves the focus away; Escape closes the note and gives the focus
-    // back to the button.
-    key(&app, slint::platform::Key::Tab);
-    key(&app, slint::platform::Key::Escape);
-    assert!(!says(&app, ZONE_NOTE));
-    key(&app, slint::platform::Key::Space);
-    assert!(
-        says(&app, ZONE_NOTE),
-        "the focus came back to the info button"
-    );
-    assert!(vm.lock().expect("vm lock").export().note_open());
-
-    // Escape twice: the note, then the sheet.
-    key(&app, slint::platform::Key::Escape);
-    key(&app, slint::platform::Key::Escape);
-    assert!(!vm.lock().expect("vm lock").export().is_open());
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1600,101 +1583,6 @@ fn ring_on(app: &App, el: &ElementHandle) -> bool {
 /// (the Escape KeyBinding) holds it.
 fn focus_state(app: &App) -> (Vec<(f32, f32, f32, f32)>, bool) {
     (rings(app), app.get_root_focused())
-}
-
-/// (e) P6-W35: the ring follows KEYBOARD focus only (P6-V28). A pointer
-/// close — the info button's second click — leaves the focus where the
-/// clicks left it (a click never focuses the button) and draws no ring on
-/// the button; a keyboard close — Escape, or Space on the button — gives the
-/// focus to the button with its ring. Red: the V46b focus return (the
-/// second click moved the focus to the button and its ring showed).
-#[test]
-fn a_pointer_close_of_the_zone_note_draws_no_ring_and_a_key_close_does() {
-    let dir = scratch("zone-ring");
-    let h = core_on(&dir);
-    let _guard = StopOnDrop::new(&h);
-    let (app, vm, _dialog) = unlocked_at_tools(&h);
-    open_sheet(&app, &vm);
-    let info = button(&app, ZONE_INFO);
-    let before = focus_state(&app);
-    assert!(!ring_on(&app, &info), "no ring on the info button at first");
-
-    // By pointer: a click opens the note, a second click closes it.
-    press(&app, ZONE_INFO);
-    tick(2);
-    assert!(says(&app, ZONE_NOTE), "a click opens the note");
-    press(&app, ZONE_INFO);
-    tick(2);
-    assert!(!says(&app, ZONE_NOTE), "a second click closes it");
-    assert!(
-        !ring_on(&app, &info),
-        "no ring on the info button after a pointer close"
-    );
-    assert_eq!(
-        focus_state(&app),
-        before,
-        "the focus stays where the clicks left it"
-    );
-
-    // By keyboard: Escape closes a note the pointer opened; the focus goes
-    // to the button, with its ring.
-    press(&app, ZONE_INFO);
-    tick(2);
-    key(&app, slint::platform::Key::Escape);
-    assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
-    assert!(
-        vm.lock().expect("vm lock").export().is_open(),
-        "not the sheet"
-    );
-    assert_eq!(rings(&app).len(), 1, "one ring after the Escape close");
-    assert!(ring_on(&app, &info), "the ring is on the info button");
-    assert!(!app.get_root_focused(), "the button holds the focus");
-
-    // Space on the button opens the note, Space again closes it: the button
-    // keeps the focus and its ring.
-    key(&app, slint::platform::Key::Space);
-    assert!(says(&app, ZONE_NOTE), "Space opens the note");
-    key(&app, slint::platform::Key::Space);
-    assert!(!says(&app, ZONE_NOTE), "Space closes it");
-    assert_eq!(rings(&app).len(), 1, "one ring after the Space close");
-    assert!(ring_on(&app, &info), "the ring stays on the info button");
-    h.stop();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// (f) P6-W35: the note closes with the sheet (Cancel while it is open), and
-/// its focus return waits for an open sheet: nothing in the closing sheet
-/// takes the focus, so it stays where it was. Red: without the
-/// `ToolsExport.open` guard the closing sheet's info button took the focus
-/// and the sheet's teardown dropped it (no ring, not the root scope).
-#[test]
-fn a_sheet_closed_with_the_note_open_takes_no_focus() {
-    let dir = scratch("zone-close");
-    let h = core_on(&dir);
-    let _guard = StopOnDrop::new(&h);
-    let (app, vm, _dialog) = unlocked_at_tools(&h);
-    open_sheet(&app, &vm);
-    press(&app, ZONE_INFO);
-    tick(2);
-    assert!(says(&app, ZONE_NOTE), "the note is open");
-    let before = focus_state(&app);
-
-    press(&app, "Cancel");
-    tick(4);
-    assert!(
-        !vm.lock().expect("vm lock").export().is_open(),
-        "the sheet closed"
-    );
-    assert!(!says(&app, ZONE_NOTE));
-    assert_eq!(focus_state(&app), before, "the focus stays where it was");
-    let (r, root) = focus_state(&app);
-    assert_eq!(
-        r.len() + usize::from(root),
-        1,
-        "one element holds the focus (rings {r:?}, root scope {root})"
-    );
-    h.stop();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// (d) P6-V46b: the date picker's "today" (`KitToday`, the wheels' upper

@@ -126,7 +126,7 @@ const SETTINGS: Page = Page {
     screen: Screen::Settings,
     flick: "SettingsScreen::form-flick",
     bar: "SettingsScreen::form-bar",
-    last: Last::Label("Save services", AccessibleRole::Button),
+    last: Last::Id("SettingsScreen::ipfs-caption-t"),
 };
 
 const NETWORK: Page = Page {
@@ -147,7 +147,7 @@ const ABOUT: Page = Page {
     screen: Screen::About,
     flick: "AboutScreen::about-flick",
     bar: "AboutScreen::about-bar",
-    last: Last::Id("AboutScreen::slint-badge"),
+    last: Last::Id("AboutScreen::copyright-t"),
 };
 
 const IMPORT: Page = Page {

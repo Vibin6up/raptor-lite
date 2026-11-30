@@ -554,7 +554,7 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
     // a recipient line — P6-FUT-2): the column overflows the 360 px
     // viewport (the outgoing row's countdown dips below the fold), so the
     // Flickable must scroll rather than compress.
-    let now = 1_700_000_000i64;
+    let now = rl_gui::vm::home::unix_now();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
     vm.lock().expect("vm lock").apply_futures(
         vec![

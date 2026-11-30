@@ -323,6 +323,13 @@ pub const SCREENS: &[Shot] = &[
         render: receive::render,
     },
     Shot {
+        // The box a wallet of imported keys shows on "New address".
+        name: "receive-none",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: receive::render_none,
+    },
+    Shot {
         name: "settings",
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
@@ -353,6 +360,13 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: tools::render,
+    },
+    Shot {
+        // Tools → Export transactions: the range view.
+        name: "tools-export",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_export,
     },
     Shot {
         name: "tools-review",

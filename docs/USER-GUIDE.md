@@ -726,19 +726,19 @@ wallet holds such coins: **Smartnode collateral** and **Dust**.
 **Export transactions…** saves your transactions for a date range as a CSV file, for a
 spreadsheet or your records. **From** is **First transaction** and **To** is **Today** until
 you pick a day; the ✕ beside a day goes back. **First transaction** starts the file on the day
-of your first transaction, the day its suggested name starts with. The sheet names the time
-zone the file's dates use, for example "Time zone: America/New_York (EST, UTC-5)", the same
+of your first transaction, the day its suggested name starts with. **Current time zone selected**
+names the zone the file's dates use, for example "America/New_York (EST, UTC-5)", the same
 name Settings → Time's **Time zone** drop-down shows: the zone you picked while
 **Manually adjust time zone** is on, otherwise your computer's zone. The From and To days, the
-dates in the file and in the suggested file name, and the date picker's today all use it. The
-*i* button beside it opens a short note on how to change the zone; press it again, or press
-Escape, to close the note. The file's `date_local` column always uses 24-hour times
+dates in the file and in the suggested file name, and the date picker's today all use it. Hold
+the mouse over the zone, or Tab to it, to read how to change it. The file's `date_local` column
+always uses 24-hour times
 (`2026-01-05 19:00:00 MST`), whatever you chose under **Time format**, so spreadsheets read it
 the same way; `date_utc` is in UTC (`2026-01-06T02:00:00Z`). The sheet shows how many
 transactions the range holds, and a start after the end turns **Export** off with a line that
 says why. **Export** opens the system's Save dialog on a suggested name
 (`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in the dialog writes nothing. The
-file holds your transaction history in plain text, so keep it private. The button is off while
+file is plain text, so anyone who gets it can read your history: keep it private. The button is off while
 the wallet is locked, and a lock closes the sheet.
 
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
@@ -876,8 +876,8 @@ dust attack).
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
-**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Language**,
-**Theme** (**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal
+**About**. Below them it holds **Language**, **Currency**, **General** (**Explorer links**),
+**Theme** (**Light**, **Dark** or **System**), **Palette**, **Time** and **Decimal
 places**, and then the **Services** section.
 
 **Language** offers English and 25 more: Chinese (Simplified), Czech, Danish, Dutch, Filipino,
@@ -890,10 +890,10 @@ file and a few technical messages are English in every language. Dates follow th
 times follow **Time format**. Chinese, Japanese and Korean use the computer's fonts: Windows has
 them; on Linux install one if the letters show as boxes (for example `fonts-noto-cjk`).
 
-**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
-**Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
+**Palette** offers **Blue**, **Ink** and **Raptoreum Classic** (the raptoreum.com colors).
+Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
 starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
-`scheme` yet, the scheme is **Blue**.
+`scheme` yet, the palette is **Blue**.
 
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
@@ -1065,8 +1065,8 @@ password rule, and your recovery words still restore the wallet anywhere without
 ### Services
 
 The **Services** section, at the bottom of the Settings screen, holds the outbound online
-services. They are optional and fail-closed — turning one off never blocks the wallet. Press
-**Save services** to keep your changes.
+services. They are optional and fail-closed — turning one off never blocks the wallet. Each
+change is saved as you make it.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
   to them). Home then shows what your balance is worth under **Available** (for example

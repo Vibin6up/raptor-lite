@@ -13,7 +13,7 @@ pub const WINDOW_MS: i64 = 60_000;
 /// 10 s a mainnet scan first said 3 h 37 min, then 37 min, P6-X111-f1.)
 pub const MIN_SPAN_MS: i64 = 20_000;
 
-/// No fraction progress for this long: "Estimating time left" again (and the
+/// No fraction progress for this long: no time left again (and the
 /// rate is cleared, so the next movement after the stall is not an outlier).
 pub const STALL_MS: i64 = 90_000;
 
@@ -53,7 +53,7 @@ impl Default for SyncEta {
 }
 
 impl SyncEta {
-    /// An empty estimate (nothing measured yet — "Estimating").
+    /// An empty estimate (nothing measured yet).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -130,7 +130,7 @@ impl SyncEta {
     }
 
     /// The remaining seconds at `fraction`, or `None` (still estimating, a
-    /// flat window, or a stall — the line says "Estimating time left").
+    /// flat window, or a stall — the line says nothing).
     /// `now_ms` is the same clock as the feeds.
     #[must_use]
     pub fn secs_left(&self, now_ms: i64, fraction: f64) -> Option<u64> {

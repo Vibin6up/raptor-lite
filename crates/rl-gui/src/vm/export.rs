@@ -56,9 +56,8 @@
 //! The tests pin fixed zones and a scripted daylight-saving zone
 //! ([`AppVm::set_export_zone`]).
 //!
-//! **The zone line** (the owner, 11-24): "Time zone: <the zone as Settings →
-//! Time's drop-down names it>" with an info button whose note
-//! ([`ZONE_NOTE`]) says how to change it.
+//! **The zone line** (the owner, 11-24, 11-30): the zone as Settings → Time's
+//! drop-down names it; its tip ([`ZONE_NOTE`]) says how to change it.
 //!
 //! **The source seam** ([`ExportSource`]): Core's `history_all` +
 //! `tx_detail` through the [`CoreHandle`] (off the UI thread, the way
@@ -124,9 +123,6 @@ pub const NO_TRANSACTIONS: &str = "No transactions in this range";
 pub const COUNT_FAILED: &str = "Couldn't count the transactions.";
 /// The sheet's privacy line (the brief's words).
 pub const PRIVACY_LINE: &str = "The file holds your transaction history in plain text.";
-/// The zone line's start (P6-V46b): "Time zone: America/New_York (EST,
-/// UTC-5)".
-pub const ZONE_PREFIX: &str = "Time zone: ";
 /// The zone line's info note (P6-V46b, the owner, 11-24): Settings → Time's
 /// own section and control names.
 pub const ZONE_NOTE: &str = "Dates in the file use this time zone. To change it, open \
@@ -1111,10 +1107,8 @@ pub struct ExportVm {
     /// The day `KitToday` holds (the tick rolls it at midnight).
     today: Option<Ymd>,
     network: Chain,
-    /// P6-V46b: the zone line ("Time zone: …"), as last shown.
+    /// P6-V46b: the zone line, as last shown.
     zone_line: String,
-    /// P6-V46b: the zone line's info note is open.
-    note_open: bool,
 }
 
 impl Default for ExportVm {
@@ -1136,7 +1130,6 @@ impl Default for ExportVm {
             today: None,
             network: Chain::Mainnet,
             zone_line: String::new(),
-            note_open: false,
         }
     }
 }
@@ -1216,17 +1209,10 @@ impl ExportVm {
         }
     }
 
-    /// The zone line ("Time zone: Asia/Tokyo (JST, UTC+9)"; "" before the
-    /// sheet opens).
+    /// The zone line ("Asia/Tokyo (JST, UTC+9)"; "" before the sheet opens).
     #[must_use]
     pub fn zone_line(&self) -> &str {
         &self.zone_line
-    }
-
-    /// The zone line's info note is open.
-    #[must_use]
-    pub fn note_open(&self) -> bool {
-        self.note_open
     }
 
     /// The line that says why Export is off ("" = none).
@@ -1299,7 +1285,6 @@ impl ExportVm {
     fn close(&mut self) {
         self.open = false;
         self.picking = None;
-        self.note_open = false;
         self.dialog_dropped = self.dialog_open;
     }
 }
@@ -1395,7 +1380,6 @@ impl AppVm {
         g.set_picking(e.picking.map_or(0, Side::ui));
         g.set_zone_text(e.zone_line.as_str().into());
         g.set_zone_note(crate::i18n::tr(ZONE_NOTE).into_owned().into());
-        g.set_zone_note_open(e.note_open);
     }
 
     /// The 200 ms tick: `KitToday` follows the local day (it rolls at
@@ -1436,7 +1420,7 @@ impl AppVm {
     /// shows the new line, and a picked day's bounds may have moved, so the
     /// range is counted again.
     fn export_zone_line(&mut self, zone: &dyn ExportZone, now: i64) -> bool {
-        let line = format!("{}{}", crate::i18n::tr(ZONE_PREFIX), zone.describe(now));
+        let line = zone.describe(now);
         if line == self.export.zone_line {
             return false;
         }
@@ -1466,18 +1450,14 @@ impl AppVm {
         self.sync_export();
     }
 
-    /// Escape: the picker view goes back to the range, an open zone note
-    /// closes (P6-V46b; the screen gives the focus back to its info
-    /// button), the range view closes the sheet (not while the dialog or the
-    /// write runs). `true` = handled.
+    /// Escape: the picker view goes back to the range, the range view closes
+    /// the sheet (not while the dialog or the write runs). `true` = handled.
     pub(super) fn export_escape(&mut self) -> bool {
         if self.router.current() != Screen::Tools || !self.export.open {
             return false;
         }
         if self.export.picking.is_some() {
             self.export.picking = None;
-        } else if self.export.note_open {
-            self.export.note_open = false;
         } else if !self.export.sheet_busy() {
             self.export.close();
         }
@@ -1548,16 +1528,6 @@ impl AppVm {
         };
         let _ = self.export_today();
         self.request_export_count();
-        self.sync_export();
-    }
-
-    /// The zone line's info button (P6-V46b): its note opens or closes.
-    fn export_zone_info_pressed(&mut self) {
-        self.note_activity();
-        if !self.export.open {
-            return;
-        }
-        self.export.note_open = !self.export.note_open;
         self.sync_export();
     }
 
@@ -1817,8 +1787,6 @@ pub fn wire_export(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_pick_cancelled(move || with_vm(&v, AppVm::export_pick_cancelled));
     let v = vm.clone();
     g.on_export_pressed(move || with_vm(&v, AppVm::export_pressed));
-    let v = vm.clone();
-    g.on_zone_info_pressed(move || with_vm(&v, AppVm::export_zone_info_pressed));
 }
 
 #[cfg(test)]

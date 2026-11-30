@@ -154,7 +154,9 @@ impl FuturesVm {
         self.tip_height
     }
 
-    /// The two lock sections plus the futures history (Core's txid order
+    /// The two lock sections plus the futures history (Core keeps every future
+    /// we sent: one that is unlocked is no lock any more, so only the history
+    /// shows it; Core's txid order
     /// preserved within each; the split is the lock's own
     /// [`FutureDirection`] — P6-FUT-1. P6-X130: the history rows are the
     /// shared [`home::format_rows`]).
@@ -163,6 +165,10 @@ impl FuturesVm {
         let mut incoming = Vec::new();
         let mut outgoing = Vec::new();
         for l in &self.locks {
+            let sent = matches!(l.direction, FutureDirection::Outgoing);
+            if sent && !is_locked(l, self.tip_height, self.now) {
+                continue;
+            }
             // An outgoing row is a future WE sent for another address: name
             // the recipient (short form + full for hover); incoming rows pay
             // one of our own addresses and carry none.
@@ -178,7 +184,7 @@ impl FuturesVm {
                 rule: rule_text(l),
                 countdown: format::countdown(l, self.tip_height, self.now),
             };
-            if matches!(l.direction, FutureDirection::Outgoing) {
+            if sent {
                 outgoing.push(row);
             } else {
                 incoming.push(row);

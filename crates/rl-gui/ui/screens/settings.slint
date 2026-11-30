@@ -74,18 +74,13 @@ export global Settings {
     in-out property<bool> services-name-check: true;
     in property<int> services-ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off
     in property<string> services-error: "";
-    in property<bool> services-save-in-flight: false;
-    // A services toggle was flipped (the app VM delegates it to the shared
-    // VM; the in-out binding already moved the new value into the
-    // property).
+    // A services toggle was flipped (the in-out binding already moved the
+    // new value into the property; the app VM saves it at once).
     callback services-fiat-changed(v: bool);
     callback services-update-changed(v: bool);
     callback services-name-check-changed(v: bool);
     // An IPFS row was picked (0/1/2).
     callback services-ipfs-selected(n: int);
-    // The Save button fired (the app VM builds the read-modify-write
-    // payload and issues `Core::set_settings`).
-    callback services-save-requested;
     // A chip fired (the app VM validates list membership + shape, then
     // persists through Core::set_settings). The choice ALREADY sits in
     // `currency-choice` (the chip sets it before firing) — 1.18.1 has no
@@ -179,7 +174,7 @@ export component SettingsScreen inherits Rectangle {
                 spacing: Theme.s3;
                 // The column is exactly its content (the Flickable scrolls
                 // it); `preferred-height` tracks the real card/row sizes —
-                // a hand-rolled sum clips the Save button once the services
+                // a hand-rolled sum clips the last lines once the services
                 // section's cards grow.
                 height: self.preferred-height;
 
@@ -241,6 +236,37 @@ export component SettingsScreen inherits Rectangle {
                                 Settings.page-selected(2);
                             }
                         }
+                    }
+                }
+
+                // ── Language (P6-L0: applied at once) ────────────────────────
+                // The same list the Welcome screen carries.
+                head-language := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-language := Text {
+                        text: @tr("Language");
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: @tr("Language");
+                    }
+                }
+
+                language-select := KitSelect {
+                    label: @tr("Language");
+                    text: Settings.language-text;
+                    options: Settings.language-options;
+                    current-index: Settings.language-current;
+                    search-text <=> Settings.language-search;
+                    search-edited(text) => {
+                        Settings.language-search-edited();
+                    }
+                    picked(i) => {
+                        Settings.language-picked(i);
                     }
                 }
 
@@ -351,7 +377,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
 
-                // ── Colour scheme (P6-THEMES: applied at once) ──────────────
+                // ── Palette (P6-THEMES, the colour scheme: applied at once) ──────────────
                 // P6-UI2e: the full `s6` sits above the heading on the
                 // wrapper layout — in 1.18.1 `padding-top` is ignored on a
                 // plain item (it only affects layout elements).
@@ -361,52 +387,22 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: Theme.s6;
 
                     section-scheme := Text {
-                        text: @tr("Colour scheme");
+                        text: @tr("Palette");
                         color: Theme.text;
                         font-size: Theme.t-subtitle;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: @tr("Colour scheme");
+                        accessible-label: @tr("Palette");
                     }
                 }
 
+                // The default first; `scheme-choice` keeps the VM's order.
                 scheme-row := KitChipRow {
-                    options: [@tr("Raptoreum Classic"), @tr("Blue"), @tr("Ink")];
-                    selected-index: Settings.scheme-choice;
+                    options: [@tr("Blue"), @tr("Ink"), @tr("Raptoreum Classic")];
+                    selected-index: Math.mod(Settings.scheme-choice + 2, 3);
                     changed(idx) => {
-                        Settings.scheme-choice = idx;
+                        Settings.scheme-choice = Math.mod(idx + 1, 3);
                         Settings.scheme-selected();
-                    }
-                }
-
-                // ── Language (P6-L0: applied at once) ────────────────────────
-                // The same list the Welcome screen carries.
-                head-language := VerticalLayout {
-                    horizontal-stretch: 1;
-                    height: self.preferred-height;
-                    padding-top: Theme.s6;
-
-                    section-language := Text {
-                        text: @tr("Language");
-                        color: Theme.text;
-                        font-size: Theme.t-subtitle;
-                        font-weight: 600;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: @tr("Language");
-                    }
-                }
-
-                language-select := KitSelect {
-                    label: @tr("Language");
-                    text: Settings.language-text;
-                    options: Settings.language-options;
-                    current-index: Settings.language-current;
-                    search-text <=> Settings.language-search;
-                    search-edited(text) => {
-                        Settings.language-search-edited();
-                    }
-                    picked(i) => {
-                        Settings.language-picked(i);
                     }
                 }
 
@@ -531,9 +527,8 @@ export component SettingsScreen inherits Rectangle {
                 // ── Services (P5-B3-1b: onboarding's shared VM) ─────────
                 // The same three toggles as the onboarding services screen
                 // (P5-A2-3): one toggle per outbound service, each with a
-                // one-line privacy note; the save round-trips through
-                // `Core::set_settings` (read-modify-write — only the three
-                // service fields change).
+                // one-line privacy note; each change is saved at once (only
+                // the three service fields change).
                 // P6-UI2e: the full `s6` sits above the heading on the
                 // wrapper layout — in 1.18.1 `padding-top` is ignored on a
                 // plain item (it only affects layout elements).
@@ -576,6 +571,7 @@ export component SettingsScreen inherits Rectangle {
                             price-toggle := KitToggle {
                                 label: @tr("Show RTM prices");
                                 checked <=> Settings.services-fiat-price;
+                                disabled: Settings.services-load-state != 1;
                                 changed => {
                                     Settings.services-fiat-changed(self.checked);
                                 }
@@ -612,6 +608,7 @@ export component SettingsScreen inherits Rectangle {
                             update-toggle := KitToggle {
                                 label: @tr("Check for updates");
                                 checked <=> Settings.services-update-check;
+                                disabled: Settings.services-load-state != 1;
                                 changed => {
                                     Settings.services-update-changed(self.checked);
                                 }
@@ -728,15 +725,6 @@ export component SettingsScreen inherits Rectangle {
                     color: Theme.danger;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
-                }
-
-                save-services-btn := KitButton {
-                    text: @tr("Save services");
-                    disabled: Settings.services-save-in-flight
-                              || Settings.services-load-state != 1;
-                    clicked => {
-                        Settings.services-save-requested();
-                    }
                 }
             }
         }

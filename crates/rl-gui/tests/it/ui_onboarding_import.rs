@@ -605,10 +605,11 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
             .is_some(),
         "the bar shows once the target is known"
     );
-    assert_eq!(
-        shown("ETA line").as_deref(),
-        Some("Estimating time left"),
-        "P6-X118: Home's words, on the headers too"
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "ETA line")
+            .next()
+            .is_none(),
+        "no line until there is an estimate"
     );
     assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
     assert_eq!(

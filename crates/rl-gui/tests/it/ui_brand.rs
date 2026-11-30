@@ -306,29 +306,28 @@ fn title_bar_mark_follows_dark_and_light() {
     }
 }
 
-/// About, in the owner's order (11-22), top to bottom: the version, the "Check for updates"
-/// button, the Raptor Lite block (the mark beside "Raptor Lite", the maker line, and the
-/// copyright caption under it — P6-G19), the
-/// 6up Labs logo (its label kept; on-dark art in dark mode, on-light in light mode, no
-/// "Brought to you by" line), the licenses, then the Slint badge at the column's left
-/// edge. The gaps follow the spacing rule: 8 from a label to its control, 16 inside a
-/// group, 24 between groups.
+/// About, in the owner's order (11-30), top to bottom: the version, the "Check for updates"
+/// button, the Raptor Lite block (the mark, and beside it "Raptor Lite", "Brought to you
+/// by:" and the 6up Labs logo; its label kept; on-dark art in dark mode, on-light in light
+/// mode), the licenses, the Slint badge, the source line, the site line and the copyright,
+/// all at the column's left edge. The gaps follow the spacing rule: 8 from a label to its
+/// control, 16 inside a group, 24 between groups.
 #[test]
 fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
     for case in theme_cases(Start::About) {
-        let (ink, mark_ink, layout, slint_logo_x, brought) = shoot(case, |app, px| {
+        let (ink, mark_ink, layout, slint_logo_x) = shoot(case, |app, px| {
             let dark = app.global::<rl_gui::Theme>().get_dark();
             let version = labelled(app, "AboutScreen::version-t", "version");
             let button = by_id(app, "AboutScreen::check-btn");
             let mark = by_id(app, "AboutScreen::mark");
             let name = labelled(app, "AboutScreen::name-t", "Raptor Lite");
-            let maker = labelled(app, "AboutScreen::maker-t", "RTM wallet by 6up Labs");
-            // P6-G19: the copyright caption under the maker line, the same
-            // one publisher.
+            let maker = labelled(app, "AboutScreen::maker-t", "Brought to you by:");
             let copyright = labelled(app, "AboutScreen::copyright-t", "copyright");
             let logo = by_label(app, "6up Labs", AccessibleRole::Image);
             let licenses = labelled(app, "AboutScreen::licenses-t", "licenses");
             let badge = by_id(app, "AboutScreen::slint-badge");
+            let source = by_id(app, "AboutScreen::source-link");
+            let site = by_id(app, "AboutScreen::site-link");
             let slint_logo = by_label(app, "#MadeWithSlint", AccessibleRole::Image);
             (
                 px.ink_in(px_rect(&logo), ink_for(dark)),
@@ -339,13 +338,14 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
                     px_rect(&mark),
                     px_rect(&name),
                     px_rect(&maker),
-                    px_rect(&copyright),
                     px_rect(&logo),
                     px_rect(&licenses),
                     px_rect(&badge),
+                    px_rect(&source),
+                    px_rect(&site),
+                    px_rect(&copyright),
                 ],
                 slint_logo.absolute_position().x,
-                ElementHandle::find_by_accessible_label(app, "Brought to you by").count(),
             )
         });
         let [
@@ -354,10 +354,12 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             mark,
             name,
             maker,
-            copyright,
             logo,
             licenses,
             badge,
+            source,
+            site,
+            copyright,
         ] = layout;
         assert!(
             ink >= MIN_LOGO_INK,
@@ -369,23 +371,16 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             mark_ink >= MIN_MARK_INK,
             "{case:?}: About's mark draws {mark_ink} pixels of its theme's ink"
         );
-        assert_eq!(brought, 0, "{case:?}: no \"Brought to you by\" line");
 
         // The order, each one wholly above the next, with the rule's gaps.
-        // P6-G19: the block now holds the copyright caption under the maker
-        // line, so the block's bottom is that line's.
-        let block_bottom = mark.3.max(maker.3.max(copyright.3));
         let steps = [
             ("version -> button", version.3, button.1, 8),
             ("button -> Raptor Lite block", button.3, mark.1, 24),
-            (
-                "Raptor Lite block -> 6up Labs logo",
-                block_bottom,
-                logo.1,
-                24,
-            ),
             ("6up Labs logo -> licenses", logo.3, licenses.1, 24),
             ("licenses -> Slint badge", licenses.3, badge.1, 16),
+            ("Slint badge -> source line", badge.3, source.1, 16),
+            ("source line -> site line", source.3, site.1, 16),
+            ("site line -> copyright", site.3, copyright.1, 16),
         ];
         for (what, above_bottom, below_top, gap) in steps {
             assert!(
@@ -394,8 +389,20 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             );
         }
         assert!(
-            mark.2 <= name.0 && mark.2 <= maker.0 && name.3 <= maker.1,
-            "{case:?}: the mark is beside the name, the maker line under it"
+            mark.2 <= name.0 && name.0 == maker.0 && name.0 == logo.0,
+            "{case:?}: the name, the line and the logo share an edge beside the mark"
+        );
+        assert!(
+            name.3 <= maker.1 && maker.3 <= logo.1,
+            "{case:?}: the name, the line, the logo, top to bottom"
+        );
+        assert!(
+            licenses.2 - licenses.0 >= 600,
+            "{case:?}: the licenses line has the column's width: {licenses:?}"
+        );
+        assert!(
+            logo.3 - logo.1 >= 90 && logo.2 - logo.0 >= 240,
+            "{case:?}: the logo is big: {logo:?}"
         );
 
         // Everything starts at the column's left edge — the Slint badge too.
@@ -403,9 +410,11 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
         for (what, x) in [
             ("button", button.0),
             ("mark", mark.0),
-            ("6up Labs logo", logo.0),
             ("licenses", licenses.0),
             ("Slint badge", badge.0),
+            ("source line", source.0),
+            ("site line", site.0),
+            ("copyright", copyright.0),
         ] {
             assert_eq!(
                 x, left,

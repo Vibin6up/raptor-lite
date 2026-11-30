@@ -796,19 +796,12 @@ fn services_toggles_round_trip_and_match_onboarding() {
     // The caption under the row follows the selection.
     by_label(app.as_ref(), "never fetch previews", AccessibleRole::Text);
 
-    // Save: the button is enabled once loaded; the save goes in flight,
-    // the shared VM resets on success and a fresh base reloads.
-    by_label(app.as_ref(), "Save services", AccessibleRole::Button)
-        .mock_single_click(PointerEventButton::Left);
-    pump_until(&vm, |v| v.settings().services().save_in_flight());
+    // No Save button: each change is saved as it is made.
     pump_until(&vm, |v| {
         let s = v.settings().services();
-        s.load_state() == LoadState::Loaded && !s.save_in_flight() && s.error().is_empty()
+        !s.save_in_flight() && !s.unsaved() && s.error().is_empty()
     });
-    assert!(
-        !settings().get_services_fiat_price(),
-        "the fresh base keeps the flip"
-    );
+    assert!(!settings().get_services_fiat_price(), "the flip stays");
     assert_eq!(settings().get_services_ipfs_sel(), 2, "and the IPFS choice");
 
     // Decision 3: the onboarding services screen reads the same values.

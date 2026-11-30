@@ -505,15 +505,17 @@ impl ActivityVm {
     /// P6-X48: a view whose page request failed pages on from its cursor
     /// again (one more ask; another failure pauses it again).
     pub fn enter(&mut self) {
-        // P6-X48-d1 review C1: a base view whose FIRST page failed has loaded
-        // nothing of its own, even if a TxChanged raced a row in while it was in
-        // flight; ask page 1 again. Base view only: on the Assets chip a fresh
-        // page 1 for every held asset would stop the healthy ones paging.
+        // A base view that never had its first page, or whose first page
+        // failed (P6-X48-d1 review C1), has loaded nothing of its own: rows in
+        // it come from `TxChanged` alone (a payment before the first visit, or
+        // one that raced the failed page). Ask page 1. Base view only: on the
+        // Assets chip a fresh page 1 for every held asset would stop the
+        // healthy ones paging.
         let base_unloaded = !self.per_asset()
             && self
                 .pages
                 .get(&self.key(None))
-                .is_some_and(|s| s.failed && s.cursor.is_none());
+                .is_none_or(|s| s.failed && s.cursor.is_none());
         for s in self.pages.values_mut() {
             if s.failed {
                 s.failed = false;
@@ -2651,6 +2653,23 @@ mod tests {
             "the next visit asks page 1 again"
         );
         assert!(shown(&vm).len() >= 200, "page 1 landed");
+    }
+
+    /// Payments that land before the first visit (the owner's rc3f: nine rows
+    /// of 3,831): their rows must not pass for a loaded view.
+    #[test]
+    fn payments_before_the_first_visit_do_not_stand_in_for_the_history() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        for n in 0..9 {
+            vm.apply_tx(&core.txs[n]);
+        }
+        vm.enter();
+        assert_eq!(run_first(&mut vm, &core), 1, "the visit asks page 1");
+        assert_eq!(shown(&vm).len(), 200, "page 1, each row once");
+        vm.enter();
+        assert_eq!(run_first(&mut vm, &core), 0, "a warm view asks nothing");
     }
 
     /// P6-X48-d1 review C1, the retry order: the first page fails, the retry

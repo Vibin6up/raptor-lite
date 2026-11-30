@@ -3560,25 +3560,24 @@ impl AppVm {
                 }
                 VmResult::SettingsServicesSave(res) => {
                     self.sections.settings.dirty = true;
-                    // A save landed (P5-B3-1b): a success resets the shared
-                    // VM (its one-shot `saved` flag) and re-loads a fresh
-                    // base so the section stays live for the next
-                    // round-trip; a failure keeps the base (retry possible).
-                    let ok = self.settings.apply_services_save(res);
-                    if ok {
-                        self.push_toast(Toast {
-                            kind: ToastKind::Success,
-                            message: crate::i18n::tr("Services saved").into_owned(),
-                            sticky: false,
-                        });
-                        self.start_services_load();
-                        // P6-X39: the price toggle may have moved — look
-                        // again now (off hides the line at once, on brings
-                        // it back). The save writes the wallet's current
-                        // currency (a chip picked in this visit included —
-                        // review C3), so the currency is unchanged and the
-                        // figure stays until the answer lands.
+                    // P6-X39: the price toggle may have moved: look again now
+                    // (off hides the line at once, on brings it back). The
+                    // currency is unchanged, so the figure stays until the
+                    // answer lands.
+                    if res.is_ok() {
                         self.restart_price_lookup(false);
+                    }
+                    match self.settings.apply_services_save(res) {
+                        // A change made meanwhile is saved now.
+                        Some(true) if self.settings.services().unsaved() => {
+                            self.request_services_save();
+                        }
+                        Some(false) => self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: self.settings.services().error().to_owned(),
+                            sticky: false,
+                        }),
+                        _ => {}
                     }
                     self.sync_settings();
                 }
@@ -5312,17 +5311,15 @@ impl AppVm {
         self.start_services_load();
     }
 
-    /// The services section's Save fired (P5-B3-1b): the shared VM builds
-    /// the read-modify-write payload (only the three service fields change);
-    /// the result lands through [`VmResult::SettingsServicesSave`] — a
-    /// success reloads a fresh base so the section stays live for the next
-    /// round-trip (the shared VM is one-shot per load — onboarding's
-    /// Done-routes-home shape).
+    /// A service changed on the settings screen: save it at once. Only the
+    /// three service fields change, read and written in one Core call (a
+    /// currency pick beside it is never undone); the result lands through
+    /// [`VmResult::SettingsServicesSave`].
     pub fn request_services_save(&mut self) {
         self.note_activity();
         let Some(payload) = self.settings.begin_services_save() else {
-            // Nothing to save (no wallet loaded yet): the error line shows,
-            // the toggles keep their values.
+            // A save is in flight (its result saves this change too), or no
+            // wallet is loaded (the error line shows).
             self.sync_settings();
             return;
         };
@@ -5331,7 +5328,15 @@ impl AppVm {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.set_settings(payload)),
+                    move |core, rt| match rt.block_on(core.settings()) {
+                        Ok(mut s) => {
+                            s.services.fiat_price = payload.services.fiat_price;
+                            s.services.update_check = payload.services.update_check;
+                            s.services.ipfs_previews = payload.services.ipfs_previews;
+                            rt.block_on(core.set_settings(s))
+                        }
+                        Err(e) => Err(e),
+                    },
                     move |res| {
                         let _ = tx.send(VmResult::SettingsServicesSave(flatten_result(res)));
                     },
@@ -9161,13 +9166,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Services section (P5-B3-1b: the shared onboarding VM): the toggles
     // and IPFS rows delegate to the settings VM (the global's in-out
-    // binding already moved the new value), Save fires the persist.
+    // binding already moved the new value) and save at once.
     let v = vm.clone();
     app.global::<SettingsGlobal>()
         .on_services_fiat_changed(move |checked: bool| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_fiat_price(checked);
-                vm.sync_settings();
+                vm.request_services_save();
             });
         });
     let v = vm.clone();
@@ -9175,7 +9180,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_services_update_changed(move |checked: bool| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_update_check(checked);
-                vm.sync_settings();
+                vm.request_services_save();
             });
         });
     let v = vm.clone();
@@ -9188,13 +9193,8 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_services_ipfs_selected(move |n: i32| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_ipfs(n);
-                vm.sync_settings();
+                vm.request_services_save();
             });
-        });
-    let v = vm.clone();
-    app.global::<SettingsGlobal>()
-        .on_services_save_requested(move || {
-            with_vm(&v, |vm| vm.request_services_save());
         });
     // Network & peers (P5-B3-1): the live field edits, the Electrum toggle
     // and save (validate → gui.toml → `CoreHandle::restart`).

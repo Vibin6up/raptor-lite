@@ -2553,7 +2553,7 @@ mod p6_x110_sync_bar {
             tick(&mut vm, SHOW, &ctx);
             assert!(vm.bar().space(), "{left}");
             assert_eq!(vm.bar_left(), left);
-            assert_eq!(vm.bar_right().0, "Estimating time left");
+            assert_eq!(vm.bar_right().0, "");
         }
     }
 
@@ -2881,7 +2881,7 @@ mod p6_x110_sync_bar {
         // 2026-11-29 14:44, 15:00 and 23:30.
         let (a, b, c) = (1_795_963_440, 1_795_964_400, 1_795_995_000);
         for (secs, now, text, tail) in [
-            (None, a, "Estimating time left", ""),
+            (None, a, "", ""),
             (Some(0), a, "Less than a minute left", ""),
             (Some(59), a, "Less than a minute left", ""),
             (Some(60), a, "About 1 min left", ", ready around 2:45 PM"),
@@ -2923,8 +2923,8 @@ mod p6_x110_sync_bar {
                 ", ready around Dec 2, 6:00 PM",
             ),
             // A rate too slow to mean anything.
-            (Some(30 * 86_400 + 1), b, "Estimating time left", ""),
-            (Some(u64::MAX), i64::MAX, "Estimating time left", ""),
+            (Some(30 * 86_400 + 1), b, "", ""),
+            (Some(u64::MAX), i64::MAX, "", ""),
         ] {
             let got = time_left_text(secs, now, &utc, false);
             assert_eq!(got, (text.to_owned(), tail.to_owned()), "{secs:?}");
@@ -2940,7 +2940,7 @@ mod p6_x110_sync_bar {
         for (t, h) in [(0, 1), (2_000, 2_200), (12_000, 12_950)] {
             at(&mut vm, t, &sp(Scanning, h, TIP), &none());
             if t < 10_000 {
-                assert_eq!(vm.bar_right().0, "Estimating time left");
+                assert_eq!(vm.bar_right().0, "");
             }
         }
         at(&mut vm, 25_000, &sp(Scanning, 26_975, TIP), &none());
@@ -2953,9 +2953,9 @@ mod p6_x110_sync_bar {
             assert!(vm.bar_right().0.starts_with("About 2"), "at {t}");
         }
         tick(&mut vm, 115_000, &none());
-        assert_eq!(vm.bar_right().0, "Estimating time left");
+        assert_eq!(vm.bar_right().0, "");
         // It goes on: no wild number, then an estimate again.
-        for (t, h) in [(116_000, 27_000), (122_000, 33_500), (128_000, 40_000)] {
+        for (t, h) in [(116_000, 27_000), (126_000, 37_800), (136_500, 49_000)] {
             at(&mut vm, t, &sp(Scanning, h, TIP), &none());
         }
         assert!(vm.bar_right().0.ends_with(" left"), "{:?}", vm.bar_right());
@@ -2972,7 +2972,7 @@ mod p6_x110_sync_bar {
                 ..ScanContext::default()
             };
             at(&mut vm, t, &sp(Headers, TIP, TIP), &ctx);
-            assert_eq!(vm.bar_right().0, "Estimating time left");
+            assert_eq!(vm.bar_right().0, "");
         }
         let mut vm = HomeVm::new();
         for (t, h, want) in [
@@ -2991,7 +2991,7 @@ mod p6_x110_sync_bar {
         s.eta_secs = Some(3_000);
         at(&mut vm, 0, &s, &none());
         tick(&mut vm, 90_000, &none());
-        assert_eq!(vm.bar_right().0, "Estimating time left");
+        assert_eq!(vm.bar_right().0, "");
     }
 
     /// The total stands still during a re-check; its own numbers give the time.
@@ -3109,7 +3109,6 @@ mod p6_x110_sync_bar {
         );
         assert_eq!(track(&app).accessible_value().as_deref(), Some("100%"));
         assert!(by_label(&app, "Scanned 1,483,390 of 1,483,390 blocks").is_none());
-        assert!(by_label(&app, "Estimating time left").is_none());
         let words = by_label(&app, "Fully synchronized").expect("the words");
         let (t, w) = (track(&app), words);
         let mid = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;

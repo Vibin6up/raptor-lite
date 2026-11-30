@@ -51,6 +51,13 @@ pub enum BarStage {
     Fading,
 }
 
+/// A catch-up of at most this many blocks (a day's) takes seconds, less than
+/// the estimate needs to find a pace.
+const SHORT_CATCH_UP_BLOCKS: u32 = 720;
+
+/// The short catch-up's words stand only while its numbers move.
+const SHORT_STILL_MS: i64 = 20_000;
+
 /// The balance is still owed blocks: a first scan or a re-check.
 #[must_use]
 pub const fn scan_owed(state: Option<ScanState>) -> bool {
@@ -90,7 +97,8 @@ pub fn bar_synced(sync: &SyncProgress, ctx: &ScanContext, state: Option<ScanStat
 }
 
 /// The bar's right text from the seconds left: the text, and its
-/// ", ready ..." tail (a narrow window drops the tail).
+/// ", ready ..." tail (a narrow window drops the tail). Nothing without an
+/// estimate.
 #[must_use]
 pub fn time_left_text(
     secs: Option<u64>,
@@ -99,10 +107,7 @@ pub fn time_left_text(
     hour24: bool,
 ) -> (String, String) {
     match secs.filter(|s| *s <= MAX_LEFT_SECS) {
-        None => (
-            crate::i18n::tr("Estimating time left").into_owned(),
-            String::new(),
-        ),
+        None => (String::new(), String::new()),
         Some(s) if s < 60 => (
             crate::i18n::tr("Less than a minute left").into_owned(),
             String::new(),
@@ -152,6 +157,8 @@ pub struct SyncBar {
     recheck_span: Option<(u32, u32)>,
     /// The last line's numbers and when they last changed.
     moved: Option<(i64, (SyncPhase, u32, u32))>,
+    /// A wallet catching up at most [`SHORT_CATCH_UP_BLOCKS`].
+    short: bool,
     /// Core's process slots at the last update.
     ctx: ScanContext,
     /// A sync line landed since the last update.
@@ -318,6 +325,12 @@ impl SyncBar {
         if self.moved.is_none_or(|(_, n)| n != numbers) {
             self.moved = Some((now, numbers));
         }
+        self.short = state == Some(ScanState::CatchUp)
+            && !asking
+            && ctx.extension.is_none_or(|(_, total)| total == 0)
+            && matches!(sync.phase, SyncPhase::Scanning | SyncPhase::SteadyState)
+            && sync.height > 0
+            && sync.target_height.saturating_sub(sync.height) <= SHORT_CATCH_UP_BLOCKS;
         self.eta_fraction = if recheck && sync.phase == SyncPhase::Scanning {
             // P6-X129: a lower height starts the estimate over. The re-check
             // is announced before its first line, so the line at hand here
@@ -475,13 +488,15 @@ impl SyncBar {
                 self.eta_key,
                 Some((StepKind::Scan | StepKind::Finish, _) | (_, true))
             );
-        let stalled = self
-            .moved
-            .is_none_or(|(at, _)| now.saturating_sub(at) >= STALL_MS);
-        if !scanning || stalled {
-            return None;
+        let still = self.moved.map(|(at, _)| now.saturating_sub(at));
+        let short = (self.short && still.is_some_and(|ms| ms < SHORT_STILL_MS)).then_some(30);
+        if !scanning || still.is_none_or(|ms| ms >= STALL_MS) {
+            return short;
         }
-        self.eta.secs_left(now, self.eta_fraction).or(sync.eta_secs)
+        self.eta
+            .secs_left(now, self.eta_fraction)
+            .or(sync.eta_secs)
+            .or(short)
     }
 }
 
@@ -525,7 +540,7 @@ mod tests {
 
     /// P6-X129: the spent-coin pass is announced while the bar still holds
     /// the main scan's last line. Its estimate must follow the pass itself
-    /// (it read "Estimating time left" to the end), and again when a grown
+    /// (it had none to the end), and again when a grown
     /// window makes the pass repeat its range.
     #[test]
     fn x129_the_recheck_has_a_time_left() {
@@ -544,6 +559,28 @@ mod tests {
             }
             // 400,000 of 1,400,000 at 10,000 a second: 100 s are left.
             assert_eq!(right(&bar, 400_000), "About 2 min left");
+        }
+    }
+
+    /// A day's catch-up says its time at once (it is done before the estimate
+    /// has a pace); a longer one says nothing until there is one, and neither
+    /// does a first scan near its end or a catch-up that stands still.
+    #[test]
+    fn a_short_catch_up_says_its_time_at_once() {
+        let soon = "Less than a minute left";
+        for (height, state, want) in [
+            (1_399_280, ScanState::CatchUp, soon),
+            (1_399_999, ScanState::CatchUp, soon),
+            (1_399_279, ScanState::CatchUp, ""),
+            (1_399_999, ScanState::Initial, ""),
+            (1_399_999, ScanState::Recheck, ""),
+        ] {
+            let mut bar = SyncBar::default();
+            at(&mut bar, 0, height, state);
+            at(&mut bar, 1_500, height, state);
+            assert_eq!(right(&bar, height), want, "{height} {state:?}");
+            at(&mut bar, 20_000, height, state);
+            assert_eq!(right(&bar, height), "", "standing still: {height}");
         }
     }
 }

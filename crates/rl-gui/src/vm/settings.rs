@@ -231,6 +231,8 @@ pub struct SettingsVm {
     /// [`OnboardingServicesVm`] — the same three toggles as the onboarding
     /// services screen, the same read-modify-write save.
     services: OnboardingServicesVm,
+    /// What the save in flight carries.
+    services_sent: Option<Settings>,
 }
 
 impl Default for SettingsVm {
@@ -261,6 +263,7 @@ impl Default for SettingsVm {
             auto_lock_input: "10".to_owned(),
             auto_lock_error: String::new(),
             services: OnboardingServicesVm::new(),
+            services_sent: None,
         }
     }
 }
@@ -506,8 +509,8 @@ impl SettingsVm {
             if failed {
                 self.currency = prev;
             } else {
-                // P6-X39 (review C3): "Save services" must not write the
-                // currency this visit loaded before the pick.
+                // P6-X39 (review C3): the services section's snapshot
+                // follows the pick.
                 self.services.note_currency_saved(&new);
             }
         }
@@ -670,6 +673,7 @@ impl SettingsVm {
     /// `fiat_currency` out from under a stale base since the last visit).
     pub fn reset_services(&mut self) {
         self.services = OnboardingServicesVm::new();
+        self.services_sent = None;
     }
 
     /// Fire the load of the wallet's settings for the section: `true` when
@@ -700,27 +704,28 @@ impl SettingsVm {
         self.services.set_ipfs(n);
     }
 
-    /// The Save button fired: `Some(payload)` = the app VM must send the
-    /// `Core::set_settings` call (read-modify-write over the loaded base —
-    /// only the three service fields change); `None` = nothing to save (no
-    /// wallet loaded — the error line shows).
+    /// A service changed: `Some(payload)` = the app VM saves the payload's
+    /// three service fields now. `None` = a save is in flight (its result
+    /// asks again, see [`Self::apply_services_save`]) or no wallet is loaded
+    /// (the error line shows).
     #[must_use]
     pub fn begin_services_save(&mut self) -> Option<Settings> {
-        self.services.begin_save()
+        let payload = self.services.begin_save()?;
+        self.services_sent = Some(payload.clone());
+        Some(payload)
     }
 
-    /// The `Core::set_settings` result for the section: returns whether a
-    /// save SUCCEEDED. On success the shared VM's one-shot `saved` flag
-    /// (onboarding's Done-routes-home shape) would block the next
-    /// round-trip, so the VM is reset and the app VM re-loads a fresh base
-    /// — the section stays live for the next toggle within the visit.
-    #[must_use]
-    pub fn apply_services_save(&mut self, res: Result<(), CoreError>) -> bool {
+    /// The save's result: a failure shows the wallet's choices again, under
+    /// the error line. `None`: a result nobody waits for (an earlier visit's).
+    pub fn apply_services_save(&mut self, res: Result<(), CoreError>) -> Option<bool> {
+        let sent = self.services_sent.take()?;
         let ok = self.services.apply_save(res);
         if ok {
-            self.reset_services();
+            self.services.keep_saved(&sent);
+        } else {
+            self.services.revert();
         }
-        ok
+        Some(ok)
     }
 
     /// Save the network section (decision 1): validate the SOCKS5 entry
@@ -1035,7 +1040,6 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     g.set_services_update_check(s.update_check());
     g.set_services_ipfs_sel(s.ipfs_sel().discriminant());
     g.set_services_error(SharedString::from(s.error()));
-    g.set_services_save_in_flight(s.save_in_flight());
 }
 
 /// Write the `SettingsNetwork` global from the VM (the app VM's sync path
@@ -1072,7 +1076,7 @@ pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
 mod tests {
     use super::*;
     use crate::config::ConfigError;
-    use crate::vm::onboarding_services::LoadState;
+    use crate::vm::onboarding_services::{IpfsSel, LoadState};
     use std::path::PathBuf;
 
     /// A temp data dir for `gui.toml` round trips (removed best-effort).
@@ -1461,7 +1465,7 @@ mod tests {
     use rl_core::api::{IpfsPreviews, ServicesSettings};
 
     /// P6-X39 (review C3): a currency chip saved during the visit reaches
-    /// the "Save services" payload — whether the section's load landed
+    /// the services payload, whether the section's load landed
     /// before the pick or after it. A failed pick changes nothing.
     #[test]
     fn save_services_keeps_a_currency_picked_in_the_same_visit() {
@@ -1548,56 +1552,48 @@ mod tests {
             "IPFS passes through"
         );
 
-        // Success: the shared VM's one-shot `saved` flag would block the
-        // next round-trip, so the section resets and re-loads a fresh base.
-        assert!(vm.apply_services_save(Ok(())), "the save landed");
-        assert_eq!(
-            vm.services().load_state(),
-            LoadState::Loading,
-            "success resets for the next round-trip"
-        );
-        assert!(vm.begin_services_load(), "the reload is due");
-
-        // The wallet now holds the saved values; round trip 2 works on the
-        // fresh base (the IPFS row to off).
-        let mut wallet = sample_settings();
-        wallet.services.fiat_price = false;
-        wallet.services.update_check = false;
-        vm.apply_services_load(Ok(wallet));
+        // Success: the saved values are the base, the section stays live.
+        assert_eq!(vm.apply_services_save(Ok(())), Some(true), "it landed");
         assert_eq!(vm.services().load_state(), LoadState::Loaded);
-        assert!(
-            !vm.services().fiat_price(),
-            "the reload reads the saved value"
-        );
+        assert!(!vm.services().unsaved(), "nothing is left to save");
         vm.set_services_ipfs(2);
         let Some(p2) = vm.begin_services_save() else {
             panic!("round trip 2 is due");
         };
         assert_eq!(p2.services.ipfs_previews, IpfsPreviews::Off);
         assert!(!p2.services.fiat_price, "round trip 2 keeps round trip 1");
-        assert!(vm.apply_services_save(Ok(())), "round trip 2 lands");
+
+        // A change while that save is in flight waits for it.
+        vm.set_services_fiat_price(true);
+        assert!(vm.begin_services_save().is_none(), "one save at a time");
+        assert_eq!(vm.apply_services_save(Ok(())), Some(true));
+        assert!(vm.services().unsaved(), "the change still needs its save");
+        let p3 = vm.begin_services_save().expect("it is due");
+        assert!(p3.services.fiat_price);
+        assert_eq!(p3.services.ipfs_previews, IpfsPreviews::Off);
+        assert_eq!(vm.apply_services_save(Ok(())), Some(true));
+        assert!(!vm.services().unsaved());
     }
 
     #[test]
-    fn services_save_failure_keeps_the_base() {
+    fn services_save_failure_shows_the_wallets_choices_again() {
         let mut vm = SettingsVm::default();
         assert!(vm.begin_services_load(), "the fresh load is due");
         vm.apply_services_load(Ok(sample_settings()));
         vm.set_services_update_check(false);
+        vm.set_services_ipfs(1);
         assert!(vm.begin_services_save().is_some(), "a save is due");
-        // A failure: no reset — the error line shows, the base survives and
-        // a retry is possible.
-        assert!(
-            !vm.apply_services_save(Err(CoreError::Other("boom".into()))),
+        assert_eq!(
+            vm.apply_services_save(Err(CoreError::Other("boom".into()))),
+            Some(false),
             "the failure is reported"
         );
         assert!(!vm.services().error().is_empty(), "the error line shows");
-        assert_eq!(
-            vm.services().load_state(),
-            LoadState::Loaded,
-            "the base survives a failed save"
-        );
-        assert!(vm.begin_services_save().is_some(), "the retry save is due");
+        assert!(vm.services().update_check(), "the switch goes back");
+        assert_eq!(vm.services().ipfs_sel(), IpfsSel::Ask, "the chips too");
+        assert_eq!(vm.services().load_state(), LoadState::Loaded);
+        vm.set_services_update_check(false);
+        assert!(vm.begin_services_save().is_some(), "a new try is due");
     }
 
     #[test]
@@ -1608,10 +1604,8 @@ mod tests {
             !vm.services().error().is_empty(),
             "the error line points back at a wallet"
         );
-        // The stale-result guard: a save result with nothing in flight is
-        // dropped (onboarding's shape), and a success with no base cannot
-        // fabricate a reset.
-        assert!(!vm.apply_services_save(Ok(())), "stale result dropped");
+        // A save result with nothing in flight is dropped.
+        assert_eq!(vm.apply_services_save(Ok(())), None, "stale: dropped");
     }
 
     #[test]
