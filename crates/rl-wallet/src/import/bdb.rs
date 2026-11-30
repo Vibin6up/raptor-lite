@@ -44,9 +44,10 @@
 //! sum of all values ≤ file size, tree depth ≤ 32, a page visited at most
 //! once.
 //!
-//! `flushed` reports whether every page we read carried the LSN Core
-//! writes when it closes or makes a backup (0, 1); a copy taken while
-//! Core runs may miss records — reported, not refused.
+//! `flushed` reports whether every page we read — the two meta pages and
+//! every tree page — carried the LSN Core writes when it closes or makes
+//! a backup (0, 1); a copy taken while Core runs may miss records —
+//! reported, not refused.
 
 //! Staged module: `read_main` is consumed by the next wallet-import card;
 //! keep `dead_code` quiet until then.
@@ -91,7 +92,8 @@ const META_MIN: usize = 92;
 pub(crate) struct BdbFile {
     /// Every live record of the `main` sub-database, sorted by key.
     pub records: Vec<(Vec<u8>, Zeroizing<Vec<u8>>)>,
-    /// True when every page we read carried the close/backup LSN (0, 1).
+    /// True when every page read — the two meta pages included — carried
+    /// the close/backup LSN (0, 1).
     pub flushed: bool,
 }
 
@@ -153,12 +155,27 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
     }
     r.n_pages = (bytes.len() / r.pgsz) as u32;
 
+    // The meta pages count toward `flushed` too: a closed or backed-up
+    // file carries the reset LSN on every page.
+    let lsn0 = (
+        get32(bytes, 0, be).ok_or(BdbError::Truncated)?,
+        get32(bytes, 4, be).ok_or(BdbError::Truncated)?,
+    );
+    if lsn0 != FLUSHED_LSN {
+        r.flushed = false;
+    }
+
     let root = get32(bytes, 88, be).ok_or(BdbError::Truncated)?;
 
     // Outer tree: find `main` -> 4-byte big-endian page number of the
-    // sub-database's meta page.
+    // sub-database's meta page. The values are zeroed like the
+    // sub-database's, even though `main` is not itself secret.
     let mut outer: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     r.walk(root, &mut outer)?;
+    let outer: Vec<(Vec<u8>, Zeroizing<Vec<u8>>)> = outer
+        .into_iter()
+        .map(|(key, value)| (key, Zeroizing::from(value)))
+        .collect();
     let main_value = outer
         .iter()
         .find(|(key, _)| key.as_slice() == b"main")
@@ -167,7 +184,7 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
     if main_value.len() != 4 {
         return Err(BdbError::BadMainEntry);
     }
-    let submeta = u32::from_be_bytes(main_value.try_into().unwrap_or([0, 0, 0, 0]));
+    let submeta = u32::from_be_bytes(main_value.as_slice().try_into().unwrap_or([0, 0, 0, 0]));
     if submeta >= r.n_pages {
         return Err(BdbError::Truncated);
     }
@@ -184,6 +201,14 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
     let sm_pgsz = parse_meta(sm, be, submeta)?;
     if sm_pgsz as usize != r.pgsz {
         return Err(BdbError::NotBdb);
+    }
+    // The sub-meta page counts toward `flushed` like the first.
+    let lsn1 = (
+        get32(sm, 0, be).ok_or(BdbError::Truncated)?,
+        get32(sm, 4, be).ok_or(BdbError::Truncated)?,
+    );
+    if lsn1 != FLUSHED_LSN {
+        r.flushed = false;
     }
     let subroot = get32(sm, 88, be).ok_or(BdbError::Truncated)?;
 
@@ -328,7 +353,12 @@ impl<'a> Reader<'a> {
                 return Err(BdbError::BrokenOverflow);
             }
             // On an overflow page hf_offset is the data-byte count; the
-            // data runs [26, 26 + hf_offset).
+            // data runs [26, 26 + hf_offset). It must stay inside the
+            // page or the slice below runs past it (a crafted file used
+            // to panic here).
+            if p.hoff as usize > self.pgsz - HEADER {
+                return Err(BdbError::BadPage);
+            }
             let avail = p.hoff as usize;
             let take = avail.min(tlen as usize - out.len());
             out.extend_from_slice(&p.data[HEADER..HEADER + take]);
@@ -539,6 +569,10 @@ mod tests {
         }
 
         fn meta(&mut self, pg: u32, last: u32, root: u32) {
+            // A closed (or backed-up) file carries the reset LSN on every
+            // page, the meta pages included.
+            self.put32(pg, 0, FLUSHED_LSN.0);
+            self.put32(pg, 4, FLUSHED_LSN.1);
             self.put32(pg, 8, pg);
             self.put32(pg, 12, MAGIC);
             self.put32(pg, 16, META_VERSION);
@@ -1097,9 +1131,107 @@ mod tests {
         assert_bdb_err(read_main(&w.finish()), BdbError::Truncated);
     }
 
+    #[test]
+    fn overflow_page_hoff_past_page_is_refused() {
+        // Five 512-byte pages: 0 and 2 valid metas (root 1, sub-root 3),
+        // 1 a leaf with ('k', overflow item: type 3, pgno 4, tlen 1 MB),
+        // 3 a leaf with the same kind of pair, 4 an overflow page (type
+        // 7, own 4, next 5, hoff 65535). The chain must refuse the
+        // oversized hoff as BadPage instead of slicing past the page.
+        let mut w = Writer::new(512, false, 5);
+        w.meta(0, 4, 1);
+        w.meta(2, 4, 3);
+        for pg in [1u32, 3] {
+            // Item layout: key 'k' (4B) then the 12B overflow reference.
+            let koff: u16 = (512 - 4) as u16;
+            let voff: u16 = koff - 12;
+            w.put16(pg, u32::from(koff), 1);
+            w.pages[pg as usize][koff as usize + 2] = 1;
+            w.pages[pg as usize][koff as usize + 3] = b'k';
+            w.put16(pg, u32::from(voff), 0);
+            w.pages[pg as usize][voff as usize + 2] = B_OVERFLOW;
+            w.pages[pg as usize][voff as usize + 3] = 0;
+            w.put32(pg, u32::from(voff) + 4, 4); // first chain page
+            w.put32(pg, u32::from(voff) + 8, 1024 * 1024); // tlen 1 MB (= MAX_ITEM)
+            w.put16(pg, HEADER as u32, koff);
+            w.put16(pg, HEADER as u32 + 2, voff);
+            w.leaf_header(pg, 2, voff);
+        }
+        w.header(4, 0, 5, 1, 65_535, 0, TYPE_OVERFLOW);
+        assert_bdb_err(read_main(&w.finish()), BdbError::BadPage);
+    }
+
+    #[test]
+    fn overflow_chain_ends_before_tlen() {
+        // The chain's last page stops short of the requested tlen: the
+        // writer allocated three full pages (tlen 8240), but the middle
+        // page's `next` is zeroed, so only 8140 bytes are served.
+        let v: Vec<u8> = (0..8240).map(|i| (i % 251) as u8).collect();
+        let mut w = scaffold(4096, false, 2, 3, 7);
+        let recs: Vec<Rec> = vec![(Slot::Inline(b"k".to_vec()), Slot::Overflow(v), false)];
+        w.leaf(3, &recs, 4);
+        // Page 5 is the second chain page; break its `next` (16..20).
+        w.pages[5_usize][16..20].copy_from_slice(&0u32.to_le_bytes());
+        assert_bdb_err(read_main(&w.finish()), BdbError::BrokenOverflow);
+    }
+
+    #[test]
+    fn two_items_sharing_one_overflow_page() {
+        // Two overflow items whose first chain pages are both page 4:
+        // the chain keeps `seen`, so the second item's first fetch
+        // revisits a page already consumed by the first item's chain.
+        let a: Vec<u8> = (0..4000).map(|i| (i % 251) as u8).collect();
+        let b: Vec<u8> = (0..4000).map(|i| ((i * 7) % 251) as u8).collect();
+        let mut w = scaffold(4096, false, 2, 3, 6);
+        let recs: Vec<Rec> = vec![
+            (Slot::Inline(b"a".to_vec()), Slot::Overflow(a), false),
+            (Slot::Inline(b"b".to_vec()), Slot::Overflow(b), false),
+        ];
+        w.leaf(3, &recs, 4);
+        // Writer layout at hoff 4064: key a @4064, ref a @4068 (pgno 4),
+        // key b @4080, ref b @4084 (pgno 5). Force ref b back to page 4.
+        w.put32(3, 4088, 4);
+        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+    }
+
+    #[test]
+    fn chain_deeper_than_thirty_two() {
+        // Outer tree: leaf 1 holds "main"; the sub-tree is a chain of
+        // 33 internal pages (3..=35) above one leaf (36), pushing the
+        // leaf at depth 33 > MAX_DEPTH.
+        let npages = 37;
+        let mut w = scaffold(4096, false, 2, 3, npages);
+        for pg in 3..=35u32 {
+            w.internal(pg, &[(pg + 1, b"x".to_vec())]);
+        }
+        let recs: Vec<Rec> = vec![(
+            Slot::Inline(b"k".to_vec()),
+            Slot::Inline(b"v".to_vec()),
+            false,
+        )];
+        w.leaf(36, &recs, npages as u32);
+        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+    }
+
     // ------------------------------------------------------------------
     // 3. proptest: random flips and cuts never panic, never pass bounds.
     // ------------------------------------------------------------------
+
+    // Every read result, success or not: no panic reached this far, and a
+    // success stays inside the declared bounds. Shared by the fuzzer
+    // cases below.
+    fn check_result(res: Result<BdbFile, BdbError>, file_len: usize) {
+        let Ok(f) = res else {
+            return;
+        };
+        assert!(f.records.len() <= MAX_RECORDS as usize);
+        for (k, v) in &f.records {
+            assert!((k.len() as u32) <= MAX_ITEM);
+            assert!((v.len() as u32) <= MAX_ITEM);
+        }
+        let total: usize = f.records.iter().map(|(_, v)| v.len()).sum();
+        assert!(total <= file_len);
+    }
 
     proptest! {
         #![proptest_config(ProptestConfig {
@@ -1128,18 +1260,37 @@ mod tests {
                 2 => b.truncate((len % n) as usize),
                 _ => b.truncate(((len % n) / 2) as usize),
             }
-            match read_main(&b) {
-                Err(_) => {}
-                Ok(f) => {
-                    prop_assert!(f.records.len() <= MAX_RECORDS as usize);
-                    for (k, v) in &f.records {
-                        prop_assert!((k.len() as u32) <= MAX_ITEM);
-                        prop_assert!((v.len() as u32) <= MAX_ITEM);
-                    }
-                    let total: usize = f.records.iter().map(|(_, v)| v.len()).sum();
-                    prop_assert!(total <= b.len());
-                }
-            }
+            check_result(read_main(&b), b.len());
+        }
+
+        #[test]
+        fn fuzz_header_u16_never_panics(
+            page in any::<u32>(),
+            slot in 0..=15u32,
+            val in any::<u16>(),
+        ) {
+            // A random u16 written at a random even offset inside the
+            // first 32 bytes of a random page: the header fields (LSN,
+            // pgno, prev, next, entries, hf_offset, level) in both byte
+            // orders.
+            let base = basic_file(4096, false);
+            let n_pages = base.len() / 4096;
+            let mut b = base.clone();
+            let off = (page % n_pages as u32) as usize * 4096 + (slot * 2) as usize;
+            b[off..off + 2].copy_from_slice(&val.to_le_bytes());
+            check_result(read_main(&b), b.len());
+        }
+
+        #[test]
+        fn fuzz_page_type_never_panics(page in any::<u32>(), ty in 1u8..=13) {
+            // A random page's type byte set to 1..=13: the internal,
+            // leaf and overflow types Core uses, plus the unobserved
+            // ones in between.
+            let base = basic_file(4096, false);
+            let n_pages = base.len() / 4096;
+            let mut b = base.clone();
+            b[(page % n_pages as u32) as usize * 4096 + 25] = ty;
+            check_result(read_main(&b), b.len());
         }
     }
 
