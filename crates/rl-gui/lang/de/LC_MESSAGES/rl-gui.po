@@ -3074,9 +3074,6 @@ msgstr "Heute"
 msgid "Toggle WIF visibility"
 msgstr "WIF-Sichtbarkeit umschalten"
 
-msgid "Toggle wallet password visibility"
-msgstr "Wallet-Passwort ein- oder ausblenden"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokens, die für eine Adresse außerhalb dieses Wallets geprägt werden, gehören der Person, die diese Adresse kontrolliert. Dieses Wallet kann sie weder anzeigen noch übertragen."
 

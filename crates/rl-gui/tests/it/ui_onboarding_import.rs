@@ -2021,7 +2021,7 @@ fn import_form_source3_shows_the_wallet_file_fields_and_not_the_month_row() {
     find("wallet.dat file path"); // the shared file row, the wallet's label
     find("Choose wallet file…"); // the button follows the source
     find("Raptoreum Core password"); // the file's own password
-    find("Toggle wallet password visibility"); // its Show / Hide
+    find("Show password"); // its Show / Hide
     assert!(
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::dat-warn-t")
             .next()
@@ -2032,10 +2032,6 @@ fn import_form_source3_shows_the_wallet_file_fields_and_not_the_month_row() {
     assert_eq!(
         vm.lock().expect("vm lock").onboarding_import().source_sel(),
         Source::WalletDat
-    );
-    assert!(
-        !app.global::<rl_gui::OnboardingImport>().get_dat_revealed(),
-        "the password is masked by default"
     );
 }
 
@@ -2053,7 +2049,7 @@ fn import_form_source0_has_no_wallet_file_warning_line() {
 }
 
 /// P7-W3: the file's password wipes when the source changes (the WIF's
-/// way): the box clears, masks again, and the row leaves the form.
+/// way): the box clears and the row leaves the form.
 #[test]
 fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
     let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
@@ -2088,7 +2084,6 @@ fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
         "",
         "the box is wiped on the source change"
     );
-    assert!(!g.get_dat_revealed(), "and masked again");
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Raptoreum Core password")
             .next()
@@ -2302,7 +2297,14 @@ fn x148_a_weak_core_password_needs_a_new_one() {
     let g = app.global::<rl_gui::OnboardingImport>();
     assert!(!g.get_dat_keep_ok() && !g.get_dat_keep());
     assert_eq!(shown(&app, TOO_WEAK), 0, "not while it is being typed");
-    g.invoke_dat_password_left("C0re#pass".into());
+    let field = ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    );
+    click(&*app, &field);
+    press_key(&*app, Key::Tab);
     for _ in 0..10 {
         flush();
     }
@@ -2418,10 +2420,10 @@ fn damaged_file_lands_red_at_the_file_row() {
 }
 
 /// P7-W3: the keyboard order under the shared file row is the field, then
-/// the "Choose wallet file…" button, then the file's password, its Show
-/// toggle, then the new password below it (P6-X148) — one Tab each.
+/// the "Choose wallet file…" button, then the file's password, then the new
+/// password below it (P6-X148) — one Tab each; the eyes are no stops.
 #[test]
-fn wallet_file_tab_order_field_button_password_toggle_next_field() {
+fn wallet_file_tab_order_field_button_password_next_field() {
     let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
     // Scroll so one viewport holds the whole walk: the file field and the
     // button ride above the password, the new password below it.
@@ -2457,14 +2459,6 @@ fn wallet_file_tab_order_field_button_password_toggle_next_field() {
     assert!(
         ring.marks(&ui_focus::Bx::of(&pw)),
         "one more Tab press lands on the password field"
-    );
-    press_key(app.as_ref(), Key::Tab);
-    ui_focus::pump();
-    let ring = ui_focus::one_ring(app.as_ref(), "the toggle");
-    let toggle = ui_focus::control(app.as_ref(), "Toggle wallet password visibility");
-    assert!(
-        ring.marks(&ui_focus::Bx::of(&toggle)),
-        "one more Tab press lands on the Show toggle"
     );
     press_key(app.as_ref(), Key::Tab);
     ui_focus::pump();

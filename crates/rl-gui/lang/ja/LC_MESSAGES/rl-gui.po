@@ -3146,9 +3146,6 @@ msgstr "今日"
 msgid "Toggle WIF visibility"
 msgstr "WIF の表示切替"
 
-msgid "Toggle wallet password visibility"
-msgstr "ウォレットのパスワードの表示を切り替え"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "ウォレット外のアドレスに発行したトークンは、そのアドレスを管理する人のものになります。このウォレットでは、それらのトークンの表示も移動もできません。"
 

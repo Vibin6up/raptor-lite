@@ -3125,9 +3125,6 @@ msgstr "Astăzi"
 msgid "Toggle WIF visibility"
 msgstr "Comută vizibilitatea WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Afișează sau ascunde parola portofelului"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokenurile emise la o adresă din afara acestui portofel aparțin persoanei care controlează adresa. Acest portofel nu le poate afișa sau transfera."
 

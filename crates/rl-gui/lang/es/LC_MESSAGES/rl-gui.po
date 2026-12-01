@@ -3131,9 +3131,6 @@ msgstr "Hoy"
 msgid "Toggle WIF visibility"
 msgstr "Alternar visibilidad de WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Mostrar u ocultar la contraseña de la billetera"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Los tokens acuñados para una dirección ajena a esta billetera pertenecen a quien controle esa dirección. Esta billetera no puede verlos ni moverlos."
 

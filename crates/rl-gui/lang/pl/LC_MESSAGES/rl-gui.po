@@ -3128,9 +3128,6 @@ msgstr "Dziś"
 msgid "Toggle WIF visibility"
 msgstr "Przełącz widoczność WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Pokaż lub ukryj hasło portfela"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokeny wyemitowane na adres poza tym portfelem należą do osoby, która ma nad nim kontrolę. Ten portfel nie może ich wyświetlić ani przenieść."
 

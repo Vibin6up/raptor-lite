@@ -3128,9 +3128,6 @@ msgstr "I dag"
 msgid "Toggle WIF visibility"
 msgstr "Vis eller skjul WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Vis eller skjul lommebokpassordet"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokener som utstedes til en adresse utenfor denne lommeboken, tilhører den som kontrollerer adressen. Du kan verken se eller flytte dem med denne lommeboken."
 

@@ -3158,9 +3158,6 @@ msgstr "今天"
 msgid "Toggle WIF visibility"
 msgstr "切换 WIF 可见性"
 
-msgid "Toggle wallet password visibility"
-msgstr "显示或隐藏钱包密码"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "铸造到此钱包以外地址的代币归该地址的控制者所有。此钱包无法查看或转移这些代币。"
 

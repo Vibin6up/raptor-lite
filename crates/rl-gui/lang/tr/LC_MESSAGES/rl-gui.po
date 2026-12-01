@@ -3143,9 +3143,6 @@ msgstr "Bugün"
 msgid "Toggle WIF visibility"
 msgstr "WIF görünürlüğünü değiştir"
 
-msgid "Toggle wallet password visibility"
-msgstr "Cüzdan parolasını göster veya gizle"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Bu cüzdan dışındaki bir adrese basılan tokenler, o adresi kontrol eden kişiye aittir. Bu cüzdan söz konusu tokenleri görüntüleyemez veya aktaramaz."
 

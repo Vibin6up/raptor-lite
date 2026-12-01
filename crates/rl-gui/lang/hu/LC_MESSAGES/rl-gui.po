@@ -3149,9 +3149,6 @@ msgstr "Ma"
 msgid "Toggle WIF visibility"
 msgstr "WIF láthatóságának átkapcsolása"
 
-msgid "Toggle wallet password visibility"
-msgstr "Tárcajelszó megjelenítése vagy elrejtése"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "A tárcán kívüli címre kibocsátott tokenek ahhoz tartoznak, aki a cím felett rendelkezik. Ez a tárca nem látja és nem tudja mozgatni őket."
 

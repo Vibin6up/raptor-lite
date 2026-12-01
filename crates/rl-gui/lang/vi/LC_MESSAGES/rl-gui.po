@@ -3143,9 +3143,6 @@ msgstr "Hôm nay"
 msgid "Toggle WIF visibility"
 msgstr "Hiện hoặc ẩn WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Hiện hoặc ẩn mật khẩu ví"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Token được phát hành cho địa chỉ ngoài ví này sẽ thuộc về người kiểm soát địa chỉ đó. Ví này không thể xem hoặc chuyển số token đó."
 

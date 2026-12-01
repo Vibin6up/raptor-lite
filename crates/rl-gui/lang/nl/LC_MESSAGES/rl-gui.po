@@ -3071,9 +3071,6 @@ msgstr "Vandaag"
 msgid "Toggle WIF visibility"
 msgstr "WIF tonen of verbergen"
 
-msgid "Toggle wallet password visibility"
-msgstr "Walletwachtwoord tonen of verbergen"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokens die naar een adres buiten deze wallet worden gemint, behoren tot de houder van dat adres. Deze wallet kan ze niet zien of verplaatsen."
 

@@ -3149,9 +3149,6 @@ msgstr "Tänään"
 msgid "Toggle WIF visibility"
 msgstr "Vaihda WIF-avaimen näkyvyyttä"
 
-msgid "Toggle wallet password visibility"
-msgstr "Näytä tai piilota lompakon salasana"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tämän lompakon ulkopuoliseen osoitteeseen liikkeeseen lasketut tokenit kuuluvat osoitteen haltijalle. Tämä lompakko ei näe niitä eikä voi siirtää niitä."
 

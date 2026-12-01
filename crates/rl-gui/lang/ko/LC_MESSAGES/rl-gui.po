@@ -3149,9 +3149,6 @@ msgstr "오늘"
 msgid "Toggle WIF visibility"
 msgstr "WIF 표시 또는 숨기기"
 
-msgid "Toggle wallet password visibility"
-msgstr "지갑 비밀번호 표시 또는 숨기기"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "이 지갑 외부 주소로 발행한 토큰은 해당 주소를 관리하는 사람의 소유입니다. 이 지갑에서는 그 토큰을 확인하거나 전송할 수 없습니다."
 

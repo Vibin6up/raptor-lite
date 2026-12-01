@@ -3146,9 +3146,6 @@ msgstr "Σήμερα"
 msgid "Toggle WIF visibility"
 msgstr "Εναλλαγή ορατότητας WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Εμφάνιση ή απόκρυψη του κωδικού του πορτοφολιού"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Τα token που εκδίδονται σε διεύθυνση εκτός αυτού του πορτοφολιού ανήκουν στον κάτοχο της διεύθυνσης. Αυτό το πορτοφόλι δεν μπορεί να τα δει ούτε να τα μετακινήσει."
 

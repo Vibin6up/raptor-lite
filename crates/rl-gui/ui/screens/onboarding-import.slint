@@ -50,7 +50,6 @@ export global OnboardingImport {
     // the vault's, above): a secret like the WIF, masked by default. The
     // empty = no-password meaning lives in the VM (`None`), never here.
     in-out property<string> dat-password: "";
-    in-out property<bool> dat-revealed: false;
     // P7-W3: the wallet file's password field error ("" = none) — a wrong
     // password / a locked file that needs one lands there (the file row
     // keeps its own line, `source-error`).
@@ -505,48 +504,31 @@ export component OnboardingImportScreen inherits FocusScope {
                         }
 
                         // P7-W3: the Core wallet file's OWN password — the
-                        // file's lock (not the vault's, above): masked like
-                        // the WIF, its "Show"/"Hide" toggle beside it. Not
-                        // checked against the vault's password rule; empty
-                        // means "the file has none" (the VM reads it as
-                        // `None`). An `if` block, not `visible:` (this
-                        // screen's source-field pattern: no phantom slot).
-                        if OnboardingImport.source-sel == 3 : HorizontalLayout {
+                        // file's lock (not the vault's, below). Empty means
+                        // "the file has none" (the VM reads it as `None`). An
+                        // `if` block, not `visible:` (this screen's
+                        // source-field pattern: no phantom slot).
+                        if OnboardingImport.source-sel == 3 : dat-pw-field := KitField {
+                            label: @tr("Raptoreum Core password");
+                            value <=> OnboardingImport.dat-password;
+                            password: true;
+                            reveal-toggle: true;
+                            error: OnboardingImport.dat-password-error;
+                            placeholder: @tr("Leave empty if the wallet has none");
                             width: parent.width;
-                            spacing: Theme.s2;
-                            cross-axis-alignment: center;
-
-                            dat-pw-field := KitField {
-                                label: @tr("Raptoreum Core password");
-                                value <=> OnboardingImport.dat-password;
-                                password: !OnboardingImport.dat-revealed;
-                                error: OnboardingImport.dat-password-error;
-                                placeholder: @tr("Leave empty if the wallet has none");
-                                width: (parent.width - Theme.s2);
-                                // P6-X148: may it be the new wallet's too?
-                                changed value => {
-                                    OnboardingImport.dat-password-edited(self.value, OnboardingImport.name);
-                                }
-                                left-field => {
-                                    OnboardingImport.dat-password-left(OnboardingImport.dat-password);
-                                }
-                                property<int> focus-seq: OnboardingImport.dat-pw-focus-seq;
-                                changed focus-seq => {
-                                    dat-pw-field.focus();
-                                    root.reveal(dat-pw-field.absolute-position.y, dat-pw-field.height);
-                                }
-                                submitted => { root.submit(); }
+                            // P6-X148: may it be the new wallet's too?
+                            changed value => {
+                                OnboardingImport.dat-password-edited(self.value, OnboardingImport.name);
                             }
-
-                            dat-toggle := KitTextButton {
-                                text: OnboardingImport.dat-revealed ? @tr("Hide") : @tr("Show");
-                                accessible-text: @tr("Toggle wallet password visibility");
-                                font-size: Theme.t-caption;
-                                font-weight: 600;
-                                clicked => {
-                                    OnboardingImport.dat-revealed = !OnboardingImport.dat-revealed;
-                                }
+                            left-field => {
+                                OnboardingImport.dat-password-left(OnboardingImport.dat-password);
                             }
+                            property<int> focus-seq: OnboardingImport.dat-pw-focus-seq;
+                            changed focus-seq => {
+                                dat-pw-field.focus();
+                                root.reveal(dat-pw-field.absolute-position.y, dat-pw-field.height);
+                            }
+                            submitted => { root.submit(); }
                         }
 
                         // P6-X148 (the owner, 12-01): the new wallet's password —

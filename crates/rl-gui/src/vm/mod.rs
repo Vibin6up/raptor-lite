@@ -2514,7 +2514,6 @@ impl AppVm {
         oi.set_wif_revealed(false);
         // P7-W3 — the import wallet file's own password (masked again).
         oi.set_dat_password(SharedString::new());
-        oi.set_dat_revealed(false);
         self.onboarding_import.reset_dat_password();
         // 4 — the review-sheet password and (P6-V19b) code boxes.
         let sr = self.app.global::<SendReview>();
@@ -2658,7 +2657,6 @@ impl AppVm {
                 // P7-W3: the wallet file's own password goes with the
                 // screen too, masked again.
                 g.set_dat_password(clear());
-                g.set_dat_revealed(false);
                 self.sections.onboarding_import.dirty = true;
             }
             _ => {}
@@ -2680,7 +2678,6 @@ impl AppVm {
             // P7-W3: the wallet file's password wipes on a source change
             // (masked again — the field is off with its row).
             g.set_dat_password(SharedString::new());
-            g.set_dat_revealed(false);
             self.onboarding_import.reset_dat_password();
         }
         self.navigate(Screen::OnboardingImport);
@@ -3107,7 +3104,6 @@ impl AppVm {
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
         o.set_dat_password(SharedString::new());
-        o.set_dat_revealed(false);
         self.onboarding_import.reset_dat_password();
         let fast_cfg = match (req.fast, &self.base_config) {
             (true, Some(base)) => Some(Self::fast_restore_config(base)),
@@ -3242,7 +3238,6 @@ impl AppVm {
                 o.set_wif(SharedString::new());
                 o.set_wif_revealed(false);
                 o.set_dat_password(SharedString::new());
-                o.set_dat_revealed(false);
                 self.onboarding_import.reset_dat_password();
             }
         }
@@ -3658,7 +3653,6 @@ impl AppVm {
                             // wiped when the request was made — belt and
                             // braces, masked again).
                             o.set_dat_password(SharedString::new());
-                            o.set_dat_revealed(false);
                             self.onboarding_import.reset_dat_password();
                         }
                         onboarding_import::ImportOutcome::PausedConverge => {
@@ -3669,7 +3663,6 @@ impl AppVm {
                             o.set_wif(SharedString::new());
                             o.set_xpub(SharedString::new());
                             o.set_dat_password(SharedString::new());
-                            o.set_dat_revealed(false);
                             self.onboarding_import.reset_dat_password();
                             self.converge_on_paused_wallet();
                         }
@@ -9275,7 +9268,6 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 if vm.onboarding_import.source_sel() != before {
                     let g = vm.app.global::<OnboardingImportGlobal>();
                     g.set_dat_password(SharedString::new());
-                    g.set_dat_revealed(false);
                 }
                 vm.sync_all();
             });

@@ -3116,9 +3116,6 @@ msgstr "Hoje"
 msgid "Toggle WIF visibility"
 msgstr "Alternar visibilidade do WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Mostrar ou ocultar a senha da carteira"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokens cunhados para um endereço fora desta carteira pertencem a quem controla esse endereço. Esta carteira não pode vê-los nem movê-los."
 

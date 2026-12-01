@@ -3128,9 +3128,6 @@ msgstr "Dnes"
 msgid "Toggle WIF visibility"
 msgstr "Přepnout viditelnost WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Zobrazit nebo skrýt heslo peněženky"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokeny vydané na adresu mimo tuto peněženku patří tomu, kdo má nad touto adresou kontrolu. Tato peněženka je nemůže zobrazit ani převést."
 

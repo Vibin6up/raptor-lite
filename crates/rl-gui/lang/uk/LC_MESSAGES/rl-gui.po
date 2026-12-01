@@ -3152,9 +3152,6 @@ msgstr "Сьогодні"
 msgid "Toggle WIF visibility"
 msgstr "Перемкнути видимість WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Показати або приховати пароль гаманця"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Токени, викарбувані на адресу поза цим гаманцем, належать тому, хто контролює цю адресу. Цей гаманець не бачить цих токенів і не може ними розпоряджатися."
 

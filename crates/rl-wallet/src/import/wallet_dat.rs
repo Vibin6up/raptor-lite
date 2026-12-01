@@ -75,7 +75,7 @@
 //! has no metadata (time 1 = unknown), a broken `hdpubkey` is left out (the
 //! words still regenerate its key), a broken `watchmeta` means the script
 //! has no time. A readable `hdpubkey` whose key the stored seed does not
-//! give under any coin type Core has used ([`COIN_TYPES`]), or one without
+//! give under any coin type Core has used (`COIN_TYPES`), or one without
 //! any `hdchain`, is refused ([`ImportError::HdCorrupt`]): its private key
 //! is nowhere in the file. (Core itself throws without a chain, and signs
 //! with a wrong key for a mismatch; CWallet::GetKey, wallet.cpp:452-477.)
@@ -359,9 +359,8 @@ pub fn wallet_dat_is_encrypted(bytes: &[u8]) -> Result<bool, ImportError> {
     }))
 }
 
-/// The warning for a file that Core had not closed (see
-/// [`BdbFile::flushed`](super::bdb::BdbFile)): what Core wrote last can sit
-/// in its log only.
+/// The warning for a file that Core had not closed (`BdbFile::flushed`): what
+/// Core wrote last can sit in its log only.
 pub const COPIED_WHILE_OPEN: &str = "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure.";
 
 /// The full `wallet.dat` import (plain AND encrypted wallets): parse, then

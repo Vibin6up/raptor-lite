@@ -3125,9 +3125,6 @@ msgstr "Idag"
 msgid "Toggle WIF visibility"
 msgstr "Visa eller dölj WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Visa eller dölj plånbokens lösenord"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "De token som myntas till en adress utanför den här plånboken tillhör den som kontrollerar adressen. Plånboken kan varken se eller flytta dem."
 

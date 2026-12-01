@@ -3107,9 +3107,6 @@ msgstr "I dag"
 msgid "Toggle WIF visibility"
 msgstr "Skift WIF-synlighed"
 
-msgid "Toggle wallet password visibility"
-msgstr "Vis eller skjul tegnebogens adgangskode"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokens, der udstedes til en adresse uden for denne tegnebog, tilhører den, der har kontrol over adressen. Tegnebogen kan hverken se eller flytte dem."
 

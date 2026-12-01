@@ -3080,9 +3080,6 @@ msgstr "Hari ini"
 msgid "Toggle WIF visibility"
 msgstr "Tampilkan atau sembunyikan WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Tampilkan atau sembunyikan kata sandi dompet"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Token yang dicetak ke alamat di luar dompet ini menjadi milik pihak yang mengendalikan alamat tersebut. Dompet ini tidak dapat melihat atau memindahkan token itu."
 

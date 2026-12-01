@@ -2924,9 +2924,6 @@ msgstr "Ngayon"
 msgid "Toggle WIF visibility"
 msgstr "Ipakita o itago ang WIF"
 
-msgid "Toggle wallet password visibility"
-msgstr "Ipakita o itago ang password ng wallet"
-
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Pag-aari ng may hawak ng address ang mga token na na-mint sa address na nasa labas ng wallet na ito. Hindi makikita o maililipat ng wallet na ito ang mga token na iyon."
 
