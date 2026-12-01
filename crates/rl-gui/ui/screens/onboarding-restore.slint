@@ -18,7 +18,7 @@ import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; 
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
 import { ModeCards } from "../components/mode-cards.slint"; // P6-X63b: shared with import
 import { ScanProgress, ScanStep } from "../components/scan-progress.slint"; // P6-X60, P6-X63b
-import { ListView } from "std-widgets.slint";
+import { MonthPicker } from "../components/month-picker.slint"; // P7-S3: the shared month list
 
 /// The restore screen's view state (the VM writes; the form reads).
 export global OnboardingRestore {
@@ -552,17 +552,17 @@ export component OnboardingRestoreScreen inherits FocusScope {
     // button. It is centred in the window (1.18.1 has no `absolute-position()`
     // to anchor it below the button; centring is deterministic at 1024x700 and
     // 480x360 alike). `close-on-click-outside`:
-    // a pick or an outside tap closes it; Escape and Return close it via the
-    // focus scope's key handler BELOW, which accepts the event FIRST — the
-    // core only auto-closes the top popup on Escape after the focus chain
-    // rejects the key (window.rs process_key_input), so accepting here is
-    // what keeps the app's Escape binding (Router::escape → the route pop)
-    // from firing while the list is open: the list closes, the screen
-    // stays. (The same accept also keeps the old "Return commits nothing"
-    // contract: selecting a month is a pick, never a keystroke.)
+    // a pick or an outside tap closes it; Escape and Return close it via
+    // MonthPicker's key handler (P7-S3 — the shared body), which accepts the
+    // event FIRST — the core only auto-closes the top popup on Escape after
+    // the focus chain rejects the key (window.rs process_key_input), so
+    // accepting there is what keeps the app's Escape binding (Router::escape
+    // → the route pop) from firing while the list is open: the list closes,
+    // the screen stays. (The same accept also keeps the old "Return commits
+    // nothing" contract: selecting a month is a pick, never a keystroke.)
     bday-popup := PopupWindow {
         close-policy: close-on-click-outside;
-        forward-focus: bday-fs;
+        forward-focus: bday-popup-body;
         x: (root.width - self.width) / 2;
         y: Math.max(Theme.s4, (root.height - self.height) / 2);
         width: bday-sel.width;
@@ -572,108 +572,47 @@ export component OnboardingRestoreScreen inherits FocusScope {
         // height is exactly nine rows (no slack) so a tenth never peeks in.
         height: Math.min(Theme.s6 * 9, root.height - Theme.s4 * 2);
 
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.surface;
-            // P6-X136 item 3: a 1px border line like the app's other popups.
-            border-color: Theme.border;
-            border-width: 1px;
-            border-radius: Theme.r-md;
-
-            bday-fs := FocusScope {
-                width: parent.width;
-                height: parent.height;
-
-                key-pressed(event) => {
-                    if event.text == "Escape" || event.text == "Return" {
-                        bday-popup.close();
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                bday-list := ListView {
-                    scrolled => { AutoLock.activity(); } // P6-V34b: a user scroll is input
-                    width: parent.width;
-                    height: parent.height;
-                    // P5-V N-a: the fluent scrollbar's thumb is an
-                    // 8 %-alpha grey — unreadable on the dark surface —
-                    // so the list hides it (always-off) and draws its
-                    // own indicator from Theme.scrollbar-thumb
-                    // (bday-scroll-thumb, below); scrolling stays
-                    // possible by wheel and drag-pan.
-                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                    mouse-drag-pan-enabled: true;
-
-                    for m[i] in OnboardingRestore.months : bday-row := Rectangle {
-                        height: Theme.s6;
-                        accessible-role: AccessibleRole.radio-button;
-                        accessible-checkable: true;
-                        accessible-checked: i == OnboardingRestore.birthday-sel;
-                        accessible-label: m;
-
-                        HorizontalLayout {
-                            width: parent.width;
-                            height: parent.height;
-                            spacing: Theme.s2;
-                            padding-left: Theme.s3;
-                            cross-axis-alignment: center;
-
-                            sel-dot := Rectangle {
-                                visible: i == OnboardingRestore.birthday-sel;
-                                width: Theme.s2;
-                                height: Theme.s2;
-                                border-radius: Theme.s2 / 2;
-                                background: Theme.accent-text;
-                            }
-
-                            month-t := Text {
-                                accessible-role: none;
-                                text: m;
-                                color: i == OnboardingRestore.birthday-sel
-                                      ? Theme.text : Theme.muted;
-                                font-size: Theme.t-body;
-                                font-weight: i == OnboardingRestore.birthday-sel ? 600 : 400;
-                            }
-                        }
-
-                        bday-click := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            clicked => {
-                                OnboardingRestore.birthday-selected(i);
-                                bday-popup.close();
-                            }
-                        }
-                    }
-                }
-
-                // P5-V N-a: the list's scrollbar indicator — a thumb in
-                // Theme.scrollbar-thumb, geometry mirroring the fluent bar
-                // (16 px track margins, 2 px wide, 16 px minimum thumb),
-                // sized by the list's content metrics.
-                bday-scroll-thumb := Rectangle {
-                    accessible-role: none;
-                    visible: bday-list.content-height > bday-list.visible-height;
-                    width: Theme.s1 / 2;
-                    x: parent.width - Theme.s2 - self.width;
-                    height: min(
-                        max(
-                            Theme.s4,
-                            parent.height * (bday-list.visible-height / bday-list.content-height)
-                        ),
-                        parent.height - Theme.s8
-                    );
-                    y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
-                        min(
-                            max(-bday-list.content-y / (bday-list.content-height - bday-list.visible-height), 0.0),
-                            1.0
-                        );
-                    border-radius: self.width / 2;
-                    background: Theme.scrollbar-thumb;
-                }
+        // P7-S3: the list's body (the focus scope, its key handling and the
+        // month rows) is the shared MonthPicker — the import form uses the
+        // same component; only this wrapper (centred on the window, the
+        // trigger's width) and the thumb are screen-local.
+        bday-popup-body := MonthPicker {
+            width: parent.width;
+            height: parent.height;
+            months: OnboardingRestore.months;
+            birthday-sel: OnboardingRestore.birthday-sel;
+            picked(i) => {
+                OnboardingRestore.birthday-selected(i);
+                bday-popup.close();
             }
+            key-closed => { bday-popup.close(); }
+        }
+
+        // P5-V N-a: the list's scrollbar indicator — a thumb in
+        // Theme.scrollbar-thumb, geometry mirroring the fluent bar
+        // (16 px track margins, 2 px wide, 16 px minimum thumb),
+        // sized by the list's content metrics (MonthPicker's mirrors —
+        // #4438: a thumb inside the component would not be reachable
+        // from here).
+        bday-scroll-thumb := Rectangle {
+            accessible-role: none;
+            visible: bday-popup-body.content-height > bday-popup-body.visible-height;
+            width: Theme.s1 / 2;
+            x: parent.width - Theme.s2 - self.width;
+            height: min(
+                max(
+                    Theme.s4,
+                    parent.height * (bday-popup-body.visible-height / bday-popup-body.content-height)
+                ),
+                parent.height - Theme.s8
+            );
+            y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
+                min(
+                    max(-bday-popup-body.content-y / (bday-popup-body.content-height - bday-popup-body.visible-height), 0.0),
+                    1.0
+                );
+            border-radius: self.width / 2;
+            background: Theme.scrollbar-thumb;
         }
     }
 }

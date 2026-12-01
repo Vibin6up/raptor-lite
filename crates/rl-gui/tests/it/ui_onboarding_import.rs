@@ -1941,3 +1941,182 @@ fn choose_dump_button_is_inside_the_window_at_480() {
         h = b.h
     );
 }
+
+// ── P7-S3: the month picker on the import form ───────────────────────────────
+
+/// P7-S3: the restore form's month picker row ("When was it created?") is
+/// there while WIF / xpub is picked and NOT for a dump file (its dates come
+/// from the file). Same field, texts and list as the restore form. (Three
+/// tests: the testing platform is one per process, one app each.)
+fn assert_month_row(app: &Rc<rl_gui::App>, present: bool) {
+    let found = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .is_some();
+    assert_eq!(found, present, "the picker row");
+}
+
+#[test]
+fn import_month_row_present_for_wif_source() {
+    let (app, _vm) = import_form_with_vm(1, 1024.0, 900.0);
+    assert_month_row(&app, true);
+}
+
+#[test]
+fn import_month_row_present_for_xpub_source() {
+    let (app, _vm) = import_form_with_vm(2, 1024.0, 900.0);
+    assert_month_row(&app, true);
+}
+
+#[test]
+fn import_month_row_absent_for_dump_source() {
+    let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
+    assert_month_row(&app, false);
+}
+
+/// P7-S3: the picker's keyboard contract — the row sits between the source
+/// field and the mode cards in the tab order (one Tab each way); Enter
+/// opens the month list; Esc closes it (MonthPicker's scope accepts the key
+/// first, so the app's Escape route-pop never fires — the form is still
+/// there afterwards).
+#[test]
+fn import_month_picker_tab_order_enter_opens_esc_closes() {
+    let (app, vm) = import_form_with_vm(1, 1024.0, 1200.0);
+    let bday = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .expect("the birthday select (WIF picked)");
+
+    // The row's label is the restore form's ("I don't know" default).
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "I don't know")
+            .next()
+            .is_some(),
+        "the select reads the restore form's default"
+    );
+
+    // Focus the row by walking the tab order from the form's initial focus
+    // (the name field) — a click does not focus a button. The row is
+    // reached within a few presses (the fields between it and the name).
+    let on_picker = |app: &Rc<rl_gui::App>| {
+        ui_focus::one_ring(app.as_ref(), "the picker row").marks(&ui_focus::Bx::of(&bday))
+    };
+    let mut presses = 0;
+    while !on_picker(&app) && presses < 12 {
+        press_key(app.as_ref(), Key::Tab);
+        ui_focus::pump();
+        presses += 1;
+    }
+    assert!(
+        on_picker(&app),
+        "the tab order reaches the picker row ({presses} presses)"
+    );
+
+    // Its position: one Tab to the first mode card, one Backtab back.
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let card = ui_focus::control(app.as_ref(), "Private");
+    let ring = ui_focus::one_ring(app.as_ref(), "the mode card");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&card)),
+        "one Tab press lands on the form's next field (the mode cards)"
+    );
+    press_key(app.as_ref(), Key::Backtab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "back on the picker row");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&bday)),
+        "one Backtab press lands back on the picker row"
+    );
+
+    // Enter opens the list (the button's own Return handling).
+    press_key(app.as_ref(), Key::Return);
+    ui_focus::pump();
+    // The first month row is the current month (newest first) — the VM's
+    // label (the ListView only instantiates its visible rows).
+    let labels = vm
+        .lock()
+        .expect("vm lock")
+        .onboarding_import()
+        .month_labels();
+    let first_month = labels
+        .get(1)
+        .cloned()
+        .expect("a month past the \"I don't know\" row");
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
+        .next()
+        .expect("the current-month row in the opened list");
+    assert_eq!(
+        row.accessible_role(),
+        Some(AccessibleRole::RadioButton),
+        "the month row is a list entry, not the button's text"
+    );
+    // Esc closes it: every list row leaves the tree (the button keeps
+    // reading "I don't know" — no month was picked).
+    press_key(app.as_ref(), Key::Escape);
+    ui_focus::pump();
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &first_month).count(),
+        0,
+        "the list closed after Esc (no rows left)"
+    );
+    assert!(
+        ElementHandle::find_by_element_id(
+            app.as_ref(),
+            "OnboardingImportScreen::bday-scroll-thumb",
+        )
+        .next()
+        .is_none(),
+        "the popup's scrollbar is gone too (closed)"
+    );
+    // The app's Escape route-pop did not fire: still on the import form.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import a wallet")
+            .next()
+            .is_some(),
+        "Esc closed the list, not the form"
+    );
+}
+
+/// P7-S3: at 480 wide (the smallest supported window) the picker row — and
+/// the opened list — stay inside the window.
+#[test]
+fn import_month_picker_is_inside_the_window_at_480() {
+    let (app, _vm) = import_form_with_vm(1, 480.0, 1200.0);
+    let bday = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .expect("the birthday select (WIF picked)");
+    let b = ui_focus::Bx::of(&bday);
+    assert!(
+        b.x >= 0.0 && b.x + b.w <= 480.0,
+        "the picker row (x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+        x = b.x,
+        w = b.w
+    );
+    assert!(
+        b.y >= 0.0 && b.y + b.h <= 1200.0,
+        "the picker row (y {y:.1}, h {h:.1}) is outside the window",
+        y = b.y,
+        h = b.h
+    );
+    // Open the list: centred in the window, the form's width.
+    click(app.as_ref(), &bday);
+    ui_focus::pump();
+    let thumb = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingImportScreen::bday-scroll-thumb",
+    )
+    .next()
+    .expect("the month list's scrollbar thumb (popup open)");
+    let t = ui_focus::Bx::of(&thumb);
+    assert!(
+        t.x >= 0.0 && t.x + t.w <= 480.0,
+        "the opened list (thumb x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+        x = t.x,
+        w = t.w
+    );
+    assert!(
+        t.y >= 0.0 && t.y + t.h <= 1200.0,
+        "the opened list (thumb y {y:.1}, h {h:.1}) is outside the window",
+        y = t.y,
+        h = t.h
+    );
+}

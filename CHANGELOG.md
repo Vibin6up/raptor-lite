@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Futures page shows the five newest futures you received or sent, and says when none is locked.
 - The welcome screen has **Import a dump file** beside **Import a private key**.
 - Choose the dump file with the system's file dialog.
+- The import form asks **When was it created?** for a WIF or an xpub key — the restore
+  screen's month picker; the scan starts at that month instead of the full history (a dump
+  file brings its own dates).
 - The time left for every step of an import or restore, and how many payments were read.
 - **Forgot your password?** on the lock screen: the recovery words set a new one. Coins, history and labels stay as they
   are; 2FA goes off. Not for wallets with imported private keys.

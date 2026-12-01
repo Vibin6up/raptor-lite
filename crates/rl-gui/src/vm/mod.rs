@@ -1181,6 +1181,9 @@ pub struct AppVm {
     restore_months_for: Option<onboarding_restore::Month>,
     /// P6-V41b: how many times that list was built — a test hook.
     restore_months_builds: u32,
+    /// P7-S3: the month the import form's month list was built for (the
+    /// same once-per-month rule; the import's own VM keeps its own clock).
+    import_months_for: Option<onboarding_restore::Month>,
     /// P6-X118: a first-scan screen that ended told its fallback in a toast;
     /// Core's warning of the same is then not shown ([`AppVm::tell_fallback`]).
     fallback_told: bool,
@@ -1600,6 +1603,7 @@ impl AppVm {
             send_dirty: false,
             restore_months_for: None,
             restore_months_builds: 0,
+            import_months_for: None,
             fallback_told: false,
             scan_context: None,
             services_retry: LoadRetry::default(),
@@ -2839,6 +2843,15 @@ impl AppVm {
     pub fn birthday_selected(&mut self, sel: i32) {
         self.note_activity();
         self.onboarding_restore.birthday_selected(sel);
+        self.sync_all();
+    }
+
+    /// P7-S3: a month in the import form's picker was picked (0 = "I don't
+    /// know"); the pick is kept across a WIF ↔ xpub switch and ignored for
+    /// a dump (its file brings its own dates).
+    pub fn import_birthday_selected(&mut self, sel: i32) {
+        self.note_activity();
+        self.onboarding_import_mut().birthday_selected(sel);
         self.sync_all();
     }
 
@@ -6201,6 +6214,7 @@ impl AppVm {
         // P6-L8: what is kept between passes is built again in the new
         // language (the sections are all marked by `note_activity`).
         self.restore_months_for = None;
+        self.import_months_for = None;
         self.receive.mark_rows_dirty();
         self.assets.forget_written();
         self.sync_send_form();
@@ -8443,6 +8457,21 @@ impl AppVm {
         o.set_confirm_error(oi.confirm_error().into());
         o.set_source_sel(oi.source_sel().discriminant());
         o.set_source_error(oi.source_error().into());
+        // P7-S3: the restore form's month picker (WIF / xpub only — a dump
+        // file brings its own dates): the selection, the D3 cost hint (a
+        // Private-mode fact, empty otherwise) and the month list (built
+        // once per month, P6-V41b's rule).
+        o.set_birthday_sel(oi.birthday_sel());
+        o.set_birthday_hint(oi.birthday_hint().as_ref().into());
+        if self.import_months_for != Some(oi.now()) {
+            self.import_months_for = Some(oi.now());
+            let months: Vec<SharedString> = oi
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+        }
         // P6-X135: the field's sentence landed — the form scrolls to it and
         // focuses it (P6-X121's first-field-in-error path).
         o.set_source_focus_seq(oi.source_focus_seq());
@@ -9161,6 +9190,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.onboarding_import_mut().source_selected(n);
                 vm.sync_all();
             });
+        });
+    // P7-S3: the import form's month picker (the restore form's list).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_birthday_selected(move |sel: i32| {
+            with_vm(&v, |vm| vm.import_birthday_selected(sel));
         });
     // P6-V20: the password checklist (the password or the name changed).
     let v = vm.clone();
