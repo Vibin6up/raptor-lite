@@ -209,9 +209,6 @@ msgstr "已存在同名钱包。请另选名称。"
 msgid "About"
 msgstr "关于"
 
-msgid "About the time zone"
-msgstr "关于时区"
-
 msgid "About {} left"
 msgstr "剩余约 {}"
 
@@ -265,6 +262,9 @@ msgstr "资产 GOLD 的铸造次数已全部用完。未产生任何支出。"
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "资产 {} 的铸造次数已全部用完。未产生任何支出。"
+
+msgid "All time"
+msgstr "不限时间"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "钱包的所有连接（节点、Electrum、价格、更新、IPFS）均通过代理。代理不可用时，钱包不会建立连接。"
@@ -494,11 +494,17 @@ msgstr "区块行"
 msgid "Blue"
 msgstr "蓝色"
 
+msgid "Brought to you by:"
+msgstr "开发者："
+
 msgid "Build future send"
 msgstr "生成锁定付款交易"
 
 msgid "Building…"
 msgstr "正在生成交易…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "基于 Slint 工具包及 secp256k1 和 zeroize 两个 Rust 库构建。"
 
 msgid "Button"
 msgstr "按钮"
@@ -590,6 +596,9 @@ msgstr "设置高强度密码"
 msgid "Choose a wallet name"
 msgstr "选择钱包名称"
 
+msgid "Choose dump file…"
+msgstr "选择转储文件…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "请从此钱包的自有地址中选择"
 
@@ -605,6 +614,9 @@ msgstr "清除结束日期"
 msgid "Clear start date"
 msgstr "清除开始日期"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "点击“导出”后，您将得到一个纯文本 CSV 文件，其中包含此钱包在所选时间段内的所有交易。"
+
 msgid "Close"
 msgstr "关闭"
 
@@ -613,6 +625,9 @@ msgstr "仍要关闭"
 
 msgid "Close menu"
 msgstr "关闭菜单"
+
+msgid "Close the date picker"
+msgstr "关闭日期选择器"
 
 msgid "Close the status legend"
 msgstr "关闭状态图例"
@@ -643,9 +658,6 @@ msgstr "您现在可以花费的币。"
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "您现在可以花费的币。标有 ≈ 的金额是按您所选货币换算的估值。"
-
-msgid "Colour scheme"
-msgstr "配色方案"
 
 msgid "Combine inputs smaller than"
 msgstr "合并低于此金额的输入"
@@ -866,6 +878,9 @@ msgstr "货币"
 msgid "Current password"
 msgstr "当前密码"
 
+msgid "Current time zone selected"
+msgstr "当前选择的时区"
+
 msgid "Custom"
 msgstr "自定义"
 
@@ -880,6 +895,9 @@ msgstr "深色"
 
 msgid "Data (OP_RETURN)"
 msgstr "数据 (OP_RETURN)"
+
+msgid "Dates"
+msgstr "日期"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "文件中的日期使用此时区。若要更改，请打开“设置 → 时间”，开启“手动调整时区”，并选择一个时区。"
@@ -1091,9 +1109,6 @@ msgstr "请输入助记词。"
 msgid "Escape"
 msgstr "Esc 键"
 
-msgid "Estimating time left"
-msgstr "正在估算剩余时间"
-
 msgid "Exceeds the held amount ({})"
 msgstr "超过持有数量（{}）"
 
@@ -1226,9 +1241,6 @@ msgstr "锁定付款：已解锁"
 msgid "Futures"
 msgstr "锁定付款"
 
-msgid "Futures history"
-msgstr "锁定付款历史记录"
-
 msgid "General"
 msgstr "常规"
 
@@ -1250,9 +1262,6 @@ msgstr "隐藏助记词"
 msgid "Hides in {}:{}"
 msgstr "将在 {}:{} 后隐藏"
 
-msgid "History"
-msgstr "历史记录"
-
 msgid "Home"
 msgstr "首页"
 
@@ -1264,9 +1273,6 @@ msgstr "小时"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "所有者可铸造的次数。最大供应量 = 每次铸造数量 × 铸造次数。"
-
-msgid "How to change the time zone"
-msgstr "如何更改时区"
 
 msgid "I don't know"
 msgstr "我不知道"
@@ -1439,8 +1445,8 @@ msgstr "剩余不到一分钟"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "允许所有者在 Raptor Lite 的后续版本中更改这些设置。"
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "许可证：Raptor Lite 采用 MIT 许可证（见 LICENSE）。基于 Slint 工具包及 secp256k1 和 zeroize 两个 Rust 库构建。"
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "许可证：Raptor Lite 采用 MIT 许可证（见 LICENSE）。"
 
 msgid "Light"
 msgstr "浅色"
@@ -1748,6 +1754,9 @@ msgstr "未配置 Electrum 服务器。请先在设置中添加。"
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "未设置 Electrum 服务器。请在设置中添加一个，然后重试"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "未发现与此钱包地址关联且尚未解锁的锁定付款"
+
 msgid "No activity yet"
 msgstr "暂无活动"
 
@@ -1775,17 +1784,11 @@ msgstr "无冻结粉尘"
 msgid "No futures yet"
 msgstr "暂无锁定付款"
 
-msgid "No incoming locks"
-msgstr "暂无收款锁定记录"
-
 msgid "No label"
 msgstr "无标签"
 
 msgid "No matches"
 msgstr "无匹配项"
-
-msgid "No outgoing locks"
-msgstr "暂无付款锁定记录"
 
 msgid "No peers"
 msgstr "无节点"
@@ -1807,6 +1810,9 @@ msgstr "暂无已保存的地址"
 
 msgid "No transactions in this range"
 msgstr "此范围内没有交易"
+
+msgid "No transactions match these filters"
+msgstr "没有符合这些筛选条件的交易"
 
 msgid "No transactions match this search"
 msgstr "没有符合此搜索的交易"
@@ -1997,6 +2003,9 @@ msgstr "P2PKH 测试地址"
 msgid "Page"
 msgstr "页面"
 
+msgid "Palette"
+msgstr "配色"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "第 {} 遍：再次检查哪些币已被花费，以及是否有新地址"
 
@@ -2020,6 +2029,12 @@ msgstr "密码、助记词和自动锁定"
 
 msgid "Passwords do not match"
 msgstr "两次输入的密码不一致"
+
+msgid "Past 30 days"
+msgstr "最近 30 天"
+
+msgid "Past 7 days"
+msgstr "最近 7 天"
 
 msgid "Payment link copied"
 msgstr "支付链接已复制"
@@ -2086,9 +2101,6 @@ msgstr "RTM 输入 {} != 输出 {} + 矿工费 {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "剩余的 RTM（{} sats）已计入手续费，本笔交易无找零。"
-
-msgid "RTM wallet by {}"
-msgstr "RTM 钱包由 {} 开发"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite 备份"
@@ -2167,6 +2179,12 @@ msgstr "再次输入密码"
 
 msgid "Replace"
 msgstr "替换"
+
+msgid "Report a problem"
+msgstr "报告问题"
+
+msgid "Report a problem on GitHub"
+msgstr "在 GitHub 上报告问题"
 
 msgid "Requesting address…"
 msgstr "正在请求地址…"
@@ -2251,9 +2269,6 @@ msgstr "与所有者相同"
 
 msgid "Save"
 msgstr "保存"
-
-msgid "Save services"
-msgstr "保存服务设置"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "请先保存重置码，再打开“我已保存此内容”开关。"
@@ -2408,9 +2423,6 @@ msgstr "服务"
 msgid "Services"
 msgstr "服务"
 
-msgid "Services saved"
-msgstr "服务设置已保存"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "可设置区块数、时长，或同时设置两项。两项都设置时，以先满足的条件为准解锁。"
 
@@ -2492,8 +2504,8 @@ msgstr "智能节点奖励"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "部分交易尚未发送。确定要关闭吗？"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "源码与发布：github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "源码与发布："
 
 msgid "Special (asset) fee"
 msgstr "特殊手续费（资产）"
@@ -2591,6 +2603,9 @@ msgstr "系统"
 msgid "System time zone"
 msgstr "系统时区"
 
+msgid "Text files"
+msgstr "文本文件"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "该地址属于不同的 Raptoreum 网络。请检查并重试"
 
@@ -2686,9 +2701,6 @@ msgstr "手续费从此金额中扣除。此金额就是钱包的总支出"
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "手续费低于网络要求。请选择更高的手续费"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "此文件以纯文本保存您的交易记录。"
 
 msgid "The future lock is too long"
 msgstr "这笔锁定付款的锁定时间过长"
@@ -3079,9 +3091,6 @@ msgstr "时间格式"
 
 msgid "Time zone"
 msgstr "时区"
-
-msgid "Time zone: "
-msgstr "时区："
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "提示：用几个随机单词，加上大写字母、数字和符号，可以组成强度高且易于输入的密码。"
@@ -3505,6 +3514,9 @@ msgstr "密码错误。请在 {} 后重试。"
 
 msgid "Year"
 msgstr "年"
+
+msgid "Year to date"
+msgstr "今年以来"
 
 msgid "Yesterday"
 msgstr "昨天"

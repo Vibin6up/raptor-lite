@@ -185,9 +185,6 @@ msgstr "May wallet na rito na may ganitong pangalan. Pumili ng ibang pangalan."
 msgid "About"
 msgstr "Tungkol"
 
-msgid "About the time zone"
-msgstr "Tungkol sa time zone"
-
 msgid "About {} left"
 msgstr "Mga {} ang natitira"
 
@@ -232,6 +229,9 @@ msgstr "Nagamit na ang lahat ng mint ng GOLD. Walang ginastos."
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Nagamit na ang lahat ng mint ng {}. Walang ginastos."
+
+msgid "All time"
+msgstr "Lahat ng petsa"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Dadaan sa proxy ang lahat ng koneksyon ng wallet (mga peer, Electrum, presyo, mga update, IPFS). Kapag hindi gumagana ang proxy, hindi kokonekta ang wallet."
@@ -446,11 +446,17 @@ msgstr "Linya ng mga block"
 msgid "Blue"
 msgstr "Asul"
 
+msgid "Brought to you by:"
+msgstr "Ginawa ng:"
+
 msgid "Build future send"
 msgstr "Ihanda ang ipapadalang Future"
 
 msgid "Building…"
 msgstr "Ginagawa…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Ginawa ito gamit ang Slint toolkit at ang mga crate na secp256k1 at zeroize."
 
 msgid "Cancel"
 msgstr "Kanselahin"
@@ -530,6 +536,9 @@ msgstr "Matibay na password"
 msgid "Choose a wallet name"
 msgstr "Pumili ng pangalan ng wallet"
 
+msgid "Choose dump file…"
+msgstr "Pumili ng dump file…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pumili ng isa sa mga sariling address ng wallet na ito"
 
@@ -545,6 +554,9 @@ msgstr "Alisin ang petsa ng pagtatapos"
 msgid "Clear start date"
 msgstr "Alisin ang petsa ng simula"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Kapag nag-export ka, makakakuha ka ng plain text na CSV file ng lahat ng transaksyon ng wallet na ito sa napiling panahon."
+
 msgid "Close"
 msgstr "Isara"
 
@@ -553,6 +565,9 @@ msgstr "Isara pa rin"
 
 msgid "Close menu"
 msgstr "Isara ang menu"
+
+msgid "Close the date picker"
+msgstr "Isara ang tagapili ng petsa"
 
 msgid "Close the status legend"
 msgstr "Isara ang gabay sa mga status"
@@ -580,9 +595,6 @@ msgstr "Mga coin na maaari mong gastusin ngayon."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Mga coin na maaari mong gastusin ngayon. Ang halagang may ≈ ay tantiya sa napili mong currency."
-
-msgid "Colour scheme"
-msgstr "Kombinasyon ng kulay"
 
 msgid "Combine inputs smaller than"
 msgstr "Pagsamahin ang mga input na mas maliit sa"
@@ -794,6 +806,9 @@ msgstr "Bayad sa paglikha"
 msgid "Current password"
 msgstr "Kasalukuyang password"
 
+msgid "Current time zone selected"
+msgstr "Kasalukuyang napiling time zone"
+
 msgid "Custom fee (sat/vB)"
 msgstr "Custom na bayad (sat/vB)"
 
@@ -802,6 +817,9 @@ msgstr "Sariling rate · {} sat/vB"
 
 msgid "Dark"
 msgstr "Madilim"
+
+msgid "Dates"
+msgstr "Mga petsa"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Ginagamit ang time zone na ito para sa mga petsa sa file. Para baguhin ito, buksan ang Mga Setting → Oras, i-on ang Manwal na i-adjust ang time zone, at pumili ng time zone."
@@ -998,9 +1016,6 @@ msgstr "Ilagay ang iyong mga salita sa pag-recover at ang iyong password. Mao-of
 msgid "Enter your recovery words."
 msgstr "Ilagay ang iyong mga salita sa pag-recover."
 
-msgid "Estimating time left"
-msgstr "Tinatantiya ang natitirang oras"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Lumalampas sa hawak na halaga ({})"
 
@@ -1124,9 +1139,6 @@ msgstr "Naka-unlock na Future"
 msgid "Futures"
 msgstr "Mga Future"
 
-msgid "Futures history"
-msgstr "Kasaysayan ng mga Future"
-
 msgid "General"
 msgstr "Pangkalahatan"
 
@@ -1148,17 +1160,11 @@ msgstr "Itago ang mga salita"
 msgid "Hides in {}:{}"
 msgstr "Itatago pagkalipas ng {}:{}"
 
-msgid "History"
-msgstr "Kasaysayan"
-
 msgid "Hours"
 msgstr "Oras"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Kung ilang beses puwedeng mag-mint ang may-ari. Pinakamataas na supply = halaga bawat mint × bilang ng mga mint."
-
-msgid "How to change the time zone"
-msgstr "Paano baguhin ang time zone"
 
 msgid "I don't know"
 msgstr "Hindi ko alam"
@@ -1307,8 +1313,8 @@ msgstr "Wala pang isang minuto ang natitira"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Pinapayagan nitong baguhin ng may-ari ang mga setting na ito sa isang mas bagong bersyon ng Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Mga lisensya: Nasa ilalim ng lisensyang MIT ang Raptor Lite (tingnan ang LICENSE). Ginawa ito gamit ang Slint toolkit at ang mga crate na secp256k1 at zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Mga lisensya: Nasa ilalim ng lisensyang MIT ang Raptor Lite (tingnan ang LICENSE)."
 
 msgid "Light"
 msgstr "Maliwanag"
@@ -1583,6 +1589,9 @@ msgstr "Walang naka-configure na Electrum server. Magdagdag muna sa Mga Setting.
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Walang nakatakdang Electrum server. Magdagdag ng server sa Mga Setting, saka subukan ulit"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Walang natukoy na kasalukuyang naka-lock na Future para sa mga address sa wallet na ito"
+
 msgid "No activity yet"
 msgstr "Wala pang aktibidad"
 
@@ -1610,17 +1619,11 @@ msgstr "Walang naka-freeze na dust"
 msgid "No futures yet"
 msgstr "Wala pang Future"
 
-msgid "No incoming locks"
-msgstr "Walang papasok na lock"
-
 msgid "No label"
 msgstr "Walang label"
 
 msgid "No matches"
 msgstr "Walang tugma"
-
-msgid "No outgoing locks"
-msgstr "Walang palabas na lock"
 
 msgid "No peers"
 msgstr "Walang peers"
@@ -1642,6 +1645,9 @@ msgstr "Wala pang na-save na address"
 
 msgid "No transactions in this range"
 msgstr "Walang transaksyon sa saklaw na ito"
+
+msgid "No transactions match these filters"
+msgstr "Walang transaksyong tumutugma sa mga filter na ito"
 
 msgid "No transactions match this search"
 msgstr "Walang transaksyong tumutugma sa iyong paghahanap"
@@ -1817,6 +1823,9 @@ msgstr "May-ari {}"
 msgid "P2P only, slower"
 msgstr "P2P lamang, mas mabagal"
 
+msgid "Palette"
+msgstr "Palette ng kulay"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Pass {}: muling tinitingnan kung may mga nagastos na coin at mga bagong address"
 
@@ -1837,6 +1846,12 @@ msgstr "Password, mga salita at auto-lock"
 
 msgid "Passwords do not match"
 msgstr "Hindi magkatugma ang mga password"
+
+msgid "Past 30 days"
+msgstr "Nakaraang 30 araw"
+
+msgid "Past 7 days"
+msgstr "Nakaraang 7 araw"
 
 msgid "Payment link copied"
 msgstr "Nakopya ang payment link"
@@ -1897,9 +1912,6 @@ msgstr "Bilang ng desimal sa RTM"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM surplus {} sats ay inabsorb sa bayad (no-change shape)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM wallet mula sa {}"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Hindi nabasa ng Raptor Lite ang settings file nito (gui.toml): {}."
@@ -1963,6 +1975,12 @@ msgstr "Ulitin ang password"
 
 msgid "Replace"
 msgstr "Palitan"
+
+msgid "Report a problem"
+msgstr "Mag-ulat ng problema"
+
+msgid "Report a problem on GitHub"
+msgstr "Mag-ulat ng problema sa GitHub"
 
 msgid "Requesting address…"
 msgstr "Humihingi ng address…"
@@ -2035,9 +2053,6 @@ msgstr "Kapareho ng sa may-ari"
 
 msgid "Save"
 msgstr "I-save"
-
-msgid "Save services"
-msgstr "I-save ang mga setting ng serbisyo"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "I-save ang reset code, saka i-on ang \"Nai-save ko na ito\"."
@@ -2192,9 +2207,6 @@ msgstr "Serbisyo"
 msgid "Services"
 msgstr "Mga serbisyo"
 
-msgid "Services saved"
-msgstr "Na-save ang mga serbisyo"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Magtakda ng bilang ng mga block, oras, o pareho. Kapag pareho ang itinakda, mag-a-unlock ito sa unang matutupad na kondisyon."
 
@@ -2270,8 +2282,8 @@ msgstr "Collateral ng smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "May mga transaksyon pang hindi naipadala. Isara pa rin?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Source code at mga release: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Source code at mga release:"
 
 msgid "Special (asset) fee"
 msgstr "Espesyal na bayad (asset)"
@@ -2365,6 +2377,9 @@ msgstr "Sundin ang system"
 
 msgid "System time zone"
 msgstr "Time zone ng system"
+
+msgid "Text files"
+msgstr "Mga text file"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Para sa ibang Raptoreum network ang address na ito. Suriin ito at subukang muli"
@@ -2461,9 +2476,6 @@ msgstr "Ibabawas ang bayad sa halagang ito. Ito ang kabuuang halagang mababawas 
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Masyadong mababa ang bayad para tanggapin ng network. Pumili ng mas mataas na bayad"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Nasa file ang kasaysayan ng iyong mga transaksyon sa plain text."
 
 msgid "The future lock is too long"
 msgstr "Masyadong mahaba ang future lock"
@@ -3265,6 +3277,9 @@ msgstr "Maling password. Subukan ulit pagkalipas ng {}."
 
 msgid "Year"
 msgstr "Taon"
+
+msgid "Year to date"
+msgstr "Mula sa simula ng taon hanggang ngayon"
 
 msgid "Yesterday"
 msgstr "Kahapon"

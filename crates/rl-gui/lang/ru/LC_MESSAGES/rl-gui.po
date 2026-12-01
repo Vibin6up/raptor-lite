@@ -209,9 +209,6 @@ msgstr "Кошелёк с таким именем уже существует. �
 msgid "About"
 msgstr "О программе"
 
-msgid "About the time zone"
-msgstr "О часовом поясе"
-
 msgid "About {} left"
 msgstr "Осталось около {}"
 
@@ -265,6 +262,9 @@ msgstr "Все выпуски GOLD уже использованы. Ничего
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Лимит выпусков для {} исчерпан. Ничего не потрачено."
+
+msgid "All time"
+msgstr "За всё время"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Все соединения кошелька проходят через прокси, включая подключения к пирам и серверам Electrum, а также запросы цен, обновлений и данных IPFS. Если прокси недоступен, кошелёк не подключается к сети."
@@ -494,11 +494,17 @@ msgstr "Строка блоков"
 msgid "Blue"
 msgstr "Синий"
 
+msgid "Brought to you by:"
+msgstr "Разработчик:"
+
 msgid "Build future send"
 msgstr "Подготовить платёж с блокировкой"
 
 msgid "Building…"
 msgstr "Создание…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Программа создана с помощью инструментария Slint и библиотек secp256k1 и zeroize."
 
 msgid "Button"
 msgstr "Кнопка"
@@ -587,6 +593,9 @@ msgstr "Надёжный пароль"
 msgid "Choose a wallet name"
 msgstr "Выберите имя кошелька"
 
+msgid "Choose dump file…"
+msgstr "Выбрать файл дампа…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Выберите один из адресов этого кошелька"
 
@@ -602,6 +611,9 @@ msgstr "Очистить дату окончания"
 msgid "Clear start date"
 msgstr "Очистить дату начала"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "При экспорте вы получите CSV-файл в виде незашифрованного текста со всеми транзакциями этого кошелька за выбранный период."
+
 msgid "Close"
 msgstr "Закрыть"
 
@@ -610,6 +622,9 @@ msgstr "Всё равно закрыть"
 
 msgid "Close menu"
 msgstr "Закрыть меню"
+
+msgid "Close the date picker"
+msgstr "Закрыть панель выбора даты"
 
 msgid "Close the status legend"
 msgstr "Закрыть описание статусов"
@@ -640,9 +655,6 @@ msgstr "Монеты, которые можно потратить сейчас.
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Монеты, которые можно потратить сейчас. Строка со знаком ≈ показывает приблизительную сумму в выбранной валюте."
-
-msgid "Colour scheme"
-msgstr "Цветовая схема"
 
 msgid "Combine inputs smaller than"
 msgstr "Объединять входы на сумму менее"
@@ -863,6 +875,9 @@ msgstr "Валюта"
 msgid "Current password"
 msgstr "Текущий пароль"
 
+msgid "Current time zone selected"
+msgstr "Выбранный часовой пояс"
+
 msgid "Custom"
 msgstr "Свой"
 
@@ -877,6 +892,9 @@ msgstr "Тёмная"
 
 msgid "Data (OP_RETURN)"
 msgstr "Данные (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Период"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Даты в файле указаны в этом часовом поясе. Чтобы изменить часовой пояс, откройте «Настройки → Время», включите «Ручная настройка часового пояса» и выберите нужный пояс."
@@ -1085,9 +1103,6 @@ msgstr "Введите ваши слова восстановления и па�
 msgid "Enter your recovery words."
 msgstr "Введите слова восстановления."
 
-msgid "Estimating time left"
-msgstr "Оценка оставшегося времени"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Превышает имеющуюся сумму ({})"
 
@@ -1220,9 +1235,6 @@ msgstr "Платёж разблокирован"
 msgid "Futures"
 msgstr "Платежи с блокировкой"
 
-msgid "Futures history"
-msgstr "История платежей с блокировкой"
-
 msgid "General"
 msgstr "Общие"
 
@@ -1244,9 +1256,6 @@ msgstr "Скрыть слова"
 msgid "Hides in {}:{}"
 msgstr "До скрытия — {}:{}"
 
-msgid "History"
-msgstr "История"
-
 msgid "Home"
 msgstr "Главная"
 
@@ -1258,9 +1267,6 @@ msgstr "Часы"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Сколько раз владелец может выпускать токены. Максимальная эмиссия = токенов за выпуск × количество выпусков."
-
-msgid "How to change the time zone"
-msgstr "Как изменить часовой пояс"
 
 msgid "I don't know"
 msgstr "Не знаю"
@@ -1433,8 +1439,8 @@ msgstr "Осталось меньше минуты"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Позволяет владельцу изменить эти настройки в более поздней версии Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Лицензии: Raptor Lite распространяется по лицензии MIT (см. LICENSE). Программа создана с помощью инструментария Slint и библиотек secp256k1 и zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Лицензии: Raptor Lite распространяется по лицензии MIT (см. LICENSE)."
 
 msgid "Light"
 msgstr "Светлая"
@@ -1742,6 +1748,9 @@ msgstr "Сервер Electrum не настроен. Сначала добавь
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Сервер Electrum не настроен. Добавьте его в разделе «Настройки», затем повторите попытку"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Для адресов этого кошелька не обнаружено платежей с действующей блокировкой"
+
 msgid "No activity yet"
 msgstr "История пока пуста"
 
@@ -1769,17 +1778,11 @@ msgstr "Нет замороженной пыли"
 msgid "No futures yet"
 msgstr "Пока нет платежей с блокировкой"
 
-msgid "No incoming locks"
-msgstr "Нет входящих блокировок"
-
 msgid "No label"
 msgstr "Без метки"
 
 msgid "No matches"
 msgstr "Ничего не найдено"
-
-msgid "No outgoing locks"
-msgstr "Нет исходящих блокировок"
 
 msgid "No peers"
 msgstr "Нет пиров"
@@ -1801,6 +1804,9 @@ msgstr "Сохранённых адресов пока нет"
 
 msgid "No transactions in this range"
 msgstr "Нет транзакций в этом диапазоне"
+
+msgid "No transactions match these filters"
+msgstr "Нет транзакций, соответствующих этим фильтрам"
 
 msgid "No transactions match this search"
 msgstr "Нет транзакций, соответствующих этому поиску"
@@ -1991,6 +1997,9 @@ msgstr "Тестовый адрес P2PKH"
 msgid "Page"
 msgstr "Страница"
 
+msgid "Palette"
+msgstr "Палитра"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Проход {}: снова проверяем потраченные монеты и новые адреса"
 
@@ -2014,6 +2023,12 @@ msgstr "Пароль, слова и автоблокировка"
 
 msgid "Passwords do not match"
 msgstr "Пароли не совпадают"
+
+msgid "Past 30 days"
+msgstr "Последние 30 дней"
+
+msgid "Past 7 days"
+msgstr "Последние 7 дней"
 
 msgid "Payment link copied"
 msgstr "Платёжная ссылка скопирована"
@@ -2080,9 +2095,6 @@ msgstr "Входы RTM {} != выходы {} + комиссия майнера {
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Избыток RTM {} sats включён в комиссию (формат без сдачи)"
-
-msgid "RTM wallet by {}"
-msgstr "Кошелёк RTM от {}"
 
 msgid "Raptor Lite backup"
 msgstr "Резервная копия Raptor Lite"
@@ -2158,6 +2170,12 @@ msgstr "Повторите пароль"
 
 msgid "Replace"
 msgstr "Заменить"
+
+msgid "Report a problem"
+msgstr "Сообщить о проблеме"
+
+msgid "Report a problem on GitHub"
+msgstr "Сообщить о проблеме на GitHub"
 
 msgid "Requesting address…"
 msgstr "Запрос адреса…"
@@ -2239,9 +2257,6 @@ msgstr "Как у владельца"
 
 msgid "Save"
 msgstr "Сохранить"
-
-msgid "Save services"
-msgstr "Сохранить настройки сервисов"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Сохраните код сброса, затем отметьте «Я сохранил это»."
@@ -2396,9 +2411,6 @@ msgstr "Служба"
 msgid "Services"
 msgstr "Сервисы"
 
-msgid "Services saved"
-msgstr "Настройки сервисов сохранены"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Укажите число блоков, длительность или оба условия. Если заданы оба условия, платёж разблокируется, как только выполнится одно из них."
 
@@ -2480,8 +2492,8 @@ msgstr "Награда смартноды"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Некоторые транзакции ещё не отправлены. Всё равно закрыть?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Исходный код и выпуски: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Исходный код и выпуски:"
 
 msgid "Special (asset) fee"
 msgstr "Спец. комиссия (актив)"
@@ -2579,6 +2591,9 @@ msgstr "Как в системе"
 msgid "System time zone"
 msgstr "Часовой пояс системы"
 
+msgid "Text files"
+msgstr "Текстовые файлы"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Этот адрес для другой сети Raptoreum. Проверьте и попробуйте снова"
 
@@ -2674,9 +2689,6 @@ msgstr "Комиссия вычитается из указанной суммы
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Комиссия слишком мала для сети. Выберите более высокую комиссию"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "В файле хранится история ваших транзакций в виде незашифрованного текста."
 
 msgid "The future lock is too long"
 msgstr "Срок блокировки платежа слишком велик"
@@ -3067,9 +3079,6 @@ msgstr "Формат времени"
 
 msgid "Time zone"
 msgstr "Часовой пояс"
-
-msgid "Time zone: "
-msgstr "Часовой пояс: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Совет: несколько случайных слов с заглавной буквой, цифрой и символом — надёжный и удобный пароль."
@@ -3493,6 +3502,9 @@ msgstr "Неверный пароль. Повторите попытку чер�
 
 msgid "Year"
 msgstr "Год"
+
+msgid "Year to date"
+msgstr "С начала года"
 
 msgid "Yesterday"
 msgstr "Вчера"

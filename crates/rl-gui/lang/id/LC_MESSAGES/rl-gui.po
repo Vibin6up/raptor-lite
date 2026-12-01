@@ -203,9 +203,6 @@ msgstr "Dompet dengan nama ini sudah ada di sini. Pilih nama lain."
 msgid "About"
 msgstr "Tentang"
 
-msgid "About the time zone"
-msgstr "Tentang zona waktu"
-
 msgid "About {} left"
 msgstr "Waktu tersisa sekitar {}"
 
@@ -259,6 +256,9 @@ msgstr "Semua jatah pencetakan untuk GOLD sudah digunakan. Tidak ada dana yang t
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Semua jatah pencetakan untuk {} sudah digunakan. Tidak ada dana yang terpakai."
+
+msgid "All time"
+msgstr "Semua tanggal"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Semua koneksi dompet (peer, Electrum, harga, pembaruan, IPFS) melalui proxy. Jika proxy tidak berfungsi, dompet tidak akan terhubung."
@@ -485,11 +485,17 @@ msgstr "Baris blok"
 msgid "Blue"
 msgstr "Biru"
 
+msgid "Brought to you by:"
+msgstr "Dikembangkan oleh:"
+
 msgid "Build future send"
 msgstr "Siapkan pengiriman Future"
 
 msgid "Building…"
 msgstr "Menyiapkan…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Dikembangkan dengan toolkit Slint serta crate secp256k1 dan zeroize."
 
 msgid "Button"
 msgstr "Tombol"
@@ -575,6 +581,9 @@ msgstr "Kata sandi kuat"
 msgid "Choose a wallet name"
 msgstr "Pilih nama dompet"
 
+msgid "Choose dump file…"
+msgstr "Pilih file dump…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pilih salah satu alamat milik dompet ini"
 
@@ -590,6 +599,9 @@ msgstr "Hapus tanggal akhir"
 msgid "Clear start date"
 msgstr "Hapus tanggal mulai"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Saat mengekspor, Anda akan mendapatkan file CSV dalam format teks biasa yang berisi semua transaksi dompet ini dalam periode yang dipilih."
+
 msgid "Close"
 msgstr "Tutup"
 
@@ -598,6 +610,9 @@ msgstr "Tetap tutup"
 
 msgid "Close menu"
 msgstr "Tutup menu"
+
+msgid "Close the date picker"
+msgstr "Tutup pemilih tanggal"
 
 msgid "Close the status legend"
 msgstr "Tutup penjelasan status"
@@ -628,9 +643,6 @@ msgstr "Koin yang dapat Anda belanjakan sekarang."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Koin yang dapat Anda belanjakan sekarang. Baris ≈ adalah estimasi dalam mata uang pilihan Anda."
-
-msgid "Colour scheme"
-msgstr "Skema warna"
 
 msgid "Combine inputs smaller than"
 msgstr "Gabungkan input dengan nilai di bawah"
@@ -851,6 +863,9 @@ msgstr "Mata uang"
 msgid "Current password"
 msgstr "Kata sandi saat ini"
 
+msgid "Current time zone selected"
+msgstr "Zona waktu yang dipilih"
+
 msgid "Custom"
 msgstr "Kustom"
 
@@ -862,6 +877,9 @@ msgstr "Kustom · {} sat/vB"
 
 msgid "Dark"
 msgstr "Gelap"
+
+msgid "Dates"
+msgstr "Tanggal"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Tanggal dalam file menggunakan zona waktu ini. Untuk mengubahnya, buka Pengaturan → Waktu, aktifkan \"Atur zona waktu secara manual\", lalu pilih zona waktu."
@@ -1070,9 +1088,6 @@ msgstr "Masukkan kata pemulihan Anda."
 msgid "Escape"
 msgstr "Esc"
 
-msgid "Estimating time left"
-msgstr "Memperkirakan waktu tersisa"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Melebihi jumlah yang dimiliki ({})"
 
@@ -1193,9 +1208,6 @@ msgstr "Future tidak terkunci"
 msgid "Futures"
 msgstr "Future"
 
-msgid "Futures history"
-msgstr "Riwayat Future"
-
 msgid "General"
 msgstr "Umum"
 
@@ -1217,9 +1229,6 @@ msgstr "Sembunyikan kata pemulihan"
 msgid "Hides in {}:{}"
 msgstr "Akan disembunyikan dalam {}:{}"
 
-msgid "History"
-msgstr "Riwayat"
-
 msgid "Home"
 msgstr "Beranda"
 
@@ -1231,9 +1240,6 @@ msgstr "Jam"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Berapa kali pemilik dapat mencetak. Pasokan maksimum = jumlah per pencetakan × jumlah pencetakan."
-
-msgid "How to change the time zone"
-msgstr "Cara mengubah zona waktu"
 
 msgid "I don't know"
 msgstr "Saya tidak tahu"
@@ -1388,8 +1394,8 @@ msgstr "Kurang dari satu menit tersisa"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Memungkinkan pemilik mengubah pengaturan ini di salah satu versi Raptor Lite mendatang."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lisensi: Raptor Lite berlisensi MIT (lihat LICENSE). Dikembangkan dengan toolkit Slint serta crate secp256k1 dan zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lisensi: Raptor Lite berlisensi MIT (lihat LICENSE)."
 
 msgid "Light"
 msgstr "Terang"
@@ -1688,6 +1694,9 @@ msgstr "Tidak ada server Electrum yang dikonfigurasi. Tambahkan di Pengaturan te
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Tidak ada server Electrum yang diatur. Tambahkan di Pengaturan, lalu coba lagi"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Tidak ada transaksi Future yang sedang terkunci untuk alamat-alamat di dompet ini"
+
 msgid "No activity yet"
 msgstr "Belum ada aktivitas"
 
@@ -1715,17 +1724,11 @@ msgstr "Tidak ada debu yang dibekukan"
 msgid "No futures yet"
 msgstr "Belum ada Future"
 
-msgid "No incoming locks"
-msgstr "Tidak ada Future masuk yang terkunci"
-
 msgid "No label"
 msgstr "Tanpa label"
 
 msgid "No matches"
 msgstr "Tidak ada hasil"
-
-msgid "No outgoing locks"
-msgstr "Tidak ada Future keluar yang terkunci"
 
 msgid "No peers"
 msgstr "Tidak ada peer"
@@ -1747,6 +1750,9 @@ msgstr "Belum ada alamat tersimpan"
 
 msgid "No transactions in this range"
 msgstr "Tidak ada transaksi dalam rentang ini"
+
+msgid "No transactions match these filters"
+msgstr "Tidak ada transaksi yang cocok dengan filter ini"
 
 msgid "No transactions match this search"
 msgstr "Tidak ada transaksi yang cocok dengan pencarian ini"
@@ -1925,6 +1931,9 @@ msgstr "Alamat uji P2PKH"
 msgid "Page"
 msgstr "Halaman"
 
+msgid "Palette"
+msgstr "Palet warna"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Putaran {}: memeriksa kembali koin yang sudah terpakai dan alamat baru"
 
@@ -1948,6 +1957,12 @@ msgstr "Kata sandi, kata pemulihan, dan kunci otomatis"
 
 msgid "Passwords do not match"
 msgstr "Kata sandi tidak cocok"
+
+msgid "Past 30 days"
+msgstr "30 hari terakhir"
+
+msgid "Past 7 days"
+msgstr "7 hari terakhir"
 
 msgid "Payment link copied"
 msgstr "Tautan pembayaran disalin"
@@ -2014,9 +2029,6 @@ msgstr "Input RTM {} != output {} + biaya penambang {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Kembalian RTM {} sats diserap ke dalam biaya (bentuk tanpa kembalian)"
-
-msgid "RTM wallet by {}"
-msgstr "Dompet RTM buatan {}"
 
 msgid "Raptor Lite backup"
 msgstr "Cadangan Raptor Lite"
@@ -2095,6 +2107,12 @@ msgstr "Ulangi kata sandi"
 
 msgid "Replace"
 msgstr "Ganti"
+
+msgid "Report a problem"
+msgstr "Laporkan masalah"
+
+msgid "Report a problem on GitHub"
+msgstr "Laporkan masalah di GitHub"
 
 msgid "Requesting address…"
 msgstr "Meminta alamat…"
@@ -2182,9 +2200,6 @@ msgstr "Sama dengan alamat pemilik"
 
 msgid "Save"
 msgstr "Simpan"
-
-msgid "Save services"
-msgstr "Simpan pengaturan layanan"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Simpan kode reset, lalu aktifkan \"Saya sudah menyimpannya\"."
@@ -2333,9 +2348,6 @@ msgstr "Layanan"
 msgid "Services"
 msgstr "Layanan"
 
-msgid "Services saved"
-msgstr "Layanan disimpan"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Tentukan jumlah blok, jangka waktu, atau keduanya. Jika keduanya ditetapkan, kunci terbuka begitu salah satu syarat terpenuhi."
 
@@ -2417,8 +2429,8 @@ msgstr "Imbalan smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Beberapa transaksi belum dikirim. Tetap tutup?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Kode sumber dan rilis: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Kode sumber dan rilis:"
 
 msgid "Special (asset) fee"
 msgstr "Biaya khusus (aset)"
@@ -2512,6 +2524,9 @@ msgstr "Sistem"
 
 msgid "System time zone"
 msgstr "Zona waktu sistem"
+
+msgid "Text files"
+msgstr "File teks"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Alamat itu untuk jaringan Raptoreum yang berbeda. Periksa dan coba lagi"
@@ -2608,9 +2623,6 @@ msgstr "Biaya dipotong dari jumlah ini. Jumlah ini adalah total yang keluar dari
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Biaya terlalu rendah untuk jaringan. Pilih biaya yang lebih tinggi"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "File ini berisi riwayat transaksi Anda dalam teks biasa tanpa enkripsi."
 
 msgid "The future lock is too long"
 msgstr "Durasi penguncian Future terlalu panjang"
@@ -3001,9 +3013,6 @@ msgstr "Format waktu"
 
 msgid "Time zone"
 msgstr "Zona waktu"
-
-msgid "Time zone: "
-msgstr "Zona waktu: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tips: gunakan beberapa kata acak yang disertai huruf kapital, angka, dan simbol agar kata sandi kuat dan mudah diketik."
@@ -3421,6 +3430,9 @@ msgstr "Kata sandi salah. Coba lagi dalam {}."
 
 msgid "Year"
 msgstr "Tahun"
+
+msgid "Year to date"
+msgstr "Sejak awal tahun"
 
 msgid "Yesterday"
 msgstr "Kemarin"

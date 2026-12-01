@@ -212,9 +212,6 @@ msgstr "Bu adda bir cüzdan zaten var. Başka bir ad seçin."
 msgid "About"
 msgstr "Hakkında"
 
-msgid "About the time zone"
-msgstr "Saat dilimi hakkında"
-
 msgid "About {} left"
 msgstr "Yaklaşık {} kaldı"
 
@@ -268,6 +265,9 @@ msgstr "GOLD'un tüm basımları zaten kullanıldı. Hiçbir şey harcanmadı."
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "{} varlığı için tüm basım hakları kullanıldı. Hiçbir şey harcanmadı."
+
+msgid "All time"
+msgstr "Tüm zamanlar"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Tüm cüzdan bağlantıları (eş düğümler, Electrum, fiyatlar, güncellemeler, IPFS) vekil sunucu üzerinden kurulur. Vekil sunucu çalışmıyorsa cüzdan bağlantı kurmaz."
@@ -497,11 +497,17 @@ msgstr "Blok satırı"
 msgid "Blue"
 msgstr "Mavi"
 
+msgid "Brought to you by:"
+msgstr "Geliştiren:"
+
 msgid "Build future send"
 msgstr "Vadeli gönderimi hazırla"
 
 msgid "Building…"
 msgstr "İşlem hazırlanıyor…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Slint araç takımı, secp256k1 ve zeroize paketleri kullanılarak geliştirilmiştir."
 
 msgid "Button"
 msgstr "Düğme"
@@ -590,6 +596,9 @@ msgstr "Güçlü parola"
 msgid "Choose a wallet name"
 msgstr "Bir cüzdan adı seçin"
 
+msgid "Choose dump file…"
+msgstr "Döküm dosyası seç…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Bu cüzdana ait adreslerden birini seçin"
 
@@ -605,6 +614,9 @@ msgstr "Bitiş tarihini temizle"
 msgid "Clear start date"
 msgstr "Başlangıç tarihini temizle"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Dışa aktardığınızda, bu cüzdanın seçili döneme ait tüm işlemlerini içeren bir CSV dosyasını düz metin biçiminde alırsınız."
+
 msgid "Close"
 msgstr "Kapat"
 
@@ -613,6 +625,9 @@ msgstr "Yine de kapat"
 
 msgid "Close menu"
 msgstr "Menüyü kapat"
+
+msgid "Close the date picker"
+msgstr "Tarih seçicisini kapat"
 
 msgid "Close the status legend"
 msgstr "Durum açıklamalarını kapat"
@@ -643,9 +658,6 @@ msgstr "Şimdi harcayabileceğiniz coinler."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Şimdi harcayabileceğiniz coinler. ≈ işaretli satır, seçtiğiniz para birimindeki yaklaşık değeri gösterir."
-
-msgid "Colour scheme"
-msgstr "Renk şeması"
 
 msgid "Combine inputs smaller than"
 msgstr "Şu tutardan küçük girdileri birleştir"
@@ -866,6 +878,9 @@ msgstr "Para birimi"
 msgid "Current password"
 msgstr "Mevcut parola"
 
+msgid "Current time zone selected"
+msgstr "Seçili saat dilimi"
+
 msgid "Custom"
 msgstr "Özel"
 
@@ -880,6 +895,9 @@ msgstr "Koyu"
 
 msgid "Data (OP_RETURN)"
 msgstr "Veri (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Tarihler"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Dosyadaki tarihler bu saat dilimine göre yazılır. Değiştirmek için Ayarlar → Zaman bölümünü açın, “Saat dilimini manuel ayarla” seçeneğini etkinleştirin ve bir saat dilimi seçin."
@@ -1091,9 +1109,6 @@ msgstr "Kurtarma kelimelerinizi girin."
 msgid "Escape"
 msgstr "Esc"
 
-msgid "Estimating time left"
-msgstr "Kalan süre tahmin ediliyor"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Mevcut tutarı aşıyor ({})"
 
@@ -1223,9 +1238,6 @@ msgstr "Vadeli: kilidi açık"
 msgid "Futures"
 msgstr "Vadeli gönderimler"
 
-msgid "Futures history"
-msgstr "Vadeli gönderim geçmişi"
-
 msgid "General"
 msgstr "Genel"
 
@@ -1247,9 +1259,6 @@ msgstr "Kelimeleri gizle"
 msgid "Hides in {}:{}"
 msgstr "{}:{} içinde gizlenir"
 
-msgid "History"
-msgstr "Geçmiş"
-
 msgid "Home"
 msgstr "Ana sayfa"
 
@@ -1261,9 +1270,6 @@ msgstr "Saat"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Varlık sahibinin kaç kez token basabileceğini belirler. Maksimum arz = basım başına miktar × basım sayısı."
-
-msgid "How to change the time zone"
-msgstr "Saat dilimi nasıl değiştirilir?"
 
 msgid "I don't know"
 msgstr "Bilmiyorum"
@@ -1436,8 +1442,8 @@ msgstr "Bir dakikadan az kaldı"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Sahibin bu ayarları Raptor Lite'ın sonraki bir sürümünde değiştirmesini sağlar."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lisanslar: Raptor Lite MIT lisanslıdır (LICENSE dosyasına bakın). Slint araç takımı, secp256k1 ve zeroize paketleri kullanılarak geliştirilmiştir."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lisanslar: Raptor Lite MIT lisanslıdır (LICENSE dosyasına bakın)."
 
 msgid "Light"
 msgstr "Açık"
@@ -1736,6 +1742,9 @@ msgstr "Yapılandırılmış Electrum sunucusu yok. Önce Ayarlar'dan bir sunucu
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Electrum sunucusu ayarlanmadı. Ayarlar'dan ekleyin, sonra tekrar deneyin"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Bu cüzdandaki adresler için şu anda kilitli vadeli gönderim bulunamadı"
+
 msgid "No activity yet"
 msgstr "Henüz etkinlik yok"
 
@@ -1763,17 +1772,11 @@ msgstr "Dondurulmuş toz yok"
 msgid "No futures yet"
 msgstr "Henüz vadeli gönderim yok"
 
-msgid "No incoming locks"
-msgstr "Gelen kilit yok"
-
 msgid "No label"
 msgstr "Etiket yok"
 
 msgid "No matches"
 msgstr "Eşleşme yok"
-
-msgid "No outgoing locks"
-msgstr "Giden kilit yok"
 
 msgid "No peers"
 msgstr "Eş düğüm yok"
@@ -1795,6 +1798,9 @@ msgstr "Henüz kayıtlı adres yok"
 
 msgid "No transactions in this range"
 msgstr "Bu aralıkta işlem yok"
+
+msgid "No transactions match these filters"
+msgstr "Bu filtrelerle eşleşen işlem yok"
 
 msgid "No transactions match this search"
 msgstr "Bu aramayla eşleşen işlem yok"
@@ -1982,6 +1988,9 @@ msgstr "P2PKH test adresi"
 msgid "Page"
 msgstr "Sayfa"
 
+msgid "Palette"
+msgstr "Renk paleti"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "{}. tarama: harcanmış coinler ve yeni adresler yeniden kontrol ediliyor"
 
@@ -2005,6 +2014,12 @@ msgstr "Parola, kurtarma kelimeleri ve otomatik kilitleme"
 
 msgid "Passwords do not match"
 msgstr "Parolalar eşleşmiyor"
+
+msgid "Past 30 days"
+msgstr "Son 30 gün"
+
+msgid "Past 7 days"
+msgstr "Son 7 gün"
 
 msgid "Payment link copied"
 msgstr "Ödeme bağlantısı kopyalandı"
@@ -2071,9 +2086,6 @@ msgstr "RTM girdileri {} != çıktılar {} + madenci ücreti {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Para üstü oluşturulmadığı için {} sat RTM fazlası ücrete eklendi"
-
-msgid "RTM wallet by {}"
-msgstr "{} tarafından geliştirilen RTM cüzdanı"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite yedeği"
@@ -2152,6 +2164,12 @@ msgstr "Parolayı tekrarlayın"
 
 msgid "Replace"
 msgstr "Değiştir"
+
+msgid "Report a problem"
+msgstr "Sorun bildir"
+
+msgid "Report a problem on GitHub"
+msgstr "GitHub'da sorun bildir"
 
 msgid "Requesting address…"
 msgstr "Adres isteniyor…"
@@ -2236,9 +2254,6 @@ msgstr "Sahibiyle aynı"
 
 msgid "Save"
 msgstr "Kaydet"
-
-msgid "Save services"
-msgstr "Hizmet ayarlarını kaydet"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Sıfırlama kodunu kaydedin, ardından \"Bunu kaydettim\" seçeneğini açın."
@@ -2393,9 +2408,6 @@ msgstr "Hizmet"
 msgid "Services"
 msgstr "Hizmetler"
 
-msgid "Services saved"
-msgstr "Hizmetler kaydedildi"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Blok sayısını, süreyi veya her ikisini belirleyin. İkisini de belirlerseniz ilk koşul karşılandığında kilit açılır."
 
@@ -2477,8 +2489,8 @@ msgstr "Akıllı düğüm ödülü"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Bazı işlemler henüz gönderilmedi. Yine de kapatılsın mı?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Kaynak kodu ve sürümler: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Kaynak kodu ve sürümler:"
 
 msgid "Special (asset) fee"
 msgstr "Varlık işlemine özel ücret"
@@ -2576,6 +2588,9 @@ msgstr "Sistem"
 msgid "System time zone"
 msgstr "Sistem saat dilimi"
 
+msgid "Text files"
+msgstr "Metin dosyaları"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Bu adres farklı bir Raptoreum ağı için. Kontrol edin ve tekrar deneyin"
 
@@ -2671,9 +2686,6 @@ msgstr "Ücret bu tutardan düşülür: cüzdanınızdan çıkan toplam budur"
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Ücret ağ için çok düşük. Daha yüksek bir ücret seçin"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Dosya, işlem geçmişinizi düz metin olarak içerir."
 
 msgid "The future lock is too long"
 msgstr "Kilit süresi çok uzun"
@@ -3064,9 +3076,6 @@ msgstr "Saat biçimi"
 
 msgid "Time zone"
 msgstr "Saat dilimi"
-
-msgid "Time zone: "
-msgstr "Saat dilimi: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "İpucu: Birkaç rastgele kelimeyi bir büyük harf, bir rakam ve bir simgeyle birleştirerek güçlü ve yazması kolay bir parola oluşturabilirsiniz."
@@ -3490,6 +3499,9 @@ msgstr "Yanlış parola. {} içinde tekrar deneyin."
 
 msgid "Year"
 msgstr "Yıl"
+
+msgid "Year to date"
+msgstr "Yıl başından bugüne"
 
 msgid "Yesterday"
 msgstr "Dün"

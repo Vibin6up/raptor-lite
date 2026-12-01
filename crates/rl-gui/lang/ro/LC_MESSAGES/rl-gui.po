@@ -212,9 +212,6 @@ msgstr "Există deja aici un portofel cu acest nume. Alegeți alt nume."
 msgid "About"
 msgstr "Despre"
 
-msgid "About the time zone"
-msgstr "Despre fusul orar"
-
 msgid "About {} left"
 msgstr "Timp rămas: aproximativ {}"
 
@@ -268,6 +265,9 @@ msgstr "Toate emisiunile pentru GOLD au fost deja epuizate. Nu s-a cheltuit nimi
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Toate emisiunile pentru {} au fost epuizate. Nu s-a cheltuit nimic."
+
+msgid "All time"
+msgstr "Toată perioada"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Toate conexiunile portofelului (noduri P2P, Electrum, prețuri, actualizări, IPFS) trec prin proxy. Dacă proxy-ul este indisponibil, portofelul nu se conectează."
@@ -497,11 +497,17 @@ msgstr "Rândul cu numărul de blocuri"
 msgid "Blue"
 msgstr "Albastru"
 
+msgid "Brought to you by:"
+msgstr "Dezvoltat de:"
+
 msgid "Build future send"
 msgstr "Pregătește transferul cu blocare"
 
 msgid "Building…"
 msgstr "Se pregătește tranzacția…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Este realizat cu setul de instrumente Slint și pachetele Rust secp256k1 și zeroize."
 
 msgid "Button"
 msgstr "Buton"
@@ -587,6 +593,9 @@ msgstr "Parolă puternică"
 msgid "Choose a wallet name"
 msgstr "Alegeți un nume de portofel"
 
+msgid "Choose dump file…"
+msgstr "Alege fișierul de export…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Alegeți una dintre adresele proprii ale acestui portofel"
 
@@ -602,6 +611,9 @@ msgstr "Golește câmpul datei de sfârșit"
 msgid "Clear start date"
 msgstr "Golește câmpul datei de început"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Exportul generează un fișier CSV în format text simplu cu toate tranzacțiile din acest portofel pentru perioada selectată."
+
 msgid "Close"
 msgstr "Închide"
 
@@ -610,6 +622,9 @@ msgstr "Închide oricum"
 
 msgid "Close menu"
 msgstr "Închide meniul"
+
+msgid "Close the date picker"
+msgstr "Închide selectorul de dată"
 
 msgid "Close the status legend"
 msgstr "Închide legenda stărilor"
@@ -640,9 +655,6 @@ msgstr "Monede pe care le puteți cheltui acum."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Monede pe care le puteți cheltui acum. Linia ≈ este o estimare în moneda aleasă."
-
-msgid "Colour scheme"
-msgstr "Schema de culori"
 
 msgid "Combine inputs smaller than"
 msgstr "Combină intrările cu valoare mai mică decât"
@@ -860,6 +872,9 @@ msgstr "Monedă"
 msgid "Current password"
 msgstr "Parola curentă"
 
+msgid "Current time zone selected"
+msgstr "Fusul orar selectat"
+
 msgid "Custom"
 msgstr "Personalizat"
 
@@ -874,6 +889,9 @@ msgstr "Întunecată"
 
 msgid "Data (OP_RETURN)"
 msgstr "Date (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Perioadă"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Datele din fișier folosesc acest fus orar. Pentru a-l schimba, deschideți Setări → Oră, activați „Ajustează manual fusul orar” și alegeți un fus orar."
@@ -1085,9 +1103,6 @@ msgstr "Introduceți cuvintele de recuperare."
 msgid "Escape"
 msgstr "Esc"
 
-msgid "Estimating time left"
-msgstr "Se estimează timpul rămas"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Depășește cantitatea deținută ({})"
 
@@ -1214,9 +1229,6 @@ msgstr "Transfer deblocat"
 msgid "Futures"
 msgstr "Transferuri cu blocare"
 
-msgid "Futures history"
-msgstr "Istoricul transferurilor cu blocare"
-
 msgid "Header {} of {}"
 msgstr "Antet {} din {}"
 
@@ -1235,9 +1247,6 @@ msgstr "Ascunde cuvintele"
 msgid "Hides in {}:{}"
 msgstr "Ascundere în {}:{}"
 
-msgid "History"
-msgstr "Istoric"
-
 msgid "Home"
 msgstr "Acasă"
 
@@ -1249,9 +1258,6 @@ msgstr "Ore"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "De câte ori poate emite tokenuri deținătorul. Oferta maximă = cantitate per emitere × număr de emiteri."
-
-msgid "How to change the time zone"
-msgstr "Cum schimbați fusul orar"
 
 msgid "I don't know"
 msgstr "Nu știu"
@@ -1418,8 +1424,8 @@ msgstr "A mai rămas mai puțin de un minut"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Permite deținătorului să modifice aceste setări într-o versiune ulterioară a Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licențe: Raptor Lite este distribuit sub licența MIT (vezi LICENSE). Este realizat cu setul de instrumente Slint și pachetele Rust secp256k1 și zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licențe: Raptor Lite este distribuit sub licența MIT (vezi LICENSE)."
 
 msgid "Light"
 msgstr "Luminoasă"
@@ -1724,6 +1730,9 @@ msgstr "Niciun server Electrum nu este configurat. Adăugați unul mai întâi �
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Nu este configurat niciun server Electrum. Adăugați unul în Setări, apoi încercați din nou"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Nu au fost găsite transferuri cu blocare activă pentru adresele din acest portofel"
+
 msgid "No activity yet"
 msgstr "Nicio activitate încă"
 
@@ -1751,17 +1760,11 @@ msgstr "Nicio sumă infimă înghețată"
 msgid "No futures yet"
 msgstr "Încă nu există transferuri cu blocare"
 
-msgid "No incoming locks"
-msgstr "Niciun transfer cu blocare primit"
-
 msgid "No label"
 msgstr "Fără etichetă"
 
 msgid "No matches"
 msgstr "Nicio potrivire"
-
-msgid "No outgoing locks"
-msgstr "Niciun transfer cu blocare trimis"
 
 msgid "No peers"
 msgstr "Niciun nod P2P"
@@ -1783,6 +1786,9 @@ msgstr "Nicio adresă salvată încă"
 
 msgid "No transactions in this range"
 msgstr "Nicio tranzacție în acest interval"
+
+msgid "No transactions match these filters"
+msgstr "Nicio tranzacție nu corespunde acestor filtre"
 
 msgid "No transactions match this search"
 msgstr "Nicio tranzacție nu corespunde acestei căutări"
@@ -1967,6 +1973,9 @@ msgstr "Adresă de test P2PKH"
 msgid "Page"
 msgstr "Pagina"
 
+msgid "Palette"
+msgstr "Paletă"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Runda {}: se verifică din nou monedele cheltuite și adresele noi"
 
@@ -1990,6 +1999,12 @@ msgstr "Parolă, cuvinte și blocare automată"
 
 msgid "Passwords do not match"
 msgstr "Parolele nu coincid"
+
+msgid "Past 30 days"
+msgstr "Ultimele 30 de zile"
+
+msgid "Past 7 days"
+msgstr "Ultimele 7 zile"
 
 msgid "Payment link copied"
 msgstr "Link de plată copiat"
@@ -2056,9 +2071,6 @@ msgstr "Intrări RTM {} != ieșiri {} + comision de minare {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Excedent RTM {} sats absorbit în comision (fără rest)"
-
-msgid "RTM wallet by {}"
-msgstr "Portofel RTM de la {}"
 
 msgid "Raptor Lite backup"
 msgstr "Copie de rezervă Raptor Lite"
@@ -2134,6 +2146,12 @@ msgstr "Reintrodu parola"
 
 msgid "Replace"
 msgstr "Înlocuiește"
+
+msgid "Report a problem"
+msgstr "Raportează o problemă"
+
+msgid "Report a problem on GitHub"
+msgstr "Raportează o problemă pe GitHub"
 
 msgid "Requesting address…"
 msgstr "Se solicită o adresă…"
@@ -2218,9 +2236,6 @@ msgstr "Aceeași ca a deținătorului"
 
 msgid "Save"
 msgstr "Salvează"
-
-msgid "Save services"
-msgstr "Salvează setările serviciilor"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Salvați codul de resetare, apoi activați opțiunea „Am salvat codul”."
@@ -2375,9 +2390,6 @@ msgstr "Serviciu"
 msgid "Services"
 msgstr "Servicii"
 
-msgid "Services saved"
-msgstr "Servicii salvate"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Stabiliți un număr de blocuri, un interval de timp sau ambele. Dacă le stabiliți pe ambele, transferul se deblochează când se îndeplinește prima dintre condiții."
 
@@ -2459,8 +2471,8 @@ msgstr "Recompensă de smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Unele tranzacții nu au fost încă trimise. Închideți oricum?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Cod-sursă și versiuni: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Cod-sursă și versiuni:"
 
 msgid "Special (asset) fee"
 msgstr "Comision special (activ)"
@@ -2558,6 +2570,9 @@ msgstr "Sistem"
 msgid "System time zone"
 msgstr "Fus orar al sistemului"
 
+msgid "Text files"
+msgstr "Fișiere text"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Această adresă este pentru o altă rețea Raptoreum. Verificați-o și încercați din nou"
 
@@ -2653,9 +2668,6 @@ msgstr "Comisionul se scade din suma indicată. Această sumă este totalul debi
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Comisionul este prea mic pentru rețea. Alegeți un comision mai mare"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Fișierul conține istoricul tranzacțiilor în format text, fără criptare."
 
 msgid "The future lock is too long"
 msgstr "Perioada de blocare este prea lungă"
@@ -3046,9 +3058,6 @@ msgstr "Formatul orei"
 
 msgid "Time zone"
 msgstr "Fus orar"
-
-msgid "Time zone: "
-msgstr "Fus orar: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "O parolă cu câteva cuvinte alese la întâmplare, o majusculă, o cifră și un simbol este puternică și ușor de tastat."
@@ -3463,6 +3472,9 @@ msgstr "Parolă greșită. Încercați din nou în {}."
 
 msgid "Year"
 msgstr "An"
+
+msgid "Year to date"
+msgstr "De la începutul anului"
 
 msgid "Yesterday"
 msgstr "Ieri"

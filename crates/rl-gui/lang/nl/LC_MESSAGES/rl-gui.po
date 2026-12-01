@@ -197,9 +197,6 @@ msgstr "Er is al een wallet met deze naam. Kies een andere naam."
 msgid "About"
 msgstr "Over"
 
-msgid "About the time zone"
-msgstr "Over de tijdzone"
-
 msgid "About {} left"
 msgstr "Ongeveer {} resterend"
 
@@ -256,6 +253,9 @@ msgstr "Alle mints van GOLD zijn al gebruikt. Er is niets uitgegeven."
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Alle mints van {} zijn al gebruikt. Er is niets uitgegeven."
+
+msgid "All time"
+msgstr "Alle datums"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Alle walletverbindingen (peers, Electrum, prijzen, updates, IPFS) lopen via de proxy. Valt de proxy uit, dan maakt de wallet geen verbinding."
@@ -482,11 +482,17 @@ msgstr "Regel met het aantal blokken"
 msgid "Blue"
 msgstr "Blauw"
 
+msgid "Brought to you by:"
+msgstr "Ontwikkeld door:"
+
 msgid "Build future send"
 msgstr "Futuretransactie voorbereiden"
 
 msgid "Building…"
 msgstr "Voorbereiden…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Gebouwd met de Slint-toolkit en de crates secp256k1 en zeroize."
 
 msgid "Button"
 msgstr "Knop"
@@ -572,6 +578,9 @@ msgstr "Sterk wachtwoord"
 msgid "Choose a wallet name"
 msgstr "Kies een walletnaam"
 
+msgid "Choose dump file…"
+msgstr "Dumpbestand kiezen…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Kies een van de eigen adressen van deze wallet"
 
@@ -587,6 +596,9 @@ msgstr "Einddatum wissen"
 msgid "Clear start date"
 msgstr "Startdatum wissen"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Met Exporteren krijgt u een CSV-bestand in platte tekst met alle transacties van deze wallet in de gekozen periode."
+
 msgid "Close"
 msgstr "Sluiten"
 
@@ -595,6 +607,9 @@ msgstr "Toch sluiten"
 
 msgid "Close menu"
 msgstr "Menu sluiten"
+
+msgid "Close the date picker"
+msgstr "Datumkiezer sluiten"
 
 msgid "Close the status legend"
 msgstr "Statuslegenda sluiten"
@@ -622,9 +637,6 @@ msgstr "Munten die u nu kunt besteden."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Munten die u nu kunt besteden. Op de regel met ≈ staat een schatting in de valuta die u hebt gekozen."
-
-msgid "Colour scheme"
-msgstr "Kleurenschema"
 
 msgid "Combine inputs smaller than"
 msgstr "Inputs combineren kleiner dan"
@@ -842,6 +854,9 @@ msgstr "Valuta"
 msgid "Current password"
 msgstr "Huidig wachtwoord"
 
+msgid "Current time zone selected"
+msgstr "Gekozen tijdzone"
+
 msgid "Custom"
 msgstr "Aangepast"
 
@@ -853,6 +868,9 @@ msgstr "Aangepast · {} sat/vB"
 
 msgid "Dark"
 msgstr "Donker"
+
+msgid "Dates"
+msgstr "Periode"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "De datums in het bestand gebruiken deze tijdzone. Ga naar Instellingen → Tijd om de tijdzone te wijzigen. Schakel Tijdzone handmatig aanpassen in en kies een tijdzone."
@@ -1058,9 +1076,6 @@ msgstr "Voer uw herstelwoorden in."
 msgid "Escape"
 msgstr "Esc"
 
-msgid "Estimating time left"
-msgstr "Resterende tijd inschatten"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Hoger dan het beschikbare bedrag ({})"
 
@@ -1187,9 +1202,6 @@ msgstr "Future vergrendeld"
 msgid "Future unlocked"
 msgstr "Future ontgrendeld"
 
-msgid "Futures history"
-msgstr "Geschiedenis van futures"
-
 msgid "General"
 msgstr "Algemeen"
 
@@ -1211,9 +1223,6 @@ msgstr "Woorden verbergen"
 msgid "Hides in {}:{}"
 msgstr "Verdwijnt over {}:{}"
 
-msgid "History"
-msgstr "Geschiedenis"
-
 msgid "Home"
 msgstr "Start"
 
@@ -1225,9 +1234,6 @@ msgstr "Uren"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Hoe vaak de eigenaar kan minten. Maximale voorraad = aantal per mint × aantal mints."
-
-msgid "How to change the time zone"
-msgstr "Hoe u de tijdzone wijzigt"
 
 msgid "I don't know"
 msgstr "Ik weet het niet"
@@ -1382,8 +1388,8 @@ msgstr "Minder dan een minuut resterend"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Hiermee kan de eigenaar deze instellingen in een latere versie van Raptor Lite wijzigen."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licenties: Raptor Lite valt onder de MIT-licentie (zie LICENSE). Gebouwd met de Slint-toolkit en de crates secp256k1 en zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licenties: Raptor Lite valt onder de MIT-licentie (zie LICENSE)."
 
 msgid "Light"
 msgstr "Licht"
@@ -1676,6 +1682,9 @@ msgstr "Er is geen Electrum-server geconfigureerd. Voeg er eerst een toe in Inst
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Er is geen Electrum-server ingesteld. Voeg er een toe in Instellingen en probeer het opnieuw"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Geen momenteel vergrendelde future-transacties gevonden voor de adressen in deze wallet"
+
 msgid "No activity yet"
 msgstr "Nog geen activiteit"
 
@@ -1703,17 +1712,11 @@ msgstr "Geen bevroren dust"
 msgid "No futures yet"
 msgstr "Nog geen futures"
 
-msgid "No incoming locks"
-msgstr "Geen inkomende vergrendelingen"
-
 msgid "No label"
 msgstr "Geen label"
 
 msgid "No matches"
 msgstr "Geen resultaten"
-
-msgid "No outgoing locks"
-msgstr "Geen uitgaande vergrendelingen"
 
 msgid "No peers"
 msgstr "Geen peers"
@@ -1735,6 +1738,9 @@ msgstr "Nog geen opgeslagen adressen"
 
 msgid "No transactions in this range"
 msgstr "Geen transacties in deze periode"
+
+msgid "No transactions match these filters"
+msgstr "Geen transacties die aan deze filters voldoen"
 
 msgid "No transactions match this search"
 msgstr "Geen transacties gevonden voor deze zoekopdracht"
@@ -1919,6 +1925,9 @@ msgstr "P2PKH testadres"
 msgid "Page"
 msgstr "Pagina"
 
+msgid "Palette"
+msgstr "Kleurenpalet"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Ronde {} — opnieuw controleren op uitgegeven munten en nieuwe adressen"
 
@@ -1942,6 +1951,12 @@ msgstr "Wachtwoord, woorden en automatisch vergrendelen"
 
 msgid "Passwords do not match"
 msgstr "Wachtwoorden komen niet overeen"
+
+msgid "Past 30 days"
+msgstr "Afgelopen 30 dagen"
+
+msgid "Past 7 days"
+msgstr "Afgelopen 7 dagen"
 
 msgid "Payment link copied"
 msgstr "Betaallink gekopieerd"
@@ -2008,9 +2023,6 @@ msgstr "RTM-inputs {} != outputs {} + miningkosten {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM-overschot van {} sats opgenomen in de kosten (zonder wisselgeld)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM-wallet gemaakt door {}"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-back-up"
@@ -2086,6 +2098,12 @@ msgstr "Herhaal het wachtwoord"
 
 msgid "Replace"
 msgstr "Vervangen"
+
+msgid "Report a problem"
+msgstr "Een probleem melden"
+
+msgid "Report a problem on GitHub"
+msgstr "Een probleem melden op GitHub"
 
 msgid "Requesting address…"
 msgstr "Adres aanvragen…"
@@ -2170,9 +2188,6 @@ msgstr "Zelfde als de eigenaar"
 
 msgid "Save"
 msgstr "Opslaan"
-
-msgid "Save services"
-msgstr "Instellingen voor diensten opslaan"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Sla de resetcode op en schakel daarna \"Ik heb de resetcode bewaard\" in."
@@ -2324,9 +2339,6 @@ msgstr "Server — een smartnodebeloning."
 msgid "Services"
 msgstr "Diensten"
 
-msgid "Services saved"
-msgstr "Instellingen voor diensten opgeslagen"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Stel een aantal blokken, een tijdsduur of beide in. Stelt u beide in, dan wordt het bedrag ontgrendeld zodra de eerste van de twee voorwaarden is bereikt."
 
@@ -2408,8 +2420,8 @@ msgstr "Smartnodebeloning"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Sommige transacties zijn nog niet verzonden. Toch sluiten?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Broncode en releases: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Broncode en releases:"
 
 msgid "Special (asset) fee"
 msgstr "Speciale kosten (asset)"
@@ -2503,6 +2515,9 @@ msgstr "Systeem"
 
 msgid "System time zone"
 msgstr "Systeemtijdzone"
+
+msgid "Text files"
+msgstr "Tekstbestanden"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Dat adres is voor een ander Raptoreum-netwerk. Controleer het en probeer het opnieuw"
@@ -2599,9 +2614,6 @@ msgstr "De kosten worden van dit bedrag afgetrokken. Dit bedrag is het totaal da
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "De kosten zijn te laag voor het netwerk. Kies hogere kosten"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Het bestand bevat uw transactiegeschiedenis in platte tekst."
 
 msgid "The future lock is too long"
 msgstr "De Future-vergrendeling duurt te lang"
@@ -2992,9 +3004,6 @@ msgstr "Tijdformaat"
 
 msgid "Time zone"
 msgstr "Tijdzone"
-
-msgid "Time zone: "
-msgstr "Tijdzone: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tip: een wachtwoord met een paar willekeurige woorden, een hoofdletter, een cijfer en een symbool is sterk en makkelijk te typen."
@@ -3418,6 +3427,9 @@ msgstr "Verkeerd wachtwoord. Probeer het opnieuw over {}."
 
 msgid "Year"
 msgstr "Jaar"
+
+msgid "Year to date"
+msgstr "Sinds het begin van het jaar"
 
 msgid "Yesterday"
 msgstr "Gisteren"

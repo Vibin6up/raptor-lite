@@ -209,9 +209,6 @@ msgstr "En lommebok med dette navnet finnes allerede her. Velg et annet navn."
 msgid "About"
 msgstr "Om"
 
-msgid "About the time zone"
-msgstr "Om tidssone"
-
 msgid "About {} left"
 msgstr "Omtrent {} igjen"
 
@@ -265,6 +262,9 @@ msgstr "Alle utstedelsene for GOLD er allerede brukt opp. Ingen midler ble brukt
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Alle utstedelsene for {} er allerede brukt opp. Ingen midler ble brukt."
+
+msgid "All time"
+msgstr "Alle datoer"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Alle lommebokens tilkoblinger (nettverksnoder, Electrum, priser, oppdateringer, IPFS) går via proxyen. Hvis proxyen er utilgjengelig, kobler lommeboken ikke til."
@@ -497,11 +497,17 @@ msgstr "Linje for blokker"
 msgid "Blue"
 msgstr "Blå"
 
+msgid "Brought to you by:"
+msgstr "Utviklet av:"
+
 msgid "Build future send"
 msgstr "Klargjør tidslåst betaling"
 
 msgid "Building…"
 msgstr "Klargjør transaksjonen…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Programmet er bygd med Slint-verktøysettet og Rust-pakkene secp256k1 og zeroize."
 
 msgid "Button"
 msgstr "Knapp"
@@ -590,6 +596,9 @@ msgstr "Sterkt passord"
 msgid "Choose a wallet name"
 msgstr "Velg et lommeboknavn"
 
+msgid "Choose dump file…"
+msgstr "Velg dumpfil…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Velg en av lommebokens egne adresser"
 
@@ -605,6 +614,9 @@ msgstr "Fjern sluttdato"
 msgid "Clear start date"
 msgstr "Fjern startdato"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Når du eksporterer, får du en CSV-fil i ren tekst med alle transaksjoner i denne lommeboken i den valgte perioden."
+
 msgid "Close"
 msgstr "Lukk"
 
@@ -613,6 +625,9 @@ msgstr "Lukk likevel"
 
 msgid "Close menu"
 msgstr "Lukk meny"
+
+msgid "Close the date picker"
+msgstr "Lukk datovelgeren"
 
 msgid "Close the status legend"
 msgstr "Lukk statusforklaringen"
@@ -643,9 +658,6 @@ msgstr "Mynter du kan bruke nå."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Mynter du kan bruke nå. ≈-linjen er et estimat i din valgte valuta."
-
-msgid "Colour scheme"
-msgstr "Fargeskjema"
 
 msgid "Combine inputs smaller than"
 msgstr "Slå sammen innganger på under"
@@ -866,6 +878,9 @@ msgstr "Valuta"
 msgid "Current password"
 msgstr "Nåværende passord"
 
+msgid "Current time zone selected"
+msgstr "Valgt tidssone"
+
 msgid "Custom"
 msgstr "Egendefinert"
 
@@ -877,6 +892,9 @@ msgstr "Egendefinert · {} sat/vB"
 
 msgid "Dark"
 msgstr "Mørkt"
+
+msgid "Dates"
+msgstr "Periode"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Datoene i filen bruker denne tidssonen. Du kan endre den under Innstillinger → Tid. Slå på «Juster tidssone manuelt» og velg en tidssone."
@@ -1085,9 +1103,6 @@ msgstr "Skriv inn gjenopprettingsordene dine og passordet ditt. Dette slår av t
 msgid "Enter your recovery words."
 msgstr "Skriv inn gjenopprettingsordene dine."
 
-msgid "Estimating time left"
-msgstr "Estimerer gjenstående tid"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Overskrider beholdningen ({})"
 
@@ -1217,9 +1232,6 @@ msgstr "Opplåst"
 msgid "Futures"
 msgstr "Tidslåste betalinger"
 
-msgid "Futures history"
-msgstr "Historikk for tidslåste betalinger"
-
 msgid "General"
 msgstr "Generelt"
 
@@ -1241,9 +1253,6 @@ msgstr "Skjul gjenopprettingsord"
 msgid "Hides in {}:{}"
 msgstr "Skjules om {}:{}"
 
-msgid "History"
-msgstr "Historikk"
-
 msgid "Home"
 msgstr "Hjem"
 
@@ -1255,9 +1264,6 @@ msgstr "Timer"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Hvor mange ganger eieren kan utstede. Maksimal mengde = antall per utstedelse × antall utstedelser."
-
-msgid "How to change the time zone"
-msgstr "Slik endrer du tidssone"
 
 msgid "I don't know"
 msgstr "Jeg vet ikke"
@@ -1427,8 +1433,8 @@ msgstr "Mindre enn ett minutt igjen"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Gir eieren mulighet til å endre disse innstillingene i en senere versjon av Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lisenser: Raptor Lite er MIT-lisensiert (se LICENSE). Programmet er bygd med Slint-verktøysettet og Rust-pakkene secp256k1 og zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lisenser: Raptor Lite er MIT-lisensiert (se LICENSE)."
 
 msgid "Light"
 msgstr "Lyst"
@@ -1733,6 +1739,9 @@ msgstr "Ingen Electrum-server er konfigurert. Legg til én i Innstillinger førs
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Ingen Electrum-server er angitt. Legg til en i Innstillinger, og prøv igjen"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "For adressene i denne lommeboken ble det ikke funnet noen tidslåste betalinger som fortsatt er låst"
+
 msgid "No activity yet"
 msgstr "Ingen aktivitet ennå"
 
@@ -1760,17 +1769,11 @@ msgstr "Ikke noe frosset støv"
 msgid "No futures yet"
 msgstr "Ingen tidslåste betalinger ennå"
 
-msgid "No incoming locks"
-msgstr "Ingen innkommende tidslåser"
-
 msgid "No label"
 msgstr "Ingen etikett"
 
 msgid "No matches"
 msgstr "Ingen treff"
-
-msgid "No outgoing locks"
-msgstr "Ingen utgående tidslåser"
 
 msgid "No peers"
 msgstr "Ingen nettverksnoder"
@@ -1792,6 +1795,9 @@ msgstr "Ingen lagrede adresser ennå"
 
 msgid "No transactions in this range"
 msgstr "Ingen transaksjoner i denne perioden"
+
+msgid "No transactions match these filters"
+msgstr "Ingen transaksjoner samsvarer med disse filtrene"
 
 msgid "No transactions match this search"
 msgstr "Ingen transaksjoner samsvarer med dette søket"
@@ -1976,6 +1982,9 @@ msgstr "P2PKH testadresse"
 msgid "Page"
 msgstr "Side"
 
+msgid "Palette"
+msgstr "Fargepalett"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Runde {}: ser på nytt etter brukte mynter og nye adresser"
 
@@ -1999,6 +2008,12 @@ msgstr "Passord, gjenopprettingsord og automatisk låsing"
 
 msgid "Passwords do not match"
 msgstr "Passordene samsvarer ikke"
+
+msgid "Past 30 days"
+msgstr "Siste 30 dager"
+
+msgid "Past 7 days"
+msgstr "Siste 7 dager"
 
 msgid "Payment link copied"
 msgstr "Betalingslenke kopiert"
@@ -2065,9 +2080,6 @@ msgstr "RTM innganger {} != utganger {} + miner-gebyr {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM-overskudd på {} sats lagt til gebyret (uten vekslepenger)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM-lommebok av {}"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-sikkerhetskopi"
@@ -2143,6 +2155,12 @@ msgstr "Gjenta passordet"
 
 msgid "Replace"
 msgstr "Erstatt"
+
+msgid "Report a problem"
+msgstr "Rapporter et problem"
+
+msgid "Report a problem on GitHub"
+msgstr "Rapporter et problem på GitHub"
 
 msgid "Requesting address…"
 msgstr "Ber om adresse…"
@@ -2227,9 +2245,6 @@ msgstr "Samme som eier"
 
 msgid "Save"
 msgstr "Lagre"
-
-msgid "Save services"
-msgstr "Lagre tjenesteinnstillinger"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Lagre nullstillingskoden, og slå deretter på «Jeg har lagret dette»."
@@ -2381,9 +2396,6 @@ msgstr "Tjeneste"
 msgid "Services"
 msgstr "Tjenester"
 
-msgid "Services saved"
-msgstr "Tjenester lagret"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Angi antall blokker, en tidsperiode eller begge deler. Angir du begge, låses beløpet opp så snart én av betingelsene er oppfylt."
 
@@ -2465,8 +2477,8 @@ msgstr "Smartnode-belønning"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Noen transaksjoner er ikke sendt ennå. Lukk likevel?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Kildekode og utgaver: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Kildekode og utgaver:"
 
 msgid "Special (asset) fee"
 msgstr "Spesialgebyr (aktivum)"
@@ -2560,6 +2572,9 @@ msgstr "Synkroniserer {} %"
 
 msgid "System time zone"
 msgstr "Systemets tidssone"
+
+msgid "Text files"
+msgstr "Tekstfiler"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Den adressen er for et annet Raptoreum-nettverk. Sjekk den og prøv igjen"
@@ -2656,9 +2671,6 @@ msgstr "Gebyret trekkes fra beløpet du har angitt. Det angitte beløpet er tota
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Gebyret er for lavt for nettverket. Velg et høyere gebyr"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Filen inneholder transaksjonshistorikken din i ren tekst."
 
 msgid "The future lock is too long"
 msgstr "Tidslåsen varer for lenge"
@@ -3049,9 +3061,6 @@ msgstr "Tidsformat"
 
 msgid "Time zone"
 msgstr "Tidssone"
-
-msgid "Time zone: "
-msgstr "Tidssone: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tips: Noen tilfeldige ord med en stor bokstav, et tall og et symbol gir et sterkt passord som er lett å skrive."
@@ -3475,6 +3484,9 @@ msgstr "Feil passord. Prøv igjen om {}."
 
 msgid "Year"
 msgstr "År"
+
+msgid "Year to date"
+msgstr "Siden nyttår"
 
 msgid "Yesterday"
 msgstr "I går"

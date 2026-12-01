@@ -212,9 +212,6 @@ msgstr "Már van ilyen nevű tárca. Válasszon másik nevet."
 msgid "About"
 msgstr "Névjegy"
 
-msgid "About the time zone"
-msgstr "Az időzónáról"
-
 msgid "About {} left"
 msgstr "Kb. {} hátra"
 
@@ -268,6 +265,9 @@ msgstr "A GOLD összes kibocsátási lehetőségét felhasználták. Nem törté
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "A(z) {} összes kibocsátási lehetőségét felhasználták. Nem történt költés."
+
+msgid "All time"
+msgstr "Teljes időszak"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "A tárca minden kapcsolata a proxyn keresztül működik, beleértve a hálózati partnereket, az Electrum-szervereket, az árfolyamokat, a frissítéseket és az IPFS-t. Ha a proxy nem működik, a tárca nem csatlakozik."
@@ -500,11 +500,17 @@ msgstr "A blokkok sora"
 msgid "Blue"
 msgstr "Kék"
 
+msgid "Brought to you by:"
+msgstr "Készítette:"
+
 msgid "Build future send"
 msgstr "Időzárolt utalás előkészítése"
 
 msgid "Building…"
 msgstr "Előkészítés…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "A Slint eszközkészletet, valamint a secp256k1 és a zeroize Rust-csomagot használja."
 
 msgid "Button"
 msgstr "Gomb"
@@ -593,6 +599,9 @@ msgstr "Erős jelszó"
 msgid "Choose a wallet name"
 msgstr "Válasszon nevet a tárcának"
 
+msgid "Choose dump file…"
+msgstr "Tárcaexportfájl kiválasztása…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Válasszon egyet a tárca saját címei közül"
 
@@ -608,6 +617,9 @@ msgstr "Záródátum törlése"
 msgid "Clear start date"
 msgstr "Kezdődátum törlése"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Exportáláskor egyszerű szöveges CSV-fájl készül a tárca kiválasztott időszakba eső összes tranzakciójáról."
+
 msgid "Close"
 msgstr "Bezárás"
 
@@ -616,6 +628,9 @@ msgstr "Mindenképpen bezárás"
 
 msgid "Close menu"
 msgstr "Menü bezárása"
+
+msgid "Close the date picker"
+msgstr "Dátumválasztó bezárása"
 
 msgid "Close the status legend"
 msgstr "Az állapotok jelmagyarázatának bezárása"
@@ -646,9 +661,6 @@ msgstr "Most elkölthető érmék."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Most elkölthető érmék. A ≈ jelű sor becsült értéket mutat a kiválasztott pénznemben."
-
-msgid "Colour scheme"
-msgstr "Színséma"
 
 msgid "Combine inputs smaller than"
 msgstr "Ennél kisebb bemenetek egyesítése"
@@ -869,6 +881,9 @@ msgstr "Pénznem"
 msgid "Current password"
 msgstr "Jelenlegi jelszó"
 
+msgid "Current time zone selected"
+msgstr "Kiválasztott időzóna"
+
 msgid "Custom"
 msgstr "Egyéni"
 
@@ -883,6 +898,9 @@ msgstr "Sötét"
 
 msgid "Data (OP_RETURN)"
 msgstr "Adat (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Időszak"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "A fájlban szereplő dátumok ebben az időzónában értendők. A módosításhoz nyissa meg a Beállítások → Idő menüpontot, kapcsolja be az „Időzóna kézi beállítása” lehetőséget, majd válasszon időzónát."
@@ -1091,9 +1109,6 @@ msgstr "Adja meg a visszaállítási szavakat."
 msgid "Escape"
 msgstr "Esc"
 
-msgid "Estimating time left"
-msgstr "Hátralévő idő becslése"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Meghaladja a tárcában lévő mennyiséget ({})"
 
@@ -1226,9 +1241,6 @@ msgstr "Feloldott időzárolt utalás"
 msgid "Futures"
 msgstr "Időzárolt utalások"
 
-msgid "Futures history"
-msgstr "Időzárolt utalások előzményei"
-
 msgid "General"
 msgstr "Általános"
 
@@ -1250,9 +1262,6 @@ msgstr "Szavak elrejtése"
 msgid "Hides in {}:{}"
 msgstr "Eltűnik {}:{} múlva"
 
-msgid "History"
-msgstr "Előzmények"
-
 msgid "Home"
 msgstr "Kezdőlap"
 
@@ -1264,9 +1273,6 @@ msgstr "Óra"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Ennyiszer bocsáthat ki tokeneket a tulajdonos. Maximális készlet = kibocsátásonkénti mennyiség × kibocsátások száma."
-
-msgid "How to change the time zone"
-msgstr "Az időzóna módosítása"
 
 msgid "I don't know"
 msgstr "Nem tudom"
@@ -1439,8 +1445,8 @@ msgstr "Kevesebb mint egy perc hátra"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Lehetővé teszi a tulajdonos számára, hogy módosítsa ezeket a beállításokat a Raptor Lite későbbi verziójában."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licencek: A Raptor Lite MIT-licenc alatt érhető el (lásd a LICENSE fájlt). A Slint eszközkészletet, valamint a secp256k1 és a zeroize Rust-csomagot használja."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licencek: A Raptor Lite MIT-licenc alatt érhető el (lásd a LICENSE fájlt)."
 
 msgid "Light"
 msgstr "Világos"
@@ -1745,6 +1751,9 @@ msgstr "Nincs beállítva Electrum-szerver. Először adjon hozzá egyet a Beál
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Nincs beállítva Electrum-szerver. Adjon meg egyet a Beállításokban, majd próbálja újra"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "A tárca címeihez nem található olyan időzárolt utalás, amely még zárolva van"
+
 msgid "No activity yet"
 msgstr "Még nincs tevékenység"
 
@@ -1772,17 +1781,11 @@ msgstr "Nincs befagyasztott tranzakciós por"
 msgid "No futures yet"
 msgstr "Még nincs időzárolt utalás"
 
-msgid "No incoming locks"
-msgstr "Nincs bejövő zárolás"
-
 msgid "No label"
 msgstr "Nincs címke"
 
 msgid "No matches"
 msgstr "Nincs találat"
-
-msgid "No outgoing locks"
-msgstr "Nincs kimenő zárolás"
 
 msgid "No peers"
 msgstr "Nincs hálózati partner"
@@ -1804,6 +1807,9 @@ msgstr "Még nincs mentett cím"
 
 msgid "No transactions in this range"
 msgstr "Nincs tranzakció ebben az időszakban"
+
+msgid "No transactions match these filters"
+msgstr "Egyetlen tranzakció sem felel meg ezeknek a szűrőknek"
 
 msgid "No transactions match this search"
 msgstr "Egyetlen tranzakció sem felel meg a keresésnek"
@@ -1988,6 +1994,9 @@ msgstr "P2PKH teszt cím"
 msgid "Page"
 msgstr "Oldal"
 
+msgid "Palette"
+msgstr "Színpaletta"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "{}. kör: az elköltött érmék és az új címek ismételt ellenőrzése"
 
@@ -2011,6 +2020,12 @@ msgstr "Jelszó, szavak és automatikus zárolás"
 
 msgid "Passwords do not match"
 msgstr "A jelszavak nem egyeznek"
+
+msgid "Past 30 days"
+msgstr "Elmúlt 30 nap"
+
+msgid "Past 7 days"
+msgstr "Elmúlt 7 nap"
 
 msgid "Payment link copied"
 msgstr "Fizetési link másolva"
@@ -2077,9 +2092,6 @@ msgstr "RTM-bemenetek {} != kimenetek {} + bányászdíj {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "{} sat RTM-többlet került a díjba (visszajáró nélküli forma)"
-
-msgid "RTM wallet by {}"
-msgstr "Az RTM-tárca készítője: {}"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-mentés"
@@ -2155,6 +2167,12 @@ msgstr "Ismételje meg a jelszót"
 
 msgid "Replace"
 msgstr "Felülírás"
+
+msgid "Report a problem"
+msgstr "Hiba bejelentése"
+
+msgid "Report a problem on GitHub"
+msgstr "Hiba bejelentése a GitHubon"
 
 msgid "Requesting address…"
 msgstr "Cím kérése…"
@@ -2242,9 +2260,6 @@ msgstr "A tulajdonos címe"
 
 msgid "Save"
 msgstr "Mentés"
-
-msgid "Save services"
-msgstr "Szolgáltatásbeállítások mentése"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Mentse el a visszaállítási kódot, majd jelölje be az „Elmentettem” négyzetet."
@@ -2399,9 +2414,6 @@ msgstr "Szolgáltatás"
 msgid "Services"
 msgstr "Szolgáltatások"
 
-msgid "Services saved"
-msgstr "Szolgáltatások mentve"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Adja meg a blokkok számát, az időtartamot vagy mindkettőt. Ha mindkettőt megadja, a zárolás az elsőként teljesülő feltételnél oldódik fel."
 
@@ -2483,8 +2495,8 @@ msgstr "Okoscsomópont-jutalom"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Néhány tranzakciót még nem küldött el a tárca. Ennek ellenére bezárja?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Forráskód és kiadások: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Forráskód és kiadások:"
 
 msgid "Special (asset) fee"
 msgstr "Különleges díj (eszközküldés)"
@@ -2582,6 +2594,9 @@ msgstr "Rendszer"
 msgid "System time zone"
 msgstr "A rendszer időzónája"
 
+msgid "Text files"
+msgstr "Szövegfájlok"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Ez a cím egy másik Raptoreum-hálózathoz tartozik. Ellenőrizze, és próbálja újra"
 
@@ -2677,9 +2692,6 @@ msgstr "A díjat ebből az összegből vonjuk le. Összesen ennyi távozik a tá
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "A díj nem éri el a hálózat által elfogadott minimumot. Válasszon magasabb díjat"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "A fájl titkosítás nélkül, egyszerű szövegként tartalmazza a tranzakciós előzményeket."
 
 msgid "The future lock is too long"
 msgstr "Túl hosszú az időzár időtartama"
@@ -3070,9 +3082,6 @@ msgstr "Időformátum"
 
 msgid "Time zone"
 msgstr "Időzóna"
-
-msgid "Time zone: "
-msgstr "Időzóna: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tipp: Néhány véletlenszerűen választott szó egy nagybetűvel, egy számmal és egy speciális karakterrel erős, könnyen beírható jelszót ad."
@@ -3496,6 +3505,9 @@ msgstr "Hibás jelszó. Próbálja újra {} múlva."
 
 msgid "Year"
 msgstr "Év"
+
+msgid "Year to date"
+msgstr "Az év eleje óta"
 
 msgid "Yesterday"
 msgstr "Tegnap"

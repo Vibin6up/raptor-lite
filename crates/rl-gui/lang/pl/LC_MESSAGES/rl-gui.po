@@ -209,9 +209,6 @@ msgstr "Portfel o tej nazwie już istnieje. Wybierz inną nazwę."
 msgid "About"
 msgstr "O programie"
 
-msgid "About the time zone"
-msgstr "O strefie czasowej"
-
 msgid "About {} left"
 msgstr "Pozostało około {}"
 
@@ -268,6 +265,9 @@ msgstr "Limit emisji dla aktywa GOLD został już wyczerpany. Nie wydano żadnyc
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Limit emisji dla aktywa {} został już wyczerpany. Nie wydano żadnych środków."
+
+msgid "All time"
+msgstr "Cały okres"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Wszystkie połączenia portfela (peery, Electrum, ceny, aktualizacje, IPFS) przechodzą przez proxy. Jeśli proxy jest niedostępne, portfel nie nawiąże połączenia."
@@ -497,11 +497,17 @@ msgstr "Wiersz bloków"
 msgid "Blue"
 msgstr "Niebieski"
 
+msgid "Brought to you by:"
+msgstr "Autor:"
+
 msgid "Build future send"
 msgstr "Przygotuj płatność Future"
 
 msgid "Building…"
 msgstr "Przygotowywanie…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Korzysta z zestawu narzędzi Slint oraz pakietów secp256k1 i zeroize."
 
 msgid "Button"
 msgstr "Przycisk"
@@ -587,6 +593,9 @@ msgstr "Wybierz silne hasło"
 msgid "Choose a wallet name"
 msgstr "Wybierz nazwę portfela"
 
+msgid "Choose dump file…"
+msgstr "Wybierz plik eksportu…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Wybierz jeden z adresów tego portfela"
 
@@ -602,6 +611,9 @@ msgstr "Wyczyść datę końcową"
 msgid "Clear start date"
 msgstr "Wyczyść datę początkową"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Eksport utworzy plik CSV w postaci zwykłego tekstu ze wszystkimi transakcjami tego portfela w wybranym okresie."
+
 msgid "Close"
 msgstr "Zamknij"
 
@@ -610,6 +622,9 @@ msgstr "Zamknij mimo to"
 
 msgid "Close menu"
 msgstr "Zamknij menu"
+
+msgid "Close the date picker"
+msgstr "Zamknij selektor daty"
 
 msgid "Close the status legend"
 msgstr "Zamknij legendę statusów"
@@ -640,9 +655,6 @@ msgstr "Monety, które możesz wydać teraz."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Monety, które możesz wydać teraz. Wiersz oznaczony symbolem ≈ podaje przybliżoną kwotę w wybranej walucie."
-
-msgid "Colour scheme"
-msgstr "Schemat kolorów"
 
 msgid "Combine inputs smaller than"
 msgstr "Połącz wejścia mniejsze niż"
@@ -863,6 +875,9 @@ msgstr "Waluta"
 msgid "Current password"
 msgstr "Obecne hasło"
 
+msgid "Current time zone selected"
+msgstr "Wybrana strefa czasowa"
+
 msgid "Custom"
 msgstr "Własna"
 
@@ -877,6 +892,9 @@ msgstr "Ciemny"
 
 msgid "Data (OP_RETURN)"
 msgstr "Dane (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Okres"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Daty w pliku są podane w tej strefie czasowej. Aby ją zmienić, przejdź do „Ustawienia → Czas”, włącz opcję „Ręczna korekta strefy czasowej” i wybierz strefę."
@@ -1085,9 +1103,6 @@ msgstr "Wpisz słowa odzyskiwania i hasło. To wyłączy uwierzytelnianie dwusk�
 msgid "Enter your recovery words."
 msgstr "Wpisz słowa odzyskiwania."
 
-msgid "Estimating time left"
-msgstr "Szacowanie pozostałego czasu"
-
 msgid "Exceeds the held amount ({})"
 msgstr "Przekracza ilość posiadanych jednostek ({})"
 
@@ -1217,9 +1232,6 @@ msgstr "Future: odblokowana"
 msgid "Futures"
 msgstr "Płatności Future"
 
-msgid "Futures history"
-msgstr "Historia płatności Future"
-
 msgid "General"
 msgstr "Ogólne"
 
@@ -1241,9 +1253,6 @@ msgstr "Ukryj słowa"
 msgid "Hides in {}:{}"
 msgstr "Ukrycie za {}:{}"
 
-msgid "History"
-msgstr "Historia"
-
 msgid "Home"
 msgstr "Strona główna"
 
@@ -1255,9 +1264,6 @@ msgstr "Godziny"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Tyle razy właściciel może wyemitować tokeny. Maksymalna podaż = liczba tokenów na emisję × liczba emisji."
-
-msgid "How to change the time zone"
-msgstr "Jak zmienić strefę czasową"
 
 msgid "I don't know"
 msgstr "Nie wiem"
@@ -1427,8 +1433,8 @@ msgstr "Pozostało mniej niż minuta"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Pozwala właścicielowi zmienić te ustawienia w późniejszej wersji Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licencje: Raptor Lite jest objęty licencją MIT (zob. LICENSE). Korzysta z zestawu narzędzi Slint oraz pakietów secp256k1 i zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licencje: Raptor Lite jest objęty licencją MIT (zob. LICENSE)."
 
 msgid "Light"
 msgstr "Jasny"
@@ -1727,6 +1733,9 @@ msgstr "Nie skonfigurowano serwera Electrum. Najpierw dodaj go w Ustawieniach."
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Nie ustawiono serwera Electrum. Dodaj go w Ustawieniach, a następnie spróbuj ponownie"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Nie wykryto żadnych nadal zablokowanych płatności Future dla adresów w tym portfelu"
+
 msgid "No activity yet"
 msgstr "Brak aktywności"
 
@@ -1754,17 +1763,11 @@ msgstr "Brak zamrożonego pyłu"
 msgid "No futures yet"
 msgstr "Brak płatności Future"
 
-msgid "No incoming locks"
-msgstr "Brak przychodzących blokad"
-
 msgid "No label"
 msgstr "Brak etykiety"
 
 msgid "No matches"
 msgstr "Brak wyników"
-
-msgid "No outgoing locks"
-msgstr "Brak wychodzących blokad"
 
 msgid "No peers"
 msgstr "Brak peerów"
@@ -1786,6 +1789,9 @@ msgstr "Brak zapisanych adresów"
 
 msgid "No transactions in this range"
 msgstr "Brak transakcji w tym zakresie"
+
+msgid "No transactions match these filters"
+msgstr "Brak transakcji pasujących do tych filtrów"
 
 msgid "No transactions match this search"
 msgstr "Brak transakcji pasujących do wyszukiwania"
@@ -1973,6 +1979,9 @@ msgstr "Adres testowy P2PKH"
 msgid "Page"
 msgstr "Strona"
 
+msgid "Palette"
+msgstr "Paleta kolorów"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Przebieg {}: ponowne sprawdzanie, które monety zostały wydane i czy są nowe adresy"
 
@@ -1996,6 +2005,12 @@ msgstr "Hasło, słowa odzyskiwania i automatyczna blokada"
 
 msgid "Passwords do not match"
 msgstr "Hasła nie są zgodne"
+
+msgid "Past 30 days"
+msgstr "Ostatnie 30 dni"
+
+msgid "Past 7 days"
+msgstr "Ostatnie 7 dni"
 
 msgid "Payment link copied"
 msgstr "Link do płatności skopiowany"
@@ -2062,9 +2077,6 @@ msgstr "Wejścia RTM {} != wyjścia {} + opłata górnicza {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Nadwyżkę RTM ({} sat) doliczono do opłaty. Nie utworzono wyjścia reszty"
-
-msgid "RTM wallet by {}"
-msgstr "Portfel RTM autorstwa {}"
 
 msgid "Raptor Lite backup"
 msgstr "Kopia zapasowa Raptor Lite"
@@ -2140,6 +2152,12 @@ msgstr "Powtórz hasło"
 
 msgid "Replace"
 msgstr "Zastąp"
+
+msgid "Report a problem"
+msgstr "Zgłoś problem"
+
+msgid "Report a problem on GitHub"
+msgstr "Zgłoś problem na GitHubie"
 
 msgid "Requesting address…"
 msgstr "Uzyskiwanie adresu…"
@@ -2221,9 +2239,6 @@ msgstr "Adres właściciela"
 
 msgid "Save"
 msgstr "Zapisz"
-
-msgid "Save services"
-msgstr "Zapisz ustawienia usług"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Zapisz kod resetowania, a następnie zaznacz „Zapisałem to”."
@@ -2378,9 +2393,6 @@ msgstr "Usługa"
 msgid "Services"
 msgstr "Usługi"
 
-msgid "Services saved"
-msgstr "Zapisano ustawienia usług"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Ustaw liczbę bloków, czas lub oba warunki. Jeśli ustawisz oba, środki odblokują się, gdy tylko zostanie spełniony którykolwiek z nich."
 
@@ -2462,8 +2474,8 @@ msgstr "Nagroda dla węzła smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Niektóre transakcje nie zostały jeszcze wysłane. Zamknąć mimo to?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Kod źródłowy i wydania: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Kod źródłowy i wydania:"
 
 msgid "Special (asset) fee"
 msgstr "Opłata specjalna (aktywo)"
@@ -2561,6 +2573,9 @@ msgstr "Systemowy"
 msgid "System time zone"
 msgstr "Strefa czasowa systemu"
 
+msgid "Text files"
+msgstr "Pliki tekstowe"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Ten adres należy do innej sieci Raptoreum. Sprawdź i spróbuj ponownie"
 
@@ -2656,9 +2671,6 @@ msgstr "Opłata jest wliczona w tę kwotę. Dokładnie tyle ubędzie z portfela"
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Opłata jest zbyt niska dla sieci. Wybierz wyższą opłatę"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Plik zawiera historię Twoich transakcji w postaci zwykłego tekstu."
 
 msgid "The future lock is too long"
 msgstr "Blokada płatności Future jest zbyt długa"
@@ -3049,9 +3061,6 @@ msgstr "Format czasu"
 
 msgid "Time zone"
 msgstr "Strefa czasowa"
-
-msgid "Time zone: "
-msgstr "Strefa czasowa: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Wskazówka: kilka losowych słów z wielką literą, cyfrą i znakiem to silne i łatwe do wpisania hasło."
@@ -3475,6 +3484,9 @@ msgstr "Błędne hasło. Spróbuj ponownie za {}."
 
 msgid "Year"
 msgstr "Rok"
+
+msgid "Year to date"
+msgstr "Od początku roku"
 
 msgid "Yesterday"
 msgstr "Wczoraj"
