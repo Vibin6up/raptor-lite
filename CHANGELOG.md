@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings: Language comes first, the colour schemes are the **Palette** (Blue, Ink, Raptoreum Classic), and a service
   switch takes effect as soon as it is changed (no Save button).
 - Export transactions and About have a new layout, and the box Receive shows for a wallet of imported keys fits its text.
+- The Windows download and the installed app are smaller: the C++ runtime comes without its debug data.
 
 ### Fixed
 

@@ -643,7 +643,7 @@ impl PowPolicy {
     /// serialization — run **in order**, exactly as calling
     /// [`Self::verify_sync`] per header would; then the full GhostRider
     /// PoW of every [`HeaderClass::TipWindow`] header runs **in parallel**
-    /// on the dedicated tip-window pool (never more than four threads —
+    /// on the dedicated tip-window pool (never more than eight threads —
     /// the wallet stays light).
     ///
     /// The outcome is identical to the sequential per-header gate: no
