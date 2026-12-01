@@ -107,11 +107,6 @@ export global Activity {
     in-out property<length> dates-x: 0px;
     in-out property<length> dates-y: 0px;
     in-out property<int> dates-refocus: 0;
-    // A KindSwitches reports its laid-out width here, so the
-    // FilterRow compares it with the page width (a component instance's
-    // own preferred-width reads 0 in 1.18.1; its allocated width is the
-    // measured one).
-    in property<length> sw-meas: 0px;
     // "Custom" picked: the two day buttons' words ("First transaction" /
     // "Today" while a side is still open, the day once it is set) and
     // which sides are set (the ✕ shows only on a set side).
@@ -144,19 +139,16 @@ export global Activity {
 
 // P6-X143: what the list shows besides plain payments — the three kind
 // switches (RTM, Futures, Assets), shown only when the wallet has had a
-// future or an asset (the VM's `has-*`). The row's own width is their
-// natural width (0 when none is shown) — the filter row measures it.
+// future or an asset (the VM's `has-*`).
 export component KindSwitches inherits HorizontalLayout {
+    // Closer together, and the last label on two lines, when the page is
+    // narrower than the switches (Greek at 480 px).
+    in property<length> gap: Theme.s4;
+    in property<length> assets-room: 0px;
     alignment: start;
-    spacing: Theme.s4;
-    // The FilterRow measures this row by its laid-out width (the instance's
-    // preferred-width reads 0 in 1.18.1).
-    changed width => {
-        Activity.sw-meas = self.width;
-    }
 
     if Activity.has-futures || Activity.has-assets: switches-inner := HorizontalLayout {
-        spacing: Theme.s4;
+        spacing: root.gap;
 
         rtm-switch := KitToggle {
             label: "RTM";
@@ -184,6 +176,7 @@ export component KindSwitches inherits HorizontalLayout {
         if Activity.has-assets: assets-switch := KitToggle {
             label: @tr("Assets");
             accessible-label: @tr("Assets") + @tr(" filter");
+            room: root.assets-room;
             checked <=> Activity.kind-assets;
             disabled: Activity.label-active || (Activity.kind-assets && !Activity.kind-rtm
                 && !(Activity.has-futures && Activity.kind-futures));
@@ -370,15 +363,20 @@ component DatesMenu inherits FocusScope {
 // left, then the kind switches, the dates drop-down at the right end
 // (180 px). One row when everything fits; the switches drop to a second
 // row when they do not; the drop-down gets a row of its own when it does
-// not fit beside the chips either. No fixed breakpoints: the parts'
-// preferred widths are measured (the texts run 2 times longer in some
-// languages).
+// not fit beside the chips either. No fixed breakpoints: the parts' widths
+// are measured (the texts run 2 times longer in some languages).
 export component FilterRow inherits Rectangle {
     // The drop-down's width (the card's number).
     property<length> sel-w: 180px;
-    // The hidden twins' widths (the texts are translated).
     property<length> chips-w: chip-row.width;
-    property<length> switches-w: Activity.sw-meas;
+    // The switches' own widths: a KitToggle is its label and a fixed zone.
+    property<length> zone: Theme.s7 + Theme.s4 + Theme.s2;
+    property<length> others-w: rtm-t.preferred-width + self.zone
+        + (Activity.has-futures ? futures-t.preferred-width + self.zone : 0px);
+    property<length> switches-w: !(Activity.has-futures || Activity.has-assets) ? 0px
+        : self.others-w + (Activity.has-futures ? Theme.s4 : 0px)
+            + (Activity.has-assets ? assets-t.preferred-width + self.zone + Theme.s4 : 0px);
+    property<bool> crowded: self.switches-w > self.width;
     // The whole row on one line…
     property<bool> fits-all: self.chips-w + Theme.s4 + self.switches-w
         + Theme.s4 + self.sel-w <= self.width;
@@ -387,6 +385,25 @@ export component FilterRow inherits Rectangle {
 
     pure function chip-text-of(i: int) -> string {
         return i == 0 ? @tr("All") : i == 1 ? @tr("Received") : @tr("Sent");
+    }
+
+    rtm-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: "RTM";
+        font-size: Theme.t-body;
+    }
+    futures-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: @tr("Futures");
+        font-size: Theme.t-body;
+    }
+    assets-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: @tr("Assets");
+        font-size: Theme.t-body;
     }
 
     vertical-stretch: 0;
@@ -425,7 +442,10 @@ export component FilterRow inherits Rectangle {
         }
         if !root.fits-all && root.switches-w > 0: HorizontalLayout {
             alignment: start;
-            switches-second := KindSwitches {}
+            switches-second := KindSwitches {
+                gap: root.crowded ? 0px : Theme.s4;
+                assets-room: root.crowded ? root.width - root.others-w : 0px;
+            }
         }
         if !root.fits-select: HorizontalLayout {
             alignment: start;
