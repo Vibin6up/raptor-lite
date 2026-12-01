@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scans are faster: more connections are tried, slow servers are replaced while the scan runs, and dead ones cost
   seconds less.
 - A fast import's time limit follows the work, and it says when a server is slow.
+- The proof-of-work check uses the processor's AES instructions: more than twice as fast (measured 2.3 times).
+- A new wallet starts at a checkpoint of November 2026 (block 1,480,000), so the check in the background is much shorter.
 - Send all says once per kind what stays in the wallet. A large amount shrinks to fit a narrow window. Home keeps the
   last price for 30 minutes.
 - The first-run forms keep the reason for a refusal in view, and say in plain words what was wrong.
@@ -43,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A fast import failed when a block arrived while it ran, or when a payment was mined above the wallet's tip.
 - A payment in a block from before the wallet's first header was not proved by a fast import.
 - The header store opens again after its data file was lost.
+- With no wallet open, a header store older than the app's newest checkpoint goes on from its own tip.
 - A wallet folder of a newer version is refused with a plain sentence.
 - Activity lists the whole history even when a payment arrives before its first visit.
 - The Futures page lists a future you sent only while it is locked.
