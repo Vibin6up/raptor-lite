@@ -209,7 +209,6 @@ component DatesSelect inherits FocusScope {
     }
 
     function open-menu() {
-        AutoLock.activity();
         Activity.dates-x = root.absolute-position.x;
         Activity.dates-y = root.absolute-position.y + root.height;
         Activity.dates-refocus = 0;
@@ -225,6 +224,7 @@ component DatesSelect inherits FocusScope {
     }
     key-pressed(event) => {
         if (event.text == Key.Space || event.text == Key.Return || event.text == Key.DownArrow) {
+            AutoLock.activity();
             root.open-menu();
             return accept;
         }
@@ -269,6 +269,7 @@ component DatesSelect inherits FocusScope {
             }
         }
         clicked => {
+            AutoLock.activity();
             root.open-menu();
         }
     }
