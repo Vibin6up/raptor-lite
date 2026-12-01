@@ -543,7 +543,7 @@ pub struct SyncBatchItem<'a> {
 /// pool + the ban hook. The sync driver (P2-A5) consumes this object.
 ///
 /// The tip-window gate runs on a **dedicated** rayon pool of at most
-/// four threads (the `tip` field, sized by
+/// eight threads (the `tip` field, sized by
 /// `pow::pool::tip_window_threads`), separate from the [`AuditPool`]:
 /// the synchronous gate must not wait behind audit work (ADR-0002), so
 /// the two pools never contend. The audit pool keeps its `max(1,

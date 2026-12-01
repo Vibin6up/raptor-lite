@@ -34,7 +34,7 @@ use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::hash::Hash256;
 use rl_spv::live::extend_headers;
 use rl_spv::params::{MAINNET, NetworkParams};
-use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size, tip_window_threads};
+use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size, tip_threads_for, tip_window_threads};
 use rl_spv::pow::verify::{
     DEFAULT_MAX_TIME_ADJUSTMENT, HeaderClass, MAX_FUTURE_BLOCK_TIME, PeerBanHook, PolicyEngine,
     PolicyError, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes, pow_within_target,
@@ -843,15 +843,24 @@ fn batch_gate_beats_sequential_on_the_720_header_window() {
     );
 }
 
-/// The gate pool sizing formula: at most four threads, never all cores —
-/// the wallet stays light (ADR-0002).
+/// The gate pool sizing formula: half of the threads, four to eight, never
+/// more than there are — the wallet stays light (ADR-0002).
 #[test]
-fn tip_window_pool_is_capped_at_four_threads() {
-    let n = tip_window_threads();
-    assert!(
-        (1..=4).contains(&n),
-        "tip-window pool must use min(4, available_parallelism), got {n}"
-    );
+fn tip_window_pool_takes_half_of_the_threads_up_to_eight() {
+    for (threads, want) in [
+        (0, 1),
+        (1, 1),
+        (2, 2),
+        (4, 4),
+        (6, 4),
+        (8, 4),
+        (12, 6),
+        (16, 8),
+        (32, 8),
+    ] {
+        assert_eq!(tip_threads_for(threads), want, "{threads} threads");
+    }
+    assert!((1..=8).contains(&tip_window_threads()));
 }
 
 // --------------------------------------------------------------------------

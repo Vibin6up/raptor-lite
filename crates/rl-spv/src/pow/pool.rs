@@ -40,15 +40,17 @@ pub fn pool_size(cores: usize) -> usize {
 }
 
 /// Thread count for the **dedicated** tip-window gate pool
-/// (`verify_batch_sync`'s parallel PoW pass): `min(4,
-/// available_parallelism)` — ADR-0002 budgets the 720-header window at
-/// ≈ 24 s on one thread and ≈ 5–8 s on four; the wallet stays light, so
-/// never all cores.
+/// (`verify_batch_sync`'s parallel PoW pass), see [`tip_threads_for`].
 pub fn tip_window_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(4)
+    tip_threads_for(std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+/// P7-S6: half of the processor's threads (its cores, as a rule), at least
+/// four and at most eight, never more than it has. A first sync waits for
+/// this pool, and the wallet stays light: never all of a bigger processor
+/// (ADR-0002).
+pub fn tip_threads_for(threads: usize) -> usize {
+    (threads / 2).clamp(4, 8).min(threads.max(1))
 }
 
 /// A header queued for background verification.
