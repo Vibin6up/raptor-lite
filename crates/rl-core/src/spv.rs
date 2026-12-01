@@ -13487,12 +13487,15 @@ pub(crate) mod tests {
             let p5a = build(&[], ours, 5_000);
             let p5b = build(&[], ours, 5_500);
             let spend = build(&[(p3.txid(), 0)], other, 2_900);
+            let (p8, p9) = (build(&[], ours, 8_000), build(&[], ours, 9_000));
             let events: Vec<SpvEvent> = [
                 (p3, 3usize),
                 (build(&[], other, 100), 4),
                 (p5a, 5),
                 (p5b, 5),
-                (spend, 9),
+                (spend, 6),
+                (p8, 8),
+                (p9, 9),
             ]
             .into_iter()
             .map(|(tx, h)| SpvEvent::ScanTx {
@@ -13539,14 +13542,15 @@ pub(crate) mod tests {
         let (all, batch_writes) = run("batch", true);
         assert_eq!(one, all);
         assert_eq!(
-            all.0, "3:1700000360,5:1700000600,9:1700001080",
+            all.0, "3:1700000360,5:1700000600,6:1700000720,8:1700000960,9:1700001080",
             "the false positive's height is not stored"
         );
-        assert_eq!(all.1.len(), 4);
+        assert_eq!(all.1.len(), 6);
         assert_eq!(all.1[0].1, 1_700_000_360, "the block's time");
-        // Four applies, and a write of the times per height (3, 5, 9) one by
-        // one; in the batch one write for 3 and 5 together and one for 9.
-        assert_eq!((single_writes, batch_writes), (7, 6));
+        // Six applies, and a write of the times per height one by one (3, 5,
+        // 6, 8, 9); in the batch one for 3, 5, 8 and 9 together and one for
+        // 6, after which 8 is not written again.
+        assert_eq!((single_writes, batch_writes), (11, 8));
     }
 
     /// P3-B4-9 / P3-B4-F1: `Locked` only advances live rows. The regtest

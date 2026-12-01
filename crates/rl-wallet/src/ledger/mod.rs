@@ -385,6 +385,9 @@ pub struct Ledger {
     /// The stored header times, once read inside that transaction. `None`
     /// means: read the stored row.
     times: Option<BTreeMap<u64, i64>>,
+    /// The heights noted inside that transaction: every save of it keeps
+    /// them, booked yet or not.
+    times_kept: std::collections::BTreeSet<u64>,
 }
 
 fn now_secs() -> i64 {
@@ -674,6 +677,7 @@ impl Ledger {
             chain: ChainContext::empty(),
             times_held: false,
             times: None,
+            times_kept: Default::default(),
         })
     }
 
@@ -689,6 +693,7 @@ impl Ledger {
             chain,
             times_held: false,
             times: None,
+            times_kept: Default::default(),
         };
         backfill_asset_rows(ledger.db.conn())?;
         Ok(ledger)
@@ -710,6 +715,7 @@ impl Ledger {
             chain,
             times_held: false,
             times: None,
+            times_kept: Default::default(),
         })
     }
 
@@ -743,6 +749,7 @@ impl Ledger {
         if matches!(ev, LedgerEvent::Reorg { .. }) {
             // It rewrites the stored times (P6-X150).
             self.times = None;
+            self.times_kept.clear();
         }
         let conn = self.db.conn();
         conn.prepare_cached("SAVEPOINT ledger_apply")?.execute([])?;
@@ -1544,7 +1551,13 @@ impl Ledger {
         // before any scan-delivered lower height — pruning the row in
         // this save would starve the following `Mined` of its block time
         // (and a restore's old blocks would fall back to the wall clock).
-        save_header_times(conn, &mut map, rows.iter().map(|(h, _)| *h))?;
+        // In a batch that holds for all rows noted so far: one save per
+        // batch is enough for them.
+        if held {
+            self.times_kept.extend(rows.iter().map(|(h, _)| *h));
+        }
+        let noted = rows.iter().map(|(h, _)| *h);
+        save_header_times(conn, &mut map, noted.chain(self.times_kept.iter().copied()))?;
         bump_change_counter(conn)?;
         if held {
             self.times = Some(map);
@@ -1562,6 +1575,7 @@ impl Ledger {
     pub fn hold_header_times(&mut self) {
         self.times_held = true;
         self.times = None;
+        self.times_kept.clear();
     }
 
     /// The end of [`Self::hold_header_times`]: the transaction was committed
@@ -1569,6 +1583,7 @@ impl Ledger {
     pub fn release_header_times(&mut self) {
         self.times_held = false;
         self.times = None;
+        self.times_kept.clear();
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
